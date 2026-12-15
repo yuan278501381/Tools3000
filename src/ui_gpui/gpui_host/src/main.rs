@@ -726,6 +726,7 @@ fn open_or_focus_todo(
     wins.borrow_mut().opening_todo = true;
 
     let preview_compact = has_flag("--todo-compact");
+    let preview_drawer = has_flag("--todo-drawer");
     let preview_more = has_flag("--todo-more");
     let preview_detail = has_flag("--todo-detail");
     let preview_popover = parse_flag_value("--todo-popover");
@@ -738,6 +739,7 @@ fn open_or_focus_todo(
         cx.new(|cx| {
             let mut v = TodoAppView::new(view_name, task_id, dark, accent, window, cx);
             if preview_compact
+                || preview_drawer
                 || preview_more
                 || preview_detail
                 || preview_popover.is_some()
@@ -745,6 +747,7 @@ fn open_or_focus_todo(
             {
                 v.apply_preview_flags(
                     preview_compact,
+                    preview_drawer,
                     preview_more,
                     preview_detail,
                     preview_popover.as_deref(),

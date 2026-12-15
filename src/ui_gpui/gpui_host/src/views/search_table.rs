@@ -4125,25 +4125,31 @@ impl SearchAppView {
                 }),
             )
             .child(
-                v_flex()
+                // 外层绝对定位外壳与内层 overflow_y_scrollbar 物理分层，确保右键列菜单精准落位光标处
+                div()
                     .id("search-col-menu-card")
                     .absolute()
                     .left(px(menu.x))
                     .top(px(menu.y))
                     .w(px(248.0))
                     .max_h(px(menu_max_h))
-                    .overflow_y_scrollbar()
-                    .p(px(5.0))
                     .rounded(px(R_OVERLAY))
                     .bg(pal.popover_bg)
                     .border_1()
                     .border_color(pal.overlay_border)
                     .shadow(floating_shadows(pal.dark))
-                    .gap(px(2.0))
+                    .overflow_hidden()
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    // 顶部标题与拖拽提示
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_h(px((menu_max_h - 2.0).max(160.0)))
+                            .overflow_y_scrollbar()
+                            .p(px(5.0))
+                            .gap(px(2.0))
+                            // 顶部标题与拖拽提示
                     .child(
                         v_flex()
                             .px(px(9.0))
@@ -4472,6 +4478,7 @@ impl SearchAppView {
                                     .text_color(pal.text_primary)
                                     .child("恢复默认 7 列与顺序"),
                             ),
+                    ),
                     ),
             )
     }

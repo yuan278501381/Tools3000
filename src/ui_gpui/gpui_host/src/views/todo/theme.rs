@@ -523,12 +523,120 @@ impl ResolvedListTheme {
     }
 }
 
-/// 渲染指定清单主题的全幅背景层（绝对定位填满纸面容器；原生 GPU 精确圆角裁剪，彻底消灭 90° 硬直角）
+/// 规范化矩形四角圆角半径，确保相邻角之和不超过对应边长
+fn clamp_corner_radii(
+    w: f32,
+    h: f32,
+    tl_radius: f32,
+    tr_radius: f32,
+    bl_radius: f32,
+    br_radius: f32,
+) -> (f32, f32, f32, f32) {
+    let mut r_tl = tl_radius.max(0.0);
+    let mut r_tr = tr_radius.max(0.0);
+    let mut r_bl = bl_radius.max(0.0);
+    let mut r_br = br_radius.max(0.0);
+    if r_tl + r_tr > w && (r_tl + r_tr) > 0.0 {
+        let s = w / (r_tl + r_tr);
+        r_tl *= s;
+        r_tr *= s;
+    }
+    if r_bl + r_br > w && (r_bl + r_br) > 0.0 {
+        let s = w / (r_bl + r_br);
+        r_bl *= s;
+        r_br *= s;
+    }
+    if r_tl + r_bl > h && (r_tl + r_bl) > 0.0 {
+        let s = h / (r_tl + r_bl);
+        r_tl *= s;
+        r_bl *= s;
+    }
+    if r_tr + r_br > h && (r_tr + r_br) > 0.0 {
+        let s = h / (r_tr + r_br);
+        r_tr *= s;
+        r_br *= s;
+    }
+    (r_tl, r_tr, r_bl, r_br)
+}
+
+/// 构造精确四角独立圆角矩形 GPU 闭合路径（用于深色遮罩等整面覆盖层，杜绝直角戳破圆角）
+fn build_rounded_rect_path(
+    x0: f32,
+    y0: f32,
+    w: f32,
+    h: f32,
+    r_tl: f32,
+    r_tr: f32,
+    r_bl: f32,
+    r_br: f32,
+) -> PathBuilder {
+    let mut pb = PathBuilder::fill();
+    let append_arc = |pb: &mut PathBuilder, cx: f32, cy: f32, r: f32, start_ang: f32, end_ang: f32| {
+        let segs = (r * 3.0).ceil().clamp(8.0, 40.0) as usize;
+        for i in 1..=segs {
+            let t = i as f32 / segs as f32;
+            let ang = start_ang + (end_ang - start_ang) * t;
+            pb.line_to(point(px(cx + r * ang.cos()), px(cy + r * ang.sin())));
+        }
+    };
+
+    pb.move_to(point(px(x0 + r_tl), px(y0)));
+    pb.line_to(point(px(x0 + w - r_tr), px(y0)));
+    if r_tr > 0.1 {
+        append_arc(
+            &mut pb,
+            x0 + w - r_tr,
+            y0 + r_tr,
+            r_tr,
+            -std::f32::consts::FRAC_PI_2,
+            0.0,
+        );
+    }
+    pb.line_to(point(px(x0 + w), px(y0 + h - r_br)));
+    if r_br > 0.1 {
+        append_arc(
+            &mut pb,
+            x0 + w - r_br,
+            y0 + h - r_br,
+            r_br,
+            0.0,
+            std::f32::consts::FRAC_PI_2,
+        );
+    }
+    pb.line_to(point(px(x0 + r_bl), px(y0 + h)));
+    if r_bl > 0.1 {
+        append_arc(
+            &mut pb,
+            x0 + r_bl,
+            y0 + h - r_bl,
+            r_bl,
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        );
+    }
+    pb.line_to(point(px(x0), px(y0 + r_tl)));
+    if r_tl > 0.1 {
+        append_arc(
+            &mut pb,
+            x0 + r_tl,
+            y0 + r_tl,
+            r_tl,
+            std::f32::consts::PI,
+            std::f32::consts::PI + std::f32::consts::FRAC_PI_2,
+        );
+    }
+    pb.close();
+    pb
+}
+
+/// 渲染指定清单主题的全幅背景层（绝对定位填满纸面容器；四角独立原生 GPU 超采样圆角裁剪，彻底消灭上圆下尖割裂）
 pub fn render_list_theme_backdrop(
     theme: &ResolvedListTheme,
     dark_mode: bool,
     tl_radius: f32,
     tr_radius: f32,
+    bl_radius: f32,
+    br_radius: f32,
 ) -> impl IntoElement {
     let tid = theme.theme_id.clone();
     let kind = theme.kind;
@@ -543,6 +651,8 @@ pub fn render_list_theme_backdrop(
         .inset_0()
         .rounded_tl(px(tl_radius))
         .rounded_tr(px(tr_radius))
+        .rounded_bl(px(bl_radius))
+        .rounded_br(px(br_radius))
         .overflow_hidden()
         .when(!uses_procedural_canvas, |d| d.bg(theme.canvas_bg))
         .children(match kind {
@@ -554,6 +664,8 @@ pub fn render_list_theme_backdrop(
                             .size_full()
                             .rounded_tl(px(tl_radius))
                             .rounded_tr(px(tr_radius))
+                            .rounded_bl(px(bl_radius))
+                            .rounded_br(px(br_radius))
                             .object_fit(ObjectFit::Cover)
                             .into_any_element(),
                     );
@@ -565,6 +677,8 @@ pub fn render_list_theme_backdrop(
                         .inset_0()
                         .rounded_tl(px(tl_radius))
                         .rounded_tr(px(tr_radius))
+                        .rounded_bl(px(bl_radius))
+                        .rounded_br(px(br_radius))
                         .bg(if dark_mode {
                             rgba(0x090B1070)
                         } else {
@@ -576,13 +690,15 @@ pub fn render_list_theme_backdrop(
             }
             ListThemeKind::Solid => {
                 vec![render_procedural_backdrop_canvas(
-                    tid, p_hex, s_hex, a_hex, false, dark_mode, tl_radius, tr_radius,
+                    tid, p_hex, s_hex, a_hex, false, dark_mode, tl_radius, tr_radius, bl_radius,
+                    br_radius,
                 )
                 .into_any_element()]
             }
             ListThemeKind::Art => {
                 vec![render_procedural_backdrop_canvas(
-                    tid, p_hex, s_hex, a_hex, true, dark_mode, tl_radius, tr_radius,
+                    tid, p_hex, s_hex, a_hex, true, dark_mode, tl_radius, tr_radius, bl_radius,
+                    br_radius,
                 )
                 .into_any_element()]
             }
@@ -604,6 +720,8 @@ pub fn render_theme_swatch_preview(preset: &ListThemePreset, dark_mode: bool) ->
                 preset.accent_hex,
                 false,
                 dark_mode,
+                5.0,
+                5.0,
                 5.0,
                 5.0,
             ))
@@ -632,6 +750,8 @@ pub fn render_theme_swatch_preview(preset: &ListThemePreset, dark_mode: bool) ->
                 dark_mode,
                 5.0,
                 5.0,
+                5.0,
+                5.0,
             ))
             .into_any_element(),
         ListThemeKind::Default | ListThemeKind::Image => div().size_full().into_any_element(),
@@ -652,7 +772,8 @@ fn lerp_rgb(c0: u32, c1: u32, t: f32) -> u32 {
     (r << 16) | (g << 8) | b
 }
 
-/// 零体积纯 GPUI GPU 渐变与矢量山水/极光/海浪/日落程序化画布（原生圆角几何裁切，告别 90° 硬直角）
+/// 零体积纯 GPUI GPU 渐变与矢量山水/极光/海浪/日落程序化画布（四角独立 0.25px 超采样圆角几何裁切）
+#[allow(clippy::too_many_arguments)]
 fn render_procedural_backdrop_canvas(
     theme_id: String,
     primary_hex: u32,
@@ -662,6 +783,8 @@ fn render_procedural_backdrop_canvas(
     dark_mode: bool,
     tl_radius: f32,
     tr_radius: f32,
+    bl_radius: f32,
+    br_radius: f32,
 ) -> impl IntoElement {
     canvas(
         move |_, _, _| {},
@@ -673,18 +796,18 @@ fn render_procedural_backdrop_canvas(
             if w <= 1.0 || h <= 1.0 {
                 return;
             }
-            let r_tl = tl_radius.clamp(0.0, (w * 0.5).min(h * 0.5));
-            let r_tr = tr_radius.clamp(0.0, (w * 0.5).min(h * 0.5));
-            let corner_inset = |dy: f32, r: f32| -> f32 {
-                if r <= 0.1 || dy >= r {
+            let (r_tl, r_tr, r_bl, r_br) =
+                clamp_corner_radii(w, h, tl_radius, tr_radius, bl_radius, br_radius);
+            let corner_inset = |d_edge: f32, r: f32| -> f32 {
+                if r <= 0.1 || d_edge >= r {
                     0.0
                 } else {
-                    let rem = (r - dy).max(0.0);
+                    let rem = (r - d_edge).max(0.0);
                     (r - (r * r - rem * rem).max(0.0).sqrt()).max(0.0)
                 }
             };
 
-            // 1. 丝滑垂直大气渐变基底：顶圆角区采用 0.5px 高精度弧线扫描多边形，主体 48 段细腻微梯度渐变
+            // 1. 丝滑垂直大气渐变基底：顶/底圆角区采用 0.25px 超采样弧线扫描多边形，主体 48 段细腻微梯度渐变
             let top_c = if dark_mode && !is_art {
                 lerp_rgb(primary_hex, 0x0E1117, 0.36)
             } else {
@@ -695,12 +818,20 @@ fn render_procedural_backdrop_canvas(
             } else {
                 secondary_hex
             };
-            let cap_h = r_tl.max(r_tr);
-            if cap_h > 0.5 {
-                let steps = (cap_h * 2.0).ceil().clamp(6.0, 32.0) as usize;
+
+            let cap_top = r_tl.max(r_tr);
+            let cap_bot = r_bl.max(r_br);
+            let body_top = y0 + cap_top;
+            let body_bot = (y0 + h - cap_bot).max(body_top);
+
+            if cap_top > 0.25 {
+                let steps = (cap_top * 4.0).ceil().clamp(12.0, 64.0) as usize;
                 for i in 0..steps {
-                    let dy0 = cap_h * (i as f32 / steps as f32);
-                    let dy1 = cap_h * ((i + 1) as f32 / steps as f32);
+                    let dy0 = cap_top * (i as f32 / steps as f32);
+                    let dy1 = cap_top * ((i + 1) as f32 / steps as f32);
+                    // 仅向下一条带施加 0.25px 抗缝隙搭接，严控不溢出顶圆角边界外
+                    let y_draw_1 = (y0 + dy1 + if i + 1 < steps { 0.25 } else { 0.35 })
+                        .min(y0 + h);
                     let col = lerp_rgb(top_c, bot_c, ((dy0 + dy1) * 0.5 / h).clamp(0.0, 1.0));
                     let lx0 = x0 + corner_inset(dy0, r_tl);
                     let lx1 = x0 + corner_inset(dy1, r_tl);
@@ -709,20 +840,28 @@ fn render_procedural_backdrop_canvas(
                     let mut pb = PathBuilder::fill();
                     pb.move_to(point(px(lx0), px(y0 + dy0)));
                     pb.line_to(point(px(rx0), px(y0 + dy0)));
-                    pb.line_to(point(px(rx1), px(y0 + dy1 + 0.4)));
-                    pb.line_to(point(px(lx1), px(y0 + dy1 + 0.4)));
+                    pb.line_to(point(px(rx1), px(y_draw_1)));
+                    pb.line_to(point(px(lx1), px(y_draw_1)));
                     pb.close();
                     if let Ok(path) = pb.build() {
                         window.paint_path(path, rgb(col));
                     }
                 }
             }
-            let body_h = (h - cap_h).max(0.0);
+
+            let body_h = (body_bot - body_top).max(0.0);
             if body_h > 0.1 {
                 let bands = 48usize;
                 for i in 0..bands {
-                    let by0 = y0 + cap_h + body_h * (i as f32 / bands as f32);
-                    let by1 = y0 + cap_h + body_h * ((i + 1) as f32 / bands as f32) + 0.6;
+                    let by0 = body_top + body_h * (i as f32 / bands as f32);
+                    let raw_by1 = body_top + body_h * ((i + 1) as f32 / bands as f32);
+                    let by1 = if i + 1 < bands {
+                        (raw_by1 + 0.5).min(body_bot)
+                    } else if cap_bot > 0.25 {
+                        (body_bot + 0.25).min(y0 + h)
+                    } else {
+                        y0 + h
+                    };
                     let t_mid = (((by0 + by1) * 0.5 - y0) / h).clamp(0.0, 1.0);
                     let col = lerp_rgb(top_c, bot_c, t_mid);
                     let mut pb = PathBuilder::fill();
@@ -730,6 +869,32 @@ fn render_procedural_backdrop_canvas(
                     pb.line_to(point(px(x0 + w), px(by0)));
                     pb.line_to(point(px(x0 + w), px(by1)));
                     pb.line_to(point(px(x0), px(by1)));
+                    pb.close();
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, rgb(col));
+                    }
+                }
+            }
+
+            if cap_bot > 0.25 {
+                let steps = (cap_bot * 4.0).ceil().clamp(12.0, 64.0) as usize;
+                for i in 0..steps {
+                    // db0/db1 为距底边距离，从 cap_bot 递减至 0
+                    let db0 = cap_bot * (1.0 - i as f32 / steps as f32);
+                    let db1 = cap_bot * (1.0 - (i + 1) as f32 / steps as f32);
+                    let y_top = (y0 + h - db0 - if i > 0 { 0.25 } else { 0.0 }).max(body_top);
+                    let y_bot = y0 + h - db1;
+                    let t_mid = (((y_top + y_bot) * 0.5 - y0) / h).clamp(0.0, 1.0);
+                    let col = lerp_rgb(top_c, bot_c, t_mid);
+                    let lx0 = x0 + corner_inset(db0, r_bl);
+                    let lx1 = x0 + corner_inset(db1, r_bl);
+                    let rx0 = x0 + w - corner_inset(db0, r_br);
+                    let rx1 = x0 + w - corner_inset(db1, r_br);
+                    let mut pb = PathBuilder::fill();
+                    pb.move_to(point(px(lx0), px(y_top)));
+                    pb.line_to(point(px(rx0), px(y_top)));
+                    pb.line_to(point(px(rx1), px(y_bot)));
+                    pb.line_to(point(px(lx1), px(y_bot)));
                     pb.close();
                     if let Ok(path) = pb.build() {
                         window.paint_path(path, rgb(col));
@@ -783,7 +948,7 @@ fn render_procedural_backdrop_canvas(
                         + (u * std::f32::consts::TAU * freq * 0.5 - phase * 0.7).cos()
                             * h
                             * (amp_ratio * 0.45);
-                    let px_y = y0 + h * base_y_ratio + wave;
+                    let px_y = (y0 + h * base_y_ratio + wave).clamp(y0 + cap_top, y0 + h - cap_bot);
                     let pt = point(px(px_x), px(px_y));
                     if i == 0 {
                         pb.move_to(pt);
@@ -791,8 +956,31 @@ fn render_procedural_backdrop_canvas(
                         pb.line_to(pt);
                     }
                 }
-                pb.line_to(point(px(x0 + w), px(y0 + h)));
-                pb.line_to(point(px(x0), px(y0 + h)));
+                // 底部收边严格贴合右下/左下圆角弧线，杜绝艺术波浪戳破画布底圆角
+                pb.line_to(point(px(x0 + w), px(y0 + h - r_br)));
+                if r_br > 0.1 {
+                    let arc_segs = (r_br * 3.0).ceil().clamp(8.0, 32.0) as usize;
+                    for i in 1..=arc_segs {
+                        let ang = (i as f32 / arc_segs as f32) * std::f32::consts::FRAC_PI_2;
+                        pb.line_to(point(
+                            px(x0 + w - r_br + r_br * ang.cos()),
+                            px(y0 + h - r_br + r_br * ang.sin()),
+                        ));
+                    }
+                }
+                pb.line_to(point(px(x0 + r_bl), px(y0 + h)));
+                if r_bl > 0.1 {
+                    let arc_segs = (r_bl * 3.0).ceil().clamp(8.0, 32.0) as usize;
+                    for i in 1..=arc_segs {
+                        let ang = std::f32::consts::FRAC_PI_2
+                            + (i as f32 / arc_segs as f32) * std::f32::consts::FRAC_PI_2;
+                        pb.line_to(point(
+                            px(x0 + r_bl + r_bl * ang.cos()),
+                            px(y0 + h - r_bl + r_bl * ang.sin()),
+                        ));
+                    }
+                }
+                pb.line_to(point(px(x0), px(y0 + h - r_bl)));
                 pb.close();
                 if let Ok(path) = pb.build() {
                     window.paint_path(path, color);
@@ -849,12 +1037,7 @@ fn render_procedural_backdrop_canvas(
             }
 
             if dark_mode {
-                let mut dim = PathBuilder::fill();
-                dim.move_to(point(px(x0), px(y0)));
-                dim.line_to(point(px(x0 + w), px(y0)));
-                dim.line_to(point(px(x0 + w), px(y0 + h)));
-                dim.line_to(point(px(x0), px(y0 + h)));
-                dim.close();
+                let dim = build_rounded_rect_path(x0, y0, w, h, r_tl, r_tr, r_bl, r_br);
                 if let Ok(path) = dim.build() {
                     window.paint_path(path, rgba(0x07090F36));
                 }
@@ -891,5 +1074,20 @@ mod tests {
                 assert!(!rl.immersive_canvas);
             }
         }
+    }
+
+    #[test]
+    fn clamp_corner_radii_prevents_overlap_on_all_four_edges() {
+        let (tl, tr, bl, br) = clamp_corner_radii(800.0, 600.0, 8.0, 0.0, 8.0, 0.0);
+        assert!((tl - 8.0).abs() < 1e-4);
+        assert!((tr - 0.0).abs() < 1e-4);
+        assert!((bl - 8.0).abs() < 1e-4);
+        assert!((br - 0.0).abs() < 1e-4);
+
+        let (stl, str_, sbl, sbr) = clamp_corner_radii(10.0, 12.0, 8.0, 8.0, 8.0, 8.0);
+        assert!(stl + str_ <= 10.001);
+        assert!(sbl + sbr <= 10.001);
+        assert!(stl + sbl <= 12.001);
+        assert!(str_ + sbr <= 12.001);
     }
 }
