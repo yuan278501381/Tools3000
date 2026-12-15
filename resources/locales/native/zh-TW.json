@@ -1397,5 +1397,10 @@
   "Workspaces": "工作區",
   "Yellow Sticky Note": "黃底黑字便籤",
   "Zoom %.2fx": "運鏡 %.2fx",
-  "Zoom Frame %.1fx": "運鏡特寫視野 %.1fx"
+  "Zoom Frame %.1fx": "運鏡特寫視野 %.1fx",
+  "Show Shadow": "顯示陰影",
+  "Select folder containing offline OCR models": "選擇包含離線 OCR 模型的資料夾",
+  "Select offline OCR model files (.onnx / .zip)": "選擇離線 OCR 模型檔案 (.onnx / .zip)",
+  "Select folder containing AI inpaint model": "選擇包含 AI 智慧消除模型的資料夾",
+  "Select MI-GAN 512 AI inpaint model (.onnx / .zip)": "選擇 MI-GAN 512 AI 智慧消除模型 (.onnx / .zip)"
 }

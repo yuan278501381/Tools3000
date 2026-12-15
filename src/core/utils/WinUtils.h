@@ -95,10 +95,10 @@ public:
     /// 进程级工作集修剪。仅允许在真正的冷路径调用（插件停用、长截图管线关闭、全部贴图关闭）。
     /// 支持原子时间戳节流（2000ms 内至多修剪一次）以消除高频快照 I/O 抖动。
     /// force=true 仅绕过 2000ms 节流；allowHddEviction=true 方允许在机械硬盘上执行 pagefile 驱逐。
-    /// 级联仅修剪 msedgewebview2 等渲染管线，严格排除全盘搜索服务常驻进程。
+    /// 级联仅修剪原生 GPUI 渲染宿主子进程，严格排除全盘搜索服务常驻进程。
     static bool trimWorkingSet(bool force = false, bool allowHddEviction = false);
 
-    /// 判定指定进程是否在工作集修剪白名单内（仅 msedgewebview2.exe 等渲染管线，严格排除 Tools3000_Service/Tools3000_Service）
+    /// 判定指定进程是否在工作集修剪白名单内（仅 Tools3000_GpuiHost.exe 等原生 UI 宿主子进程，严格排除 Tools3000_Service.exe）
     static bool shouldTrimProcess(std::wstring_view exeName);
 
     /// 测试辅助：重置工作集修剪节流时间戳
@@ -567,7 +567,7 @@ public:
         LPARAM lParam,
         LRESULT& outResult) noexcept;
 
-    /// 为任意 Win32 / WebView2 宿主窗口赋予跨平台通用圆角 (全兼容 Windows 10/11/Server 2019/2022/2025)
+    /// 为任意 Win32 原生宿主窗口赋予跨平台通用圆角 (全兼容 Windows 10/11/Server 2019/2022/2025)
     static void applyUniversalRoundedCorners(HWND hwnd, int width, int height, int radius = 12);
 
     /// 为指定窗口显式绑定 Application User Model ID (AUMID)

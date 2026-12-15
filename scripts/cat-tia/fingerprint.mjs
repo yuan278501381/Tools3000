@@ -3,8 +3,8 @@
  *
  * 核心能力:
  *   1. 文件级 (mtimeMs, size) 二级哈希内存/磁盘缓存，千级文件集合 <40ms 完成指纹归约；
- *   2. 版本无关内容规范化 (Version-Invariant Normalization)：自动剥离 Cargo.toml / Cargo.lock /
- *      package.json / package-lock.json 中的项目自身版本号字段，使纯版本号升级零业务缓存失效；
+ *   2. 版本无关内容规范化 (Version-Invariant Normalization)：自动剥离 Cargo.toml / Cargo.lock
+ *      中的项目自身版本号字段，使纯版本号升级零业务缓存失效；
  *   3. 工具链与运行环境指纹 (Environment Key)：自动绑定 Node/Cargo/MSVC/Arch/Config/OCR 模型清单，
  *      任何工具链或运行环境升级自动失效旧凭证，杜绝假绿灯。
  */
@@ -49,39 +49,7 @@ export function normalizeContentForFingerprint(posixRelPath, rawBuffer, { versio
   }
   const lower = posixRelPath.toLowerCase();
 
-  // 1. ui/package.json: 仅剥离顶层首个 "version" 字段
-  if (lower === 'ui/package.json') {
-    const raw = rawBuffer.toString('utf8');
-    const m = raw.match(/"version"\s*:\s*"[^"]+"/);
-    if (m && m.index !== undefined) {
-      const normalized = raw.slice(0, m.index) + '"version": "__SELF__"' + raw.slice(m.index + m[0].length);
-      return Buffer.from(normalized, 'utf8');
-    }
-    return rawBuffer;
-  }
-
-  // 2. ui/package-lock.json: 仅剥离顶层与 packages[""] 的前两个根 "version" 字段
-  if (lower === 'ui/package-lock.json') {
-    const raw = rawBuffer.toString('utf8');
-    const rx = /^(\s{2,6}"version"\s*:\s*")[^"]+(")/gm;
-    let out = raw;
-    const matches = [];
-    let m;
-    while ((m = rx.exec(raw)) !== null) {
-      if (m.index < 600 && matches.length < 2) {
-        matches.push(m);
-      } else {
-        break;
-      }
-    }
-    for (let i = matches.length - 1; i >= 0; i--) {
-      const item = matches[i];
-      out = out.slice(0, item.index) + item[1] + '__SELF__' + item[2] + out.slice(item.index + item[0].length);
-    }
-    return Buffer.from(out, 'utf8');
-  }
-
-  // 3. src/**/Cargo.toml: 仅剥离 [package] 区块中的主包 version
+  // 1. src/**/Cargo.toml: 仅剥离 [package] 区块中的主包 version
   if (lower.endsWith('/cargo.toml') || lower === 'cargo.toml') {
     const raw = rawBuffer.toString('utf8');
     const normalized = raw.replace(
@@ -91,7 +59,7 @@ export function normalizeContentForFingerprint(posixRelPath, rawBuffer, { versio
     return Buffer.from(normalized, 'utf8');
   }
 
-  // 4. src/**/Cargo.lock: 仅剥离自有 tools3000_* 主包条目中的 version
+  // 2. src/**/Cargo.lock: 仅剥离自有 tools3000_* 主包条目中的 version
   if (lower.endsWith('/cargo.lock') || lower === 'cargo.lock') {
     const raw = rawBuffer.toString('utf8');
     const normalized = raw.replace(

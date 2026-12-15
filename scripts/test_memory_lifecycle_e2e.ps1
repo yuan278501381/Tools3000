@@ -3,7 +3,7 @@
 # -----------------------------------------------------------------------------
 # 验证项:
 #   [1/5] 冷启动隔离静默基线 + /DELAYLOAD 14 个重型多媒体/AI DLL 零预载门禁
-#   [2/5] 隐藏态 WebView2 (Tray/Search) 挂起零 CPU 门禁（5 秒窗口增量采样）
+#   [2/5] 静置态 GPUI 原生宿主 (Tools3000_GpuiHost) 低 CPU 门禁（6 秒窗口增量采样）
 #   [3/5] 文件搜索 & 文档内容全文搜索跨进程 E2E (含 DEMAND_START + 服务内存观测)
 #   [4/5] 截图 + 标注 + 贴图 + 录屏 + 演播室 E2E (同步验证 /DELAYLOAD 按需加载无损)
 #   [5/5] 全局鼠标手势套件 E2E (验证全功能 0 回退)
@@ -85,33 +85,33 @@ try {
     }
     Write-Host ("[OK] 冷启动 /DELAYLOAD 门禁通过：已检测 {0} 个重型多媒体/AI DLL，0 违规预载（主进程总模块数={1}）" -f $modCheck.checkedDeferredDllCount, $modCheck.totalLoadedModules) -ForegroundColor Green
 
-    Write-Host "`n[2/5] 采样 6 秒隐藏态 WebView2 渲染器 CPU 增量..." -ForegroundColor Yellow
+    Write-Host "`n[2/5] 采样 6 秒静置态 GPUI 宿主 (Tools3000_GpuiHost) CPU 增量..." -ForegroundColor Yellow
     Start-Sleep -Seconds 6
     $snap2Raw = & pwsh -NoProfile -ExecutionPolicy Bypass -File $BaselineScript -Action SnapshotProcessTree -TargetPid $proc.Id
     $snap2 = $snap2Raw | ConvertFrom-Json
 
     $cpuBefore = @{}
     foreach ($p in $snap1.processes) { $cpuBefore[[int]$p.pid] = [double]$p.cpuSec }
-    $rendererDeltas = @()
+    $gpuiHostDeltas = @()
     foreach ($p in $snap2.processes) {
-        if ($p.role -eq 'wv2:renderer') {
+        if ($p.role -eq 'gpui-host') {
             $prevCpu = if ($cpuBefore.ContainsKey([int]$p.pid)) { $cpuBefore[[int]$p.pid] } else { 0.0 }
             $delta = [math]::Round([double]$p.cpuSec - $prevCpu, 3)
-            $rendererDeltas += [pscustomobject]@{ pid = $p.pid; deltaCpuSec = $delta; workingSetMB = $p.workingSetMB; privateMB = $p.privateMB }
-            Write-Host ("  - Hidden wv2:renderer PID={0}: 6s CPU delta={1:N3}s, WS={2:N2} MB, Private={3:N2} MB" -f $p.pid, $delta, $p.workingSetMB, $p.privateMB)
+            $gpuiHostDeltas += [pscustomobject]@{ pid = $p.pid; deltaCpuSec = $delta; workingSetMB = $p.workingSetMB; privateMB = $p.privateMB }
+            Write-Host ("  - Idle gpui-host PID={0}: 6s CPU delta={1:N3}s, WS={2:N2} MB, Private={3:N2} MB" -f $p.pid, $delta, $p.workingSetMB, $p.privateMB)
         }
     }
-    $maxRendererDelta = if ($rendererDeltas.Count -gt 0) { ($rendererDeltas | Measure-Object deltaCpuSec -Maximum).Maximum } else { 0.0 }
+    $maxGpuiDelta = if ($gpuiHostDeltas.Count -gt 0) { ($gpuiHostDeltas | Measure-Object deltaCpuSec -Maximum).Maximum } else { 0.0 }
     $report.hiddenCpuCheck = [pscustomobject]@{
         windowSec = 6
-        rendererCount = $rendererDeltas.Count
-        maxDeltaCpuSec = $maxRendererDelta
-        renderers = $rendererDeltas
+        gpuiHostCount = $gpuiHostDeltas.Count
+        maxDeltaCpuSec = $maxGpuiDelta
+        gpuiHosts = $gpuiHostDeltas
     }
-    if ($maxRendererDelta -gt 0.5) {
-        throw "[ERROR] 隐藏态 WebView2 renderer 在 6 秒内消耗 CPU ${maxRendererDelta}s (>0.5s)，挂起或动画暂停未生效！"
+    if ($maxGpuiDelta -gt 0.5) {
+        throw "[ERROR] 静置态 GPUI 宿主在 6 秒内消耗 CPU ${maxGpuiDelta}s (>0.5s)，闲置休眠或渲染暂停未生效！"
     }
-    Write-Host ("[OK] 隐藏态 WebView2 零 CPU 门禁通过：最大单 renderer 6s 增量 = {0:N3}s (阈值 <= 0.500s)" -f $maxRendererDelta) -ForegroundColor Green
+    Write-Host ("[OK] 静置态 GPUI 宿主零空转 CPU 门禁通过：最大单进程 6s 增量 = {0:N3}s (阈值 <= 0.500s)" -f $maxGpuiDelta) -ForegroundColor Green
 }
 finally {
     if ($proc -and -not $proc.HasExited) {

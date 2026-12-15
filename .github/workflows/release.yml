@@ -60,8 +60,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: 'ui/package-lock.json'
 
       - name: Setup Rust Stable Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -82,6 +80,8 @@ jobs:
             src/clipboard/rust_clipboard
             src/clipboard_ui
             src/service/rust_content
+            src/ui_shared
+            src/ui_gpui
             src/viewer
             src/window_kit
 
@@ -285,7 +285,7 @@ jobs:
           "allow_upload=true" >> $env:GITHUB_OUTPUT
           "notes_file=$NotesFile" >> $env:GITHUB_OUTPUT
 
-      - name: Build Frontend, C++ Core, Rust Modules & Stage deploy_dist (Pre-Installer)
+      - name: Build Native C++ Core, Rust GPUI & Tools, and Stage deploy_dist (Pre-Installer)
         shell: pwsh
         run: |
           $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $env:RUNNER_TEMP "vcpkg-archives"
@@ -306,6 +306,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $Manifests = @(
+            "src\ui_shared\Cargo.toml",
+            "src\ui_gpui\Cargo.toml",
             "src\window_kit\Cargo.toml",
             "src\clipboard_ui\Cargo.toml",
             "src\viewer\Cargo.toml",
@@ -319,7 +321,7 @@ jobs:
             cargo test --manifest-path $m
             if ($LASTEXITCODE -ne 0) { throw "Rust unit tests failed for $m (exit=$LASTEXITCODE)" }
           }
-          Write-Host "[OK] All 7 Rust workspace test suites passed." -ForegroundColor Green
+          Write-Host "[OK] All 9 Rust workspace test suites passed." -ForegroundColor Green
 
       - name: Run C++ Native Unit Tests (x64 Runner)
         if: env.TARGET_ARCH == 'x64'
@@ -419,6 +421,7 @@ jobs:
             "Tools3000_Service.exe",
             "Tools3000_Picasa_Viewer.exe",
             "Tools3000_WindowKit.exe",
+            "Tools3000_GpuiHost.exe",
             "Tools3000_ClipboardUi.dll",
             "tools3000-cli.exe",
             "Tools3000Core.dll"
@@ -587,6 +590,7 @@ jobs:
             "deploy_dist\Tools3000_Service.exe",
             "deploy_dist\Tools3000_Picasa_Viewer.exe",
             "deploy_dist\Tools3000_WindowKit.exe",
+            "deploy_dist\Tools3000_GpuiHost.exe",
             "deploy_dist\Tools3000_ClipboardUi.dll",
             "deploy_dist\tools3000-cli.exe",
             "deploy_dist\Tools3000Core.dll",

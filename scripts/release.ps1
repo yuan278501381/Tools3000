@@ -25,7 +25,7 @@ param(
     [switch]$KeepSourceBranch = $false,      # 保留已合并的源专题分支（默认按 Trunk-Based 规范发版后自动清理）
     [switch]$LocalOnly = $false,             # 仅本地演练发版 (不推送到远端 Git，不发布 GitHub Release)
     [switch]$SkipGitHubPublish = $false,     # 推送 Git 标签但跳过 GitHub Release 网页发布
-    [switch]$CleanBuild = $false,            # 强制清理 build/、重新 npm ci 并清空第三方 DLL 签名缓存执行全量冷编译
+    [switch]$CleanBuild = $false,            # 强制清理 build/ 并清空第三方 DLL 签名缓存执行全量冷编译
     [switch]$NoTestCache = $false,           # 强制忽略 CAT-TIA 测试通过凭证，执行全量冷复验
     [switch]$PreRelease = $false,            # 发布 GitHub Pre-release 测试版（不合入 main、不更新 Scoop/Winget 与官网稳定直链、不标 latest）
     [ValidateSet("alpha", "beta", "rc")]
@@ -167,7 +167,7 @@ if ($Promote) {
     }
 } else {
 # 1.5 Stage A (Verify-Before-Bump): 在修改 VERSION 与污染 Git 历史之前先完成前置业务验证并签发版本无关凭证
-#     -CleanBuild 时跳过 Stage A（交由 Stage B deploy.ps1 -CleanBuild 执行 npm ci 后一次性全量冷跑）；
+#     -CleanBuild 时跳过 Stage A（交由 Stage B deploy.ps1 -CleanBuild 执行一次性全量冷跑）；
 #     -NoTestCache 时先清空历史旧凭证再执行 Stage A，使 Stage B 精准复用 Stage A 刚签发的新鲜凭证，全链路每个单元严格只跑 1 次！
 $CatTiaEngine = Join-Path $ScriptDir "scripts\cat-tia\engine.mjs"
 $StageAPrunedCache = $false
@@ -179,7 +179,7 @@ if (-not $CleanBuild -and (Test-Path -LiteralPath $CatTiaEngine -PathType Leaf) 
         $StageAPrunedCache = $true
     }
     Write-Host "[STAGE-A] 执行发版前置业务验证 (Verify-Before-Bump · CAT-TIA 凭证复用与签发)..." -ForegroundColor Cyan
-    $StageAScope = "rust,ui,gates"
+    $StageAScope = "rust,gates"
     $StageAArgs = @(
         $CatTiaEngine,
         "--root", $ScriptDir,
@@ -387,7 +387,7 @@ if (-not (Test-Path $NotesFile)) {
     Write-Host "[INFO] 使用已存在的 Release Notes: $NotesFile" -ForegroundColor Cyan
 }
 
-# 4. 更新 VERSION 单一事实源，并幂等同步更新前端与 Rust Picasa 看图器版本元数据（内容未变则不重写，保护增量构建时间戳）
+# 4. 更新 VERSION 单一事实源，并幂等同步更新 Rust 原生模块版本元数据（内容未变则不重写，保护增量构建时间戳）
 if ($CurrentVersion -ne $TargetVersion) {
     Set-Content -Path $VersionFile -Value $TargetVersion -NoNewline -Encoding utf8
 }
@@ -407,43 +407,6 @@ function Write-TextIfChanged {
     param([string]$Path, [string]$Original, [string]$Updated, [System.Text.Encoding]$Encoding)
     if ($Updated -cne $Original) {
         [System.IO.File]::WriteAllText($Path, $Updated, $Encoding)
-    }
-}
-
-$UiPackageJsonPath = Join-Path $ScriptDir "ui\package.json"
-if (Test-Path -LiteralPath $UiPackageJsonPath) {
-    $pkgRaw = [System.IO.File]::ReadAllText($UiPackageJsonPath, [System.Text.Encoding]::UTF8)
-    # 仅替换顶层第一个 "version" 字段
-    $firstMatch = [regex]::Match($pkgRaw, '"version"\s*:\s*"[^"]+"')
-    if ($firstMatch.Success) {
-        $pkgUpdated = $pkgRaw.Substring(0, $firstMatch.Index) + "`"version`": `"$TargetVersion`"" + $pkgRaw.Substring($firstMatch.Index + $firstMatch.Length)
-        Write-TextIfChanged -Path $UiPackageJsonPath -Original $pkgRaw -Updated $pkgUpdated -Encoding $Utf8NoBom
-        Write-Host "[OK] ui/package.json version 已同步为: $TargetVersion" -ForegroundColor Green
-    }
-}
-
-$UiPackageLockPath = Join-Path $ScriptDir "ui\package-lock.json"
-if (Test-Path -LiteralPath $UiPackageLockPath) {
-    $lockRaw = [System.IO.File]::ReadAllText($UiPackageLockPath, [System.Text.Encoding]::UTF8)
-    $null = $lockRaw | ConvertFrom-Json -AsHashtable
-    $lockUpdated = $lockRaw
-    # 精准替换顶层与 packages[""] 下的两个根版本号，零扰动保留原始缩进格式
-    $lockMatches = [regex]::Matches($lockRaw, '(?m)^(\s{2,6}"version"\s*:\s*")[^"]+(")')
-    if ($lockMatches.Count -ge 1) {
-        $indicesToReplace = @()
-        for ($mi = 0; $mi -lt [Math]::Min(2, $lockMatches.Count); $mi++) {
-            $m = $lockMatches[$mi]
-            if ($m.Index -lt 600) {
-                $indicesToReplace += $m
-            }
-        }
-        for ($ri = $indicesToReplace.Count - 1; $ri -ge 0; $ri--) {
-            $m = $indicesToReplace[$ri]
-            $replacement = $m.Groups[1].Value + $TargetVersion + $m.Groups[2].Value
-            $lockUpdated = $lockUpdated.Substring(0, $m.Index) + $replacement + $lockUpdated.Substring($m.Index + $m.Length)
-        }
-        Write-TextIfChanged -Path $UiPackageLockPath -Original $lockRaw -Updated $lockUpdated -Encoding $Utf8NoBom
-        Write-Host "[OK] ui/package-lock.json 顶层 version 已同步为: $TargetVersion" -ForegroundColor Green
     }
 }
 
@@ -611,8 +574,8 @@ if (-not $IsPreRelease -and (Test-Path -LiteralPath $SiteIndexPath)) {
 }
 
 # 4.5 同步生成离线分页更新日志数据分块（纳入本次新版本 Release Notes）
-$ChangelogGenScript = Join-Path $ScriptDir "ui\scripts\generate-changelog-bundle.mjs"
-$ChangelogBundlePath = Join-Path $ScriptDir "ui\src\generated\changelogData.json"
+$ChangelogGenScript = Join-Path $ScriptDir "scripts\generate-changelog-bundle.mjs"
+$ChangelogBundlePath = Join-Path $ScriptDir "resources\generated\changelogData.json"
 if (Test-Path -LiteralPath $ChangelogGenScript) {
     & node $ChangelogGenScript
     if ($LASTEXITCODE -ne 0) { throw "生成离线更新日志分块失败！" }
@@ -621,11 +584,9 @@ if (Test-Path -LiteralPath $ChangelogGenScript) {
 
 # 5. 提交版本升级 commit
 $FilesToStage = @("VERSION", "docs/RELEASE_NOTES_$TargetTag.md")
-if (Test-Path -LiteralPath $ChangelogBundlePath) { $FilesToStage += "ui/src/generated/changelogData.json" }
+if (Test-Path -LiteralPath $ChangelogBundlePath) { $FilesToStage += "resources/generated/changelogData.json" }
 if (Test-Path -LiteralPath (Join-Path $ScriptDir "CHANGELOG.md")) { $FilesToStage += "CHANGELOG.md" }
 if (Test-Path -LiteralPath $SiteIndexPath) { $FilesToStage += "docs/site/index.html" }
-if (Test-Path -LiteralPath $UiPackageJsonPath) { $FilesToStage += "ui/package.json" }
-if (Test-Path -LiteralPath $UiPackageLockPath) { $FilesToStage += "ui/package-lock.json" }
 if (Test-Path -LiteralPath $ViewerCargoTomlPath) { $FilesToStage += "src/viewer/Cargo.toml" }
 if (Test-Path -LiteralPath $ViewerCargoLockPath) { $FilesToStage += "src/viewer/Cargo.lock" }
 if (Test-Path -LiteralPath $ViewerRcPath) { $FilesToStage += "src/viewer/viewer.rc" }
@@ -642,7 +603,7 @@ if ($LASTEXITCODE -ne 0) { throw "暂存版本与发布说明失败！" }
 $HasStaged = @(git diff --cached --name-only)
 if ($LASTEXITCODE -ne 0) { throw "无法检查待提交的发布文件！" }
 if ($HasStaged.Count -gt 0) {
-    git commit -m "chore(release): 升级项目版本至 $TargetTag 并同步官方发布日志与版本元数据`n`n[业务角度]`n- 发布 Tools3000 $TargetTag 官方正式版；`n- 同步生成以用户体感与痛点解决为视角的官方 Release Notes。`n`n[技术角度]`n- 升级唯一事实源 VERSION、前端包元数据及 Rust Picasa 看图器版本资源至 $TargetVersion；`n- 准备主分支本地权威签名发布与资产打包。"
+    git commit -m "chore(release): 升级项目版本至 $TargetTag 并同步官方发布日志与版本元数据`n`n[业务角度]`n- 发布 Tools3000 $TargetTag 官方正式版；`n- 同步生成以用户体感与痛点解决为视角的官方 Release Notes。`n`n[技术角度]`n- 升级唯一事实源 VERSION 及 Rust 原生模块版本资源至 $TargetVersion；`n- 准备主分支本地权威签名发布与资产打包。"
     if ($LASTEXITCODE -ne 0) { throw "提交版本元数据失败！" }
     Write-Host "[OK] 版本元数据已在当前分支提交" -ForegroundColor Green
 }
@@ -697,7 +658,7 @@ if ($StageOnly) {
 
 # 7. 清理旧产物并执行本地并行编译构建与生命周期端到端门禁
 Write-Host "[BUILD] 执行本地构建与全量生命周期测试门禁 (CleanBuild=$CleanBuild)..." -ForegroundColor Cyan
-foreach ($ArtifactDirectory in @("Output", "deploy_dist", "ui\dist", "release_assets")) {
+foreach ($ArtifactDirectory in @("Output", "deploy_dist", "release_assets")) {
     Remove-ProjectArtifactDirectorySafely -ProjectRoot $ScriptDir -RelativePath $ArtifactDirectory
 }
 

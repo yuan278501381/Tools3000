@@ -11,8 +11,8 @@
 
 ## Verification Checklist / 自检清单
 
-- [ ] Frontend & static gates pass (`cd ui && npm run lint && npx tsc -b && npm test`)
-- [ ] All 8 UI locale files (`en`, `zh`, `zh-TW`, `ja`, `ko`, `ru`, `pt-BR`, `es`) are updated in lockstep if UI text changed
+- [ ] Repository-wide static gates & version check pass (`node scripts/gates/run-static-gates.mjs` and `pwsh -NoProfile -File ./scripts/verify-version.ps1`)
+- [ ] All 16 UI locale files under `i18n/locales/` are updated in lockstep if UI text changed
 - [ ] Native C++ / Rust unit tests added or updated for core logic changes
 - [ ] Compatible with both `x64` and `ARM64` Windows builds and non-ASCII Unicode paths
 - [ ] Zero native Unicode emojis in UI code, logs, and commit messages

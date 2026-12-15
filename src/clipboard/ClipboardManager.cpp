@@ -490,7 +490,7 @@ bool probePngDimensions(const std::vector<uint8_t>& pngBytes, uint32_t& outW, ui
     return outW > 0 && outH > 0;
 }
 
-/// 为高清大图生成轻量 JPEG 列表缩略图（长边 <= maxEdgePx，质量 0.80），避免 WebView2 列表解码多张 4K PNG 导致内存飙升
+/// 为高清大图生成轻量 JPEG 列表缩略图（长边 <= maxEdgePx，质量 0.80），避免列表解码多张 4K PNG 导致内存飙升
 bool encodePngToThumbnailJpeg(
     const std::vector<uint8_t>& pngBytes,
     uint32_t maxEdgePx,
@@ -2364,7 +2364,6 @@ bool ClipboardManager::isTransientInternalOverlayClass(std::wstring_view classNa
            className == L"Tools3000_Spotlight" ||
            className == L"Tools3000_SpotlightOverlay" ||
            className == L"Tools3000_RecordingIndicator" ||
-           className == L"Tools3000_TrayWindow" ||
            className == L"Tools3000_GestureOverlay" ||
            className == L"Tools3000_GestureTrail" ||
            className == L"Tools3000_Keycast" ||
@@ -2378,7 +2377,6 @@ bool ClipboardManager::isTransientInternalOverlayClass(std::wstring_view classNa
            className == L"Tools3000_PinContextMenuSub" ||
            className == L"Tools3000_RadialMenu" ||
            className == L"Tools3000_QuickLook" ||
-           className == L"Tools3000_QuickLookWindow" ||
            className == L"Tools3000_ScrollCapture" ||
            className == L"Tools3000_ClipboardWindow" ||
            className == L"Tools3000_PasteQueueOverlay" ||
@@ -3367,7 +3365,7 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
         constexpr DWORD kMaxForegroundWaitMs = 220;
         constexpr DWORD kPostFocusSettleMs = 25;
         constexpr DWORD kNoActivateSettleMs = 15;
-        constexpr DWORD kSameProcessWebViewSettleMs = 35;
+        constexpr DWORD kSameProcessSettleMs = 35;
 
         bool targetActive = alreadyActiveAtTarget;
         if (alreadyActiveAtTarget) {
@@ -3404,8 +3402,8 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
                 }
             }
 
-            // 3. 前台到位后留出稳定缓冲，让 WebView2 / 目标输入控件完成焦点与光标落位
-            Sleep(sameProcess ? kSameProcessWebViewSettleMs : kPostFocusSettleMs);
+            // 3. 前台到位后留出稳定缓冲，让目标输入控件完成焦点与光标落位
+            Sleep(sameProcess ? kSameProcessSettleMs : kPostFocusSettleMs);
         }
 
         // 安全守卫：若等待期间用户已瞬间重新呼出剪贴板，或前台依然停留在剪贴板窗自身，

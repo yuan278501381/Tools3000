@@ -1397,5 +1397,10 @@
   "Workspaces": "Ruang Kerja",
   "Yellow Sticky Note": "Catatan Tempel Kuning",
   "Zoom %.2fx": "Zoom %.2fx",
-  "Zoom Frame %.1fx": "Bingkai Zoom %.1fx"
+  "Zoom Frame %.1fx": "Bingkai Zoom %.1fx",
+  "Show Shadow": "Tampilkan bayangan",
+  "Select folder containing offline OCR models": "Pilih folder yang berisi model OCR luring",
+  "Select offline OCR model files (.onnx / .zip)": "Pilih file model OCR luring (.onnx / .zip)",
+  "Select folder containing AI inpaint model": "Pilih folder yang berisi model penghapus AI",
+  "Select MI-GAN 512 AI inpaint model (.onnx / .zip)": "Pilih model penghapus AI MI-GAN 512 (.onnx / .zip)"
 }

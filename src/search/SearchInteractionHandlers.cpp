@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <algorithm>
+#include <atomic>
 #include <cwctype>
 #include <filesystem>
 #include <string>
@@ -124,16 +125,11 @@ json executeWhitelistedSystemCommandResponse(const std::string& commandId, bool 
     return {{"success", ok}};
 }
 
-HWND currentProcessSearchWindow() {
-    const DWORD currentProcessId = GetCurrentProcessId();
-    HWND after = nullptr;
-    while ((after = FindWindowExW(
-                nullptr, after, L"Tools3000_SearchWindow", nullptr)) != nullptr) {
-        DWORD ownerProcessId = 0;
-        GetWindowThreadProcessId(after, &ownerProcessId);
-        if (ownerProcessId == currentProcessId) return after;
-    }
-    return nullptr;
+std::atomic<bool> g_searchWindowPinned{false};
+
+HWND activeGpuiSearchWindow() noexcept {
+    HWND hwnd = FindWindowW(nullptr, L"Tools3000 搜索");
+    return (hwnd && IsWindow(hwnd)) ? hwnd : nullptr;
 }
 
 }  // namespace
@@ -293,9 +289,8 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
     });
 
     bridge.registerHandler("search.startDrag", [](const json&) -> json {
-        const HWND hwnd = currentProcessSearchWindow();
+        const HWND hwnd = activeGpuiSearchWindow();
         if (hwnd && IsWindow(hwnd)) {
-            // 原生 WS_OVERLAPPEDWINDOW 通过 WM_SYSCOMMAND(0xF012) 同时支持浮窗拖动与最大化态 Aero Tear-Off 脱离还原
             ReleaseCapture();
             PostMessageW(hwnd, WM_SYSCOMMAND, 0xF012, 0);
         }
@@ -303,9 +298,8 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
     });
     bridge.registerHandler("search.startResize", [](const json& params) -> json {
         const std::string edge = params.value("edge", params.value("direction", "bottom_right"));
-        const HWND hwnd = currentProcessSearchWindow();
-        if (hwnd && IsWindow(hwnd) && !IsZoomed(hwnd) &&
-            GetPropW(hwnd, L"Tools3000_SearchMaximized") == nullptr) {
+        const HWND hwnd = activeGpuiSearchWindow();
+        if (hwnd && IsWindow(hwnd) && !IsZoomed(hwnd)) {
             SetForegroundWindow(hwnd);
             ReleaseCapture();
             WPARAM scSizeParam = 0;
@@ -335,11 +329,6 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
         config.set<int>("/search/windowHeight", 520);
         config.set<int>("/search/windowX", -99999);
         config.set<int>("/search/windowY", -99999);
-        const HWND hwnd = currentProcessSearchWindow();
-        if (hwnd && IsWindow(hwnd)) {
-            RemovePropW(hwnd, L"Tools3000_SearchMaximized");
-            PostMessageW(hwnd, WM_DISPLAYCHANGE, 0, 0);
-        }
         return {{"success", true}, {"maximized", false}};
     });
     const auto applySearchWindowSize = [](const json& params, bool defaultCenter) -> json {
@@ -359,11 +348,6 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
         if (center) {
             config.set<int>("/search/windowX", -99999);
             config.set<int>("/search/windowY", -99999);
-        }
-        const HWND hwnd = currentProcessSearchWindow();
-        if (hwnd && IsWindow(hwnd)) {
-            RemovePropW(hwnd, L"Tools3000_SearchMaximized");
-            PostMessageW(hwnd, WM_DISPLAYCHANGE, 0, 0);
         }
         return {{"success", true}, {"width", baseWidth}, {"height", baseHeight}, {"maximized", false}};
     };
@@ -387,26 +371,13 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
     if (!bridge.hasHandler("search.getMaximized")) {
         bridge.registerHandler("search.getMaximized", [](const json&) -> json {
             auto& config = tools3000::core::ConfigManager::instance();
-            const HWND hwnd = currentProcessSearchWindow();
-            const bool maximized = (hwnd && IsWindow(hwnd))
-                ? (GetPropW(hwnd, L"Tools3000_SearchMaximized") != nullptr)
-                : config.get<bool>("/search/windowMaximized", false);
-            return {{"success", true}, {"maximized", maximized}};
+            return {{"success", true}, {"maximized", config.get<bool>("/search/windowMaximized", false)}};
         });
     }
     if (!bridge.hasHandler("search.setMaximized")) {
         bridge.registerHandler("search.setMaximized", [](const json& params) -> json {
             const bool maximized = params.value("maximized", false);
             tools3000::core::ConfigManager::instance().set<bool>("/search/windowMaximized", maximized);
-            const HWND hwnd = currentProcessSearchWindow();
-            if (hwnd && IsWindow(hwnd)) {
-                if (maximized) {
-                    SetPropW(hwnd, L"Tools3000_SearchMaximized", reinterpret_cast<HANDLE>(1));
-                } else {
-                    RemovePropW(hwnd, L"Tools3000_SearchMaximized");
-                }
-                PostMessageW(hwnd, WM_DISPLAYCHANGE, 0, 0);
-            }
             return {{"success", true}, {"maximized", maximized}};
         });
     }
@@ -415,41 +386,24 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
             auto& config = tools3000::core::ConfigManager::instance();
             const bool next = !config.get<bool>("/search/windowMaximized", false);
             config.set<bool>("/search/windowMaximized", next);
-            const HWND hwnd = currentProcessSearchWindow();
-            if (hwnd && IsWindow(hwnd)) {
-                if (next) {
-                    SetPropW(hwnd, L"Tools3000_SearchMaximized", reinterpret_cast<HANDLE>(1));
-                } else {
-                    RemovePropW(hwnd, L"Tools3000_SearchMaximized");
-                }
-                PostMessageW(hwnd, WM_DISPLAYCHANGE, 0, 0);
-            }
             return {{"success", true}, {"maximized", next}};
         });
     }
     bridge.registerHandler("search.setPinned", [](const json& params) -> json {
         const bool pinned = params.value("pinned", false);
-        const HWND hwnd = currentProcessSearchWindow();
+        g_searchWindowPinned.store(pinned, std::memory_order_release);
+        const HWND hwnd = activeGpuiSearchWindow();
         if (hwnd && IsWindow(hwnd)) {
             tools3000::core::MainThreadDispatcher::instance().post([hwnd, pinned]() {
                 if (!IsWindow(hwnd)) return;
-                if (pinned) {
-                    SetPropW(hwnd, L"Tools3000_SearchPinned", reinterpret_cast<HANDLE>(1));
-                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                } else {
-                    RemovePropW(hwnd, L"Tools3000_SearchPinned");
-                    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
-                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                }
+                SetWindowPos(hwnd, pinned ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             });
         }
         return {{"success", true}, {"pinned", pinned}};
     });
     bridge.registerHandler("search.isPinned", [](const json&) -> json {
-        const HWND hwnd = currentProcessSearchWindow();
-        return {{"pinned", hwnd && IsWindow(hwnd) &&
-                           GetPropW(hwnd, L"Tools3000_SearchPinned") != nullptr}};
+        return {{"pinned", g_searchWindowPinned.load(std::memory_order_acquire)}};
     });
 }
 

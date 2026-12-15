@@ -5,8 +5,6 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Triplet,
     [Parameter(Mandatory = $true)]
-    [string]$UiDir,
-    [Parameter(Mandatory = $true)]
     [string]$OutputDirectory,
     [Parameter(Mandatory = $true)]
     [string]$ProjectVersion
@@ -15,10 +13,8 @@ param(
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $StatusFile = Join-Path $VcpkgInstalledDir "vcpkg\status"
-$LockFile = Join-Path $UiDir "package-lock.json"
 $DependencyMetadataFile = Join-Path $ProjectRoot "third_party\dependency-metadata.json"
 if (-not (Test-Path -LiteralPath $StatusFile)) { throw "缺少 vcpkg 状态文件: $StatusFile" }
-if (-not (Test-Path -LiteralPath $LockFile)) { throw "缺少 npm 锁文件: $LockFile" }
 if (-not (Test-Path -LiteralPath $DependencyMetadataFile)) {
     throw "缺少仓库内第三方依赖元数据: $DependencyMetadataFile"
 }
@@ -31,7 +27,7 @@ New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
 $Notice = [System.Text.StringBuilder]::new()
 [void]$Notice.AppendLine("Tools3000 Third-Party Notices")
-[void]$Notice.AppendLine("Generated from the exact vcpkg triplet, npm lockfile, and Cargo.lock used for this build.")
+[void]$Notice.AppendLine("Generated from the exact vcpkg triplet and Cargo.lock manifests used for this build.")
 [void]$Notice.AppendLine()
 $Packages = [System.Collections.Generic.List[object]]::new()
 $PackageKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -177,45 +173,6 @@ foreach ($Block in $StatusBlocks) {
     Add-PackageRecord -Name $Name -Version $Version -License $DeclaredLicense `
         -Source "vcpkg:$Triplet" -NoticeFiles @($CopyrightFile) `
         -DownloadLocation $DownloadLocation
-}
-
-$CMakeText = Get-Content -LiteralPath (Join-Path $ProjectRoot "CMakeLists.txt") -Raw
-if ($CMakeText -notmatch 'set\(WEBVIEW2_VERSION\s+"([^"]+)"') {
-    throw "无法从 CMakeLists.txt 读取固定的 WEBVIEW2_VERSION"
-}
-$WebViewVersion = $Matches[1]
-$WebViewPackagePath = Join-Path $ProjectRoot "packages\Microsoft.Web.WebView2.$WebViewVersion"
-if (-not (Test-Path -LiteralPath $WebViewPackagePath)) {
-    throw "缺少固定版本 WebView2 SDK 的许可材料: $WebViewPackagePath"
-}
-Add-PackageRecord -Name "Microsoft.Web.WebView2" -Version $WebViewVersion -License "BSD-3-Clause" `
-    -Source "NuGet" -DownloadLocation "https://www.nuget.org/packages/Microsoft.Web.WebView2/$WebViewVersion" `
-    -NoticeFiles @(
-        (Join-Path $WebViewPackagePath "LICENSE.txt"),
-        (Join-Path $WebViewPackagePath "NOTICE.txt")
-    )
-
-$Lock = Get-Content -LiteralPath $LockFile -Raw | ConvertFrom-Json -AsHashtable
-foreach ($Entry in ($Lock.packages.GetEnumerator() | Sort-Object Key)) {
-    if ($Entry.Key -notlike "node_modules/*" -or $Entry.Value.dev -eq $true) { continue }
-    $Name = $Entry.Key.Substring("node_modules/".Length)
-    $Version = [string]$Entry.Value.version
-    $License = [string]$Entry.Value.license
-    $ModuleDir = Join-Path $UiDir ($Entry.Key -replace '/', '\')
-    $LicenseFiles = @()
-    if (Test-Path -LiteralPath $ModuleDir) {
-        $LicenseFiles = @(Get-ChildItem -LiteralPath $ModuleDir -File | Where-Object {
-            $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)(\.|$)'
-        } | Sort-Object Name | Select-Object -ExpandProperty FullName)
-    }
-    $NpmKey = "$Name@$Version"
-    if ($LicenseFiles.Count -eq 0 -and $DependencyMetadata.npmLicenseFiles.ContainsKey($NpmKey)) {
-        $LicenseFiles = @(Resolve-RepositoryFile `
-            -RelativePath ([string]$DependencyMetadata.npmLicenseFiles[$NpmKey]))
-    }
-    Add-PackageRecord -Name $Name -Version $Version -License $License `
-        -Source "npm package-lock.json" -NoticeFiles $LicenseFiles `
-        -DownloadLocation ([string]$Entry.Value.resolved)
 }
 
 foreach ($Asset in @($DependencyMetadata.vendoredAssets)) {

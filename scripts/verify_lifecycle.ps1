@@ -4,7 +4,7 @@
 # @t3k-e2e-id: lifecycle
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 10
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Search, ui
+# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Search, gpui
 # @t3k-e2e-paths: scripts/verify_lifecycle.ps1, src/ui_gpui/gpui_host/src
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -BinDirectory {BIN_DIR} -SkipEmbeddedUnitTests
@@ -343,14 +343,14 @@ Write-Host "[OK] Tools3000 启动成功 (PID: $($proc.Id))" -ForegroundColor Gre
 $initialLogPath = Join-Path $HarnessDataRoot "logs\tools3000.log"
 Test-StartupLogCleanliness -LogPath $initialLogPath
 
-# WebView 预加载、设置页状态查询和普通应用启动都不能提前拉起重型索引进程。
+# 后台宿主预载、设置页状态查询和普通应用启动都不能提前拉起重型索引进程。
 $serviceBeforeSearch = Get-HarnessSearchServices
 if ($serviceBeforeSearch) {
     Write-Host "[ERROR] 搜索服务在用户主动唤起搜索前已经启动，违反按需加载契约！" -ForegroundColor Red
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     exit 1
 }
-Write-Host "[OK] 搜索服务保持休眠，应用/WebView 预加载未触发索引" -ForegroundColor Green
+Write-Host "[OK] 搜索服务保持休眠，应用冷启动与后台宿主预载未触发索引" -ForegroundColor Green
 
 # 先单独验证“本次从未唤起搜索”的退出路径。若 shutdown 代码
 # 误用了可自启的管道请求，这一阶段会在主进程退出后捕获到服务。
@@ -548,8 +548,7 @@ if ($SkipEmbeddedUnitTests) {
 
 # 3. 搜索窗口与索引服务按需唤醒生命周期
 Write-Host "`n── [3/5] 搜索中心与按需服务唤醒生命周期测试 ──" -ForegroundColor Yellow
-# 在 WebView 预载有充足时间完成后持续观察，避免“2 秒时没启动、
-# 稍后 NavigationCompleted 又误启动”被当成按需成功。
+# 在应用冷启动有充足稳定窗口后持续观察，避免延迟异步初始化误触发索引服务。
 for ($i = 0; $i -lt 8; $i++) {
     if (Get-HarnessSearchServices) {
         Write-Host "[ERROR] 搜索服务在用户唤起前的稳定观察窗口内自行启动！" -ForegroundColor Red
@@ -573,23 +572,14 @@ if (-not $searchService) {
     exit 1
 }
 $searchWindow = [IntPtr]::Zero
-$searchEngineKind = ""
+$searchEngineKind = "GPUI"
 for ($i = 0; $i -lt 30; $i++) {
-    # 1) 经典 WebView2 模式：主进程直接持有 Tools3000_SearchWindow
-    $wvCandidate = [LifecycleHarness]::FindByClassForProcess(
-        "Tools3000_SearchWindow", [uint32]$proc.Id)
-    if ($wvCandidate -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($wvCandidate)) {
-        $searchWindow = $wvCandidate
-        $searchEngineKind = "WebView2"
-        break
-    }
-    # 2) GPUI 0.3.0 原生宿主模式：同目录托管的 Tools3000_GpuiHost.exe 持有可见搜索窗口
+    # GPUI 0.3.0 原生宿主：同目录托管的 Tools3000_GpuiHost.exe 持有可见搜索窗口
     foreach ($gpuiHost in @(Get-HarnessGpuiHosts)) {
         $gpuiCandidate = [LifecycleHarness]::FindVisibleByTitleContainsForProcess(
             "Tools3000 搜索", [uint32]$gpuiHost.Id)
         if ($gpuiCandidate -ne [IntPtr]::Zero) {
             $searchWindow = $gpuiCandidate
-            $searchEngineKind = "GPUI"
             break
         }
     }
@@ -638,20 +628,13 @@ $settingsTriggerHwnd = [LifecycleHarness]::FindMessageWindowForProcess([uint32]$
 if ($settingsTriggerHwnd -ne [IntPtr]::Zero) {
     [void][LifecycleHarness]::PostMessageW($settingsTriggerHwnd, 0x8065, [IntPtr]::Zero, [IntPtr]::Zero)
     $settingsVisibleHwnd = [IntPtr]::Zero
-    $settingsEngineKind = ""
+    $settingsEngineKind = "GPUI"
     for ($si = 0; $si -lt 40; $si++) {
-        $wvSettings = [LifecycleHarness]::FindByClassForProcess("Tools3000_SettingsWindow", [uint32]$proc.Id)
-        if ($wvSettings -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($wvSettings)) {
-            $settingsVisibleHwnd = $wvSettings
-            $settingsEngineKind = "WebView2"
-            break
-        }
         foreach ($gpuiHost in @(Get-HarnessGpuiHosts)) {
             $gpuiSettings = [LifecycleHarness]::FindVisibleByTitleContainsForProcess(
                 "Tools3000 设置中心", [uint32]$gpuiHost.Id)
             if ($gpuiSettings -ne [IntPtr]::Zero) {
                 $settingsVisibleHwnd = $gpuiSettings
-                $settingsEngineKind = "GPUI"
                 break
             }
         }

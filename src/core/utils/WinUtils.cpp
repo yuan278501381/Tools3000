@@ -364,7 +364,7 @@ void WinUtils::compactProcessHeaps() noexcept {
     _heapmin();
 
     // 2. 仅安全紧缩默认进程堆（保证已序列化且进程全周期有效）。
-    // 严禁遍历 GetProcessHeaps() 强行 HeapCompact 第三方/系统 DLL（combase、WebView2、taskschd、输入法等）
+    // 严禁遍历 GetProcessHeaps() 强行 HeapCompact 第三方/系统 DLL（combase、taskschd、输入法等）
     // 的私有堆：部分私有堆带有 HEAP_NO_SERIALIZE 标志或正在并发 HeapDestroy，跨线程紧缩会在
     // ntdll!RtlCompactHeap 内触发 0xC0000005 访问违例（已在 Windows Server 2019 实机崩溃转储验证）。
     const HANDLE defaultHeap = GetProcessHeap();
@@ -402,9 +402,8 @@ bool WinUtils::shouldTrimProcess(std::wstring_view exeName) {
         return false;
     }
 
-    // 白名单仅修剪 WebView2 渲染管线等子进程
-    if (equalsIgnoreCase(exeName, L"msedgewebview2.exe") ||
-        equalsIgnoreCase(exeName, L"msedge.exe")) {
+    // 白名单仅修剪原生 GPUI 渲染宿主子进程
+    if (equalsIgnoreCase(exeName, L"Tools3000_GpuiHost.exe")) {
         return true;
     }
 
@@ -435,9 +434,9 @@ bool WinUtils::trimWorkingSet(bool force, bool allowHddEviction) {
         g_lastTrimTick.store(now, std::memory_order_release);
     }
 
-    // 1. 先紧缩 UCRT 与全部 Win32 进程堆；
+    // 1. 先紧缩 UCRT 与默认 Win32 进程堆；
     //    机械硬盘 (HDD) 专项保护：后台自动修剪（即使 force=true 绕过节流）默认 allowHddEviction=false，
-    //    仅做进程堆紧缩，绝不把 Tools3000.exe 与 msedgewebview2.exe 驱逐至机械盘 pagefile.sys，
+    //    仅做进程堆紧缩，绝不把 Tools3000.exe 与 GPUI 宿主进程驱逐至机械盘 pagefile.sys，
     //    彻底避免下一次呼出瞬间触发机械盘硬缺页卡顿；仅用户显式手动「立即清理内存」传入 allowHddEviction=true。
     compactProcessHeaps();
     static const bool s_systemDriveRotational = []() noexcept {
@@ -452,7 +451,7 @@ bool WinUtils::trimWorkingSet(bool force, bool allowHddEviction) {
     }
     SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 
-    // 2. 级联深度修剪所有子进程与孙子进程 (仅限 WebView2 浏览器进程及其派生的 GPU/Network/Renderer 渲染管线)
+    // 2. 级联深度修剪符合白名单的后代 UI 宿主子进程（严格排除搜索服务等重索引进程）
     const DWORD currentPid = GetCurrentProcessId();
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot != INVALID_HANDLE_VALUE) {
@@ -4557,23 +4556,13 @@ void grantForegroundPermissionForLaunch(const std::wstring& assocExeLower,
     }
 
     // Win32 前台锁绑定在当前拥有焦点窗口的 UI 线程输入状态上；若调用来自 IPC 工作线程，
-    // 同步通知 UI 主线程解锁并下调非钉住搜索窗的残留 Topmost 层级，杜绝遮挡新激活窗口。
+    // 同步通知 UI 主线程解锁前台激活权限，杜绝新激活窗口停留在后台闪烁。
     if (callerOwnedForeground &&
         MainThreadDispatcher::instance().isInitialized() &&
         !MainThreadDispatcher::instance().isOwnerThread()) {
         MainThreadDispatcher::instance().post([]() {
             LockSetForegroundWindow(LSFW_UNLOCK);
             AllowSetForegroundWindow(ASFW_ANY);
-            const HWND fg = GetForegroundWindow();
-            if (fg && IsWindow(fg)) {
-                wchar_t cls[64]{};
-                if (GetClassNameW(fg, cls, static_cast<int>(std::size(cls))) > 0 &&
-                    std::wstring_view(cls) == L"Tools3000_SearchWindow" &&
-                    GetPropW(fg, L"Tools3000_SearchPinned") == nullptr) {
-                    SetWindowPos(fg, HWND_NOTOPMOST, 0, 0, 0, 0,
-                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                }
-            }
         });
     }
 }

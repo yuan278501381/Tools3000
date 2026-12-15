@@ -11,7 +11,7 @@
 //   7. 系统托盘图标创建
 //   8. 全局快捷键注册
 //   9. 手势引擎启动
-//  10. WebView2 设置窗口（按需创建）
+//  10. GPUI 原生设置与搜索窗口（按需通过双向管道拉起）
 //  11. 消息循环
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -86,8 +86,6 @@
 #include "core/utils/SessionIsolation.h"
 #include "core/ipc/AutoStartPolicy.h"
 #include "tray/TrayIcon.h"
-#include "ui/SettingsWindow.h"
-#include "ui/SearchWindow.h"
 #include "ui/IClipboardPopupHost.h"
 #include "ui/SlintClipboardWindow.h"
 #include "ui/FileLocksmithWindow.h"
@@ -104,13 +102,11 @@
 #include "keyboard_remapper/KeyboardRemapper.h"
 #include "core/ipc/WindowKitController.h"
 #include "ui/QuickLookNavigation.h"
-#include "ui/TrayWindow.h"
 #include "ui/TodoReminderService.h"
 #include "ui/ToastOverlay.h"
 #include "ui/PasteQueueOverlay.h"
 #include "ui/CinemaZoomEngine.h"
 #include "ui/SpotlightOverlay.h"
-#include "ui/WebViewEnvironmentManager.h"
 #include "core/remote/RemoteMasterEngine.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/ActiveFolderDetector.h"
@@ -138,12 +134,11 @@ bool hasCommandLineFlag(std::wstring_view flag);
 std::optional<std::filesystem::path> commandLinePathValue(std::wstring_view prefix);
 std::optional<std::wstring> commandLineStringValue(std::wstring_view prefix);
 HWND createMessageWindow(HINSTANCE hInstance);
-void initializeSubsystems(HWND hwnd, bool preloadSettings);
+void initializeSubsystems(HWND hwnd);
 void shutdownSubsystems();
 void showSettingsWindow(const std::string& initialPage = "", const std::string& subTab = "");
 void showSearchWindowForActiveEngine(const std::string& initialQuery = "", bool allowToggleMinimize = false);
 bool openTodoWindowForView(const std::string& view = "", const std::string& taskId = "", std::string* outError = nullptr);
-void preloadSettingsWindow(HINSTANCE hInstance);
 
 // ── 全局状态 ─────────────────────────────────────────────────────────────────
 static HANDLE g_singleInstanceMutex = nullptr;
@@ -462,6 +457,47 @@ HANDLE createSingleInstanceMutex() {
     return mutex;
 }
 
+HWND findGpuiWindowByTitle(const wchar_t* title) {
+    if (!title || title[0] == L'\0') return nullptr;
+    const DWORD gpuiPid = tools3000::ui::NativeUiHostClient::gpuiInstance().hostPid();
+    HWND fallback = nullptr;
+    HWND cur = nullptr;
+    while ((cur = FindWindowExW(nullptr, cur, nullptr, title)) != nullptr) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(cur, &pid);
+        if (gpuiPid != 0 && pid == gpuiPid) {
+            return cur;
+        }
+        if (!fallback && pid != 0) {
+            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (hProc) {
+                wchar_t imgBuf[MAX_PATH]{};
+                DWORD sz = static_cast<DWORD>(std::size(imgBuf));
+                if (QueryFullProcessImageNameW(hProc, 0, imgBuf, &sz)) {
+                    const std::wstring exeName = std::filesystem::path(imgBuf).filename().wstring();
+                    if (_wcsicmp(exeName.c_str(), tools3000::ui::kGpuiHostExeName) == 0) {
+                        fallback = cur;
+                    }
+                }
+                CloseHandle(hProc);
+            }
+        }
+    }
+    return fallback;
+}
+
+HWND findGpuiSettingsWindow() {
+    return findGpuiWindowByTitle(L"Tools3000 设置中心");
+}
+
+HWND findGpuiSearchWindow() {
+    const HWND cached = tools3000::ui::QuickLookWindow::instance().gpuiSearchHwnd();
+    if (cached && IsWindow(cached)) {
+        return cached;
+    }
+    return findGpuiWindowByTitle(L"Tools3000 搜索");
+}
+
 std::wstring buildRestartParameters(bool includeWindowPos) {
     std::wstring params = L"--restart-pid=" + std::to_wstring(GetCurrentProcessId());
     if (hasCommandLineFlag(L"--silent") || hasCommandLineFlag(L"--autostart")) {
@@ -469,10 +505,10 @@ std::wstring buildRestartParameters(bool includeWindowPos) {
     }
     if (!includeWindowPos) return params;
 
-    auto& settingsWnd = tools3000::ui::SettingsWindow::instance();
-    if (settingsWnd.isVisible() && settingsWnd.hwnd() && IsWindow(settingsWnd.hwnd())) {
+    HWND settingsHwnd = findGpuiSettingsWindow();
+    if (settingsHwnd && IsWindow(settingsHwnd) && IsWindowVisible(settingsHwnd)) {
         RECT rc{};
-        if (GetWindowRect(settingsWnd.hwnd(), &rc)) {
+        if (GetWindowRect(settingsHwnd, &rc)) {
             params += L" --window-pos=" + std::to_wstring(rc.left) + L"," +
                       std::to_wstring(rc.top) + L"," +
                       std::to_wstring(rc.right - rc.left) + L"," +
@@ -533,8 +569,8 @@ bool launchUnelevatedSuccessor(bool includeWindowPos) {
     const std::wstring exePath = exePathObj.wstring();
     const std::wstring dirStr = exePathObj.parent_path().wstring();
 
-    // IPC normally arrives on the WebView UI apartment, but the bridge also
-    // supports worker-thread callers. Make the launcher correct in both cases.
+    // IPC may arrive on the main STA apartment or on a worker thread. Make the
+    // launcher correct in both cases.
     const HRESULT comResult = CoInitializeEx(
         nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     const bool uninitializeCom = SUCCEEDED(comResult);
@@ -587,7 +623,7 @@ bool launchUnelevatedSuccessor(bool includeWindowPos) {
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                     LPWSTR /*lpCmdLine*/, int /*nCmdShow*/) {
     // 独立短命重型任务 Worker 子进程模式 (--worker=file-dialog|ocr|studio-export|record-encode|media-probe)
-    // 跳过单实例互斥锁、全局钩子、托盘、WebView2 与主日志锁，由 OS 在退场后 100% 物理+虚拟双归零。
+    // 跳过单实例互斥锁、全局钩子、托盘与主日志锁，由 OS 在退场后 100% 物理+虚拟双归零。
     if (const auto workerMode = commandLineStringValue(L"--worker="); workerMode.has_value() && !workerMode->empty()) {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         if (GetPriorityClass(GetCurrentProcess()) == HIGH_PRIORITY_CLASS) {
@@ -664,7 +700,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
 
     // 独立短命零常驻 File Locksmith 文件占用解锁弹窗 (--unlock "<path>" 或 --unlock=<path>)
-    // 跳过单实例互斥锁、全局钩子、托盘与 WebView2，退出即由 OS 100% 归零全部物理与虚拟内存。
+    // 跳过单实例互斥锁、全局钩子与托盘，退出即由 OS 100% 归零全部物理与虚拟内存。
     {
         std::wstring unlockTarget;
         if (const auto inlineVal = commandLineStringValue(L"--unlock="); inlineVal.has_value() && !inlineVal->empty()) {
@@ -985,7 +1021,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                              hasCommandLineFlag(L"--autostart") ||
                              cliLaunchWorkspace.has_value() ||
                              cliPinImage.has_value();
-    initializeSubsystems(hwndMessage, false);
+    initializeSubsystems(hwndMessage);
     if (cliLaunchWorkspace.has_value() && !cliLaunchWorkspace->empty()) {
         const std::string wsIdUtf8 = tools3000::core::WinUtils::wstringToUtf8(*cliLaunchWorkspace);
         tools3000::core::MainThreadDispatcher::instance().post([wsIdUtf8]() {
@@ -1014,8 +1050,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
 
     // Dedicated benchmark commands never synthesize input into an existing
     // user session. Cold-start exits immediately after normal initialization;
-    // search-first-open owns only this freshly launched process and lets the
-    // actual SearchWindow show path publish its own hostShow metric first.
+    // search-first-open owns only this freshly launched process and records
+    // search.hostShow latency around the GPUI search host launch path.
     if (const auto output = commandLinePathValue(L"--performance-baseline-output=")) {
         const auto scenario = commandLineStringValue(L"--performance-baseline-scenario=");
         if (!scenario) {
@@ -1023,11 +1059,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             PostQuitMessage(0);
         } else if (_wcsicmp(scenario->c_str(), L"search-first-open") == 0) {
             g_performanceScenarioOutput = *output;
-            tools3000::ui::SearchWindow::instance().show(hInstance);
-            // SearchWindow::show records search.hostShow synchronously. Keep
-            // the surface visible for one short message-pump turn so its real
-            // HWND/WebView creation work is not skipped, then cleanly hide and
-            // exit the benchmark-owned host.
+            const auto showBeganAt = std::chrono::steady_clock::now();
+            showSearchWindowForActiveEngine("", false);
+            tools3000::core::PerformanceMonitor::instance().recordLatency(
+                "search.hostShow",
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - showBeganAt).count());
+            // Keep the surface visible for one short message-pump turn so real
+            // GPUI host show work completes, then cleanly hide and exit.
             SetTimer(hwndMessage, TIMER_ID_PERFORMANCE_BASELINE, 250, nullptr);
         } else {
             LOG_ERROR("Unknown performance baseline scenario: {}",
@@ -1153,7 +1192,7 @@ bool checkSingleInstance() {
     if (g_singleInstanceMutex) {
         // The mutex, rather than an arbitrary PID timeout, is the authoritative
         // hand-off barrier. The old process keeps ownership until every tray,
-        // hook, plugin and WebView resource has been shut down. A successor may
+        // hook, plugin and UI host resource has been shut down. A successor may
         // wait, but it can never overlap and publish a second tray icon.
         constexpr DWORD RestartHandoffTimeoutMs = 30'000;
         const DWORD waitResult = WaitForSingleObject(
@@ -1274,7 +1313,7 @@ bool checkSingleInstance() {
         }
         PostMessageW(existing, WM_TOOLS3000_SHOW_SETTINGS, 0, 0);
     } else {
-        HWND settingsWnd = FindWindowW(L"Tools3000_SettingsWindow", nullptr);
+        HWND settingsWnd = findGpuiSettingsWindow();
         if (settingsWnd) {
             DWORD targetPid = 0;
             GetWindowThreadProcessId(settingsWnd, &targetPid);
@@ -1428,7 +1467,7 @@ HWND createMessageWindow(HINSTANCE hInstance) {
     return hwnd;
 }
 
-void initializeSubsystems(HWND hwnd, bool preloadSettings) {
+void initializeSubsystems(HWND hwnd) {
     g_hostThemeSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ThemeChangedEvent>(
         [](const tools3000::core::ThemeChangedEvent& ev) {
             tools3000::core::WinUtils::applyNativeMenuTheme(ev.theme);
@@ -1762,13 +1801,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             if (!g_searchFeatureEnabled.load(std::memory_order_acquire)) {
                 return;
             }
-            auto& searchWnd = tools3000::ui::SearchWindow::instance();
-            if (!forceCurrentFolderScope && searchWnd.isForegroundActive()) {
-                // 搜索窗口当前已在最前台获焦：再次按快捷键优雅最小化到任务栏，完整保留搜索结果与滚动状态
-                searchWnd.minimize();
-                return;
-            }
-            // 必须在 show() 改变前台窗口之前捕获真实前台句柄，供全屏避让与活动文件夹探测使用
+            // 必须在 show/toggle 改变前台窗口之前捕获真实前台句柄，供全屏避让与活动文件夹探测使用
             HWND prevFg = GetForegroundWindow();
             auto& cfg = tools3000::core::ConfigManager::instance();
             if (cfg.get<bool>("/search/autoBypassFullscreen", true)) {
@@ -1777,81 +1810,57 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     return;
                 }
             }
+            if (!tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
+                return;
+            }
             const bool autoScopeEnabled = cfg.get<bool>("/search/autoScopeActiveFolder", false);
-            const bool isWebSearchSelf = (prevFg && prevFg == searchWnd.getHwnd());
             auto& qlInst = tools3000::ui::QuickLookWindow::instance();
-            const HWND cachedGpuiSearchHwnd = qlInst.gpuiSearchHwnd();
-            const HWND liveGpuiSearchHwnd =
-                (cachedGpuiSearchHwnd && IsWindow(cachedGpuiSearchHwnd))
-                    ? cachedGpuiSearchHwnd
-                    : FindWindowW(nullptr, L"Tools3000 搜索");
+            const HWND liveGpuiSearchHwnd = findGpuiSearchWindow();
             const bool gpuiSearchVisibleNow =
                 liveGpuiSearchHwnd != nullptr && IsWindow(liveGpuiSearchHwnd) && IsWindowVisible(liveGpuiSearchHwnd);
             const bool isGpuiSearchSelf =
                 qlInst.isGpuiSearchForeground() ||
                 (gpuiSearchVisibleNow && prevFg != nullptr &&
                  (prevFg == liveGpuiSearchHwnd || IsChild(liveGpuiSearchHwnd, prevFg)));
-            const bool isSearchSelf = isWebSearchSelf || isGpuiSearchSelf;
 
-            // 若当前策略路由至 GPUI 0.3.0 原生宿主，直接经双向管道呼出 GPUI 全局秒搜（完整保留全屏免打扰、活动目录胶囊与 DEMAND_START 契约）
-            const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
-            const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
-            if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
-                gpuiAvail) {
-                static std::atomic<uint64_t> s_lastGpuiToggleDispatchMs{0};
-                const uint64_t nowMs = GetTickCount64();
-                const uint64_t prevDispatchMs = s_lastGpuiToggleDispatchMs.load(std::memory_order_acquire);
-                const bool rapidToggleWhileOpening =
-                    !forceCurrentFolderScope && prevDispatchMs != 0 &&
-                    nowMs >= prevDispatchMs && (nowMs - prevDispatchMs) <= 850;
-                searchWnd.hide();
-                auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
-                if (!forceCurrentFolderScope && (isGpuiSearchSelf || rapidToggleWhileOpening)) {
-                    // GPUI 搜索窗已在前台获焦或正处于冷启/首帧加载窗口期：
-                    // 零阻塞直发干净 toggle（不探测活动目录、不阻塞 search.windowShown），实现秒开秒关！
-                    s_lastGpuiToggleDispatchMs.store(0, std::memory_order_release);
-                    if (gpui.ensureConnected(4000)) {
-                        gpui.sendCommand("search", "toggle", {{"initialQuery", ""}});
-                        return;
-                    }
-                }
-                std::string detectedFolder;
-                if ((forceCurrentFolderScope || autoScopeEnabled) && !isSearchSelf) {
-                    detectedFolder = tools3000::core::detectActiveFolderForWindow(prevFg, 80);
-                }
+            static std::atomic<uint64_t> s_lastGpuiToggleDispatchMs{0};
+            const uint64_t nowMs = GetTickCount64();
+            const uint64_t prevDispatchMs = s_lastGpuiToggleDispatchMs.load(std::memory_order_acquire);
+            const bool rapidToggleWhileOpening =
+                !forceCurrentFolderScope && prevDispatchMs != 0 &&
+                nowMs >= prevDispatchMs && (nowMs - prevDispatchMs) <= 850;
+            auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+            if (!forceCurrentFolderScope && (isGpuiSearchSelf || rapidToggleWhileOpening)) {
+                // GPUI 搜索窗已在前台获焦或正处于冷启/首帧加载窗口期：
+                // 零阻塞直发干净 toggle（不探测活动目录、不阻塞 search.windowShown），实现秒开秒关！
+                s_lastGpuiToggleDispatchMs.store(0, std::memory_order_release);
                 if (gpui.ensureConnected(4000)) {
-                    gpui.grantForegroundToHost();
-                    s_lastGpuiToggleDispatchMs.store(nowMs, std::memory_order_release);
-                    gpui.sendCommand(
-                        "search",
-                        forceCurrentFolderScope ? "show" : "toggle",
-                        {
-                            {"initialQuery", ""},
-                            {"folderScope", detectedFolder},
-                            {"syncFolderScope", true}
-                        });
-                    // 严格对齐 DEMAND_START 契约：仅在用户显式呼出搜索窗口时标记 windowShown 并异步唤醒索引服务，
-                    // 且置后异步执行，绝不阻塞窗口呼出与快速二次关闭热键！
-                    tools3000::core::MessageBridge::instance().handleMessageAsync(
-                        R"({"id":0,"method":"search.windowShown","params":{}})", [](std::string) {});
-                    tools3000::core::MessageBridge::instance().handleMessageAsync(
-                        R"({"id":0,"method":"search.warmup","params":{}})", [](std::string) {});
-                    return;
+                    gpui.sendCommand("search", "toggle", {{"initialQuery", ""}});
                 }
+                return;
             }
-
-            if (forceCurrentFolderScope || autoScopeEnabled) {
-                if (!isSearchSelf) {
-                    const std::string detectedFolder =
-                        tools3000::core::detectActiveFolderForWindow(prevFg, 80);
-                    searchWnd.applyFolderScope(detectedFolder);
-                }
-            } else if (!isSearchSelf) {
-                // 普通全局呼出且未开启自动限定：主动清零上次可能由专属热键注入的文件夹作用域，确保纯净全盘秒搜
-                searchWnd.applyFolderScope("");
+            std::string detectedFolder;
+            if ((forceCurrentFolderScope || autoScopeEnabled) && !isGpuiSearchSelf) {
+                detectedFolder = tools3000::core::detectActiveFolderForWindow(prevFg, 80);
             }
-            // 无论窗口处于隐藏、最小化在任务栏还是被其他应用遮挡，一律毫秒还原并置前聚焦搜索框
-            searchWnd.show(GetModuleHandleW(nullptr));
+            if (gpui.ensureConnected(4000)) {
+                gpui.grantForegroundToHost();
+                s_lastGpuiToggleDispatchMs.store(nowMs, std::memory_order_release);
+                gpui.sendCommand(
+                    "search",
+                    forceCurrentFolderScope ? "show" : "toggle",
+                    {
+                        {"initialQuery", ""},
+                        {"folderScope", detectedFolder},
+                        {"syncFolderScope", true}
+                    });
+                // 严格对齐 DEMAND_START 契约：仅在用户显式呼出搜索窗口时标记 windowShown 并异步唤醒索引服务，
+                // 且置后异步执行，绝不阻塞窗口呼出与快速二次关闭热键！
+                tools3000::core::MessageBridge::instance().handleMessageAsync(
+                    R"({"id":0,"method":"search.windowShown","params":{}})", [](std::string) {});
+                tools3000::core::MessageBridge::instance().handleMessageAsync(
+                    R"({"id":0,"method":"search.warmup","params":{}})", [](std::string) {});
+            }
         };
         auto toggleSearchSafe = [openSearchWithScope]() {
             openSearchWithScope(false);
@@ -1890,7 +1899,6 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             [pushGpuiMemoryPolicyNow](const tools3000::core::ConfigChangedEvent& e) {
                 if (e.key == "/search/keepWindowResident") {
                     tools3000::core::MainThreadDispatcher::instance().postDeferred([pushGpuiMemoryPolicyNow]() {
-                        tools3000::ui::SearchWindow::instance().syncIdleDestroyTimerFromConfig();
                         pushGpuiMemoryPolicyNow();
                     });
                 } else if (e.key == "/general/gpuiMemoryPolicy") {
@@ -1950,7 +1958,10 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", e.enabled);
                 if (!e.enabled) {
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
-                        tools3000::ui::SearchWindow::instance().hide();
+                        auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+                        if (gpui.isConnected()) {
+                            (void)gpui.sendCommand("search", "hide", nlohmann::json::object());
+                        }
                     });
                 }
             });
@@ -1970,91 +1981,6 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 }
                 openSearchWithScope(true);
                 return {{"success", true}};
-            });
-        tools3000::core::MessageBridge::instance().registerHostHandler(
-            "search.hide", [](const nlohmann::json&) -> nlohmann::json {
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::SearchWindow::instance().hide();
-                });
-                return {{"success", true}};
-            });
-        tools3000::core::MessageBridge::instance().registerHostHandler(
-            "search.firstPaintReady", [](const nlohmann::json& params) -> nlohmann::json {
-                const bool viaFallback =
-                    params.is_object() && params.contains("viaFallback") && params["viaFallback"].is_boolean()
-                        ? params["viaFallback"].get<bool>()
-                        : false;
-                tools3000::core::MainThreadDispatcher::instance().post([viaFallback]() {
-                    tools3000::ui::SearchWindow::instance().markFirstPaintReady(viaFallback);
-                });
-                return {{"success", true}};
-            });
-        tools3000::core::MessageBridge::instance().registerHostHandler(
-            "search.minimize", [](const nlohmann::json&) -> nlohmann::json {
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::SearchWindow::instance().minimize();
-                });
-                return {{"success", true}};
-            });
-        tools3000::core::MessageBridge::instance().registerHostHandler(
-            "search.showSystemMenu", [](const nlohmann::json& params) -> nlohmann::json {
-                const int x = (params.is_object() && params.contains("x") && params["x"].is_number_integer())
-                    ? params["x"].get<int>()
-                    : -1;
-                const int y = (params.is_object() && params.contains("y") && params["y"].is_number_integer())
-                    ? params["y"].get<int>()
-                    : -1;
-                tools3000::core::MainThreadDispatcher::instance().post([x, y]() {
-                    tools3000::ui::SearchWindow::instance().showSystemMenu(x, y);
-                });
-                return {{"success", true}};
-            });
-        tools3000::core::MessageBridge::instance().registerHostHandler(
-            "search.getWindowSize", [](const nlohmann::json&) -> nlohmann::json {
-                auto [w, h] = tools3000::ui::SearchWindow::instance().getWindowSize();
-                return {
-                    {"width", w},
-                    {"height", h},
-                    {"maximized", tools3000::ui::SearchWindow::instance().isMaximized()}
-                };
-            });
-        tools3000::core::MessageBridge::instance().registerHostHandler(
-            "search.getMaximized", [](const nlohmann::json&) -> nlohmann::json {
-                return {
-                    {"success", true},
-                    {"maximized", tools3000::ui::SearchWindow::instance().isMaximized()}
-                };
-            });
-        tools3000::core::MessageBridge::instance().registerHostHandler(
-            "search.setMaximized", [](const nlohmann::json& params) -> nlohmann::json {
-                const bool maximized = jsonBoolOr(params, "maximized", false);
-                tools3000::core::MainThreadDispatcher::instance().post([maximized]() {
-                    tools3000::ui::SearchWindow::instance().setMaximized(maximized);
-                });
-                return {{"success", true}, {"maximized", maximized}};
-            });
-        tools3000::core::MessageBridge::instance().registerHostHandler(
-            "search.toggleMaximized", [](const nlohmann::json&) -> nlohmann::json {
-                const bool next = !tools3000::ui::SearchWindow::instance().isMaximized();
-                tools3000::core::MainThreadDispatcher::instance().post([next]() {
-                    tools3000::ui::SearchWindow::instance().setMaximized(next);
-                });
-                return {{"success", true}, {"maximized", next}};
-            });
-        tools3000::core::MessageBridge::instance().registerHostHandler(
-            "search.setWindowSize", [](const nlohmann::json& params) -> nlohmann::json {
-                if (params.is_object() &&
-                    params.contains("width") && params["width"].is_number() &&
-                    params.contains("height") && params["height"].is_number()) {
-                    const int w = params["width"].get<int>();
-                    const int h = params["height"].get<int>();
-                    const bool center = jsonBoolOr(params, "center", false);
-                    tools3000::core::MainThreadDispatcher::instance().post([w, h, center]() {
-                        tools3000::ui::SearchWindow::instance().setWindowSize(w, h, center);
-                    });
-                    return {{"success", true}, {"width", w}, {"height", h}, {"maximized", false}};
-                }
-                return {{"success", false}, {"error", "missing width or height"}};
             });
         tools3000::core::MessageBridge::instance().registerHostHandler(
             "search.quickLook",
@@ -2092,26 +2018,24 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         tools3000::core::MessageBridge::instance().registerAsyncHostHandler(
             "search.browseFolder",
             [](const nlohmann::json&) -> nlohmann::json {
-                // 弹窗期间挂起搜索窗失焦自动隐藏，避免用户开启 hideOnBlur 时一弹目录对话框搜索窗即消失
-                struct ScopedSearchModalGuard {
-                    ScopedSearchModalGuard() {
-                        tools3000::ui::SearchWindow::instance().setMenuActive(true);
-                    }
-                    ~ScopedSearchModalGuard() {
-                        tools3000::ui::SearchWindow::instance().setMenuActive(false);
-                        tools3000::core::MainThreadDispatcher::instance().post([]() {
-                            auto& sw = tools3000::ui::SearchWindow::instance();
-                            if (sw.isVisible() && sw.getHwnd() && IsWindow(sw.getHwnd())) {
-                                SetForegroundWindow(sw.getHwnd());
+                const HWND searchHwnd = findGpuiSearchWindow();
+                struct ScopedSearchRestoreGuard {
+                    HWND targetHwnd = nullptr;
+                    ~ScopedSearchRestoreGuard() {
+                        if (!targetHwnd) return;
+                        HWND hwndToRestore = targetHwnd;
+                        tools3000::core::MainThreadDispatcher::instance().post([hwndToRestore]() {
+                            if (IsWindow(hwndToRestore) && IsWindowVisible(hwndToRestore)) {
+                                SetForegroundWindow(hwndToRestore);
                             }
                         });
                     }
-                } modalGuard;
+                } restoreGuard{searchHwnd};
 
                 const bool isZh = tools3000::core::isUiLanguageChinese();
                 tools3000::core::FileDialogRequest req;
                 req.mode = tools3000::core::FileDialogMode::PickFolder;
-                req.ownerHwnd = tools3000::ui::SearchWindow::instance().getHwnd();
+                req.ownerHwnd = (searchHwnd && IsWindow(searchHwnd)) ? searchHwnd : nullptr;
                 req.title = tools3000::core::trWCstrFor(
                     isZh, L"选择固定搜索目录", L"Select Folder for Pinned Search");
                 const auto res = tools3000::core::OutOfProcessFileDialog::show(req);
@@ -2300,44 +2224,6 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
     // 注册核心基础 IPC 处理器
     tools3000::core::MessageBridge::instance().registerBuiltinHandlers();
-
-    // 注册多引擎 UI 切换查询/设置 IPC（WebView2 / Slint / GPUI 互不干扰切换）
-    tools3000::core::MessageBridge::instance().registerHostHandler("uiEngine.get", [](const nlohmann::json&) -> nlohmann::json {
-        const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
-        const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
-        const auto active = tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail);
-        return {
-            {"active", tools3000::ui::uiEngineToString(active)},
-            {"configured", tools3000::core::ConfigManager::instance().get<std::string>(tools3000::ui::kUiEngineConfigKey, "auto")},
-            {"envOverride", tools3000::ui::readUiEngineEnvOverride()},
-            {"available", {
-                {"webview2", true},
-                {"slint", slintAvail},
-                {"gpui", gpuiAvail}
-            }}
-        };
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("uiEngine.set", [](const nlohmann::json& params) -> nlohmann::json {
-        const std::string mode = tools3000::ui::toLowerAsciiTrimmed(jsonStringOr(params, "engine"));
-        tools3000::ui::UiEngineKind parsed = tools3000::ui::UiEngineKind::WebView2;
-        if (mode != "auto" && !tools3000::ui::parseUiEngineString(mode, parsed)) {
-            return {{"success", false}, {"error", "invalid_ui_engine"}};
-        }
-        tools3000::core::ConfigManager::instance().set(tools3000::ui::kUiEngineConfigKey, mode);
-        const bool reopen = params.value("reopen", false);
-        if (reopen) {
-            tools3000::core::MainThreadDispatcher::instance().postDeferred([mode]() {
-                if (mode == "webview2") {
-                    tools3000::ui::NativeUiHostClient::gpuiInstance().shutdown();
-                } else if (mode == "gpui") {
-                    tools3000::ui::SettingsWindow::instance().hide();
-                    tools3000::ui::SearchWindow::instance().hide();
-                }
-                showSettingsWindow();
-            });
-        }
-        return {{"success", true}, {"configured", mode}};
-    });
 
     // 注册统一多模态动作流、超级面板与待办联动 IPC 处理器
     tools3000::core::MessageBridge::instance().registerHostHandler("workflow.getAll", [](const nlohmann::json&) -> nlohmann::json {
@@ -2561,7 +2447,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         });
 
     // 注册 QuickLook 快速预览 IPC 处理器
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.previewFile", [](const nlohmann::json& params) -> nlohmann::json {
+    auto showQuickLookHandler = [](const nlohmann::json& params) -> nlohmann::json {
         const std::string pathUtf8 = jsonStringOr(params, "path");
         if (pathUtf8.empty()) {
             return {{"success", false}, {"error", "path_empty"}};
@@ -2571,7 +2457,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             tools3000::ui::QuickLookWindow::instance().show(targetW);
         });
         return {{"success", true}};
-    });
+    };
+    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.show", showQuickLookHandler);
+    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.previewFile", showQuickLookHandler);
     tools3000::core::MessageBridge::instance().registerHostHandler("clipboard.showWindow", [](const nlohmann::json&) -> nlohmann::json {
         if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/clipboard/enabled", true)) {
             return {{"success", false}, {"error", "clipboard_disabled"}};
@@ -2616,29 +2504,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         return {{"success", true}};
     });
 
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.ready", [](const nlohmann::json&) -> nlohmann::json {
-        tools3000::core::MainThreadDispatcher::instance().post([]() {
-            tools3000::ui::QuickLookWindow::instance().notifyFrontendReady();
-        });
-        return {{"success", true}};
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.fallbackMedia", [](const nlohmann::json& params) -> nlohmann::json {
-        const std::string pathUtf8 = jsonStringOr(params, "path");
-        const std::string kind = jsonStringOr(params, "kind", "video");
-        tools3000::core::MainThreadDispatcher::instance().post([pathUtf8, kind]() {
-            tools3000::ui::QuickLookWindow::instance().requestFallbackMediaAsync(
-                tools3000::core::WinUtils::utf8ToWstring(pathUtf8), kind);
-        });
-        return {{"success", true}};
-    });
     tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.stepSelection", [](const nlohmann::json& params) -> nlohmann::json {
         const int delta = jsonIntOr(params, "delta", 1) < 0 ? -1 : 1;
         tools3000::core::MainThreadDispatcher::instance().post([delta]() {
-            auto& searchWin = tools3000::ui::SearchWindow::instance();
-            if (searchWin.isVisible()) {
-                searchWin.stepQuickLookSelection(delta);
-                return;
-            }
             if (tools3000::ui::QuickLookWindow::instance().isGpuiSearchVisible()) {
                 tools3000::ui::NativeUiHostClient::gpuiInstance().sendEvent(
                     "search", "tools3000:stepQuickLook", {{"delta", delta}});
@@ -2648,57 +2516,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         });
         return {{"success", true}};
     });
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.startDrag", [](const nlohmann::json&) -> nlohmann::json {
-        tools3000::core::MainThreadDispatcher::instance().post([]() {
-            HWND qlHwnd = tools3000::ui::QuickLookWindow::instance().getHwnd();
-            if (qlHwnd && IsWindow(qlHwnd)) {
-                ReleaseCapture();
-                SendMessageW(qlHwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
-            }
-        });
-        return {{"success", true}};
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.fitSize", [](const nlohmann::json& params) -> nlohmann::json {
-        const std::string fileType = jsonStringOr(params, "type", "");
-        const int contentW = jsonIntOr(params, "width", 0);
-        const int contentH = jsonIntOr(params, "height", 0);
-        const bool isFallback = params.is_object() && params.value("isFallback", false);
-        tools3000::core::MainThreadDispatcher::instance().post([fileType, contentW, contentH, isFallback]() {
-            tools3000::ui::QuickLookWindow::instance().fitWindowForContent(fileType, contentW, contentH, isFallback);
-        });
-        return {{"success", true}};
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.toggleMaximize", [](const nlohmann::json&) -> nlohmann::json {
-        tools3000::core::MainThreadDispatcher::instance().post([]() {
-            tools3000::ui::QuickLookWindow::instance().toggleMaximize();
-        });
-        return {{"success", true}};
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.togglePin", [](const nlohmann::json&) -> nlohmann::json {
-        tools3000::core::MainThreadDispatcher::instance().post([]() {
-            tools3000::ui::QuickLookWindow::instance().togglePin();
-        });
-        return {{"success", true}};
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.setOfficeViewMode", [](const nlohmann::json& params) -> nlohmann::json {
-        const bool nativeEnabled = params.is_object() && params.value("native", false);
-        tools3000::core::MainThreadDispatcher::instance().post([nativeEnabled]() {
-            tools3000::ui::QuickLookWindow::instance().setOfficeNativeViewMode(nativeEnabled);
-        });
-        return {{"success", true}};
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.setNativePreviewRect", [](const nlohmann::json& params) -> nlohmann::json {
-        const int left = jsonIntOr(params, "left", 0);
-        const int top = jsonIntOr(params, "top", 60);
-        const int right = jsonIntOr(params, "right", 0);
-        const int bottom = jsonIntOr(params, "bottom", 0);
-        tools3000::core::MainThreadDispatcher::instance().post([left, top, right, bottom]() {
-            tools3000::ui::QuickLookWindow::instance().updateNativePreviewViewport(left, top, right, bottom);
-        });
-        return {{"success", true}};
-    });
 
-    // ── GPUI 0.3.0 原生 QuickLook 零 WebView2 增强异步 RPC 簇 ──────────────────
+    // ── GPUI 原生 QuickLook 增强异步 RPC 簇 ──────────────────────────────────
     tools3000::core::MessageBridge::instance().registerAsyncRawHostHandler(
         "quicklook.inspect",
         [](const nlohmann::json& params) -> std::string {
@@ -3318,50 +3137,11 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         return {{"success", true}};
     });
 
-    // ── 沉浸式标题栏窗口控制 (Seamless Titlebar Window Controls) ────────
-    tools3000::core::MessageBridge::instance().registerHostHandler("window.minimize", [](const nlohmann::json&) -> nlohmann::json {
-        tools3000::ui::SettingsWindow::instance().minimize();
-        return {{"success", true}};
-    });
-
-    tools3000::core::MessageBridge::instance().registerHostHandler("window.toggleMaximize", [](const nlohmann::json&) -> nlohmann::json {
-        tools3000::ui::SettingsWindow::instance().toggleMaximize();
-        return {{"success", true}, {"isMaximized", tools3000::ui::SettingsWindow::instance().isMaximized()}};
-    });
-
-    tools3000::core::MessageBridge::instance().registerHostHandler("window.close", [](const nlohmann::json&) -> nlohmann::json {
-        tools3000::ui::SettingsWindow::instance().close();
-        return {{"success", true}};
-    });
-
-    tools3000::core::MessageBridge::instance().registerHostHandler("window.isMaximized", [](const nlohmann::json&) -> nlohmann::json {
-        return {{"isMaximized", tools3000::ui::SettingsWindow::instance().isMaximized()}};
-    });
-
-    tools3000::core::MessageBridge::instance().registerHostHandler("window.dragMove", [](const nlohmann::json&) -> nlohmann::json {
-        tools3000::ui::SettingsWindow::instance().dragMove();
-        return {{"success", true}};
-    });
-
-    tools3000::core::MessageBridge::instance().registerHostHandler("window.startResize", [](const nlohmann::json& params) -> nlohmann::json {
-        const std::string edge = jsonStringOr(params, "edge");
-        tools3000::ui::SettingsWindow::instance().startResize(edge);
-        return {{"success", true}};
-    });
-
-    tools3000::core::MessageBridge::instance().registerHostHandler("window.showSystemMenu", [](const nlohmann::json& params) -> nlohmann::json {
-        const int screenX = jsonIntOr(params, "screenX", -1);
-        const int screenY = jsonIntOr(params, "screenY", -1);
-        tools3000::ui::SettingsWindow::instance().showSystemMenu(screenX, screenY);
-        return {{"success", true}};
-    });
-
     // 注册托盘菜单 IPC 处理函数
     tools3000::core::MessageBridge::instance().registerHostHandler("tray.action", [hwnd](const nlohmann::json& params) -> nlohmann::json {
         const std::string action = jsonStringOr(params, "action");
-        
-        // 执行前先隐藏托盘菜单（兼容 WebView2 与 GPUI 双引擎）
-        tools3000::ui::TrayWindow::instance().hide();
+
+        // 执行前先隐藏 GPUI 托盘菜单
         if (auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance(); gpui.isConnected()) {
             (void)gpui.sendCommand("tray", "hide", nlohmann::json::object());
         }
@@ -3369,20 +3149,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         if (action == "openSettings") {
             const std::string page = jsonStringOr(params, "page");
             showSettingsWindow(page);
-            if (!page.empty() &&
-                tools3000::ui::resolveConfiguredUiEngine(
-                    tools3000::ui::NativeUiHostClient::isGpuiHostAvailable(),
-                    tools3000::ui::NativeUiHostClient::isHostAvailable()) == tools3000::ui::UiEngineKind::WebView2) {
-                tools3000::ui::SettingsWindow::instance().navigateTo(
-                    page.front() == '/' ? page : ("/" + page));
-            }
         } else if (action == "openAbout") {
             showSettingsWindow("about");
-            if (tools3000::ui::resolveConfiguredUiEngine(
-                    tools3000::ui::NativeUiHostClient::isGpuiHostAvailable(),
-                    tools3000::ui::NativeUiHostClient::isHostAvailable()) == tools3000::ui::UiEngineKind::WebView2) {
-                tools3000::ui::SettingsWindow::instance().navigateTo("/about");
-            }
         } else if (action == "search") {
             showSearchWindowForActiveEngine("", true);
         } else if (action == "todo") {
@@ -3442,26 +3210,10 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         return {{"success", true}};
     });
 
-    tools3000::core::MessageBridge::instance().registerHostHandler("tray.resize", [](const nlohmann::json& params) -> nlohmann::json {
-        const int width = jsonIntOr(params, "width", 0);
-        const int height = jsonIntOr(params, "height", 0);
-        if (width > 0 && height > 0) {
-            tools3000::ui::TrayWindow::instance().setContentSize(width, height);
-            return {{"success", true}};
-        }
-        return {{"success", false}};
-    });
-
     tools3000::core::MessageBridge::instance().registerHostHandler("tray.hide", [](const nlohmann::json&) -> nlohmann::json {
-        tools3000::ui::TrayWindow::instance().hide();
         if (auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance(); gpui.isConnected()) {
             (void)gpui.sendCommand("tray", "hide", nlohmann::json::object());
         }
-        return {{"success", true}};
-    });
-
-    tools3000::core::MessageBridge::instance().registerHostHandler("tray.frameReady", [](const nlohmann::json&) -> nlohmann::json {
-        tools3000::ui::TrayWindow::instance().markFrameReady(false);
         return {{"success", true}};
     });
 
@@ -4729,14 +4481,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 if (!arg.is_object()) {
                     arg = nlohmann::json::object();
                 }
-                auto& settingsWnd = tools3000::ui::SettingsWindow::instance();
-                if (settingsWnd.isVisible() && settingsWnd.hwnd()) {
-                    arg["restoreSettingsHwnd"] = reinterpret_cast<int64_t>(settingsWnd.hwnd());
-                    tools3000::core::MainThreadDispatcher::instance().post([]() {
-                        tools3000::ui::SettingsWindow::instance().hide();
-                    });
-                } else if (HWND gpuiSettings = FindWindowW(nullptr, L"Tools3000 设置中心");
-                           gpuiSettings && IsWindowVisible(gpuiSettings)) {
+                if (HWND gpuiSettings = findGpuiSettingsWindow();
+                    gpuiSettings && IsWindowVisible(gpuiSettings)) {
                     arg["restoreSettingsHwnd"] = reinterpret_cast<int64_t>(gpuiSettings);
                     tools3000::core::MainThreadDispatcher::instance().post([gpuiSettings]() {
                         if (IsWindow(gpuiSettings)) {
@@ -4759,14 +4505,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         });
         mb.registerHostHandler("windowManager.startWorkspaceCapture", [](const nlohmann::json& params) -> nlohmann::json {
             nlohmann::json arg = params.is_object() ? params : nlohmann::json::object();
-            auto& settingsWnd = tools3000::ui::SettingsWindow::instance();
-            if (settingsWnd.isVisible() && settingsWnd.hwnd()) {
-                arg["restoreSettingsHwnd"] = reinterpret_cast<int64_t>(settingsWnd.hwnd());
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::SettingsWindow::instance().hide();
-                });
-            } else if (HWND gpuiSettings = FindWindowW(nullptr, L"Tools3000 设置中心");
-                       gpuiSettings && IsWindowVisible(gpuiSettings)) {
+            if (HWND gpuiSettings = findGpuiSettingsWindow();
+                gpuiSettings && IsWindowVisible(gpuiSettings)) {
                 arg["restoreSettingsHwnd"] = reinterpret_cast<int64_t>(gpuiSettings);
                 tools3000::core::MainThreadDispatcher::instance().post([gpuiSettings]() {
                     if (IsWindow(gpuiSettings)) {
@@ -4865,8 +4605,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const bool qlVisible = ql.isVisible();
             const bool qlPinned = qlVisible && ql.isPinned();
             const bool qlFg = qlVisible && ql.isForegroundActive();
-            const bool gpuiSearchFg = ql.isGpuiSearchForeground();
-            const bool searchFg = tools3000::ui::SearchWindow::instance().isForegroundActive() || gpuiSearchFg;
+            const bool searchFg = ql.isGpuiSearchForeground();
             const auto decision = tools3000::core::resolveSearchPreviewKeyDecision({
                 .captureOverlayVisible = tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible(),
                 .quickSwitchActive = tools3000::core::SharedInputCoherence::instance().isQuickSwitchActive(),
@@ -4883,18 +4622,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 return true;
             }
             if (decision == tools3000::core::SearchPreviewKeyDecision::TriggerSearchPreview) {
-                tools3000::core::MainThreadDispatcher::instance().postDeferred([vkCode, mods, gpuiSearchFg]() {
-                    if (gpuiSearchFg) {
-                        tools3000::ui::NativeUiHostClient::gpuiInstance().sendEvent(
-                            "search", "tools3000:triggerQuickLook", nlohmann::json::object());
-                        return;
-                    }
-                    const auto toggleDef = tools3000::core::HotkeyManager::instance().getHotkeyDef("Toggle Search");
-                    const bool sameAsToggleSearch = toggleDef.has_value() &&
-                        !toggleDef->isDoubleTap() &&
-                        toggleDef->virtualKey == static_cast<UINT>(vkCode) &&
-                        toggleDef->modifiers == mods;
-                    tools3000::ui::SearchWindow::instance().triggerQuickLookForSelection(sameAsToggleSearch);
+                tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                    tools3000::ui::NativeUiHostClient::gpuiInstance().sendEvent(
+                        "search", "tools3000:triggerQuickLook", nlohmann::json::object());
                 });
                 return true;
             }
@@ -4920,21 +4650,15 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 if (!hasMods) {
                     auto& ql = tools3000::ui::QuickLookWindow::instance();
                     if (ql.isVisible()) {
-                        const HWND fg = GetForegroundWindow();
-                        const HWND searchHwnd = tools3000::ui::SearchWindow::instance().getHwnd();
-                        const bool webSearchFocused =
-                            searchHwnd && tools3000::ui::SearchWindow::instance().isVisible() &&
-                            fg && (fg == searchHwnd || IsChild(searchHwnd, fg));
-                        const bool searchFocused = webSearchFocused || ql.isGpuiSearchForeground();
-                        if (searchFocused) {
+                        if (ql.isGpuiSearchForeground()) {
                             // 焦点位于搜索窗口：放行空格键，供输入框正常键入空格或结果列表按需预览
                             return false;
                         }
+                        const HWND fg = GetForegroundWindow();
                         const HWND qlHwnd = ql.getHwnd();
                         const bool quickLookFocused = fg && qlHwnd && (fg == qlHwnd || IsChild(qlHwnd, fg));
-                        const bool gpuiMode = tools3000::ui::QuickLookWindow::shouldUseGpuiQuickLook();
-                        if (quickLookFocused && (gpuiMode || (ql.isWebViewReady() && !ql.isPdfPreviewActive()))) {
-                            // 焦点位于 QuickLook 内部（GPUI 原生窗口或 WebView2 DOM）：交由内部区分输入框/音频播放暂停与普通关闭
+                        if (quickLookFocused) {
+                            // 焦点位于 GPUI QuickLook 原生窗口内部：交由内部区分输入框/音频播放暂停与普通关闭
                             return false;
                         }
                         tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
@@ -5000,8 +4724,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             }
             if (tools3000::ui::QuickLookWindow::instance().isVisible()) {
                 // GPUI QuickLook 位于前台获焦时放行 ESC 给内部执行分级退出（先关 Ctrl+F 页内搜索框，再关预览窗）
-                if (tools3000::ui::QuickLookWindow::shouldUseGpuiQuickLook() &&
-                    tools3000::ui::QuickLookWindow::instance().isForegroundActive()) {
+                if (tools3000::ui::QuickLookWindow::instance().isForegroundActive()) {
                     return false;
                 }
                 tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
@@ -5030,10 +4753,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                         if ((altDown || ctrlDown) && !winDown) {
                             const int delta = (vkCode == VK_UP) ? -1 : 1;
                             tools3000::core::MainThreadDispatcher::instance().postDeferred([delta]() {
-                                auto& searchWin = tools3000::ui::SearchWindow::instance();
-                                if (searchWin.isVisible()) {
-                                    searchWin.stepQuickLookSelection(delta);
-                                } else if (tools3000::ui::QuickLookWindow::instance().isGpuiSearchVisible()) {
+                                if (tools3000::ui::QuickLookWindow::instance().isGpuiSearchVisible()) {
                                     tools3000::ui::NativeUiHostClient::gpuiInstance().sendEvent(
                                         "search", "tools3000:stepQuickLook", {{"delta", delta}});
                                 } else {
@@ -5045,11 +4765,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     }
                     return false;
                 }
-                const HWND searchHwnd = tools3000::ui::SearchWindow::instance().getHwnd();
-                const bool searchFocused =
-                    (searchHwnd && tools3000::ui::SearchWindow::instance().isVisible() &&
-                     fg && (fg == searchHwnd || IsChild(searchHwnd, fg))) ||
-                    tools3000::ui::QuickLookWindow::instance().isGpuiSearchForeground();
+                const bool searchFocused = tools3000::ui::QuickLookWindow::instance().isGpuiSearchForeground();
                 if (searchFocused && (vkCode == VK_LEFT || vkCode == VK_RIGHT)) {
                     // 搜索框左右移动输入光标时不改变选中结果，无需触发预览刷新定时器
                     return false;
@@ -5183,31 +4899,13 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     );
 
     // 8. 按硬件分层资源治理预算决定启动期预热策略：
-    //    - WebView2 窗口保持按需懒创建，静默冷启动 0 WebView2 进程；
+    //    - GPUI 宿主窗口保持按需懒拉起，静默冷启动 0 冗余 UI 进程；
     //    - 历史剪贴板原生 Slint 面板仅在其功能总开关启用时，按内存/盘符(SSD vs HDD)/OS 三维画像错峰低优预热，绝不触碰搜索服务。
-    const auto& startupResBudgets = tools3000::core::currentAdaptiveResourceBudgets();
     tools3000::ui::SlintClipboardWindow::instance().scheduleStartupWarmupIfEnabled();
-    const bool gpuiEngineActive =
-        tools3000::ui::NativeUiHostClient::isGpuiHostAvailable() &&
-        tools3000::ui::resolveConfiguredUiEngine(
-            true,
-            tools3000::ui::NativeUiHostClient::isHostAvailable()) == tools3000::ui::UiEngineKind::Gpui;
-    if (startupResBudgets.preloadTrayWebViewOnStartup && !gpuiEngineActive) {
-        tools3000::ui::TrayWindow::instance().preload(GetModuleHandleW(nullptr));
-    }
-
-    // 用户主动启动时预热设置页；开机静默驻留与 GPUI 引擎模式下严禁预热 WebView2 设置/搜索窗，确保 0 冗余浏览器进程。
-    if (preloadSettings && !gpuiEngineActive) {
-        preloadSettingsWindow(GetModuleHandleW(nullptr));
-    }
-
-    if (startupResBudgets.preloadSearchWebViewOnStartup && !gpuiEngineActive) {
-        tools3000::ui::SearchWindow::instance().preload(GetModuleHandleW(nullptr));
-    }
     // Debug/console startup still follows the on-demand service contract.
     // Only an explicit request to open Search may count as user activation.
     if (hasCommandLineFlag(L"--show-search")) {
-        tools3000::ui::SearchWindow::instance().show(GetModuleHandleW(nullptr));
+        showSearchWindowForActiveEngine("", false);
     }
     if (const auto initTodoList = extractCliNamedArg(L"--todo-list"); initTodoList.has_value() && !initTodoList->empty()) {
         const std::string viewUtf8 = tools3000::core::WinUtils::wstringToUtf8(*initTodoList);
@@ -5235,10 +4933,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 NIIF_INFO,
                 10000);
 
-            const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
-            const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
-            if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
-                gpuiAvail) {
+            if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
                 auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
                 if (gpui.ensureConnected(3000)) {
                     (void)gpui.sendCommand("todo", "reminderDue", {
@@ -5278,7 +4973,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                  tools3000::core::UpdateChecker::PeriodicCheckTickMs, nullptr);
     }
 
-    // 重新锚定宿主崩溃处理器，防止 WebView2 Crashpad 在预热期间覆盖全局异常过滤器
+    // 重新锚定宿主崩溃处理器，防止第三方组件初始化期间覆盖全局异常过滤器
     tools3000::core::CrashHandler::reinstallFilter();
 
     // 10. 绑定零额外线程的静默冷态防抖回收触发器，并在启动预热落地后预约首次冷态紧缩（清除启动期 ~35MB 一次性初始化脏页）
@@ -5314,17 +5009,12 @@ void shutdownSubsystems() {
     tools3000::tray::TrayIcon::instance().destroy();
     tools3000::ui::TodoReminderService::instance().shutdown();
     tools3000::core::UpdateChecker::instance().shutdown();
-    // 先关闭所有 WebView 入口并卸下全局输入钩子，阻止新的 IPC 请求或高频输入回调进入即将卸载的插件 DLL。
-    tools3000::ui::SettingsWindow::instance().destroy();
-    tools3000::ui::SearchWindow::instance().destroy();
+    // 先关闭原生 UI 宿主与浮层入口并卸下全局输入钩子，阻止新的 IPC 请求或高频输入回调进入即将卸载的插件 DLL。
     tools3000::ui::destroyAllClipboardPopupHosts();
     tools3000::core::QuickLookCompatPipeServer::instance().stop();
     tools3000::ui::QuickLookWindow::instance().destroy();
-    tools3000::ui::TrayWindow::instance().destroy();
     tools3000::ui::NativeSuperPanelHost::instance().destroy();
-    tools3000::ui::NativeUiHostClient::instance().shutdown();
     tools3000::ui::NativeUiHostClient::gpuiInstance().shutdown();
-    tools3000::ui::NativeUiHostClient::quickLookInstance().shutdown();
     tools3000::text_expander::TextExpanderManager::instance().shutdown();
     // 先卸载独立高优先级键盘钩子并回收输入线程，确保后续 KeyboardRemapper/插件析构时零并发回调进入
     tools3000::core::KeyboardHook::instance().uninstall();
@@ -5347,7 +5037,6 @@ void shutdownSubsystems() {
     tools3000::ui::PasteQueueOverlay::instance().shutdown();
     tools3000::ui::ToastOverlay::instance().shutdown();
     tools3000::ui::SpotlightOverlay::instance().shutdown();
-    tools3000::ui::WebViewEnvironmentManager::instance().shutdown();
     tools3000::core::RemoteMasterEngine::instance().shutdown();
     tools3000::core::WinUtils::emergencyFlushInputState();
     tools3000::core::StatsManager::instance().shutdown();
@@ -5363,10 +5052,7 @@ bool openTodoWindowForView(const std::string& view, const std::string& taskId, s
         if (outError) *outError = "todo_module_disabled";
         return false;
     }
-    const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
-    const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
-    if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
-        gpuiAvail) {
+    if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
         auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
         if (gpui.ensureConnected(4000)) {
             gpui.grantForegroundToHost();
@@ -5391,87 +5077,43 @@ bool openTodoWindowForView(const std::string& view, const std::string& taskId, s
 
 void showSettingsWindow(const std::string& initialPage, const std::string& subTab) {
     tools3000::tray::TrayIcon::instance().ensureCreated();
-    const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
-    const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
-    if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
-        gpuiAvail) {
-        tools3000::ui::SettingsWindow::instance().hide();
-        auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
-        if (gpui.ensureConnected(4000)) {
-            gpui.grantForegroundToHost();
-            nlohmann::json payload = nlohmann::json::object();
-            if (!initialPage.empty()) payload["page"] = initialPage;
-            if (!subTab.empty()) payload["subTab"] = subTab;
-            gpui.sendCommand("settings", "show", payload);
-            return;
+    if (!tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
+        return;
+    }
+    auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+    if (gpui.ensureConnected(4000)) {
+        gpui.grantForegroundToHost();
+        nlohmann::json payload = nlohmann::json::object();
+        if (!initialPage.empty()) payload["page"] = initialPage;
+        if (!subTab.empty()) payload["subTab"] = subTab;
+        static std::atomic<bool> s_restartWindowPosConsumed{false};
+        if (!s_restartWindowPosConsumed.exchange(true, std::memory_order_acq_rel)) {
+            int wx = -1, wy = -1, ww = -1, wh = -1;
+            if (parseWindowPos(wx, wy, ww, wh) && ww > 0 && wh > 0) {
+                payload["windowPos"] = {{"x", wx}, {"y", wy}, {"width", ww}, {"height", wh}};
+            }
         }
+        gpui.sendCommand("settings", "show", payload);
     }
-    auto& settingsWnd = tools3000::ui::SettingsWindow::instance();
-    tools3000::ui::SettingsWindowConfig config;
-    int wx = -1, wy = -1, ww = -1, wh = -1;
-    if (parseWindowPos(wx, wy, ww, wh) && ww > 0 && wh > 0) {
-        config.posX = wx;
-        config.posY = wy;
-        config.width = ww;
-        config.height = wh;
-        config.hasCustomPlacement = true;
-        config.startCentered = false;
-    }
-    config.devServerUrl = "http://localhost:5173";
-    settingsWnd.setConfig(config);
-    settingsWnd.show(GetModuleHandleW(nullptr));
 }
 
 void showSearchWindowForActiveEngine(const std::string& initialQuery, bool allowToggleMinimize) {
-    auto& searchWnd = tools3000::ui::SearchWindow::instance();
-    const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
-    const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
-    if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
-        gpuiAvail) {
-        searchWnd.hide();
-        // 严格对齐 DEMAND_START 契约：仅在用户显式呼出搜索窗口时标记 windowShown 并异步唤醒索引服务
-        tools3000::core::MessageBridge::instance().handleMessage(
-            R"({"id":0,"method":"search.windowShown","params":{}})");
-        tools3000::core::MessageBridge::instance().handleMessageAsync(
-            R"({"id":0,"method":"search.warmup","params":{}})", [](std::string) {});
-        auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
-        if (gpui.ensureConnected(4000)) {
-            gpui.grantForegroundToHost();
-            gpui.sendCommand(
-                "search",
-                allowToggleMinimize ? "toggle" : "show",
-                {{"initialQuery", initialQuery}});
-            return;
-        }
-    }
-    if (allowToggleMinimize && searchWnd.isForegroundActive()) {
-        searchWnd.minimize();
-    } else {
-        searchWnd.show(GetModuleHandleW(nullptr));
-    }
-}
-
-void preloadSettingsWindow(HINSTANCE hInstance) {
-    const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
-    const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
-    if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
-        gpuiAvail) {
+    if (!tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
         return;
     }
-    auto& settingsWnd = tools3000::ui::SettingsWindow::instance();
-    tools3000::ui::SettingsWindowConfig config;
-    int wx = -1, wy = -1, ww = -1, wh = -1;
-    if (parseWindowPos(wx, wy, ww, wh) && ww > 0 && wh > 0) {
-        config.posX = wx;
-        config.posY = wy;
-        config.width = ww;
-        config.height = wh;
-        config.hasCustomPlacement = true;
-        config.startCentered = false;
+    // 严格对齐 DEMAND_START 契约：仅在用户显式呼出搜索窗口时标记 windowShown 并异步唤醒索引服务
+    tools3000::core::MessageBridge::instance().handleMessage(
+        R"({"id":0,"method":"search.windowShown","params":{}})");
+    tools3000::core::MessageBridge::instance().handleMessageAsync(
+        R"({"id":0,"method":"search.warmup","params":{}})", [](std::string) {});
+    auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+    if (gpui.ensureConnected(4000)) {
+        gpui.grantForegroundToHost();
+        gpui.sendCommand(
+            "search",
+            allowToggleMinimize ? "toggle" : "show",
+            {{"initialQuery", initialQuery}});
     }
-    config.devServerUrl = "http://localhost:5173";
-    settingsWnd.setConfig(config);
-    settingsWnd.preload(hInstance);
 }
 
 static bool isAnyHostSurfaceActive() noexcept {
@@ -5482,26 +5124,25 @@ static bool isAnyHostSurfaceActive() noexcept {
         ((GetAsyncKeyState(VK_XBUTTON1) & 0x8000) != 0) ||
         ((GetAsyncKeyState(VK_XBUTTON2) & 0x8000) != 0);
     if (mousePressed) return true;
+    HWND gpuiSettings = findGpuiSettingsWindow();
+    const bool gpuiSettingsVisible = gpuiSettings && IsWindowVisible(gpuiSettings);
     return tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() ||
            tools3000::core::KeyboardHook::instance().isRecordingMode() ||
            tools3000::ui::SpotlightOverlay::instance().isActive() ||
-           tools3000::ui::SettingsWindow::instance().isVisible() ||
-           tools3000::ui::SearchWindow::instance().isVisible() ||
+           gpuiSettingsVisible ||
+           tools3000::ui::QuickLookWindow::instance().isGpuiSearchVisible() ||
            tools3000::ui::isAnyClipboardPopupVisible() ||
-           tools3000::ui::TrayWindow::instance().isVisible() ||
            tools3000::ui::QuickLookWindow::instance().isVisible() ||
            tools3000::ui::QuickTranslatePopupWindow::instance().isVisible();
 }
 
 static void cleanupQuietIdleWorkingSet(HWND hwnd) {
-    // 若用户当前正在使用设置页、搜索窗、托盘菜单、剪贴板或 QuickLook 等任一可见界面，
-    // 直接跳过本次工作集修剪，彻底杜绝子窗异步 TrySuspend 误伤正在交互的活跃 WebView2 进程。
-    // 待全部界面真正隐藏后，hide() 与 60s 水位守卫会自然接棒完成低内存回收。
+    // 若用户当前正在使用设置页、搜索窗、剪贴板或 QuickLook 等任一可见界面，
+    // 直接跳过本次工作集修剪，待全部界面真正隐藏后由 60s 水位守卫自然完成低内存回收。
     if (isAnyHostSurfaceActive()) {
         return;
     }
-    // 活跃交互与 WebView2 初始化守卫：若截图/录屏选区遮罩可见、聚光灯活跃、鼠标键按下，
-    // 或共享 WebView2 环境尚在异步初始化中，顺延至静默期再回收，严禁并发干扰 COM 初始化。
+    // 活跃交互守卫：若截图/录屏选区遮罩可见、聚光灯活跃或鼠标键按下，顺延至静默期再回收。
     const bool mousePressed =
         ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
         ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) ||
@@ -5511,8 +5152,7 @@ static void cleanupQuietIdleWorkingSet(HWND hwnd) {
     const bool overlayBusy =
         tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() ||
         tools3000::core::KeyboardHook::instance().isRecordingMode() ||
-        tools3000::ui::SpotlightOverlay::instance().isActive() ||
-        tools3000::ui::WebViewEnvironmentManager::instance().isInitializing();
+        tools3000::ui::SpotlightOverlay::instance().isActive();
     if (mousePressed || overlayBusy) {
         if (hwnd && IsWindow(hwnd)) {
             SetTimer(hwnd, TIMER_ID_QUIET_IDLE_CLEANUP, 3000, nullptr);
@@ -5533,20 +5173,6 @@ static void maybeRunIdleMemoryWatermarkTrim(HWND hwnd) {
     // 既根治后台长时间飘高，又在机械硬盘上防高频清页造成 pagefile 硬缺页卡顿。
     const auto& resBudgets = tools3000::core::currentAdaptiveResourceBudgets();
 
-    // 若全部 WebView2 窗口均已闲置销毁且静默超过宽限期，释放共享环境以归零浏览器/GPU/Utility 进程群；
-    // GPUI 模式下仅 QuickLook 偶发借用 WebView2，收紧至 10 秒即彻底退出残留子进程。
-    if (!isAnyHostSurfaceActive()) {
-        const bool isGpuiMode =
-            tools3000::ui::NativeUiHostClient::isGpuiHostAvailable() &&
-            tools3000::ui::resolveConfiguredUiEngine(
-                true,
-                tools3000::ui::NativeUiHostClient::isHostAvailable()) == tools3000::ui::UiEngineKind::Gpui;
-        const uint64_t releaseGraceMs = isGpuiMode
-            ? 10'000u
-            : static_cast<uint64_t>(resBudgets.webViewEnvZeroRefReleaseMs);
-        (void)tools3000::ui::WebViewEnvironmentManager::instance().releaseEnvironmentIfIdle(releaseGraceMs);
-    }
-
     const ULONGLONG kWatermarkCooldownMs = resBudgets.idleTrimCooldownMs;
     const SIZE_T kPrivateWsWatermarkBytes = resBudgets.idlePrivateWsWatermarkBytes;
     const SIZE_T kTotalWsWatermarkBytes = resBudgets.idleTotalWsWatermarkBytes;
@@ -5556,8 +5182,7 @@ static void maybeRunIdleMemoryWatermarkTrim(HWND hwnd) {
     if (lastTrim != 0 && now >= lastTrim && (now - lastTrim) < kWatermarkCooldownMs) {
         return;
     }
-    if (tools3000::ui::WebViewEnvironmentManager::instance().isInitializing() ||
-        isAnyHostSurfaceActive()) {
+    if (isAnyHostSurfaceActive()) {
         return;
     }
 
@@ -5621,7 +5246,9 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (msg == WM_TIMER) {
         if (wParam == TIMER_ID_PERFORMANCE_BASELINE) {
             KillTimer(hwnd, TIMER_ID_PERFORMANCE_BASELINE);
-            tools3000::ui::SearchWindow::instance().hide();
+            if (auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance(); gpui.isConnected()) {
+                (void)gpui.sendCommand("search", "hide", nlohmann::json::object());
+            }
             const bool wrote = g_performanceScenarioOutput &&
                 writePerformanceBaselineSnapshot(*g_performanceScenarioOutput);
             g_performanceScenarioOutput.reset();
@@ -5632,10 +5259,6 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             KillTimer(hwnd, TIMER_ID_QUICKLOOK_REFRESH);
             auto& quickLook = tools3000::ui::QuickLookWindow::instance();
             if (!quickLook.isVisible()) return 0;
-            if (tools3000::ui::SearchWindow::instance().isVisible()) {
-                tools3000::ui::SearchWindow::instance().syncQuickLookForSelection();
-                return 0;
-            }
             if (quickLook.isGpuiSearchVisible()) {
                 tools3000::ui::NativeUiHostClient::gpuiInstance().sendEvent(
                     "search", "tools3000:syncQuickLook", nlohmann::json::object());

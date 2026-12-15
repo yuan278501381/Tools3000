@@ -14,7 +14,7 @@
       S08 极速搜索呼出（验证 DEMAND_START）-> 关闭回落
       S09 Picasa 独立看图器打开 2K PNG -> 关闭回收
       S10 短生命周期 Worker（file-dialog + media-probe）
-      S11/S12 静置冷却期（观测惰性合成器释放、WebView2 休眠、工作集收紧）
+      S11/S12 静置冷却期（观测惰性合成器释放、GPUI 原生宿主闲置退出、工作集收紧）
       S13 优雅关闭与零僵尸进程验证
 .EXAMPLE
     pwsh -NoProfile -File scripts/benchmark_mece_lifecycle.ps1 -Label after_optimized -IdleCooldownSec 30
@@ -157,6 +157,7 @@ public static class MeceBenchNative {
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lp);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder sb, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder sb, int max);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr wp, IntPtr lp);
@@ -237,6 +238,22 @@ public static class MeceBenchNative {
             var sb = new StringBuilder(256);
             GetClassNameW(h, sb, 256);
             if (sb.ToString() == cls) { found = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static IntPtr FindVisibleWindowByTitleContains(string titleSub, int pid = 0) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            if (pid > 0) {
+                uint p; GetWindowThreadProcessId(h, out p);
+                if ((int)p != pid) return true;
+            }
+            if (!IsWindowVisible(h)) return true;
+            var sb = new StringBuilder(256);
+            GetWindowTextW(h, sb, 256);
+            if (sb.ToString().IndexOf(titleSub, StringComparison.OrdinalIgnoreCase) >= 0) { found = h; return false; }
             return true;
         }, IntPtr.Zero);
         return found;
@@ -412,24 +429,24 @@ $roleCache = @{}
 function Get-ProcRole([int]$PidNum, [string]$Exe) {
     if ($roleCache.ContainsKey($PidNum)) { return $roleCache[$PidNum] }
     $role = $Exe
-    $isT3Wv2 = $false
-    if ($Exe -ieq "msedgewebview2.exe" -or $Exe -like "*Tools3000*") {
+    $isTrackedChild = $false
+    if ($Exe -like "*Tools3000*") {
         try {
             $w = Get-CimInstance Win32_Process -Filter "ProcessId=$PidNum" -ErrorAction SilentlyContinue
             $cmd = if ($w) { [string]$w.CommandLine } else { "" }
-            if ($Exe -ieq "msedgewebview2.exe") {
-                $isT3Wv2 = ($cmd -like "*$SandboxRoot*")
-                if ($cmd -match '--type=([a-z\-]+)') { $role = "wv2:" + $Matches[1] } else { $role = "wv2:browser" }
-                if ($cmd -match '--utility-sub-type=([a-zA-Z0-9\.\-]+)') { $role += "(" + ($Matches[1] -split '\.')[-1] + ")" }
+            $exePath = if ($w) { [string]$w.ExecutablePath } else { "" }
+            if ($Exe -ieq "Tools3000_GpuiHost.exe") {
+                $isTrackedChild = ($exePath -like "$BinDir*") -or ($cmd -like "*$SandboxRoot*")
+                $role = "gpui-host"
             } elseif ($Exe -ieq "Tools3000_Service.exe") {
-                $isT3Wv2 = ($cmd -like "*$PipeToken*") -or ($cmd -like "*$SandboxRoot*")
+                $isTrackedChild = ($cmd -like "*$PipeToken*") -or ($cmd -like "*$SandboxRoot*")
                 $role = "search-service"
             } elseif ($cmd -match '--worker=([a-z0-9\-]+)') {
                 $role = "worker:" + $Matches[1]
             }
         } catch {}
     }
-    $res = @{ role = $role; isT3Wv2 = $isT3Wv2 }
+    $res = @{ role = $role; isTrackedChild = $isTrackedChild }
     $roleCache[$PidNum] = $res
     return $res
 }
@@ -470,9 +487,9 @@ function Take-TreeSnapshot([string]$Stage, [int]$RootPid, [string]$Note = "") {
             if (-not $set.Contains($p.Pid)) {
                 if ($set.Contains($p.Ppid)) {
                     [void]$set.Add($p.Pid); $changed = $true
-                } elseif ($p.Name -ieq "msedgewebview2.exe" -or $p.Name -ieq "Tools3000_Service.exe") {
+                } elseif ($p.Name -ieq "Tools3000_GpuiHost.exe" -or $p.Name -ieq "Tools3000_Service.exe") {
                     $ri = Get-ProcRole $p.Pid $p.Name
-                    if ($ri.isT3Wv2) { [void]$set.Add($p.Pid); $changed = $true }
+                    if ($ri.isTrackedChild) { [void]$set.Add($p.Pid); $changed = $true }
                 }
             }
         }
@@ -484,7 +501,7 @@ function Take-TreeSnapshot([string]$Stage, [int]$RootPid, [string]$Note = "") {
     $totGdi = 0; $totUsr = 0; $totHnd = 0; $totThr = 0
     $totRM = 0.0; $totWM = 0.0; $totROps = 0L; $totWOps = 0L
     $totGDed = 0.0; $totGShr = 0.0
-    $wv2Count = 0; $wv2Priv = 0.0; $wv2Pws = 0.0
+    $gpuiCount = 0; $gpuiPriv = 0.0; $gpuiPws = 0.0
     $hostPws = 0.0; $hostPriv = 0.0; $hostThr = 0; $hostHnd = 0; $hostGdi = 0; $hostUsr = 0
     $wkPws = 0.0; $wkPriv = 0.0; $wkWs = 0.0; $svcAlive = $false
 
@@ -501,7 +518,7 @@ function Take-TreeSnapshot([string]$Stage, [int]$RootPid, [string]$Note = "") {
         $totRM += $m.ReadMB; $totWM += $m.WriteMB; $totROps += [long]$m.ReadOps; $totWOps += [long]$m.WriteOps
         $totGDed += $gd; $totGShr += $gs
 
-        if ($ri.role -like "wv2:*") { $wv2Count++; $wv2Priv += $m.PrivCommitMB; $wv2Pws += $m.PrivWsMB }
+        if ($ri.role -eq "gpui-host") { $gpuiCount++; $gpuiPriv += $m.PrivCommitMB; $gpuiPws += $m.PrivWsMB }
         if ($pidVal -eq $RootPid) {
             $hostPws = $m.PrivWsMB; $hostPriv = $m.PrivCommitMB; $hostThr = $node.Threads
             $hostHnd = $m.Handles; $hostGdi = $m.Gdi; $hostUsr = $m.User
@@ -522,11 +539,11 @@ function Take-TreeSnapshot([string]$Stage, [int]$RootPid, [string]$Note = "") {
         ts = (Get-Date).ToString("o")
         note = $Note
         procCount = $rows.Count
-        wv2Count = $wv2Count
+        gpuiCount = $gpuiCount
         svcAlive = $svcAlive
         host = [ordered]@{ pws = [math]::Round($hostPws,2); priv = [math]::Round($hostPriv,2); gdi = $hostGdi; usr = $hostUsr; hnd = $hostHnd; thr = $hostThr }
         windowKit = [ordered]@{ pws = [math]::Round($wkPws,2); ws = [math]::Round($wkWs,2); priv = [math]::Round($wkPriv,2) }
-        wv2 = [ordered]@{ count = $wv2Count; pws = [math]::Round($wv2Pws,2); priv = [math]::Round($wv2Priv,2) }
+        gpui = [ordered]@{ count = $gpuiCount; pws = [math]::Round($gpuiPws,2); priv = [math]::Round($gpuiPriv,2) }
         total = [ordered]@{
             pws = [math]::Round($totPws,2); ws = [math]::Round($totWs,2); priv = [math]::Round($totPriv,2)
             cpuSec = [math]::Round($totCpu,3); gdi = $totGdi; usr = $totUsr; hnd = $totHnd; thr = $totThr
@@ -535,8 +552,8 @@ function Take-TreeSnapshot([string]$Stage, [int]$RootPid, [string]$Note = "") {
         }
         procs = $rows
     }
-    Write-Host ("[{0,-28}] Procs={1,2} (WV2={2}) | Tot PWS={3,6:N1}MB Priv={4,6:N1}MB | Host PWS={5,5:N1} Priv={6,5:N1} Thr={7,2} Hnd={8,4} GDI={9,3} | WK PWS={10,5:N1} Priv={11,5:N1} | WV2 Priv={12,5:N1} | VRAM={13,4:N1}/{14,4:N1}MB | IO R/W={15,5:N1}/{16,5:N1}MB" -f `
-        $Stage, $rec.procCount, $wv2Count, $rec.total.pws, $rec.total.priv, $hostPws, $hostPriv, $hostThr, $hostHnd, $hostGdi, $wkPws, $wkPriv, $wv2Priv, $rec.total.gDed, $rec.total.gShr, $rec.total.rMB, $rec.total.wMB)
+    Write-Host ("[{0,-28}] Procs={1,2} (GPUI={2}) | Tot PWS={3,6:N1}MB Priv={4,6:N1}MB | Host PWS={5,5:N1} Priv={6,5:N1} Thr={7,2} Hnd={8,4} GDI={9,3} | WK PWS={10,5:N1} Priv={11,5:N1} | GPUI Priv={12,5:N1} | VRAM={13,4:N1}/{14,4:N1}MB | IO R/W={15,5:N1}/{16,5:N1}MB" -f `
+        $Stage, $rec.procCount, $gpuiCount, $rec.total.pws, $rec.total.priv, $hostPws, $hostPriv, $hostThr, $hostHnd, $hostGdi, $wkPws, $wkPriv, $gpuiPriv, $rec.total.gDed, $rec.total.gShr, $rec.total.rMB, $rec.total.wMB)
     return $rec
 }
 
@@ -615,12 +632,15 @@ try {
         Write-Host ("[INFO] ColdModuleGate passed={0}, totalLoadedModules={1}, violations={2}" -f $coldModGate.passed, $coldModGate.totalLoadedModules, ($coldModGate.violations -join ','))
     }
 
-    # S02: Settings Window
+    # S02: Settings Window (Tools3000_GpuiHost.exe)
     $swSet = [System.Diagnostics.Stopwatch]::StartNew()
     [void][MeceBenchNative]::PostMessageW($msgHwnd, [MeceBenchNative]::WM_TOOLS3000_SHOW_SETTINGS, [IntPtr]::Zero, [IntPtr]::Zero)
     $setHwnd = [IntPtr]::Zero
     for ($i = 0; $i -lt 80; $i++) {
-        $setHwnd = [MeceBenchNative]::FindWindowByClass("Tools3000_SettingsWindow", $hostProc.Id, $true)
+        foreach ($gp in @(Get-Process -Name "Tools3000_GpuiHost" -ErrorAction SilentlyContinue)) {
+            $setHwnd = [MeceBenchNative]::FindVisibleWindowByTitleContains("Tools3000 设置中心", $gp.Id)
+            if ($setHwnd -ne [IntPtr]::Zero) { break }
+        }
         if ($setHwnd -ne [IntPtr]::Zero) { break }
         Start-Sleep -Milliseconds 100
     }
@@ -817,14 +837,17 @@ try {
     $targetForm.Dispose()
     $targetForm = $null
 
-    # S08: Search Window Open (DEMAND_START check) -> Close -> 5s settle
+    # S08: Search Window Open (Tools3000_GpuiHost.exe + DEMAND_START check) -> Close -> 5s settle
     $swSch = [System.Diagnostics.Stopwatch]::StartNew()
     if (-not (Invoke-HostHotkey $msgHwnd "Toggle Search")) {
         [MeceBenchNative]::SendHotkeyChord($hkSearch.Vk, $true, $true, $true)
     }
     $schHwnd = [IntPtr]::Zero
     for ($i = 0; $i -lt 60; $i++) {
-        $schHwnd = [MeceBenchNative]::FindWindowByClass("Tools3000_SearchWindow", $hostProc.Id, $true)
+        foreach ($gp in @(Get-Process -Name "Tools3000_GpuiHost" -ErrorAction SilentlyContinue)) {
+            $schHwnd = [MeceBenchNative]::FindVisibleWindowByTitleContains("Tools3000 搜索", $gp.Id)
+            if ($schHwnd -ne [IntPtr]::Zero) { break }
+        }
         if ($schHwnd -ne [IntPtr]::Zero) { break }
         Start-Sleep -Milliseconds 100
     }

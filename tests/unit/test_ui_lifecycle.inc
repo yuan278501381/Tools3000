@@ -4,83 +4,6 @@
 
 #include <dxgi.h>
 
-TEST(WebViewSecurityTest, TrustsOnlyPackagedOriginInRelease) {
-    using tools3000::ui::web_security::isTrustedUri;
-    EXPECT_TRUE(isTrustedUri(L"https://tools3000.local/index.html#/search"));
-    EXPECT_TRUE(isTrustedUri(L"https://tools3000.local/"));
-    EXPECT_FALSE(isTrustedUri(L"https://tools3000.local.evil.example/"));
-    EXPECT_FALSE(isTrustedUri(L"file:///C:/temp/index.html"));
-    EXPECT_FALSE(isTrustedUri(L"javascript:alert(1)"));
-#ifndef _DEBUG
-    EXPECT_FALSE(isTrustedUri(L"http://localhost:5173"));
-    EXPECT_FALSE(isTrustedUri(L"http://127.0.0.1:5173"));
-#endif
-}
-
-TEST(WebViewSecurityTest, RejectsOversizedBridgePayload) {
-    EXPECT_TRUE(tools3000::ui::web_security::isBridgeMessageSizeAcceptable(
-        tools3000::ui::web_security::MaxBridgeMessageBytes));
-    EXPECT_FALSE(tools3000::ui::web_security::isBridgeMessageSizeAcceptable(
-        tools3000::ui::web_security::MaxBridgeMessageBytes + 1));
-}
-
-TEST(WebViewSecurityTest, AllowsFeedbackAttachmentPayloadsUpTo12MiBOnlyOnSettings) {
-    using namespace tools3000::ui::web_security;
-
-    const std::string largeFeedbackSubmit =
-        std::string(R"({"id":9,"method":"feedback.submit","params":{"screenshotDataUri":")") +
-        std::string(2 * 1024 * 1024, 'A') + R"("}})";
-    const std::string largeGeneralCall =
-        std::string(R"({"id":10,"method":"general.getSettings","params":{"pad":")") +
-        std::string(2 * 1024 * 1024, 'A') + R"("}})";
-
-    EXPECT_TRUE(isFeedbackAttachmentBridgeRequest(largeFeedbackSubmit));
-    EXPECT_FALSE(isFeedbackAttachmentBridgeRequest(largeGeneralCall));
-
-    // 仅 Settings 窗口放行 <=12 MiB 的 feedback.submit / feedback.preview，其余表面与方法仍严守 1 MiB 上限
-    EXPECT_TRUE(isBridgeMethodAllowed(largeFeedbackSubmit, Surface::Settings));
-    EXPECT_FALSE(isBridgeMethodAllowed(largeFeedbackSubmit, Surface::Tray));
-    EXPECT_FALSE(isBridgeMethodAllowed(largeFeedbackSubmit, Surface::Search));
-    EXPECT_FALSE(isBridgeMethodAllowed(largeFeedbackSubmit, Surface::QuickLook));
-    EXPECT_FALSE(isBridgeMethodAllowed(largeGeneralCall, Surface::Settings));
-}
-
-TEST(WebViewSecurityTest, AllowsTrayRequiredMethods) {
-    using tools3000::ui::web_security::isBridgeMethodAllowed;
-    using tools3000::ui::web_security::Surface;
-
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"general.getSettings\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"general.updateSettings\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"plugins.getAll\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"plugins.setEnabled\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"gesture.getState\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"app.restart\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"app.restartElevated\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"tray.action\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"tray.resize\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"remote.getSettings\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"remote.updateSettings\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"hotkey.getAll\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"capture.pinGroupControl\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"capture.pasteAsPin\"}", Surface::Tray));
-    EXPECT_FALSE(isBridgeMethodAllowed("{\"method\":\"hotkey.rebind\"}", Surface::Tray));
-    EXPECT_FALSE(isBridgeMethodAllowed("{\"method\":\"search.query\"}", Surface::Tray));
-    EXPECT_FALSE(isBridgeMethodAllowed("{\"method\":\"capture.start\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"quicklook.ready\"}", Surface::QuickLook));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"quicklook.hide\"}", Surface::QuickLook));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"general.getSettings\"}", Surface::QuickLook));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.quickLook\"}", Surface::Search));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.minimize\"}", Surface::Search));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.showSystemMenu\"}", Surface::Search));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.recordSearch\"}", Surface::Search));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.browseFolder\"}", Surface::Search));
-    EXPECT_FALSE(isBridgeMethodAllowed("{\"method\":\"windowManager.browseFolder\"}", Surface::Search));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"general.getSettings\"}", Surface::Search));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"quicklook.startDrag\"}", Surface::QuickLook));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"quicklook.stepSelection\"}", Surface::QuickLook));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"capture.pinImageFile\"}", Surface::QuickLook));
-}
-
 TEST(KeyboardPipelineTest, FiltersSystemMenuAndHelpMessages) {
     using tools3000::ui::KeyboardPipeline;
     // SC_KEYMENU (Alt / F10 / Alt+Space 激活系统菜单) 必须被管线拦截
@@ -101,80 +24,6 @@ TEST(KeyboardPipelineTest, FiltersSystemMenuAndHelpMessages) {
     EXPECT_FALSE(KeyboardPipeline::filterWindowMessage(nullptr, WM_SYSCOMMAND, SC_MOVE | 0x0002, 0));
     EXPECT_FALSE(KeyboardPipeline::filterWindowMessage(nullptr, WM_KEYDOWN, VK_SPACE, 0));
     EXPECT_FALSE(KeyboardPipeline::filterWindowMessage(nullptr, WM_SYSKEYDOWN, 'A', 0));
-}
-
-TEST(SearchWindowNativeAppContractTest, NativeAppWindowStylesAndTogglePolicy) {
-    using tools3000::ui::SearchWindow;
-    EXPECT_NE(SearchWindow::NativeWindowExStyle & WS_EX_APPWINDOW, 0u);
-    EXPECT_EQ(SearchWindow::NativeWindowExStyle & WS_EX_TOOLWINDOW, 0u);
-    EXPECT_EQ(SearchWindow::NativeWindowExStyle & WS_EX_TOPMOST, 0u);
-    EXPECT_NE(SearchWindow::NativeWindowStyle & WS_MINIMIZEBOX, 0u);
-    EXPECT_NE(SearchWindow::NativeWindowStyle & WS_MAXIMIZEBOX, 0u);
-    EXPECT_NE(SearchWindow::NativeWindowStyle & WS_THICKFRAME, 0u);
-    EXPECT_NE(SearchWindow::NativeWindowStyle & WS_SYSMENU, 0u);
-    EXPECT_NE(SearchWindow::NativeWindowStyle & WS_CLIPCHILDREN, 0u);
-
-    EXPECT_EQ(SearchWindow::resolveToggleAction(true, false, true), SearchWindow::ToggleAction::Minimize);
-    EXPECT_EQ(SearchWindow::resolveToggleAction(true, false, false), SearchWindow::ToggleAction::ShowOrFocus);
-    EXPECT_EQ(SearchWindow::resolveToggleAction(true, true, false), SearchWindow::ToggleAction::ShowOrFocus);
-    EXPECT_EQ(SearchWindow::resolveToggleAction(false, false, false), SearchWindow::ToggleAction::ShowOrFocus);
-}
-
-TEST(SearchWindowNativeAppContractTest, AutoHideOnBlurRespectsPinnedMenusQuickLookAndShowGrace) {
-    using tools3000::ui::SearchWindow;
-
-    SearchWindow::BlurHideContext base{};
-    base.hideOnBlurEnabled = true;
-    base.visible = true;
-    base.minimized = false;
-    base.foregroundActive = false;
-    base.pinned = false;
-    base.menuOrDragActive = false;
-    base.quickLookVisible = false;
-    base.foregroundOwnedBySearchOrMenu = false;
-    base.elapsedSinceShowMs = SearchWindow::BlurHideShowGraceMs;
-
-    // 正常外部失焦且开关打开 -> 允许自动隐藏
-    EXPECT_TRUE(SearchWindow::shouldAutoHideOnBlur(base));
-
-    // 默认关闭开关 -> 保持独立窗口不自动隐藏
-    {
-        auto c = base;
-        c.hideOnBlurEnabled = false;
-        EXPECT_FALSE(SearchWindow::shouldAutoHideOnBlur(c));
-    }
-    // 置顶态优先权最高 -> 绝不自动隐藏
-    {
-        auto c = base;
-        c.pinned = true;
-        EXPECT_FALSE(SearchWindow::shouldAutoHideOnBlur(c));
-    }
-    // QuickLook 预览、右键/系统菜单、子对话框、刚呼出保护期内 -> 绝不误关
-    {
-        auto c = base;
-        c.quickLookVisible = true;
-        EXPECT_FALSE(SearchWindow::shouldAutoHideOnBlur(c));
-    }
-    {
-        auto c = base;
-        c.menuOrDragActive = true;
-        EXPECT_FALSE(SearchWindow::shouldAutoHideOnBlur(c));
-    }
-    {
-        auto c = base;
-        c.foregroundOwnedBySearchOrMenu = true;
-        EXPECT_FALSE(SearchWindow::shouldAutoHideOnBlur(c));
-    }
-    {
-        auto c = base;
-        c.elapsedSinceShowMs = SearchWindow::BlurHideShowGraceMs - 1;
-        EXPECT_FALSE(SearchWindow::shouldAutoHideOnBlur(c));
-    }
-    {
-        auto c = base;
-        c.foregroundActive = true;
-        EXPECT_FALSE(SearchWindow::shouldAutoHideOnBlur(c));
-    }
 }
 
 TEST(ClipboardWindowAutoHideContractTest, RespectsHideOnBlurSettingAndPasteKeepOpenGrace) {
@@ -377,50 +226,6 @@ TEST(ClipboardWindowPlacementTest, FixedAndRememberLastHonorNegativeSecondaryCoo
     EXPECT_LE(clamped.rect.right - clamped.rect.left, 2560);
     EXPECT_LE(clamped.rect.bottom - clamped.rect.top, 1400);
 }
-
-
-TEST(WebViewSuspendTest, DistinguishesRefusalFromFailure) {
-    using tools3000::ui::WebViewSuspendOutcome;
-    EXPECT_EQ(tools3000::ui::classifyWebViewSuspendCompletion(S_OK, TRUE),
-              WebViewSuspendOutcome::Suspended);
-    EXPECT_EQ(tools3000::ui::classifyWebViewSuspendCompletion(S_OK, FALSE),
-              WebViewSuspendOutcome::Refused);
-    EXPECT_EQ(tools3000::ui::classifyWebViewSuspendCompletion(E_FAIL, FALSE),
-              WebViewSuspendOutcome::Failed);
-}
-
-TEST(WebViewSuspendTest, LateSuspendCompletionResumesOnlyWhenSurfaceWasShownAgain) {
-    using Outcome = tools3000::ui::WebViewSuspendOutcome;
-    EXPECT_TRUE(tools3000::ui::shouldResumeAfterSuspendCompletion(
-        Outcome::Suspended, false, false));
-    EXPECT_FALSE(tools3000::ui::shouldResumeAfterSuspendCompletion(
-        Outcome::Suspended, true, false));
-    EXPECT_FALSE(tools3000::ui::shouldResumeAfterSuspendCompletion(
-        Outcome::Suspended, false, true));
-    EXPECT_FALSE(tools3000::ui::shouldResumeAfterSuspendCompletion(
-        Outcome::Refused, false, false));
-    EXPECT_FALSE(tools3000::ui::shouldResumeAfterSuspendCompletion(
-        Outcome::Failed, false, false));
-}
-
-TEST(WebViewSuspendTest, ControllerFailsClosedForAbsentWebViewAndCanBeRecreated) {
-    tools3000::ui::WebViewSuspendController controller;
-    EXPECT_EQ(controller.requestSuspend(nullptr, "unit"), E_POINTER);
-    EXPECT_EQ(controller.resume(nullptr, "unit"), E_POINTER);
-    EXPECT_EQ(controller.requestSuspend(static_cast<ICoreWebView2Controller*>(nullptr), nullptr), E_POINTER);
-    EXPECT_EQ(controller.resume(static_cast<ICoreWebView2Controller*>(nullptr)), E_POINTER);
-
-    // Destruction invalidates late callbacks. A later native-window generation
-    // receives a fresh state rather than inheriting the previous generation's
-    // cancellation flag.
-    controller.abandon();
-    controller.reset();
-    EXPECT_EQ(controller.requestSuspend(nullptr, "unit-recreated"), E_POINTER);
-    EXPECT_EQ(controller.resume(nullptr, "unit-recreated"), E_POINTER);
-    EXPECT_EQ(controller.requestSuspend(static_cast<ICoreWebView2Controller*>(nullptr), nullptr), E_POINTER);
-    EXPECT_EQ(controller.resume(static_cast<ICoreWebView2Controller*>(nullptr)), E_POINTER);
-}
-
 
 TEST(OverlayUiaProviderTest, ExposesActionPropertiesAndMarshalsInvokeToOwnerWindow) {
     // This uses a real UI Automation client against a real HWND rather than
@@ -727,11 +532,6 @@ TEST(SpotlightOverlayTest, LocalBoundingBoxAndFocusAssistExclusion) {
         EXPECT_LE(wideBounds.x, firstPt.x);
         EXPECT_GE(wideBounds.x + wideBounds.w, secondPt.x);
     }
-
-    // 验证托盘菜单三列微晶控制舱基准宽度 (320px @ 96 DPI)
-    EXPECT_EQ(tools3000::ui::TrayWindowStyle::windowSizeForDpi(96).cx, 320);
-    EXPECT_EQ(tools3000::ui::TrayWindowStyle::windowSizeForDpi(144).cx, 480);
-    EXPECT_EQ(tools3000::ui::TrayWindowStyle::windowSizeForDpi(192).cx, 640);
 
     // 3. 触发聚光灯模式
     spotlight.trigger(POINT{500, 500}, false);
@@ -1386,7 +1186,7 @@ TEST(SpotlightAndMouseFxLifecycleTest, MouseTrailHighPerformanceQueueAndHookSamp
     spotlight.resetDefaults();
 }
 
-TEST(SearchWindowHitTestTest, BorderAndCornerMetricsScaleAccuratelyForDpi) {
+TEST(WindowHitTestDpiTest, BorderAndCornerMetricsScaleAccuratelyForDpi) {
     using tools3000::core::dpi::scaleForDpi;
     using tools3000::core::dpi::scaleMetric;
 
@@ -1422,53 +1222,6 @@ TEST(SearchWindowHitTestTest, BorderAndCornerMetricsScaleAccuratelyForDpi) {
     EXPECT_FLOAT_EQ(border100 / scale100, 6.0f);
     EXPECT_FLOAT_EQ(border150 / scale150, 6.0f);
     EXPECT_FLOAT_EQ(border200 / scale200, 6.0f);
-}
-
-TEST(SearchWindowHitTestTest, CalculateHitTestResultsListBandGivesPriorityToScrollbar) {
-    using tools3000::ui::SearchWindow;
-
-    // 模拟窗口矩形: x 从 100 到 900 (宽 800), y 从 100 到 700 (高 600)
-    const RECT rc = { 100, 100, 900, 700 };
-    const float scale = 1.0f; // 100% DPI: border=6, corner=8
-
-    // 1. 四个对角拐角应精准返回对应 HT*
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{102, 102}, scale), HTTOPLEFT);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{896, 102}, scale), HTTOPRIGHT);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{102, 696}, scale), HTBOTTOMLEFT);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{896, 696}, scale), HTBOTTOMRIGHT);
-
-    // 2. 顶边、底边、左边正常响应边框拉伸
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{500, 102}, scale), HTTOP);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{500, 698}, scale), HTBOTTOM);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{102, 400}, scale), HTLEFT);
-
-    // 3. 右边缘在顶部搜索栏区域正常支持 HTRIGHT 拉伸
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{898, 150}, scale), HTRIGHT);
-
-    // 4. 右边缘在底部状态栏区域正常支持 HTRIGHT 拉伸
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{898, 680}, scale), HTRIGHT);
-
-    // 5. 【核心断言】右边缘在结果列表主垂直带全高放行 HTRIGHT，恢复原生 DWM 硬件级左右拉伸光标
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{898, 400}, scale), HTRIGHT);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{899, 400}, scale), HTRIGHT);
-
-    // 6. 窗口中间普通客户区 (离边框 > 6px) 正常返回 HTCLIENT
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{500, 400}, scale), HTCLIENT);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{890, 400}, scale), HTCLIENT);
-
-    // 7. 200% DPI 高分屏缩放下 (scale = 2.0f: border=12, corner=16)
-    const float scale200 = 2.0f;
-    // 结果列表垂直带内，右边缘 12px 内全高放行 HTRIGHT 边框拉伸
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{898, 400}, scale200), HTRIGHT);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{890, 400}, scale200), HTRIGHT);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{880, 400}, scale200), HTCLIENT);
-    // 顶部搜索栏内 (y = 150)，右边缘 12px 内正常响应 HTRIGHT
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{894, 150}, scale200), HTRIGHT);
-    // 拐角 16px 区域内精准返回对角拉伸
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{104, 104}, scale200), HTTOPLEFT);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{890, 104}, scale200), HTTOPRIGHT);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{104, 690}, scale200), HTBOTTOMLEFT);
-    EXPECT_EQ(SearchWindow::calculateHitTest(rc, POINT{890, 690}, scale200), HTBOTTOMRIGHT);
 }
 
 TEST(GeneralSettingsAutoStartCacheTest, MessageBridgeAutoStartMethods) {
@@ -1825,21 +1578,12 @@ TEST(QuickLookNavigationTest, EncodesUriSegmentsAndStepsSiblingsInNaturalOrder) 
     EXPECT_EQ(resolveSiblingPreviewPath(pAlpha + L"/", 1), pZeta);
 }
 
-TEST(QuickLookNavigationTest, HandlesLargeDirectoryOver4096EntriesAndInternalVirtualHostGuard) {
-    using tools3000::ui::web_security::isInternalVirtualHostUri;
+TEST(QuickLookNavigationTest, HandlesLargeDirectoryOver4096Entries) {
     using tools3000::ui::normalizePreviewFilePath;
     using tools3000::ui::resolveSiblingPreviewPath;
 
     EXPECT_EQ(normalizePreviewFilePath(L"\\\\?\\C:\\Docs\\sub\\"), L"C:\\Docs\\sub");
     EXPECT_EQ(normalizePreviewFilePath(L"C:\\"), L"C:\\");
-
-    // 内部虚拟主机拦截守卫：拦截 tools3000.local 及其任意子域，放行外部合法域名且不误伤后缀相似域名
-    EXPECT_TRUE(isInternalVirtualHostUri(L"https://tools3000.local/index.html?mode=quicklook"));
-    EXPECT_TRUE(isInternalVirtualHostUri(L"https://quicklook-media.tools3000.local/spec%20%231.pdf?s=10&v=2"));
-    EXPECT_TRUE(isInternalVirtualHostUri(L"HTTP://SUB.TOOLS3000.LOCAL:8080/a.mp4"));
-    EXPECT_FALSE(isInternalVirtualHostUri(L"https://github.com/yuan278501381/tools3000"));
-    EXPECT_FALSE(isInternalVirtualHostUri(L"https://eviltools3000.local/phish"));
-    EXPECT_FALSE(isInternalVirtualHostUri(L""));
 
     // 构造超过旧版 4096 硬编码截断上限的大目录 (4120 个文件)，验证排在自然序末尾的文件仍能正常循环步进
     const auto bigDir = std::filesystem::temp_directory_path() /
@@ -2079,56 +1823,6 @@ TEST(WinUtilsOpenProgramAndClipboardContractTest, NonBlockingOpenProgramReturnsQ
 
     EXPECT_TRUE(launched);
     EXPECT_LT(elapsedMs, 2500);
-}
-
-TEST(SearchWindowNativeAppContractTest, OfflineDefaultCategorySkipsServiceWarmup) {
-    using tools3000::ui::SearchWindow;
-
-    // 默认分类设为纯离线应用或书签时，呼出搜索框绝不提前拉起全盘 NTFS 索引服务
-    EXPECT_FALSE(SearchWindow::shouldWarmUpSearchServiceOnShow("app"));
-    EXPECT_FALSE(SearchWindow::shouldWarmUpSearchServiceOnShow("bookmark"));
-
-    // 其余文件类分类（含全部/文档/文件夹/内容）正常提前预热索引服务
-    EXPECT_TRUE(SearchWindow::shouldWarmUpSearchServiceOnShow("all"));
-    EXPECT_TRUE(SearchWindow::shouldWarmUpSearchServiceOnShow("doc"));
-    EXPECT_TRUE(SearchWindow::shouldWarmUpSearchServiceOnShow("folder"));
-    EXPECT_TRUE(SearchWindow::shouldWarmUpSearchServiceOnShow("code"));
-    EXPECT_TRUE(SearchWindow::shouldWarmUpSearchServiceOnShow(""));
-}
-
-TEST(SearchWindowNativeAppContractTest, ZeroFlashCloakPolicyOnShow) {
-    using tools3000::ui::SearchWindow;
-
-    // 1. WebView2 尚未就绪（冷启动首创阶段）：不可提前 cloak，保持 Win32 主题背景色直接呈现避免误伤冷启
-    EXPECT_FALSE(SearchWindow::shouldCloakOnShow(false, false, false, false));
-    EXPECT_FALSE(SearchWindow::shouldCloakOnShow(false, true, true, true));
-
-    // 2. 预热完成但前端尚未产出首帧：必须 DWMWA_CLOAK 隐身热身，待双 rAF 握手后再原子揭幕（根治 #29 首次短暂黑屏）
-    EXPECT_TRUE(SearchWindow::shouldCloakOnShow(true, false, false, false));
-
-    // 3. 常态二次秒开（首帧已就绪且未经历挂起或最小化）：0 额外等待直接展示
-    EXPECT_FALSE(SearchWindow::shouldCloakOnShow(true, true, false, false));
-
-    // 4. TrySuspend 挂起后唤醒：必须 cloak 等待渲染器恢复并完成新帧合成，彻底消除恢复瞬间黑屏闪烁
-    EXPECT_TRUE(SearchWindow::shouldCloakOnShow(true, true, true, false));
-
-    // 5. 最小化还原唤醒：同样 cloak 等待一帧合成后再原子揭幕
-    EXPECT_TRUE(SearchWindow::shouldCloakOnShow(true, true, false, true));
-
-    // 6. Issue #29 后台无感 GPU 首帧预热契约：仅当窗口不可见、WebView 导航就绪、尚未产出首帧且未在预热中时启动
-    EXPECT_TRUE(SearchWindow::shouldStartBackgroundFirstPaintWarmup(false, true, false, false));
-    EXPECT_FALSE(SearchWindow::shouldStartBackgroundFirstPaintWarmup(true, true, false, false));
-    EXPECT_FALSE(SearchWindow::shouldStartBackgroundFirstPaintWarmup(false, false, false, false));
-    EXPECT_FALSE(SearchWindow::shouldStartBackgroundFirstPaintWarmup(false, true, true, false));
-    EXPECT_FALSE(SearchWindow::shouldStartBackgroundFirstPaintWarmup(false, true, false, true));
-
-    // 7. 首次呈现绝不砸毁崭新 SwapChain：仅在挂起唤醒或显式强刷时才触发 1px 脉冲
-    EXPECT_FALSE(SearchWindow::shouldTriggerCompositorSwapKick(false, false));
-    EXPECT_TRUE(SearchWindow::shouldTriggerCompositorSwapKick(false, true));
-    EXPECT_TRUE(SearchWindow::shouldTriggerCompositorSwapKick(true, false));
-
-    // 8. 机械盘冷首帧 Cloak 宽容度 >= 1200ms，杜绝 450ms 过早揭幕暴露未渲染黑帧
-    EXPECT_GE(SearchWindow::FirstPaintUncloakTimeoutMs, 1200u);
 }
 
 TEST(QuickTranslatePopupContractTest, SanitizesInputAndPreservesUtf16SurrogatePairs) {
@@ -3052,34 +2746,7 @@ TEST(OverlayZeroDropArchitectureTest, MouseShakeDetectorRejectsDailyNoiseAndHono
     spot.updateSettings(prev);
 }
 
-TEST(TrayWindowIdleDestroyContractTest, TimeoutConstantsAndIdleReleaseReadinessContract) {
-    using namespace tools3000::ui;
-    using namespace tools3000::ui::web_security;
-
-    // 1. 验证托盘热保活 (30s)、原子揭幕兜底定时器与闲置销毁 (10 分钟 = 600,000 ms) 常量契约
-    EXPECT_EQ(TrayWindow::IDT_IDLE_DESTROY, static_cast<UINT_PTR>(9002));
-    EXPECT_EQ(TrayWindow::IDT_DEFERRED_SUSPEND, static_cast<UINT_PTR>(9003));
-    EXPECT_EQ(TrayWindow::IDT_REVEAL_FALLBACK, static_cast<UINT_PTR>(9004));
-    EXPECT_EQ(TrayWindow::DEFERRED_SUSPEND_DELAY_MS, 30000u);
-    EXPECT_EQ(TrayWindow::IDLE_DESTROY_TIMEOUT_MS, 600000u);
-
-    // 2. 验证 DWMWA_CLOAK 原子揭幕策略：仅热态未挂起跳过 Cloak，冷启动或 TrySuspend 唤醒一律 Cloak 消除空白闪屏
-    EXPECT_FALSE(TrayWindow::shouldCloakOnShow(true, false));
-    EXPECT_TRUE(TrayWindow::shouldCloakOnShow(true, true));
-    EXPECT_TRUE(TrayWindow::shouldCloakOnShow(false, false));
-    EXPECT_TRUE(TrayWindow::shouldCloakOnShow(false, true));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"tray.frameReady\"}", Surface::Tray));
-
-    // 3. 验证显式 setWebViewReady(false) 清除就绪与闲置释放态，兼容原生托盘降级契约
-    auto& trayWin = TrayWindow::instance();
-    const bool prevReady = trayWin.isWebViewReady();
-    trayWin.setWebViewReady(false);
-    EXPECT_FALSE(trayWin.isWebViewReady());
-    EXPECT_FALSE(trayWin.isIdleReleased());
-    trayWin.setWebViewReady(prevReady);
-}
-
-TEST(ClipboardPopupPolicyToggleContractTest, FocusPreservingAndTargetFilterRulesHoldWithoutWebView) {
+TEST(ClipboardPopupPolicyToggleContractTest, FocusPreservingAndTargetFilterRulesHold) {
     using namespace tools3000::ui;
     // 无焦点悬浮态再次按热键即刻隐藏；冷启未显示或非激活获焦态按热键必须前置显示
     EXPECT_TRUE(ClipboardPopupPolicy::shouldHideOnToggle(true, false, false, true));
@@ -3178,29 +2845,6 @@ TEST(OverlayZeroDropArchitectureTest, SpotlightSwapChainDelayedReleaseAfterHideA
     }
     EXPECT_FALSE(spot.isVisible());
     EXPECT_FALSE(spot.hasPresentSurface());
-}
-
-TEST(SearchWindowLifecycleTest, Issue29ResumeCloakAndServiceWarmupPolicy) {
-    using tools3000::ui::SearchWindow;
-
-    // 1. 热态未挂起且未最小化（25s 宽限期内复开）：0ms 立即唤醒服务，不延迟
-    EXPECT_FALSE(SearchWindow::shouldDeferServiceWarmupOnShow(true, false, false));
-    // 冷启动未就绪、从 TrySuspend 恢复或最小化还原：错峰等首帧/唤醒帧（SSD ~30-80ms，HDD 上限 320ms）
-    EXPECT_TRUE(SearchWindow::shouldDeferServiceWarmupOnShow(false, false, false));
-    EXPECT_TRUE(SearchWindow::shouldDeferServiceWarmupOnShow(true, true, false));
-    EXPECT_TRUE(SearchWindow::shouldDeferServiceWarmupOnShow(true, false, true));
-    EXPECT_GE(SearchWindow::SuspendedWarmupFallbackDelayMs, 200u);
-    EXPECT_LE(SearchWindow::SuspendedWarmupFallbackDelayMs, 500u);
-
-    // 2. DWMWA_CLOAK 隐身期间禁止同步空打 1px 脉冲（杜绝 Win10 Build 17763 DComp 丢帧锁死在 #0F172A）
-    EXPECT_TRUE(SearchWindow::shouldDeferCompositorKickUntilUncloaked(true, true));
-    EXPECT_FALSE(SearchWindow::shouldDeferCompositorKickUntilUncloaked(false, true));
-    EXPECT_FALSE(SearchWindow::shouldDeferCompositorKickUntilUncloaked(true, false));
-
-    // 3. 原子揭幕瞬间：双 rAF 真实提交 (viaFallback=false) 零多余抖动；仅超时兜底 (viaFallback=true) 强踢 DComp 恢复
-    EXPECT_FALSE(SearchWindow::shouldTriggerPostUncloakRecoveryKick(true, false));
-    EXPECT_TRUE(SearchWindow::shouldTriggerPostUncloakRecoveryKick(true, true));
-    EXPECT_FALSE(SearchWindow::shouldTriggerPostUncloakRecoveryKick(false, true));
 }
 
 TEST(ClipboardDelayedRenderingHeuristicTest, SkipsDelayedDibForTextFirstAppsButCapturesPngAndPureImages) {
@@ -3354,101 +2998,6 @@ TEST(ClipboardSpreadsheetZeroIntrusionTest, ProtectsWpsAndExcelCellsWhilePreserv
         EXPECT_FALSE(ClipboardManager::isValidCfHtmlPayload(buildCfHtml(endHtml + 10, endHtml + 20)));
         EXPECT_FALSE(ClipboardManager::isValidCfHtmlPayload(buildCfHtml(endFrag, goodStartFrag)));
     }
-}
-
-TEST(WebViewRecoveryTest, ClassifiesProcessFailuresAndInvalidStateHresults) {
-    using tools3000::ui::WebViewEnvironmentManager;
-    using tools3000::ui::WebViewProcessFailureAction;
-
-    // 浏览器主进程被杀/退出 -> 必须失效共享环境并重建全部受影响表面
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED),
-        WebViewProcessFailureAction::RebuildEnvironmentAndSurface);
-
-    // 主渲染进程退出或无响应 -> 优先单次 Reload，失败/重复则重建表面
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED),
-        WebViewProcessFailureAction::ReloadOrRebuildSurface);
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE),
-        WebViewProcessFailureAction::ReloadOrRebuildSurface);
-
-    // GPU/Utility/Plugin/子框架等辅助进程异常 -> 仅记日志不破坏主界面
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED),
-        WebViewProcessFailureAction::IgnoreNonFatal);
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED),
-        WebViewProcessFailureAction::IgnoreNonFatal);
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED),
-        WebViewProcessFailureAction::IgnoreNonFatal);
-
-    // 关键 COM 失效状态码识别（覆盖 #59 实测 0x8007139F）
-    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(
-        HRESULT_FROM_WIN32(ERROR_INVALID_STATE)));
-    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(
-        static_cast<HRESULT>(0x8007139FL)));
-    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(
-        static_cast<HRESULT>(0x80000013L)));
-    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(RPC_E_DISCONNECTED));
-    EXPECT_FALSE(WebViewEnvironmentManager::isInvalidStateHresult(S_OK));
-    EXPECT_FALSE(WebViewEnvironmentManager::isInvalidStateHresult(E_POINTER));
-    EXPECT_FALSE(WebViewEnvironmentManager::isInvalidStateHresult(E_ACCESSDENIED));
-}
-
-TEST(WebViewRecoveryTest, InvalidateEnvironmentNotifiesListenersAndIsGenerationIdempotent) {
-    using tools3000::ui::WebViewEnvironmentManager;
-
-    auto& mgr = WebViewEnvironmentManager::instance();
-    std::vector<uint64_t> notifiedGens;
-    const uint64_t listenerId = mgr.registerEnvironmentLostListener(
-        [&](uint64_t lostGen) { notifiedGens.push_back(lostGen); });
-    ASSERT_NE(listenerId, 0u);
-
-    const uint64_t genBefore = mgr.currentGeneration();
-    EXPECT_GE(genBefore, 1u);
-    // 传入精确匹配当前代际 -> 推进代际并通知全部监听者
-    EXPECT_TRUE(mgr.invalidateEnvironment(genBefore, "unit_test_browser_killed"));
-    EXPECT_EQ(mgr.currentGeneration(), genBefore + 1);
-    ASSERT_EQ(notifiedGens.size(), 1u);
-    EXPECT_EQ(notifiedGens[0], genBefore);
-
-    // 传入旧代际重复失效（模拟多个窗口同时收到 BROWSER_PROCESS_EXITED）-> 严格幂等返回 false
-    EXPECT_FALSE(mgr.invalidateEnvironment(genBefore, "unit_test_duplicate"));
-    EXPECT_EQ(mgr.currentGeneration(), genBefore + 1);
-    EXPECT_EQ(notifiedGens.size(), 1u);
-
-    mgr.unregisterEnvironmentLostListener(listenerId);
-    // 无活跃环境且无监听者时泛化失效幂等返回 false
-    EXPECT_FALSE(mgr.invalidateEnvironment(0, "unit_test_idle"));
-}
-
-TEST(WebViewRecoveryTest, SearchWindowAllowsManualRetryOnStuckLoadingAndFailedStates) {
-    using tools3000::ui::SearchWindow;
-    using Status = SearchWindow::WebViewStatus;
-
-    // 崩溃/初始化失败态：未在初始化时允许重试，正在初始化时防重入
-    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(Status::RenderCrashed, false, 0));
-    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(Status::InitFailed, false, 0));
-    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(Status::RenderCrashed, true, 0));
-
-    // Loading 态：若并非初始化中（如僵尸状态）允许立即重试；初始化中满宽限阈值后允许强行打断重建
-    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(Status::Loading, false, 0));
-    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(
-        Status::Loading, true, SearchWindow::LoadingManualRetryGraceMs - 1));
-    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(
-        Status::Loading, true, SearchWindow::LoadingManualRetryGraceMs));
-
-    // Ready 与 MissingRuntime 不走手动重载重建路径
-    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(Status::Ready, false, 60000));
-    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(Status::MissingRuntime, false, 60000));
 }
 
 namespace {
@@ -4116,18 +3665,8 @@ TEST(SlintClipboardUiLiveWindowContractTest, DispatchesSameThreadDragTriggerAndI
     api.unload();
 }
 
-// #131 & #116 防回退：搜索窗口驻留策略（默认自动闲置销毁，用户可切换常驻秒开跳过闲置销毁）
-TEST(SearchWindowResidencyPolicyTest, IdleDestroyTimerRespectsKeepWindowResidentSetting) {
-    using tools3000::ui::SearchWindow;
-
-    EXPECT_TRUE(SearchWindow::shouldScheduleIdleDestroy(false, 600'000u));
-    EXPECT_FALSE(SearchWindow::shouldScheduleIdleDestroy(true, 600'000u));
-    EXPECT_FALSE(SearchWindow::shouldScheduleIdleDestroy(false, 0u));
-    EXPECT_FALSE(SearchWindow::shouldScheduleIdleDestroy(true, 0u));
-}
-
-// #198 防回退：常驻秒开永不挂起；常规模式按内存档位 + 介质放宽 TrySuspend 宽限
-TEST(SearchWindowResidencyPolicyTest, DeferredSuspendDelayRespectsResidencyMemoryTierAndMedia) {
+// #198 防回退：常驻秒开永不挂起；常规模式按内存档位 + 介质放宽闲置挂起宽限
+TEST(SearchResidencyPolicyTest, DeferredSuspendDelayRespectsResidencyMemoryTierAndMedia) {
     using tools3000::core::MemoryTier;
     using tools3000::core::resolveSearchSuspendDelayMs;
 
@@ -4225,19 +3764,12 @@ TEST(InPlaceTextReplacerTest, FiveGuardsFingerprintReadOnlyAndOutcomeMatrix) {
     EXPECT_EQ(InPlaceTextReplacer::decideReplaceOutcome(true, true, true, true), InPlaceReplaceOutcome::FallbackPopup);
 }
 
-// 跨 UI 引擎共享核心单元测试 3：多引擎切换策略 (WebView2 / Slint / GPUI) 解析与隔离
-TEST(UiEnginePolicyTest, ParsesAndNormalizesAllEngineModesCleanly) {
+// 原生宿主常量单元测试：纯 GPUI / Todo 独立宿主二进制名契约
+TEST(UiEnginePolicyTest, GpuiHostConstantsAreWellFormed) {
     using namespace tools3000::ui;
 
-    UiEngineKind out = UiEngineKind::WebView2;
-    EXPECT_TRUE(parseUiEngineString("webview2", out));
-    EXPECT_EQ(out, UiEngineKind::WebView2);
-    EXPECT_TRUE(parseUiEngineString("SLINT", out));
-    EXPECT_EQ(out, UiEngineKind::Slint);
-    EXPECT_TRUE(parseUiEngineString("gpui-kit", out));
-    EXPECT_EQ(out, UiEngineKind::Gpui);
-    EXPECT_FALSE(parseUiEngineString("unknown_engine", out));
-    EXPECT_STREQ(uiEngineToString(UiEngineKind::Gpui), "gpui");
+    EXPECT_STREQ(kGpuiHostExeName, L"Tools3000_GpuiHost.exe");
+    EXPECT_STREQ(kTodoHostExeName, L"Tools3000_Todo.exe");
 }
 
 // 待办零轮询后台提醒守护服务测试：本地/UTC 时间戳解析、WAL 重放覆盖与已确认防重

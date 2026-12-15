@@ -5,7 +5,7 @@
 // 核心能力:
 //   1. 毫秒级探测前景上下文：选中文件 (QuickLookSelectionRegistry)、选中文本、
 //      剪贴板图片、前景进程名与焦点控件可编辑性；
-//   2. 通过共享宿主进程 Tools3000_UiHost.exe 的 superpanel 模块渲染纯原生 Slint 面板
+//   2. 通过共享 GPUI 原生宿主进程 Tools3000_GpuiHost.exe 的 superpanel 模块渲染面板
 //      （0 额外进程、0 WebView2、< 10ms 弹出）；
 //   3. 统一将用户点击/1-9 触发的动作路由至 ActionPipelineEngine / BuiltinCommandBus /
 //      InPlaceTextReplacer / EventBus，实现自由组合与全模块无缝联动。

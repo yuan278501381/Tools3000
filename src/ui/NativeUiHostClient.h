@@ -1,13 +1,13 @@
 #pragma once
 // ─────────────────────────────────────────────────────────────────────────────
-// NativeUiHostClient.h — Tools3000_UiHost.exe 进程隔离原生 UI 宿主通信客户端
+// NativeUiHostClient.h — Tools3000_GpuiHost.exe 进程隔离原生 GPUI 宿主通信客户端
 //
 // 核心架构职责:
-//   1. 惰性拉起并守护轻量独立宿主进程 Tools3000_UiHost.exe（动态加载唯一共享引擎 Tools3000_NativeUi.dll）；
+//   1. 惰性拉起并守护独立 GPUI 原生宿主进程 Tools3000_GpuiHost.exe；
 //   2. 建立真全双工双单向受保护命名管道 (c2h 下行 + h2c 上行, 仅本用户/管理员/系统可访问, 拒绝远程客户端)；
-//   3. 将 UI 进程发来的所有 JSON-RPC 无缝路由至 MessageBridge::handleMessageAsync（主线程零阻塞），
-//      并将后端 EventBus/MessageBridge 事件广播至独立 UI 进程；
-//   4. 进程级故障隔离：UI 进程极端崩溃时主进程核心热键/钩子/贴图/剪贴板 0 中断，100ms 退避自动拉起恢复。
+//   3. 将 GPUI 进程发来的所有 JSON-RPC 无缝路由至 MessageBridge::handleMessageAsync（主线程零阻塞），
+//      并将后端 EventBus/MessageBridge 事件广播至独立 GPUI 进程；
+//   4. 进程级故障隔离：GPUI 进程极端崩溃时主进程核心热键/钩子/贴图/剪贴板 0 中断，100ms 退避自动拉起恢复。
 // ─────────────────────────────────────────────────────────────────────────────
 
 #ifndef TOOLS3000_UI_NATIVEUIHOSTCLIENT_H
@@ -35,17 +35,12 @@ public:
     using TargetEventCallback = std::function<void(const std::string& method, const json& payload)>;
     using ReadyCallback = std::function<void(const json& hostInfo)>;
 
-    static NativeUiHostClient& instance();
     static NativeUiHostClient& gpuiInstance();
-    static NativeUiHostClient& quickLookInstance();
-    static NativeUiHostClient& activeHostForPolicy();
 
-    static std::filesystem::path resolveHostExePath(const wchar_t* exeName = L"Tools3000_UiHost.exe");
-    static bool isHostAvailable();
+    static std::filesystem::path resolveHostExePath(const wchar_t* exeName = L"Tools3000_GpuiHost.exe");
     static bool isGpuiHostAvailable();
-    static bool isQuickLookSandboxAvailable();
 
-    /// 惰性确保 Tools3000_UiHost.exe 已启动并完成双管道握手（线程安全）
+    /// 惰性确保 Tools3000_GpuiHost.exe 已启动并完成双管道握手（线程安全）
     bool ensureConnected(uint32_t timeoutMs = 4000);
 
     /// 当前是否已连接且子进程存活
@@ -85,9 +80,9 @@ public:
     void setAutoRestartEnabled(bool enabled) noexcept;
 
 private:
-    explicit NativeUiHostClient(std::wstring exeName = L"Tools3000_UiHost.exe",
-                                std::wstring pipeTag = L"Tools3000_UiHost",
-                                std::string eventPusherName = "native_ui_host",
+    explicit NativeUiHostClient(std::wstring exeName = L"Tools3000_GpuiHost.exe",
+                                std::wstring pipeTag = L"Tools3000_GpuiHost",
+                                std::string eventPusherName = "gpui_ui_host",
                                 bool registerGlobalEventPusher = true)
         : m_exeName(std::move(exeName)),
           m_pipeTag(std::move(pipeTag)),

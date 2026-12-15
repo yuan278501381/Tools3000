@@ -541,10 +541,10 @@ impl SettingsAppView {
         let i18n_summary = format!("已安装 {} 个语言包", self.custom_lang_packs.len());
         let engine_summary = format!(
             "{} · {}",
-            if self.configured_engine == "webview2" {
-                "WebView2 经典"
+            if self.diag.warp_env_hint_applied {
+                "WARP 软渲染"
             } else {
-                "GPUI 0.3 原生"
+                "D3D11 硬件加速"
             },
             if is_portable { "便携模式" } else { "标准模式" }
         );
@@ -1086,7 +1086,7 @@ impl SettingsAppView {
                 (
                     "gen_simple_open_engine",
                     "cpu",
-                    "界面渲染引擎与数据目录",
+                    "运行模式与数据目录",
                     engine_summary,
                     open_engine,
                     engine_card_el,
@@ -1335,7 +1335,7 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("界面渲染引擎与运行模式"),
+                                            .child("运行环境与数据目录"),
                                     )
                                     .child(status_pill(
                                         if is_portable { pal.accent } else { pal.success },
@@ -1360,33 +1360,6 @@ impl SettingsAppView {
                             .gap(px(8.0))
                             .items_center()
                             .flex_wrap()
-                            .child(
-                                segmented_track(pal)
-                                    .child(
-                                        segmented_item(
-                                            "engine-gpui",
-                                            "GPUI 0.3 原生",
-                                            self.configured_engine == "gpui",
-                                            26.0,
-                                            pal,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.switch_ui_engine("gpui", cx);
-                                        })),
-                                    )
-                                    .child(
-                                        segmented_item(
-                                            "engine-webview2",
-                                            "WebView2 经典",
-                                            self.configured_engine == "webview2",
-                                            26.0,
-                                            pal,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.switch_ui_engine("webview2", cx);
-                                        })),
-                                    ),
-                            )
                             .child(
                                 std_button("gen-goto-perf", "性能与内存治理", BTN_H_COMPACT)
                                     .outline()
@@ -6895,9 +6868,12 @@ impl SettingsAppView {
         let hdd_guard = budgets.and_then(|b| b.get("hddPagefileGuardActive")).and_then(Value::as_bool).unwrap_or(false);
         let inpaint_dml = budgets.and_then(|b| b.get("inpaintUseDirectMlGpu")).and_then(Value::as_bool).unwrap_or(true);
         let inpaint_side = budgets.and_then(|b| b.get("inpaintMaxInferSide")).and_then(Value::as_u64).unwrap_or(1024);
-        // 正确从 hardware 子对象读取 reducedWebViewGpuEffects（对齐 perf.getResourceProfile 真实协议）
+        // 优先从 hardware 子对象读取 reducedGpuEffects（向后兼容旧字段 reducedWebViewGpuEffects）
         let reduced_gpu = hw
-            .and_then(|h| h.get("reducedWebViewGpuEffects"))
+            .and_then(|h| {
+                h.get("reducedGpuEffects")
+                    .or_else(|| h.get("reducedWebViewGpuEffects"))
+            })
             .and_then(Value::as_bool)
             .unwrap_or(is_remote);
 

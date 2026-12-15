@@ -1397,5 +1397,10 @@
   "Workspaces": "Çalışma Alanları",
   "Yellow Sticky Note": "Sarı Yapışkan Not",
   "Zoom %.2fx": "Yakınlaştırma %.2fx",
-  "Zoom Frame %.1fx": "Yakınlaştırma Çerçevesi %.1fx"
+  "Zoom Frame %.1fx": "Yakınlaştırma Çerçevesi %.1fx",
+  "Show Shadow": "Gölgeyi göster",
+  "Select folder containing offline OCR models": "Çevrimdışı OCR modellerini içeren klasörü seçin",
+  "Select offline OCR model files (.onnx / .zip)": "Çevrimdışı OCR model dosyalarını (.onnx / .zip) seçin",
+  "Select folder containing AI inpaint model": "Yapay zeka silme modelini içeren klasörü seçin",
+  "Select MI-GAN 512 AI inpaint model (.onnx / .zip)": "MI-GAN 512 yapay zeka silme modelini (.onnx / .zip) seçin"
 }
