@@ -1053,14 +1053,6 @@ inline constexpr bool shouldWatchdogAbortGesture(int64_t totalElapsedMs,
            totalElapsedMs >= kGestureWatchdogMaxActiveMs;
 }
 
-/// 搜索结果中的 Shift+右键属于 Windows 原生菜单快捷操作，必须让物理按下/
-/// 抬起原样进入 WebView。若先由手势引擎吞掉再补发，Shift 状态、坐标和菜单
-/// 前台权限都会变得不可靠。
-inline bool shouldBypassGestureForNativeSearchMenu(std::wstring_view cls,
-                                                    bool shiftPressed) noexcept {
-    return shiftPressed && cls == L"Tools3000_SearchWindow";
-}
-
 /// 识别 Windows 系统级外壳、桌面、任务栏、开始菜单与弹出菜单窗口
 /// 这些窗口绝不允许作为手势关闭窗口的目标（严禁发送 SC_CLOSE / Alt+F4）
 inline bool isSystemDesktopOrShellWindow(std::wstring_view cls) noexcept {
@@ -1176,7 +1168,7 @@ inline bool overlayPresentShouldForceTopmost(bool hasTopmostExStyle,
     return !yieldedBelow && !hasTopmostExStyle;
 }
 
-/// 画在 Tools3000 自己的设置/搜索窗上时，关闭标签页应关掉该窗口，而不是把 Ctrl+W 打进 WebView。
+/// 画在 Tools3000 自己的原生窗口上时，关闭标签页应关掉该窗口，而不是把 Ctrl+W 透传进无标签页界面。
 inline bool keyStrokeShouldDismissTools3000Ui(uint8_t modifiers, uint16_t virtualKey) noexcept {
     if (keyStrokeShouldPostClose(modifiers, virtualKey)) return true;
     return keyStrokeIsCtrlW(modifiers, virtualKey);

@@ -618,6 +618,15 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         grayItem.command = {PinMenuAction::ToggleGrayscale, 0};
         transformParent.submenu.push_back(std::move(grayItem));
 
+        transformParent.submenu.push_back(makeSeparator());
+
+        PinMenuItem shadowItem;
+        shadowItem.icon = CaptureIconId::PropDropShadow;
+        shadowItem.isChecked = snap.showShadow;
+        shadowItem.label = tools3000::core::trWCstrFor(zh, L"显示阴影", L"Show Shadow");
+        shadowItem.command = {PinMenuAction::ToggleShadow, 0};
+        transformParent.submenu.push_back(std::move(shadowItem));
+
         data.items.push_back(std::move(transformParent));
     }
 

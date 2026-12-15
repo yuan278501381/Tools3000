@@ -88,8 +88,8 @@ bool isShellOrInternalSkipWindow(HWND hwnd) noexcept {
         }
     }
     if (clsView.starts_with(L"Tools3000_")) {
-        // 允许对设置主窗自身以外的所有透明/提示浮层自动穿透跳过
-        if (clsView != L"Tools3000_SettingsWindow") {
+        // 仅放行带音轨的独立录屏工作室窗口，其余透明/提示/截屏浮层自动穿透跳过
+        if (clsView != L"Tools3000_StudioPreviewWindow") {
             return true;
         }
     }

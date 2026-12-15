@@ -30,8 +30,8 @@ import { ReceiptCacheStore } from '../../scripts/cat-tia/cache-store.mjs';
 import {
   analyzeImpactAndSafety,
   discoverE2eUnits,
-  discoverFrontendUnits,
   discoverRustUnits,
+  discoverStaticGateUnits,
   parseTargetTlogInputs,
 } from '../../scripts/cat-tia/discovery.mjs';
 import { scheduleWithResourcePools } from '../../scripts/cat-tia/scheduler.mjs';
@@ -54,37 +54,34 @@ function writeFile(filePath, content) {
 test('1. 版本无关指纹剥离自身版本号，但真实业务或三方依赖变更必须立即失效', () => {
   const tmp = makeTempDir('fp');
   try {
-    const pkgPath = path.join(tmp, 'ui', 'package.json');
     const cargoPath = path.join(tmp, 'src', 'viewer', 'Cargo.toml');
     const versionPath = path.join(tmp, 'VERSION');
     const srcPath = path.join(tmp, 'src', 'viewer', 'src', 'main.rs');
 
     writeFile(versionPath, '1.6.18');
-    writeFile(pkgPath, '{\n  "name": "tools3000-ui",\n  "version": "1.6.18",\n  "dependencies": { "react": "^19.2.6" }\n}\n');
     writeFile(cargoPath, '[package]\nname = "tools3000_picasa_viewer"\nversion = "1.6.18"\n\n[dependencies]\nserde = "1.0"\n');
     writeFile(srcPath, 'fn main() { println!("hello"); }\n');
 
     const hasher1 = new FileHasher(tmp);
-    const d1 = hasher1.computeFilesDigest([versionPath, pkgPath, cargoPath, srcPath]).digest;
+    const d1 = hasher1.computeFilesDigest([versionPath, cargoPath, srcPath]).digest;
 
     // 仅升级版本号 (1.6.18 -> 1.6.19)，业务与依赖 0 改动 -> Digest 必须 100% 一致
     writeFile(versionPath, '1.6.19');
-    writeFile(pkgPath, '{\n  "name": "tools3000-ui",\n  "version": "1.6.19",\n  "dependencies": { "react": "^19.2.6" }\n}\n');
     writeFile(cargoPath, '[package]\nname = "tools3000_picasa_viewer"\nversion = "1.6.19"\n\n[dependencies]\nserde = "1.0"\n');
 
     const hasher2 = new FileHasher(tmp);
-    const d2 = hasher2.computeFilesDigest([versionPath, pkgPath, cargoPath, srcPath]).digest;
+    const d2 = hasher2.computeFilesDigest([versionPath, cargoPath, srcPath]).digest;
     assert.equal(d2, d1, '纯版本号递增不得引发业务测试指纹失效');
 
     // versionSensitive=true 时版本号变化必须立刻失效
-    const dVs1 = hasher1.computeFilesDigest([versionPath, pkgPath], { versionSensitive: true }).digest;
+    const dVs1 = hasher1.computeFilesDigest([versionPath, cargoPath], { versionSensitive: true }).digest;
     writeFile(versionPath, '1.6.20');
-    const dVs2 = new FileHasher(tmp).computeFilesDigest([versionPath, pkgPath], { versionSensitive: true }).digest;
+    const dVs2 = new FileHasher(tmp).computeFilesDigest([versionPath, cargoPath], { versionSensitive: true }).digest;
     assert.notEqual(dVs2, dVs1, 'versionSensitive 单元必须在 VERSION 变更时立即失效');
 
     // 第三方依赖版本号变更必须立即失效（绝不能把三方依赖版本误剥离）
     writeFile(cargoPath, '[package]\nname = "tools3000_picasa_viewer"\nversion = "1.6.19"\n\n[dependencies]\nserde = "1.1"\n');
-    const d3 = new FileHasher(tmp).computeFilesDigest([versionPath, pkgPath, cargoPath, srcPath]).digest;
+    const d3 = new FileHasher(tmp).computeFilesDigest([versionPath, cargoPath, srcPath]).digest;
     assert.notEqual(d3, d1, '第三方依赖变更必须触发测试指纹失效');
 
     // 验证 Cargo.lock 自有包版本规范化
@@ -185,9 +182,7 @@ test('4. 面向未来增删功能的零配置自发现 (Rust Crate + E2E 脚本 
     // 初始空仓 -> 新增 1 个 Rust crate、1 个 E2E、1 个静态检查脚本
     writeFile(path.join(tmp, 'src', 'magic_tool', 'Cargo.toml'), '[package]\nname = "tools3000_magic"\nversion = "0.1.0"\n');
     writeFile(path.join(tmp, 'src', 'magic_tool', 'src', 'main.rs'), 'fn main() {}\n');
-    writeFile(path.join(tmp, 'ui', 'package.json'), '{"name":"ui","version":"1.0.0"}');
-    writeFile(path.join(tmp, 'ui', 'src', 'App.tsx'), 'export const App = () => null;');
-    writeFile(path.join(tmp, 'ui', 'scripts', 'check-future-rule.mjs'), 'console.log("ok");');
+    writeFile(path.join(tmp, 'scripts', 'gates', 'check-future-rule.mjs'), 'console.log("ok");');
     writeFile(
       path.join(tmp, 'scripts', 'test_magic_e2e.ps1'),
       '# @t3k-e2e-id: magic-feature\n# @t3k-e2e-tier: release\n# @t3k-e2e-paths: src/magic_tool\nWrite-Host "ok"\n'
@@ -198,21 +193,34 @@ test('4. 面向未来增删功能的零配置自发现 (Rust Crate + E2E 脚本 
     assert.equal(rustUnits[0].id, 'rust:tools3000_magic');
     assert.equal(rustUnits[0].hasBinMain, true);
 
-    const feUnits = discoverFrontendUnits(tmp);
-    assert.ok(feUnits.some((u) => u.id === 'gate:future-rule'), '新增静态门禁脚本必须自动发现');
+    const gateUnits = discoverStaticGateUnits(tmp);
+    assert.ok(gateUnits.some((u) => u.id === 'gate:future-rule'), '新增静态门禁脚本必须自动发现');
 
     const e2eUnits = discoverE2eUnits(tmp, {}, new Map());
     assert.equal(e2eUnits.length, 1);
     assert.equal(e2eUnits[0].id, 'e2e:magic-feature');
 
+    // 验证真实仓库 6 项核心静态门禁完全脱离 ui/package.json 独立发现
+    const realGates = discoverStaticGateUnits(REPO_ROOT).map((u) => u.id);
+    for (const expectedId of [
+      'gate:i18n',
+      'gate:native-i18n',
+      'gate:logger',
+      'gate:trim-workingset',
+      'gate:path-encoding',
+      'gate:module-insights-sync',
+    ]) {
+      assert.ok(realGates.includes(expectedId), `仓库静态门禁缺失: ${expectedId}`);
+    }
+
     // 模拟未来删除该功能 -> 零配置残留、零异常
     fs.rmSync(path.join(tmp, 'src', 'magic_tool'), { recursive: true, force: true });
     fs.unlinkSync(path.join(tmp, 'scripts', 'test_magic_e2e.ps1'));
-    fs.unlinkSync(path.join(tmp, 'ui', 'scripts', 'check-future-rule.mjs'));
+    fs.unlinkSync(path.join(tmp, 'scripts', 'gates', 'check-future-rule.mjs'));
 
     assert.equal(discoverRustUnits(tmp).length, 0);
     assert.equal(discoverE2eUnits(tmp, {}, new Map()).length, 0);
-    assert.equal(discoverFrontendUnits(tmp).some((u) => u.id === 'gate:future-rule'), false);
+    assert.equal(discoverStaticGateUnits(tmp).some((u) => u.id === 'gate:future-rule'), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

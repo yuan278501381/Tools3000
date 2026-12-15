@@ -4138,6 +4138,27 @@ TEST(SearchPluginInteractionAndSettingsSyncTest, ReturnsFileNotFoundCodeAndPersi
     EXPECT_TRUE(callSync("search.toggleMaximized", nlohmann::json::object()).value("maximized", false));
     EXPECT_FALSE(callSync("search.resetPlacement", nlohmann::json::object()).value("maximized", true));
     EXPECT_FALSE(callSync("search.getMaximized", nlohmann::json::object()).value("maximized", true));
+
+    // 4. 验证历史残留 "both" 的一次性幂等迁移：首次 getSettings 自动迁回极速 "name"，后续显式保存不再覆盖
+    ASSERT_TRUE(cfg.mergePatch({{"search", {
+        {"defaultSearchMode", "both"},
+        {"explicitContentOnlyV1Migrated", false},
+        {"uiPreferences", {{"searchMode", "both"}, {"sortField", "name"}}}
+    }}}, "/search"));
+    const auto migrated = callSync("search.getSettings", nlohmann::json::object());
+    EXPECT_EQ(migrated.value("defaultSearchMode", ""), "name");
+    ASSERT_TRUE(migrated.contains("uiPreferences") && migrated["uiPreferences"].is_object());
+    EXPECT_EQ(migrated["uiPreferences"].value("searchMode", ""), "name");
+    EXPECT_TRUE(cfg.get<bool>("/search/explicitContentOnlyV1Migrated", false));
+
+    // 5. 验证 env 与 环境变量 0ms 瞬搜必将「编辑系统环境变量」置顶（topHitPinned=true）
+    for (const char* q : {"env", "环境变量"}) {
+        const auto instant = callSync("search.queryLocalInstant", {{"query", q}});
+        ASSERT_TRUE(instant.contains("results") && instant["results"].is_array()) << q;
+        ASSERT_FALSE(instant["results"].empty()) << q;
+        EXPECT_EQ(instant["results"][0].value("name", ""), "编辑系统环境变量") << q;
+        EXPECT_TRUE(instant["results"][0].value("topHitPinned", false)) << q;
+    }
 }
 
 TEST(SearchServiceWakeupNonBlockingTest, MarkMetadataDirtyAndFastConcurrentDbStats) {
@@ -4504,7 +4525,7 @@ TEST(MftParserConcurrencyRegressionTest, NestedParallelForAndConcurrentSearchWri
         r.fileReferenceNumber = 100 + i;
         r.parentFileReferenceNumber = 5;
         r.fileName = (i % 97 == 0)
-            ? (L"建邦_账号密码_" + std::to_wstring(i) + L".txt")
+            ? (L"星云_配置文档_" + std::to_wstring(i) + L".txt")
             : (L"file_item_" + std::to_wstring(i) + L".log");
         r.isDirectory = false;
         r.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
@@ -4528,7 +4549,7 @@ TEST(MftParserConcurrencyRegressionTest, NestedParallelForAndConcurrentSearchWri
             for (int iter = 0; iter < 15; ++iter) {
                 tools3000::service::QueryThreadPool::instance().parallelFor(2, [&](size_t slot) {
                     const std::wstring q = ((iter + t + slot) % 2 == 0)
-                        ? L"建邦 账号密码"
+                        ? L"星云 配置文档"
                         : L"file_item_10";
                     auto hits = parser.Search(q, 50, noExcludes, nullptr, opts);
                     EXPECT_FALSE(hits.empty());
@@ -4970,6 +4991,28 @@ TEST(SystemCommandCatalogTest, MatchesGeekCommandsAndEnforcesStrictWhitelist) {
     EXPECT_FALSE(SystemCommandCatalog::parseCommandQuery("cmd:env").settingsOnly);
     EXPECT_FALSE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery("set:wifi"));
     EXPECT_FALSE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery("settings:sound"));
+    // 文件类型分类前缀（video:/doc:/pic:/code:/audio:/archive:）绝不泄漏系统命令与书签，常规 env / 环境变量必参与融合
+    for (const char* catScoped : {"video:", "video: env", "doc: report", "pic: cat", "code: main", "audio: bgm", "archive: zip"}) {
+        EXPECT_FALSE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery(catScoped)) << catScoped;
+        EXPECT_FALSE(tools3000::search::BrowserBookmarkIndex::shouldMixBookmarksInGeneralQuery(catScoped)) << catScoped;
+    }
+    EXPECT_TRUE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery("env"));
+    EXPECT_TRUE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery("环境变量"));
+    for (const char* envQ : {"env", "环境变量"}) {
+        const auto cmds = SystemCommandCatalog::searchCommandsToJson(envQ, 10u, false, true);
+        ASSERT_FALSE(cmds.empty()) << envQ;
+        for (const auto profile : {tools3000::search::RankingProfile::BalancedFrecency,
+                                   tools3000::search::RankingProfile::LauncherFirst,
+                                   tools3000::search::RankingProfile::FilesFirst}) {
+            tools3000::search::FusionOptions opts;
+            opts.profile = profile;
+            const auto fused = tools3000::search::fuseSearchResults(
+                nlohmann::json::array(), nlohmann::json::array(), cmds, nlohmann::json::array(), opts);
+            ASSERT_FALSE(fused.empty()) << envQ;
+            EXPECT_TRUE(fused[0].value("topHitPinned", false)) << envQ;
+            EXPECT_EQ(fused[0].value("name", ""), "编辑系统环境变量") << envQ;
+        }
+    }
 
     const auto onlySettings = SystemCommandCatalog::searchCommands("", 100, true, /*settingsOnly=*/true);
     EXPECT_EQ(onlySettings.size(), settingsCount);
@@ -5190,6 +5233,100 @@ TEST(SearchRankingFusionTest, EnforcesThreeRankingProfilesCapAndFrecencyBoost) {
         EXPECT_EQ(fused[0].value("path", ""), "cmd://env");
         EXPECT_EQ(fused[1].value("name", ""), "EnvHelper");
         EXPECT_EQ(fused[3].value("resultType", ""), "file");
+    }
+
+    // 5. 自定义 6 类结果优先级序列（resultTypeOrder）与单类禁用（disabledTypes）：
+    //    - 默认顺序 app -> command -> folder -> file -> bookmark -> web
+    //    - 调序为 file -> folder -> bookmark -> app -> command -> web 时文件稳居顶部、应用/命令不抢置顶
+    //    - 调序为 bookmark -> command -> app -> folder -> file 时书签置顶第一
+    //    - 禁用 bookmark/folder 时对应类型彻底不混入结果
+    {
+        nlohmann::json mixedFiles = nlohmann::json::array({
+            {
+                {"name", "env_notes.txt"},
+                {"path", "D:\\Work\\env_notes.txt"},
+                {"isDirectory", false},
+                {"resultType", "file"},
+                {"matchRank", 10}
+            },
+            {
+                {"name", "env_workspace"},
+                {"path", "D:\\Work\\env_workspace"},
+                {"isDirectory", true},
+                {"resultType", "file"},
+                {"matchRank", 10}
+            }
+        });
+
+        // 5a. 脏配置规范化自动去重并补齐 6 类
+        const auto norm = normalizeResultTypeOrder(nlohmann::json::array({"file", "BOGUS", "file", "bookmark"}));
+        ASSERT_EQ(norm.size(), 6u);
+        EXPECT_EQ(norm[0], "file");
+        EXPECT_EQ(norm[1], "bookmark");
+
+        // 5b. 默认 6 类顺序：精确别名直达置顶，同非精确级下严格遵循 应用 -> 命令 -> 文件夹 -> 文件 -> 书签
+        nlohmann::json nonExactCommands = nlohmann::json::array({
+            {
+                {"name", "编辑系统环境变量"},
+                {"path", "cmd://env_non_exact"},
+                {"isDirectory", false},
+                {"resultType", "command"},
+                {"exactAliasMatch", false},
+                {"launcherScore", 920},
+                {"frecencyScore", 0.0}
+            }
+        });
+        FusionOptions defOpts;
+        defOpts.profile = RankingProfile::BalancedFrecency;
+        defOpts.resultTypeOrder = defaultResultTypeOrder();
+        const auto defFused = fuseSearchResults(mixedFiles, appsJson, nonExactCommands, bookmarksJson, defOpts);
+        ASSERT_GE(defFused.size(), 6u);
+        EXPECT_EQ(defFused[0].value("resultType", ""), "app");
+        EXPECT_TRUE(defFused[0].value("topHitPinned", false));
+        // 命令排在应用之后、文件夹之前
+        auto firstIdxOf = [&](const std::string& kind) -> size_t {
+            for (size_t i = 0; i < defFused.size(); ++i) {
+                const std::string rt = defFused[i].value("resultType", "");
+                const bool isDir = defFused[i].value("isDirectory", false);
+                if (kind == "folder" && rt == "file" && isDir) return i;
+                if (kind == "file" && rt == "file" && !isDir) return i;
+                if (kind != "folder" && kind != "file" && rt == kind) return i;
+            }
+            return defFused.size();
+        };
+        EXPECT_LT(firstIdxOf("app"), firstIdxOf("command"));
+        EXPECT_LT(firstIdxOf("command"), firstIdxOf("folder"));
+        EXPECT_LT(firstIdxOf("folder"), firstIdxOf("file"));
+        EXPECT_LT(firstIdxOf("file"), firstIdxOf("bookmark"));
+
+        // 5b-exact: 当命令存在精确别名全匹配（如敲 `env`）时，即使 `app` 排在前面，精确命令仍直达首行
+        const auto exactFused = fuseSearchResults(mixedFiles, appsJson, commandsJson, bookmarksJson, defOpts);
+        ASSERT_GE(exactFused.size(), 2u);
+        EXPECT_EQ(exactFused[0].value("path", ""), "cmd://env");
+        EXPECT_TRUE(exactFused[0].value("topHitPinned", false));
+
+        // 5c. 用户将「文件」和「文件夹」拖到最前：文件第 0、文件夹第 1，应用与命令不再抢 topHitPinned
+        FusionOptions fileFirstOpts;
+        fileFirstOpts.profile = RankingProfile::BalancedFrecency;
+        fileFirstOpts.resultTypeOrder = {"file", "folder", "bookmark", "app", "command", "web"};
+        const auto ffFused = fuseSearchResults(mixedFiles, appsJson, commandsJson, bookmarksJson, fileFirstOpts);
+        ASSERT_GE(ffFused.size(), 5u);
+        EXPECT_EQ(ffFused[0].value("name", ""), "env_notes.txt");
+        EXPECT_FALSE(ffFused[0].value("isDirectory", false));
+        EXPECT_EQ(ffFused[1].value("name", ""), "env_workspace");
+        EXPECT_TRUE(ffFused[1].value("isDirectory", false));
+        EXPECT_EQ(ffFused[2].value("resultType", ""), "bookmark");
+        EXPECT_FALSE(ffFused[2].value("topHitPinned", false));
+
+        // 5d. 禁用 bookmark 与 folder 后彻底不混入结果
+        FusionOptions disOpts;
+        disOpts.resultTypeOrder = defaultResultTypeOrder();
+        disOpts.disabledTypes = {"bookmark", "folder"};
+        const auto disFused = fuseSearchResults(mixedFiles, appsJson, commandsJson, bookmarksJson, disOpts);
+        for (const auto& item : disFused) {
+            EXPECT_NE(item.value("resultType", ""), "bookmark");
+            EXPECT_FALSE(item.value("isDirectory", false));
+        }
     }
 }
 
@@ -7545,3 +7682,348 @@ TEST(SearchServiceStoragePolicyTest, MediaAwareContentSlicePlanNeverThrottlesSsd
     const std::vector<ContentSliceCandidateMeta> tiny(3, ssd);
     EXPECT_EQ(planContentSliceExecution(tiny, 0, 8).workerCount, 3u);
 }
+
+TEST(FileIndexStoreTest, BatchSubtreeUpdatesCoalesceDirectoryTierChangesAndPruneNoOpRenames) {
+    tools3000::service::FileIndexStore store;
+    store.setDriveLetter('C');
+    store.reserve(32);
+
+    auto makeRec = [](uint64_t frn, uint64_t parent, const wchar_t* name, bool isDir) {
+        FileRecordInit r{};
+        r.fileReferenceNumber = frn;
+        r.parentFileReferenceNumber = parent;
+        r.fileName = name;
+        r.isDirectory = isDir;
+        r.fileAttributes = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
+        return r;
+    };
+
+    store.upsert(makeRec(10, 0, L"Workspace", true), true, true);
+    store.upsert(makeRec(20, 10, L"AppPkg", true), true, true);
+    store.upsert(makeRec(21, 20, L"src", true), true, true);
+    store.upsert(makeRec(22, 21, L"main.cpp", false), true, true);
+    store.recomputeHierarchyMetadata();
+
+    ASSERT_NE(store.find(22), nullptr);
+    const uint8_t initialLeafTier = store.find(22)->pathTier();
+    EXPECT_EQ(initialLeafTier, tools3000::service::kPathTierPrimaryUser);
+
+    // 1. 同级普通目录重命名（AppPkg -> AppPkgRenamed）：自身状态未变，子树保持原 tier
+    store.beginBatchSubtreeUpdates();
+    store.upsert(makeRec(20, 10, L"AppPkgRenamed", true), true, false);
+    store.endBatchSubtreeUpdates();
+    ASSERT_NE(store.find(22), nullptr);
+    EXPECT_EQ(store.find(22)->pathTier(), tools3000::service::kPathTierPrimaryUser);
+
+    // 2. 批量将目录重命名为噪声目录 node_modules：合并重算后孙级文件自动降级为 kPathTierTempNoise
+    store.beginBatchSubtreeUpdates();
+    store.upsert(makeRec(20, 10, L"node_modules", true), true, false);
+    store.endBatchSubtreeUpdates();
+    ASSERT_NE(store.find(22), nullptr);
+    EXPECT_EQ(store.find(22)->pathTier(), tools3000::service::kPathTierTempNoise);
+
+    // 3. 批量恢复为普通工作目录名：孙级文件恢复为 kPathTierPrimaryUser
+    store.beginBatchSubtreeUpdates();
+    store.upsert(makeRec(20, 10, L"RecoveredPkg", true), true, false);
+    store.endBatchSubtreeUpdates();
+    ASSERT_NE(store.find(22), nullptr);
+    EXPECT_EQ(store.find(22)->pathTier(), tools3000::service::kPathTierPrimaryUser);
+}
+
+TEST(ViewportSessionTest, DirectChunkedAndCompactSorted4BSupportEmptyBrowseGlobalSortAndRelease) {
+    auto parser = std::make_shared<MftParser>();
+    std::vector<FileRecordInit> records;
+    records.reserve(260);
+
+    // 根目录 + 250 个文件（覆盖不同体积、修改时间、名称与隐藏属性）
+    {
+        FileRecordInit dir{};
+        dir.fileReferenceNumber = 100;
+        dir.parentFileReferenceNumber = 0;
+        dir.fileName = L"Projects";
+        dir.isDirectory = true;
+        dir.fileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+        dir.lastWriteTime = 133500000000000000ULL;
+        records.push_back(std::move(dir));
+    }
+    for (int i = 0; i < 250; ++i) {
+        FileRecordInit rec{};
+        rec.fileReferenceNumber = static_cast<uint64_t>(1000 + i);
+        rec.parentFileReferenceNumber = 100;
+        rec.fileName = L"item_" + std::to_wstring(1000 - i) + (i % 2 == 0 ? L".txt" : L".bin");
+        rec.isDirectory = false;
+        rec.fileAttributes = (i == 7) ? (FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_HIDDEN) : FILE_ATTRIBUTE_ARCHIVE;
+        rec.fileSize = static_cast<uint64_t>(i + 1) * 1024ULL;
+        rec.lastWriteTime = 133500000000000000ULL + static_cast<uint64_t>(i) * 10000000ULL;
+        rec.creationTime = rec.lastWriteTime;
+        records.push_back(std::move(rec));
+    }
+    ASSERT_TRUE(parser->importSnapshot(std::move(records), 100, 0x12345678));
+
+    auto& vpStore = tools3000::service::viewport::ViewportSessionStore::instance();
+    vpStore.clearAll();
+
+    // 1. 模式 A：空查询 DirectChunked 零拷贝分块直通（排除隐藏文件）
+    SearchExcludeOptions exOpts;
+    exOpts.excludeHidden = true;
+    MftParser::DirectVolumeChunkTable tbl;
+    ASSERT_TRUE(parser->BuildDirectChunkTable(exOpts, {}, tbl));
+    EXPECT_EQ(tbl.totalLive, 250u);  // 1 目录 + 250 文件 - 1 隐藏文件 = 250
+
+    std::vector<std::shared_ptr<MftParser>> vols = {parser};
+    std::vector<MftParser::DirectVolumeChunkTable> tables = {tbl};
+    const uint64_t sidDirect = vpStore.storeDirectChunkedSession(
+        L"S-1-5-21-test", true, false, 1, vols, exOpts, std::move(tables));
+    EXPECT_EQ(vpStore.activeMode(), tools3000::service::viewport::ViewportSessionMode::DirectChunked);
+    EXPECT_EQ(vpStore.activeEntryCount(), 250u);
+
+    auto page0 = vpStore.fetchPage(sidDirect, 0, 64, L"S-1-5-21-test", nullptr, false);
+    ASSERT_TRUE(page0.found && !page0.stale);
+    EXPECT_EQ(page0.totalMatched, 250u);
+    EXPECT_EQ(page0.items.size(), 64u);
+
+    auto tailPage = vpStore.fetchPage(sidDirect, 240, 64, L"S-1-5-21-test", nullptr, false);
+    ASSERT_TRUE(tailPage.found && !tailPage.stale);
+    EXPECT_EQ(tailPage.items.size(), 10u);
+    EXPECT_EQ(tailPage.totalMatched, 250u);
+
+    // 1b. 非管理员 ACL 跳过尾部项时：必须自动回填并精确收紧 totalMatched，杜绝尾部永久骨架行
+    {
+        tools3000::service::pipe_auth::PipeClientAuthSession restricted{};
+        restricted.isAdmin = false;
+        restricted.usersRootPrefix = L"c:\\";
+        restricted.userProfilePrefix = L"c:\\other\\";
+        auto filteredTail = vpStore.fetchPage(sidDirect, 240, 64, L"S-1-5-21-test", &restricted, false);
+        ASSERT_TRUE(filteredTail.found && !filteredTail.stale);
+        EXPECT_EQ(filteredTail.items.size(), 0u);
+        EXPECT_EQ(filteredTail.totalMatched, 240u);
+    }
+
+    // 2. 模式 B：全局按体积降序 CompactSorted4B（仅 4 字节/行）
+    std::vector<ViewportSlotHit> hits;
+    parser->CollectViewportSlots(0, L".txt", exOpts, {}, {}, hits);
+    EXPECT_EQ(hits.size(), 125u);  // 偶数索引 0,2,...,248 共 125 个 .txt
+
+    std::vector<ViewportSortKeyEntry> keys(hits.size());
+    parser->ExtractViewportSortKeys(
+        hits, 0, hits.size(), ViewportSortField::Size, false, nullptr, nullptr, keys);
+    ASSERT_TRUE(tools3000::service::viewport::sortViewportKeysParallel(
+        keys, ViewportSortField::Size, /*ascending=*/false, false, {}));
+
+    const uint64_t sidSorted = vpStore.storeSortedSessionFromKeys(
+        L"S-1-5-21-test", true, false, 2, ViewportSortField::Size, false, vols, keys);
+    EXPECT_EQ(vpStore.activeMode(), tools3000::service::viewport::ViewportSessionMode::CompactSorted4B);
+    EXPECT_EQ(keys.size(), 0u);  // 排序键缓冲已立刻归还
+
+    // 旧会话已自动失效
+    auto oldCheck = vpStore.fetchPage(sidDirect, 0, 16, L"S-1-5-21-test", nullptr, false);
+    EXPECT_TRUE(oldCheck.stale);
+
+    // 新会话第 0 条应为体积最大的 .txt (i=248 -> 249 KiB)
+    auto sortedP0 = vpStore.fetchPage(sidSorted, 0, 16, L"S-1-5-21-test", nullptr, false);
+    ASSERT_TRUE(sortedP0.found && !sortedP0.stale);
+    ASSERT_EQ(sortedP0.items.size(), 16u);
+    EXPECT_EQ(sortedP0.items[0].fileSize, 249ULL * 1024ULL);
+    EXPECT_GE(sortedP0.items[0].fileSize, sortedP0.items[1].fileSize);
+    EXPECT_GE(sortedP0.items[1].fileSize, sortedP0.items[15].fileSize);
+
+    // 3. 关闭会话后立即释放归零
+    EXPECT_TRUE(vpStore.closeSession(sidSorted, L"S-1-5-21-test"));
+    EXPECT_EQ(vpStore.activeEntryCount(), 0u);
+    vpStore.clearAll();
+}
+
+TEST(ViewportSessionTest, ClearIfIdlePreservesActiveScrollingSessionAndReapsStaleOnes) {
+    auto parser = std::make_shared<MftParser>();
+    std::vector<FileRecordInit> records;
+    FileRecordInit rec{};
+    rec.fileReferenceNumber = 5001;
+    rec.parentFileReferenceNumber = 0;
+    rec.fileName = L"report.docx";
+    rec.isDirectory = false;
+    rec.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+    rec.fileSize = 4096;
+    rec.lastWriteTime = 133600000000000000ULL;
+    records.push_back(std::move(rec));
+    ASSERT_TRUE(parser->importSnapshot(std::move(records), 100, 0x87654321));
+
+    auto& vpStore = tools3000::service::viewport::ViewportSessionStore::instance();
+    vpStore.clearAll();
+
+    SearchExcludeOptions exOpts;
+    MftParser::DirectVolumeChunkTable tbl;
+    ASSERT_TRUE(parser->BuildDirectChunkTable(exOpts, {}, tbl));
+    std::vector<std::shared_ptr<MftParser>> vols = {parser};
+    std::vector<MftParser::DirectVolumeChunkTable> tables = {tbl};
+    const uint64_t sid = vpStore.storeDirectChunkedSession(
+        L"S-1-5-21-idle-test", true, false, 1, vols, exOpts, std::move(tables));
+    ASSERT_GT(sid, 0u);
+
+    // 刚刚打开并正在翻页的会话绝不能被 30s 闲置阈值误杀
+    EXPECT_FALSE(vpStore.clearIfIdle(30000));
+    auto p0 = vpStore.fetchPage(sid, 0, 16, L"S-1-5-21-idle-test", nullptr, false);
+    EXPECT_TRUE(p0.found && !p0.stale);
+    EXPECT_EQ(p0.items.size(), 1u);
+
+    // minIdleMs == 0 时立即释放
+    EXPECT_TRUE(vpStore.clearIfIdle(0));
+    EXPECT_EQ(vpStore.activeEntryCount(), 0u);
+}
+
+TEST(BrowserBookmarkIndexTest, ExcludesByBrowserAndFolderWithBoundaryPrefixSafety) {
+    using tools3000::search::BookmarkEntry;
+    using tools3000::search::BookmarkFilterConfig;
+    using tools3000::search::BrowserBookmarkIndex;
+
+    const nlohmann::json sampleBookmarks = {
+        {"roots", {
+            {"bookmark_bar", {
+                {"type", "folder"},
+                {"name", "书签栏"},
+                {"children", nlohmann::json::array({
+                    {
+                        {"type", "folder"},
+                        {"name", "Work"},
+                        {"children", nlohmann::json::array({
+                            {
+                                {"type", "url"},
+                                {"name", "Internal Wiki"},
+                                {"url", "https://wiki.example.com/home"}
+                            },
+                            {
+                                {"type", "folder"},
+                                {"name", "Archive"},
+                                {"children", nlohmann::json::array({
+                                    {
+                                        {"type", "url"},
+                                        {"name", "Old Plan"},
+                                        {"url", "https://wiki.example.com/old"}
+                                    }
+                                })}
+                            }
+                        })}
+                    },
+                    {
+                        {"type", "folder"},
+                        {"name", "Workshop"},
+                        {"children", nlohmann::json::array({
+                            {
+                                {"type", "url"},
+                                {"name", "Workshop Notes"},
+                                {"url", "https://notes.example.com/ws"}
+                            }
+                        })}
+                    }
+                })}
+            }}
+        }}
+    };
+
+    std::vector<BookmarkEntry> entries;
+    BrowserBookmarkIndex::parseChromiumBookmarkJson(sampleBookmarks, "Edge", entries, 100);
+    BrowserBookmarkIndex::parseChromiumBookmarkJson(sampleBookmarks, "Chrome", entries, 100);
+    ASSERT_EQ(entries.size(), 6u);
+
+    // 1. 排除整个 Edge 浏览器：即便 Chrome 与 Edge 存在相同 URL 书签，排除 Edge 后 Chrome 书签必须完整接棒呈现
+    BookmarkFilterConfig fBrowser;
+    fBrowser.excludedBrowsers = {"edge"};
+    auto hitsNoEdge = BrowserBookmarkIndex::searchEntriesToJson(entries, "", 50, 1, &fBrowser);
+    ASSERT_EQ(hitsNoEdge.size(), 3u);
+    for (const auto& h : hitsNoEdge) {
+        EXPECT_EQ(h["browserSource"].get<std::string>(), "Chrome");
+    }
+
+    // 2. 排除文件夹 `书签栏/Work`：必须排除 Work 与 Work/Archive，绝不误杀同前缀的 `书签栏/Workshop`，且跨浏览器同 URL 输出自动去重
+    BookmarkFilterConfig fFolder;
+    fFolder.excludedFolders = {"书签栏/Work"};
+    auto hitsNoWork = BrowserBookmarkIndex::searchEntriesToJson(entries, "", 50, 1, &fFolder);
+    ASSERT_EQ(hitsNoWork.size(), 1u);
+    EXPECT_EQ(hitsNoWork[0]["name"].get<std::string>(), "Workshop Notes");
+
+    // 3. 按单浏览器限定目录排除 `Edge:书签栏/Work`：Chrome 下的 Work 保持可见（去重后 3 条，且 Internal Wiki 来自 Chrome）
+    BookmarkFilterConfig fScoped;
+    fScoped.excludedFolders = {"Edge:书签栏/Work"};
+    auto hitsScoped = BrowserBookmarkIndex::searchEntriesToJson(entries, "", 50, 1, &fScoped);
+    ASSERT_EQ(hitsScoped.size(), 3u);
+    bool foundChromeWiki = false;
+    for (const auto& h : hitsScoped) {
+        if (h["name"].get<std::string>() == "Internal Wiki") {
+            EXPECT_EQ(h["browserSource"].get<std::string>(), "Chrome");
+            foundChromeWiki = true;
+        }
+    }
+    EXPECT_TRUE(foundChromeWiki);
+}
+
+TEST(SearchExpressionTest, EverythingOperatorsAndPureDocumentVideoMacros) {
+    // 1. 验证净化后的 doc: 宏：不含 .log / .diff，包含 .docx / .pdf / .vsdx / .ppsx / .md
+    FileRecord logFile{1, 0, L"wmiprov.log", L"wmiprov.log", L"wmiprov.log", L"wmiprov.log", false, 0, 1024};
+    FileRecord diffFile{2, 0, L"fix.patch", L"fix.patch", L"fix.patch", L"fix.patch", false, 0, 512};
+    FileRecord vsdxFile{3, 0, L"架构图.vsdx", L"架构图.vsdx", L"jgt.vsdx", L"jiagoutu.vsdx", false, 0, 2048};
+    FileRecord ppsxFile{4, 0, L"汇报.ppsx", L"汇报.ppsx", L"hb.ppsx", L"huibao.ppsx", false, 0, 4096};
+    auto docExpr = SearchExpression::parse(L"doc:");
+    EXPECT_FALSE(docExpr.matches(logFile, L'C', L"C:\\Windows\\Logs\\wmiprov.log"));
+    EXPECT_FALSE(docExpr.matches(diffFile, L'D', L"D:\\repo\\fix.patch"));
+    EXPECT_TRUE(docExpr.matches(vsdxFile, L'D', L"D:\\Docs\\架构图.vsdx"));
+    EXPECT_TRUE(docExpr.matches(ppsxFile, L'D', L"D:\\Docs\\汇报.ppsx"));
+
+    // 2. 验证净化后的 video: 宏：不误杀 TypeScript .ts/.d.ts/.d.mts，继续匹配 .mp4/.m2ts；.ts/.mts 归入 code:
+    FileRecord tsCode{5, 0, L"vitest.config.ts", L"vitest.config.ts", L"vitest.config.ts", L"vitest.config.ts", false, 0, 1200};
+    FileRecord mtsCode{9, 0, L"index.d.mts", L"index.d.mts", L"index.d.mts", L"index.d.mts", false, 0, 600};
+    FileRecord m2tsClip{6, 0, L"camera_01.m2ts", L"camera_01.m2ts", L"camera_01.m2ts", L"camera_01.m2ts", false, 0, 9000000};
+    auto videoExpr = SearchExpression::parse(L"video:");
+    auto codeExpr = SearchExpression::parse(L"code:");
+    EXPECT_FALSE(videoExpr.matches(tsCode, L'D', L"D:\\repo\\vitest.config.ts"));
+    EXPECT_FALSE(videoExpr.matches(mtsCode, L'D', L"D:\\repo\\index.d.mts"));
+    EXPECT_TRUE(videoExpr.matches(m2tsClip, L'D', L"D:\\Videos\\camera_01.m2ts"));
+    EXPECT_TRUE(codeExpr.matches(tsCode, L'D', L"D:\\repo\\vitest.config.ts"));
+    EXPECT_TRUE(codeExpr.matches(mtsCode, L'D', L"D:\\repo\\index.d.mts"));
+    EXPECT_TRUE(codeExpr.matches(diffFile, L'D', L"D:\\repo\\fix.patch"));
+
+    // 3. 验证新增 Everything 算子：wfn: / ww: / startwith: / endwith: / len: / depth: / empty: / dc: / 中文算子
+    FileRecord mainRs{7, 0, L"main.rs", L"main.rs", L"main.rs", L"main.rs", false, 0, 0};
+    FileRecord domainRs{8, 0, L"domain_v2.rs", L"domain_v2.rs", L"domain_v2.rs", L"domain_v2.rs", false, 0, 2048};
+    SYSTEMTIME st2026{};
+    st2026.wYear = 2026;
+    st2026.wMonth = 10;
+    st2026.wDay = 15;
+    st2026.wHour = 10;
+    SYSTEMTIME utcSt{};
+    FILETIME ft2026{};
+    TzSpecificLocalTimeToSystemTime(nullptr, &st2026, &utcSt);
+    SystemTimeToFileTime(&utcSt, &ft2026);
+    ULARGE_INTEGER uli{};
+    uli.LowPart = ft2026.dwLowDateTime;
+    uli.HighPart = ft2026.dwHighDateTime;
+    mainRs.creationTime = uli.QuadPart;
+    domainRs.creationTime = uli.QuadPart;
+
+    EXPECT_TRUE(SearchExpression::parse(L"wfn:main.rs").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"wfn:main.rs").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"ww:main").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"ww:main").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"startwith:dom").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"startwith:dom").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"endwith:_v2").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"endwith:_v2").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"len:7").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_TRUE(SearchExpression::parse(L"len:>10").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"depth:<=3").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"depth:<=2").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"empty:").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"empty:").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"dc:2026-10").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"dc:2026-09").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"后缀:rs 大小:>1kb 创建日期:2026-10").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"后缀:rs 大小:>1kb 创建日期:2026-10").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+}
+
+

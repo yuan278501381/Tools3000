@@ -48,6 +48,17 @@ struct BookmarkQueryParseResult {
     std::string cleanQuery;
 };
 
+/// 浏览器书签排除过滤配置（支持按浏览器整库屏蔽 + 按书签文件夹路径前缀精确屏蔽）
+struct BookmarkFilterConfig {
+    std::vector<std::string> excludedBrowsers; // 如 {"Edge", "Firefox"}（大小写不敏感）
+    std::vector<std::string> excludedFolders;  // 支持 "工作/归档"（全浏览器）或 "Chrome:工作/归档"（单浏览器）
+};
+
+struct DiscoveredBrowserSummary {
+    std::string browser;
+    size_t count = 0;
+};
+
 class BrowserBookmarkIndex final {
 public:
     static BrowserBookmarkIndex& instance();
@@ -71,15 +82,28 @@ public:
         std::vector<BookmarkEntry>& out,
         size_t maxEntries = 8000);
 
+    /// 纯函数：判断单条书签是否命中用户配置的浏览器或书签文件夹排除规则
+    static bool isEntryExcluded(
+        const BookmarkEntry& entry,
+        const BookmarkFilterConfig& filter);
+
     /// 在给定书签集合中执行多词相关度检索并返回排序后的 SearchResult JSON 数组（纯函数，便于单测）
     static nlohmann::json searchEntriesToJson(
         const std::vector<BookmarkEntry>& entries,
         std::string_view query,
         size_t limit,
-        int minScore = 1);
+        int minScore = 1,
+        const BookmarkFilterConfig* filter = nullptr);
 
     /// 懒刷新本机书签缓存并检索，返回标准 SearchResult JSON 数组
-    nlohmann::json searchLocalBookmarks(std::string_view query, size_t limit, int minScore = 1);
+    nlohmann::json searchLocalBookmarks(
+        std::string_view query,
+        size_t limit,
+        int minScore = 1,
+        const BookmarkFilterConfig* filter = nullptr);
+
+    /// 懒刷新并返回本机自动发现的浏览器列表及各自书签条数（按条数降序）
+    std::vector<DiscoveredBrowserSummary> getDiscoveredBrowsersSummary();
 
     /// 纯离线读取书签原网站 Favicon（优先本机浏览器 Favicons SQLite 库，未命中时回退对应浏览器 Windows 原生图标，0 网络请求）
     std::string getBookmarkIconBase64(std::string_view url, std::string_view browserSource = "");

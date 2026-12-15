@@ -21,7 +21,7 @@ use crate::core::config::parse_hex_color;
 use crate::core::constants::WM_WK_INTERNAL_SLINT_EVENT;
 use crate::core::geometry::RectI;
 use crate::core::i18n::{UiKey, WindowKitLanguage};
-use crate::core::topology::apply_cross_os_popup_chrome;
+use crate::core::topology::{apply_cross_os_popup_chrome, should_use_win11_hardware_corners};
 use crate::{wk_info, wk_warn};
 use generated::{
     LayoutCardItem, LayoutHubWindow, MonitorCardItem, QuickSwitchRowItem, QuickSwitchWindow,
@@ -34,7 +34,7 @@ use slint::winit_030::winit::window::ResizeDirection;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -46,20 +46,24 @@ use windows::Win32::Graphics::Dwm::{
     DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HBITMAP, HDC,
+    CreateBitmap, CreateDIBSection, DeleteObject, GetMonitorInfoW, MonitorFromRect, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, GetCursor, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
-    IsWindow, LoadCursorW, PostMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, GWL_EXSTYLE, HCURSOR, HICON, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST,
-    ICONINFO, IDC_SIZEALL, MA_NOACTIVATE, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SM_CXCURSOR,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_HELP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WM_SYSCOMMAND, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    IsIconic, IsWindow, IsZoomed, LoadCursorW, PostMessageW, SetCursor, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HCURSOR, HICON, HTCLIENT,
+    HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IDC_SIZEALL, MA_NOACTIVATE, MNC_CLOSE,
+    NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SM_CXCURSOR, STYLESTRUCT, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED,
+    WM_HELP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_SETCURSOR, WM_SIZE,
+    WM_STYLECHANGING, WM_SYSCOMMAND, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE,
+    WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE,
+    WS_SYSMENU,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -103,8 +107,6 @@ pub struct QuickSwitchViewState {
     pub session_gen: u64,
     pub theme: SlintThemeSpec,
     pub window_rect: RectI,
-    #[allow(dead_code)]
-    pub dpi: u32,
     pub items: Vec<QuickSwitchRowData>,
     /// 仅当列表内容真正发生变化（首次开窗/过滤词变化/关闭或增删项）时为 true；
     /// 普通 Tab/上下键切项或悬停选行必须为 false，严禁重建 VecModel 触发行 TouchArea 重建抢焦点！
@@ -269,8 +271,6 @@ pub enum SlintUiEvent {
     QsKeyCommand {
         key: String,
         shift: bool,
-        #[allow(dead_code)]
-        ctrl: bool,
     },
     QsDismissed,
     QsBoundsChanged {
@@ -506,6 +506,13 @@ fn ensure_slint_thread() -> bool {
                 .with_winit_event_loop_builder(el_builder)
                 .with_winit_window_attributes_hook(|mut attrs| {
                     use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+                    // 全部 5 个 Slint 窗均为 100% 不透明圆角浮窗：禁用 Slint 默认 with_transparent(true)
+                    // 杜绝 Win10/Server 2019 下 DwmEnableBlurBehindWindow 与 SetWindowRgn 冲突；
+                    // 非 Win11 系统（Win10 / Server 2019 / Server 2022 / RDP）禁用 undecorated_shadow，
+                    // 防止 winit WM_NCCALCSIZE 首帧 top+=1 在无边框浮窗顶部刷出 1px 蓝色标题栏条。
+                    attrs = attrs
+                        .with_transparent(false)
+                        .with_undecorated_shadow(should_use_win11_hardware_corners());
                     if let Some(hints) = PENDING_WINDOW_CREATE_HINTS.with(|c| c.get()) {
                         attrs = attrs
                             .with_active(hints.active)
@@ -709,9 +716,27 @@ struct QsPendingHwndInit {
     no_activate: bool,
 }
 
+/// 通用 Slint 顶层窗延迟 HWND 初始化槽（覆盖 LayoutHub / WorkspaceCapture / WorkspaceProgress）：
+/// 彻底解决 Slint 1.19 + winit 0.30 在冷启动或 25s purge 后首次 show() 延后至 about_to_wait 才创建 HWND，
+/// 导致传统同步 apply_slint_win32_chrome 被跳过、窗口携带 WS_CAPTION 裸奔并在 Win10/Server 2019 刷出蓝色标题栏条的问题。
+#[derive(Default, Clone, Copy)]
+struct SimpleWindowPendingInit {
+    needs_init: bool,
+    rect: RectI,
+    min_w: u32,
+    min_h: u32,
+    dark: bool,
+    tool_window: bool,
+    no_activate: bool,
+    topmost: bool,
+    focus_foreground: bool,
+    radius_dip: i32,
+}
+
 #[derive(Default)]
 struct SlintHostSubclassState {
-    subclassed_hwnds: HashSet<isize>,
+    /// 每个已子类化 Slint HWND 对应的 (dark, radius_dip) 外观配置，供 WM_SIZE / WM_DPICHANGED / WM_DWMCOMPOSITIONCHANGED 实时同步
+    subclassed_hwnds: HashMap<isize, (bool, i32)>,
     /// 按物理像素边长缓存 (grab_open_hand, grabbing_closed_hand) 高清矢量 HCURSOR
     grab_cursors_by_size: HashMap<u32, (isize, isize)>,
     cached_sizeall_cursor: isize,
@@ -736,6 +761,9 @@ thread_local! {
     static SLINT_WIN_POOL: RefCell<SlintWinPool> = RefCell::new(SlintWinPool::default());
     static QS_THUMB_STATE: RefCell<QsThumbState> = RefCell::new(QsThumbState::default());
     static QS_PENDING_INIT: RefCell<QsPendingHwndInit> = RefCell::new(QsPendingHwndInit::default());
+    static LAYOUT_HUB_PENDING_INIT: RefCell<SimpleWindowPendingInit> = RefCell::new(SimpleWindowPendingInit::default());
+    static WS_CAP_PENDING_INIT: RefCell<SimpleWindowPendingInit> = RefCell::new(SimpleWindowPendingInit::default());
+    static WS_PROG_PENDING_INIT: RefCell<SimpleWindowPendingInit> = RefCell::new(SimpleWindowPendingInit::default());
     static SLINT_HOST_SUBCLASS: RefCell<SlintHostSubclassState> = RefCell::new(SlintHostSubclassState::default());
     static PENDING_WINDOW_CREATE_HINTS: std::cell::Cell<Option<QuickSwitchCreateWindowHints>> =
         const { std::cell::Cell::new(None) };
@@ -1027,10 +1055,26 @@ fn upgrade_winit_sizeall_cursor_to_grab(hwnd: HWND) -> bool {
 
 /// 统一 Slint 浮窗 Win32 子类钩子（共享覆盖 QuickSwitch / WorkspaceHub / LayoutHub）：
 /// 1) 彻底拦截 Alt 触发的系统菜单 (SC_KEYMENU) 与菜单字符蜂鸣 (WM_MENUCHAR)，
-///    杜绝双击 Alt 呼出/切换 WorkspaceHub 或按住 Alt 操作 QuickSwitch 时 winit DefWindowProc
-///    进入系统菜单模态循环导致抢焦、失焦自关或交替失效；
-/// 2) 将 winit 0.30 在 Windows 下把 CursorIcon::Grab/Grabbing 回退为 IDC_SIZEALL (四向箭头)
-///    的平台限制无损升格为 DPI 感知高清张开/握紧矢量抓手光标，与 Search/Clipboard 100% 视觉一致！
+/// 纯函数：剥离 winit 默认为 no-frame 顶层窗保留的标题栏/经典边框位（WS_CAPTION | WS_DLGFRAME | WS_BORDER | WS_SYSMENU），
+/// 同时完整保留 WS_THICKFRAME (WS_SIZEBOX) 等尺寸缩放与裁剪位，彻底消灭 Win10/Server 2019/RDP 经典蓝色标题栏条且不损 8 向拖缩！
+#[inline]
+pub(crate) const fn strip_frameless_caption_style(style: u32) -> u32 {
+    style & !(WS_CAPTION.0 | WS_DLGFRAME.0 | WS_BORDER.0 | WS_SYSMENU.0)
+}
+
+/// 纯函数：剥离 winit 默认保留的经典 3D 边框扩展样式位（WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE）
+#[inline]
+pub(crate) const fn strip_frameless_ex_style(ex_style: u32) -> u32 {
+    ex_style & !(WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0 | WS_EX_CLIENTEDGE.0)
+}
+
+/// Slint 顶层无边框窗口 Win32 深度子类化拦截：
+/// 1) 剥离并永久拦截 WM_STYLECHANGING 企图写回的 WS_CAPTION / WS_BORDER / WS_SYSMENU（防 winit apply_diff 复写）；
+/// 2) 拦截 WM_NCCALCSIZE（含 wparam == 0）、WM_NCACTIVATE（强制 lparam = -1 静默更新激活态不画非客户区）
+///    及非 Win11 DWM 态下的 WM_NCPAINT，从根部彻底根治 Windows Server 2019 / Win10 / RDP 偶现蓝色标题栏条；
+/// 3) 拦截 WM_SYSCOMMAND(SC_KEYMENU / SC_CONTEXTHELP) / WM_MENUCHAR / WM_HELP / WM_MOUSEACTIVATE；
+/// 4) 非 Win11 回退圆角 RGN 在 WM_SIZE 拖缩时实时同步刷新，避免缩放裁边；
+/// 5) 将 winit 0.30 的 IDC_SIZEALL (四向箭头) 无损升格为 DPI 感知高清张开/握紧矢量抓手光标！
 unsafe extern "system" fn slint_host_subclass_proc(
     hwnd: HWND,
     msg: u32,
@@ -1040,6 +1084,83 @@ unsafe extern "system" fn slint_host_subclass_proc(
     _ref_data: usize,
 ) -> LRESULT {
     match msg {
+        WM_STYLECHANGING => {
+            if lparam.0 != 0 {
+                let ss = &mut *(lparam.0 as *mut STYLESTRUCT);
+                if wparam.0 as i32 == GWL_STYLE.0 {
+                    ss.styleNew = strip_frameless_caption_style(ss.styleNew);
+                } else if wparam.0 as i32 == GWL_EXSTYLE.0 {
+                    ss.styleNew = strip_frameless_ex_style(ss.styleNew);
+                }
+            }
+        }
+        WM_NCCALCSIZE => {
+            if wparam.0 != 0 && lparam.0 != 0 && IsZoomed(hwnd).as_bool() {
+                let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                let hmon = MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                    params.rgrc[0] = mi.rcWork;
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_NCACTIVATE => {
+            if !IsIconic(hwnd).as_bool() {
+                // lparam = -1：仍让 winit 正常处理焦点状态变化（保持失焦自关），但严格禁止 DefWindowProc 绘制任何非客户区蓝条！
+                return DefSubclassProc(hwnd, msg, wparam, LPARAM(-1));
+            }
+        }
+        WM_NCPAINT => {
+            if !should_use_win11_hardware_corners() {
+                return LRESULT(0);
+            }
+        }
+        WM_DWMCOMPOSITIONCHANGED => {
+            let (dark, radius_dip) = SLINT_HOST_SUBCLASS.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|st| st.subclassed_hwnds.get(&(hwnd.0 as isize)).copied())
+                    .unwrap_or((true, 8))
+            });
+            refresh_hwnd_popup_chrome_from_rect(hwnd, dark, radius_dip);
+        }
+        WM_DPICHANGED => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            let (dark, radius_dip) = SLINT_HOST_SUBCLASS.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|st| st.subclassed_hwnds.get(&(hwnd.0 as isize)).copied())
+                    .unwrap_or((true, 8))
+            });
+            refresh_hwnd_popup_chrome_from_rect(hwnd, dark, radius_dip);
+            return res;
+        }
+        WM_SIZE => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if !IsIconic(hwnd).as_bool() {
+                let (dark, radius_dip) = SLINT_HOST_SUBCLASS.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|st| st.subclassed_hwnds.get(&(hwnd.0 as isize)).copied())
+                        .unwrap_or((true, 8))
+                });
+                let w = (lparam.0 & 0xFFFF) as i32;
+                let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+                if w > 0 && h > 0 {
+                    let radius_px = if IsZoomed(hwnd).as_bool() || radius_dip <= 0 {
+                        0
+                    } else {
+                        scaled_radius_px_for_hwnd(hwnd, radius_dip)
+                    };
+                    apply_cross_os_popup_chrome(hwnd, dark, w, h, radius_px);
+                }
+            }
+            return res;
+        }
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 as u32) & 0xFFF0;
             if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
@@ -1085,12 +1206,38 @@ unsafe extern "system" fn slint_host_subclass_proc(
     DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
+#[inline]
+fn scaled_radius_px_for_hwnd(hwnd: HWND, radius_dip: i32) -> i32 {
+    if radius_dip <= 0 {
+        return 0;
+    }
+    let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
+    ((radius_dip as f32 * dpi as f32 / 96.0).round() as i32).max(2)
+}
+
+fn refresh_hwnd_popup_chrome_from_rect(hwnd: HWND, dark: bool, radius_dip: i32) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return;
+    }
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rc).is_ok() } {
+        let w = (rc.right - rc.left).max(1);
+        let h = (rc.bottom - rc.top).max(1);
+        let radius_px = if unsafe { IsZoomed(hwnd).as_bool() } || radius_dip <= 0 {
+            0
+        } else {
+            scaled_radius_px_for_hwnd(hwnd, radius_dip)
+        };
+        apply_cross_os_popup_chrome(hwnd, dark, w, h, radius_px);
+    }
+}
+
 fn ensure_slint_host_subclass(hwnd: HWND) {
     let raw = hwnd.0 as isize;
     if raw == 0 {
         return;
     }
-    let already = SLINT_HOST_SUBCLASS.with(|c| c.borrow().subclassed_hwnds.contains(&raw));
+    let already = SLINT_HOST_SUBCLASS.with(|c| c.borrow().subclassed_hwnds.contains_key(&raw));
     if already {
         return;
     }
@@ -1105,9 +1252,86 @@ fn ensure_slint_host_subclass(hwnd: HWND) {
     };
     if installed {
         SLINT_HOST_SUBCLASS.with(|c| {
-            c.borrow_mut().subclassed_hwnds.insert(raw);
+            c.borrow_mut().subclassed_hwnds.insert(raw, (true, 8));
         });
     }
+}
+
+fn finalize_simple_window_hwnd_init<C: ComponentHandle>(
+    win: &C,
+    slot: &'static std::thread::LocalKey<RefCell<SimpleWindowPendingInit>>,
+    is_visible_fn: impl Fn(&SlintWinPool) -> bool,
+) -> bool {
+    let is_visible = SLINT_WIN_POOL.with(|c| is_visible_fn(&c.borrow()));
+    if !is_visible {
+        slot.with(|c| {
+            if let Ok(mut st) = c.try_borrow_mut() {
+                st.needs_init = false;
+            }
+        });
+        return false;
+    }
+    let cfg = slot.with(|c| *c.borrow());
+    if !cfg.needs_init {
+        return false;
+    }
+    let Some(hwnd) = extract_win32_hwnd(win.window()) else {
+        return false;
+    };
+    slot.with(|c| {
+        if let Ok(mut st) = c.try_borrow_mut() {
+            st.needs_init = false;
+        }
+    });
+
+    let rw = cfg.rect.width().max(cfg.min_w as i32) as u32;
+    let rh = cfg.rect.height().max(cfg.min_h as i32) as u32;
+    win.window().set_size(slint::PhysicalSize::new(rw, rh));
+    win.window()
+        .set_position(slint::PhysicalPosition::new(cfg.rect.left, cfg.rect.top));
+    win.window().with_winit_window(|ww| {
+        let _ = ww.request_inner_size(PhysicalSize::new(rw, rh));
+        ww.set_outer_position(PhysicalPosition::new(cfg.rect.left, cfg.rect.top));
+    });
+    let maximized = unsafe { IsZoomed(hwnd).as_bool() };
+    apply_slint_win32_chrome(
+        win.window(),
+        cfg.dark,
+        cfg.tool_window,
+        cfg.no_activate,
+        cfg.topmost,
+        maximized,
+        cfg.radius_dip,
+    );
+    if !maximized {
+        unsafe {
+            let pos_flags = if cfg.no_activate {
+                SWP_NOACTIVATE
+            } else {
+                windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0)
+            };
+            let z_after = if cfg.topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            };
+            let _ = SetWindowPos(
+                hwnd,
+                z_after,
+                cfg.rect.left,
+                cfg.rect.top,
+                rw as i32,
+                rh as i32,
+                pos_flags,
+            );
+        }
+    }
+    if cfg.focus_foreground && !cfg.no_activate {
+        unsafe {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+    true
 }
 
 /// 当 QuickSwitchWindow 的真实 Win32 HWND 可用时，一次性补齐全部原生壳、置顶、SC_KEYMENU/WM_MOUSEACTIVATE 子类、
@@ -1157,7 +1381,7 @@ fn finalize_qs_hwnd_init_if_pending(w: &QuickSwitchWindow) -> bool {
     });
     QS_NO_ACTIVATE_HWND.store(hwnd.0 as isize, Ordering::Release);
     QS_NO_ACTIVATE_MODE.store(no_activate, Ordering::Release);
-    apply_slint_win32_chrome(w.window(), dark, true, no_activate, true);
+    apply_slint_win32_chrome(w.window(), dark, true, no_activate, true, false, 8);
     ensure_slint_host_subclass(hwnd);
     unsafe {
         let pos_flags = if no_activate {
@@ -1278,12 +1502,30 @@ fn apply_slint_win32_chrome(
     tool_window: bool,
     no_activate: bool,
     topmost: bool,
+    maximized: bool,
+    radius_dip: i32,
 ) {
     let Some(hwnd) = extract_win32_hwnd(win) else {
         return;
     };
+    // 必须先挂载子类（无论是否 no_activate！），确保后续 SetWindowLongPtrW / SetWindowPos 触发的
+    // WM_STYLECHANGING / WM_NCCALCSIZE / WM_NCACTIVATE / WM_NCPAINT 全程受零蓝条护栏保护
+    ensure_slint_host_subclass(hwnd);
+    SLINT_HOST_SUBCLASS.with(|c| {
+        if let Ok(mut st) = c.try_borrow_mut() {
+            st.subclassed_hwnds.insert(hwnd.0 as isize, (dark, radius_dip));
+        }
+    });
     unsafe {
-        let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let cur_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let clean_style = strip_frameless_caption_style(cur_style);
+        let style_changed = clean_style != cur_style;
+        if style_changed {
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style as isize);
+        }
+
+        let cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut ex = strip_frameless_ex_style(cur_ex);
         if tool_window {
             ex |= WS_EX_TOOLWINDOW.0;
         }
@@ -1295,22 +1537,41 @@ fn apply_slint_win32_chrome(
         if topmost {
             ex |= WS_EX_TOPMOST.0;
         }
-        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+        let ex_changed = ex != cur_ex;
+        if ex_changed {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+        }
+
+        if style_changed || ex_changed {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND(std::ptr::null_mut()),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+
         let sz = win.size();
+        let is_max = maximized || IsZoomed(hwnd).as_bool();
+        let radius_px = if is_max || radius_dip <= 0 {
+            0
+        } else {
+            scaled_radius_px_for_hwnd(hwnd, radius_dip)
+        };
         apply_cross_os_popup_chrome(
             hwnd,
             dark,
             sz.width as i32,
             sz.height as i32,
-            8,
+            radius_px,
         );
         if topmost {
             let flags = SWP_NOMOVE | SWP_NOSIZE | if no_activate { SWP_NOACTIVATE } else { windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0) };
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
         }
-    }
-    if !no_activate {
-        ensure_slint_host_subclass(hwnd);
     }
 }
 
@@ -1518,11 +1779,10 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
                     w.on_action_requested(|act| {
                         push_ui_event(SlintUiEvent::QsAction(act.to_string()));
                     });
-                    w.on_key_command(|key, shift, ctrl| {
+                    w.on_key_command(|key, shift, _ctrl| {
                         push_ui_event(SlintUiEvent::QsKeyCommand {
                             key: key.to_string(),
                             shift,
-                            ctrl,
                         });
                     });
                     w.on_dismiss_requested(|| push_ui_event(SlintUiEvent::QsDismissed));
@@ -1690,7 +1950,7 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
         } else {
             let _ = finalize_qs_hwnd_init_if_pending(&w);
             if rebuild_items {
-                apply_slint_win32_chrome(w.window(), state.theme.dark, true, no_activate, true);
+                apply_slint_win32_chrome(w.window(), state.theme.dark, true, no_activate, true, false, 8);
                 if let Some(hwnd) = extract_win32_hwnd(w.window()) {
                     ensure_slint_host_subclass(hwnd);
                 }
@@ -2022,8 +2282,32 @@ pub fn show_or_update_layout_hub(state: LayoutHubViewState) -> bool {
                                 pool.hub_visible = false;
                             }
                         });
+                        LAYOUT_HUB_PENDING_INIT.with(|c| {
+                            if let Ok(mut st) = c.try_borrow_mut() {
+                                st.needs_init = false;
+                            }
+                        });
                         push_ui_event(SlintUiEvent::HubClosed);
                         slint::CloseRequestResponse::HideWindow
+                    });
+                    let w_weak_ev = w.as_weak();
+                    w.window().on_winit_window_event(move |_win, ev| {
+                        match ev {
+                            slint::winit_030::winit::event::WindowEvent::Resized(_)
+                            | slint::winit_030::winit::event::WindowEvent::Moved(_)
+                            | slint::winit_030::winit::event::WindowEvent::Focused(_)
+                            | slint::winit_030::winit::event::WindowEvent::RedrawRequested => {
+                                if let Some(win) = w_weak_ev.upgrade() {
+                                    let _ = finalize_simple_window_hwnd_init(
+                                        &win,
+                                        &LAYOUT_HUB_PENDING_INIT,
+                                        |p| p.hub_visible,
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                        slint::winit_030::EventResult::Propagate
                     });
 
                     SLINT_WIN_POOL.with(|c| {
@@ -2150,31 +2434,42 @@ pub fn show_or_update_layout_hub(state: LayoutHubViewState) -> bool {
                 let r = state.window_rect;
                 let rw = r.width().max(760) as u32;
                 let rh = r.height().max(480) as u32;
+                LAYOUT_HUB_PENDING_INIT.with(|c| {
+                    *c.borrow_mut() = SimpleWindowPendingInit {
+                        needs_init: true,
+                        rect: r,
+                        min_w: 760,
+                        min_h: 480,
+                        dark: state.theme.dark,
+                        tool_window: false,
+                        no_activate: false,
+                        topmost: true,
+                        focus_foreground: true,
+                        radius_dip: 8,
+                    };
+                });
                 w.window().set_size(slint::PhysicalSize::new(rw, rh));
                 w.window()
                     .set_position(slint::PhysicalPosition::new(r.left, r.top));
                 let _ = w.show();
-                w.window().with_winit_window(|ww| {
-                    let _ = ww.request_inner_size(PhysicalSize::new(rw, rh));
-                    ww.set_outer_position(PhysicalPosition::new(r.left, r.top));
-                });
-                apply_slint_win32_chrome(w.window(), state.theme.dark, false, false, true);
-                if let Some(hwnd) = extract_win32_hwnd(w.window()) {
-                    unsafe {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            HWND_TOPMOST,
-                            r.left,
-                            r.top,
-                            rw as i32,
-                            rh as i32,
-                            windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0),
-                        );
-                        let _ = SetForegroundWindow(hwnd);
-                    }
+                if !finalize_simple_window_hwnd_init(&w, &LAYOUT_HUB_PENDING_INIT, |p| p.hub_visible) {
+                    let w_weak_defer = w.as_weak();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = w_weak_defer.upgrade() {
+                            let _ = finalize_simple_window_hwnd_init(
+                                &win,
+                                &LAYOUT_HUB_PENDING_INIT,
+                                |p| p.hub_visible,
+                            );
+                        }
+                    });
                 }
             } else {
-                apply_slint_win32_chrome(w.window(), state.theme.dark, false, false, true);
+                let _ = finalize_simple_window_hwnd_init(&w, &LAYOUT_HUB_PENDING_INIT, |p| p.hub_visible);
+                let is_max = extract_win32_hwnd(w.window())
+                    .map(|h| unsafe { IsZoomed(h).as_bool() })
+                    .unwrap_or(false);
+                apply_slint_win32_chrome(w.window(), state.theme.dark, false, false, true, is_max, 8);
             }
     });
     true
@@ -2185,6 +2480,11 @@ pub fn hide_layout_hub() {
         return;
     }
     let _ = slint::invoke_from_event_loop(|| {
+        LAYOUT_HUB_PENDING_INIT.with(|c| {
+            if let Ok(mut st) = c.try_borrow_mut() {
+                st.needs_init = false;
+            }
+        });
         let win = SLINT_WIN_POOL.with(|c| {
             let mut pool = c.borrow_mut();
             pool.hub_visible = false;
@@ -2236,7 +2536,12 @@ pub fn show_or_update_workspace_capture(state: WorkspaceCaptureViewState) -> boo
         let existing = SLINT_WIN_POOL.with(|c| c.borrow().workspace_capture.as_ref().map(|w| w.clone_strong()));
         let w = match existing {
             Some(win) => win,
-            None => match WorkspaceCaptureWindow::new() {
+            None => {
+                let _create_hints_guard = WindowCreateHintsGuard::enter(QuickSwitchCreateWindowHints {
+                    active: true,
+                    skip_taskbar: true,
+                });
+                match WorkspaceCaptureWindow::new() {
                 Ok(w) => {
                     let w_drag = w.as_weak();
                     w.on_drag_window_requested(move || {
@@ -2254,8 +2559,32 @@ pub fn show_or_update_workspace_capture(state: WorkspaceCaptureViewState) -> boo
                                 pool.cap_visible = false;
                             }
                         });
+                        WS_CAP_PENDING_INIT.with(|c| {
+                            if let Ok(mut st) = c.try_borrow_mut() {
+                                st.needs_init = false;
+                            }
+                        });
                         push_ui_event(SlintUiEvent::CaptureCancel);
                         slint::CloseRequestResponse::HideWindow
+                    });
+                    let w_weak_ev = w.as_weak();
+                    w.window().on_winit_window_event(move |_win, ev| {
+                        match ev {
+                            slint::winit_030::winit::event::WindowEvent::Resized(_)
+                            | slint::winit_030::winit::event::WindowEvent::Moved(_)
+                            | slint::winit_030::winit::event::WindowEvent::Focused(_)
+                            | slint::winit_030::winit::event::WindowEvent::RedrawRequested => {
+                                if let Some(win) = w_weak_ev.upgrade() {
+                                    let _ = finalize_simple_window_hwnd_init(
+                                        &win,
+                                        &WS_CAP_PENDING_INIT,
+                                        |p| p.cap_visible,
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                        slint::winit_030::EventResult::Propagate
                     });
                     SLINT_WIN_POOL.with(|c| {
                         c.borrow_mut().workspace_capture = Some(w.clone_strong());
@@ -2263,7 +2592,8 @@ pub fn show_or_update_workspace_capture(state: WorkspaceCaptureViewState) -> boo
                     w
                 }
                 Err(_) => return,
-            },
+                }
+            }
         };
         apply_theme_to_component(&w, &state.theme);
         w.set_busy(state.busy);
@@ -2276,20 +2606,39 @@ pub fn show_or_update_workspace_capture(state: WorkspaceCaptureViewState) -> boo
         SLINT_WIN_POOL.with(|c| {
             c.borrow_mut().cap_visible = true;
         });
-        let _ = w.show();
         let r = state.window_rect;
-        w.window().with_winit_window(|ww| {
-            let _ = ww.request_inner_size(PhysicalSize::new(
-                r.width().max(340) as u32,
-                r.height().max(140) as u32,
-            ));
-            ww.set_outer_position(PhysicalPosition::new(r.left, r.top));
+        WS_CAP_PENDING_INIT.with(|c| {
+            *c.borrow_mut() = SimpleWindowPendingInit {
+                needs_init: true,
+                rect: r,
+                min_w: 340,
+                min_h: 140,
+                dark: state.theme.dark,
+                tool_window: true,
+                no_activate: false,
+                topmost: true,
+                focus_foreground: true,
+                radius_dip: 8,
+            };
         });
-        apply_slint_win32_chrome(w.window(), state.theme.dark, true, false, true);
-        if let Some(hwnd) = extract_win32_hwnd(w.window()) {
-            unsafe {
-                let _ = SetForegroundWindow(hwnd);
-            }
+        w.window().set_size(slint::PhysicalSize::new(
+            r.width().max(340) as u32,
+            r.height().max(140) as u32,
+        ));
+        w.window()
+            .set_position(slint::PhysicalPosition::new(r.left, r.top));
+        let _ = w.show();
+        if !finalize_simple_window_hwnd_init(&w, &WS_CAP_PENDING_INIT, |p| p.cap_visible) {
+            let w_weak_defer = w.as_weak();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = w_weak_defer.upgrade() {
+                    let _ = finalize_simple_window_hwnd_init(
+                        &win,
+                        &WS_CAP_PENDING_INIT,
+                        |p| p.cap_visible,
+                    );
+                }
+            });
         }
     });
     true
@@ -2300,6 +2649,11 @@ pub fn hide_workspace_capture() {
         return;
     }
     let _ = slint::invoke_from_event_loop(|| {
+        WS_CAP_PENDING_INIT.with(|c| {
+            if let Ok(mut st) = c.try_borrow_mut() {
+                st.needs_init = false;
+            }
+        });
         let win = SLINT_WIN_POOL.with(|c| {
             let mut pool = c.borrow_mut();
             pool.cap_visible = false;
@@ -2319,15 +2673,40 @@ pub fn show_or_update_workspace_progress(state: WorkspaceProgressViewState) {
         let existing = SLINT_WIN_POOL.with(|c| c.borrow().workspace_progress.as_ref().map(|w| w.clone_strong()));
         let w = match existing {
             Some(win) => win,
-            None => match WorkspaceProgressWindow::new() {
+            None => {
+                let _create_hints_guard = WindowCreateHintsGuard::enter(QuickSwitchCreateWindowHints {
+                    active: false,
+                    skip_taskbar: true,
+                });
+                match WorkspaceProgressWindow::new() {
                 Ok(w) => {
+                    let w_weak_ev = w.as_weak();
+                    w.window().on_winit_window_event(move |_win, ev| {
+                        match ev {
+                            slint::winit_030::winit::event::WindowEvent::Resized(_)
+                            | slint::winit_030::winit::event::WindowEvent::Moved(_)
+                            | slint::winit_030::winit::event::WindowEvent::Focused(_)
+                            | slint::winit_030::winit::event::WindowEvent::RedrawRequested => {
+                                if let Some(win) = w_weak_ev.upgrade() {
+                                    let _ = finalize_simple_window_hwnd_init(
+                                        &win,
+                                        &WS_PROG_PENDING_INIT,
+                                        |p| p.prog_visible,
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                        slint::winit_030::EventResult::Propagate
+                    });
                     SLINT_WIN_POOL.with(|c| {
                         c.borrow_mut().workspace_progress = Some(w.clone_strong());
                     });
                     w
                 }
                 Err(_) => return,
-            },
+                }
+            }
         };
         apply_theme_to_component(&w, &state.theme);
         w.set_workspace_name(SharedString::from(state.workspace_name.as_str()));
@@ -2336,16 +2715,40 @@ pub fn show_or_update_workspace_progress(state: WorkspaceProgressViewState) {
         SLINT_WIN_POOL.with(|c| {
             c.borrow_mut().prog_visible = true;
         });
-        let _ = w.show();
         let r = state.window_rect;
-        w.window().with_winit_window(|ww| {
-            let _ = ww.request_inner_size(PhysicalSize::new(
-                r.width().max(300) as u32,
-                r.height().max(76) as u32,
-            ));
-            ww.set_outer_position(PhysicalPosition::new(r.left, r.top));
+        WS_PROG_PENDING_INIT.with(|c| {
+            *c.borrow_mut() = SimpleWindowPendingInit {
+                needs_init: true,
+                rect: r,
+                min_w: 300,
+                min_h: 76,
+                dark: state.theme.dark,
+                tool_window: true,
+                no_activate: true,
+                topmost: true,
+                focus_foreground: false,
+                radius_dip: 8,
+            };
         });
-        apply_slint_win32_chrome(w.window(), state.theme.dark, true, true, true);
+        w.window().set_size(slint::PhysicalSize::new(
+            r.width().max(300) as u32,
+            r.height().max(76) as u32,
+        ));
+        w.window()
+            .set_position(slint::PhysicalPosition::new(r.left, r.top));
+        let _ = w.show();
+        if !finalize_simple_window_hwnd_init(&w, &WS_PROG_PENDING_INIT, |p| p.prog_visible) {
+            let w_weak_defer = w.as_weak();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = w_weak_defer.upgrade() {
+                    let _ = finalize_simple_window_hwnd_init(
+                        &win,
+                        &WS_PROG_PENDING_INIT,
+                        |p| p.prog_visible,
+                    );
+                }
+            });
+        }
     });
 }
 
@@ -2354,6 +2757,11 @@ pub fn hide_workspace_progress() {
         return;
     }
     let _ = slint::invoke_from_event_loop(|| {
+        WS_PROG_PENDING_INIT.with(|c| {
+            if let Ok(mut st) = c.try_borrow_mut() {
+                st.needs_init = false;
+            }
+        });
         let win = SLINT_WIN_POOL.with(|c| {
             let mut pool = c.borrow_mut();
             pool.prog_visible = false;
@@ -2396,13 +2804,12 @@ fn report_ws_hub_bounds(win: &WorkspaceHubWindow, dark: bool) {
     if let Some((rect, scale_f, maximized)) = info {
         win.set_is_maximized(maximized);
         if let Some(hwnd) = extract_win32_hwnd(win.window()) {
-            apply_cross_os_popup_chrome(
-                hwnd,
-                dark,
-                rect.width(),
-                rect.height(),
-                if maximized { 0 } else { 8 },
-            );
+            let radius_px = if maximized {
+                0
+            } else {
+                scaled_radius_px_for_hwnd(hwnd, 8)
+            };
+            apply_cross_os_popup_chrome(hwnd, dark, rect.width(), rect.height(), radius_px);
         }
         push_ui_event(SlintUiEvent::WsHubBoundsChanged {
             rect,
@@ -2452,12 +2859,9 @@ fn finalize_ws_hub_hwnd_init_if_pending(w: &WorkspaceHubWindow) -> bool {
             ww.set_outer_position(PhysicalPosition::new(r.left, r.top));
         }
     });
-    apply_slint_win32_chrome(w.window(), dark, true, false, true);
+    apply_slint_win32_chrome(w.window(), dark, true, false, true, maximized, 8);
     ensure_slint_host_subclass(hwnd);
-    if maximized {
-        let sz = w.window().size();
-        apply_cross_os_popup_chrome(hwnd, dark, sz.width as i32, sz.height as i32, 0);
-    } else {
+    if !maximized {
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
@@ -2537,7 +2941,12 @@ pub fn show_or_update_workspace_hub(state: WorkspaceHubViewState) -> bool {
         let mut newly_created = false;
         let w = match existing {
             Some(win) => win,
-            None => match WorkspaceHubWindow::new() {
+            None => {
+                let _create_hints_guard = WindowCreateHintsGuard::enter(QuickSwitchCreateWindowHints {
+                    active: true,
+                    skip_taskbar: true,
+                });
+                match WorkspaceHubWindow::new() {
                 Ok(w) => {
                     newly_created = true;
                     let w_drag = w.as_weak();
@@ -2659,7 +3068,8 @@ pub fn show_or_update_workspace_hub(state: WorkspaceHubViewState) -> bool {
                     wk_warn!("slint", "ui_slint", "WorkspaceHubWindow::new failed: {}", e);
                     return;
                 }
-            },
+            }
+            }
         };
 
         apply_theme_to_component(&w, &state.theme);
@@ -3063,5 +3473,65 @@ mod tests {
             );
         }
         assert_eq!(PENDING_WINDOW_CREATE_HINTS.with(|c| c.get()), None);
+    }
+
+    #[test]
+    fn frameless_style_sanitizer_strips_caption_while_preserving_8way_resize() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+            WS_VISIBLE,
+        };
+        let winit_default = WS_CAPTION.0
+            | WS_BORDER.0
+            | WS_DLGFRAME.0
+            | WS_SYSMENU.0
+            | WS_THICKFRAME.0
+            | WS_CLIPSIBLINGS.0
+            | WS_CLIPCHILDREN.0
+            | WS_MAXIMIZEBOX.0
+            | WS_MINIMIZEBOX.0
+            | WS_VISIBLE.0;
+        let clean = strip_frameless_caption_style(winit_default);
+        // 彻底剔除触发 Server 2019 / Win10 蓝条的标题栏与经典边框位
+        assert_eq!(clean & WS_CAPTION.0, 0);
+        assert_eq!(clean & WS_DLGFRAME.0, 0);
+        assert_eq!(clean & WS_BORDER.0, 0);
+        assert_eq!(clean & WS_SYSMENU.0, 0);
+        // 100% 保留 8 向自由拖缩与裁剪位
+        assert_ne!(clean & WS_THICKFRAME.0, 0);
+        assert_ne!(clean & WS_CLIPSIBLINGS.0, 0);
+        assert_ne!(clean & WS_CLIPCHILDREN.0, 0);
+        assert_ne!(clean & WS_VISIBLE.0, 0);
+
+        let winit_ex = WS_EX_WINDOWEDGE.0
+            | WS_EX_DLGMODALFRAME.0
+            | WS_EX_CLIENTEDGE.0
+            | WS_EX_TOOLWINDOW.0
+            | WS_EX_TOPMOST.0
+            | WS_EX_NOACTIVATE.0;
+        let clean_ex = strip_frameless_ex_style(winit_ex);
+        assert_eq!(clean_ex & WS_EX_WINDOWEDGE.0, 0);
+        assert_eq!(clean_ex & WS_EX_DLGMODALFRAME.0, 0);
+        assert_eq!(clean_ex & WS_EX_CLIENTEDGE.0, 0);
+        assert_ne!(clean_ex & WS_EX_TOOLWINDOW.0, 0);
+        assert_ne!(clean_ex & WS_EX_TOPMOST.0, 0);
+        assert_ne!(clean_ex & WS_EX_NOACTIVATE.0, 0);
+
+        // 全 5 个 Slint 窗口（QuickSwitch / LayoutHub / WorkspaceCapture / WorkspaceProgress / WorkspaceHub）
+        // 必须全部挂载 on_winit_window_event 延迟 HWND 壳层初始化，杜绝冷启或 25s purge 后跳过子类化裸奔出蓝条！
+        let src = include_str!("mod.rs");
+        assert!(
+            src.contains(".with_transparent(false)"),
+            "window_kit must disable transparent attribute for all 5 opaque Slint windows"
+        );
+        assert!(
+            src.contains(".with_undecorated_shadow(should_use_win11_hardware_corners())"),
+            "window_kit must disable undecorated_shadow on Win10/Server/RDP"
+        );
+        let hook_count = src.matches(".on_winit_window_event(").count();
+        assert!(
+            hook_count >= 5,
+            "all 5 Slint windows must wire on_winit_window_event deferred Win32 chrome init, found {hook_count}"
+        );
     }
 }

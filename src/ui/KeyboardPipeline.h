@@ -2,8 +2,6 @@
 
 #include <windows.h>
 
-struct ICoreWebView2Controller;
-
 namespace tools3000::ui {
 
 class KeyboardPipeline {
@@ -41,10 +39,6 @@ public:
         }
         return false;
     }
-
-    /// 为 WebView2 控制器配置全局键盘加速器管线
-    /// 屏蔽浏览器默认功能键干扰（打印、查找、页面回退等），并将所有常规按键与修饰键组合 100% 透传给前端 DOM
-    static void applyWebKeyboardPolicy(ICoreWebView2Controller* controller, bool devToolsAllowed = false);
 };
 
 } // namespace tools3000::ui

@@ -5,6 +5,7 @@
 #include "capture/WindowElementDetector.h"
 
 #include "core/i18n/UiI18n.h"
+#include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -20,6 +21,7 @@
 #include <chrono>
 #include <cmath>
 #include <cwctype>
+#include <unordered_set>
 
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
@@ -37,9 +39,281 @@ namespace {
 constexpr int kMinCandidateEdgePx = 10;
 constexpr int kMaxUiaDepth = 16;
 constexpr int kMaxUiaChildrenPerNode = 160;
-constexpr int kUiaTimeBudgetMs = 45;
+constexpr int kMaxUiaSiblingsInspected = 256;
+constexpr int kUiaTimeBudgetMs = 15;
+constexpr int kMaxConsecutiveUiaSehExceptions = 3;
 constexpr int kVisionTriggerMinW = 280;
 constexpr int kVisionTriggerMinH = 200;
+
+/// 绑定 FrozenSurfaceLease 的自定义 OpenCV MatAllocator（零像素拷贝 + 线程安全引用计数）
+class FrozenLeaseMatAllocator final : public cv::MatAllocator {
+public:
+    static const FrozenLeaseMatAllocator* instance() noexcept {
+        static const FrozenLeaseMatAllocator s_alloc;
+        return &s_alloc;
+    }
+
+    cv::UMatData* allocate(
+        int dims, const int* sizes, int type,
+        void* data, size_t* step,
+        cv::AccessFlag flags, cv::UMatUsageFlags usageFlags) const override {
+        return cv::Mat::getStdAllocator()->allocate(dims, sizes, type, data, step, flags, usageFlags);
+    }
+
+    bool allocate(cv::UMatData* u, cv::AccessFlag accessFlags, cv::UMatUsageFlags usageFlags) const override {
+        return cv::Mat::getStdAllocator()->allocate(u, accessFlags, usageFlags);
+    }
+
+    void deallocate(cv::UMatData* u) const override {
+        if (!u) return;
+        CV_Assert(u->urefcount == 0);
+        CV_Assert(u->refcount == 0);
+        // u->allocatorContext 持有 std::shared_ptr<FrozenSurfaceLease>；
+        // delete u 时自动释放最后一份租约并安全 DeleteObject(HBITMAP)。
+        delete u;
+    }
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 纯 C 风格 SEH 保护封装（不含任何需要 C++ 栈展开的局部对象，彻底杜绝 C2712）
+// ─────────────────────────────────────────────────────────────────────────────
+
+bool sehReleaseUnknown(IUnknown* ptr, DWORD* outCode = nullptr) noexcept {
+    if (outCode) *outCode = 0;
+    if (!ptr) return true;
+    __try {
+        ptr->Release();
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (outCode) *outCode = GetExceptionCode();
+        return false;
+    }
+}
+
+bool sehCoCreateUia(IUIAutomation** outUia, HRESULT* outHr, DWORD* outCode) noexcept {
+    if (outUia) *outUia = nullptr;
+    if (outHr) *outHr = E_FAIL;
+    if (outCode) *outCode = 0;
+    if (!outUia) return true;
+    __try {
+        HRESULT hr = CoCreateInstance(
+            __uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER,
+            __uuidof(IUIAutomation), reinterpret_cast<void**>(outUia));
+        if (FAILED(hr) || !*outUia) {
+            hr = CoCreateInstance(
+                __uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
+                __uuidof(IUIAutomation), reinterpret_cast<void**>(outUia));
+        }
+        if (outHr) *outHr = hr;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (outCode) *outCode = GetExceptionCode();
+        if (outHr) *outHr = E_FAIL;
+        *outUia = nullptr;
+        return false;
+    }
+}
+
+bool sehConfigureUia(
+    IUIAutomation* uia,
+    IUIAutomationTreeWalker** outWalker,
+    IUIAutomationCacheRequest** outCacheReq,
+    DWORD* outCode) noexcept {
+    if (outWalker) *outWalker = nullptr;
+    if (outCacheReq) *outCacheReq = nullptr;
+    if (outCode) *outCode = 0;
+    if (!uia || !outWalker || !outCacheReq) return true;
+    IUIAutomation2* uia2 = nullptr;
+    __try {
+        if (SUCCEEDED(uia->QueryInterface(__uuidof(IUIAutomation2), reinterpret_cast<void**>(&uia2))) && uia2) {
+            uia2->put_ConnectionTimeout(40);
+            uia2->put_TransactionTimeout(60);
+            uia2->Release();
+            uia2 = nullptr;
+        }
+        uia->get_ControlViewWalker(outWalker);
+        if (SUCCEEDED(uia->CreateCacheRequest(outCacheReq)) && *outCacheReq) {
+            (*outCacheReq)->AddProperty(UIA_BoundingRectanglePropertyId);
+            (*outCacheReq)->AddProperty(UIA_ControlTypePropertyId);
+            (*outCacheReq)->AddProperty(UIA_NamePropertyId);
+            (*outCacheReq)->AddProperty(UIA_IsOffscreenPropertyId);
+            (*outCacheReq)->put_TreeScope(TreeScope_Element);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (outCode) *outCode = GetExceptionCode();
+        if (uia2) {
+            sehReleaseUnknown(uia2);
+        }
+        return false;
+    }
+}
+
+bool sehElementFromHandle(
+    IUIAutomation* uia,
+    HWND hwnd,
+    IUIAutomationElement** outEl,
+    RECT* outRect,
+    CONTROLTYPEID* outCtrlType,
+    HRESULT* outHr,
+    DWORD* outCode) noexcept {
+    if (outEl) *outEl = nullptr;
+    if (outRect) *outRect = RECT{};
+    if (outCtrlType) *outCtrlType = 0;
+    if (outHr) *outHr = E_FAIL;
+    if (outCode) *outCode = 0;
+    if (!uia || !hwnd || !outEl) return true;
+    __try {
+        const HRESULT hr = uia->ElementFromHandle(hwnd, outEl);
+        if (outHr) *outHr = hr;
+        if (SUCCEEDED(hr) && *outEl) {
+            if (outRect) (*outEl)->get_CurrentBoundingRectangle(outRect);
+            if (outCtrlType) (*outEl)->get_CurrentControlType(outCtrlType);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (outCode) *outCode = GetExceptionCode();
+        if (outHr) *outHr = E_FAIL;
+        *outEl = nullptr;
+        return false;
+    }
+}
+
+bool sehGetFirstChildBuildCache(
+    IUIAutomationTreeWalker* walker,
+    IUIAutomationElement* parent,
+    IUIAutomationCacheRequest* cacheReq,
+    IUIAutomationElement** outChild,
+    HRESULT* outHr,
+    DWORD* outCode) noexcept {
+    if (outChild) *outChild = nullptr;
+    if (outHr) *outHr = E_FAIL;
+    if (outCode) *outCode = 0;
+    if (!walker || !parent || !cacheReq || !outChild) return true;
+    __try {
+        const HRESULT hr = walker->GetFirstChildElementBuildCache(parent, cacheReq, outChild);
+        if (outHr) *outHr = hr;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (outCode) *outCode = GetExceptionCode();
+        if (outHr) *outHr = E_FAIL;
+        *outChild = nullptr;
+        return false;
+    }
+}
+
+bool sehGetNextSiblingBuildCache(
+    IUIAutomationTreeWalker* walker,
+    IUIAutomationElement* current,
+    IUIAutomationCacheRequest* cacheReq,
+    IUIAutomationElement** outNext,
+    HRESULT* outHr,
+    DWORD* outCode) noexcept {
+    if (outNext) *outNext = nullptr;
+    if (outHr) *outHr = E_FAIL;
+    if (outCode) *outCode = 0;
+    if (!walker || !current || !cacheReq || !outNext) return true;
+    __try {
+        const HRESULT hr = walker->GetNextSiblingElementBuildCache(current, cacheReq, outNext);
+        if (outHr) *outHr = hr;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (outCode) *outCode = GetExceptionCode();
+        if (outHr) *outHr = E_FAIL;
+        *outNext = nullptr;
+        return false;
+    }
+}
+
+bool sehReadCachedElementProps(
+    IUIAutomationElement* el,
+    BOOL* outOffscreen,
+    RECT* outRect,
+    CONTROLTYPEID* outCtrlType,
+    BSTR* outName,
+    HRESULT* outRectHr,
+    DWORD* outCode) noexcept {
+    if (outOffscreen) *outOffscreen = FALSE;
+    if (outRect) *outRect = RECT{};
+    if (outCtrlType) *outCtrlType = 0;
+    if (outName) *outName = nullptr;
+    if (outRectHr) *outRectHr = E_FAIL;
+    if (outCode) *outCode = 0;
+    if (!el) return true;
+    __try {
+        if (outOffscreen) {
+            el->get_CachedIsOffscreen(outOffscreen);
+        }
+        if (outOffscreen && *outOffscreen) {
+            return true;
+        }
+        if (outRect) {
+            const HRESULT rhr = el->get_CachedBoundingRectangle(outRect);
+            if (outRectHr) *outRectHr = rhr;
+            if (FAILED(rhr)) return true;
+        }
+        if (outCtrlType) {
+            el->get_CachedControlType(outCtrlType);
+        }
+        if (outName) {
+            el->get_CachedName(outName);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (outCode) *outCode = GetExceptionCode();
+        if (outRectHr) *outRectHr = E_FAIL;
+        if (outName) *outName = nullptr;
+        return false;
+    }
+}
+
+/// 带 SEH 保护释毁的轻量 COM 托管指针（杜绝损坏代理对象在 Release 时触发 AV）
+template <typename T>
+class SehComPtr {
+public:
+    SehComPtr() noexcept = default;
+    explicit SehComPtr(T* ptr) noexcept : m_ptr(ptr) {}
+    ~SehComPtr() noexcept { reset(); }
+
+    SehComPtr(const SehComPtr&) = delete;
+    SehComPtr& operator=(const SehComPtr&) = delete;
+
+    SehComPtr(SehComPtr&& other) noexcept : m_ptr(other.m_ptr) { other.m_ptr = nullptr; }
+    SehComPtr& operator=(SehComPtr&& other) noexcept {
+        if (this != &other) {
+            reset();
+            m_ptr = other.m_ptr;
+            other.m_ptr = nullptr;
+        }
+        return *this;
+    }
+
+    void reset(T* ptr = nullptr) noexcept {
+        if (m_ptr) {
+            sehReleaseUnknown(m_ptr);
+        }
+        m_ptr = ptr;
+    }
+
+    T* get() const noexcept { return m_ptr; }
+    explicit operator bool() const noexcept { return m_ptr != nullptr; }
+
+private:
+    T* m_ptr = nullptr;
+};
+
+bool isGiantVirtualGridClassName(const std::wstring& cls) noexcept {
+    if (cls.empty()) return false;
+    return _wcsicmp(cls.c_str(), L"XLMAIN") == 0 ||
+           _wcsicmp(cls.c_str(), L"XLDESK") == 0 ||
+           _wcsicmp(cls.c_str(), L"EXCEL7") == 0;
+}
+
+bool isGiantVirtualGridProcessName(const std::string& procUtf8) {
+    if (procUtf8.empty()) return false;
+    const std::string lower = tools3000::core::WinUtils::toLower(procUtf8);
+    return lower == "excel.exe" || lower == "et.exe" || lower == "soffice.bin";
+}
 
 inline bool isUiLangZh() {
     return tools3000::core::UiI18n::getEffectiveLanguage() == tools3000::core::UiLanguage::ZhCN;
@@ -233,7 +507,7 @@ float cornerRadiusForUiaControl(const RECT& rc, CONTROLTYPEID ctrlType) noexcept
 }
 
 struct UiaCachedNode {
-    ComPtr<IUIAutomationElement> element;
+    SehComPtr<IUIAutomationElement> element;
     RECT screenRect{};
     CONTROLTYPEID controlType = 0;
     std::wstring name;
@@ -242,6 +516,40 @@ struct UiaCachedNode {
 };
 
 } // namespace
+
+cv::Mat FrozenSurfaceLease::wrapAsManagedMat(std::shared_ptr<FrozenSurfaceLease> lease) {
+    if (!lease || !lease->pixels || lease->width <= 0 || lease->height <= 0 || lease->stride <= 0) {
+        return {};
+    }
+    cv::Mat mat(lease->height, lease->width, CV_8UC4, lease->pixels, static_cast<size_t>(lease->stride));
+    auto* u = new cv::UMatData(FrozenLeaseMatAllocator::instance());
+    u->data = u->origdata = static_cast<uchar*>(lease->pixels);
+    u->size = static_cast<size_t>(lease->stride) * static_cast<size_t>(lease->height);
+    u->flags = cv::UMatData::USER_ALLOCATED;
+    u->refcount = 1;
+    u->urefcount = 0;
+    u->allocatorContext = std::move(lease);
+    mat.u = u;
+    return mat;
+}
+
+bool isGiantVirtualGridWindow(HWND hwnd, const std::wstring& className) {
+    if (!className.empty() && isGiantVirtualGridClassName(className)) {
+        return true;
+    }
+    if (!hwnd || !IsWindow(hwnd)) {
+        return false;
+    }
+    if (className.empty()) {
+        wchar_t clsBuf[96] = {};
+        if (GetClassNameW(hwnd, clsBuf, static_cast<int>(std::size(clsBuf))) > 0 &&
+            isGiantVirtualGridClassName(clsBuf)) {
+            return true;
+        }
+    }
+    const std::string procName = tools3000::core::WinUtils::getProcessNameFromWindow(hwnd);
+    return isGiantVirtualGridProcessName(procName);
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 纯函数实现（可独立进行 GoogleTest 高覆盖单测）
@@ -549,7 +857,8 @@ void WindowElementDetector::beginSession(
     int virtualOriginY,
     int screenWidth,
     int screenHeight,
-    const cv::Mat* frozenScreen) {
+    const cv::Mat* frozenScreen,
+    std::shared_ptr<const FrozenSurfaceLease> frozenLease) {
     m_generation.fetch_add(1, std::memory_order_acq_rel);
 
     m_excludeHwnd = excludeOverlayHwnd;
@@ -561,8 +870,15 @@ void WindowElementDetector::beginSession(
 
     {
         std::lock_guard<std::mutex> lock(m_frozenMutex);
+        m_frozenLease = std::move(frozenLease);
         if (frozenScreen && !frozenScreen->empty()) {
-            m_frozenCopy = *frozenScreen; // cv::Mat 引用计数浅拷贝，零像素复制开销
+            // 仅当输入矩阵本身带有引用计数 UMatData 或显式 FrozenSurfaceLease 租约时执行零拷贝共享；
+            // 外部裸指针包装的 cv::Mat 自动降级为深拷贝，彻底杜绝并发 UAF。
+            if (frozenScreen->u != nullptr || m_frozenLease != nullptr) {
+                m_frozenCopy = *frozenScreen;
+            } else {
+                m_frozenCopy = frozenScreen->clone();
+            }
         } else {
             m_frozenCopy.release();
         }
@@ -638,6 +954,7 @@ void WindowElementDetector::beginSession(
         snap.screenFrameRect = frameScreen;
         snap.className = std::move(cls);
         snap.isTaskbar = (snap.className == L"Shell_TrayWnd" || snap.className == L"Shell_SecondaryTrayWnd");
+        snap.skipDeepUia = isGiantVirtualGridWindow(hwnd, snap.className);
 
         RECT localFrame{
             frameScreen.left - c->originX,
@@ -700,6 +1017,7 @@ void WindowElementDetector::endSession() {
     {
         std::lock_guard<std::mutex> lock(m_frozenMutex);
         m_frozenCopy.release();
+        m_frozenLease.reset();
     }
     {
         std::lock_guard<std::mutex> lock(m_resultMutex);
@@ -721,6 +1039,9 @@ void WindowElementDetector::endSession() {
 void WindowElementDetector::scanChildHwndsForWindow(WindowSnapshot& win) {
     if (win.childrenScanned || !win.hwnd || !IsWindow(win.hwnd)) return;
     win.childrenScanned = true;
+    if (win.skipDeepUia) {
+        return;
+    }
 
     const bool isZh = isUiLangZh();
     struct ChildCtx {
@@ -878,11 +1199,18 @@ uint64_t WindowElementDetector::requestAsyncRefine(
     const uint64_t gen = m_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
 
     RECT topLocalBounds{0, 0, m_screenW, m_screenH};
+    bool skipDeepUia = false;
+    bool foundSnapshot = false;
     for (const auto& win : m_windows) {
         if (win.hwnd == topHwnd) {
             topLocalBounds = win.localFrameRect;
+            skipDeepUia = win.skipDeepUia;
+            foundSnapshot = true;
             break;
         }
+    }
+    if (!foundSnapshot && topHwnd) {
+        skipDeepUia = isGiantVirtualGridWindow(topHwnd);
     }
 
     {
@@ -892,6 +1220,7 @@ uint64_t WindowElementDetector::requestAsyncRefine(
         m_pendingRequest.topHwnd = topHwnd;
         m_pendingRequest.screenPt = screenPt;
         m_pendingRequest.topLocalBounds = topLocalBounds;
+        m_pendingRequest.skipDeepUia = skipDeepUia;
         m_pendingRequest.baseSyncCandidates = baseSyncCandidates;
         m_hasPendingRequest = true;
     }
@@ -911,375 +1240,474 @@ bool WindowElementDetector::consumeRefinedResult(AsyncRefinedHierarchyResult& ou
 }
 
 void WindowElementDetector::workerLoop() {
-    const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    HRESULT hrCom = E_FAIL;
+    try {
+        hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
-    ComPtr<IUIAutomation> uia;
-    ComPtr<IUIAutomationCondition> controlCond;
-    ComPtr<IUIAutomationCacheRequest> childCacheReq;
+        SehComPtr<IUIAutomation> uia;
+        SehComPtr<IUIAutomationTreeWalker> controlWalker;
+        SehComPtr<IUIAutomationCacheRequest> childCacheReq;
 
-    if (SUCCEEDED(hrCom) || hrCom == RPC_E_CHANGED_MODE) {
-        HRESULT hrUia = CoCreateInstance(
-            __uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER,
-            __uuidof(IUIAutomation), reinterpret_cast<void**>(uia.GetAddressOf()));
-        if (FAILED(hrUia) || !uia) {
-            hrUia = CoCreateInstance(
-                __uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
-                __uuidof(IUIAutomation), reinterpret_cast<void**>(uia.GetAddressOf()));
-        }
-        if (SUCCEEDED(hrUia) && uia) {
-            // UIA2 防卡死超时保护：任何无响应目标窗口 60ms 内硬超时返回
-            ComPtr<IUIAutomation2> uia2;
-            if (SUCCEEDED(uia.As(&uia2)) && uia2) {
-                uia2->put_ConnectionTimeout(40);
-                uia2->put_TransactionTimeout(60);
+        int consecutiveUiaSehExceptions = 0;
+        bool uiaCircuitBroken = false;
+        std::unordered_set<HWND> faultedHwnds;
+
+        auto recordUiaSehFault = [&](const char* opName, DWORD excCode, HWND faultHwnd) {
+            ++consecutiveUiaSehExceptions;
+            if (faultHwnd) {
+                faultedHwnds.insert(faultHwnd);
             }
-            uia->get_ControlViewCondition(controlCond.GetAddressOf());
-            if (SUCCEEDED(uia->CreateCacheRequest(childCacheReq.GetAddressOf())) && childCacheReq) {
-                childCacheReq->AddProperty(UIA_BoundingRectanglePropertyId);
-                childCacheReq->AddProperty(UIA_ControlTypePropertyId);
-                childCacheReq->AddProperty(UIA_NamePropertyId);
-                childCacheReq->AddProperty(UIA_IsOffscreenPropertyId);
-                childCacheReq->put_TreeScope(TreeScope_Element);
+            LOG_WARN("WindowElementDetector: UIA SEH exception in {} (code=0x{:08X}, consecutive={})",
+                     opName, static_cast<unsigned>(excCode), consecutiveUiaSehExceptions);
+            if (consecutiveUiaSehExceptions >= kMaxConsecutiveUiaSehExceptions && !uiaCircuitBroken) {
+                uiaCircuitBroken = true;
+                LOG_ERROR("WindowElementDetector: UIA circuit breaker tripped after {} consecutive SEH exceptions",
+                          consecutiveUiaSehExceptions);
+            }
+        };
+
+        if (SUCCEEDED(hrCom) || hrCom == RPC_E_CHANGED_MODE) {
+            IUIAutomation* rawUia = nullptr;
+            HRESULT hrUia = E_FAIL;
+            DWORD excCode = 0;
+            if (!sehCoCreateUia(&rawUia, &hrUia, &excCode)) {
+                recordUiaSehFault("CoCreateUia", excCode, nullptr);
+            } else if (SUCCEEDED(hrUia) && rawUia) {
+                uia.reset(rawUia);
+                IUIAutomationTreeWalker* rawWalker = nullptr;
+                IUIAutomationCacheRequest* rawCacheReq = nullptr;
+                if (!sehConfigureUia(uia.get(), &rawWalker, &rawCacheReq, &excCode)) {
+                    recordUiaSehFault("ConfigureUia", excCode, nullptr);
+                    if (rawWalker) sehReleaseUnknown(rawWalker);
+                    if (rawCacheReq) sehReleaseUnknown(rawCacheReq);
+                } else {
+                    controlWalker.reset(rawWalker);
+                    childCacheReq.reset(rawCacheReq);
+                }
             }
         }
-    }
 
-    // 会话级懒缓存 UIA 树（完全属于本后台线程，零跨线程 COM 调用）
-    std::unordered_map<HWND, std::unique_ptr<UiaCachedNode>> uiaTreeCache;
+        // 会话级懒缓存 UIA 树（完全属于本后台线程，零跨线程 COM 调用）
+        std::unordered_map<HWND, std::unique_ptr<UiaCachedNode>> uiaTreeCache;
 
-    auto loadChildrenIfNeeded = [&](UiaCachedNode& node) {
-        if (node.childrenLoaded || !node.element || !uia || !controlCond || !childCacheReq) {
+        auto loadChildrenIfNeeded = [&](UiaCachedNode& node,
+                                        uint64_t activeGen,
+                                        HWND activeHwnd,
+                                        std::chrono::steady_clock::time_point startClock,
+                                        bool& outFaulted) {
+            if (node.childrenLoaded || !node.element || !uia || !controlWalker || !childCacheReq || uiaCircuitBroken) {
+                node.childrenLoaded = true;
+                return;
+            }
             node.childrenLoaded = true;
-            return;
-        }
-        node.childrenLoaded = true;
 
-        ComPtr<IUIAutomationElementArray> arr;
-        const HRESULT hr = node.element->FindAllBuildCache(
-            TreeScope_Children, controlCond.Get(), childCacheReq.Get(), arr.GetAddressOf());
-        if (FAILED(hr) || !arr) return;
-
-        int count = 0;
-        if (FAILED(arr->get_Length(&count)) || count <= 0) return;
-        const int capped = std::min(count, kMaxUiaChildrenPerNode);
-        node.children.reserve(static_cast<std::size_t>(capped));
-
-        for (int i = 0; i < capped; ++i) {
-            ComPtr<IUIAutomationElement> childEl;
-            if (FAILED(arr->GetElement(i, childEl.GetAddressOf())) || !childEl) continue;
-
-            BOOL isOffscreen = FALSE;
-            if (SUCCEEDED(childEl->get_CachedIsOffscreen(&isOffscreen)) && isOffscreen) {
-                continue;
+            IUIAutomationElement* rawFirst = nullptr;
+            HRESULT hrFirst = E_FAIL;
+            DWORD excCode = 0;
+            if (!sehGetFirstChildBuildCache(
+                    controlWalker.get(), node.element.get(), childCacheReq.get(),
+                    &rawFirst, &hrFirst, &excCode)) {
+                recordUiaSehFault("GetFirstChildElementBuildCache", excCode, activeHwnd);
+                outFaulted = true;
+                return;
             }
+            if (FAILED(hrFirst) || !rawFirst) return;
 
-            RECT brc{};
-            if (FAILED(childEl->get_CachedBoundingRectangle(&brc))) continue;
-            if (rectWidth(brc) <= 4 || rectHeight(brc) <= 4) continue;
+            SehComPtr<IUIAutomationElement> current(rawFirst);
+            int inspected = 0;
+            while (current &&
+                   static_cast<int>(node.children.size()) < kMaxUiaChildrenPerNode &&
+                   inspected < kMaxUiaSiblingsInspected) {
+                ++inspected;
+                if (activeGen != m_generation.load(std::memory_order_acquire)) {
+                    break;
+                }
+                const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - startClock).count();
+                if (elapsedMs >= kUiaTimeBudgetMs) {
+                    break;
+                }
 
-            auto childNode = std::make_unique<UiaCachedNode>();
-            childNode->element = std::move(childEl);
-            childNode->screenRect = brc;
-            childNode->element->get_CachedControlType(&childNode->controlType);
+                BOOL isOffscreen = FALSE;
+                RECT brc{};
+                CONTROLTYPEID ctrlType = 0;
+                BSTR bstrName = nullptr;
+                HRESULT rectHr = E_FAIL;
+                if (!sehReadCachedElementProps(
+                        current.get(), &isOffscreen, &brc, &ctrlType, &bstrName, &rectHr, &excCode)) {
+                    recordUiaSehFault("ReadCachedElementProps", excCode, activeHwnd);
+                    outFaulted = true;
+                    break;
+                }
 
-            BSTR bstrName = nullptr;
-            if (SUCCEEDED(childNode->element->get_CachedName(&bstrName)) && bstrName) {
-                childNode->name = sanitizeLabelText(std::wstring(bstrName, SysStringLen(bstrName)), 14);
-                SysFreeString(bstrName);
+                // 在移交 current 前先推进至下一个兄弟节点，确保任何过滤/异常都能安全继续遍历
+                IUIAutomationElement* rawNext = nullptr;
+                HRESULT hrNext = E_FAIL;
+                const bool needMore =
+                    (static_cast<int>(node.children.size()) + 1 < kMaxUiaChildrenPerNode) &&
+                    (inspected < kMaxUiaSiblingsInspected);
+                if (needMore) {
+                    if (!sehGetNextSiblingBuildCache(
+                            controlWalker.get(), current.get(), childCacheReq.get(),
+                            &rawNext, &hrNext, &excCode)) {
+                        if (bstrName) SysFreeString(bstrName);
+                        recordUiaSehFault("GetNextSiblingElementBuildCache", excCode, activeHwnd);
+                        outFaulted = true;
+                        break;
+                    }
+                    if (FAILED(hrNext)) {
+                        if (rawNext) sehReleaseUnknown(rawNext);
+                        rawNext = nullptr;
+                    }
+                }
+                SehComPtr<IUIAutomationElement> nextEl(rawNext);
+
+                if (!isOffscreen && SUCCEEDED(rectHr) &&
+                    rectWidth(brc) > 4 && rectHeight(brc) > 4) {
+                    auto childNode = std::make_unique<UiaCachedNode>();
+                    childNode->element = std::move(current);
+                    childNode->screenRect = brc;
+                    childNode->controlType = ctrlType;
+                    if (bstrName) {
+                        childNode->name = sanitizeLabelText(std::wstring(bstrName, SysStringLen(bstrName)), 14);
+                        SysFreeString(bstrName);
+                        bstrName = nullptr;
+                    }
+                    node.children.push_back(std::move(childNode));
+                } else if (bstrName) {
+                    SysFreeString(bstrName);
+                    bstrName = nullptr;
+                }
+
+                current = std::move(nextEl);
             }
-            node.children.push_back(std::move(childNode));
-        }
-    };
+        };
 
-    while (true) {
-        AsyncRequest req{};
-        bool clearCache = false;
-        bool hasReq = false;
+        while (true) {
+            AsyncRequest req{};
+            bool clearCache = false;
+            bool hasReq = false;
 
-        {
-            std::unique_lock<std::mutex> lock(m_workerMutex);
-            m_workerCv.wait(lock, [&]() {
-                return m_shutdown || m_clearCacheRequested || m_hasPendingRequest;
-            });
-            if (m_shutdown) break;
-            if (m_clearCacheRequested) {
-                clearCache = true;
-                m_clearCacheRequested = false;
-            }
-            if (m_hasPendingRequest) {
-                req = std::move(m_pendingRequest);
-                m_hasPendingRequest = false;
-                hasReq = true;
-            }
-        }
-
-        if (clearCache) {
-            uiaTreeCache.clear();
-        }
-        if (!hasReq) continue;
-        if (req.generation != m_generation.load(std::memory_order_acquire)) continue;
-
-        std::vector<DetectedElementCandidate> merged = req.baseSyncCandidates;
-        const bool isZh = isUiLangZh();
-        const int originX = m_originX;
-        const int originY = m_originY;
-        const int screenW = m_screenW;
-        const int screenH = m_screenH;
-
-        // 维度 2：自顶向下空间剪枝 + 冻结画布懒缓存 UIA 探测（彻底免疫顶层遮罩）
-        if (uia && req.topHwnd && IsWindow(req.topHwnd)) {
-            const auto startClock = std::chrono::steady_clock::now();
-            auto itRoot = uiaTreeCache.find(req.topHwnd);
-            if (itRoot == uiaTreeCache.end()) {
-                ComPtr<IUIAutomationElement> rootEl;
-                if (SUCCEEDED(uia->ElementFromHandle(req.topHwnd, rootEl.GetAddressOf())) && rootEl) {
-                    auto rootNode = std::make_unique<UiaCachedNode>();
-                    rootNode->element = std::move(rootEl);
-                    rootNode->element->get_CurrentBoundingRectangle(&rootNode->screenRect);
-                    rootNode->element->get_CurrentControlType(&rootNode->controlType);
-                    itRoot = uiaTreeCache.emplace(req.topHwnd, std::move(rootNode)).first;
+            {
+                std::unique_lock<std::mutex> lock(m_workerMutex);
+                m_workerCv.wait(lock, [&]() {
+                    return m_shutdown || m_clearCacheRequested || m_hasPendingRequest;
+                });
+                if (m_shutdown) break;
+                if (m_clearCacheRequested) {
+                    clearCache = true;
+                    m_clearCacheRequested = false;
+                }
+                if (m_hasPendingRequest) {
+                    req = std::move(m_pendingRequest);
+                    m_hasPendingRequest = false;
+                    hasReq = true;
                 }
             }
 
-            if (itRoot != uiaTreeCache.end() && itRoot->second) {
-                auto isConcreteLeafControl = [](CONTROLTYPEID ct) noexcept -> bool {
-                    return ct == UIA_ButtonControlTypeId || ct == UIA_SplitButtonControlTypeId ||
-                           ct == UIA_HyperlinkControlTypeId || ct == UIA_CheckBoxControlTypeId ||
-                           ct == UIA_RadioButtonControlTypeId || ct == UIA_EditControlTypeId ||
-                           ct == UIA_ComboBoxControlTypeId || ct == UIA_TabItemControlTypeId ||
-                           ct == UIA_ListItemControlTypeId || ct == UIA_TreeItemControlTypeId ||
-                           ct == UIA_MenuItemControlTypeId || ct == UIA_ImageControlTypeId ||
-                           ct == UIA_DataItemControlTypeId || ct == UIA_SliderControlTypeId;
-                };
-                auto isGenericContainerControl = [](CONTROLTYPEID ct) noexcept -> bool {
-                    return ct == UIA_GroupControlTypeId || ct == UIA_PaneControlTypeId ||
-                           ct == UIA_CustomControlTypeId || ct == UIA_DocumentControlTypeId;
-                };
+            if (clearCache) {
+                uiaTreeCache.clear();
+                faultedHwnds.clear();
+            }
+            if (!hasReq) continue;
+            if (req.generation != m_generation.load(std::memory_order_acquire)) continue;
 
-                // 受限多分支穿透（Hit-Test Overlapping Siblings）：
-                // 当页面存在两个交叉/重叠的兄弟控件时，最多展开 3 条重叠分支，优先采纳能命中真正具体交互控件的路径，
-                // 彻底避免单路径贪心钻进空白透明 div 或交叉包装盒导致选错框。
-                std::vector<const UiaCachedNode*> bestPath;
-                bool bestPathHasLeaf = false;
-                int64_t bestPathMinArea = INT64_MAX;
-                int branchBudget = 18;
+            std::vector<DetectedElementCandidate> merged = req.baseSyncCandidates;
+            const bool isZh = isUiLangZh();
+            const int originX = m_originX;
+            const int originY = m_originY;
+            const int screenW = m_screenW;
+            const int screenH = m_screenH;
 
-                auto dfsHit = [&](auto&& self, UiaCachedNode* node, int depth,
-                                  std::vector<const UiaCachedNode*>& curPath) -> void {
-                    if (depth >= kMaxUiaDepth || branchBudget <= 0) return;
-                    if (req.generation != m_generation.load(std::memory_order_acquire)) return;
-                    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - startClock).count();
-                    if (elapsedMs >= kUiaTimeBudgetMs) return;
+            // 维度 2：自顶向下空间剪枝 + 冻结画布懒缓存 UIA 探测（跳过巨型虚拟网格电子表格与已熔断目标）
+            const bool skipUia =
+                uiaCircuitBroken ||
+                req.skipDeepUia ||
+                !uia || !controlWalker || !childCacheReq ||
+                !req.topHwnd || !IsWindow(req.topHwnd) ||
+                faultedHwnds.count(req.topHwnd) > 0 ||
+                isGiantVirtualGridWindow(req.topHwnd);
 
-                    loadChildrenIfNeeded(*node);
-
-                    std::vector<UiaCachedNode*> hits;
-                    for (const auto& childPtr : node->children) {
-                        if (!childPtr) continue;
-                        if (!PtInRect(&childPtr->screenRect, req.screenPt)) continue;
-                        if (rectArea(childPtr->screenRect) <= 0) continue;
-                        hits.push_back(childPtr.get());
+            if (!skipUia) {
+                const auto startClock = std::chrono::steady_clock::now();
+                bool uiaFaultedThisReq = false;
+                auto itRoot = uiaTreeCache.find(req.topHwnd);
+                if (itRoot == uiaTreeCache.end()) {
+                    IUIAutomationElement* rawRoot = nullptr;
+                    RECT rootRect{};
+                    CONTROLTYPEID rootCtrlType = 0;
+                    HRESULT hrRoot = E_FAIL;
+                    DWORD excCode = 0;
+                    if (!sehElementFromHandle(
+                            uia.get(), req.topHwnd, &rawRoot, &rootRect, &rootCtrlType, &hrRoot, &excCode)) {
+                        recordUiaSehFault("ElementFromHandle", excCode, req.topHwnd);
+                        uiaFaultedThisReq = true;
+                    } else if (SUCCEEDED(hrRoot) && rawRoot) {
+                        auto rootNode = std::make_unique<UiaCachedNode>();
+                        rootNode->element.reset(rawRoot);
+                        rootNode->screenRect = rootRect;
+                        rootNode->controlType = rootCtrlType;
+                        itRoot = uiaTreeCache.emplace(req.topHwnd, std::move(rootNode)).first;
                     }
+                }
 
-                    // 2px 抗锯齿微缝兜底（纯内存 O(N) 零 COM 开销）：
-                    // 当光标恰好压在相邻具体交互叶控件 1~2px 边框微缝上时，优先咬住最近的具体控件，
-                    // 避免立刻跌回整页 Document 触发高频白闪；超过 2px 的真实留白缝隙交由上层 135ms 停留滞后仲裁。
-                    if (hits.empty() && !node->children.empty()) {
-                        constexpr LONG kLeafBorderSlopPx = 2;
-                        UiaCachedNode* nearestSlopLeaf = nullptr;
-                        LONG bestDist = kLeafBorderSlopPx + 1;
-                        int64_t bestArea = INT64_MAX;
+                if (uiaCircuitBroken) {
+                    uiaTreeCache.clear();
+                } else if (!uiaFaultedThisReq && itRoot != uiaTreeCache.end() && itRoot->second) {
+                    auto isConcreteLeafControl = [](CONTROLTYPEID ct) noexcept -> bool {
+                        return ct == UIA_ButtonControlTypeId || ct == UIA_SplitButtonControlTypeId ||
+                               ct == UIA_HyperlinkControlTypeId || ct == UIA_CheckBoxControlTypeId ||
+                               ct == UIA_RadioButtonControlTypeId || ct == UIA_EditControlTypeId ||
+                               ct == UIA_ComboBoxControlTypeId || ct == UIA_TabItemControlTypeId ||
+                               ct == UIA_ListItemControlTypeId || ct == UIA_TreeItemControlTypeId ||
+                               ct == UIA_MenuItemControlTypeId || ct == UIA_ImageControlTypeId ||
+                               ct == UIA_DataItemControlTypeId || ct == UIA_SliderControlTypeId;
+                    };
+                    auto isGenericContainerControl = [](CONTROLTYPEID ct) noexcept -> bool {
+                        return ct == UIA_GroupControlTypeId || ct == UIA_PaneControlTypeId ||
+                               ct == UIA_CustomControlTypeId || ct == UIA_DocumentControlTypeId;
+                    };
+
+                    // 受限多分支穿透（Hit-Test Overlapping Siblings）：
+                    // 当页面存在两个交叉/重叠的兄弟控件时，最多展开 3 条重叠分支，优先采纳能命中真正具体交互控件的路径，
+                    // 彻底避免单路径贪心钻进空白透明 div 或交叉包装盒导致选错框。
+                    std::vector<const UiaCachedNode*> bestPath;
+                    bool bestPathHasLeaf = false;
+                    int64_t bestPathMinArea = INT64_MAX;
+                    int branchBudget = 18;
+
+                    auto dfsHit = [&](auto&& self, UiaCachedNode* node, int depth,
+                                      std::vector<const UiaCachedNode*>& curPath) -> void {
+                        if (depth >= kMaxUiaDepth || branchBudget <= 0 || uiaFaultedThisReq || uiaCircuitBroken) return;
+                        if (req.generation != m_generation.load(std::memory_order_acquire)) return;
+                        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - startClock).count();
+                        if (elapsedMs >= kUiaTimeBudgetMs) return;
+
+                        loadChildrenIfNeeded(*node, req.generation, req.topHwnd, startClock, uiaFaultedThisReq);
+                        if (uiaFaultedThisReq || uiaCircuitBroken) return;
+
+                        std::vector<UiaCachedNode*> hits;
                         for (const auto& childPtr : node->children) {
-                            if (!childPtr || !isConcreteLeafControl(childPtr->controlType)) continue;
-                            const RECT& rc = childPtr->screenRect;
-                            const int64_t area = rectArea(rc);
-                            if (area <= 0) continue;
-                            const LONG dx = (req.screenPt.x < rc.left) ? (rc.left - req.screenPt.x)
-                                          : (req.screenPt.x >= rc.right ? (req.screenPt.x - rc.right + 1) : 0);
-                            const LONG dy = (req.screenPt.y < rc.top) ? (rc.top - req.screenPt.y)
-                                          : (req.screenPt.y >= rc.bottom ? (req.screenPt.y - rc.bottom + 1) : 0);
-                            const LONG chebyshev = (std::max)(dx, dy);
-                            if (chebyshev <= kLeafBorderSlopPx &&
-                                (chebyshev < bestDist || (chebyshev == bestDist && area < bestArea))) {
-                                bestDist = chebyshev;
-                                bestArea = area;
-                                nearestSlopLeaf = childPtr.get();
+                            if (!childPtr) continue;
+                            if (!PtInRect(&childPtr->screenRect, req.screenPt)) continue;
+                            if (rectArea(childPtr->screenRect) <= 0) continue;
+                            hits.push_back(childPtr.get());
+                        }
+
+                        // 2px 抗锯齿微缝兜底（纯内存 O(N) 零 COM 开销）：
+                        // 当光标恰好压在相邻具体交互叶控件 1~2px 边框微缝上时，优先咬住最近的具体控件，
+                        // 避免立刻跌回整页 Document 触发高频白闪；超过 2px 的真实留白缝隙交由上层 135ms 停留滞后仲裁。
+                        if (hits.empty() && !node->children.empty()) {
+                            constexpr LONG kLeafBorderSlopPx = 2;
+                            UiaCachedNode* nearestSlopLeaf = nullptr;
+                            LONG bestDist = kLeafBorderSlopPx + 1;
+                            int64_t bestArea = INT64_MAX;
+                            for (const auto& childPtr : node->children) {
+                                if (!childPtr || !isConcreteLeafControl(childPtr->controlType)) continue;
+                                const RECT& rc = childPtr->screenRect;
+                                const int64_t area = rectArea(rc);
+                                if (area <= 0) continue;
+                                const LONG dx = (req.screenPt.x < rc.left) ? (rc.left - req.screenPt.x)
+                                              : (req.screenPt.x >= rc.right ? (req.screenPt.x - rc.right + 1) : 0);
+                                const LONG dy = (req.screenPt.y < rc.top) ? (rc.top - req.screenPt.y)
+                                              : (req.screenPt.y >= rc.bottom ? (req.screenPt.y - rc.bottom + 1) : 0);
+                                const LONG chebyshev = (std::max)(dx, dy);
+                                if (chebyshev <= kLeafBorderSlopPx &&
+                                    (chebyshev < bestDist || (chebyshev == bestDist && area < bestArea))) {
+                                    bestDist = chebyshev;
+                                    bestArea = area;
+                                    nearestSlopLeaf = childPtr.get();
+                                }
+                            }
+                            if (nearestSlopLeaf) {
+                                hits.push_back(nearestSlopLeaf);
                             }
                         }
-                        if (nearestSlopLeaf) {
-                            hits.push_back(nearestSlopLeaf);
-                        }
-                    }
 
-                    if (hits.empty()) {
-                        if (!curPath.empty()) {
-                            const UiaCachedNode* leaf = curPath.back();
-                            const bool hasLeaf = isConcreteLeafControl(leaf->controlType);
-                            const int64_t leafArea = rectArea(leaf->screenRect);
-                            const bool better = bestPath.empty() ||
-                                (hasLeaf && !bestPathHasLeaf) ||
-                                (hasLeaf == bestPathHasLeaf && leafArea < bestPathMinArea);
-                            if (better) {
-                                bestPath = curPath;
-                                bestPathHasLeaf = hasLeaf;
-                                bestPathMinArea = leafArea;
+                        if (hits.empty()) {
+                            if (!curPath.empty()) {
+                                const UiaCachedNode* leaf = curPath.back();
+                                const bool hasLeaf = isConcreteLeafControl(leaf->controlType);
+                                const int64_t leafArea = rectArea(leaf->screenRect);
+                                const bool better = bestPath.empty() ||
+                                    (hasLeaf && !bestPathHasLeaf) ||
+                                    (hasLeaf == bestPathHasLeaf && leafArea < bestPathMinArea);
+                                if (better) {
+                                    bestPath = curPath;
+                                    bestPathHasLeaf = hasLeaf;
+                                    bestPathMinArea = leafArea;
+                                }
                             }
+                            return;
                         }
-                        return;
-                    }
 
-                    // 优先尝试具体交互控件与面积更紧凑的重叠兄弟（最多并行探 3 个交叉分支防组合爆炸）
-                    std::stable_sort(hits.begin(), hits.end(), [&](const UiaCachedNode* a, const UiaCachedNode* b) {
-                        const bool la = isConcreteLeafControl(a->controlType);
-                        const bool lb = isConcreteLeafControl(b->controlType);
-                        if (la != lb) return la > lb;
-                        return rectArea(a->screenRect) < rectArea(b->screenRect);
-                    });
-                    const size_t maxBranches = (std::min<size_t>)(hits.size(), 3u);
-                    for (size_t b = 0; b < maxBranches && branchBudget > 0; ++b) {
-                        --branchBudget;
-                        curPath.push_back(hits[b]);
-                        self(self, hits[b], depth + 1, curPath);
-                        curPath.pop_back();
-                    }
-                };
-
-                std::vector<const UiaCachedNode*> scratchPath;
-                scratchPath.reserve(kMaxUiaDepth);
-                dfsHit(dfsHit, itRoot->second.get(), 0, scratchPath);
-
-                cv::Mat frozenForBorderCheck;
-                {
-                    std::lock_guard<std::mutex> lock(m_frozenMutex);
-                    frozenForBorderCheck = m_frozenCopy;
-                }
-                auto hasMinimalVisualBorder = [&](const RECT& rc) noexcept -> bool {
-                    if (frozenForBorderCheck.empty() || frozenForBorderCheck.channels() < 3) return true;
-                    const RECT cl = clampRectToBounds(rc, frozenForBorderCheck.cols, frozenForBorderCheck.rows);
-                    const int w = rectWidth(cl);
-                    const int h = rectHeight(cl);
-                    if (w < 16 || h < 16) return true;
-                    // 快速 0.02ms 跨边梯度抽检：至少有任意一条边存在清晰色差，否则视为纯透明 HTML/WPF 幽灵 div
-                    auto lumaAt = [&](int x, int y) noexcept -> int {
-                        x = std::clamp(x, 0, frozenForBorderCheck.cols - 1);
-                        y = std::clamp(y, 0, frozenForBorderCheck.rows - 1);
-                        const uint8_t* p = frozenForBorderCheck.ptr<uint8_t>(y) + x * frozenForBorderCheck.channels();
-                        return (static_cast<int>(p[0]) + static_cast<int>(p[1]) * 2 + static_cast<int>(p[2])) >> 2;
+                        // 优先尝试具体交互控件与面积更紧凑的重叠兄弟（最多并行探 3 个交叉分支防组合爆炸）
+                        std::stable_sort(hits.begin(), hits.end(), [&](const UiaCachedNode* a, const UiaCachedNode* b) {
+                            const bool la = isConcreteLeafControl(a->controlType);
+                            const bool lb = isConcreteLeafControl(b->controlType);
+                            if (la != lb) return la > lb;
+                            return rectArea(a->screenRect) < rectArea(b->screenRect);
+                        });
+                        const size_t maxBranches = (std::min<size_t>)(hits.size(), 3u);
+                        for (size_t b = 0; b < maxBranches && branchBudget > 0; ++b) {
+                            --branchBudget;
+                            curPath.push_back(hits[b]);
+                            self(self, hits[b], depth + 1, curPath);
+                            curPath.pop_back();
+                        }
                     };
-                    int edgeSamples = 0, edgeHits = 0;
-                    const int stepX = (std::max)(1, w / 16);
-                    for (int x = cl.left + 2; x < cl.right - 2; x += stepX) {
-                        edgeSamples += 2;
-                        if (std::abs(lumaAt(x, cl.top - 1) - lumaAt(x, cl.top + 1)) >= 14) ++edgeHits;
-                        if (std::abs(lumaAt(x, cl.bottom - 2) - lumaAt(x, cl.bottom)) >= 14) ++edgeHits;
-                    }
-                    const int stepY = (std::max)(1, h / 16);
-                    for (int y = cl.top + 2; y < cl.bottom - 2; y += stepY) {
-                        edgeSamples += 2;
-                        if (std::abs(lumaAt(cl.left - 1, y) - lumaAt(cl.left + 1, y)) >= 14) ++edgeHits;
-                        if (std::abs(lumaAt(cl.right - 2, y) - lumaAt(cl.right, y)) >= 14) ++edgeHits;
-                    }
-                    return edgeSamples > 0 && (edgeHits * 100 >= edgeSamples * 18);
-                };
 
-                for (const UiaCachedNode* node : bestPath) {
-                    const int64_t rawArea = rectArea(node->screenRect);
-                    RECT local{
-                        std::max(req.topLocalBounds.left, node->screenRect.left - originX),
-                        std::max(req.topLocalBounds.top, node->screenRect.top - originY),
-                        std::min(req.topLocalBounds.right, node->screenRect.right - originX),
-                        std::min(req.topLocalBounds.bottom, node->screenRect.bottom - originY)
+                    std::vector<const UiaCachedNode*> scratchPath;
+                    scratchPath.reserve(kMaxUiaDepth);
+                    dfsHit(dfsHit, itRoot->second.get(), 0, scratchPath);
+
+                    if (!uiaFaultedThisReq) {
+                        consecutiveUiaSehExceptions = 0;
+                    } else if (uiaCircuitBroken) {
+                        uiaTreeCache.clear();
+                    }
+
+                    cv::Mat frozenForBorderCheck;
+                    std::shared_ptr<const FrozenSurfaceLease> borderLeaseGuard;
+                    {
+                        std::lock_guard<std::mutex> lock(m_frozenMutex);
+                        frozenForBorderCheck = m_frozenCopy;
+                        borderLeaseGuard = m_frozenLease;
+                    }
+                    auto hasMinimalVisualBorder = [&](const RECT& rc) noexcept -> bool {
+                        if (frozenForBorderCheck.empty() || frozenForBorderCheck.channels() < 3) return true;
+                        const RECT cl = clampRectToBounds(rc, frozenForBorderCheck.cols, frozenForBorderCheck.rows);
+                        const int w = rectWidth(cl);
+                        const int h = rectHeight(cl);
+                        if (w < 16 || h < 16) return true;
+                        // 快速 0.02ms 跨边梯度抽检：至少有任意一条边存在清晰色差，否则视为纯透明 HTML/WPF 幽灵 div
+                        auto lumaAt = [&](int x, int y) noexcept -> int {
+                            x = std::clamp(x, 0, frozenForBorderCheck.cols - 1);
+                            y = std::clamp(y, 0, frozenForBorderCheck.rows - 1);
+                            const uint8_t* p = frozenForBorderCheck.ptr<uint8_t>(y) + x * frozenForBorderCheck.channels();
+                            return (static_cast<int>(p[0]) + static_cast<int>(p[1]) * 2 + static_cast<int>(p[2])) >> 2;
+                        };
+                        int edgeSamples = 0, edgeHits = 0;
+                        const int stepX = (std::max)(1, w / 16);
+                        for (int x = cl.left + 2; x < cl.right - 2; x += stepX) {
+                            edgeSamples += 2;
+                            if (std::abs(lumaAt(x, cl.top - 1) - lumaAt(x, cl.top + 1)) >= 14) ++edgeHits;
+                            if (std::abs(lumaAt(x, cl.bottom - 2) - lumaAt(x, cl.bottom)) >= 14) ++edgeHits;
+                        }
+                        const int stepY = (std::max)(1, h / 16);
+                        for (int y = cl.top + 2; y < cl.bottom - 2; y += stepY) {
+                            edgeSamples += 2;
+                            if (std::abs(lumaAt(cl.left - 1, y) - lumaAt(cl.left + 1, y)) >= 14) ++edgeHits;
+                            if (std::abs(lumaAt(cl.right - 2, y) - lumaAt(cl.right, y)) >= 14) ++edgeHits;
+                        }
+                        return edgeSamples > 0 && (edgeHits * 100 >= edgeSamples * 18);
                     };
-                    if (rectWidth(local) <= kMinCandidateEdgePx || rectHeight(local) <= kMinCandidateEdgePx) {
-                        continue;
-                    }
-                    // 剔除严重溢出所属顶层窗口范围的虚拟滚动长容器（裁剪丢弃 > 60% 原面积）
-                    if (rawArea > 0 && rectArea(local) * 100 < rawArea * 40 && isGenericContainerControl(node->controlType)) {
-                        continue;
-                    }
-                    // 剔除无名字、无交互语义且肉眼完全透明无边框的幽灵布局 div（防止交叉控件处凭空框出一块空气）
-                    const bool unnamedGhostContainer =
-                        isGenericContainerControl(node->controlType) &&
-                        node->name.empty() &&
-                        !hasMinimalVisualBorder(local);
-                    if (unnamedGhostContainer) {
-                        continue;
-                    }
 
-                    DetectedElementCandidate cand;
-                    cand.rect = local;
-                    cand.kind = DetectedCandidateKind::UiaElement;
-                    cand.zPriority = defaultPriorityForKind(cand.kind) +
-                                     (isConcreteLeafControl(node->controlType) ? 10 : 0);
-                    cand.isContainerFallback = isGenericContainerControl(node->controlType);
-                    cand.cornerRadius = cornerRadiusForUiaControl(local, node->controlType);
-                    cand.description = formatCandidateDesc(
-                        uiaControlTypeLabel(node->controlType, isZh),
-                        node->name,
-                        local);
-                    merged.push_back(std::move(cand));
-                }
-            }
-        }
+                    for (const UiaCachedNode* node : bestPath) {
+                        const int64_t rawArea = rectArea(node->screenRect);
+                        RECT local{
+                            std::max(req.topLocalBounds.left, node->screenRect.left - originX),
+                            std::max(req.topLocalBounds.top, node->screenRect.top - originY),
+                            std::min(req.topLocalBounds.right, node->screenRect.right - originX),
+                            std::min(req.topLocalBounds.bottom, node->screenRect.bottom - originY)
+                        };
+                        if (rectWidth(local) <= kMinCandidateEdgePx || rectHeight(local) <= kMinCandidateEdgePx) {
+                            continue;
+                        }
+                        // 剔除严重溢出所属顶层窗口范围的虚拟滚动长容器（裁剪丢弃 > 60% 原面积）
+                        if (rawArea > 0 && rectArea(local) * 100 < rawArea * 40 && isGenericContainerControl(node->controlType)) {
+                            continue;
+                        }
+                        // 剔除无名字、无交互语义且肉眼完全透明无边框的幽灵布局 div（防止交叉控件处凭空框出一块空气）
+                        const bool unnamedGhostContainer =
+                            isGenericContainerControl(node->controlType) &&
+                            node->name.empty() &&
+                            !hasMinimalVisualBorder(local);
+                        if (unnamedGhostContainer) {
+                            continue;
+                        }
 
-        if (req.generation != m_generation.load(std::memory_order_acquire)) continue;
-
-        auto normalized = normalizeDetectedHierarchy(std::move(merged), screenW, screenH);
-
-        // 维度 3：无障碍盲区视觉卡片补全（仅当最内层候选仍面积巨大且非纯小控件时运行）
-        if (!normalized.empty()) {
-            const auto& innermost = normalized.front();
-            const bool isLargeBlankArea =
-                rectWidth(innermost.rect) >= kVisionTriggerMinW &&
-                rectHeight(innermost.rect) >= kVisionTriggerMinH &&
-                innermost.kind != DetectedCandidateKind::MonitorDisplay &&
-                innermost.kind != DetectedCandidateKind::VirtualDesktop;
-            if (isLargeBlankArea) {
-                cv::Mat frozenRef;
-                {
-                    std::lock_guard<std::mutex> lock(m_frozenMutex);
-                    frozenRef = m_frozenCopy;
-                }
-                if (!frozenRef.empty()) {
-                    const POINT localPt{req.screenPt.x - originX, req.screenPt.y - originY};
-                    RECT cardRect{};
-                    if (detectVisualCardRegionAtPoint(frozenRef, localPt, innermost.rect, cardRect)) {
-                        DetectedElementCandidate visCand;
-                        visCand.rect = cardRect;
-                        visCand.kind = DetectedCandidateKind::VisionRegion;
-                        visCand.zPriority = defaultPriorityForKind(visCand.kind);
-                        visCand.cornerRadius = 4.0f;
-                        visCand.description = formatCandidateDesc(
-                            tools3000::core::trWCstrFor(isZh, L"控件", L"Control"),
-                            L"",
-                            cardRect);
-                        normalized.push_back(std::move(visCand));
-                        normalized = normalizeDetectedHierarchy(std::move(normalized), screenW, screenH);
+                        DetectedElementCandidate cand;
+                        cand.rect = local;
+                        cand.kind = DetectedCandidateKind::UiaElement;
+                        cand.zPriority = defaultPriorityForKind(cand.kind) +
+                                         (isConcreteLeafControl(node->controlType) ? 10 : 0);
+                        cand.isContainerFallback = isGenericContainerControl(node->controlType);
+                        cand.cornerRadius = cornerRadiusForUiaControl(local, node->controlType);
+                        cand.description = formatCandidateDesc(
+                            uiaControlTypeLabel(node->controlType, isZh),
+                            node->name,
+                            local);
+                        merged.push_back(std::move(cand));
                     }
                 }
             }
+
+            if (req.generation != m_generation.load(std::memory_order_acquire)) continue;
+
+            auto normalized = normalizeDetectedHierarchy(std::move(merged), screenW, screenH);
+
+            // 维度 3：无障碍盲区视觉卡片补全（仅当最内层候选仍面积巨大且非纯小控件时运行）
+            if (!normalized.empty()) {
+                const auto& innermost = normalized.front();
+                const bool isLargeBlankArea =
+                    rectWidth(innermost.rect) >= kVisionTriggerMinW &&
+                    rectHeight(innermost.rect) >= kVisionTriggerMinH &&
+                    innermost.kind != DetectedCandidateKind::MonitorDisplay &&
+                    innermost.kind != DetectedCandidateKind::VirtualDesktop;
+                if (isLargeBlankArea) {
+                    cv::Mat frozenRef;
+                    std::shared_ptr<const FrozenSurfaceLease> visionLeaseGuard;
+                    {
+                        std::lock_guard<std::mutex> lock(m_frozenMutex);
+                        frozenRef = m_frozenCopy;
+                        visionLeaseGuard = m_frozenLease;
+                    }
+                    if (!frozenRef.empty()) {
+                        const POINT localPt{req.screenPt.x - originX, req.screenPt.y - originY};
+                        RECT cardRect{};
+                        if (detectVisualCardRegionAtPoint(frozenRef, localPt, innermost.rect, cardRect)) {
+                            DetectedElementCandidate visCand;
+                            visCand.rect = cardRect;
+                            visCand.kind = DetectedCandidateKind::VisionRegion;
+                            visCand.zPriority = defaultPriorityForKind(visCand.kind);
+                            visCand.cornerRadius = 4.0f;
+                            visCand.description = formatCandidateDesc(
+                                tools3000::core::trWCstrFor(isZh, L"控件", L"Control"),
+                                L"",
+                                cardRect);
+                            normalized.push_back(std::move(visCand));
+                            normalized = normalizeDetectedHierarchy(std::move(normalized), screenW, screenH);
+                        }
+                    }
+                }
+            }
+
+            if (req.generation != m_generation.load(std::memory_order_acquire)) continue;
+
+            {
+                std::lock_guard<std::mutex> lock(m_resultMutex);
+                m_readyResult.generation = req.generation;
+                m_readyResult.queryScreenPt = req.screenPt;
+                m_readyResult.candidates = std::move(normalized);
+                m_hasReadyResult = true;
+            }
+
+            if (req.notifyHwnd && IsWindow(req.notifyHwnd)) {
+                PostMessageW(req.notifyHwnd, WM_CAPTURE_ELEMENT_REFINED, 0, static_cast<LPARAM>(req.generation));
+            }
         }
 
-        if (req.generation != m_generation.load(std::memory_order_acquire)) continue;
-
-        {
-            std::lock_guard<std::mutex> lock(m_resultMutex);
-            m_readyResult.generation = req.generation;
-            m_readyResult.queryScreenPt = req.screenPt;
-            m_readyResult.candidates = std::move(normalized);
-            m_hasReadyResult = true;
-        }
-
-        if (req.notifyHwnd && IsWindow(req.notifyHwnd)) {
-            PostMessageW(req.notifyHwnd, WM_CAPTURE_ELEMENT_REFINED, 0, static_cast<LPARAM>(req.generation));
-        }
+        uiaTreeCache.clear();
+        childCacheReq.reset();
+        controlWalker.reset();
+        uia.reset();
+    } catch (const std::exception& ex) {
+        LOG_ERROR("WindowElementDetector::workerLoop caught exception: {}", ex.what());
+    } catch (...) {
+        LOG_ERROR("WindowElementDetector::workerLoop caught unknown exception");
     }
-
-    uiaTreeCache.clear();
-    childCacheReq.Reset();
-    controlCond.Reset();
-    uia.Reset();
     if (SUCCEEDED(hrCom)) {
         CoUninitialize();
     }

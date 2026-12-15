@@ -36,7 +36,7 @@ pub enum WindowKitLanguage {
 
 impl WindowKitLanguage {
     /// Complete ordered list of all 16 supported languages.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const ALL: [WindowKitLanguage; 16] = [
         Self::ZhCN,
         Self::ZhTW,
@@ -185,7 +185,7 @@ impl WindowKitLanguage {
     }
 
     /// Alias of [`Self::from_windows_langid`] for readability.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const fn from_win32_lang_id(lang_id: u16) -> Self {
         Self::from_windows_langid(lang_id)
     }
@@ -223,7 +223,7 @@ impl WindowKitLanguage {
     }
 
     /// Matches `forbidHanScript` in `languages.manifest.json` (true for all 13 non-ZH/JA locales).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const fn forbid_han_script(self) -> bool {
         !matches!(self, Self::ZhCN | Self::ZhTW | Self::JaJP)
     }

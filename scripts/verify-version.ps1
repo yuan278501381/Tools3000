@@ -25,16 +25,7 @@ $IsPreRelease = -not [string]::IsNullOrEmpty($Matches[4])
 $ExpectedQuadComma = "$Major,$Minor,$Patch,0"
 $ExpectedQuadDot = "$NumericCore.0"
 
-# 1. 校验前端 package.json
-$UiPackageJson = Join-Path $ProjectRoot "ui\package.json"
-if (Test-Path -LiteralPath $UiPackageJson) {
-    $Pkg = Get-Content -LiteralPath $UiPackageJson -Raw | ConvertFrom-Json
-    if ([string]$Pkg.version -ne $Version) {
-        throw "ui/package.json 版本号 ($($Pkg.version)) 与根目录 VERSION ($Version) 不一致"
-    }
-}
-
-# 2. 校验 Rust Picasa 看图器 Cargo.toml
+# 1. 校验 Rust Picasa 看图器 Cargo.toml
 $ViewerCargoToml = Join-Path $ProjectRoot "src\viewer\Cargo.toml"
 if (-not (Test-Path -LiteralPath $ViewerCargoToml)) {
     throw "缺少 Rust 看图器清单文件: $ViewerCargoToml"
@@ -172,4 +163,4 @@ if (Test-Path -LiteralPath $ClipboardUiDllPath) {
     throw "已启用 -RequireBinary，但找不到待校验二进制: $ClipboardUiDllPath"
 }
 
-Write-Output "[OK] Tools3000 product version verified across VERSION, ui/package.json, and Rust native manifests: $Version"
+Write-Output "[OK] Tools3000 product version verified across VERSION and Rust native manifests: $Version"

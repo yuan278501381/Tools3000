@@ -37,7 +37,6 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 option(TOOLS3000_ENABLE_MSVC_ANALYSIS "Run MSVC static analysis on security-sensitive targets" OFF)
-option(TOOLS3000_SKIP_POSTBUILD_UI_SYNC "Skip copying ui/dist in Tools3000 POST_BUILD (parallel pipeline syncs after join)" OFF)
 
 if(MSVC)
     add_compile_options(/FS /utf-8)
@@ -142,26 +141,9 @@ find_path(WEBP_INCLUDE_DIR webp/mux.h REQUIRED)
 find_library(WEBP_LIBRARY NAMES libwebp webp REQUIRED)
 find_library(WEBPMUX_LIBRARY NAMES libwebpmux webpmux REQUIRED)
 
-set(WEBVIEW2_VERSION "1.0.4022.49" CACHE STRING "Pinned Microsoft.Web.WebView2 SDK version")
-set(WEBVIEW2_DIR "${CMAKE_SOURCE_DIR}/packages/Microsoft.Web.WebView2.${WEBVIEW2_VERSION}")
-if(NOT EXISTS "${WEBVIEW2_DIR}/build/native/include/WebView2.h")
-    message(FATAL_ERROR
-        "Microsoft.Web.WebView2 ${WEBVIEW2_VERSION} is missing. Run deploy.ps1; CMake never downloads or executes build tools.")
-endif()
-
 # ── 文件收集 ──────────────────────────────────────────────────────────────────
 file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS "src/core/*.cpp" "src/core/*.h")
-file(GLOB_RECURSE GESTURE_SOURCES CONFIGURE_DEPENDS "src/gesture/*.cpp" "src/gesture/*.h")
-file(GLOB_RECURSE CAPTURE_SOURCES CONFIGURE_DEPENDS "src/capture/*.cpp" "src/capture/*.h")
-file(GLOB_RECURSE KEYCAST_SOURCES CONFIGURE_DEPENDS "src/keycast/*.cpp" "src/keycast/*.h")
-file(GLOB_RECURSE TRAY_SOURCES CONFIGURE_DEPENDS "src/tray/*.cpp" "src/tray/*.h")
-file(GLOB_RECURSE UI_SOURCES CONFIGURE_DEPENDS "src/ui/*.cpp" "src/ui/*.h")
-file(GLOB_RECURSE OCR_SOURCES CONFIGURE_DEPENDS "src/ocr/*.cpp" "src/ocr/*.h")
-file(GLOB_RECURSE SEARCH_SOURCES CONFIGURE_DEPENDS "src/search/*.cpp" "src/search/*.h")
-file(GLOB_RECURSE SERVICE_SOURCES CONFIGURE_DEPENDS "src/service/*.cpp" "src/service/*.h")
-file(GLOB_RECURSE DIALOG_SOURCES CONFIGURE_DEPENDS "src/dialog/*.cpp" "src/dialog/*.h")
 
-set(HOST_SOURCES src/main.cpp ${TRAY_SOURCES} ${UI_SOURCES} src/Tools3000.rc)
 set_property(SOURCE src/Tools3000.rc PROPERTY OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/resources/app.ico"
     "${CMAKE_SOURCE_DIR}/resources/tray.ico"
@@ -413,21 +395,17 @@ set(UI_OBJECT_SOURCES
     src/ui/InPlaceTextReplacer.cpp
     src/ui/NativeSuperPanelHost.cpp
     src/ui/NativeUiHostClient.cpp
-    src/ui/WebViewEnvironmentManager.cpp
-    src/ui/WebViewSuspend.cpp
     src/ui/CinemaZoomEngine.cpp
     src/ui/SpotlightOverlay.cpp
     src/ui/SpotlightOverlayInputController.cpp
     src/ui/SpotlightOverlayRenderer.cpp
     src/ui/QuickLookPreviewHost.cpp
+    src/ui/TodoReminderService.cpp
     src/tray/TrayIcon.cpp
 )
 add_library(ui_objects OBJECT ${UI_OBJECT_SOURCES})
 add_dependencies(ui_objects tools3000_clipboard_rs_target tools3000_kbd_remap_rs_target)
 target_include_directories(ui_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
-if(EXISTS "${WEBVIEW2_DIR}")
-    target_include_directories(ui_objects PUBLIC "${WEBVIEW2_DIR}/build/native/include")
-endif()
 target_link_libraries(ui_objects PUBLIC "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}" Tools3000Core
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version ${TOOLS3000_RUST_STD_WIN_LIBS}
 )
@@ -602,12 +580,8 @@ set(HOST_OTHER_SOURCES
     src/main.cpp
     src/ui/SlintClipboardWindow.cpp
     src/ui/FileLocksmithWindow.cpp
-    src/ui/KeyboardPipeline.cpp
     src/ui/QuickLookWindow.cpp
-    src/ui/SearchWindow.cpp
-    src/ui/SettingsWindow.cpp
     src/ui/ToastOverlay.cpp
-    src/ui/TrayWindow.cpp
     src/Tools3000.rc
     src/Tools3000.manifest
 )
@@ -617,7 +591,7 @@ set_target_properties(Tools3000 PROPERTIES OUTPUT_NAME "Tools3000")
 tools3000_add_version_resource(Tools3000 "Tools3000 Desktop Productivity Toolkit" "Tools3000.exe" VFT_APP)
 target_include_directories(Tools3000 PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(Tools3000 PRIVATE "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}" Tools3000Core
-    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 comdlg32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version ${TOOLS3000_RUST_STD_WIN_LIBS}
+    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 comdlg32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version propsys ${TOOLS3000_RUST_STD_WIN_LIBS}
 )
 
 # A runnable host build must contain the same validated plugin bundle that the
@@ -652,15 +626,6 @@ add_custom_command(TARGET Tools3000 POST_BUILD
         -SearchDirs "${CMAKE_SOURCE_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/$<$<CONFIG:Debug>:debug/>bin;${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/$<$<CONFIG:Debug>:debug/>bin;$<TARGET_FILE_DIR:Plugin_Capture>"
     COMMENT "Deploying validated plugin bundle and delayed DLL dependencies beside Tools3000..."
 )
-
-if(EXISTS "${WEBVIEW2_DIR}")
-    target_include_directories(Tools3000 PRIVATE "${WEBVIEW2_DIR}/build/native/include")
-    if("${CMAKE_GENERATOR_PLATFORM}" STREQUAL "ARM64" OR "${VCPKG_TARGET_TRIPLET}" MATCHES "^arm64" OR "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(ARM64|aarch64|arm64)$")
-        target_link_libraries(Tools3000 PRIVATE "${WEBVIEW2_DIR}/build/native/arm64/WebView2LoaderStatic.lib")
-    else()
-        target_link_libraries(Tools3000 PRIVATE "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
-    endif()
-endif()
 
 # ── 5. Tools3000_Service (后台高权限服务) ─────────────────────────────────────────────
 add_executable(Tools3000_Service src/service/main.cpp $<TARGET_OBJECTS:service_objects>)
@@ -722,19 +687,8 @@ if(BUILD_TESTING)
     target_include_directories(Tools3000TestMain PUBLIC ${CMAKE_SOURCE_DIR}/tests/unit ${CMAKE_SOURCE_DIR}/src)
     target_link_libraries(Tools3000TestMain PUBLIC GTest::gtest GTest::gmock user32)
 
-    # 共享轻量 TrayWindow 桩对象库 (供依赖 ui_objects 的测试领域按需链接)
-    add_library(Tools3000TestTrayStub OBJECT
-        tests/unit/test_tray_window_stub.cpp
-    )
-    target_include_directories(Tools3000TestTrayStub PUBLIC ${CMAKE_SOURCE_DIR}/src)
-    if(EXISTS "${WEBVIEW2_DIR}")
-        target_include_directories(Tools3000TestTrayStub PUBLIC "${WEBVIEW2_DIR}/build/native/include")
-    endif()
-    target_link_libraries(Tools3000TestTrayStub PUBLIC Tools3000Core)
-
     if(TOOLS3000_ENABLE_PCH)
         target_precompile_headers(Tools3000TestMain PRIVATE "${CORE_PCH_HEADER}")
-        target_precompile_headers(Tools3000TestTrayStub PRIVATE "${CORE_PCH_HEADER}")
     endif()
 
     set(TOOLS3000_UNIT_TEST_TARGETS "")
@@ -756,7 +710,7 @@ if(BUILD_TESTING)
     # CTest、聚合成目标 Tools3000Tests 与 CAT-TIA 自发现注册表自动同步，零硬编码漂移！
     function(tools3000_add_unit_test_suite)
         cmake_parse_arguments(SUITE
-            "DESKTOP_EXCLUSIVE;USES_OCR_MODELS;BIGOBJ;NEEDS_WEBVIEW2;NEEDS_TRAY_STUB"
+            "DESKTOP_EXCLUSIVE;USES_OCR_MODELS;BIGOBJ"
             "DOMAIN;TARGET;TIER;RESOURCE_POOL"
             "SOURCES;OBJECT_LIBS;LINK_LIBS;CMAKE_DEPS;INCLUDE_DIRS;OWNED_DIRS;TEST_SOURCES;FALLBACK_DIRS;FIXTURE_DIRS"
             ${ARGN}
@@ -773,9 +727,6 @@ if(BUILD_TESTING)
         endif()
 
         set(_obj_exprs "$<TARGET_OBJECTS:Tools3000TestMain>")
-        if(SUITE_NEEDS_TRAY_STUB)
-            list(APPEND _obj_exprs "$<TARGET_OBJECTS:Tools3000TestTrayStub>")
-        endif()
         foreach(_olib IN LISTS SUITE_OBJECT_LIBS)
             list(APPEND _obj_exprs "$<TARGET_OBJECTS:${_olib}>")
         endforeach()
@@ -798,14 +749,6 @@ if(BUILD_TESTING)
             GTest::gmock
             ${SUITE_LINK_LIBS}
         )
-        if(SUITE_NEEDS_WEBVIEW2 AND EXISTS "${WEBVIEW2_DIR}")
-            target_include_directories(${SUITE_TARGET} PRIVATE "${WEBVIEW2_DIR}/build/native/include")
-            if("${CMAKE_GENERATOR_PLATFORM}" STREQUAL "ARM64" OR "${VCPKG_TARGET_TRIPLET}" MATCHES "^arm64" OR "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(ARM64|aarch64|arm64)$")
-                target_link_libraries(${SUITE_TARGET} PRIVATE "${WEBVIEW2_DIR}/build/native/arm64/WebView2LoaderStatic.lib")
-            else()
-                target_link_libraries(${SUITE_TARGET} PRIVATE "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
-            endif()
-        endif()
         if(SUITE_CMAKE_DEPS)
             add_dependencies(${SUITE_TARGET} ${SUITE_CMAKE_DEPS})
         endif()
@@ -850,8 +793,6 @@ if(BUILD_TESTING)
         TIER standard
         DESKTOP_EXCLUSIVE
         BIGOBJ
-        NEEDS_WEBVIEW2
-        NEEDS_TRAY_STUB
         SOURCES
             tests/unit/test_core_suite.cpp
             tests/unit/test_industry_preview_suite.cpp
@@ -873,8 +814,6 @@ if(BUILD_TESTING)
         TARGET Tools3000Tests_Gesture
         TIER fast
         DESKTOP_EXCLUSIVE
-        NEEDS_WEBVIEW2
-        NEEDS_TRAY_STUB
         SOURCES
             tests/unit/test_gesture_suite.cpp
         OBJECT_LIBS gesture_objects ui_objects
@@ -889,7 +828,7 @@ if(BUILD_TESTING)
         FALLBACK_DIRS src/gesture src/tray
     )
 
-    # 3. Search + Service + ContentSearch (纯并发 cpu-parallel，0 FFmpeg / 0 OpenCV / 0 ONNX / 0 WebView2)
+    # 3. Search + Service + ContentSearch (纯并发 cpu-parallel，0 FFmpeg / 0 OpenCV / 0 ONNX)
     tools3000_add_unit_test_suite(
         DOMAIN search
         TARGET Tools3000Tests_Search
@@ -931,8 +870,6 @@ if(BUILD_TESTING)
         TARGET Tools3000Tests_Ui
         TIER fast
         DESKTOP_EXCLUSIVE
-        NEEDS_WEBVIEW2
-        NEEDS_TRAY_STUB
         SOURCES
             tests/unit/test_ui_lifecycle_suite.cpp
             tests/unit/test_remote_suite.cpp
@@ -943,7 +880,7 @@ if(BUILD_TESTING)
         LINK_LIBS
             "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}"
             user32 shell32 gdi32 msimg32 dwmapi windowscodecs d2d1 dwrite
-            ole32 oleaut32 shcore advapi32 shlwapi wtsapi32 version uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
+            ole32 oleaut32 shcore advapi32 shlwapi wtsapi32 version propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
         OWNED_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote
         TEST_SOURCES
             tests/unit/test_ui_lifecycle.inc
@@ -1087,13 +1024,13 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/resources/locales")
     )
 endif()
 
-if(EXISTS "${CMAKE_SOURCE_DIR}/ui/dist" AND NOT TOOLS3000_SKIP_POSTBUILD_UI_SYNC)
+if(EXISTS "${CMAKE_SOURCE_DIR}/resources/fonts/noto-sans-sc-500.woff2")
     add_custom_command(TARGET Tools3000 POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:Tools3000>/ui"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_SOURCE_DIR}/ui/dist"
-            "$<TARGET_FILE_DIR:Tools3000>/ui"
-        COMMENT "Syncing WebView2 UI assets..."
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Tools3000>/resources/fonts"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_SOURCE_DIR}/resources/fonts/noto-sans-sc-500.woff2"
+            "$<TARGET_FILE_DIR:Tools3000>/resources/fonts/noto-sans-sc-500.woff2"
+        COMMENT "Deploying bundled Noto Sans SC font beside Tools3000..."
     )
 endif()
 

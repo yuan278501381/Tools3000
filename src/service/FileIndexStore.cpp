@@ -611,6 +611,9 @@ void FileIndexStore::clear() {
     m_pinyinWideInitialsScratch.shrink_to_fit();
     m_liveCount = 0;
     m_tombstones = 0;
+    m_batchingSubtreeUpdates = false;
+    m_pendingFullHierarchyRecompute = false;
+    m_deferredSubtreeDirs.clear();
 }
 
 bool FileIndexStore::attachMappedBaseline(MappedVolumeBaseline baseline) {
@@ -954,38 +957,128 @@ void FileIndexStore::propagateAncestorsSizeChange(
     }
 }
 
+void FileIndexStore::beginBatchSubtreeUpdates() noexcept {
+    m_batchingSubtreeUpdates = true;
+}
+
+void FileIndexStore::endBatchSubtreeUpdates() {
+    if (!m_batchingSubtreeUpdates) return;
+    m_batchingSubtreeUpdates = false;
+    const bool needFull = m_pendingFullHierarchyRecompute;
+    m_pendingFullHierarchyRecompute = false;
+    std::unordered_set<uint64_t> deferred = std::move(m_deferredSubtreeDirs);
+    m_deferredSubtreeDirs.clear();
+
+    if (needFull) {
+        recomputeHierarchyMetadata();
+        return;
+    }
+    if (!deferred.empty()) {
+        if (isMappedBaselineActive()) {
+            recomputeSubtreesAfterDirectoryChanges(deferred);
+        } else {
+            recomputeHierarchyMetadata();
+        }
+    }
+}
+
+void FileIndexStore::scheduleSubtreeRecompute(uint64_t changedDirFrn) {
+    if (changedDirFrn == EmptyKey) return;
+    if (m_batchingSubtreeUpdates) {
+        if (isMappedBaselineActive()) {
+            m_deferredSubtreeDirs.insert(changedDirFrn);
+        } else {
+            m_pendingFullHierarchyRecompute = true;
+        }
+        return;
+    }
+    if (isMappedBaselineActive()) {
+        std::unordered_set<uint64_t> single{changedDirFrn};
+        recomputeSubtreesAfterDirectoryChanges(single);
+    } else {
+        recomputeHierarchyMetadata();
+    }
+}
+
 void FileIndexStore::recomputeSubtreeAfterDirectoryChange(uint64_t changedDirFrn) {
     if (changedDirFrn == EmptyKey || !isMappedBaselineActive()) return;
+    std::unordered_set<uint64_t> single{changedDirFrn};
+    recomputeSubtreesAfterDirectoryChanges(single);
+}
+
+void FileIndexStore::recomputeSubtreesAfterDirectoryChanges(
+    const std::unordered_set<uint64_t>& changedDirFrns
+) {
+    if (changedDirFrns.empty() || !isMappedBaselineActive()) return;
 
     constexpr size_t kMaxWalkDepth = 512;
     const size_t totalSlots = slotCount();
     std::vector<std::pair<uint16_t, uint64_t>> affectedDirs;
     std::vector<uint64_t> affectedFiles;
 
-    for (size_t i = 0; i < totalSlots; ++i) {
-        const StoredFileRecord* rec = at(i);
-        if (!rec || rec->frn == changedDirFrn || rec->parentFrn == 0) continue;
+    // 仅对目录 FRN 记忆化其到最近脏祖先的距离：
+    //   -1 表示该目录及其全部祖先均不在任何脏子树中；
+    //    0 表示该目录本身即脏根；
+    //   >0 表示该目录位于某个脏根下方第 dist 层。
+    // 270 万普通文件只需查一次 parentFrn，彻底消灭 2,400 万次重复向上爬树。
+    std::unordered_map<uint64_t, int16_t> dirDistMemo;
+    dirDistMemo.reserve(65536);
+    for (uint64_t rootFrn : changedDirFrns) {
+        dirDistMemo.emplace(rootFrn, static_cast<int16_t>(0));
+    }
 
-        uint64_t cur = rec->parentFrn;
-        uint16_t steps = 1;
-        bool inSubtree = false;
-        while (cur != 0 && steps < kMaxWalkDepth) {
-            if (cur == changedDirFrn) {
-                inSubtree = true;
+    uint64_t chain[kMaxWalkDepth];
+    auto resolveDirDist = [&](uint64_t startDirFrn) -> int16_t {
+        if (startDirFrn == 0 || startDirFrn == EmptyKey) return -1;
+        auto it0 = dirDistMemo.find(startDirFrn);
+        if (it0 != dirDistMemo.end()) return it0->second;
+
+        size_t chainLen = 0;
+        uint64_t cur = startDirFrn;
+        int16_t baseDist = -1;
+        while (cur != 0 && cur != EmptyKey && chainLen < kMaxWalkDepth) {
+            auto it = dirDistMemo.find(cur);
+            if (it != dirDistMemo.end()) {
+                baseDist = it->second;
                 break;
             }
-            const StoredFileRecord* anc = find(cur);
-            if (!anc || anc->parentFrn == 0 || anc->parentFrn == cur) break;
-            cur = anc->parentFrn;
-            ++steps;
+            chain[chainLen++] = cur;
+            const StoredFileRecord* rec = find(cur);
+            if (!rec || rec->parentFrn == 0 || rec->parentFrn == cur) {
+                baseDist = -1;
+                break;
+            }
+            cur = rec->parentFrn;
         }
-        if (!inSubtree) continue;
+        for (size_t idx = chainLen; idx > 0; --idx) {
+            if (baseDist >= 0 && baseDist < static_cast<int16_t>(kMaxWalkDepth)) {
+                ++baseDist;
+            } else {
+                baseDist = -1;
+            }
+            dirDistMemo.emplace(chain[idx - 1], baseDist);
+        }
+        return baseDist;
+    };
+
+    for (size_t i = 0; i < totalSlots; ++i) {
+        const StoredFileRecord* rec = at(i);
+        if (!rec || rec->parentFrn == 0) continue;
+        if (changedDirFrns.find(rec->frn) != changedDirFrns.end()) continue;
+
+        const int16_t parentDist = resolveDirDist(rec->parentFrn);
+        if (parentDist < 0) continue;
+
+        const uint16_t selfSteps = static_cast<uint16_t>(parentDist + 1);
         if (rec->isDirectory()) {
-            affectedDirs.emplace_back(steps, rec->frn);
+            dirDistMemo.emplace(rec->frn, static_cast<int16_t>(selfSteps));
+            affectedDirs.emplace_back(selfSteps, rec->frn);
         } else {
             affectedFiles.push_back(rec->frn);
         }
     }
+
+    if (affectedDirs.empty() && affectedFiles.empty()) return;
 
     std::sort(affectedDirs.begin(), affectedDirs.end(),
               [](const auto& a, const auto& b) noexcept { return a.first < b.first; });
@@ -1092,19 +1185,22 @@ void FileIndexStore::upsert(const FileRecordInit& init, bool metadataHydrated, b
             // 此处必须按 existingRecSlot 下标重新取引用。
             auto& refreshed = m_records[existingRecSlot];
             if (parentChanged || dirFlagChanged || !refreshed.isTierComputed()) {
+                const uint8_t oldDirClass = refreshed.dirClassFlags;
+                const uint8_t oldDirState = refreshed.dirStateBits;
+                const int32_t oldFolderPrio = refreshed.folderPriority();
+                const uint8_t oldPathTier = refreshed.pathTier();
+                const bool oldTierComputed = refreshed.isTierComputed();
                 applyIncrementalTier(refreshed, nameView);
-                if (refreshed.isDirectory() && (parentChanged || dirFlagChanged)) {
-                    if (isMappedBaselineActive()) {
-                        recomputeSubtreeAfterDirectoryChange(init.fileReferenceNumber);
-                    } else {
-                        recomputeHierarchyMetadata();
-                    }
-                } else if (dirFlagChanged) {
-                    if (isMappedBaselineActive()) {
-                        recomputeSubtreeAfterDirectoryChange(init.fileReferenceNumber);
-                    } else {
-                        recomputeHierarchyMetadata();
-                    }
+                const bool subtreeStateChanged =
+                    dirFlagChanged ||
+                    parentChanged ||
+                    oldDirClass != refreshed.dirClassFlags ||
+                    oldDirState != refreshed.dirStateBits ||
+                    oldFolderPrio != refreshed.folderPriority() ||
+                    oldPathTier != refreshed.pathTier() ||
+                    oldTierComputed != refreshed.isTierComputed();
+                if (subtreeStateChanged && (refreshed.isDirectory() || dirFlagChanged)) {
+                    scheduleSubtreeRecompute(init.fileReferenceNumber);
                 }
             }
             return;
@@ -1196,13 +1292,22 @@ void FileIndexStore::upsert(const FileRecordInit& init, bool metadataHydrated, b
         }
 
         auto& refreshed = m_records[existingRecSlot];
+        const uint8_t oldDirClass = refreshed.dirClassFlags;
+        const uint8_t oldDirState = refreshed.dirStateBits;
+        const int32_t oldFolderPrio = refreshed.folderPriority();
+        const uint8_t oldPathTier = refreshed.pathTier();
+        const bool oldTierComputed = refreshed.isTierComputed();
         applyIncrementalTier(refreshed, nameView);
-        if (wasDirectory || refreshed.isDirectory()) {
-            if (isMappedBaselineActive()) {
-                recomputeSubtreeAfterDirectoryChange(init.fileReferenceNumber);
-            } else {
-                recomputeHierarchyMetadata();
-            }
+        const bool subtreeStateChanged =
+            dirFlagChanged ||
+            parentChanged ||
+            oldDirClass != refreshed.dirClassFlags ||
+            oldDirState != refreshed.dirStateBits ||
+            oldFolderPrio != refreshed.folderPriority() ||
+            oldPathTier != refreshed.pathTier() ||
+            oldTierComputed != refreshed.isTierComputed();
+        if (subtreeStateChanged && (wasDirectory || refreshed.isDirectory())) {
+            scheduleSubtreeRecompute(init.fileReferenceNumber);
         }
         return;
     }
@@ -1318,6 +1423,9 @@ bool FileIndexStore::markMetadataDirty(uint64_t frn) noexcept {
 }
 
 bool FileIndexStore::erase(uint64_t frn) {
+    if (m_batchingSubtreeUpdates) {
+        m_deferredSubtreeDirs.erase(frn);
+    }
     const size_t probe = findProbeIndex(frn);
     if (probe != kNoSlotIndex) {
         auto& record = m_records[m_slots[probe]];

@@ -4,7 +4,7 @@
 
 # Tools3000
 
-**Lightweight, native all-in-one desktop productivity suite for Windows**
+**Lightweight, native all-in-one desktop productivity suite for Windows — built with C++20 & Rust (GPUI)**
 
 **English** · [简体中文](docs/i18n/README.zh-CN.md) · [繁體中文](docs/i18n/README.zh-TW.md) · [日本語](docs/i18n/README.ja.md) · [한국어](docs/i18n/README.ko.md) · [Русский](docs/i18n/README.ru.md) · [Português (Brasil)](docs/i18n/README.pt-BR.md) · [Español](docs/i18n/README.es.md)<br />
 [Deutsch](docs/i18n/README.de.md) · [Français](docs/i18n/README.fr.md) · [Polski](docs/i18n/README.pl.md) · [Türkçe](docs/i18n/README.tr.md) · [Tiếng Việt](docs/i18n/README.vi.md) · [Italiano](docs/i18n/README.it.md) · [Bahasa Indonesia](docs/i18n/README.id.md) · [العربية](docs/i18n/README.ar.md)
@@ -193,7 +193,7 @@ Grab the latest release from **[GitHub Releases](https://github.com/yuan27850138
 - **Portable Archive (`Tools3000-vX.Y.Z-win-x64-portable.zip`)** — Extract and run with all config and data kept in the local folder, supporting one-click in-place hot updates inside `Settings -> About`.
 - **Checksums (`SHA256SUMS.txt`)** — SHA-256 verification hashes for every release artifact.
 
-> **System Requirements**: Windows 10 (1809+) / Windows 11 / Windows Server 2019–2025, with native `x64` and `ARM64` source & build support (GitHub Releases currently ships prebuilt `x64` installer and portable packages; ARM64 devices can build natively via the [Developer Guide](docs/DEVELOPER.md) or run the `x64` build directly), requiring built-in Microsoft Edge WebView2 Runtime. The app UI natively supports 8 languages (`zh-CN`, `zh-TW`, `en-US`, `ja-JP`, `ko-KR`, `ru-RU`, `pt-BR`, `es-ES`), automatically following your Windows display language by default.
+> **System Requirements**: Windows 10 (1809+) / Windows 11 / Windows Server 2019–2025, with native `x64` and `ARM64` source & build support (GitHub Releases currently ships prebuilt `x64` installer and portable packages; ARM64 devices can build natively via the [Developer Guide](docs/DEVELOPER.md) or run the `x64` build directly). Built 100% natively in C++20 + Rust (GPUI 0.3.0 / Slint / Direct2D) with **zero Electron and zero WebView2 runtime dependencies**. The app UI natively supports 16 languages (`zh-CN`, `zh-TW`, `en-US`, `ja-JP`, `ko-KR`, `ru-RU`, `pt-BR`, `es-ES`, `de-DE`, `fr-FR`, `pl-PL`, `tr-TR`, `vi-VN`, `it-IT`, `id-ID`, `ar-SA`), automatically following your Windows display language by default.
 
 ### Security Verification & Trust
 
@@ -371,7 +371,7 @@ Full compatibility with install folders and Windows usernames containing Chinese
 Tools3000 stands on the shoulders of remarkable open-source communities and projects:
 
 - **Code Signing**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
-- **Core Open-Source Libraries**: **[FFmpeg](https://ffmpeg.org/)** (with `x264`, `libvpx`, `Opus`, `OpenH264`), **[OpenCV](https://opencv.org/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** & **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)**, **[fmt](https://github.com/fmtlib/fmt)**, **[nlohmann/json](https://github.com/nlohmann/json)**, **[React](https://react.dev/)**, **[Lucide Icons](https://lucide.dev/)**, and **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (full license texts and SBOM ship in every release as `THIRD_PARTY_NOTICES.txt` and `SBOM.spdx.json`).
+- **Core Open-Source Libraries**: **[FFmpeg](https://ffmpeg.org/)** (with `x264`, `libvpx`, `Opus`, `OpenH264`), **[OpenCV](https://opencv.org/)**, **[GPUI](https://www.gpui.rs/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** & **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)**, **[fmt](https://github.com/fmtlib/fmt)**, **[nlohmann/json](https://github.com/nlohmann/json)**, **[Lucide Icons](https://lucide.dev/)**, and **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (full license texts and SBOM ship in every release as `THIRD_PARTY_NOTICES.txt` and `SBOM.spdx.json`).
 - **Open AI Models (Optional On-Demand Downloads)**: **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** (`PP-OCRv6` / `PP-OCRv4`, Apache-2.0) & **[RapidOCR](https://github.com/RapidAI/RapidOCR)** (Apache-2.0) for 16-language UI, 50-language local offline OCR, and **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** (`andraniksargsyan/migan`, MIT) for optional smart inpainting.
 - **Open-Source Inspirations**: **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** (MIT) for interaction ideas behind the resizable dual-pane Quick Switch (`Alt+Tab`).
 
@@ -382,5 +382,5 @@ Tools3000 stands on the shoulders of remarkable open-source communities and proj
 - **Development, Privacy & Security**: Contribution guide in **[CONTRIBUTING.md](.github/CONTRIBUTING.md)**; build & architecture in **[Developer Guide](docs/DEVELOPER.md)**; privacy & network transparency policy in **[PRIVACY.md](docs/PRIVACY.md)**; security policy in **[SECURITY.md](.github/SECURITY.md)**; release history on **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
 - **Code Signing**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
 - **Acceptable Use**: Built-in text editing and image cleanup features are intended solely for legitimate documentation, translation, and demo privacy redaction — never for forging records, chats, financial statements, official documents, or removing third-party copyright watermarks (see **[SECURITY.md](.github/SECURITY.md)**).
-- **License**: Released under the **[GNU GPL v3.0](LICENSE)** (with [Windows / WebView2 Linking Exception](LICENSE-EXCEPTION.md)).
+- **License**: Released under the **[GNU GPL v3.0](LICENSE)** (with [Windows System & Runtime Linking Exception](LICENSE-EXCEPTION.md)).
 - **Copyright**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

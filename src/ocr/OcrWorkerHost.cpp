@@ -101,8 +101,14 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
         return 3;
     }
 
+    MEMORYSTATUSEX memStatus{};
+    memStatus.dwLength = sizeof(memStatus);
+    const uint64_t totalPhysBytes = GlobalMemoryStatusEx(&memStatus) ? memStatus.ullTotalPhys : 0ULL;
+    const bool isRemoteSession = (GetSystemMetrics(SM_REMOTESESSION) != 0);
+    const int adaptiveSoftTrimSec = worker::resolveAdaptiveOcrWorkerSoftTrimSeconds(totalPhysBytes, isRemoteSession);
+
     const worker::OcrWorkerIdleSchedule idleSchedule = worker::computeOcrWorkerIdleSchedule(
-        idleSec, worker::Constants::kDefaultOcrWorkerSoftTrimSeconds);
+        idleSec, adaptiveSoftTrimSec);
     const bool enableSoftTrimStage = idleSchedule.enableSoftTrim;
     const DWORD stage1TimeoutMs = static_cast<DWORD>(idleSchedule.stage1Seconds) * 1000u;
     const DWORD stage2TimeoutMs = static_cast<DWORD>(idleSchedule.stage2Seconds) * 1000u;
@@ -210,6 +216,8 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
             [pipeHandle = pipe.get()](OcrRecognitionStage stage, uint32_t count, const std::string& detail) {
                 worker_proto::writeStageEvent(pipeHandle, stage, count, detail, /*overlapped=*/true);
             });
+        // 主动发送首条心跳帧，确认请求已接管并刷新宿主侧阶段超时计时器
+        worker_proto::writeStageHeartbeat(pipe.get(), "worker_accepted", /*overlapped=*/true);
         try {
             results = DeepOcrEngine::instance().extractText(sharedView, scriptMode);
             stats = DeepOcrEngine::instance().lastRunStats();

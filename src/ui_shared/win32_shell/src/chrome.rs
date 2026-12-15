@@ -12,13 +12,17 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
+use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmIsCompositionEnabled, DwmSetWindowAttribute,
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DONOTROUND, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DWM_WINDOW_CORNER_PREFERENCE,
 };
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+use crate::hardware_probe::{probe_windows_gpu_environment, GpuAdapterClass, RenderFallbackPolicy};
 use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
@@ -36,7 +40,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, SwitchToThisWindow, GWL_EXSTYLE, GWL_STYLE,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, SwitchToThisWindow, GWL_EXSTYLE, GWL_STYLE,
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
     HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SIZE_MINIMIZED, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
@@ -404,6 +408,7 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
             });
         }
         WM_NCDESTROY => {
+            cleanup_dwm_backdrop_cache(hwnd);
             SUBCLASS_STATES.with(|cell| {
                 if let Ok(mut map) = cell.try_borrow_mut() {
                     map.remove(&raw);
@@ -566,8 +571,10 @@ pub fn force_hide_hwnd(hwnd: HWND) {
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return;
     }
+    // 必须使用 ShowWindowAsync 而非同步 ShowWindow，防止在 GPUI/Slint 回调持有 AppCell/Entity
+    // 可变借用期间同步重入 WndProc(WM_ACTIVATE/WM_SHOWWINDOW) 引发 BorrowMutError 静默吞键或卡死。
     unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = ShowWindowAsync(hwnd, SW_HIDE);
     }
 }
 
@@ -673,9 +680,347 @@ pub fn is_ime_composing(hwnd: HWND) -> bool {
     }
 }
 
+/// Windows 11 22H2+ (Build >= 22621) 官方 DWM 系统级表面材质枚举（零 SetWindowCompositionAttribute 拖窗掉帧）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DwmBackdropMode {
+    None,
+    Mica,
+    MicaAlt,
+    Acrylic,
+}
+
+impl DwmBackdropMode {
+    pub fn from_material_id(id: &str) -> Self {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "mica" => Self::Mica,
+            "mica_alt" | "mica-alt" | "micaalt" => Self::MicaAlt,
+            "acrylic" | "frosted" | "glass" => Self::Acrylic,
+            _ => Self::None,
+        }
+    }
+
+    #[inline]
+    pub const fn dwmsbt_value(self) -> u32 {
+        match self {
+            Self::None => 1,    // DWMSBT_NONE
+            Self::Mica => 2,    // DWMSBT_MAINWINDOW
+            Self::Acrylic => 3, // DWMSBT_TRANSIENTWINDOW (Win11 官方满帧系统亚克力)
+            Self::MicaAlt => 4, // DWMSBT_TABBEDWINDOW
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackdropCapabilityReport {
+    pub windows_build: u32,
+    pub dwm_composition_enabled: bool,
+    pub is_software_or_remote: bool,
+    pub supports_win11_backdrop: bool,
+    pub summary_zh: String,
+}
+
+/// 通过 ntdll!RtlGetVersion 读取真实 Windows 内核 Build 号（不受清单虚拟化欺骗，x64 / ARM64 通用）
+pub fn query_windows_build_number() -> u32 {
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(lpVersionInformation: *mut OSVERSIONINFOW) -> i32;
+    }
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    let status = unsafe { RtlGetVersion(&mut info) };
+    if status == 0 {
+        info.dwBuildNumber
+    } else {
+        0
+    }
+}
+
+/// 纯函数：根据主机硬件与系统能力裁决实际生效的 DWM 材质（Win10 / VM / WARP / RDP 自动回退纯色瓷纸）
+#[inline]
+pub const fn resolve_effective_dwm_backdrop(
+    requested: DwmBackdropMode,
+    supports_win11_backdrop: bool,
+) -> DwmBackdropMode {
+    if supports_win11_backdrop {
+        requested
+    } else {
+        DwmBackdropMode::None
+    }
+}
+
+/// 探测本机是否支持 Windows 11 22H2+ 原生硬件 DWM 云母与亚克力合成（结果缓存，O(1) 零抖动）
+pub fn probe_backdrop_capabilities() -> &'static BackdropCapabilityReport {
+    static CAP: OnceLock<BackdropCapabilityReport> = OnceLock::new();
+    CAP.get_or_init(|| {
+        let windows_build = query_windows_build_number();
+        let dwm_composition_enabled = unsafe {
+            DwmIsCompositionEnabled()
+                .map(|b| b.as_bool())
+                .unwrap_or(false)
+        };
+        let gpu = probe_windows_gpu_environment();
+        let is_software_or_remote = gpu.is_remote_session
+            || matches!(gpu.recommended_policy, RenderFallbackPolicy::SoftwareWarp)
+            || matches!(
+                gpu.adapter_class,
+                GpuAdapterClass::SoftwareWarp | GpuAdapterClass::VirtualGpu
+            );
+        let supports_win11_backdrop =
+            windows_build >= 22621 && dwm_composition_enabled && !is_software_or_remote;
+
+        let summary_zh = if supports_win11_backdrop {
+            format!("Windows 11 原生 DWM 硬件材质已就绪 (Build {windows_build})")
+        } else if is_software_or_remote {
+            "当前为虚拟机 / 远程桌面或软渲染环境，半透材质自动平滑降级为纯净瓷纸".to_string()
+        } else if windows_build > 0 && windows_build < 22621 {
+            format!("当前系统 Build {windows_build} 低于 Win11 22H2，云母与亚克力自动平滑降级为纯净瓷纸")
+        } else {
+            "系统桌面窗口合成 (DWM) 未启用，材质自动平滑降级为纯净瓷纸".to_string()
+        };
+
+        BackdropCapabilityReport {
+            windows_build,
+            dwm_composition_enabled,
+            is_software_or_remote,
+            supports_win11_backdrop,
+            summary_zh,
+        }
+    })
+}
+
+/// 单窗口已施加的 DWM 材质与沉浸暗黑态快照（用于每 HWND 精确幂等去重）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DwmBackdropWindowState {
+    dark: bool,
+    mode: DwmBackdropMode,
+}
+
+/// 纯函数输出：本次 DWM 同步所需执行的最小 Win32 属性集合（零冗余调用、零玻璃树重建）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DwmBackdropDiff {
+    pub need_zero_margins: bool,
+    pub need_dark_and_border: bool,
+    pub need_backdrop_attr: bool,
+}
+
+impl DwmBackdropDiff {
+    #[inline]
+    pub const fn is_noop(self) -> bool {
+        !self.need_zero_margins && !self.need_dark_and_border && !self.need_backdrop_attr
+    }
+}
+
+/// 纯函数：比对同一 HWND 的上次与目标 DWM 态，裁决最小增量属性集合
+#[inline]
+pub const fn compute_dwm_backdrop_diff(
+    prev: Option<(bool, DwmBackdropMode)>,
+    next_dark: bool,
+    next_effective: DwmBackdropMode,
+) -> DwmBackdropDiff {
+    match prev {
+        None => DwmBackdropDiff {
+            need_zero_margins: true,
+            need_dark_and_border: true,
+            need_backdrop_attr: true,
+        },
+        Some((prev_dark, prev_mode)) => {
+            let mode_same = matches!(
+                (prev_mode, next_effective),
+                (DwmBackdropMode::None, DwmBackdropMode::None)
+                    | (DwmBackdropMode::Mica, DwmBackdropMode::Mica)
+                    | (DwmBackdropMode::Acrylic, DwmBackdropMode::Acrylic)
+                    | (DwmBackdropMode::MicaAlt, DwmBackdropMode::MicaAlt)
+            );
+            DwmBackdropDiff {
+                need_zero_margins: false,
+                need_dark_and_border: prev_dark != next_dark,
+                need_backdrop_attr: !mode_same,
+            }
+        }
+    }
+}
+
+static DWM_BACKDROP_CACHE: OnceLock<Mutex<HashMap<isize, DwmBackdropWindowState>>> = OnceLock::new();
+
+fn dwm_backdrop_cache() -> &'static Mutex<HashMap<isize, DwmBackdropWindowState>> {
+    DWM_BACKDROP_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 窗口销毁时清理对应 HWND 的 DWM 状态缓存，防止系统复用同一句柄号后误命中旧缓存
+pub fn cleanup_dwm_backdrop_cache(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    if let Ok(mut map) = dwm_backdrop_cache().lock() {
+        map.remove(&(hwnd.0 as isize));
+    }
+}
+
+/// 为任意 GPUI / 原生 Win32 顶层窗口原子施加 Windows 11 官方 DWM 材质与沉浸深浅色同步
+///
+/// 零闪烁核心保障：
+///   - 每个 HWND 独立维护状态缓存，`DwmExtendFrameIntoClientArea({0,0,0,0})` 全生命周期至多调用 1 次；
+///   - `DWMWA_USE_IMMERSIVE_DARK_MODE` / `DWMWA_BORDER_COLOR` 仅在首次或深浅色真正变化时写入；
+///   - `DWMWA_SYSTEMBACKDROP_TYPE` 仅在首次或材质模式真正变化时写入（如纯净瓷纸 <-> 护眼暖纸或切换强调色时 0 次 Win32 DWM 调用）。
+/// 返回值 `true` 表示当前窗口处于真实硬件半透材质态，`false` 表示纯色实底或安全降级态
+pub fn apply_dwm_surface_backdrop(
+    hwnd: HWND,
+    dark: bool,
+    requested: DwmBackdropMode,
+) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return false;
+    }
+    let cap = probe_backdrop_capabilities();
+    let effective = resolve_effective_dwm_backdrop(requested, cap.supports_win11_backdrop);
+    let raw = hwnd.0 as isize;
+
+    let prev = dwm_backdrop_cache()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&raw).copied());
+    let diff = compute_dwm_backdrop_diff(prev.map(|s| (s.dark, s.mode)), dark, effective);
+    if diff.is_noop() {
+        return cap.windows_build >= 22621 && effective != DwmBackdropMode::None;
+    }
+
+    let mut translucent_ok = cap.windows_build >= 22621 && effective != DwmBackdropMode::None;
+
+    unsafe {
+        // 1. 仅在首次或深浅色变化时同步沉浸暗色模式与中性描边色（避免无谓重绘非客户区）
+        if diff.need_dark_and_border {
+            let dark_val: i32 = if dark { 1 } else { 0 };
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark_val as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+
+            let border_color: COLORREF = if dark {
+                COLORREF(0x0038_2E2B)
+            } else {
+                COLORREF(0x00DF_D7D4)
+            };
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border_color as *const COLORREF).cast(),
+                std::mem::size_of::<COLORREF>() as u32,
+            );
+        }
+
+        // 2. Win11 22H2+ (Build >= 22621) 通过 DWMWA_SYSTEMBACKDROP_TYPE (38) 增量切换硬件材质：
+        //    - MARGINS 全 0 仅在窗口首次初始化时设置一次，杜绝重复 DwmExtendFrameIntoClientArea 引发的玻璃树重建闪屏；
+        //    - 严禁调用 DwmExtendFrameIntoClientArea(-1) 以免系统强调色标题栏与原生按钮重绘叠影。
+        const DWMWA_SYSTEMBACKDROP_TYPE_ATTR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+        if cap.windows_build >= 22621 {
+            if diff.need_zero_margins {
+                let zero_margins = MARGINS {
+                    cxLeftWidth: 0,
+                    cxRightWidth: 0,
+                    cyTopHeight: 0,
+                    cyBottomHeight: 0,
+                };
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &zero_margins);
+            }
+            if diff.need_backdrop_attr {
+                let val = effective.dwmsbt_value();
+                let ok = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE_ATTR,
+                    (&val as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                )
+                .is_ok();
+                translucent_ok = effective != DwmBackdropMode::None && ok;
+            }
+        }
+    }
+
+    if let Ok(mut map) = dwm_backdrop_cache().lock() {
+        // 顺手清理已失效的旧句柄，避免长驻进程字典缓慢增长
+        if map.len() > 32 {
+            map.retain(|&k, _| unsafe { IsWindow(HWND(k as *mut _)).as_bool() });
+        }
+        map.insert(
+            raw,
+            DwmBackdropWindowState {
+                dark,
+                mode: effective,
+            },
+        );
+    }
+
+    translucent_ok
+}
+
+/// 为无标题栏悬浮弹窗（托盘右键菜单 / 超级面板）应用 Win11 硬件圆角与官方 5 档 DWM 材质
+///
+/// 相比标准窗口：
+/// - GPUI 创建 `WindowKind::PopUp` 时将 `DWMWA_BORDER_COLOR` 置为 `NONE` 且未设置硬件圆角偏好；
+/// - Win11 (Build >= 22000) 下首次接入时主动启用 `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND`，
+///   确保 Mica / MicaAlt / Acrylic 硬件玻璃与原生系统阴影被精准裁切在 8px 硬件圆角内，彻底杜绝直角玻璃溢出；
+/// - 随后复用 `apply_dwm_surface_backdrop` 享受 100% 相同的每 HWND 差分幂等缓存（零重复 Win32 调用、零闪烁）。
+pub fn apply_dwm_popup_surface_backdrop(
+    hwnd: HWND,
+    dark: bool,
+    requested: DwmBackdropMode,
+) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return false;
+    }
+
+    let cap = probe_backdrop_capabilities();
+    let raw = hwnd.0 as isize;
+    let first_seen = dwm_backdrop_cache()
+        .lock()
+        .ok()
+        .map(|map| !map.contains_key(&raw))
+        .unwrap_or(true);
+
+    if first_seen && cap.windows_build >= 22000 {
+        unsafe {
+            let pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+        }
+    }
+
+    apply_dwm_surface_backdrop(hwnd, dark, requested)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dwm_backdrop_resolution_gracefully_degrades_on_unsupported_hosts() {
+        assert_eq!(DwmBackdropMode::from_material_id("mica"), DwmBackdropMode::Mica);
+        assert_eq!(DwmBackdropMode::from_material_id("mica_alt"), DwmBackdropMode::MicaAlt);
+        assert_eq!(DwmBackdropMode::from_material_id("acrylic"), DwmBackdropMode::Acrylic);
+        assert_eq!(DwmBackdropMode::from_material_id("solid"), DwmBackdropMode::None);
+        assert_eq!(DwmBackdropMode::from_material_id("warm"), DwmBackdropMode::None);
+
+        assert_eq!(DwmBackdropMode::None.dwmsbt_value(), 1);
+        assert_eq!(DwmBackdropMode::Mica.dwmsbt_value(), 2);
+        assert_eq!(DwmBackdropMode::Acrylic.dwmsbt_value(), 3);
+        assert_eq!(DwmBackdropMode::MicaAlt.dwmsbt_value(), 4);
+
+        assert_eq!(resolve_effective_dwm_backdrop(DwmBackdropMode::Mica, true), DwmBackdropMode::Mica);
+        assert_eq!(resolve_effective_dwm_backdrop(DwmBackdropMode::Acrylic, true), DwmBackdropMode::Acrylic);
+        assert_eq!(resolve_effective_dwm_backdrop(DwmBackdropMode::Mica, false), DwmBackdropMode::None);
+        assert_eq!(resolve_effective_dwm_backdrop(DwmBackdropMode::MicaAlt, false), DwmBackdropMode::None);
+        assert_eq!(resolve_effective_dwm_backdrop(DwmBackdropMode::Acrylic, false), DwmBackdropMode::None);
+    }
 
     #[test]
     fn frameless_resizable_window_always_retains_ws_thickframe_for_8way_resize_and_aero_snap() {
@@ -690,6 +1035,36 @@ mod tests {
         let popup = compute_frameless_style_bits(stripped, true, false);
         assert_eq!(popup & (WS_THICKFRAME.0 as isize), 0);
         assert_ne!(popup & (WS_POPUP.0 as isize), 0);
+    }
+
+    #[test]
+    fn dwm_backdrop_diff_suppresses_redundant_calls_and_only_mutates_changed_attrs() {
+        // 首次初始化：margins + dark + backdrop 三项全置位
+        let first = compute_dwm_backdrop_diff(None, false, DwmBackdropMode::Mica);
+        assert!(first.need_zero_margins);
+        assert!(first.need_dark_and_border);
+        assert!(first.need_backdrop_attr);
+        assert!(!first.is_noop());
+
+        // 同态重入（例如切换强调色 / 重复 IPC 回声）：零次 Win32 调用
+        let same = compute_dwm_backdrop_diff(Some((false, DwmBackdropMode::Mica)), false, DwmBackdropMode::Mica);
+        assert!(same.is_noop());
+
+        // 纯净瓷纸 <-> 护眼暖纸（均为 DwmBackdropMode::None）：零次 Win32 调用
+        let solid_warm = compute_dwm_backdrop_diff(Some((false, DwmBackdropMode::None)), false, DwmBackdropMode::None);
+        assert!(solid_warm.is_noop());
+
+        // 仅切材质（云母 -> 亚克力）：不触碰 margins 与 dark/border，只更新 backdrop 属性
+        let mat_only = compute_dwm_backdrop_diff(Some((false, DwmBackdropMode::Mica)), false, DwmBackdropMode::Acrylic);
+        assert!(!mat_only.need_zero_margins);
+        assert!(!mat_only.need_dark_and_border);
+        assert!(mat_only.need_backdrop_attr);
+
+        // 仅切深浅色：不触碰 margins 与 backdrop，只更新 dark/border
+        let dark_only = compute_dwm_backdrop_diff(Some((false, DwmBackdropMode::Mica)), true, DwmBackdropMode::Mica);
+        assert!(!dark_only.need_zero_margins);
+        assert!(dark_only.need_dark_and_border);
+        assert!(!dark_only.need_backdrop_attr);
     }
 
     #[test]

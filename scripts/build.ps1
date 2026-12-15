@@ -16,10 +16,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$UIDir = Join-Path $ProjectRoot "ui"
-if ($Package -and $SkipUI) {
-    throw "-Package 不能与 -SkipUI 同时使用；发布包必须包含本次构建生成的前端。"
-}
 $Arm64Toolchain = $null
 if ($Arch -eq 'arm64' -or $All) {
     $Arm64Toolchain = & (Join-Path $PSScriptRoot 'Get-Arm64Toolchain.ps1')
@@ -31,14 +27,6 @@ if (-not (Test-Path -LiteralPath $VersionFile)) {
 $Version = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$') {
     throw "VERSION 必须是合规 SemVer（例如 1.2.3 或 1.7.0-beta.1），当前值: $Version"
-}
-$RestoreWebView2Script = Join-Path $ProjectRoot "scripts\restore-webview2.ps1"
-if (-not (Test-Path -LiteralPath $RestoreWebView2Script -PathType Leaf)) {
-    throw "缺少 WebView2 SDK 恢复脚本: $RestoreWebView2Script"
-}
-$WebView2Sdk = & $RestoreWebView2Script -ProjectRoot $ProjectRoot
-if (-not $WebView2Sdk -or -not (Test-Path -LiteralPath $WebView2Sdk.TargetDirectory)) {
-    throw "WebView2 SDK 恢复后仍不可用。"
 }
 $VcpkgManifest = Get-Content -LiteralPath (Join-Path $ProjectRoot "vcpkg.json") -Raw |
     ConvertFrom-Json
@@ -229,6 +217,21 @@ function Invoke-BuildArch {
 
     Write-Host "[OK] 构建完成: $TargetArch / $BuildConfig" -ForegroundColor Green
 
+    $BuiltBinDir = Join-Path $BuildDir "bin\$BuildConfig"
+    if (-not (Test-Path -LiteralPath $BuiltBinDir)) {
+        $BuiltBinDir = Join-Path $BuildDir "bin"
+    }
+    $RustTargetTriple = if ($TargetArch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+    $GpuiReleaseCandidates = @(
+        (Join-Path $ProjectRoot "src\ui_gpui\target\$RustTargetTriple\release\Tools3000_GpuiHost.exe"),
+        (Join-Path $ProjectRoot "src\ui_gpui\target\release\Tools3000_GpuiHost.exe")
+    )
+    $GpuiReleaseExe = $GpuiReleaseCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if ($GpuiReleaseExe) {
+        Copy-Item -LiteralPath $GpuiReleaseExe -Destination (Join-Path $BuiltBinDir "Tools3000_GpuiHost.exe") -Force
+        Write-Host "[OK] 已同步 GPUI 0.3.0 原生宿主至输出目录: $BuiltBinDir\Tools3000_GpuiHost.exe" -ForegroundColor Cyan
+    }
+
     $BuiltExe = Join-Path $BuildDir "bin\$BuildConfig\Tools3000.exe"
     if (-not (Test-Path -LiteralPath $BuiltExe)) {
         $BuiltExe = Join-Path $BuildDir "bin\Tools3000.exe"
@@ -295,12 +298,18 @@ function Invoke-BuildArch {
         New-Item -ItemType Directory -Path $PackageDir | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $PackageDir "plugins") | Out-Null
 
-        foreach ($requiredBinary in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000Core.dll")) {
+        foreach ($requiredBinary in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000Core.dll", "Tools3000_GpuiHost.exe")) {
             $sourceBinary = Join-Path $OutDir $requiredBinary
             if (-not (Test-Path -LiteralPath $sourceBinary)) {
                 Write-Error-Exit "打包缺少必需文件: $sourceBinary"
             }
             Copy-Item -LiteralPath $sourceBinary -Destination $PackageDir -Force
+        }
+        foreach ($optionalHost in @("Tools3000_WindowKit.exe", "Tools3000_Picasa_Viewer.exe")) {
+            $optSource = Join-Path $OutDir $optionalHost
+            if (Test-Path -LiteralPath $optSource -PathType Leaf) {
+                Copy-Item -LiteralPath $optSource -Destination $PackageDir -Force
+            }
         }
         Get-ChildItem -LiteralPath $OutDir -Filter "*.dll" -File | Where-Object {
             $_.Name -notlike "gtest*.dll" -and $_.Name -notlike "gmock*.dll"
@@ -372,12 +381,6 @@ function Invoke-BuildArch {
         Get-ChildItem -LiteralPath $VcCrtDir -Filter '*.dll' -File |
             Copy-Item -Destination $PackageDir -Force
 
-        $UIDist = Join-Path $UIDir "dist"
-        if (-not (Test-Path -LiteralPath (Join-Path $UIDist "index.html"))) {
-            Write-Error-Exit "打包缺少本次生成的 UI: $UIDist\index.html"
-        }
-        Copy-Item -LiteralPath $UIDist -Destination (Join-Path $PackageDir "ui") -Recurse -Force
-
         $ResourceSource = Join-Path $ProjectRoot "resources"
         $ResourceTarget = Join-Path $PackageDir "resources"
         New-Item -ItemType Directory -Path $ResourceTarget | Out-Null
@@ -391,6 +394,13 @@ function Invoke-BuildArch {
         if (Test-Path -LiteralPath $ResourceScripts) {
             Copy-Item -LiteralPath $ResourceScripts -Destination $ResourceTarget -Recurse -Force
         }
+        $FontSource = Join-Path $ResourceSource "fonts\noto-sans-sc-500.woff2"
+        if (-not (Test-Path -LiteralPath $FontSource -PathType Leaf)) {
+            Write-Error-Exit "打包缺少必需字体资源: $FontSource"
+        }
+        $FontTargetDir = Join-Path $ResourceTarget "fonts"
+        New-Item -ItemType Directory -Path $FontTargetDir -Force | Out-Null
+        Copy-Item -LiteralPath $FontSource -Destination (Join-Path $FontTargetDir "noto-sans-sc-500.woff2") -Force
 
         if (Test-Path (Join-Path $ProjectRoot "LICENSE")) {
             Copy-Item (Join-Path $ProjectRoot "LICENSE") $PackageDir -Force
@@ -404,7 +414,6 @@ function Invoke-BuildArch {
             & pwsh -NoProfile -File $NoticeScript `
                 -VcpkgInstalledDir $InstalledVcpkgDir `
                 -Triplet "$TargetArch-windows" `
-                -UiDir $UIDir `
                 -OutputDirectory $PackageDir `
                 -ProjectVersion $Version
             if ($LASTEXITCODE -ne 0) {
@@ -412,7 +421,8 @@ function Invoke-BuildArch {
             }
         }
         $RequiredPackageArtifacts = @(
-            "Tools3000.exe", "Tools3000_Service.exe", "Tools3000Core.dll", "ui\index.html",
+            "Tools3000.exe", "Tools3000_Service.exe", "Tools3000Core.dll", "Tools3000_GpuiHost.exe",
+            "resources\fonts\noto-sans-sc-500.woff2",
             "plugins\Plugin_Gesture.dll", "plugins\Plugin_Gesture.plugin.json",
             "plugins\Plugin_Capture.dll", "plugins\Plugin_Capture.plugin.json",
             "plugins\Plugin_Keycast.dll", "plugins\Plugin_Keycast.plugin.json",
@@ -434,34 +444,22 @@ function Invoke-BuildArch {
     }
 }
 
-if (-not $SkipUI) {
-    Write-Step "构建前端 UI (Vite)"
-    Push-Location $UIDir
-    try {
-        if ($Package -or -not (Test-Path -LiteralPath (Join-Path $UIDir "node_modules"))) {
-            npm ci --prefer-offline --no-audit --no-fund
-            if ($LASTEXITCODE -ne 0) {
-                Write-Error-Exit "npm ci 失败"
-            }
-        }
-        if ($Package) {
-            Write-Step "执行前端发布质量门禁 (lint & test)..."
-            foreach ($Command in @("lint", "test")) {
-                npm run $Command
-                if ($LASTEXITCODE -ne 0) {
-                    Write-Error-Exit "前端质量门禁失败: npm run $Command"
-                }
-            }
-            npm run build:bundle
-        } else {
-            npm run build
-        }
+$ChangelogGenScript = Join-Path $ProjectRoot "scripts\generate-changelog-bundle.mjs"
+if ((Test-Path -LiteralPath $ChangelogGenScript -PathType Leaf) -and (Get-Command "node" -ErrorAction SilentlyContinue)) {
+    Write-Step "同步离线更新日志分块 (resources/generated/changelogData.json)"
+    & node $ChangelogGenScript
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error-Exit "生成离线更新日志分块失败"
+    }
+}
+if ($Package) {
+    $StaticGatesScript = Join-Path $ProjectRoot "scripts\gates\run-static-gates.mjs"
+    if (Test-Path -LiteralPath $StaticGatesScript -PathType Leaf) {
+        Write-Step "执行仓库级静态质量门禁..."
+        & node $StaticGatesScript
         if ($LASTEXITCODE -ne 0) {
-            Write-Error-Exit "UI 构建失败"
+            Write-Error-Exit "仓库级静态质量门禁未通过"
         }
-        Write-Host "[OK] UI 构建与门禁完成" -ForegroundColor Green
-    } finally {
-        Pop-Location
     }
 }
 

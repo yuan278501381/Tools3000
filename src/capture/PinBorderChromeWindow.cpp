@@ -276,6 +276,99 @@ HWND PinBorderChromeWindow::resolveInsertAfter(HWND ownerHwnd, HWND activeMenuRo
     return HWND_TOPMOST;
 }
 
+HWND PinBorderChromeWindow::resolveInsertAfterInPinPool(
+    HWND ownerHwnd,
+    HWND lowestPinHwnd,
+    HWND activeMenuRootHwnd) noexcept {
+    HWND anchor = isWindowTopmost(ownerHwnd) ? ownerHwnd : nullptr;
+    if (isWindowTopmost(lowestPinHwnd)) {
+        if (!anchor || isWindowAbove(anchor, lowestPinHwnd)) {
+            anchor = lowestPinHwnd;
+        }
+    }
+    return resolveInsertAfter(anchor ? anchor : ownerHwnd, activeMenuRootHwnd);
+}
+
+void PinBorderChromeWindow::setLowestPinAnchor(HWND lowestPinHwnd) noexcept {
+    m_lowestPinAnchorHwnd = lowestPinHwnd;
+}
+
+HWND PinBorderChromeWindow::resolveEffectivePoolAnchor(HWND ownerHwnd) const noexcept {
+    std::vector<HWND> candidates;
+    candidates.reserve(m_entries.size() + 2);
+    auto pushUnique = [&](HWND h) {
+        if (!h || !IsWindow(h) || !IsWindowVisible(h) || !isWindowTopmost(h)) return;
+        for (HWND existing : candidates) {
+            if (existing == h) return;
+        }
+        candidates.push_back(h);
+    };
+    pushUnique(ownerHwnd);
+    pushUnique(m_lowestPinAnchorHwnd);
+    for (const auto& [h, entry] : m_entries) {
+        if (entry.visible) {
+            pushUnique(h);
+        }
+    }
+    if (candidates.empty()) return ownerHwnd;
+    if (candidates.size() == 1) return candidates[0];
+
+    // 单次遍历 TOPMOST 帯，定位 Win32 真实 Z-Order 中最靠底部的贴图窗口（最后一个命中的候选）
+    HWND lowest = nullptr;
+    int guard = 0;
+    for (HWND cur = GetTopWindow(nullptr); cur && guard++ < 512; cur = GetWindow(cur, GW_HWNDNEXT)) {
+        if (!isWindowTopmost(cur)) break;
+        for (HWND cand : candidates) {
+            if (cur == cand) {
+                lowest = cur;
+                break;
+            }
+        }
+    }
+    return lowest ? lowest : ownerHwnd;
+}
+
+void PinBorderChromeWindow::syncAllChromeZOrder(HWND lowestPinHwnd) noexcept {
+    m_lowestPinAnchorHwnd = lowestPinHwnd;
+    if (m_suspendedForCapture || m_entries.empty()) {
+        return;
+    }
+    const HWND activeMenuRoot = PinContextMenu::instance().activeRootHwnd();
+    const HWND poolAnchor = resolveEffectivePoolAnchor(lowestPinHwnd);
+    const UINT swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+
+    int visibleSlotCount = 0;
+    for (const auto& [ownerHwnd, entry] : m_entries) {
+        if (!entry.visible || !ownerHwnd || !IsWindow(ownerHwnd) || !IsWindowVisible(ownerHwnd)) continue;
+        visibleSlotCount += entry.usingRoundedRing ? 1 : 4;
+    }
+    if (visibleSlotCount <= 0) return;
+
+    HDWP hdwp = BeginDeferWindowPos(visibleSlotCount);
+    for (auto& [ownerHwnd, entry] : m_entries) {
+        if (!entry.visible || !ownerHwnd || !IsWindow(ownerHwnd) || !IsWindowVisible(ownerHwnd)) continue;
+        const HWND insertAfter = resolveInsertAfterInPinPool(ownerHwnd, poolAnchor, activeMenuRoot);
+        auto placeSlot = [&](HWND chromeHwnd) {
+            if (!chromeHwnd || !IsWindow(chromeHwnd)) return;
+            if (hdwp) {
+                hdwp = DeferWindowPos(hdwp, chromeHwnd, insertAfter, 0, 0, 0, 0, swpFlags);
+            } else {
+                SetWindowPos(chromeHwnd, insertAfter, 0, 0, 0, 0, swpFlags);
+            }
+        };
+        if (entry.usingRoundedRing) {
+            placeSlot(entry.roundedRing.hwnd);
+        } else {
+            for (const auto& slot : entry.strips) {
+                placeSlot(slot.hwnd);
+            }
+        }
+    }
+    if (hdwp) {
+        EndDeferWindowPos(hdwp);
+    }
+}
+
 bool PinBorderChromeWindow::ensureClassRegistered() noexcept {
     if (s_classRegistered) return true;
     HINSTANCE hInst = currentModuleInstance();
@@ -536,7 +629,9 @@ void PinBorderChromeWindow::presentSlot(LayerSlot& slot, HWND ownerHwnd, const R
     releaseLayerSurface(slot);
 
     if (!m_suspendedForCapture) {
-        const HWND insertAfter = resolveInsertAfter(ownerHwnd, PinContextMenu::instance().activeRootHwnd());
+        const HWND poolAnchor = resolveEffectivePoolAnchor(ownerHwnd);
+        const HWND insertAfter = resolveInsertAfterInPinPool(
+            ownerHwnd, poolAnchor, PinContextMenu::instance().activeRootHwnd());
         SetWindowPos(slot.hwnd, insertAfter,
                      screenRect.left, screenRect.top, presentW, presentH,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -611,7 +706,12 @@ void PinBorderChromeWindow::renderRoundedRingMode(PinChromeEntry& entry, const P
 void PinBorderChromeWindow::showOrUpdate(const PinBorderChromeRequest& req) {
     pruneDeadOwners();
 
+    const bool hasAnyVisibleEffect =
+        (req.strokeWidthPx > 0.05f && req.color.a > 0.002f) ||
+        (req.glowIntensity > 0.002f && req.color.a > 0.002f) ||
+        (req.shadowIntensity > 0.002f);
     if (!req.ownerHwnd || !IsWindow(req.ownerHwnd) || !IsWindowVisible(req.ownerHwnd) ||
+        !hasAnyVisibleEffect ||
         req.pinScreenRect.right <= req.pinScreenRect.left ||
         req.pinScreenRect.bottom <= req.pinScreenRect.top) {
         hideIfOwnedBy(req.ownerHwnd);
@@ -700,7 +800,9 @@ void PinBorderChromeWindow::syncOwnerPosition(HWND ownerHwnd, const RECT& pinScr
     }
 
     entry.pinScreenRect = pinScreenRect;
-    const HWND insertAfter = resolveInsertAfter(ownerHwnd, PinContextMenu::instance().activeRootHwnd());
+    const HWND poolAnchor = resolveEffectivePoolAnchor(ownerHwnd);
+    const HWND insertAfter = resolveInsertAfterInPinPool(
+        ownerHwnd, poolAnchor, PinContextMenu::instance().activeRootHwnd());
     const UINT swpFlags = SWP_NOSIZE | SWP_NOACTIVATE | (m_suspendedForCapture ? 0u : SWP_SHOWWINDOW);
     if (entry.usingRoundedRing) {
         if (entry.roundedRing.hwnd && IsWindow(entry.roundedRing.hwnd)) {
@@ -824,11 +926,12 @@ void PinBorderChromeWindow::resumeAfterCapture() noexcept {
     }
     m_suspendedForCapture = false;
     const HWND activeMenuRoot = PinContextMenu::instance().activeRootHwnd();
+    const HWND poolAnchor = resolveEffectivePoolAnchor(m_lowestPinAnchorHwnd);
     for (auto& [ownerHwnd, entry] : m_entries) {
         if (!entry.visible || !ownerHwnd || !IsWindow(ownerHwnd) || !IsWindowVisible(ownerHwnd)) {
             continue;
         }
-        const HWND insertAfter = resolveInsertAfter(ownerHwnd, activeMenuRoot);
+        const HWND insertAfter = resolveInsertAfterInPinPool(ownerHwnd, poolAnchor, activeMenuRoot);
         if (entry.usingRoundedRing) {
             if (entry.roundedRing.hwnd && IsWindow(entry.roundedRing.hwnd)) {
                 SetWindowPos(entry.roundedRing.hwnd, insertAfter, 0, 0, 0, 0,

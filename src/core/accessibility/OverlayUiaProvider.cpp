@@ -49,35 +49,55 @@ HRESULT setBoundingRectangle(VARIANT* result, HWND hwnd) {
 }
 
 void retainProvider(HWND hwnd, IRawElementProviderSimple* provider) noexcept {
+    if (!provider) return;
     IRawElementProviderSimple* old = nullptr;
-    {
-        std::lock_guard lock(g_providerMutex);
-        if (const auto it = g_liveProviders.find(hwnd); it != g_liveProviders.end()) {
-            old = it->second;
-            it->second = provider;
-        } else {
-            g_liveProviders.emplace(hwnd, provider);
+    try {
+        {
+            std::lock_guard lock(g_providerMutex);
+            if (const auto it = g_liveProviders.find(hwnd); it != g_liveProviders.end()) {
+                old = it->second;
+                it->second = provider;
+            } else {
+                g_liveProviders.emplace(hwnd, provider);
+            }
+            provider->AddRef();
         }
-        provider->AddRef();
-    }
-    if (old) {
-        UiaDisconnectProvider(old);
-        old->Release();
+        if (old) {
+            UiaDisconnectProvider(old);
+            old->Release();
+        }
+    } catch (...) {
+        if (old) {
+            try {
+                UiaDisconnectProvider(old);
+                old->Release();
+            } catch (...) {
+            }
+        }
     }
 }
 
 void disconnectProvider(HWND hwnd) noexcept {
     IRawElementProviderSimple* provider = nullptr;
-    {
-        std::lock_guard lock(g_providerMutex);
-        if (const auto it = g_liveProviders.find(hwnd); it != g_liveProviders.end()) {
-            provider = it->second;
-            g_liveProviders.erase(it);
+    try {
+        {
+            std::lock_guard lock(g_providerMutex);
+            if (const auto it = g_liveProviders.find(hwnd); it != g_liveProviders.end()) {
+                provider = it->second;
+                g_liveProviders.erase(it);
+            }
         }
-    }
-    if (provider) {
-        UiaDisconnectProvider(provider);
-        provider->Release();
+        if (provider) {
+            UiaDisconnectProvider(provider);
+            provider->Release();
+        }
+    } catch (...) {
+        if (provider) {
+            try {
+                provider->Release();
+            } catch (...) {
+            }
+        }
     }
 }
 
@@ -400,43 +420,77 @@ HRESULT ActionRootProvider::ElementProviderFromPoint(double x,double y,IRawEleme
 LRESULT respondToOverlayUiaGetObject(HWND hwnd, WPARAM wParam, LPARAM lParam,
                                      const OverlayUiaSemantics& semantics) noexcept {
     if (!hwnd || lParam != UiaRootObjectId) return 0;
-    auto* provider = new (std::nothrow) OverlayUiaProvider(hwnd, semantics);
-    if (!provider) return 0;
-    retainProvider(hwnd, static_cast<IRawElementProviderSimple*>(provider));
-    const LRESULT result = UiaReturnRawElementProvider(hwnd, wParam, lParam,
-        static_cast<IRawElementProviderSimple*>(provider));
-    provider->Release();
-    return result;
+    OverlayUiaProvider* provider = nullptr;
+    try {
+        provider = new (std::nothrow) OverlayUiaProvider(hwnd, semantics);
+        if (!provider) return 0;
+        retainProvider(hwnd, static_cast<IRawElementProviderSimple*>(provider));
+        const LRESULT result = UiaReturnRawElementProvider(hwnd, wParam, lParam,
+            static_cast<IRawElementProviderSimple*>(provider));
+        provider->Release();
+        return result;
+    } catch (...) {
+        if (provider) {
+            try {
+                provider->Release();
+            } catch (...) {
+            }
+        }
+        return 0;
+    }
 }
 
 LRESULT respondToOverlayUiaGetObject(HWND hwnd, WPARAM wParam, LPARAM lParam,
                                      const OverlayUiaSemantics& semantics,
                                      std::vector<OverlayUiaAction> actions) noexcept {
-    if (actions.empty()) return respondToOverlayUiaGetObject(hwnd, wParam, lParam, semantics);
-    if (!hwnd || lParam != UiaRootObjectId) return 0;
-    auto* provider = new (std::nothrow) ActionRootProvider(hwnd, semantics, std::move(actions));
-    if (!provider) return 0;
-    retainProvider(hwnd, static_cast<IRawElementProviderSimple*>(provider));
-    const LRESULT result = UiaReturnRawElementProvider(hwnd, wParam, lParam,
-        static_cast<IRawElementProviderSimple*>(provider));
-    provider->Release();
-    return result;
+    try {
+        if (actions.empty()) return respondToOverlayUiaGetObject(hwnd, wParam, lParam, semantics);
+        if (!hwnd || lParam != UiaRootObjectId) return 0;
+        ActionRootProvider* provider = new (std::nothrow) ActionRootProvider(hwnd, semantics, std::move(actions));
+        if (!provider) return 0;
+        retainProvider(hwnd, static_cast<IRawElementProviderSimple*>(provider));
+        LRESULT result = 0;
+        try {
+            result = UiaReturnRawElementProvider(hwnd, wParam, lParam,
+                static_cast<IRawElementProviderSimple*>(provider));
+        } catch (...) {
+            result = 0;
+        }
+        provider->Release();
+        return result;
+    } catch (...) {
+        return 0;
+    }
 }
 
 void announceOverlayUia(HWND hwnd, const OverlayUiaSemantics& semantics,
                         std::wstring_view text) noexcept {
     if (!hwnd || !IsWindow(hwnd)) return;
-    SetWindowTextW(hwnd, std::wstring(text).c_str());
-    auto* provider = new (std::nothrow) OverlayUiaProvider(hwnd, semantics);
-    if (!provider) return;
-    // UIA's live-region event is supported by all target builds; unlike focus
-    // events, it announces the status without activating a click-through HWND.
-    UiaRaiseAutomationEvent(provider, UIA_LiveRegionChangedEventId);
-    provider->Release();
+    OverlayUiaProvider* provider = nullptr;
+    try {
+        const std::wstring announcement(text);
+        SetWindowTextW(hwnd, announcement.c_str());
+        provider = new (std::nothrow) OverlayUiaProvider(hwnd, semantics);
+        if (!provider) return;
+        // UIA's live-region event is supported by all target builds; unlike focus
+        // events, it announces the status without activating a click-through HWND.
+        UiaRaiseAutomationEvent(provider, UIA_LiveRegionChangedEventId);
+        provider->Release();
+    } catch (...) {
+        if (provider) {
+            try {
+                provider->Release();
+            } catch (...) {
+            }
+        }
+    }
 }
 
 void disconnectOverlayUiaProvider(HWND hwnd) noexcept {
-    disconnectProvider(hwnd);
+    try {
+        disconnectProvider(hwnd);
+    } catch (...) {
+    }
 }
 
 }  // namespace tools3000::core::accessibility

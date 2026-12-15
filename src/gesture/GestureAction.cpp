@@ -19,6 +19,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <format>
 #include <mutex>
@@ -818,17 +819,168 @@ std::string normalizeRunProgramMode(std::string_view mode) {
     return "always_new";
 }
 
+bool hasNonWhitespaceText(std::string_view text) noexcept {
+    for (unsigned char ch : text) {
+        if (!std::isspace(ch)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string trimAndLowerAscii(std::string_view text) {
+    size_t start = 0;
+    size_t end = text.size();
+    while (start < end && std::isspace(static_cast<unsigned char>(text[start]))) {
+        ++start;
+    }
+    while (end > start && std::isspace(static_cast<unsigned char>(text[end - 1]))) {
+        --end;
+    }
+    std::string out;
+    out.reserve(end - start);
+    for (size_t i = start; i < end; ++i) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(text[i]))));
+    }
+    return out;
+}
+
+std::string localizeGestureActionText(std::string_view zhCn, std::string_view zhTw, std::string_view en) {
+    const auto lang = tools3000::core::UiI18n::getEffectiveLanguage();
+    if (lang == tools3000::core::UiLanguage::ZhCN) {
+        return std::string(zhCn);
+    }
+    if (lang == tools3000::core::UiLanguage::ZhTW) {
+        std::string translated = tools3000::core::UiI18n::trUtf8(zhCn, en);
+        return (translated == en) ? std::string(zhTw) : translated;
+    }
+    return tools3000::core::UiI18n::trUtf8(zhCn, en);
+}
+
+bool tryParseActionTypeString(std::string_view raw, ActionType& outType) {
+    const std::string token = trimAndLowerAscii(raw);
+    if (token == "none" || token == "disabled" || token == "noop" || token == "no_action") {
+        outType = ActionType::None;
+        return true;
+    }
+    if (token == "sendkeys" || token == "send_keys" || token == "keys") {
+        outType = ActionType::SendKeys;
+        return true;
+    }
+    if (token == "luascript" || token == "lua_script" || token == "lua") {
+        outType = ActionType::LuaScript;
+        return true;
+    }
+    if (token == "builtincommand" || token == "builtin_command" || token == "builtin") {
+        outType = ActionType::BuiltinCommand;
+        return true;
+    }
+    if (token == "runprogram" || token == "run_program" || token == "program") {
+        outType = ActionType::RunProgram;
+        return true;
+    }
+    if (token == "shellcommand" || token == "shell_command" || token == "shell") {
+        outType = ActionType::ShellCommand;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
+
+// ── 动作校验与默认本地化名称辅助 ────────────────────────────────────────────
+
+bool gestureActionIsValid(const GestureAction& action) noexcept {
+    switch (action.type) {
+        case ActionType::None:
+            // 无动作 / 禁用此手势：无需快捷键、脚本或程序路径
+            return true;
+        case ActionType::SendKeys:
+            return action.keyStroke.virtualKey != 0;
+        case ActionType::LuaScript:
+            return hasNonWhitespaceText(action.luaScript);
+        case ActionType::BuiltinCommand:
+            return isValidBuiltinCommandValue(static_cast<int>(action.builtinCmd));
+        case ActionType::RunProgram:
+            return hasNonWhitespaceText(action.programPath);
+        case ActionType::ShellCommand:
+            // shellCommand 留空时允许直接打开目标终端
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool GestureAction::isValid() const noexcept {
+    return gestureActionIsValid(*this);
+}
+
+std::string gestureActionDefaultName(ActionType type) {
+    switch (type) {
+        case ActionType::None:
+            return localizeGestureActionText("禁用此手势", "停用此手勢", "Disable Gesture");
+        case ActionType::SendKeys:
+            return localizeGestureActionText("发送快捷键", "傳送快捷鍵", "Send Shortcut");
+        case ActionType::LuaScript:
+            return localizeGestureActionText("运行 Lua 脚本", "執行 Lua 腳本", "Run Lua Script");
+        case ActionType::BuiltinCommand:
+            return localizeGestureActionText("内置命令", "內建命令", "Builtin Command");
+        case ActionType::RunProgram:
+            return localizeGestureActionText("运行程序", "執行程式", "Run Program");
+        case ActionType::ShellCommand:
+            return localizeGestureActionText("运行命令", "執行命令", "Run Command");
+        default:
+            return {};
+    }
+}
+
+std::string gestureActionDefaultDescription(ActionType type) {
+    if (type == ActionType::None) {
+        return localizeGestureActionText(
+            "禁用此手势，在当前范围划出时静默取消且不弹出原生右键菜单",
+            "停用此手勢，在目前範圍繪製時靜默取消且不彈出原生右鍵選單",
+            "Disable this gesture silently in the current scope without triggering the native context menu");
+    }
+    return {};
+}
+
+std::string gestureActionDisplayName(const GestureAction& action) {
+    if (hasNonWhitespaceText(action.name)) {
+        return action.name;
+    }
+    return gestureActionDefaultName(action.type);
+}
+
+std::string gestureActionHudPreviewLabel(const GestureAction& action) {
+    if (hasNonWhitespaceText(action.name)) {
+        return action.name;
+    }
+    if (action.type == ActionType::None) {
+        return localizeGestureActionText("已禁用", "已停用", "Disabled");
+    }
+    return action.name;
+}
 
 // ── GestureAction::execute ───────────────────────────────────────────────────
 
-void GestureAction::execute(void* targetWindowPtr) const {
+bool GestureAction::execute(void* targetWindowPtr) const {
+    if (type == ActionType::None) {
+        return true;
+    }
+
     // 继承调用方（如 GestureEngine）已透传的父 TraceId，避免同一次手势链路在执行阶段被撕裂成两条 TraceId
     tools3000::core::TraceId::Scope scope(tools3000::core::TraceId::current());
 
     switch (type) {
+        case ActionType::None:
+            return true;
+
         case ActionType::SendKeys: {
             LOG_DEBUG("执行手势动作: SendKeys, keys={}", keyStroke.toString());
+            if (keyStroke.virtualKey == 0) {
+                keyStroke.send(targetWindowPtr);
+                return false;
+            }
             // 若为虚拟桌面切换组合键 (Win+Ctrl+Left 或 Win+Ctrl+Right)，自动路由至确定性分步时序管线
             if (keyStroke.modifiers == (MOD_WIN | MOD_CONTROL) &&
                 (keyStroke.virtualKey == VK_LEFT || keyStroke.virtualKey == VK_RIGHT)) {
@@ -836,7 +988,7 @@ void GestureAction::execute(void* targetWindowPtr) const {
             } else {
                 keyStroke.send(targetWindowPtr);
             }
-            break;
+            return true;
         }
 
         case ActionType::LuaScript: {
@@ -844,7 +996,7 @@ void GestureAction::execute(void* targetWindowPtr) const {
             auto& luaEngine = tools3000::core::LuaEngine::instance();
             if (!luaEngine.ensureInitialized()) {
                 LOG_ERROR("Failed to initialize LuaEngine for gesture script: name={}", name);
-                break;
+                return false;
             }
             // 本地手势 Lua 脚本属于宿主授予的可信本地自动化扩展通道：
             // 未显式限制 permissions 时授予本地自动化所需完整权限，直接非阻塞执行，
@@ -857,14 +1009,13 @@ void GestureAction::execute(void* targetWindowPtr) const {
             const tools3000::core::LuaPermission effectivePerms = requestedPermissions.empty()
                 ? defaultLocalAutoPerms
                 : tools3000::core::parseLuaPermissions(requestedPermissions);
-            luaEngine.executeScript(luaScript, effectivePerms);
-            break;
+            return luaEngine.executeScript(luaScript, effectivePerms);
         }
 
         case ActionType::BuiltinCommand: {
             LOG_DEBUG("执行手势动作: BuiltinCommand, cmd={}", static_cast<int>(builtinCmd));
             BuiltinCommandDispatcher::instance().execute(builtinCmd, targetWindowPtr, builtinParam);
-            break;
+            return true;
         }
 
         case ActionType::RunProgram: {
@@ -890,17 +1041,17 @@ void GestureAction::execute(void* targetWindowPtr) const {
                 if (outcome == tools3000::core::WinUtils::WindowActivateOutcome::Activated) {
                     LOG_INFO("RunProgram activated existing window: path={}, mode={}",
                              programPath, effectiveMode);
-                    break;
+                    return true;
                 }
                 if (outcome == tools3000::core::WinUtils::WindowActivateOutcome::Minimized) {
                     LOG_INFO("RunProgram minimized foreground window: path={}, mode={}",
                              programPath, effectiveMode);
-                    break;
+                    return true;
                 }
             }
 
             tools3000::core::WinUtils::openProgram(wPath, wArgs);
-            break;
+            return true;
         }
 
         case ActionType::ShellCommand: {
@@ -987,9 +1138,10 @@ void GestureAction::execute(void* targetWindowPtr) const {
                     LOG_ERROR("Gesture ShellCommand worker unknown exception");
                 }
             }).detach();
-            break;
+            return true;
         }
     }
+    return false;
 }
 
 // ── JSON 序列化 ──────────────────────────────────────────────────────────────
@@ -1038,6 +1190,9 @@ nlohmann::json GestureAction::toJson() const {
             j["shellRunAsAdmin"] = shellRunAsAdmin;
             j["shellUseWindowsTerminal"] = shellUseWindowsTerminal;
             break;
+        case ActionType::None:
+            // 无动作类型无需附加负载字段
+            break;
     }
     return j;
 }
@@ -1050,15 +1205,21 @@ GestureAction GestureAction::fromJson(const nlohmann::json& j) {
         return action;
     }
 
-    int rawType = 0;
-    if (j.contains("type") && j["type"].is_number_integer()) {
-        rawType = j["type"].get<int>();
+    if (j.contains("type")) {
+        const auto& typeField = j["type"];
+        if (typeField.is_number_integer()) {
+            const int rawType = std::clamp(
+                typeField.get<int>(),
+                static_cast<int>(ActionType::SendKeys),
+                static_cast<int>(kMaxActionType));
+            action.type = static_cast<ActionType>(rawType);
+        } else if (typeField.is_string()) {
+            ActionType parsedType = ActionType::SendKeys;
+            if (tryParseActionTypeString(typeField.get<std::string>(), parsedType)) {
+                action.type = parsedType;
+            }
+        }
     }
-    rawType = std::clamp(
-        rawType,
-        static_cast<int>(ActionType::SendKeys),
-        static_cast<int>(ActionType::ShellCommand));
-    action.type = static_cast<ActionType>(rawType);
 
     if (j.contains("name") && j["name"].is_string()) {
         action.name = j["name"].get<std::string>();
@@ -1142,6 +1303,8 @@ GestureAction GestureAction::fromJson(const nlohmann::json& j) {
             if (j.contains("shellUseWindowsTerminal") && j["shellUseWindowsTerminal"].is_boolean()) {
                 action.shellUseWindowsTerminal = j["shellUseWindowsTerminal"].get<bool>();
             }
+            break;
+        case ActionType::None:
             break;
     }
     return action;

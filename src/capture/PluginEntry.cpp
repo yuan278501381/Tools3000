@@ -41,6 +41,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include "ocr/OcrEngine.h"
 #include "ocr/DeepOcrEngine.h"
+#include "ocr/OcrWorkerClient.h"
 #include "ocr/OcrResultWindow.h"
 #include <thread>
 #include <filesystem>
@@ -49,6 +50,7 @@
 #include <chrono>
 #include <iomanip>
 #include <dwmapi.h>
+#include <optional>
 #include <sstream>
 #include <unordered_set>
 #include <fstream>
@@ -821,7 +823,117 @@ static std::wstring buildOcrResultStatusBadge(const tools3000::ocr::DeepOcrRunSt
     return {};
 }
 
-static void startMemoryOcrTask(const cv::Mat& capturedImage, const CaptureRegion* capturedRegion = nullptr) {
+std::vector<std::wstring> pickOfflineModelPathsViaDialog(
+    bool pickFolder,
+    const std::wstring& title,
+    bool allowMultiSelect) {
+    std::vector<std::wstring> results;
+    if (pickFolder) {
+        tools3000::core::FileDialogRequest req;
+        req.mode = tools3000::core::FileDialogMode::PickFolder;
+        req.title = title;
+        const auto res = tools3000::core::OutOfProcessFileDialog::show(req);
+        if (res.accepted && !res.selectedPath.empty()) {
+            results.push_back(res.selectedPath);
+        }
+        return results;
+    }
+
+    // Prefer native IFileOpenDialog with multi-select so users can pick multiple .onnx files or a .zip pack in one go
+    const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool comInited = SUCCEEDED(hrInit);
+    if (comInited || hrInit == RPC_E_CHANGED_MODE) {
+        IFileOpenDialog* dialog = nullptr;
+        const HRESULT hrCreate = CoCreateInstance(
+            CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+        if (SUCCEEDED(hrCreate) && dialog) {
+            DWORD opts = 0;
+            if (SUCCEEDED(dialog->GetOptions(&opts))) {
+                opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
+                if (allowMultiSelect) {
+                    opts |= FOS_ALLOWMULTISELECT;
+                }
+                dialog->SetOptions(opts);
+            }
+            if (!title.empty()) {
+                dialog->SetTitle(title.c_str());
+            }
+            const COMDLG_FILTERSPEC filters[] = {
+                {L"ONNX Models & Offline Packs (*.onnx;*.zip)", L"*.onnx;*.zip"},
+                {L"ONNX Model Files (*.onnx)", L"*.onnx"},
+                {L"ZIP Archives (*.zip)", L"*.zip"},
+                {L"All Files (*.*)", L"*.*"},
+            };
+            dialog->SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
+            dialog->SetFileTypeIndex(1);
+
+            if (SUCCEEDED(dialog->Show(nullptr))) {
+                IShellItemArray* items = nullptr;
+                if (SUCCEEDED(dialog->GetResults(&items)) && items) {
+                    DWORD count = 0;
+                    if (SUCCEEDED(items->GetCount(&count))) {
+                        for (DWORD i = 0; i < count; ++i) {
+                            IShellItem* item = nullptr;
+                            if (SUCCEEDED(items->GetItemAt(i, &item)) && item) {
+                                PWSTR pathStr = nullptr;
+                                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &pathStr)) && pathStr) {
+                                    results.emplace_back(pathStr);
+                                    CoTaskMemFree(pathStr);
+                                }
+                                item->Release();
+                            }
+                        }
+                    }
+                    items->Release();
+                }
+            }
+            dialog->Release();
+            if (comInited) CoUninitialize();
+            return results;
+        }
+        if (comInited) CoUninitialize();
+    }
+
+    // Graceful fallback to OutOfProcessFileDialog (single file)
+    tools3000::core::FileDialogRequest req;
+    req.mode = tools3000::core::FileDialogMode::OpenFile;
+    req.title = title;
+    req.filters = {
+        {L"ONNX Models & Offline Packs (*.onnx;*.zip)", L"*.onnx;*.zip"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    const auto res = tools3000::core::OutOfProcessFileDialog::show(req);
+    if (res.accepted && !res.selectedPath.empty()) {
+        results.push_back(res.selectedPath);
+    }
+    return results;
+}
+
+std::vector<std::wstring> extractPathsFromImportParams(const nlohmann::json& params) {
+    std::vector<std::wstring> out;
+    if (!params.is_object()) return out;
+    if (params.contains("paths") && params["paths"].is_array()) {
+        for (const auto& el : params["paths"]) {
+            if (el.is_string()) {
+                const std::string s = el.get<std::string>();
+                if (!s.empty()) {
+                    out.push_back(tools3000::core::WinUtils::utf8ToWstring(s));
+                }
+            }
+        }
+    } else if (params.contains("path") && params["path"].is_string()) {
+        const std::string s = params["path"].get<std::string>();
+        if (!s.empty()) {
+            out.push_back(tools3000::core::WinUtils::utf8ToWstring(s));
+        }
+    }
+    return out;
+}
+
+static void startMemoryOcrTask(
+    const cv::Mat& capturedImage,
+    const CaptureRegion* capturedRegion = nullptr,
+    std::optional<OcrCapturePresentation> presentationOverride = std::nullopt) {
     if (capturedImage.empty()) return;
     const bool isZh = tools3000::core::isUiLanguageChinese();
     const uint64_t myGen = g_ocrTaskGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -833,7 +945,7 @@ static void startMemoryOcrTask(const cv::Mat& capturedImage, const CaptureRegion
         : RECT{};
 
     auto& cfg = tools3000::core::ConfigManager::instance();
-    const OcrCapturePresentation presentation = loadOcrCapturePresentation(cfg);
+    const OcrCapturePresentation presentation = presentationOverride.value_or(loadOcrCapturePresentation(cfg));
 
     if (presentation == OcrCapturePresentation::Ephemeral) {
         g_ocrRunning.store(false, std::memory_order_release);
@@ -871,7 +983,7 @@ static void startMemoryOcrTask(const cv::Mat& capturedImage, const CaptureRegion
 
     std::jthread prevWorker = std::move(g_ocrWorker);
     g_ocrWorker = std::jthread([prev = std::move(prevWorker), img = std::move(img), myGen,
-                                hasAnchor, anchorRc, useWorkbench, usePin, showResultWindow]() mutable {
+                                hasAnchor, anchorRc, presentation, useWorkbench, usePin, showResultWindow]() mutable {
         if (prev.joinable()) {
             prev.join();
         }
@@ -916,7 +1028,9 @@ static void startMemoryOcrTask(const cv::Mat& capturedImage, const CaptureRegion
             if (fullText.empty() && !page.qrCodes.empty()) {
                 for (const auto& q : page.qrCodes) fullText += q.text + "\r\n";
             }
-            const bool copy = tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true);
+            const bool copy = shouldCopyOcrResultToClipboard(
+                presentation,
+                tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true));
             if (!fullText.empty() && copy) {
                 tools3000::core::WinUtils::copyToClipboard(fullText);
             }
@@ -1091,7 +1205,7 @@ static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& re
 }
 
 
-static void triggerOcrCapture() {
+static void triggerOcrCapture(std::optional<OcrCapturePresentation> presentationOverride = std::nullopt) {
     auto opts = configuredCaptureOptions();
     if (opts.autoBypassFullscreen) {
         HWND fg = GetForegroundWindow();
@@ -1112,8 +1226,8 @@ static void triggerOcrCapture() {
     opts.saveToFile = false;
     opts.savePath.clear();
     opts.recordHistory = false;
-    opts.onImageCaptured = [](const cv::Mat& image, const CaptureRegion& reg) {
-        startMemoryOcrTask(image, &reg);
+    opts.onImageCaptured = [presentationOverride](const cv::Mat& image, const CaptureRegion& reg) {
+        startMemoryOcrTask(image, &reg, presentationOverride);
     };
     g_ocrPending.store(false);
     tools3000::capture::ScreenCapture::instance().startCapture(opts);
@@ -1160,6 +1274,11 @@ public:
     bool initialize() override {
         LOG_INFO("CapturePlugin: 初始化截图/录屏引擎");
         PinWindow::resetModuleShutdown();
+        PinWindow::setGlobalShowShadow(
+            tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
+        CaptureHistory::instance().setPersistEnabled(
+            tools3000::core::ConfigManager::instance().get<bool>("/capture/persistHistory", true));
+        CaptureHistory::instance().loadFromDiskIfNeeded();
 
         // 截图流程音效（贴图/复制/保存/快速保存）：默认关闭主开关，按需在设置页开启
         tools3000::capture::reloadCaptureFeedbackSoundConfig();
@@ -1288,17 +1407,27 @@ public:
         m_configChangeId = tools3000::core::ConfigManager::instance().onChange([runOnUiThread, refreshCaptureAndOcrThemesOnUi](const std::string& key) {
             if (key == "*" || key.starts_with("/capture/pinGroups") ||
                 key == "/capture/pinShowBorder" ||
+                key == "/capture/pinShowShadow" ||
                 key == "/capture/pinBorderStyle" ||
                 key == "/capture/pinToolbarShowAnnotate" ||
                 key == "/capture/pinToolbarShowOcr" ||
                 key == "/capture/pinToolbarShowTranslate" ||
                 key == "/capture/pinInteractionMode") {
+                if (key == "*" || key == "/capture/pinShowShadow") {
+                    PinWindow::setGlobalShowShadow(
+                        tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true));
+                }
                 if (key == "*" || key.starts_with("/capture/pinGroups")) {
                     PinGroupPalette::reloadFromConfig();
                 }
                 runOnUiThread([]() {
                     PinWindow::refreshAllVisualsAndGroupBar();
                 });
+            }
+            if (key == "*" || key == "/capture/persistHistory") {
+                const bool persistHist = tools3000::core::ConfigManager::instance().get<bool>("/capture/persistHistory", true);
+                CaptureHistory::instance().setPersistEnabled(persistHist);
+                CaptureHistory::instance().loadFromDiskIfNeeded();
             }
             if (key == "*" || key == "/general/theme" || key == "/general/accentColor") {
                 runOnUiThread(refreshCaptureAndOcrThemesOnUi);
@@ -1309,6 +1438,20 @@ public:
             runOnUiThread([]() {
                 g_ocrPending.store(false);
                 tools3000::capture::ScreenCapture::instance().startCapture(configuredCaptureOptions());
+            });
+            return {{"success", true}};
+        });
+
+        mb.registerHandler("capture.triggerOcr", [runOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            std::optional<OcrCapturePresentation> overridePres;
+            if (params.is_object() && params.contains("presentation") && params["presentation"].is_string()) {
+                const std::string raw = params["presentation"].get<std::string>();
+                if (isValidOcrPresentationString(raw)) {
+                    overridePres = parseOcrCapturePresentation(raw);
+                }
+            }
+            runOnUiThread([overridePres]() {
+                triggerOcrCapture(overridePres);
             });
             return {{"success", true}};
         });
@@ -1324,15 +1467,6 @@ public:
             runOnUiThread([]() {
                 toggleQuickFullscreenRecording();
             });
-            return {{"success", true}};
-        });
-
-        mb.registerHandler("recording.togglePause", [](const nlohmann::json&) -> nlohmann::json {
-            return {{"success", toggleRecordingPauseWithFeedback()}};
-        });
-
-        mb.registerHandler("recording.snapshot", [](const nlohmann::json&) -> nlohmann::json {
-            ScreenRecorder::instance().requestSnapshot();
             return {{"success", true}};
         });
 
@@ -1550,6 +1684,8 @@ public:
                 {"pinToolbarShowOcr", config.get<bool>("/capture/pinToolbarShowOcr", true)},
                 {"pinToolbarShowTranslate", config.get<bool>("/capture/pinToolbarShowTranslate", true)},
                 {"pinShowBorder", config.get<bool>("/capture/pinShowBorder", true)},
+                {"pinShowShadow", config.get<bool>("/capture/pinShowShadow", true)},
+                {"persistHistory", config.get<bool>("/capture/persistHistory", true)},
                 {"pinBorderStyle", pinBorderStyleToString(parsePinBorderStyle(
                     config.get<std::string>("/capture/pinBorderStyle", "soft_glow")))},
                 {"contextMenuPinImage", PinImageContextMenu::isExplorerContextMenuRegistered()}
@@ -1598,20 +1734,6 @@ public:
             const bool ok = CaptureRegionHistory::instance().setPinned(
                 params["id"].get<std::string>(), params["pinned"].get<bool>());
             if (!ok) return {{"success", false}, {"error", "region not found or pinned limit reached"}};
-            const bool saved = persistAndBroadcastRegionHistory();
-            auto payload = buildRegionHistoryStatePayload();
-            payload["success"] = saved;
-            return payload;
-        });
-
-        mb.registerHandler("capture.renameRegion", [persistAndBroadcastRegionHistory, buildRegionHistoryStatePayload](const nlohmann::json& params) -> nlohmann::json {
-            if (!params.is_object() || !params.contains("id") || !params["id"].is_string() ||
-                !params.contains("name") || !params["name"].is_string()) {
-                return {{"success", false}, {"error", "invalid payload"}};
-            }
-            const bool ok = CaptureRegionHistory::instance().rename(
-                params["id"].get<std::string>(), params["name"].get<std::string>());
-            if (!ok) return {{"success", false}, {"error", "region not found"}};
             const bool saved = persistAndBroadcastRegionHistory();
             auto payload = buildRegionHistoryStatePayload();
             payload["success"] = saved;
@@ -1730,7 +1852,7 @@ public:
                     "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
                     "watermarkEnabled", "showSizePosition", "showSizeUnit",
                     "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
-                    "pinShowBorder", "pinMiddleClickClose", "contextMenuPinImage"
+                    "pinShowBorder", "pinShowShadow", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage"
                 };
                 // 截图流程音效开关（贴图/复制/保存/快速保存），键名取自原生单一事实源
                 const std::string capturePrefix = "/capture/";
@@ -1854,6 +1976,16 @@ public:
             if (saved) {
                 // 截图流程音效开关变更后立即热重载（音效目录缓存也要清空）
                 tools3000::capture::reloadCaptureFeedbackSoundConfig();
+                if (normalizedParams.contains("pinShowShadow")) {
+                    PinWindow::setGlobalShowShadow(normalizedParams.at("pinShowShadow").get<bool>());
+                    runOnUiThread([]() {
+                        PinWindow::refreshAllVisualsAndGroupBar();
+                    });
+                }
+                if (normalizedParams.contains("persistHistory")) {
+                    CaptureHistory::instance().setPersistEnabled(normalizedParams.at("persistHistory").get<bool>());
+                    CaptureHistory::instance().loadFromDiskIfNeeded();
+                }
             }
             if (saved && shortcutsTouched) {
                 const auto curShortcuts = tools3000::capture::loadCaptureActionShortcutsFromConfig();
@@ -1961,53 +2093,6 @@ public:
             };
         });
 
-        mb.registerHandler("recording.getStatus", [](const nlohmann::json&) -> nlohmann::json {
-            auto& recorder = tools3000::capture::ScreenRecorder::instance();
-            const auto stats = recorder.stats();
-            return {
-                {"state", static_cast<int>(recorder.state())},
-                {"frameCount", stats.frameCount},
-                {"droppedFrameCount", stats.droppedFrameCount},
-                {"durationSec", stats.durationSec},
-                {"countdownRemaining", stats.countdownRemaining},
-                {"diskFreeBytes", stats.diskFreeBytes},
-                {"estimatedRemainingSec", stats.estimatedRemainingSec},
-                {"storageWarning", stats.storageWarning},
-                {"captureLatencyMs", stats.captureLatencyMs},
-                {"conversionLatencyMs", stats.conversionLatencyMs},
-                {"encodeLatencyMs", stats.encodeLatencyMs},
-                {"pipelineLatencyMs", stats.pipelineLatencyMs},
-                {"effectiveFps", stats.effectiveFps},
-                {"adaptiveFrameStep", stats.adaptiveFrameStep},
-                {"performanceLimited", stats.performanceLimited},
-                {"gpuExperimentRequested", stats.gpuExperimentRequested},
-                {"gpuExperimentAvailable", stats.gpuExperimentAvailable},
-                {"gpuExperimentStatus", stats.gpuExperimentStatus},
-                {"stopReason", stats.stopReason},
-                {"fileSizeBytes", stats.fileSizeBytes},
-                {"captureBackend", stats.captureBackend},
-                {"encoderName", stats.encoderName},
-                {"hardwareEncoder", stats.hardwareEncoder},
-                {"audioEncoderName", stats.audioEncoderName},
-                {"systemAudioActive", stats.systemAudioActive},
-                {"microphoneActive", stats.microphoneActive},
-                {"droppedAudioFrames", stats.droppedAudioFrames},
-                {"audioDiscontinuities", stats.audioDiscontinuities},
-                {"audioReconnectAttempts", stats.audioReconnectAttempts},
-                {"audioReconnectSuccesses", stats.audioReconnectSuccesses},
-                {"systemAudioPeak", stats.systemAudioPeak},
-                {"microphonePeak", stats.microphonePeak},
-                {"mixedAudioPeak", stats.mixedAudioPeak},
-                {"systemAudioMuted", stats.systemAudioMuted},
-                {"microphoneMuted", stats.microphoneMuted},
-                {"windowCaptureMode", stats.windowCaptureMode},
-                {"targetWindowMinimized", stats.targetWindowMinimized},
-                {"processLoopbackActive", stats.processLoopbackActive},
-                {"windowInBackground", RecordingEnvironmentGuard::instance().isWindowInBackground()},
-                {"audioError", stats.audioError}
-            };
-        });
-
         mb.registerHandler("recording.startOverlay", [runOnUiThread](const nlohmann::json& params) -> nlohmann::json {
             auto& recorder = ScreenRecorder::instance();
             if (recorder.state() != RecordState::Idle || recorder.isStopping()) {
@@ -2027,74 +2112,6 @@ public:
                 overlay.startSelection(opts, OverlayMode::RecordRegion, scope);
             });
             return {{"success", true}, {"mode", modeStr}};
-        });
-
-        mb.registerHandler("recording.listWindows", [](const nlohmann::json&) -> nlohmann::json {
-            nlohmann::json list = nlohmann::json::array();
-            for (const auto& w : enumerateCapturableWindows()) {
-                list.push_back({
-                    {"hwnd", static_cast<uint64_t>(reinterpret_cast<uintptr_t>(w.hwnd))},
-                    {"pid", static_cast<uint32_t>(w.processId)},
-                    {"processName", w.processName},
-                    {"title", w.title},
-                    {"x", w.x},
-                    {"y", w.y},
-                    {"width", w.width},
-                    {"height", w.height}
-                });
-            }
-            return {
-                {"supported", isWgcWindowCaptureSupported()},
-                {"windows", std::move(list)}
-            };
-        });
-
-        mb.registerHandler("recording.startWindow", [runOnUiThread](const nlohmann::json& params) -> nlohmann::json {
-            if (!params.is_object() || !params.contains("hwnd")) {
-                return {{"success", false}, {"error", "missing hwnd"}};
-            }
-            const uint64_t rawHwnd = params.value("hwnd", static_cast<uint64_t>(0));
-            HWND targetHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(rawHwnd));
-            if (!targetHwnd || !IsWindow(targetHwnd)) {
-                return {{"success", false}, {"error", "invalid hwnd"}};
-            }
-            if (!isWgcWindowCaptureSupported()) {
-                return {{"success", false}, {"error", "wgc_unsupported"}};
-            }
-            RECT wrc{};
-            if (FAILED(DwmGetWindowAttribute(targetHwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &wrc, sizeof(wrc))) ||
-                wrc.right <= wrc.left || wrc.bottom <= wrc.top) {
-                GetWindowRect(targetHwnd, &wrc);
-            }
-            CaptureRegion region{wrc.left, wrc.top, (std::max)(2, static_cast<int>(wrc.right - wrc.left)),
-                                 (std::max)(2, static_cast<int>(wrc.bottom - wrc.top))};
-            auto& cfg = tools3000::core::ConfigManager::instance();
-            RecordSetupOptions setup{};
-            setup.format = recordFormatFromConfig(params.value("format", cfg.get<std::string>("/recording/format", "mp4_h264")));
-            setup.fps = std::clamp(params.value("fps", cfg.get<int>("/recording/fps", 30)), 1, 120);
-            setup.bitrateMbps = std::clamp(params.value("bitrateMbps", cfg.get<int>("/recording/bitrate", 8)), 1, 100);
-            setup.captureSystemAudio = params.value("captureSystemAudio", cfg.get<bool>("/recording/captureSystemAudio", kDefaultCaptureSystemAudio));
-            setup.captureMicrophone = params.value("captureMicrophone", cfg.get<bool>("/recording/captureMicrophone", kDefaultCaptureMicrophone));
-            setup.countdownSeconds = std::clamp(params.value("countdownSeconds", cfg.get<int>("/recording/countdownSeconds", 0)), 0, 10);
-            setup.studioMode = params.value("studioMode", false);
-            setup.targetWindowHwnd = targetHwnd;
-            setup.lockTargetWindow = true;
-            setup.captureTargetAppAudioOnly = params.value(
-                "captureTargetAppAudioOnly", cfg.get<bool>("/recording/captureTargetAppAudioOnly", true));
-
-            runOnUiThread([region, setup]() {
-                startRecordingForRegion(region, setup);
-            });
-            return {{"success", true}};
-        });
-
-        mb.registerHandler("recording.toggleBackgroundWindow", [](const nlohmann::json&) -> nlohmann::json {
-            HWND target = ScreenRecorder::instance().activeTargetWindow();
-            if (!target || !IsWindow(target)) {
-                return {{"success", false}, {"error", "no_active_window_recording"}};
-            }
-            const bool inBg = RecordingEnvironmentGuard::instance().toggleBackgroundWindow(target);
-            return {{"success", true}, {"windowInBackground", inBg}};
         });
 
         mb.registerHandler("recording.getCapabilities", [](const nlohmann::json&) -> nlohmann::json {
@@ -2640,7 +2657,10 @@ public:
                 {"state", st.state},
                 {"currentFile", st.currentFile},
                 {"modelDir", st.modelDir},
-                {"error", st.error}
+                {"error", st.error},
+                {"safeCpuMode", tools3000::ocr::OcrWorkerClient::instance().isSafeCpuModeLatched()},
+                {"safeCpuCooldownRemainingSec", tools3000::ocr::OcrWorkerClient::instance().safeCpuCooldownRemainingSeconds()},
+                {"downloadManifest", tools3000::ocr::DeepOcrEngine::instance().buildOfflineDownloadManifestJson()}
             };
         };
 
@@ -2721,6 +2741,68 @@ public:
             };
         });
 
+        mb.registerHandler("ocr.importOfflinePack", [serializeModelStatus](const nlohmann::json& params) -> nlohmann::json {
+            std::vector<std::wstring> inputPaths = extractPathsFromImportParams(params);
+            const bool pickFolder = params.is_object() && params.value("pickFolder", false);
+            if (inputPaths.empty()) {
+                const bool isZh = tools3000::core::isUiLanguageChinese();
+                const std::wstring dlgTitle = pickFolder
+                    ? tools3000::core::trWCstrFor(isZh, L"选择包含离线 OCR 模型的文件夹", L"Select folder containing offline OCR models")
+                    : tools3000::core::trWCstrFor(isZh, L"选择离线 OCR 模型文件 (.onnx / .zip)", L"Select offline OCR model files (.onnx / .zip)");
+                inputPaths = pickOfflineModelPathsViaDialog(pickFolder, dlgTitle, /*allowMultiSelect=*/true);
+                if (inputPaths.empty()) {
+                    const auto stJson = serializeModelStatus();
+                    return {
+                        {"success", false},
+                        {"cancelled", true},
+                        {"importedCount", 0},
+                        {"importedFiles", nlohmann::json::array()},
+                        {"summary", ""},
+                        {"status", stJson},
+                        {"modelStatus", stJson},
+                        {"error", ""}
+                    };
+                }
+            }
+            std::string summary;
+            std::string err;
+            std::vector<std::string> importedFiles;
+            const bool ok = tools3000::ocr::DeepOcrEngine::instance().importOfflineFiles(
+                inputPaths, summary, err, &importedFiles);
+            const auto stJson = serializeModelStatus();
+            return {
+                {"success", ok},
+                {"cancelled", false},
+                {"importedCount", static_cast<int>(importedFiles.size())},
+                {"importedFiles", importedFiles},
+                {"summary", summary},
+                {"status", stJson},
+                {"modelStatus", stJson},
+                {"error", err}
+            };
+        });
+
+        mb.registerHandler("ocr.rescanModels", [serializeModelStatus](const nlohmann::json&) -> nlohmann::json {
+            tools3000::ocr::DeepOcrEngine::instance().rescanModels();
+            const auto stJson = serializeModelStatus();
+            return {
+                {"success", true},
+                {"status", stJson},
+                {"modelStatus", stJson}
+            };
+        });
+
+        mb.registerHandler("ocr.resetSafeCpuMode", [serializeModelStatus](const nlohmann::json&) -> nlohmann::json {
+            tools3000::ocr::OcrWorkerClient::instance().resetSafeCpuMode();
+            tools3000::ocr::DeepOcrEngine::instance().resetGpuRuntimeBlacklist();
+            const auto stJson = serializeModelStatus();
+            return {
+                {"success", true},
+                {"status", stJson},
+                {"modelStatus", stJson}
+            };
+        });
+
         auto serializeInpaintStatus = []() -> nlohmann::json {
             const auto st = tools3000::capture::AiInpaintEngine::instance().getModelStatus();
             return {
@@ -2738,12 +2820,59 @@ public:
                 {"modelDir", st.modelDir},
                 {"modelFile", st.modelFile},
                 {"error", st.error},
-                {"usingGpu", st.usingGpu}
+                {"usingGpu", st.usingGpu},
+                {"downloadManifest", tools3000::capture::AiInpaintEngine::instance().buildOfflineDownloadManifestJson()}
             };
         };
 
         mb.registerHandler("capture.getInpaintModelStatus", [serializeInpaintStatus](const nlohmann::json&) -> nlohmann::json {
             return serializeInpaintStatus();
+        });
+
+        mb.registerHandler("capture.getAiInpaintStatus", [serializeInpaintStatus](const nlohmann::json&) -> nlohmann::json {
+            return serializeInpaintStatus();
+        });
+
+        mb.registerHandler("capture.importAiInpaintModel", [serializeInpaintStatus](const nlohmann::json& params) -> nlohmann::json {
+            std::vector<std::wstring> inputPaths = extractPathsFromImportParams(params);
+            const bool pickFolder = params.is_object() && params.value("pickFolder", false);
+            if (inputPaths.empty()) {
+                const bool isZh = tools3000::core::isUiLanguageChinese();
+                const std::wstring dlgTitle = pickFolder
+                    ? tools3000::core::trWCstrFor(isZh, L"选择包含 AI 擦除模型的文件夹", L"Select folder containing AI inpaint model")
+                    : tools3000::core::trWCstrFor(isZh, L"选择 MI-GAN 512 AI 擦除模型 (.onnx / .zip)", L"Select MI-GAN 512 AI inpaint model (.onnx / .zip)");
+                inputPaths = pickOfflineModelPathsViaDialog(pickFolder, dlgTitle, /*allowMultiSelect=*/false);
+                if (inputPaths.empty()) {
+                    const auto stJson = serializeInpaintStatus();
+                    return {
+                        {"success", false},
+                        {"cancelled", true},
+                        {"status", stJson},
+                        {"modelStatus", stJson},
+                        {"error", ""}
+                    };
+                }
+            }
+            std::string err;
+            const bool ok = tools3000::capture::AiInpaintEngine::instance().importOfflineFiles(inputPaths, err);
+            const auto stJson = serializeInpaintStatus();
+            return {
+                {"success", ok},
+                {"cancelled", false},
+                {"status", stJson},
+                {"modelStatus", stJson},
+                {"error", err}
+            };
+        });
+
+        mb.registerHandler("capture.rescanAiInpaintModel", [serializeInpaintStatus](const nlohmann::json&) -> nlohmann::json {
+            tools3000::capture::AiInpaintEngine::instance().rescanModel();
+            const auto stJson = serializeInpaintStatus();
+            return {
+                {"success", true},
+                {"status", stJson},
+                {"modelStatus", stJson}
+            };
         });
 
         mb.registerHandler("capture.downloadInpaintModel", [serializeInpaintStatus](const nlohmann::json&) -> nlohmann::json {
@@ -3029,20 +3158,6 @@ public:
             return callOnUiThread([]() -> nlohmann::json {
                 auto pin = tools3000::capture::PinWindow::pasteNextHistoryOrClipboard();
                 return {{"success", static_cast<bool>(pin)}};
-            });
-        });
-
-        mb.registerHandler("capture.cancelAllPinClickThrough", [callOnUiThread](const nlohmann::json&) -> nlohmann::json {
-            return callOnUiThread([]() -> nlohmann::json {
-                tools3000::capture::PinWindow::cancelAllClickThrough();
-                return {{"success", true}};
-            });
-        });
-
-        mb.registerHandler("capture.togglePinClickThrough", [callOnUiThread](const nlohmann::json&) -> nlohmann::json {
-            return callOnUiThread([]() -> nlohmann::json {
-                bool toggled = tools3000::capture::PinWindow::toggleClickThroughUnderCursor();
-                return {{"success", true}, {"toggled", toggled}};
             });
         });
 
@@ -3560,20 +3675,6 @@ public:
             return result;
         });
 
-        mb.registerHandler("history.getThumbnail", [](const nlohmann::json& params) -> nlohmann::json {
-            const uint64_t id = params.value("id", static_cast<uint64_t>(0));
-            const int index = params.value("index", -1);
-            if (id == 0 && index < 0) return {{"success", false}};
-            auto& hist = tools3000::capture::CaptureHistory::instance();
-            const auto thumb = (id > 0) ? hist.getThumbnailById(id) : hist.getThumbnail(index);
-            if (!thumb || thumb->empty()) return {{"success", false}};
-            
-            std::vector<uint8_t> buffer;
-            cv::imencode(".png", *thumb, buffer);
-            std::string base64 = tools3000::core::WinUtils::base64Encode(buffer);
-            return {{"success", true}, {"base64", base64}};
-        });
-
         mb.registerHandler("history.remove", [](const nlohmann::json& params) -> nlohmann::json {
             const uint64_t id = params.value("id", static_cast<uint64_t>(0));
             const int index = params.value("index", -1);
@@ -3630,11 +3731,14 @@ public:
         for (const char* asyncMethod : {
                  "recording.getCapabilities",
                  "ocr.recognizeImageFile",
+                 "ocr.importOfflinePack",
+                 "ocr.rescanModels",
+                 "capture.importAiInpaintModel",
+                 "capture.rescanAiInpaintModel",
                  "capture.pinImageFile",
                  "capture.copyHistoryItem",
                  "capture.saveHistoryItemAs",
                  "history.getAll",
-                 "history.getThumbnail",
                  "translate.testConnection",
              }) {
             mb.markMethodAsync(asyncMethod);

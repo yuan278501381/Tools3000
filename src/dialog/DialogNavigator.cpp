@@ -50,6 +50,7 @@ DialogType DialogNavigator::architectureToDialogType(DialogArchitecture arch) no
         case DialogArchitecture::ClassicOpenFileName:
             return DialogType::Legacy;
         case DialogArchitecture::BrowseForFolder:
+        case DialogArchitecture::CustomExtractPathDialog:
             return DialogType::FolderPicker;
         case DialogArchitecture::Unknown:
         default:
@@ -169,6 +170,19 @@ bool isEditReadOnly(HWND hwnd) noexcept {
     if (!hwnd) return true;
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     return (style & ES_READONLY) != 0;
+}
+
+bool isEditMultiLine(HWND hwnd) noexcept {
+    if (!hwnd) return false;
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    return (style & ES_MULTILINE) != 0;
+}
+
+bool isComboBoxClass(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    wchar_t cls[32]{};
+    if (GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls))) <= 0) return false;
+    return wcscmp(cls, L"ComboBox") == 0 || wcscmp(cls, L"ComboBoxEx32") == 0;
 }
 
 bool isDirectBreadcrumbParent(HWND hwnd) noexcept {
@@ -767,6 +781,10 @@ DialogControlSnapshot DialogNavigator::inspectDialog(HWND dialogHwnd, bool allow
     }
 
     snap.dialogTitle = getWindowTextWithTimeout(dialogHwnd, 256);
+    const std::string procName = tools3000::core::WinUtils::getProcessNameFromWindow(dialogHwnd);
+    const std::wstring procNameW = tools3000::core::WinUtils::utf8ToWstring(procName);
+    snap.signals.isCustomExtractPathHost = isCustomExtractPathDialogProcess(procNameW);
+
     if (isTitleProgressKeyword(snap.dialogTitle)) {
         snap.isProgressOrTransfer = true;
     }
@@ -845,7 +863,13 @@ DialogControlSnapshot DialogNavigator::inspectDialog(HWND dialogHwnd, bool allow
                 s.signals.hasFileNameCombo1148 = true;
                 if (!s.fileNameComboHwnd) s.fileNameComboHwnd = child;
             }
+            if (!s.signals.hasEditablePathInput && findEditableChildEditRecursive(child, false) != nullptr) {
+                s.signals.hasEditablePathInput = true;
+            }
         } else if (wcscmp(cls, L"Edit") == 0) {
+            if (!isEditReadOnly(child) && !isEditMultiLine(child) && ctrlId != 41477) {
+                s.signals.hasEditablePathInput = true;
+            }
             if (ctrlId == 41477) {
                 if (!s.addressEdit41477 || IsWindowVisible(child)) {
                     s.addressEdit41477 = child;
@@ -924,11 +948,22 @@ DialogControlSnapshot DialogNavigator::inspectDialog(HWND dialogHwnd, bool allow
                                         state.hasAnimation ||
                                         state.hasProgressText;
 
-    // 架构分类（MECE 5 类）
+    // 架构分类（MECE 分类含第三方自定义解压/压缩路径对话框）
     snap.architecture = classifyDialogArchitecture(snap.signals);
+    if (snap.architecture == DialogArchitecture::CustomExtractPathDialog) {
+        // 豁免 WinRAR 多标签页 (SysTabControl32) 导致的属性页误杀，精准锁定顶部目标路径输入框
+        snap.isPropertySheet = false;
+        snap.customPathEditHwnd = findCustomExtractPathEditControl(dialogHwnd);
+        if (snap.customPathEditHwnd) {
+            HWND parent = GetParent(snap.customPathEditHwnd);
+            if (isComboBoxClass(parent)) {
+                snap.customPathComboHwnd = parent;
+            }
+            snap.fileNameEditHwnd = snap.customPathEditHwnd;
+        }
+    }
 
     // 向导/安装程序判定
-    const std::string procName = tools3000::core::WinUtils::getProcessNameFromWindow(dialogHwnd);
     HWND rootOwner = GetAncestor(dialogHwnd, GA_ROOTOWNER);
     const std::string ownerProc = (rootOwner && rootOwner != dialogHwnd)
         ? tools3000::core::WinUtils::getProcessNameFromWindow(rootOwner)
@@ -1180,6 +1215,51 @@ HWND DialogNavigator::findPathEditControl(HWND dialogHwnd) {
     if (cand.anyCmb1148Edit) return cand.anyCmb1148Edit;
     if (cand.bestVisibleEdit) return cand.bestVisibleEdit;
     return cand.bestAnyEdit;
+}
+
+HWND DialogNavigator::findCustomExtractPathEditControl(HWND dialogHwnd) {
+    if (!dialogHwnd || !IsWindow(dialogHwnd)) return nullptr;
+
+    struct CustomPathCandidate {
+        HWND bestHwnd{nullptr};
+        int bestScore{-1};
+        LONG bestTop{LONG_MAX};
+    } cand{};
+
+    EnumChildWindows(dialogHwnd, [](HWND child, LPARAM lParam) -> BOOL {
+        auto* c = reinterpret_cast<CustomPathCandidate*>(lParam);
+        wchar_t cls[32]{};
+        if (GetClassNameW(child, cls, static_cast<int>(std::size(cls))) <= 0 ||
+            wcscmp(cls, L"Edit") != 0) {
+            return TRUE;
+        }
+        if (GetDlgCtrlID(child) == 41477 || isEditReadOnly(child) || isEditMultiLine(child)) {
+            return TRUE;
+        }
+
+        RECT rc{};
+        const bool hasRect = GetWindowRect(child, &rc) != FALSE;
+        const LONG top = hasRect ? rc.top : LONG_MAX;
+        const bool visible = IsWindowVisible(child) != FALSE;
+        const bool inCombo = isComboBoxClass(GetParent(child));
+        const std::wstring curText = getWindowTextWithTimeout(child, MAX_PATH * 2);
+        const bool hasPathText = looksLikeLocalOrUncPathText(curText);
+
+        // 优先级：含真实路径文本 > 位于顶部 ComboBox 内 > 可见 > 最靠顶部的单行 Edit
+        int score = 0;
+        if (hasPathText) score += 400;
+        if (inCombo) score += 200;
+        if (visible) score += 100;
+
+        if (!c->bestHwnd || score > c->bestScore || (score == c->bestScore && top < c->bestTop)) {
+            c->bestHwnd = child;
+            c->bestScore = score;
+            c->bestTop = top;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&cand));
+
+    return cand.bestHwnd;
 }
 
 HWND DialogNavigator::findAddressBandControl(HWND dialogHwnd) {
@@ -1927,12 +2007,21 @@ std::string DialogNavigator::getCurrentDialogFolder(HWND dialogHwnd) {
         if (!uiaPath.empty()) return uiaPath;
     }
 
-    if (snap.architecture == DialogArchitecture::BrowseForFolder) {
-        HWND edit = snap.fileNameEditHwnd ? snap.fileNameEditHwnd : findPathEditControl(dialogHwnd);
+    if (snap.architecture == DialogArchitecture::BrowseForFolder ||
+        snap.architecture == DialogArchitecture::CustomExtractPathDialog) {
+        HWND edit = (snap.architecture == DialogArchitecture::CustomExtractPathDialog && snap.customPathEditHwnd)
+            ? snap.customPathEditHwnd
+            : (snap.fileNameEditHwnd ? snap.fileNameEditHwnd : findPathEditControl(dialogHwnd));
         if (edit) {
             const std::wstring text = getWindowTextWithTimeout(edit, MAX_PATH * 2);
-            if (!text.empty() && isDirectoryFastNonBlocking(text)) {
-                return tools3000::core::WinUtils::wstringToUtf8(text);
+            if (!text.empty()) {
+                if (isDirectoryFastNonBlocking(text)) {
+                    return tools3000::core::WinUtils::wstringToUtf8(text);
+                }
+                const std::wstring dir = extractExistingDirectory(text);
+                if (!dir.empty()) {
+                    return tools3000::core::WinUtils::wstringToUtf8(dir);
+                }
             }
         }
     }
@@ -2029,6 +2118,46 @@ bool DialogNavigator::navigateToFolderInternal(HWND dialogHwnd,
 
     if (snap.architecture == DialogArchitecture::ModernIFileDialog) {
         return navigateModernDialog(dialogHwnd, snap, wPath, navEpoch);
+    }
+
+    if (snap.architecture == DialogArchitecture::CustomExtractPathDialog) {
+        HWND editHwnd = snap.customPathEditHwnd;
+        if (!editHwnd || !IsWindow(editHwnd) || isEditReadOnly(editHwnd)) {
+            editHwnd = findCustomExtractPathEditControl(dialogHwnd);
+        }
+        if (!editHwnd || !IsWindow(editHwnd)) {
+            editHwnd = snap.fileNameEditHwnd ? snap.fileNameEditHwnd : findPathEditControl(dialogHwnd);
+        }
+        if (!editHwnd || !IsWindow(editHwnd)) {
+            LOG_WARN("DialogNavigator: CustomExtractPathDialog target edit not found, hwnd=0x{:X}",
+                     reinterpret_cast<uintptr_t>(dialogHwnd));
+            return false;
+        }
+
+        // 严格安全非提交模式：仅写入路径并通知父级变更，绝对严禁发送 IDOK / 回车自动触发解压！
+        LRESULT ignored = 0;
+        if (!sendMessageWithTimeout(editHwnd, WM_SETTEXT, 0,
+                                    reinterpret_cast<LPARAM>(wPath.c_str()), ignored)) {
+            return false;
+        }
+        HWND editParent = GetParent(editHwnd);
+        if (editParent && IsWindow(editParent)) {
+            sendMessageWithTimeout(editParent, WM_COMMAND,
+                                   MAKEWPARAM(GetDlgCtrlID(editHwnd), EN_CHANGE),
+                                   reinterpret_cast<LPARAM>(editHwnd), ignored);
+            if (isComboBoxClass(editParent)) {
+                HWND comboNotifyTarget = GetParent(editParent);
+                if (!comboNotifyTarget || !IsWindow(comboNotifyTarget)) {
+                    comboNotifyTarget = dialogHwnd;
+                }
+                sendMessageWithTimeout(comboNotifyTarget, WM_COMMAND,
+                                       MAKEWPARAM(GetDlgCtrlID(editParent), CBN_EDITCHANGE),
+                                       reinterpret_cast<LPARAM>(editParent), ignored);
+            }
+        }
+        LOG_INFO("DialogNavigator: CustomExtractPathDialog updated safely via WM_SETTEXT without commit: {}",
+                 folderPath);
+        return true;
     }
 
     if (snap.architecture == DialogArchitecture::BrowseForFolder) {

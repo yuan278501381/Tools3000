@@ -1,6 +1,6 @@
 # Translating Tools3000 (16-Language Localization Guide)
 
-Tools3000 natively supports **16 languages** across its React/WebView2 UI, C++20 native dialogs/overlays, Rust Window Manager (`WindowKit`), Rust standalone Photo Viewer (`Picasa Viewer`), Inno Setup installer, Winget manifests, website, and documentation — including full **Right-to-Left (RTL)** layout support for Arabic (`ar-SA`).
+Tools3000 natively supports **16 languages** across its native GPUI 0.3.0 UI, C++20 native dialogs/overlays, Rust Window Manager (`WindowKit`), Rust standalone Photo Viewer (`Picasa Viewer`), Inno Setup installer, Winget manifests, website, and documentation — including full **Right-to-Left (RTL)** layout support for Arabic (`ar-SA`).
 
 ## Single Source of Truth (SSOT)
 
@@ -30,7 +30,7 @@ Tools3000 natively supports **16 languages** across its React/WebView2 UI, C++20
 
 ## Where Translations Live
 
-1. **WebView2 Settings / Search / Clipboard / Tray UI**: `ui/src/i18n/locales/<bundle>.json`
+1. **Native GPUI Settings / Search / Tray / QuickLook & Shared Clipboard UI**: `i18n/locales/<bundle>.json`
 2. **C++20 Native Win32 / Direct2D UI**: `resources/locales/native/<code>.json` (except `zh-CN` & `en-US` embedded inline)
 3. **Rust WindowKit (SnapZones, Workspaces, Quick Switch)**: `src/window_kit/src/core/i18n.rs`
 4. **Rust Standalone Photo Viewer**: `src/viewer/src/i18n.rs`
@@ -48,10 +48,9 @@ Before opening a Pull Request to improve or add translations, please verify:
 4. **Keep concise labels for tight native buttons**: European/Russian/Arabic strings can expand +30–40%; keep toolbar labels crisp.
 5. **Run the automated i18n gates**:
    ```powershell
-   cd ui
-   node scripts/check-i18n.js
-   node scripts/check-native-i18n.js
-   npm test
+   node scripts/gates/check-i18n.mjs
+   node scripts/gates/check-native-i18n.mjs
+   node scripts/gates/run-static-gates.mjs
    ```
 
 Thank you for helping make Tools3000 feel truly native in your language!

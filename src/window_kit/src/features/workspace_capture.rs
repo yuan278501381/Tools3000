@@ -376,6 +376,9 @@ fn count_capturable_windows(excluded_apps: &[String], exclude_hwnd: Option<HWND>
                     return false;
                 }
             }
+            if crate::core::filter::is_tools3000_own_process(&w.process_name) {
+                return false;
+            }
             vd_filter.is_on_current_desktop(w.hwnd)
         })
         .count()

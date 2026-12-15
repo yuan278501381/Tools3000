@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// MessageBridge.cpp — WebView2 ↔ C++ IPC 桥接层实现
+// MessageBridge.cpp — 原生 GPUI 宿主 <-> C++ IPC 桥接层实现
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/ipc/MessageBridge.h"
@@ -18,6 +18,7 @@
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/ScreenWindowPicker.h"
 #include "core/utils/FileManagerLauncher.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/QuickLookSelectionProvider.h"
@@ -543,11 +544,16 @@ void broadcastAppearanceChangedEvent(bool notifyWindowKit = true) {
     if (notifyWindowKit) {
         tools3000::core::WindowKitController::instance().notifyHostEnvironmentChanged();
     }
+    const std::string lang = config.get<std::string>("/general/language", "auto");
+    tools3000::core::EventBus::instance().publish(tools3000::core::ConfigChangedEvent{
+        "/general/language", "", lang
+    });
     tools3000::core::MessageBridge::instance().pushEvent("appearance:changed", {
         {"theme", config.get<std::string>("/general/theme", "system")},
         {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
+        {"surfaceMaterial", config.get<std::string>("/general/surfaceMaterial", "mica")},
         {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
-        {"language", config.get<std::string>("/general/language", "auto")},
+        {"language", lang},
         {"systemLanguage", tools3000::core::UiI18n::getSystemLanguageTag()},
         {"rawSystemLanguage", tools3000::core::UiI18n::getRawSystemLocaleTag()},
         {"resolvedLanguage", tools3000::core::UiI18n::getEffectiveLanguageTag()},
@@ -1085,6 +1091,7 @@ void syncRuntimeSettingsFromConfig(const char* source) {
 
     const std::string theme = config.get<std::string>("/general/theme", "system");
     const std::string accentColor = config.get<std::string>("/general/accentColor", "blue");
+    const std::string surfaceMaterial = config.get<std::string>("/general/surfaceMaterial", "mica");
     const std::string trayIconTheme = config.get<std::string>("/general/trayIconTheme", "system");
     const std::string fontFamily = config.get<std::string>("/general/fontFamily", "auto");
 
@@ -1097,6 +1104,7 @@ void syncRuntimeSettingsFromConfig(const char* source) {
     tools3000::core::MessageBridge::instance().pushEvent("appearance:changed", {
         {"theme", theme},
         {"accentColor", accentColor},
+        {"surfaceMaterial", surfaceMaterial},
         {"trayIconTheme", trayIconTheme},
         {"language", language},
         {"systemLanguage", tools3000::core::UiI18n::getSystemLanguageTag()},
@@ -1848,10 +1856,6 @@ json MessageBridge::invokeHandler(const std::string& method, const json& params)
     return result;
 }
 
-void MessageBridge::setEventPusher(EventPusher pusher) {
-    registerEventPusher("default", std::move(pusher));
-}
-
 void MessageBridge::registerEventPusher(const std::string& name, EventPusher pusher) {
     std::unique_lock lock(m_mutex);
     if (pusher) {
@@ -1920,7 +1924,8 @@ bool isCoreBuiltinPlugin(const std::string& id) {
            id == "window_manager" || id == "windowmanager" ||
            id == "keyboard_remapper" || id == "keyboardremapper" ||
            id == "file_locksmith" || id == "filelocksmith" ||
-           id == "quick_look" || id == "quicklook";
+           id == "quick_look" || id == "quicklook" ||
+           id == "todo" || id == "todo_list" || id == "todolist";
 }
 
 constexpr wchar_t PicasaViewerExeName[] = L"Tools3000_Picasa_Viewer.exe";
@@ -2483,7 +2488,6 @@ void MessageBridge::registerBuiltinHandlers() {
              "app.restart",
              "app.restartElevated",
              "app.restartDemoted",
-             "app.trimMemory",
              "app.installUpdate",
              "general.getSettings",
              "general.updateSettings",
@@ -2494,8 +2498,9 @@ void MessageBridge::registerBuiltinHandlers() {
              "config.reset",
              "capture.browseDirectory",
              "window.getOpenWindows",
+             "window.startScreenPick",
+             "window.cancelScreenPick",
              "picasaViewer.getStatus",
-             "picasaViewer.setEnabled",
              "picasaViewer.updateSettings",
              "picasaViewer.associateAll",
              "picasaViewer.unassociateAll",
@@ -2779,6 +2784,28 @@ void MessageBridge::registerBuiltinHandlers() {
             {"isExtension", false}
         });
         existingIds.insert("keyboard_remapper");
+
+        // 内置核心模块：待办清单 (todo，纯 Rust WAL 本地事务引擎 + Microsoft To Do 无损导入，默认开启)
+        const bool todoEnabled = ConfigManager::instance().has("/plugins/todo/enabled")
+            ? ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)
+            : ConfigManager::instance().get<bool>("/todo/enabled", true);
+        plugins.push_back({
+            {"id", "todo"},
+            {"name", "待办清单"},
+            {"version", tools3000::version::string()},
+            {"fileName", "Tools3000_GpuiHost.exe"},
+            {"abiVersion", 1},
+            {"capabilities", {"my-day", "smart-lists", "recurrence", "microsoft-todo-import", "local-wal"}},
+            {"permissions", {"local-storage", "global-hotkey"}},
+            {"executionModel", "standalone-rust-process"},
+            {"enabled", todoEnabled},
+            {"active", todoEnabled},
+            {"restartRequired", false},
+            {"state", todoEnabled ? "running" : "disabled"},
+            {"error", ""},
+            {"isExtension", false}
+        });
+        existingIds.insert("todo");
         return plugins;
     });
 
@@ -2855,6 +2882,15 @@ void MessageBridge::registerBuiltinHandlers() {
                 MessageBridge::instance().pushEvent("keyboardRemapper:stateChanged", {{"enabled", enabled}});
                 MessageBridge::instance().pushEvent("plugins:changed", {{"id", "keyboard_remapper"}, {"enabled", enabled}});
             }
+            releasePluginResourcesAndTrim();
+            return {{"success", true}, {"restartRequired", false}};
+        }
+
+        if (id == "todo" || id == "todo_list" || id == "todolist") {
+            ConfigManager::instance().set<bool>("/todo/enabled", enabled);
+            ConfigManager::instance().set<bool>("/plugins/todo/enabled", enabled);
+            MessageBridge::instance().pushEvent("todo:stateChanged", {{"enabled", enabled}});
+            MessageBridge::instance().pushEvent("plugins:changed", {{"id", "todo"}, {"enabled", enabled}});
             releasePluginResourcesAndTrim();
             return {{"success", true}, {"restartRequired", false}};
         }
@@ -3058,14 +3094,6 @@ void MessageBridge::registerBuiltinHandlers() {
         };
     });
 
-    registerHandler("app.trimMemory", [](const json&) -> json {
-        releasePluginResourcesAndTrim();
-        return {{"success", true}};
-    });
-
-    registerRawHostHandler("config.getAll", [](const json&) -> std::string {
-        return ConfigManager::instance().toJsonString(-1);
-    });
     registerHandler("config.get", [](const json& params) -> json {
         std::string key = params.value("key", "");
         if (key.empty() || key.front() != '/') {
@@ -3144,7 +3172,7 @@ void MessageBridge::registerBuiltinHandlers() {
                 {"isRemoteSession", hw.isRemoteSession},
                 {"gpuClass", gpuAdapterClassToString(hw.gpuClass)},
                 {"dedicatedVramMB", snap.dedicatedVramMB},
-                {"reducedWebViewGpuEffects", b.reducedWebViewGpuEffects}
+                {"reducedGpuEffects", b.reducedGpuEffects}
             }},
             {"budgets", {
                 {"pinHotPixelBudgetMB", b.pinHotPixelBudgetBytes / kMiB},
@@ -3172,17 +3200,21 @@ void MessageBridge::registerBuiltinHandlers() {
                 {"searchHistoryMaxRecords", C::kSearchHistoryMaxRecords},
                 {"traySuspendSec", C::kTraySuspendSec},
                 {"trayIdleDestroyMin", b.trayIdleDestroyMs / 60'000u},
-                {"webViewEnvZeroRefReleaseSec", b.webViewEnvZeroRefReleaseMs / 1000u},
-                {"webViewDiskCacheMaxMB", C::kWebViewDiskCacheMaxMB},
-                {"webViewMediaCacheMaxMB", C::kWebViewMediaCacheMaxMB},
-                {"preloadTrayOnStartup", b.preloadTrayWebViewOnStartup},
-                {"preloadSearchOnStartup", b.preloadSearchWebViewOnStartup},
                 {"overlayCompositorIdleReleaseSec", b.overlayCompositorIdleReleaseMs / 1000u},
                 {"idleTrimCooldownSec", b.idleTrimCooldownMs / 1000ULL},
                 {"idlePrivateWsWatermarkMB", b.idlePrivateWsWatermarkBytes / kMiB},
                 {"idleTotalWsWatermarkMB", b.idleTotalWsWatermarkBytes / kMiB},
                 {"statsSaveIntervalSec", b.statsSaveIntervalMs / 1000u},
-                {"hddPagefileGuardActive", snap.hddPagefileGuardActive}
+                {"hddPagefileGuardActive", snap.hddPagefileGuardActive},
+                {"gpuiMemoryPolicy", ConfigManager::instance().get<std::string>("/general/gpuiMemoryPolicy", defaultGpuiMemoryPolicyId(snap.budgets.memoryTier))},
+                {"gpuiIdleExitSsdSec", snap.gpuiIdleExitSsdSec},
+                {"gpuiIdleExitHddSec", C::kGpuiIdleExitHddSec},
+                {"gpuiPopupIdleDestroySsdSec", C::kGpuiPopupIdleDestroySsdSec},
+                {"gpuiPopupIdleDestroyHddSec", C::kGpuiPopupIdleDestroyHddSec},
+                {"gpuiSearchIdleDestroySsdSec", C::kGpuiSearchIdleDestroySsdSec},
+                {"gpuiSearchIdleDestroyHddSec", C::kGpuiSearchIdleDestroyHddSec},
+                {"gpuiQuickLookIdleDestroySsdSec", C::kGpuiQuickLookIdleDestroySsdSec},
+                {"gpuiQuickLookIdleDestroyHddSec", C::kGpuiQuickLookIdleDestroyHddSec}
             }}
         };
     });
@@ -3190,19 +3222,12 @@ void MessageBridge::registerBuiltinHandlers() {
     registerHandler("perf.getMetrics", [](const json&) -> json {
         return PerformanceMonitor::instance().getMetrics().toJson();
     });
-    registerHandler("perf.getHistory", [](const json& params) -> json {
-        int count = std::clamp(params.value("count", 30), 1, 120);
-        auto history = PerformanceMonitor::instance().getHistory(count);
-        json arr = json::array();
-        for (const auto& m : history) {
-            arr.push_back(m.toJson());
-        }
-        return arr;
-    });
     registerHandler("perf.trimMemory", [](const json&) -> json {
         const auto before = PerformanceMonitor::instance().sampleNow();
-        // 用户在设置页显式点击「立即清理内存」：绕过节流且允许在 HDD 上执行完整工作集收缩
+        // 用户在设置页显式点击「立即清理内存」：绕过节流且允许在 HDD 上执行完整工作集收缩，
+        // 同时通过 EventBus 零耦合通知 GPUI 宿主执行隐藏窗销毁与物理工作集修剪
         WinUtils::trimWorkingSet(true, true);
+        EventBus::instance().publish(ConfigChangedEvent{"/perf/trimMemoryRequested", "1"});
         const auto after = PerformanceMonitor::instance().sampleNow();
         WinUtils::scheduleQuietIdleTrim(1500);
         return {
@@ -3349,27 +3374,6 @@ void MessageBridge::registerBuiltinHandlers() {
             return na < nb;
         });
         return hotkeys;
-    });
-    registerHandler("hotkey.check", [](const json& params) -> json {
-        const std::string name = canonicalHotkeyName(params.value("name", ""));
-        const std::string text = params.value("hotkey", "");
-        if (text.empty()) {
-            return {{"conflict", false}, {"conflictType", "none"}, {"conflictWith", ""}};
-        }
-        const auto parsed = HotkeyDef::fromString(text);
-        if (!parsed) {
-            return {
-                {"conflict", true},
-                {"conflictType", "invalid"},
-                {"conflictWith", UiI18n::trUtf8("无效的快捷键格式", "Invalid shortcut format")}
-            };
-        }
-        auto info = HotkeyManager::instance().checkConflict(*parsed, name);
-        return {
-            {"conflict", info.hasConflict},
-            {"conflictType", info.conflictType},
-            {"conflictWith", info.conflictWith}
-        };
     });
     registerHandler("hotkey.rebind", [](const json& params) -> json {
         const std::string name = canonicalHotkeyName(params.value("name", ""));
@@ -3609,6 +3613,7 @@ void MessageBridge::registerBuiltinHandlers() {
             {"anonymousUpdatePing", config.get<bool>("/general/anonymousUpdatePing", true)},
             {"showChangelogOnUpdate", config.get<bool>("/general/showChangelogOnUpdate", true)},
             {"autoReleaseSettingsMemory", config.get<bool>("/general/autoReleaseSettingsMemory", true)},
+            {"gpuiMemoryPolicy", config.get<std::string>("/general/gpuiMemoryPolicy", currentDefaultGpuiMemoryPolicyId())},
             {"fullscreenMode", WinUtils::fullscreenPolicyModeToString(parsedFullscreenMode)},
             {"keycastEnabled", config.get<bool>("/general/keycastEnabled", true)},
             {"showOnboarding", config.get<bool>("/general/showOnboarding", false)},
@@ -3625,6 +3630,7 @@ void MessageBridge::registerBuiltinHandlers() {
             {"logRetentionDays", config.get<uint32_t>("/general/logRetentionDays", 7)},
             {"theme", config.get<std::string>("/general/theme", "system")},
             {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
+            {"surfaceMaterial", config.get<std::string>("/general/surfaceMaterial", "mica")},
             {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
             {"trayLeftClickAction", normalizeTrayLeftClickAction(config.get<std::string>("/general/trayLeftClickAction", std::string(kDefaultTrayLeftClickAction)))},
             {"trayLeftClickFeature", normalizeTrayLeftClickFeature(config.get<std::string>("/general/trayLeftClickFeature", std::string(kDefaultTrayLeftClickFeature)))},
@@ -3702,7 +3708,13 @@ void MessageBridge::registerBuiltinHandlers() {
             "systemLanguage", "rawSystemLanguage", "resolvedLanguage"
         };
         static const std::unordered_set<std::string> accents = {
-            "violet", "cyan", "amber", "blue", "mint", "coral"
+            "violet", "cyan", "amber", "blue", "mint", "coral", "emerald", "rose"
+        };
+        static const std::unordered_set<std::string> surfaceMaterials = {
+            "mica", "mica_alt", "acrylic", "solid", "warm"
+        };
+        static const std::unordered_set<std::string> gpuiMemoryPolicies = {
+            "auto_exit", "warm_standby"
         };
         if (!params.is_object() || params.empty()) {
             return {{"success", false}, {"error", "no settings supplied"}};
@@ -3735,6 +3747,14 @@ void MessageBridge::registerBuiltinHandlers() {
                   !isValidHexColor(value.get<std::string>())))) {
                 return {{"success", false}, {"error", "invalid accent color"}};
             }
+            if (key == "surfaceMaterial" &&
+                (!value.is_string() || !surfaceMaterials.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid surface material"}};
+            }
+            if (key == "gpuiMemoryPolicy" &&
+                (!value.is_string() || !gpuiMemoryPolicies.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid gpui memory policy"}};
+            }
             if (key == "logLevel" && (!value.is_string() || !logLevels.contains(value.get<std::string>()))) {
                 return {{"success", false}, {"error", "invalid log level"}};
             }
@@ -3756,10 +3776,21 @@ void MessageBridge::registerBuiltinHandlers() {
                     return {{"success", false}, {"error", "invalid log retention days"}};
                 }
             }
-            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
+            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "surfaceMaterial" && key != "gpuiMemoryPolicy" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
                 return {{"success", false}, {"error", "unsupported setting: " + key}};
             }
-            sanitizedPatch[key] = value;
+            if (key == "accentColor" && value.is_string()) {
+                const std::string raw = value.get<std::string>();
+                if (raw == "emerald") {
+                    sanitizedPatch[key] = "mint";
+                } else if (raw == "rose") {
+                    sanitizedPatch[key] = "coral";
+                } else {
+                    sanitizedPatch[key] = value;
+                }
+            } else {
+                sanitizedPatch[key] = value;
+            }
         }
         if (sanitizedPatch.empty()) {
             return {{"success", true}};
@@ -3785,6 +3816,12 @@ void MessageBridge::registerBuiltinHandlers() {
                 WinUtils::parseFullscreenPolicyMode(sanitizedPatch["fullscreenMode"].get<std::string>()));
             syncFullscreenRuntimeState();
         }
+        if (sanitizedPatch.contains("gpuiMemoryPolicy")) {
+            EventBus::instance().publish(ConfigChangedEvent{
+                "/general/gpuiMemoryPolicy",
+                sanitizedPatch["gpuiMemoryPolicy"].get<std::string>()
+            });
+        }
         if (sanitizedPatch.contains("language")) {
             const std::string newLang = sanitizedPatch["language"].get<std::string>();
             UiI18n::setConfiguredLanguage(newLang);
@@ -3795,6 +3832,7 @@ void MessageBridge::registerBuiltinHandlers() {
             Logger::setRetentionDays(sanitizedPatch["logRetentionDays"].get<uint32_t>());
         }
         if (sanitizedPatch.contains("theme") || sanitizedPatch.contains("accentColor") ||
+            sanitizedPatch.contains("surfaceMaterial") ||
             sanitizedPatch.contains("trayIconTheme") || sanitizedPatch.contains("fontFamily")) {
             const std::string effectiveTheme = config.get<std::string>("/general/theme", "system");
             WinUtils::applyNativeMenuTheme(effectiveTheme);
@@ -3805,9 +3843,10 @@ void MessageBridge::registerBuiltinHandlers() {
             });
         }
         if (sanitizedPatch.contains("theme") || sanitizedPatch.contains("accentColor") ||
+            sanitizedPatch.contains("surfaceMaterial") ||
             sanitizedPatch.contains("trayIconTheme") || sanitizedPatch.contains("language") ||
             sanitizedPatch.contains("fontFamily")) {
-            // 实时同步主题、动态强调色与界面语种至纯 Rust WindowKit 引擎，确保深浅色与强调色毫秒级联动
+            // 实时同步主题、动态强调色、表面材质与界面语种至全部原生引擎，确保毫秒级联动
             broadcastAppearanceChangedEvent(true);
         }
         if (sanitizedPatch.contains("checkUpdates") || sanitizedPatch.contains("autoDownloadUpdates")) {
@@ -4516,6 +4555,26 @@ void MessageBridge::registerBuiltinHandlers() {
         state["success"] = true;
         return state;
     });
+    registerHostHandler("tray.getSnapshot", [this](const json&) -> json {
+        auto safeCall = [this](const std::string& method, const json& params = json::object()) -> json {
+            if (!hasHandler(method)) return json::object();
+            try {
+                return invokeHandler(method, params);
+            } catch (...) {
+                return json::object();
+            }
+        };
+        return {
+            {"success", true},
+            {"general", safeCall("general.getSettings")},
+            {"plugins", safeCall("plugins.getAll")},
+            {"hotkeys", safeCall("hotkey.getAll")},
+            {"updateState", safeCall("app.getUpdateState")},
+            {"gestureState", safeCall("gesture.getState")},
+            {"pinGroups", safeCall("capture.pinGroupControl", {{"action", "status"}})},
+            {"remoteSettings", safeCall("remote.getSettings")},
+        };
+    });
     registerHostHandler("app.downloadUpdate", [](const json&) -> json {
         const bool started = UpdateChecker::instance().downloadUpdateAsync();
         auto state = json::parse(UpdateChecker::instance().getStateJsonString(), nullptr, false);
@@ -4722,7 +4781,7 @@ void MessageBridge::registerBuiltinHandlers() {
         };
     });
 
-    // ── 打开的窗口与进程枚举 ─────────────────────────────────────────────
+    // ── 打开的窗口与进程枚举（严格过滤 Tools3000 自身套件进程并自动穿透 UWP 壳）──
     registerHostHandler("window.getOpenWindows", [](const json&) -> json {
         struct WindowItem {
             std::string title;
@@ -4733,7 +4792,7 @@ void MessageBridge::registerBuiltinHandlers() {
 
         std::vector<WindowItem> windows;
         EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
-            if (!IsWindowVisible(hwnd)) return TRUE;
+            if (!IsWindowVisible(hwnd) || ScreenWindowPicker::isWindowCloaked(hwnd)) return TRUE;
 
             RECT rc{};
             if (GetWindowRect(hwnd, &rc)) {
@@ -4741,25 +4800,22 @@ void MessageBridge::registerBuiltinHandlers() {
             }
 
             LONG exStyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
-            if (exStyle & WS_EX_TOOLWINDOW) return TRUE;
+            if ((exStyle & WS_EX_TOOLWINDOW) && !(exStyle & WS_EX_APPWINDOW)) return TRUE;
 
             wchar_t cls[256]{};
             GetClassNameW(hwnd, cls, 256);
             std::wstring clsStr = cls;
-            if (clsStr == L"Progman" || clsStr == L"Shell_TrayWnd" || 
-                clsStr == L"Windows.UI.Core.CoreWindow") {
+            std::wstring title = WinUtils::getWindowTitle(hwnd);
+            if (title.empty()) return TRUE;
+            if (ScreenWindowPicker::isIgnoredShellWindow(clsStr, title)) {
                 return TRUE;
             }
 
+            std::wstring procName;
             DWORD pid = 0;
-            GetWindowThreadProcessId(hwnd, &pid);
+            if (!ScreenWindowPicker::resolveRealWindowProcess(hwnd, procName, pid)) return TRUE;
             if (pid == 0 || pid == GetCurrentProcessId()) return TRUE;
-
-            std::wstring procName = WinUtils::processNameFromPid(pid);
-            if (procName.empty()) return TRUE;
-
-            std::wstring title = WinUtils::getWindowTitle(hwnd);
-            if (title.empty()) return TRUE;
+            if (ScreenWindowPicker::isTools3000SuiteProcess(procName)) return TRUE;
 
             auto* list = reinterpret_cast<std::vector<WindowItem>*>(lParam);
             std::string u8Proc = WinUtils::wstringToUtf8(procName);
@@ -4788,41 +4844,41 @@ void MessageBridge::registerBuiltinHandlers() {
         return {{"windows", std::move(arr)}};
     });
 
-    registerHostHandler("window.getForegroundInfo", [](const json&) -> json {
-        HWND hwnd = GetForegroundWindow();
-        if (!hwnd) return {{"success", false}};
-        DWORD pid = 0;
-        GetWindowThreadProcessId(hwnd, &pid);
-        std::wstring procName = WinUtils::processNameFromPid(pid);
-        std::wstring title = WinUtils::getWindowTitle(hwnd);
-        std::wstring cls = WinUtils::getWindowClassName(hwnd);
-        return {
-            {"success", true},
-            {"title", WinUtils::wstringToUtf8(title)},
-            {"processName", WinUtils::wstringToUtf8(procName)},
-            {"windowClass", WinUtils::wstringToUtf8(cls)},
-            {"pid", pid}
-        };
+    registerHostHandler("window.startScreenPick", [](const json& params) -> json {
+        uint32_t timeoutMs = 60000;
+        if (params.is_object() && params.contains("timeoutMs") && params["timeoutMs"].is_number_unsigned()) {
+            timeoutMs = params["timeoutMs"].get<uint32_t>();
+        }
+        const bool ok = ScreenWindowPicker::instance().start(
+            [](const ScreenWindowPickResult& res) {
+                MessageBridge::instance().pushEvent("window:screenPicked", {
+                    {"success", true},
+                    {"title", res.title},
+                    {"processName", res.processName},
+                    {"windowClass", res.windowClass},
+                    {"pid", res.pid}
+                });
+            },
+            [](const std::string& reason) {
+                MessageBridge::instance().pushEvent("window:screenPickCancelled", {
+                    {"reason", reason}
+                });
+            },
+            timeoutMs);
+        return {{"success", ok}, {"active", ScreenWindowPicker::instance().isActive()}};
+    });
+
+    registerHostHandler("window.cancelScreenPick", [](const json& params) -> json {
+        std::string reason = "cancelled";
+        if (params.is_object() && params.contains("reason") && params["reason"].is_string()) {
+            reason = params["reason"].get<std::string>();
+        }
+        const bool cancelled = ScreenWindowPicker::instance().cancel(reason);
+        return {{"success", true}, {"cancelled", cancelled}};
     });
 
     registerHostHandler("picasaViewer.getStatus", [](const json&) -> json {
         return buildPicasaViewerStatusJson();
-    });
-
-    registerHostHandler("picasaViewer.setEnabled", [](const json& params) -> json {
-        if (!params.is_object() || !params.contains("enabled") || !params["enabled"].is_boolean()) {
-            return {{"success", false}, {"error", "enabled is required"}};
-        }
-        std::string error;
-        const bool ok = applyPicasaViewerEnabledState(params["enabled"].get<bool>(), error);
-        if (ok) {
-            releasePluginResourcesAndTrim();
-        }
-        return {
-            {"success", ok},
-            {"error", error},
-            {"status", buildPicasaViewerStatusJson()}
-        };
     });
 
     registerHostHandler("picasaViewer.updateSettings", [](const json& params) -> json {

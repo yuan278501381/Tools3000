@@ -57,6 +57,7 @@ PinContextMenuSnapshot buildPinContextMenuSnapshot(const PinWindow* self) {
     snap.isInverted = self->isInverted();
     snap.isGrayscale = self->isGrayscale();
     snap.isClickThrough = self->isClickThrough();
+    snap.showShadow = self->showShadow();
     snap.isTextSelectionMode = self->isTextSelectionMode();
     snap.hasSelectedText = (self->selectedTextBlockCount() > 0);
     snap.hasPinnedSourceText = !self->pinnedSourceText().empty();
@@ -219,6 +220,9 @@ void executePinContextMenuCommand(PinWindow* self, HWND hwnd, const PinMenuComma
             break;
         case PinMenuAction::ToggleClickThrough:
             self->setClickThrough(!self->isClickThrough());
+            break;
+        case PinMenuAction::ToggleShadow:
+            self->setShowShadow(!self->showShadow());
             break;
         case PinMenuAction::ArrangeAllPins:
             PinWindow::arrangeAll();
@@ -1179,7 +1183,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (self) {
                 self->m_focused = false;
                 self->endResizeDrag();
-                if (!PinWindow::isPinBorderEnabled() && !self->m_clickThrough) {
+                if (!PinWindow::isPinBorderEnabled() && !self->m_showShadow && !self->m_clickThrough) {
                     PinBorderChromeWindow::instance().hideIfOwnedBy(hwnd);
                 }
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
@@ -1524,7 +1528,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                         isActuallyFocused, self->m_clickThrough,
                         CaptureOverlay::instance().isOverlayVisible(),
                         transientPopupOpen)) {
-                    self->focusWindow();
+                    // #240: 悬停仅同步键盘焦点以响应快捷键，严禁改写贴图 Z-Order 导致并排/叠放贴图层级错乱
+                    self->focusWindowPreserveZOrder();
                 }
             }
 
@@ -2544,12 +2549,26 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             return 0;
         }
 
+        case WM_WINDOWPOSCHANGING: {
+            if (self && self->m_suppressZOrderRaise && lParam) {
+                auto* wp = reinterpret_cast<WINDOWPOS*>(lParam);
+                wp->flags |= SWP_NOZORDER;
+            }
+            break;
+        }
+
         case WM_WINDOWPOSCHANGED: {
             if (self && hwnd) {
+                PinBorderChromeWindow::instance().setLowestPinAnchor(
+                    PinWindow::findLowestVisiblePinHwnd());
                 RECT wr{};
                 if (GetWindowRect(hwnd, &wr)) {
                     PinFloatingBarWindow::instance().syncOwnerPosition(hwnd, wr);
                     PinBorderChromeWindow::instance().syncOwnerPosition(hwnd, wr);
+                }
+                const auto* wp = reinterpret_cast<const WINDOWPOS*>(lParam);
+                if (wp && (wp->flags & SWP_NOZORDER) == 0 && !self->m_suppressZOrderRaise) {
+                    PinWindow::syncPinZOrderPool();
                 }
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);

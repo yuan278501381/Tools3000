@@ -1289,13 +1289,16 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
     EXPECT_EQ(envReq.find("f="), std::string::npos);
 
     ModInsightSnapshot modSnap{};
-    modSnap.enabledModuleCodes = {"wm", "wm_sz", "wm_qs", "cap", "cap", "evil_plugin", "sch"};
+    modSnap.enabledModuleCodes = {"wm", "wm_sz", "wm_qs", "cap", "cap", "evil_plugin", "sch", "td"};
     modSnap.ocrBackend = "winml_dml_gpu";
     modSnap.indexScale = "500k_2m";
 
     EXPECT_EQ(UpdateChecker::buildGatewayModRequest(modSnap, false), "");
     const std::string modReq = UpdateChecker::buildGatewayModRequest(modSnap, true);
-    EXPECT_EQ(modReq, "/v1/mod?f=cap,sch,wm,wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=2");
+    EXPECT_EQ(
+        modReq,
+        "/v1/mod?f=cap,sch,td,wm,wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=" +
+            std::to_string(UpdateChecker::BuiltinModuleCatalogRev));
     EXPECT_EQ(modReq.find("s="), std::string::npos);
     EXPECT_EQ(modReq.find("ram="), std::string::npos);
     EXPECT_EQ(modReq.find("evil"), std::string::npos);
@@ -1363,7 +1366,10 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
     EXPECT_TRUE(enabledPreview["slots"]["mod"].value("waitingSteadyState", false));
     EXPECT_NE(enabledPreview["slots"]["env"].value("url", "").find("https://api.tools3000.org/v1/env?"), std::string::npos);
     EXPECT_NE(enabledPreview["slots"]["mod"].value("url", "").find("https://api.tools3000.org/v1/mod?"), std::string::npos);
-    EXPECT_NE(enabledPreview["slots"]["mod"].value("url", "").find("&c=2"), std::string::npos);
+    EXPECT_NE(
+        enabledPreview["slots"]["mod"].value("url", "").find(
+            "&c=" + std::to_string(UpdateChecker::BuiltinModuleCatalogRev)),
+        std::string::npos);
 
     // 4.5 窗口管理 8 大子模块门控继承实证：总开关关闭时即便历史配置为 true 也绝不误报；总开关开启后精确透出全部已启子模块
     cfg.set<bool>("/plugins/window_manager/enabled", false);
@@ -1704,35 +1710,7 @@ TEST(DpiUtilsTest, HighDpiSharedMetrics) {
     EXPECT_TRUE(ocr150.cx == 900 && ocr150.cy == 600);
     EXPECT_TRUE(ocr200.cx == 1200 && ocr200.cy == 800);
 
-    const SIZE search100 = tools3000::ui::SearchWindowStyle::windowSizeForDpi(96);
-    const SIZE search150 = tools3000::ui::SearchWindowStyle::windowSizeForDpi(144);
-    const SIZE search200 = tools3000::ui::SearchWindowStyle::windowSizeForDpi(192);
-    EXPECT_TRUE(search100.cx == 800 && search100.cy == 600);
-    EXPECT_TRUE(search150.cx == 1200 && search150.cy == 900);
-    EXPECT_TRUE(search200.cx == 1600 && search200.cy == 1200);
-
-    const SIZE tray100 = tools3000::ui::TrayWindowStyle::windowSizeForDpi(96);
-    const SIZE tray150 = tools3000::ui::TrayWindowStyle::windowSizeForDpi(144);
-    const SIZE tray200 = tools3000::ui::TrayWindowStyle::windowSizeForDpi(192);
-    EXPECT_TRUE(tray100.cx == 320 && tray100.cy == 460);
-    EXPECT_TRUE(tray150.cx == 480 && tray150.cy == 690);
-    EXPECT_TRUE(tray200.cx == 640 && tray200.cy == 920);
-
-    const SIZE settings100 = tools3000::ui::SettingsWindowStyle::windowSizeForDpi(96);
-    const SIZE settings150 = tools3000::ui::SettingsWindowStyle::windowSizeForDpi(144);
-    const SIZE settings200 = tools3000::ui::SettingsWindowStyle::windowSizeForDpi(192);
-    EXPECT_TRUE(settings100.cx == 1100 && settings100.cy == 750);
-    EXPECT_TRUE(settings150.cx == 1650 && settings150.cy == 1125);
-    EXPECT_TRUE(settings200.cx == 2200 && settings200.cy == 1500);
-
-    const SIZE settingsMin100 = tools3000::ui::SettingsWindowStyle::minWindowSizeForDpi(96);
-    const SIZE settingsMin150 = tools3000::ui::SettingsWindowStyle::minWindowSizeForDpi(144);
-    const SIZE settingsMin200 = tools3000::ui::SettingsWindowStyle::minWindowSizeForDpi(192);
-    EXPECT_TRUE(settingsMin100.cx == 680 && settingsMin100.cy == 460);
-    EXPECT_TRUE(settingsMin150.cx == 1020 && settingsMin150.cy == 690);
-    EXPECT_TRUE(settingsMin200.cx == 1360 && settingsMin200.cy == 920);
-
-    const SIZE want150 = tools3000::ui::SettingsWindowStyle::windowSizeForDpi(144);
+    const SIZE want150{1650, 1125};
     const RECT desk1080{0, 0, 1920, 1040};
     const SIZE fitted1080at150 = fitSizeToWorkArea(
         want150, desk1080, scaleMetric(24, 1.5f));
@@ -1743,16 +1721,6 @@ TEST(DpiUtilsTest, HighDpiSharedMetrics) {
     const SIZE alreadyFits = fitSizeToWorkArea({800, 600}, {0, 0, 1920, 1080}, 24);
     EXPECT_EQ(alreadyFits.cx, 800);
     EXPECT_EQ(alreadyFits.cy, 600);
-
-    const auto radial100 = tools3000::gesture::RadialMenuStyle::metricsForDpi(96);
-    const auto radial150 = tools3000::gesture::RadialMenuStyle::metricsForDpi(144);
-    const auto radial200 = tools3000::gesture::RadialMenuStyle::metricsForDpi(192);
-    EXPECT_TRUE(radial100.windowSize == 400 && radial100.outerRadius == 150 &&
-                radial100.innerRadius == 40);
-    EXPECT_TRUE(radial150.windowSize == 600 && radial150.outerRadius == 225 &&
-                radial150.innerRadius == 60);
-    EXPECT_TRUE(radial200.windowSize == 800 && radial200.outerRadius == 300 &&
-                radial200.innerRadius == 80);
 }
 
 // (check_toolbar_inside_surface 已归位至 test_capture_suite.cpp，解除 Core 单元测试对 OpenCV 头文件的耦合)
@@ -1977,6 +1945,30 @@ TEST(TrayIconTest, ProductionClassStateMachineAndCallbacks) {
     EXPECT_FALSE(tray.isGesturePaused());
     EXPECT_TRUE(tray.tooltip().find(L"Tools3000") != std::wstring::npos);
 
+    // 1.5 语言切换事件实时刷新托盘悬停提示（不依赖图标 ID 变化）
+    {
+        struct ScopedUiLangRestore {
+            std::string prev = tools3000::core::ConfigManager::instance().get<std::string>("/general/language", "auto");
+            ~ScopedUiLangRestore() {
+                tools3000::core::ConfigManager::instance().set("/general/language", prev);
+                tools3000::core::UiI18n::setConfiguredLanguage(prev);
+                tools3000::tray::TrayIcon::instance().refreshThemeIcon();
+            }
+        } langGuard;
+
+        tools3000::core::ConfigManager::instance().set("/general/language", std::string("en"));
+        tools3000::core::UiI18n::setConfiguredLanguage("en");
+        tools3000::core::EventBus::instance().publish(
+            tools3000::core::ConfigChangedEvent{"/general/language", "", "en"});
+        EXPECT_NE(tray.tooltip().find(L"Desktop Utility"), std::wstring::npos);
+
+        tools3000::core::ConfigManager::instance().set("/general/language", std::string("zh-CN"));
+        tools3000::core::UiI18n::setConfiguredLanguage("zh-CN");
+        tools3000::core::EventBus::instance().publish(
+            tools3000::core::ConfigChangedEvent{"/general/language", "", "zh-CN"});
+        EXPECT_NE(tray.tooltip().find(L"桌面效率工具"), std::wstring::npos);
+    }
+
     // 2. 主题自适应图标刷新测试 (确保高频刷新安全不崩溃)
     EXPECT_NO_THROW(tray.refreshThemeIcon());
 
@@ -2008,127 +2000,31 @@ TEST(TrayIconTest, ProductionClassStateMachineAndCallbacks) {
     tray.handleMessage(0, WM_LBUTTONDBLCLK);
     EXPECT_TRUE(settingsOpened.load());
 
-    // 5.2 右键单击应呼出托盘悬浮窗
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.3 再次左键单击应平滑收起悬浮窗
-    tray.handleMessage(0, WM_LBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.4 现代 NOTIFYICON_VERSION_4 规范: WM_CONTEXTMENU 携带物理坐标呼出托盘悬浮窗
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.5 现代规范 NIN_SELECT: 单击平滑收起托盘悬浮窗
-    tray.handleMessage(0, NIN_SELECT);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.6 现代 NOTIFYICON_VERSION_4 规范: 键盘无坐标呼出 (-1, -1) 自适应弹出
-    tray.handleMessage(MAKEWPARAM(-1, -1), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.7 再次触发右键菜单应平滑收起 (Toggle 功能)
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.8 现代规范 NIN_KEYSELECT: 键盘选中直接唤起主设置
+    // 5.2 现代规范 NIN_KEYSELECT: 键盘选中直接唤起主设置
     settingsOpened.store(false);
     tray.handleMessage(0, NIN_KEYSELECT);
     EXPECT_TRUE(settingsOpened.load());
 
-    // 5.9 核心规范：左键单击保持绝对静默，绝不弹出菜单
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-    tray.handleMessage(0, WM_LBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.10 现代协议 NIN_SELECT 左键单击同样保持静默，绝不弹出菜单
-    tray.handleMessage(0, NIN_SELECT);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.11 右键单击孪生消息防抖去重测试（WM_RBUTTONUP 紧随 WM_CONTEXTMENU 不发生意外 Toggle 收起）
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-    // 再次显式左键关闭
-    tray.handleMessage(0, WM_LBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.12 原生菜单自愈降级链路测试：当 WebView2 尚未渲染就绪时，右键不呼出 TrayWindow，而是 0ms 自动降级为原生菜单
-    tools3000::ui::TrayWindow::instance().setWebViewReady(false);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isWebViewReady());
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-    tools3000::ui::TrayWindow::instance().setWebViewReady(true);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isWebViewReady());
-
-    // 5.13 反向顺序孪生消息去重测试：WM_CONTEXTMENU 呼出后紧随 WM_RBUTTONUP 不发生意外收起
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-    tray.handleMessage(0, WM_LBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.14 托盘浮窗打开状态下左键双击：平滑收起托盘浮窗并瞬时唤起主设置窗口
+    // 5.3 中键单击直接唤起主设置
     settingsOpened.store(false);
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-    tray.handleMessage(0, WM_LBUTTONDBLCLK);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
+    tray.handleMessage(0, WM_MBUTTONUP);
     EXPECT_TRUE(settingsOpened.load());
 
-    // 5.15 连续多次右键点击交替 Toggle 连击测试：WM_CONTEXTMENU + WM_RBUTTONUP 孪生消息连击无消息丢失与抖动
-    // 第一次右键呼出
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第二次右键平滑收起 (Toggle)
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第三次右键再次呼出 (Toggle)
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第四次右键平滑收起 (Toggle)
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.16 反向顺序孪生消息连续多次右键连击测试：WM_RBUTTONUP + WM_CONTEXTMENU
-    // 第一次右键呼出
-    tray.handleMessage(0, WM_RBUTTONUP);
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第二次右键平滑收起 (Toggle)
-    tray.handleMessage(0, WM_RBUTTONUP);
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第三次右键再次呼出 (Toggle)
-    tray.handleMessage(0, WM_RBUTTONUP);
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第四次右键平滑收起 (Toggle)
-    tray.handleMessage(0, WM_RBUTTONUP);
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
+    // 5.4 默认 double_click 模式下单次左键单击（WM_LBUTTONUP / NIN_SELECT）保持静默，不唤起设置
+    settingsOpened.store(false);
+    tray.handleMessage(0, WM_LBUTTONUP);
+    EXPECT_FALSE(settingsOpened.load());
+    tray.handleMessage(0, NIN_SELECT);
+    EXPECT_FALSE(settingsOpened.load());
 
     // 6. 生命周期销毁与复位测试
     tray.destroy();
     EXPECT_FALSE(tray.isCreated());
 }
 
-TEST(TrayWindowTest, IdentifiesTaskbarAndOverflowWindowClasses) {
-    EXPECT_FALSE(tools3000::ui::TrayWindow::isTaskbarOrOverflowWindow(nullptr));
-    EXPECT_FALSE(tools3000::ui::TrayWindow::isTaskbarOrOverflowWindow((HWND)(intptr_t)0xdeadbeef));
+TEST(TrayPlacementTest, IdentifiesTaskbarAndOverflowWindowClasses) {
+    EXPECT_FALSE(tools3000::tray::isTaskbarOrOverflowWindow(nullptr));
+    EXPECT_FALSE(tools3000::tray::isTaskbarOrOverflowWindow((HWND)(intptr_t)0xdeadbeef));
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{};
@@ -2140,7 +2036,7 @@ TEST(TrayWindowTest, IdentifiesTaskbarAndOverflowWindowClasses) {
 
     HWND normalWnd = CreateWindowExW(0, L"Test_NormalWindow", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, hInst, nullptr);
     if (normalWnd) {
-        EXPECT_FALSE(tools3000::ui::TrayWindow::isTaskbarOrOverflowWindow(normalWnd));
+        EXPECT_FALSE(tools3000::tray::isTaskbarOrOverflowWindow(normalWnd));
         DestroyWindow(normalWnd);
     }
 
@@ -2161,12 +2057,12 @@ TEST(TrayWindowTest, IdentifiesTaskbarAndOverflowWindowClasses) {
         if (RegisterClassExW(&wc)) {
             HWND wnd = CreateWindowExW(0, clsName, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, hInst, nullptr);
             if (wnd) {
-                EXPECT_TRUE(tools3000::ui::TrayWindow::isTaskbarOrOverflowWindow(wnd));
+                EXPECT_TRUE(tools3000::tray::isTaskbarOrOverflowWindow(wnd));
 
                 // 测试子控件向上追溯顶层根窗口能力 (GetAncestor GA_ROOT)
                 HWND childWnd = CreateWindowExW(0, L"Test_NormalWindow", L"", WS_CHILD, 0, 0, 5, 5, wnd, nullptr, hInst, nullptr);
                 if (childWnd) {
-                    EXPECT_TRUE(tools3000::ui::TrayWindow::isTaskbarOrOverflowWindow(childWnd));
+                    EXPECT_TRUE(tools3000::tray::isTaskbarOrOverflowWindow(childWnd));
                     DestroyWindow(childWnd);
                 }
                 DestroyWindow(wnd);
@@ -2739,29 +2635,26 @@ TEST(PerformanceRegressionBenchmarkTest, KeyboardPipelineThroughputBenchmark) {
 TEST(PerformanceRegressionBenchmarkTest, ColdPathWorkingSetTrimBenchmark) {
     using namespace tools3000::core;
 
-    // 1. 白名单过滤逻辑测试：严格排除搜索服务常驻进程，白名单允许 WebView2 渲染管线
+    // 1. 白名单过滤逻辑测试：严格排除搜索服务常驻进程，仅白名单允许 GPUI 原生 UI 宿主进程
     EXPECT_FALSE(WinUtils::shouldTrimProcess(L""));
     EXPECT_FALSE(WinUtils::shouldTrimProcess(L"Tools3000_Service.exe"));
     EXPECT_FALSE(WinUtils::shouldTrimProcess(L"tools3000_service.exe"));
     EXPECT_FALSE(WinUtils::shouldTrimProcess(L"C:\\path\\to\\Tools3000_Service.exe"));
-    EXPECT_FALSE(WinUtils::shouldTrimProcess(L"Tools3000_Service.exe"));
-    EXPECT_FALSE(WinUtils::shouldTrimProcess(L"tools3000_service.exe"));
     EXPECT_FALSE(WinUtils::shouldTrimProcess(L"D:/service/Tools3000_Service.exe"));
     EXPECT_FALSE(WinUtils::shouldTrimProcess(L"explorer.exe"));
     EXPECT_FALSE(WinUtils::shouldTrimProcess(L"notepad.exe"));
+    EXPECT_FALSE(WinUtils::shouldTrimProcess(L"msedge.exe"));
 
     // 边界与前后缀防御性测试：严防模糊匹配误伤
-    EXPECT_FALSE(WinUtils::shouldTrimProcess(L"msedgewebview2.exe.bak"));
-    EXPECT_FALSE(WinUtils::shouldTrimProcess(L"xmsedgewebview2.exe"));
-    EXPECT_FALSE(WinUtils::shouldTrimProcess(L"msedge.exe.log"));
+    EXPECT_FALSE(WinUtils::shouldTrimProcess(L"Tools3000_GpuiHost.exe.bak"));
+    EXPECT_FALSE(WinUtils::shouldTrimProcess(L"xTools3000_GpuiHost.exe"));
     EXPECT_FALSE(WinUtils::shouldTrimProcess(L"Tools3000_Service.exe.config"));
     EXPECT_FALSE(WinUtils::shouldTrimProcess(L"sub_Tools3000_Service.exe"));
 
-    EXPECT_TRUE(WinUtils::shouldTrimProcess(L"msedgewebview2.exe"));
-    EXPECT_TRUE(WinUtils::shouldTrimProcess(L"MSEDGEWEBVIEW2.EXE"));
-    EXPECT_TRUE(WinUtils::shouldTrimProcess(L"C:\\Program Files\\Edge\\msedgewebview2.exe"));
-    EXPECT_TRUE(WinUtils::shouldTrimProcess(L"D:/runtime/msedgewebview2.exe"));
-    EXPECT_TRUE(WinUtils::shouldTrimProcess(L"msedge.exe"));
+    EXPECT_TRUE(WinUtils::shouldTrimProcess(L"Tools3000_GpuiHost.exe"));
+    EXPECT_TRUE(WinUtils::shouldTrimProcess(L"TOOLS3000_GPUIHOST.EXE"));
+    EXPECT_TRUE(WinUtils::shouldTrimProcess(L"C:\\Program Files\\Tools3000\\Tools3000_GpuiHost.exe"));
+    EXPECT_TRUE(WinUtils::shouldTrimProcess(L"D:/runtime/Tools3000_GpuiHost.exe"));
 
     // 2. 原子时间戳 2000ms 防抖节流测试
     WinUtils::resetTrimThrottleForTesting();
@@ -3172,25 +3065,6 @@ TEST(CoreMouseHookTest, PublishesMouseActivityEventEvenWhenPausedOrFullscreenSus
 // -----------------------------------------------------------------------------
 // 40. 纯矢量图标系统全覆盖测试套件
 // -----------------------------------------------------------------------------
-
-
-TEST(AllModulesLifecycleTest, SearchSuspendAndResumeLifecycle) {
-    using namespace tools3000::ui;
-    WebViewSuspendController controller;
-
-    // 1. 验证分类与恢复决策纯函数 (0 锁、高并发状态分类)
-    EXPECT_EQ(classifyWebViewSuspendCompletion(S_OK, TRUE), WebViewSuspendOutcome::Suspended);
-    EXPECT_EQ(classifyWebViewSuspendCompletion(S_OK, FALSE), WebViewSuspendOutcome::Refused);
-    EXPECT_EQ(classifyWebViewSuspendCompletion(E_FAIL, FALSE), WebViewSuspendOutcome::Failed);
-
-    EXPECT_TRUE(shouldResumeAfterSuspendCompletion(WebViewSuspendOutcome::Suspended, false, false));
-    EXPECT_FALSE(shouldResumeAfterSuspendCompletion(WebViewSuspendOutcome::Suspended, true, false));
-    EXPECT_FALSE(shouldResumeAfterSuspendCompletion(WebViewSuspendOutcome::Suspended, false, true));
-
-    // 2. 模拟放弃挂起与重置 (Abandon / Reset Lifecycle)
-    controller.abandon();
-    controller.reset();
-}
 
 TEST(AllModulesLifecycleTest, GestureAndHotCornerLifecycle) {
     using namespace tools3000::gesture;
@@ -4122,8 +3996,8 @@ TEST(WinUtilsTest, FullscreenBypassPolicyVerification) {
     EXPECT_TRUE(WinUtils::isProductivityToolkitClassName(L"Chrome_WidgetWin_1"));
     EXPECT_TRUE(WinUtils::isProductivityToolkitClassName(L"MozillaWindowClass"));
     EXPECT_TRUE(WinUtils::isProductivityToolkitClassName(L"CabinetWClass"));
-    EXPECT_TRUE(WinUtils::isProductivityToolkitClassName(L"Tools3000_SearchWindow"));
-    EXPECT_TRUE(WinUtils::isProductivityToolkitClassName(L"Tools3000_SettingsWindow"));
+    EXPECT_TRUE(WinUtils::isProductivityToolkitClassName(L"Tools3000_StudioPreviewWindow"));
+    EXPECT_TRUE(WinUtils::isProductivityToolkitClassName(L"Tools3000_ClipboardWindow"));
     EXPECT_TRUE(WinUtils::isProductivityToolkitClassName(L"OrpheusBrowserHost"));
     EXPECT_TRUE(WinUtils::isProductivityToolkitClassName(L"CefBrowserWindow"));
     EXPECT_TRUE(WinUtils::isProductivityToolkitClassName(L"Qt51514QWindowIcon"));
@@ -4137,7 +4011,7 @@ TEST(WinUtilsTest, FullscreenBypassPolicyVerification) {
     // shouldBypassFullscreenInteractions 判定策略
     EXPECT_TRUE(WinUtils::shouldBypassFullscreenInteractions(true, L"D3D11_GameWindow"));
     EXPECT_FALSE(WinUtils::shouldBypassFullscreenInteractions(true, L"Chrome_WidgetWin_1"));
-    EXPECT_FALSE(WinUtils::shouldBypassFullscreenInteractions(true, L"Tools3000_SearchWindow"));
+    EXPECT_FALSE(WinUtils::shouldBypassFullscreenInteractions(true, L"Tools3000_StudioPreviewWindow"));
     EXPECT_FALSE(WinUtils::shouldBypassFullscreenInteractions(false, L"D3D11_GameWindow"));
 
     // bool 重载
@@ -4197,7 +4071,7 @@ TEST(WinUtilsTest, SmartFullscreenSceneClassificationAndPolicyModes) {
 
     // 3. 全屏场景四象限分类
     EXPECT_EQ(WinUtils::classifyFullscreenScene(false, L"dota2.exe", L"SDL_app"), Scene::None);
-    EXPECT_EQ(WinUtils::classifyFullscreenScene(true, L"Tools3000.exe", L"Tools3000_SearchWindow"), Scene::Productivity);
+    EXPECT_EQ(WinUtils::classifyFullscreenScene(true, L"Tools3000.exe", L"Tools3000_StudioPreviewWindow"), Scene::Productivity);
     EXPECT_EQ(WinUtils::classifyFullscreenScene(true, L"explorer.exe", L"CabinetWClass"), Scene::Productivity);
     EXPECT_EQ(WinUtils::classifyFullscreenScene(true, L"explorer.exe", L"Progman"), Scene::Productivity);
     EXPECT_EQ(WinUtils::classifyFullscreenScene(true, L"scrcpy.exe", L"SDL_app"), Scene::Productivity);
@@ -6060,7 +5934,7 @@ TEST(WinUtilsRdpCaptureAffinityGuardTest, NeverHidesControlBarsInRemoteDesktopOr
     DestroyWindow(dummy);
 }
 
-TEST(SessionIsolationTest, MultiSessionMutexWebViewSlotLeasesAndConcurrentAtomicWrite) {
+TEST(SessionIsolationTest, MultiSessionMutexAndConcurrentAtomicWrite) {
     using tools3000::core::SessionIsolation;
     using tools3000::core::WinUtils;
 
@@ -6070,63 +5944,13 @@ TEST(SessionIsolationTest, MultiSessionMutexWebViewSlotLeasesAndConcurrentAtomic
     const std::wstring testMutex = SessionIsolation::buildSingleInstanceMutexName(true, 5678);
     EXPECT_EQ(testMutex, L"Local\\Tools3000_LifecycleTest_5678");
 
-    // 2. WebView2 主/副槽位内核租约：主槽位优先、并发自动降级副槽位、释放后低熵复用、主槽位清理过期未锁副槽位
     const auto tempRoot = std::filesystem::temp_directory_path() /
                           (L"tools3000_session_iso_test_" + std::to_wstring(GetCurrentProcessId()));
     std::error_code ec;
     std::filesystem::remove_all(tempRoot, ec);
     std::filesystem::create_directories(tempRoot, ec);
 
-    {
-        // 模拟一个已过期 (10 天前) 且未锁定的僵尸副槽位目录 webview2_data_slot_9
-        const auto staleDir = tempRoot / L"webview2_data_slot_9";
-        std::filesystem::create_directories(staleDir, ec);
-        std::ofstream(staleDir / L"dummy.txt") << "stale";
-        const auto oldTime = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * 10);
-        std::filesystem::last_write_time(staleDir, oldTime, ec);
-
-        // 会话 1 抢占主槽位 Slot 0 (webview2_data)，顺手清扫过期副槽位
-        auto lease0 = SessionIsolation::acquireWebViewProfileSlot(tempRoot);
-        ASSERT_TRUE(lease0.isHeld());
-        EXPECT_TRUE(lease0.isPrimarySlot());
-        EXPECT_EQ(lease0.slotIndex(), 0);
-        EXPECT_EQ(lease0.dataDirectory().filename(), L"webview2_data");
-        EXPECT_FALSE(std::filesystem::exists(staleDir, ec));
-
-        // 并发会话 2 自动无冲突降级至 Slot 1 (webview2_data_slot_1)
-        auto lease1 = SessionIsolation::acquireWebViewProfileSlot(tempRoot);
-        ASSERT_TRUE(lease1.isHeld());
-        EXPECT_FALSE(lease1.isPrimarySlot());
-        EXPECT_EQ(lease1.slotIndex(), 1);
-        EXPECT_EQ(lease1.dataDirectory().filename(), L"webview2_data_slot_1");
-
-        // 并发会话 3 自动无冲突降级至 Slot 2 (webview2_data_slot_2)
-        auto lease2 = SessionIsolation::acquireWebViewProfileSlot(tempRoot);
-        ASSERT_TRUE(lease2.isHeld());
-        EXPECT_EQ(lease2.slotIndex(), 2);
-        EXPECT_EQ(lease2.dataDirectory().filename(), L"webview2_data_slot_2");
-
-        // 即使强行执行 0 天激进清理，正在被 lease1/lease2 锁定的活跃副槽位也 100% 受到内核锁保护
-        EXPECT_EQ(SessionIsolation::pruneStaleSecondaryWebViewSlots(tempRoot, 0), 0u);
-        EXPECT_TRUE(std::filesystem::exists(lease1.dataDirectory(), ec));
-        EXPECT_TRUE(std::filesystem::exists(lease2.dataDirectory(), ec));
-
-        // 释放会话 2 的 Slot 1 -> 新来的会话 4 立刻复用 Slot 1（零目录无限膨胀）
-        lease1.release();
-        auto leaseReused = SessionIsolation::acquireWebViewProfileSlot(tempRoot);
-        ASSERT_TRUE(leaseReused.isHeld());
-        EXPECT_EQ(leaseReused.slotIndex(), 1);
-        EXPECT_EQ(leaseReused.dataDirectory().filename(), L"webview2_data_slot_1");
-    }
-
-    // 全部租约释放后，Slot 0 立即恢复可用
-    {
-        auto leaseAgain = SessionIsolation::acquireWebViewProfileSlot(tempRoot);
-        ASSERT_TRUE(leaseAgain.isHeld());
-        EXPECT_EQ(leaseAgain.slotIndex(), 0);
-    }
-
-    // 3. 多线程高频并发原子落盘验证：8 线程同时覆盖写入同一目标文件 0 损坏、0 共享冲突崩溃
+    // 2. 多线程高频并发原子落盘验证：8 线程同时覆盖写入同一目标文件 0 损坏、0 共享冲突崩溃
     {
         const auto targetFile = tempRoot / L"concurrent_config.json";
         std::atomic<int> successCount{0};
@@ -7408,10 +7232,10 @@ TEST(ClipboardManagerTest, TargetWindowNormalizationAndDragAutoHidePolicy) {
     EXPECT_FALSE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(true, false, false, true, false, 6000, 1000, 0));
     EXPECT_FALSE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(true, false, false, false, false, 1150, 1000, 0));
 
-    // 内部瞬态覆盖层与桌面外壳绝不可污染目标窗口句柄（如截屏 F1 后 CaptureOverlay 或托盘窗），
-    // 而同进程可输入窗口（设置页/搜索页）与外部应用窗正常放行
+    // 内部瞬态覆盖层与桌面外壳绝不可污染目标窗口句柄（如截屏 F1 后 CaptureOverlay 或提示浮层），
+    // 而常规应用窗口正常放行
     EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_CaptureOverlay"));
-    EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_TrayWindow"));
+    EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_ToastOverlay"));
     EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_ShortcutHintOverlay"));
     EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_ClipboardWindow"));
     EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_PinContextMenuRoot"));
@@ -7419,8 +7243,7 @@ TEST(ClipboardManagerTest, TargetWindowNormalizationAndDragAutoHidePolicy) {
     EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_PinGroupBarOverlay"));
     EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_PinGroupInlineEditPopup"));
     EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Progman"));
-    EXPECT_FALSE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_SettingsWindow"));
-    EXPECT_FALSE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_SearchWindow"));
+    EXPECT_FALSE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_StudioPreviewWindow"));
     EXPECT_FALSE(ClipboardManager::isTransientInternalOverlayClass(L"Chrome_WidgetWin_1"));
 
     // 热键呼出策略（修复连按三下才呼出 / 掉后台误关）：
@@ -7428,7 +7251,7 @@ TEST(ClipboardManagerTest, TargetWindowNormalizationAndDragAutoHidePolicy) {
     EXPECT_TRUE(ClipboardPopupPolicy::shouldHideOnToggle(true, false, true));
     // 2. 窗口虽可见但掉到后台被其他窗口遮挡时，按 Alt+V 必须强力前置拉起，绝不隐藏
     EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(true, false, false));
-    // 3. 冷启动 WebView 正在等待首帧揭示期间，按 Alt+V 必须继续前置展示，绝不中途取消隐藏
+    // 3. 冷启动面板正在等待首帧揭示期间，按 Alt+V 必须继续前置展示，绝不中途取消隐藏
     EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(true, true, true));
     EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(true, true, false));
     // 4. 隐藏态当然不可再隐藏
@@ -9324,6 +9147,57 @@ TEST(WindowKitControllerTest, SchemaV3TemplatesHubSyncBoundsAndActionCodes) {
     }
 }
 
+TEST(WindowKitControllerTest, ConcurrentMonitorAuditMatchesLiveHardwareIdWithoutFalseStale) {
+    auto& cfg = ConfigManager::instance();
+    auto& ctrl = WindowKitController::instance();
+
+    const bool hadWm = cfg.has("/windowManager");
+    const nlohmann::json prevWm = cfg.get<nlohmann::json>("/windowManager", nlohmann::json::object());
+    const nlohmann::json prevCtrlSettings = ctrl.getSettingsJson();
+
+    // 1. 并发 4 线程调用 getMonitorsJson，验证零临时文件竞态且能稳定返回真实显示器列表
+    std::vector<nlohmann::json> results(4);
+    std::vector<std::thread> workers;
+    for (size_t i = 0; i < 4; ++i) {
+        workers.emplace_back([&, i]() {
+            results[i] = ctrl.getMonitorsJson();
+        });
+    }
+    for (auto& t : workers) t.join();
+    for (const auto& r : results) {
+        EXPECT_TRUE(r.value("success", false));
+        EXPECT_TRUE(r.contains("monitors") && r["monitors"].is_array());
+    }
+
+    // 2. 为当前真实主屏写入绑定并混入 1 条真实离线绑定，验证 auditBindingsJson 绝不误报当前活屏
+    if (!results[0]["monitors"].empty()) {
+        const std::string liveId = results[0]["monitors"][0].value("id", std::string{});
+        ASSERT_FALSE(liveId.empty());
+        ctrl.updateSettings({
+            {"settings", {
+                {"snapZones", {
+                    {"monitorBindings", {
+                        {liveId, "template_focus"},
+                        {"OFFLINE-MON-REGRESSION", "template_grid"}
+                    }}
+                }}
+            }}
+        });
+        const auto audit = ctrl.auditBindingsJson();
+        EXPECT_TRUE(audit.value("success", false));
+        EXPECT_EQ(audit.value("offlineMonitorCount", 0u), 1u);
+        ASSERT_EQ(audit["offlineMonitorBindings"].size(), 1u);
+        EXPECT_EQ(audit["offlineMonitorBindings"][0].value("monitorId", ""), "OFFLINE-MON-REGRESSION");
+    }
+
+    if (prevCtrlSettings.contains("settings") && prevCtrlSettings["settings"].is_object()) {
+        ctrl.updateSettings({{"settings", prevCtrlSettings["settings"]}});
+    }
+    if (hadWm) {
+        cfg.set<nlohmann::json>("/windowManager", prevWm);
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 全球双栈自适应离线模型下载引擎与翻译阶段名称回归测试
 // ─────────────────────────────────────────────────────────────────────────────
@@ -10932,7 +10806,7 @@ TEST(CrossEnvResourceProfileTest, AdaptiveBudgetsCoverRamStorageOsAndRemoteMatri
 
     constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
 
-    // 1. <=8GB 内存 + 纯 SSD + Win11：严禁开机双预热，紧凑闲置回收，不降级 GPU 效果
+    // 1. <=8GB 内存 + 纯 SSD + Win11：紧凑闲置回收，不降级 GPU 效果
     HostHardwareSnapshot p8{};
     p8.totalPhysMemoryBytes = 8ULL * kGiB;
     p8.osBuildNumber = 22631;
@@ -10941,17 +10815,14 @@ TEST(CrossEnvResourceProfileTest, AdaptiveBudgetsCoverRamStorageOsAndRemoteMatri
     p8.gpuClass = GpuAdapterClass::Integrated;
     const auto b8 = computeAdaptiveResourceBudgets(p8);
     EXPECT_EQ(b8.memoryTier, MemoryTier::Constrained);
-    EXPECT_FALSE(b8.preloadTrayWebViewOnStartup);
-    EXPECT_FALSE(b8.preloadSearchWebViewOnStartup);
     EXPECT_EQ(b8.searchIdleDestroyMs, 300'000u);
     EXPECT_EQ(b8.trayIdleDestroyMs, 120'000u);
     EXPECT_EQ(b8.clipboardIdleDestroyMs, 180'000u);
-    EXPECT_EQ(b8.webViewEnvZeroRefReleaseMs, 45'000u);
     EXPECT_EQ(b8.overlayCompositorIdleReleaseMs, 15'000u);
     EXPECT_EQ(b8.statsSaveIntervalMs, 180'000u);
-    EXPECT_FALSE(b8.reducedWebViewGpuEffects);
+    EXPECT_FALSE(b8.reducedGpuEffects);
 
-    // 2. 16GB 内存 + 机械盘 (HDD) + Win10：机械盘加宽回收与落盘窗口，Win10 自动降级重度 backdrop-filter
+    // 2. 16GB 内存 + 机械盘 (HDD) + Win10：机械盘加宽回收与落盘窗口，Win10 自动降级重度 GPU 合成特效
     HostHardwareSnapshot p16Hdd{};
     p16Hdd.totalPhysMemoryBytes = 16ULL * kGiB;
     p16Hdd.osBuildNumber = 19045;
@@ -10960,16 +10831,13 @@ TEST(CrossEnvResourceProfileTest, AdaptiveBudgetsCoverRamStorageOsAndRemoteMatri
     p16Hdd.gpuClass = GpuAdapterClass::Integrated;
     const auto b16Hdd = computeAdaptiveResourceBudgets(p16Hdd);
     EXPECT_EQ(b16Hdd.memoryTier, MemoryTier::Balanced);
-    EXPECT_FALSE(b16Hdd.preloadTrayWebViewOnStartup);
-    EXPECT_FALSE(b16Hdd.preloadSearchWebViewOnStartup);
     EXPECT_GT(b16Hdd.searchIdleDestroyMs, 600'000u);
     EXPECT_GT(b16Hdd.trayIdleDestroyMs, 180'000u);
-    EXPECT_GE(b16Hdd.webViewEnvZeroRefReleaseMs, 180'000u);
     EXPECT_EQ(b16Hdd.overlayCompositorIdleReleaseMs, 25'000u);
     EXPECT_EQ(b16Hdd.statsSaveIntervalMs, 300'000u);
-    EXPECT_TRUE(b16Hdd.reducedWebViewGpuEffects);
+    EXPECT_TRUE(b16Hdd.reducedGpuEffects);
 
-    // 3. 32GB+ 内存 + 纯 SSD + Win11 RDP/虚拟机软件显卡：宽裕内存回收窗口 + 强制开启低开销 WebView GPU 降级
+    // 3. 32GB+ 内存 + 纯 SSD + Win11 RDP/虚拟机软件显卡：宽裕内存回收窗口 + 强制开启低开销 GPU 降级
     HostHardwareSnapshot p32Vm{};
     p32Vm.totalPhysMemoryBytes = 32ULL * kGiB;
     p32Vm.osBuildNumber = 26100;
@@ -10980,7 +10848,7 @@ TEST(CrossEnvResourceProfileTest, AdaptiveBudgetsCoverRamStorageOsAndRemoteMatri
     EXPECT_EQ(b32Vm.memoryTier, MemoryTier::HighCapacity);
     EXPECT_EQ(b32Vm.searchIdleDestroyMs, 1'200'000u);
     EXPECT_EQ(b32Vm.overlayCompositorIdleReleaseMs, 45'000u);
-    EXPECT_TRUE(b32Vm.reducedWebViewGpuEffects);
+    EXPECT_TRUE(b32Vm.reducedGpuEffects);
 }
 
 TEST(CrossEnvResourceProfileTest, ResourceProfileSnapshotAndIpcContract) {
@@ -11041,16 +10909,12 @@ TEST(CrossEnvResourceProfileTest, ResourceProfileSnapshotAndIpcContract) {
     EXPECT_TRUE(hwJson.contains("storageType"));
     EXPECT_TRUE(hwJson.contains("osGeneration"));
     EXPECT_TRUE(hwJson.contains("gpuClass"));
+    EXPECT_TRUE(hwJson.contains("reducedGpuEffects"));
 
     const auto& bJson = res["budgets"];
-    EXPECT_FALSE(bJson.value("preloadTrayOnStartup", true));
-    EXPECT_FALSE(bJson.value("preloadSearchOnStartup", true));
     EXPECT_EQ(bJson.value("settingsIdleDestroySsdMin", 0u), 3u);
     EXPECT_EQ(bJson.value("settingsIdleDestroyHddMin", 0u), 45u);
-    EXPECT_EQ(bJson.value("webViewDiskCacheMaxMB", 0u), 32u);
-    EXPECT_EQ(bJson.value("webViewMediaCacheMaxMB", 0u), 16u);
     EXPECT_EQ(bJson.value("searchHistoryMaxRecords", 0u), 1000u);
-    EXPECT_GE(bJson.value("webViewEnvZeroRefReleaseSec", 0u), 45u);
     EXPECT_GE(bJson.value("pinHotPixelBudgetMB", 0u), 96u);
     EXPECT_GE(bJson.value("overlayCompositorIdleReleaseSec", 0u), 15u);
 }
@@ -11259,7 +11123,7 @@ TEST(HddMemoryAndDiskHygieneTest, WinUtilsWorkingSetPolicyProtectsHddUnlessExpli
     EXPECT_TRUE(WinUtils::shouldEvictWorkingSetToPagefile(/*isRotationalSystemDrive=*/false, false));
     EXPECT_TRUE(WinUtils::shouldEvictWorkingSetToPagefile(/*isRotationalSystemDrive=*/false, true));
 
-    // 机械硬盘 (HDD)：后台静默自动修剪严禁把主进程与 WebView2 刷进 pagefile.sys，仅手动清理放行 (#59)
+    // 机械硬盘 (HDD)：后台静默自动修剪严禁把主进程与 GPUI 宿主刷进 pagefile.sys，仅手动清理放行 (#59)
     EXPECT_FALSE(WinUtils::shouldEvictWorkingSetToPagefile(/*isRotationalSystemDrive=*/true, false));
     EXPECT_TRUE(WinUtils::shouldEvictWorkingSetToPagefile(/*isRotationalSystemDrive=*/true, true));
 }
@@ -11287,7 +11151,7 @@ TEST(HddMemoryAndDiskHygieneTest, ConfigManagerSkipsDiskWritesWhenValuesUnchange
     int changeCallbackHits = 0;
     const size_t cbId = cfg.onChange([&](const std::string&) { ++changeCallbackHits; });
 
-    // 模拟 SearchWindow::hide() / SettingsWindow::hide() 反复保存未变化坐标：必须 0 写盘、0 版本递增、0 虚假通知
+    // 模拟搜索窗/设置窗隐藏时反复保存未变化坐标：必须 0 写盘、0 版本递增、0 虚假通知
     for (int i = 0; i < 10; ++i) {
         EXPECT_TRUE(cfg.set<int>("/search/windowWidth", 720));
         EXPECT_TRUE(cfg.set<int>("/search/windowHeight", 520));

@@ -4,8 +4,8 @@
 # @t3k-e2e-id: lifecycle
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 10
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Search, ui
-# @t3k-e2e-paths: scripts/verify_lifecycle.ps1
+# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Search, gpui
+# @t3k-e2e-paths: scripts/verify_lifecycle.ps1, src/ui_gpui/gpui_host/src
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -BinDirectory {BIN_DIR} -SkipEmbeddedUnitTests
 # @t3k-e2e-desc: 全模块生命周期、截图取消自愈、搜索按需常驻与停机收割端到端门禁
@@ -46,6 +46,23 @@ public static class LifecycleHarness {
             var cls = new StringBuilder(256);
             GetClassNameW(h, cls, 256);
             if (cls.ToString() == wanted) { result = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    public static IntPtr FindVisibleByTitleContainsForProcess(string titleSubstring, uint pid) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint windowPid;
+            GetWindowThreadProcessId(h, out windowPid);
+            if (windowPid != pid || !IsWindowVisible(h)) return true;
+            var title = new StringBuilder(256);
+            GetWindowTextW(h, title, 256);
+            if (title.ToString().IndexOf(titleSubstring, StringComparison.OrdinalIgnoreCase) >= 0) {
+                result = h;
+                return false;
+            }
             return true;
         }, IntPtr.Zero);
         return result;
@@ -155,6 +172,7 @@ if (-not (Test-Path -LiteralPath $exePath)) {
 $exePath = (Resolve-Path -LiteralPath $exePath).Path
 $TestBinDirectory = Split-Path -Parent $exePath
 $TestServicePath = [System.IO.Path]::GetFullPath((Join-Path $TestBinDirectory "Tools3000_Service.exe"))
+$TestGpuiHostPath = [System.IO.Path]::GetFullPath((Join-Path $TestBinDirectory "Tools3000_GpuiHost.exe"))
 $HarnessRoot = Join-Path $ProjectRoot "build\lifecycle-harness-$PID"
 $HarnessLocalAppData = Join-Path $HarnessRoot "LocalAppData"
 $HarnessRoamingAppData = Join-Path $HarnessRoot "RoamingAppData"
@@ -191,12 +209,18 @@ function Test-IsHarnessExecutable($Process) {
     if ([string]::IsNullOrWhiteSpace($candidate)) { return $false }
     $full = [System.IO.Path]::GetFullPath($candidate)
     return $full.Equals($exePath, [System.StringComparison]::OrdinalIgnoreCase) -or
-        $full.Equals($TestServicePath, [System.StringComparison]::OrdinalIgnoreCase)
+        $full.Equals($TestServicePath, [System.StringComparison]::OrdinalIgnoreCase) -or
+        $full.Equals($TestGpuiHostPath, [System.StringComparison]::OrdinalIgnoreCase)
 }
 
 function Get-HarnessProcesses {
-    return @(Get-Process -Name "Tools3000", "Tools3000_Service" `
+    return @(Get-Process -Name "Tools3000", "Tools3000_Service", "Tools3000_GpuiHost" `
         -ErrorAction SilentlyContinue | Where-Object { Test-IsHarnessExecutable $_ })
+}
+
+function Get-HarnessGpuiHosts {
+    return @(Get-Process -Name "Tools3000_GpuiHost" -ErrorAction SilentlyContinue |
+        Where-Object { Test-IsHarnessExecutable $_ })
 }
 
 function Get-HarnessSearchServices {
@@ -319,14 +343,14 @@ Write-Host "[OK] Tools3000 启动成功 (PID: $($proc.Id))" -ForegroundColor Gre
 $initialLogPath = Join-Path $HarnessDataRoot "logs\tools3000.log"
 Test-StartupLogCleanliness -LogPath $initialLogPath
 
-# WebView 预加载、设置页状态查询和普通应用启动都不能提前拉起重型索引进程。
+# 后台宿主预载、设置页状态查询和普通应用启动都不能提前拉起重型索引进程。
 $serviceBeforeSearch = Get-HarnessSearchServices
 if ($serviceBeforeSearch) {
     Write-Host "[ERROR] 搜索服务在用户主动唤起搜索前已经启动，违反按需加载契约！" -ForegroundColor Red
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     exit 1
 }
-Write-Host "[OK] 搜索服务保持休眠，应用/WebView 预加载未触发索引" -ForegroundColor Green
+Write-Host "[OK] 搜索服务保持休眠，应用冷启动与后台宿主预载未触发索引" -ForegroundColor Green
 
 # 先单独验证“本次从未唤起搜索”的退出路径。若 shutdown 代码
 # 误用了可自启的管道请求，这一阶段会在主进程退出后捕获到服务。
@@ -524,8 +548,7 @@ if ($SkipEmbeddedUnitTests) {
 
 # 3. 搜索窗口与索引服务按需唤醒生命周期
 Write-Host "`n── [3/5] 搜索中心与按需服务唤醒生命周期测试 ──" -ForegroundColor Yellow
-# 在 WebView 预载有充足时间完成后持续观察，避免“2 秒时没启动、
-# 稍后 NavigationCompleted 又误启动”被当成按需成功。
+# 在应用冷启动有充足稳定窗口后持续观察，避免延迟异步初始化误触发索引服务。
 for ($i = 0; $i -lt 8; $i++) {
     if (Get-HarnessSearchServices) {
         Write-Host "[ERROR] 搜索服务在用户唤起前的稳定观察窗口内自行启动！" -ForegroundColor Red
@@ -549,20 +572,34 @@ if (-not $searchService) {
     exit 1
 }
 $searchWindow = [IntPtr]::Zero
-for ($i = 0; $i -lt 20; $i++) {
-    $searchWindow = [LifecycleHarness]::FindByClassForProcess(
-        "Tools3000_SearchWindow", [uint32]$proc.Id)
-    if ($searchWindow -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($searchWindow)) { break }
+$searchEngineKind = "GPUI"
+for ($i = 0; $i -lt 30; $i++) {
+    # GPUI 0.3.0 原生宿主：同目录托管的 Tools3000_GpuiHost.exe 持有可见搜索窗口
+    foreach ($gpuiHost in @(Get-HarnessGpuiHosts)) {
+        $gpuiCandidate = [LifecycleHarness]::FindVisibleByTitleContainsForProcess(
+            "Tools3000 搜索", [uint32]$gpuiHost.Id)
+        if ($gpuiCandidate -ne [IntPtr]::Zero) {
+            $searchWindow = $gpuiCandidate
+            break
+        }
+    }
+    if ($searchWindow -ne [IntPtr]::Zero) { break }
     Start-Sleep -Milliseconds 100
 }
 if ($searchWindow -eq [IntPtr]::Zero -or -not [LifecycleHarness]::IsWindowVisible($searchWindow)) {
     Write-Host "[ERROR] 快捷键未显示搜索窗口，无法将服务启动归因于显式用户操作！" -ForegroundColor Red
+    foreach ($gpuiHost in @(Get-HarnessGpuiHosts)) {
+        Write-Host "  [DIAG] GpuiHost PID=$($gpuiHost.Id) 窗口清单:" -ForegroundColor DarkGray
+        foreach ($d in [LifecycleHarness]::DumpWindowsForProcess([uint32]$gpuiHost.Id)) {
+            Write-Host "    -> $d" -ForegroundColor DarkGray
+        }
+    }
     Stop-Process -Id $searchService.Id -Force -ErrorAction SilentlyContinue
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     exit 1
 }
 $searchServicePid = $searchService.Id
-Write-Host "[OK] 搜索窗口唤起后索引服务已按需启动 (PID: $searchServicePid)" -ForegroundColor Green
+Write-Host "[OK] 搜索窗口 ($searchEngineKind, HWND=0x$($searchWindow.ToString('X8'))) 唤起后索引服务已按需启动 (PID: $searchServicePid)" -ForegroundColor Green
 
 # 按 Esc 隐藏搜索窗口
 [void][LifecycleHarness]::PostMessageW($searchWindow, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero)
@@ -585,11 +622,49 @@ if (-not (Get-Process -Id $searchServicePid -ErrorAction SilentlyContinue)) {
 Write-Host "[OK] 搜索窗口隐藏后同一索引服务仍常驻" -ForegroundColor Green
 Write-Host "[OK] 搜索窗口显式呼出与索引服务按需常驻生命周期测试 PASS" -ForegroundColor Green
 
+# 3.5 防回退门禁：验证单实例激活消息 (WM_TOOLS3000_SHOW_SETTINGS = 0x8065) 100% 弹出可见设置中心窗口，
+# 严防子进程 SW_HIDE 启动标志或激活路径缺陷导致设置窗永久隐身 (Vis=False)！
+$settingsTriggerHwnd = [LifecycleHarness]::FindMessageWindowForProcess([uint32]$proc.Id)
+if ($settingsTriggerHwnd -ne [IntPtr]::Zero) {
+    [void][LifecycleHarness]::PostMessageW($settingsTriggerHwnd, 0x8065, [IntPtr]::Zero, [IntPtr]::Zero)
+    $settingsVisibleHwnd = [IntPtr]::Zero
+    $settingsEngineKind = "GPUI"
+    for ($si = 0; $si -lt 40; $si++) {
+        foreach ($gpuiHost in @(Get-HarnessGpuiHosts)) {
+            $gpuiSettings = [LifecycleHarness]::FindVisibleByTitleContainsForProcess(
+                "Tools3000 设置中心", [uint32]$gpuiHost.Id)
+            if ($gpuiSettings -ne [IntPtr]::Zero) {
+                $settingsVisibleHwnd = $gpuiSettings
+                break
+            }
+        }
+        if ($settingsVisibleHwnd -ne [IntPtr]::Zero) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($settingsVisibleHwnd -eq [IntPtr]::Zero) {
+        Write-Host "[ERROR] 单实例激活消息 WM_TOOLS3000_SHOW_SETTINGS 未能显示可见的设置中心窗口（疑遭 SW_HIDE 隐身劫持）！" -ForegroundColor Red
+        foreach ($gpuiHost in @(Get-HarnessGpuiHosts)) {
+            foreach ($d in [LifecycleHarness]::DumpWindowsForProcess([uint32]$gpuiHost.Id)) {
+                Write-Host "  [DIAG] [GpuiHost:$($gpuiHost.Id)] $d" -ForegroundColor DarkGray
+            }
+        }
+        Stop-Process -Id $searchServicePid -Force -ErrorAction SilentlyContinue
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        exit 1
+    }
+    Write-Host "[OK] 单实例激活设置中心窗口可见性门禁 PASS ($settingsEngineKind, HWND=0x$($settingsVisibleHwnd.ToString('X8')))" -ForegroundColor Green
+}
+
 # 4. 记录待测进程的顶层窗口，供失败时快速定位隐藏窗口残留。
 Write-Host "`n── [4/5] 顶层窗口可见性诊断清单 ──" -ForegroundColor Yellow
 $dumpList = [LifecycleHarness]::DumpWindowsForProcess([uint32]$proc.Id)
 foreach ($item in $dumpList) {
     Write-Host "  -> $item" -ForegroundColor DarkGray
+}
+foreach ($gpuiHost in @(Get-HarnessGpuiHosts)) {
+    foreach ($item in [LifecycleHarness]::DumpWindowsForProcess([uint32]$gpuiHost.Id)) {
+        Write-Host "  -> [GpuiHost:$($gpuiHost.Id)] $item" -ForegroundColor DarkGray
+    }
 }
 Write-Host "[OK] 顶层窗口诊断清单记录完成" -ForegroundColor Green
 
@@ -625,6 +700,16 @@ if (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) {
     exit 1
 } else {
     Write-Host "[OK] 退出收尾测试 PASS ($elapsed 秒内主进程干净退出)" -ForegroundColor Green
+    for ($gi = 0; $gi -lt 15; $gi++) {
+        if (@(Get-HarnessGpuiHosts).Count -eq 0) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    $orphanGpui = @(Get-HarnessGpuiHosts)
+    if ($orphanGpui.Count -gt 0) {
+        Write-Host "[ERROR] 主进程退出后存在残留的 Tools3000_GpuiHost 僵尸进程！" -ForegroundColor Red
+        $orphanGpui | Stop-Process -Force -ErrorAction SilentlyContinue
+        exit 1
+    }
     $finalLogPath = Join-Path $HarnessDataRoot "logs\tools3000.log"
     Test-StartupLogCleanliness -LogPath $finalLogPath
 }

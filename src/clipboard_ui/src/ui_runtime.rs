@@ -2821,6 +2821,7 @@ fn finalize_hwnd_setup(win: &ClipboardPopupWindow) {
     };
     set_active_hwnd(hwnd.0 as isize);
     ensure_window_subclass(hwnd);
+    win32_host::sanitize_frameless_window_styles(hwnd);
 
     let pending = with_state(|st| {
         if !st.pending_init.needs_init {
@@ -2952,6 +2953,9 @@ fn ensure_slint_thread() -> bool {
                     // 必须显式禁用 i-slint-backend-winit 默认的 with_transparent(true)，
                     // 彻底根治 DwmEnableBlurBehindWindow 与 GDI WM_ERASEBKGND Alpha=0 冲突引发的冷启穿洞、缺字与乱线！
                     attrs = attrs.with_transparent(false);
+                    // 锁 1B：非 Win11 系统（Win10 / Server 2019 / Server 2022 / RDP）关闭 undecorated_shadow，
+                    // 杜绝 winit WM_NCCALCSIZE 首帧 top+=1 在无边框剪贴板顶部刷出 1px 蓝色标题栏条
+                    attrs = attrs.with_undecorated_shadow(win32_host::should_use_win11_hardware_corners());
                     if let Some(hints) = current_create_hints() {
                         attrs = attrs
                             .with_active(hints.active)

@@ -54,7 +54,16 @@ public static class Tools3000PeImportInspector {
     }
 
     public static string[] GetAllImportedDlls(string pePath) {
-        byte[] data = File.ReadAllBytes(pePath);
+        byte[] data;
+        using (var fs = new FileStream(pePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+            data = new byte[fs.Length];
+            int total = 0;
+            while (total < data.Length) {
+                int read = fs.Read(data, total, data.Length - total);
+                if (read <= 0) break;
+                total += read;
+            }
+        }
         if (data.Length < 0x100 || data[0] != 'M' || data[1] != 'Z') return Array.Empty<string>();
         int peOff = BitConverter.ToInt32(data, 0x3C);
         if (peOff <= 0 || peOff + 24 >= data.Length) return Array.Empty<string>();
@@ -138,6 +147,7 @@ $queue = [System.Collections.Generic.Queue[string]]::new()
 $visited = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
 foreach ($f in Get-ChildItem -LiteralPath $TargetDir -File -ErrorAction SilentlyContinue) {
+    if ($f.Name -like 'Tools3000Tests*.exe') { continue }
     if ($f.Extension -ieq '.exe' -or $f.Extension -ieq '.dll') {
         if ($visited.Add($f.FullName)) { $queue.Enqueue($f.FullName) }
     }

@@ -1091,7 +1091,7 @@ impl QuickSwitchManager {
                     _ => QuickSwitchDelegatedAction::None,
                 }
             }
-            SlintUiEvent::QsKeyCommand { key, shift, .. } => match key.as_str() {
+            SlintUiEvent::QsKeyCommand { key, shift } => match key.as_str() {
                 "up" => {
                     self.step_selection(-1, cfg);
                     QuickSwitchDelegatedAction::None
@@ -1692,7 +1692,6 @@ impl QuickSwitchManager {
                 lang,
             },
             window_rect: self.window_rect,
-            dpi: self.card_dpi,
             items: rows,
             items_changed,
             selected_index: self.selected_index as i32,

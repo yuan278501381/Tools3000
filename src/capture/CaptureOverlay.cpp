@@ -1190,24 +1190,29 @@ bool CaptureOverlay::freezeScreen() {
         // 第一重降级：在受限沙箱或无分层窗口权限环境尝试不带 CAPTUREBLT
         copied = BitBlt(hdcMem, 0, 0, w, h, hdcScreen, x, y, SRCCOPY);
     }
+    if (copied && pixels != nullptr) {
+        // #221 混合多屏 HDR 按屏精确覆盖：非 HDR 显示器 0 开销，HDR 显示器经 FP16 + Filmic Tone Mapping 还原真实色彩
+        (void)captureHdrDisplaysIntoVirtualBgra(
+            static_cast<std::uint8_t*>(pixels), w, h, w * 4, x, y, 120u);
+    }
     PinBorderChromeWindow::instance().resumeAfterCapture();
     if (copied) {
-        // cv::Mat 直接引用 DIBSection 的像素；m_frozenBitmap 持有该存储，
-        // 因此在覆盖层关闭前引用始终有效。这里仍包含 BitBlt 的屏幕复制。
-        m_state.frozenScreen = cv::Mat(
-            h, w, CV_8UC4, pixels, static_cast<size_t>(w) * 4);
-        m_frozenBitmap = bitmap;
+        // 通过 FrozenSurfaceLease + 自定义 MatAllocator 引用计数托管底层 DIBSection，
+        // 彻底保证后台探测线程读取像素期间内存页始终有效，杜绝提前 DeleteObject 引发并发 UAF。
+        auto lease = std::make_shared<FrozenSurfaceLease>(bitmap, pixels, w, h, w * 4);
         bitmap = nullptr;
+        m_frozenSurface = lease;
+        m_state.frozenScreen = FrozenSurfaceLease::wrapAsManagedMat(lease);
         LOG_DEBUG("截图覆盖层桌面底图捕获成功: {}x{} (坐标=[{}, {}])", w, h, x, y);
     } else if (w > 0 && h > 0 && pixels != nullptr) {
         // 第二重兜底：在无头 CI、受限沙箱会话或虚拟会话中，屏幕 DC 复制受系统限制。
         // 使用安全底色兜底，确保截图窗口生命周期与交互管线具备极致容灾弹性。
         LOG_WARN("截图覆盖层 BitBlt 受系统环境限制 (error={})，启用安全底图兜底", GetLastError());
         std::memset(pixels, 0x1E, static_cast<size_t>(w) * 4 * h);
-        m_state.frozenScreen = cv::Mat(
-            h, w, CV_8UC4, pixels, static_cast<size_t>(w) * 4);
-        m_frozenBitmap = bitmap;
+        auto lease = std::make_shared<FrozenSurfaceLease>(bitmap, pixels, w, h, w * 4);
         bitmap = nullptr;
+        m_frozenSurface = lease;
+        m_state.frozenScreen = FrozenSurfaceLease::wrapAsManagedMat(lease);
         copied = TRUE;
     } else {
         LOG_ERROR("截图覆盖层 BitBlt 失败, error={}", GetLastError());
@@ -1242,10 +1247,7 @@ void CaptureOverlay::releaseFrozenSurface() {
     m_state.selectionOcrInFlight = false;
     m_state.isTextMarkupStreaming = false;
     m_state.liveTextMarkupPreviewSpans.clear();
-    if (m_frozenBitmap) {
-        DeleteObject(m_frozenBitmap);
-        m_frozenBitmap = nullptr;
-    }
+    m_frozenSurface.reset();
 }
 
 void CaptureOverlay::cancel() {

@@ -5,12 +5,14 @@
 #include "../SafeMappedRead.h"
 #include "../ServiceMemoryPolicy.h"
 #include <shlobj.h>
+#include <spdlog/spdlog.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <cwctype>
+#include <filesystem>
 #include <limits>
 #include <utility>
 
@@ -61,6 +63,89 @@ std::wstring getDefaultDbPath() {
         return dir + L"\\Tools3000.db";
     }
     return L".\\Tools3000.db";
+}
+
+bool isCurrentProcessLocalSystemDb() noexcept {
+    SID_IDENTIFIER_AUTHORITY ntAuthority = SECURITY_NT_AUTHORITY;
+    PSID localSystemSid = nullptr;
+    if (!AllocateAndInitializeSid(
+            &ntAuthority, 1, SECURITY_LOCAL_SYSTEM_RID,
+            0, 0, 0, 0, 0, 0, 0, &localSystemSid)) {
+        return false;
+    }
+    BOOL isMember = FALSE;
+    const BOOL ok = CheckTokenMembership(nullptr, localSystemSid, &isMember);
+    FreeSid(localSystemSid);
+    return ok != FALSE && isMember != FALSE;
+}
+
+std::wstring normalizeFinalDosPath(std::wstring rawFinal) {
+    if (rawFinal.starts_with(L"\\\\?\\UNC\\")) {
+        return L"\\\\" + rawFinal.substr(8);
+    }
+    if (rawFinal.size() >= 7 && rawFinal.starts_with(L"\\\\?\\") &&
+        std::iswalpha(rawFinal[4]) && rawFinal[5] == L':' && rawFinal[6] == L'\\' &&
+        (rawFinal.size() - 4) < MAX_PATH) {
+        return rawFinal.substr(4);
+    }
+    return rawFinal;
+}
+
+std::wstring toLowerNormalizedDir(std::wstring pathStr) {
+    pathStr = normalizeFinalDosPath(std::move(pathStr));
+    for (wchar_t& ch : pathStr) {
+        if (ch == L'/') ch = L'\\';
+        ch = static_cast<wchar_t>(std::towlower(static_cast<wint_t>(ch)));
+    }
+    while (pathStr.size() > 3 && !pathStr.empty() && pathStr.back() == L'\\') {
+        pathStr.pop_back();
+    }
+    return pathStr;
+}
+
+bool isUnderWindowsDirectory(const std::wstring& normPathLower) noexcept {
+    wchar_t winDir[MAX_PATH]{};
+    const UINT len = GetWindowsDirectoryW(winDir, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        return false;
+    }
+    const std::wstring normWin = toLowerNormalizedDir(std::wstring(winDir, len));
+    if (normWin.empty() || normPathLower.size() < normWin.size()) {
+        return false;
+    }
+    if (normPathLower.compare(0, normWin.size(), normWin) != 0) {
+        return false;
+    }
+    return normPathLower.size() == normWin.size() || normPathLower[normWin.size()] == L'\\';
+}
+
+bool queryFinalPhysicalDirectory(const std::filesystem::path& existingDir, std::wstring& outPhysicalDir) {
+    outPhysicalDir.clear();
+    ScopedHandle hDir(CreateFileW(
+        existingDir.c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr));
+    if (hDir.handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const DWORD required = GetFinalPathNameByHandleW(
+        hDir.handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (required == 0 || required > 32768) {
+        return false;
+    }
+    std::wstring buf(required, L'\0');
+    const DWORD written = GetFinalPathNameByHandleW(
+        hDir.handle, buf.data(), required, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (written == 0 || written >= required) {
+        return false;
+    }
+    buf.resize(written);
+    outPhysicalDir = normalizeFinalDosPath(std::move(buf));
+    return !outPhysicalDir.empty();
 }
 
 bool writeAll(HANDLE file, const void* data, std::size_t bytes) {
@@ -136,14 +221,77 @@ DatabaseManager::DatabaseManager() {
 DatabaseManager::~DatabaseManager() {
 }
 
+std::wstring DatabaseManager::canonicalizeSnapshotPath(const std::wstring& rawDbPath) {
+    if (rawDbPath.empty()) {
+        return rawDbPath;
+    }
+    try {
+        std::filesystem::path parsed(rawDbPath);
+        const std::filesystem::path fileName = parsed.filename();
+        if (fileName.empty()) {
+            return rawDbPath;
+        }
+        std::filesystem::path parentDir = parsed.parent_path();
+        if (parentDir.empty()) {
+            parentDir = L".";
+        }
+
+        // 向上定位最近存在的祖先目录（支持首次启动子目录尚未创建，同时展开上层 Scoop/OneDrive/漫游 Junction）
+        std::filesystem::path probe = parentDir.lexically_normal();
+        std::vector<std::filesystem::path> missingTail;
+        std::error_code ec;
+        while (!probe.empty() && !std::filesystem::exists(probe, ec)) {
+            ec.clear();
+            const std::filesystem::path up = probe.parent_path();
+            if (up.empty() || up == probe) {
+                return rawDbPath;
+            }
+            if (!probe.filename().empty()) {
+                missingTail.push_back(probe.filename());
+            }
+            probe = up;
+        }
+        if (ec || probe.empty() || !std::filesystem::is_directory(probe, ec) || ec) {
+            return rawDbPath;
+        }
+
+        std::wstring physicalDir;
+        if (!queryFinalPhysicalDirectory(probe, physicalDir)) {
+            return rawDbPath;
+        }
+
+        const std::wstring probeLower = toLowerNormalizedDir(probe.wstring());
+        const std::wstring physicalLower = toLowerNormalizedDir(physicalDir);
+        const bool traversedReparse = (probeLower != physicalLower);
+        if (traversedReparse) {
+            // CRIT-05 安全护栏：拒绝经由重解析点跳转到 %SystemRoot%，且 LocalSystem 不跟随外部重解析点
+            if (isCurrentProcessLocalSystemDb() || isUnderWindowsDirectory(physicalLower)) {
+                spdlog::warn("DatabaseManager rejected unsafe reparse redirection for snapshot directory");
+                return rawDbPath;
+            }
+        }
+
+        std::filesystem::path result(physicalDir);
+        for (auto it = missingTail.rbegin(); it != missingTail.rend(); ++it) {
+            result /= *it;
+        }
+        result /= fileName;
+        return result.wstring();
+    } catch (...) {
+        return rawDbPath;
+    }
+}
+
 void DatabaseManager::init(const std::wstring& customDbPath) {
     std::wstring resolvedPath;
     {
         std::lock_guard<std::mutex> lock(m_pathMutex);
         if (!customDbPath.empty()) {
-            m_dbPath = customDbPath;
+            m_dbPath = canonicalizeSnapshotPath(customDbPath);
         } else if (m_dbPath.empty()) {
-            m_dbPath = getDefaultDbPath();
+            m_dbPath = canonicalizeSnapshotPath(getDefaultDbPath());
+        } else {
+            m_dbPath = canonicalizeSnapshotPath(m_dbPath);
         }
         resolvedPath = m_dbPath;
     }
@@ -208,22 +356,45 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
 
     {
         std::lock_guard<std::mutex> ioLock(m_ioMutex);
-        const std::wstring dbPath = getDbPath();
-        if (dbPath.empty() || parsers.empty()) return false;
+        std::wstring dbPath = getDbPath();
+        if (dbPath.empty() || parsers.empty()) {
+            spdlog::warn("saveSnapshot skipped: dbPath is empty or parser list is empty");
+            return false;
+        }
 
-        // `MED-14`: Never persist a partial/in-progress index snapshot before every active
-        // volume parser has finished its initial full scan (or loaded a valid snapshot).
+        // 先将目标快照路径规范化为无重解析点的真实物理路径（兼容 Scoop / OneDrive / 企业漫游目录）
+        const std::wstring canonicalPath = canonicalizeSnapshotPath(dbPath);
+        if (!canonicalPath.empty() && canonicalPath != dbPath) {
+            dbPath = canonicalPath;
+            std::lock_guard<std::mutex> pathLock(m_pathMutex);
+            m_dbPath = canonicalPath;
+        }
+
+        // 允许先保存「已完成初始扫描的卷子集」（只要至少有 1 卷完成即落盘，不被单个慢机械盘或脱机盘拖死全部 SSD 缓存）
         std::vector<MftParser*> activeParsers;
         activeParsers.reserve(parsers.size());
+        size_t skippedPendingVolumes = 0;
         for (auto* parser : parsers) {
             if (!parser) continue;
             if (!parser->isInitialScanDone()) {
-                return false;
+                ++skippedPendingVolumes;
+                continue;
             }
             activeParsers.push_back(parser);
         }
-        if (activeParsers.empty() || activeParsers.size() > snapshot_v3::kMaxVolumesV3) {
+        if (activeParsers.empty()) {
+            spdlog::warn("saveSnapshot skipped: no volume has completed initial scan yet (pendingVolumes={})",
+                         skippedPendingVolumes);
             return false;
+        }
+        if (activeParsers.size() > snapshot_v3::kMaxVolumesV3) {
+            spdlog::warn("saveSnapshot aborted: active volume count {} exceeds max {}",
+                         activeParsers.size(), snapshot_v3::kMaxVolumesV3);
+            return false;
+        }
+        if (skippedPendingVolumes > 0) {
+            spdlog::info("saveSnapshot persisting completed volume subset (readyVolumes={}, pendingVolumes={})",
+                         activeParsers.size(), skippedPendingVolumes);
         }
 
         // 落盘快照前强制合并各卷冷态待处理 USN 变更，确保快照内容与推进后的 lastUsn 严格一致
@@ -236,10 +407,13 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
         if (lastSlash != std::wstring::npos) {
             const std::wstring parentDir = dbPath.substr(0, lastSlash);
             if (!parentDir.empty() && !tools3000::common::ensureDirectorySafeNoReparse(parentDir)) {
+                spdlog::warn("saveSnapshot failed: ensureDirectorySafeNoReparse rejected parent directory (err={})",
+                             GetLastError());
                 return false;
             }
         }
         if (tools3000::common::pathContainsReparsePoint(dbPath)) {
+            spdlog::warn("saveSnapshot failed: target dbPath still contains a reparse point");
             return false;
         }
 
@@ -251,6 +425,7 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
             L"_" + std::to_wstring(seq);
         const std::wstring tmpPath = dbPath + uniqueSuffix + L".tmp";
         if (tools3000::common::pathContainsReparsePoint(tmpPath)) {
+            spdlog::warn("saveSnapshot failed: temporary snapshot path contains a reparse point");
             return false;
         }
 
@@ -263,9 +438,11 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT,
             nullptr);
         if (hFile == INVALID_HANDLE_VALUE) {
+            spdlog::warn("saveSnapshot failed: CreateFileW for temp snapshot failed (err={})", GetLastError());
             return false;
         }
         if (GetFileType(hFile) != FILE_TYPE_DISK) {
+            spdlog::warn("saveSnapshot failed: temp snapshot handle is not FILE_TYPE_DISK");
             CloseHandle(hFile);
             DeleteFileW(tmpPath.c_str());
             return false;
@@ -274,12 +451,15 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
         if (!GetFileInformationByHandle(hFile, &tmpInfo) ||
             (tmpInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
             (tmpInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            spdlog::warn("saveSnapshot failed: temp snapshot handle failed attribute/reparse validation (err={})",
+                         GetLastError());
             CloseHandle(hFile);
             DeleteFileW(tmpPath.c_str());
             return false;
         }
 
-        const auto failSave = [&]() {
+        const auto failSave = [&](const char* stage, DWORD errCode) {
+            spdlog::warn("saveSnapshot failed at stage '{}' (err={})", stage ? stage : "unknown", errCode);
             if (hFile != INVALID_HANDLE_VALUE) {
                 CloseHandle(hFile);
                 hFile = INVALID_HANDLE_VALUE;
@@ -303,10 +483,12 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
 
         std::vector<snapshot_v3::DbVolumeDirectoryV3> volDirs(activeParsers.size());
         uint64_t fileOffset = 0;
-        if (!writeAllTracked(hFile, &header, sizeof(header), fileOffset)) return failSave();
+        if (!writeAllTracked(hFile, &header, sizeof(header), fileOffset)) {
+            return failSave("write_initial_header", GetLastError());
+        }
         if (!writeAllTracked(hFile, volDirs.data(),
                              volDirs.size() * sizeof(snapshot_v3::DbVolumeDirectoryV3), fileOffset)) {
-            return failSave();
+            return failSave("write_initial_volume_directory", GetLastError());
         }
 
         uint64_t totalRecordsAll = 0;
@@ -346,6 +528,7 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
             meta.driveLetter = static_cast<char>(toUpperDriveChar(parser->getDriveLetter()));
             snapshot_v3::DbVolumeDirectoryV3 dir{};
             dir.driveLetter = static_cast<uint16_t>(toUpperDriveChar(parser->getDriveLetter()));
+            dir.usnJournalId = tools3000::service::getMftParserUsnJournalId(parser);
 
             const bool volumeOk = parser->withSnapshotLock(
                 [&](const tools3000::service::FileIndexStore& store,
@@ -689,7 +872,9 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
                 });
 
             if (!volumeOk) {
-                return failSave();
+                const DWORD volErr = GetLastError();
+                spdlog::warn("saveSnapshot failed while serializing volume {}: (err={})", meta.driveLetter, volErr);
+                return failSave("serialize_volume", volErr);
             }
             volDirs[vIdx] = dir;
             totalRecordsAll += dir.recordCount;
@@ -704,9 +889,11 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
             !writeAll(hFile, &header, sizeof(header)) ||
             !writeAll(hFile, volDirs.data(), volDirs.size() * sizeof(snapshot_v3::DbVolumeDirectoryV3)) ||
             !FlushFileBuffers(hFile)) {
-            return failSave();
+            return failSave("finalize_header_and_flush", GetLastError());
         }
         if (!CloseHandle(hFile)) {
+            const DWORD closeErr = GetLastError();
+            spdlog::warn("saveSnapshot failed: CloseHandle on temp snapshot failed (err={})", closeErr);
             hFile = INVALID_HANDLE_VALUE;
             DeleteFileW(tmpPath.c_str());
             return false;
@@ -725,17 +912,23 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
             if (moveErr == ERROR_SHARING_VIOLATION || moveErr == ERROR_ACCESS_DENIED) {
                 stalePath = dbPath + L".old" + uniqueSuffix;
                 if (!MoveFileExW(dbPath.c_str(), stalePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                    spdlog::warn("saveSnapshot failed: moving active snapshot aside failed (initialMoveErr={}, renameErr={})",
+                                 moveErr, GetLastError());
                     DeleteFileW(tmpPath.c_str());
                     return false;
                 }
                 if (!MoveFileExW(tmpPath.c_str(), dbPath.c_str(),
                                  MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                    const DWORD promoteErr = GetLastError();
+                    spdlog::warn("saveSnapshot failed: promoting temp snapshot after moving stale backup failed (err={}); rolling back",
+                                 promoteErr);
                     // 回滚旧文件至原路径，确保磁盘上始终存在完整快照
                     MoveFileExW(stalePath.c_str(), dbPath.c_str(), MOVEFILE_REPLACE_EXISTING);
                     DeleteFileW(tmpPath.c_str());
                     return false;
                 }
             } else {
+                spdlog::warn("saveSnapshot failed: atomic MoveFileExW to target snapshot failed (err={})", moveErr);
                 DeleteFileW(tmpPath.c_str());
                 return false;
             }
@@ -756,6 +949,8 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
                     postSwapCatchUps.emplace_back(meta.parser, meta.exportedUsn);
                 }
             }
+        } else {
+            spdlog::warn("saveSnapshot: snapshot written to disk, but reopening read-only mmap baseline failed");
         }
 
         // 此时所有已热切卷均已释放对旧 MappedSnapshotFile 的 shared_ptr 引用，直接清理 stalePath

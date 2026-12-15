@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace tools3000::service {
@@ -210,6 +211,10 @@ public:
     // across all records after out-of-order MFT enumeration or snapshot import.
     void recomputeHierarchyMetadata();
 
+    // 批量 USN 回放期间延迟并合并目录子树重算，将 O(K * N * D) 压降至单趟 O(N)
+    void beginBatchSubtreeUpdates() noexcept;
+    void endBatchSubtreeUpdates();
+
     size_t size() const noexcept { return m_baseLiveCount + m_liveCount; }
     size_t slotCount() const noexcept { return static_cast<size_t>(m_baseline.recordCount) + m_records.size(); }
     size_t hashCapacity() const noexcept { return static_cast<size_t>(m_baseline.hashSlotCount) + m_slots.size(); }
@@ -330,7 +335,9 @@ private:
     uint32_t allocatePinyinSlot(const PinyinEntry& entry);
     void releasePinyinSlot(uint32_t& slot) noexcept;
     void applyIncrementalTier(StoredFileRecord& record, std::wstring_view nameView) noexcept;
+    void scheduleSubtreeRecompute(uint64_t changedDirFrn);
     void recomputeSubtreeAfterDirectoryChange(uint64_t changedDirFrn);
+    void recomputeSubtreesAfterDirectoryChanges(const std::unordered_set<uint64_t>& changedDirFrns);
     void propagateAncestorsSizeChange(uint64_t startParentFrn, uint64_t oldSize, uint64_t newSize) noexcept;
 
     // 只读 EASYDB03 零拷贝基线层
@@ -350,6 +357,9 @@ private:
     std::wstring m_pinyinWideInitialsScratch;
     size_t m_liveCount = 0;
     size_t m_tombstones = 0;
+    bool m_batchingSubtreeUpdates = false;
+    bool m_pendingFullHierarchyRecompute = false;
+    std::unordered_set<uint64_t> m_deferredSubtreeDirs;
     char m_driveLetter = 'C';
 };
 

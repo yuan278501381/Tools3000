@@ -44,15 +44,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, GetClientRect, GetCursor, GetCursorPos, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, LoadCursorW,
     PostMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWL_EXSTYLE, HCURSOR, HICON, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IDC_SIZEALL,
-    MA_NOACTIVATE, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SC_MOVE,
-    SM_CXCURSOR, SM_SWAPBUTTON, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED,
-    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOVING, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_SETCURSOR, WM_SIZE,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, SIZE_MINIMIZED,
+    GWL_EXSTYLE, GWL_STYLE, HCURSOR, HICON, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO,
+    IDC_SIZEALL, MA_NOACTIVATE, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS, SC_CONTEXTHELP,
+    SC_KEYMENU, SC_MOVE, SIZE_MINIMIZED, SM_CXCURSOR, SM_REMOTESESSION, SM_SWAPBUTTON,
+    STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_MAXIMIZE, SW_RESTORE, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOVING, WM_NCACTIVATE,
+    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_SETCURSOR, WM_SIZE, WM_STYLECHANGING,
+    WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE,
+    WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE,
+    WS_SYSMENU,
 };
 
 const CLIP_SUBCLASS_ID: usize = 0x5433_434C; // "T3CL"
@@ -873,13 +876,75 @@ pub fn force_full_window_repaint(hwnd: HWND) {
     }
 }
 
-/// 跨系统圆角双保险（Win11 纯硬件 DWMWCP_ROUND，Win10 自动降级 CreateRoundRectRgn；最大化 0 圆角）
+/// 当前系统会话是否启用 Windows 11 原生硬件圆角（排除 Win10 / Server 2019 / Server 2022 / RDP 会话）
+pub fn should_use_win11_hardware_corners() -> bool {
+    if !is_windows_11_or_later() {
+        return false;
+    }
+    unsafe {
+        if GetSystemMetrics(SM_REMOTESESSION) != 0 {
+            return false;
+        }
+        DwmIsCompositionEnabled().map(|b| b.as_bool()).unwrap_or(false)
+    }
+}
+
+/// 纯函数：剥离 winit 默认为 no-frame 顶层窗保留的标题栏/经典边框位（WS_CAPTION | WS_DLGFRAME | WS_BORDER | WS_SYSMENU），
+/// 同时完整保留 WS_THICKFRAME / WS_MAXIMIZEBOX / WS_MINIMIZEBOX，彻底消灭 Win10/Server 2019/RDP 顶部蓝色标题栏条且不损 8 向缩放与最大化！
+#[inline]
+pub(crate) const fn strip_frameless_caption_style(style: u32) -> u32 {
+    style & !(WS_CAPTION.0 | WS_DLGFRAME.0 | WS_BORDER.0 | WS_SYSMENU.0)
+}
+
+/// 纯函数：剥离 winit 默认保留的经典 3D 边框扩展样式位（WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE）
+#[inline]
+pub(crate) const fn strip_frameless_ex_style(ex_style: u32) -> u32 {
+    ex_style & !(WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0 | WS_EX_CLIENTEDGE.0)
+}
+
+/// 剥离 winit 默认标题栏与 3D 边框样式（仅在样式变化时才触发 SWP_FRAMECHANGED，零冗余重绘）
+pub fn sanitize_frameless_window_styles(hwnd: HWND) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return;
+    }
+    unsafe {
+        let cur_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let clean_style = strip_frameless_caption_style(cur_style);
+        let style_changed = clean_style != cur_style;
+        if style_changed {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style as isize);
+        }
+        let cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let clean_ex = strip_frameless_ex_style(cur_ex);
+        let ex_changed = clean_ex != cur_ex;
+        if ex_changed {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, clean_ex as isize);
+        }
+        if style_changed || ex_changed {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND(std::ptr::null_mut()),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+/// 跨系统圆角双保险（Win11 纯硬件 DWMWCP_ROUND，Win10/Server/RDP 自动降级 CreateRoundRectRgn；最大化 0 圆角）
 pub fn apply_popup_chrome(hwnd: HWND, dark: bool, radius_dip: i32, maximized: bool) {
     CLIP_LAST_DARK.store(dark, Ordering::Release);
     CLIP_LAST_MAXIMIZED.store(maximized, Ordering::Release);
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return;
     }
+    // 必须先挂载子类并剥离 winit 默认保留的 WS_CAPTION/WS_BORDER/WS_SYSMENU，
+    // 彻底封死 Win10/Server 2019/RDP 下 SetWindowRgn 诱发经典 GDI 蓝色标题栏条的路径
+    ensure_window_subclass(hwnd);
+    sanitize_frameless_window_styles(hwnd);
     unsafe {
         // 深浅色沉浸式 DWM 阴影与边框适配
         let dark_val: i32 = if dark { 1 } else { 0 };
@@ -895,17 +960,17 @@ pub fn apply_popup_chrome(hwnd: HWND, dark: bool, radius_dip: i32, maximized: bo
         } else {
             DWMWCP_ROUND
         };
-        let dwm_enabled = DwmIsCompositionEnabled().map(|b| b.as_bool()).unwrap_or(false);
-        let win11 = is_windows_11_or_later();
-        let dwm_ok = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner_pref as *const _ as *const c_void,
-            std::mem::size_of_val(&corner_pref) as u32,
-        )
-        .is_ok();
+        let hw_corners = should_use_win11_hardware_corners();
+        let dwm_ok = hw_corners
+            && DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner_pref as *const _ as *const c_void,
+                std::mem::size_of_val(&corner_pref) as u32,
+            )
+            .is_ok();
 
-        if maximized || radius_dip <= 0 || (win11 && dwm_enabled && dwm_ok) {
+        if maximized || radius_dip <= 0 || dwm_ok {
             // Win11 硬件圆角或最大化态必须清除旧 RGN，杜绝旧式 Win7/Win98 窗框降级
             CLIP_USING_WIN10_RGN.store(false, Ordering::Release);
             let _ = SetWindowRgn(hwnd, HRGN(std::ptr::null_mut()), false);
@@ -1254,6 +1319,16 @@ unsafe fn clip_subclass_proc_inner(
                 return LRESULT(0);
             }
         }
+        WM_STYLECHANGING => {
+            if lparam.0 != 0 {
+                let ss = &mut *(lparam.0 as *mut STYLESTRUCT);
+                if wparam.0 as i32 == GWL_STYLE.0 {
+                    ss.styleNew = strip_frameless_caption_style(ss.styleNew);
+                } else if wparam.0 as i32 == GWL_EXSTYLE.0 {
+                    ss.styleNew = strip_frameless_ex_style(ss.styleNew);
+                }
+            }
+        }
         WM_NCCALCSIZE => {
             if wparam.0 != 0 && lparam.0 != 0 && IsZoomed(hwnd).as_bool() {
                 if let Some(mi) = query_monitor_info(hwnd) {
@@ -1265,11 +1340,17 @@ unsafe fn clip_subclass_proc_inner(
         }
         WM_NCACTIVATE => {
             if !IsIconic(hwnd).as_bool() {
-                return LRESULT(1);
+                // lparam = -1：保持 winit 激活态同步，同时严格禁止 DefWindowProc 重绘任何非客户区蓝条
+                return DefSubclassProc(hwnd, msg, wparam, LPARAM(-1));
             }
         }
         WM_NCPAINT => {
-            // 严格遵守 UniversalRoundedCornersDualInsurance：仅在非 DWM 降级态截断 WM_NCPAINT
+            // 非 Win11 硬件圆角态（Win10 / Server 2019 / Server 2022 / RDP）一律截断 WM_NCPAINT 杜绝蓝条；
+            // Win11 DWM 硬件圆角态仅在非客户区渲染关闭时截断，保留原生硬件圆角与柔和阴影。
+            if !should_use_win11_hardware_corners() || CLIP_USING_WIN10_RGN.load(Ordering::Acquire)
+            {
+                return LRESULT(0);
+            }
             let mut nc_enabled = BOOL(1);
             let dwm_query_ok = DwmGetWindowAttribute(
                 hwnd,
@@ -1575,6 +1656,55 @@ mod tests {
         let y = ((lp.0 >> 16) as u16) as i16;
         assert_eq!(x, -10000);
         assert_eq!(y, -10000);
+    }
+
+    #[test]
+    fn frameless_style_sanitizer_strips_caption_while_preserving_resize_and_max() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SIZEBOX,
+            WS_VISIBLE,
+        };
+        let winit_default = WS_CAPTION.0
+            | WS_BORDER.0
+            | WS_DLGFRAME.0
+            | WS_SYSMENU.0
+            | WS_CLIPSIBLINGS.0
+            | WS_SIZEBOX.0
+            | WS_MAXIMIZEBOX.0
+            | WS_MINIMIZEBOX.0
+            | WS_VISIBLE.0;
+        let clean = strip_frameless_caption_style(winit_default);
+        assert_eq!(clean & WS_CAPTION.0, 0);
+        assert_eq!(clean & WS_BORDER.0, 0);
+        assert_eq!(clean & WS_DLGFRAME.0, 0);
+        assert_eq!(clean & WS_SYSMENU.0, 0);
+        assert_ne!(clean & WS_SIZEBOX.0, 0);
+        assert_ne!(clean & WS_MAXIMIZEBOX.0, 0);
+        assert_ne!(clean & WS_MINIMIZEBOX.0, 0);
+        assert_ne!(clean & WS_CLIPSIBLINGS.0, 0);
+        assert_ne!(clean & WS_VISIBLE.0, 0);
+
+        let winit_ex = WS_EX_WINDOWEDGE.0
+            | WS_EX_DLGMODALFRAME.0
+            | WS_EX_CLIENTEDGE.0
+            | WS_EX_TOOLWINDOW.0
+            | WS_EX_NOACTIVATE.0
+            | WS_EX_TOPMOST.0
+            | WS_EX_ACCEPTFILES.0;
+        let clean_ex = strip_frameless_ex_style(winit_ex);
+        assert_eq!(clean_ex & WS_EX_WINDOWEDGE.0, 0);
+        assert_eq!(clean_ex & WS_EX_DLGMODALFRAME.0, 0);
+        assert_eq!(clean_ex & WS_EX_CLIENTEDGE.0, 0);
+        assert_ne!(clean_ex & WS_EX_TOOLWINDOW.0, 0);
+        assert_ne!(clean_ex & WS_EX_NOACTIVATE.0, 0);
+        assert_ne!(clean_ex & WS_EX_TOPMOST.0, 0);
+        assert_ne!(clean_ex & WS_EX_ACCEPTFILES.0, 0);
+
+        let runtime_src = include_str!("ui_runtime.rs");
+        assert!(
+            runtime_src.contains("with_undecorated_shadow(win32_host::should_use_win11_hardware_corners())"),
+            "clipboard_ui must disable winit undecorated_shadow on Win10/Server/RDP to eliminate 1px top blue bar"
+        );
     }
 
     #[test]

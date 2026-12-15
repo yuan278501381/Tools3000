@@ -39,14 +39,16 @@ Write-Host "   Tools3000 Official CLI Uninstaller (2026)           " -Foreground
 Write-Host "   Copyright (c) 2026 Yy1 (@yuan278501381)             " -ForegroundColor DarkGray
 Write-Host "=======================================================" -ForegroundColor Cyan
 
-# 1. 毫秒级极速停止运行中的 Tools3000、看图器与服务进程树
+# 1. 毫秒级极速停止运行中的 Tools3000、GPUI 宿主、WindowKit、看图器与服务进程树
 Write-CliLog "正在检测运行中的 Tools3000 进程..." "INFO"
-$ActiveProcs = Get-Process -Name "Tools3000", "Tools3000_Service", "Tools3000_Picasa_Viewer" -ErrorAction SilentlyContinue
+$ActiveProcs = Get-Process -Name "Tools3000", "Tools3000_Service", "Tools3000_Picasa_Viewer", "Tools3000_GpuiHost", "Tools3000_WindowKit" -ErrorAction SilentlyContinue
 if ($ActiveProcs) {
     Write-CliLog "检测到运行中的实例，正在极速终止进程树..." "INFO"
     taskkill.exe /F /T /IM Tools3000.exe 2>$null | Out-Null
     taskkill.exe /F /T /IM Tools3000_Service.exe 2>$null | Out-Null
     taskkill.exe /F /T /IM Tools3000_Picasa_Viewer.exe 2>$null | Out-Null
+    taskkill.exe /F /T /IM Tools3000_GpuiHost.exe 2>$null | Out-Null
+    taskkill.exe /F /T /IM Tools3000_WindowKit.exe 2>$null | Out-Null
 }
 $svc = Get-Service -Name "Tools3000_SearchService" -ErrorAction SilentlyContinue
 if ($svc -and $svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {

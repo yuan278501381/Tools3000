@@ -1620,8 +1620,6 @@ struct EditorSession {
     source_highlight_distance: Option<i32>,
     source_hotkey_digit: Option<u8>,
     return_to_hub: bool,
-    #[allow(dead_code)]
-    is_new_custom: bool,
     dirty: bool,
     lang: WindowKitLanguage,
     dark_theme: bool,
@@ -1840,7 +1838,6 @@ impl LayoutEditorManager {
             source_highlight_distance: chosen_layout.highlight_distance,
             source_hotkey_digit: chosen_layout.hotkey_digit,
             return_to_hub: req.return_to_hub,
-            is_new_custom: req.is_new_custom,
             dirty: req.is_new_custom,
             lang,
             dark_theme,
@@ -4519,9 +4516,7 @@ mod tests {
     fn snap_engine_prioritizes_real_window_edges_and_gap_targets() {
         let work = RectI::new(0, 0, 2000, 1000);
         let real_wins = vec![RealWindowSnapshot {
-            hwnd: HWND::default(),
             process_name: "Code.exe".to_string(),
-            title: "VS Code".to_string(),
             rect: RectI::new(120, 40, 1180, 960),
             is_maximized: false,
         }];
@@ -4557,33 +4552,25 @@ mod tests {
         let work = RectI::new(0, 0, 2000, 1000);
         let wins = vec![
             RealWindowSnapshot {
-                hwnd: HWND::default(),
                 process_name: "Code.exe".to_string(),
-                title: "IDE".to_string(),
                 rect: RectI::new(0, 0, 1200, 1000),
                 is_maximized: false,
             },
             // 几乎完全重叠的重复窗口 -> 应被过滤
             RealWindowSnapshot {
-                hwnd: HWND::default(),
                 process_name: "Code.exe".to_string(),
-                title: "IDE Duplicate".to_string(),
                 rect: RectI::new(5, 5, 1195, 995),
                 is_maximized: false,
             },
             // 右侧聊天窗口
             RealWindowSnapshot {
-                hwnd: HWND::default(),
                 process_name: "WeChat.exe".to_string(),
-                title: "WeChat".to_string(),
                 rect: RectI::new(1210, 50, 1990, 950),
                 is_maximized: false,
             },
             // 最大化背景窗 -> 存在非最大化普通窗时跳过
             RealWindowSnapshot {
-                hwnd: HWND::default(),
                 process_name: "msedge.exe".to_string(),
-                title: "Browser".to_string(),
                 rect: RectI::new(0, 0, 2000, 1000),
                 is_maximized: true,
             },
@@ -4621,9 +4608,7 @@ mod tests {
         let work = RectI::new(0, 0, 1920, 1080);
         let zone = RectI::new(0, 0, 1920, 1080);
         let real_wins = vec![RealWindowSnapshot {
-            hwnd: HWND::default(),
             process_name: "Code.exe".to_string(),
-            title: "VS Code".to_string(),
             rect: RectI::new(0, 0, 1100, 1080),
             is_maximized: false,
         }];

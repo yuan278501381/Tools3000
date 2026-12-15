@@ -18,7 +18,17 @@ namespace tools3000::ocr {
 
 namespace {
 
-constexpr DWORD kOcrRequestTimeoutMs = 45000; // 单图冷启/推理安全超时 45s，防止驱动挂死长期阻塞
+constexpr DWORD kOcrStageTimeoutMs = 45000;       // 单阶段心跳续期超时 45s
+constexpr DWORD kOcrColdStartTimeoutMs = 90000;   // 首次冷启/DirectML 着色器编译预算 90s
+constexpr int64_t kSafeCpuCooldownSeconds = 600;  // 安全模式冷却 TTL 10 分钟，到期自动允许重探 GPU
+constexpr int kConsecutiveTimeoutsForSafeMode = 2; // 连续 2 次超时才切入带冷却的安全模式，避免偶发冷编着色器永久锁 CPU
+
+bool isLikelyRealCrashExitCode(DWORD exitCode) noexcept {
+    if (exitCode == STILL_ACTIVE || exitCode == 0u) {
+        return false;
+    }
+    return true;
+}
 
 } // namespace
 
@@ -31,12 +41,28 @@ OcrWorkerClient::~OcrWorkerClient() {
     shutdownWorker();
 }
 
+int64_t OcrWorkerClient::currentUnixSeconds() noexcept {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+void OcrWorkerClient::engageSafeCpuCooldown(const char* reason) noexcept {
+    const int64_t untilSec = currentUnixSeconds() + kSafeCpuCooldownSeconds;
+    m_safeCpuUntilUnixSec.store(untilSec, std::memory_order_release);
+    try {
+        LOG_WARN("OcrWorkerClient: engaged self-healing CPU safe mode for {}s (reason={})",
+                 kSafeCpuCooldownSeconds, reason ? reason : "unknown");
+    } catch (...) {
+    }
+}
+
 void OcrWorkerClient::setTestOverride(
     bool enabled,
     const std::filesystem::path& workerExePath,
     int idleSecondsOverride) {
     shutdownWorker();
-    m_safeCpuModeLatched.store(false, std::memory_order_release);
+    m_safeCpuUntilUnixSec.store(0, std::memory_order_release);
+    m_consecutiveTimeouts.store(0, std::memory_order_release);
     std::lock_guard<std::mutex> lock(m_configMutex);
     m_testOverrideSet = true;
     m_testOverrideEnabled = enabled;
@@ -45,11 +71,35 @@ void OcrWorkerClient::setTestOverride(
 }
 
 bool OcrWorkerClient::isSafeCpuModeLatched() const noexcept {
-    return m_safeCpuModeLatched.load(std::memory_order_acquire);
+    return safeCpuCooldownRemainingSeconds() > 0;
+}
+
+int OcrWorkerClient::safeCpuCooldownRemainingSeconds() const noexcept {
+    const int64_t untilSec = m_safeCpuUntilUnixSec.load(std::memory_order_acquire);
+    if (untilSec <= 0) {
+        return 0;
+    }
+    const int64_t nowSec = currentUnixSeconds();
+    if (nowSec >= untilSec) {
+        return 0;
+    }
+    return static_cast<int>(untilSec - nowSec);
+}
+
+void OcrWorkerClient::resetSafeCpuMode() noexcept {
+    m_safeCpuUntilUnixSec.store(0, std::memory_order_release);
+    m_consecutiveTimeouts.store(0, std::memory_order_release);
+    try {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_workerSafeCpuMode && (m_pipe || m_childProcess)) {
+            closeWorkerLocked(/*sendShutdownCmd=*/true);
+        }
+    } catch (...) {
+    }
 }
 
 void OcrWorkerClient::resetSafeCpuModeForTest() noexcept {
-    m_safeCpuModeLatched.store(false, std::memory_order_release);
+    resetSafeCpuMode();
 }
 
 bool OcrWorkerClient::isOutOfProcessAvailable() const {
@@ -151,9 +201,18 @@ bool OcrWorkerClient::ensureWorkerConnectedLocked(
             overrideIdleSec = m_idleSecondsOverride;
         }
     }
-    const int idleSec = (overrideIdleSec > 0)
-        ? overrideIdleSec
-        : tools3000::core::currentAdaptiveResourceBudgets().ocrWorkerIdleSeconds;
+    int idleSec = 0;
+    if (overrideIdleSec > 0) {
+        idleSec = overrideIdleSec;
+    } else {
+        MEMORYSTATUSEX memStatus{};
+        memStatus.dwLength = sizeof(memStatus);
+        const uint64_t totalPhysBytes = GlobalMemoryStatusEx(&memStatus) ? memStatus.ullTotalPhys : 0ULL;
+        const bool isRemote = (GetSystemMetrics(SM_REMOTESESSION) != 0);
+        const int adaptiveIdleSec = worker::resolveAdaptiveOcrWorkerIdleSeconds(totalPhysBytes, isRemote);
+        const int profileIdleSec = tools3000::core::currentAdaptiveResourceBudgets().ocrWorkerIdleSeconds;
+        idleSec = (std::max)(adaptiveIdleSec, profileIdleSec);
+    }
 
     std::vector<std::wstring> args = {
         std::wstring(worker::Constants::kFlagWorkerMode) + worker::Constants::kModeOcr,
@@ -198,10 +257,15 @@ bool OcrWorkerClient::runSingleRequestLocked(
     const std::filesystem::path& modelDir,
     const std::string& modelTier,
     const std::string& scriptMode,
+    bool isColdStart,
     std::vector<OcrResult>& outResults,
     DeepOcrRunStats& outStats,
     std::string& outActiveTier,
-    const OcrStageCallback& onStage) {
+    const OcrStageCallback& onStage,
+    worker::PipeReadStatus* outReadStatus) {
+    if (outReadStatus) {
+        *outReadStatus = worker::PipeReadStatus::ErrorOrEof;
+    }
     if (!m_pipe || !isChildAliveLocked()) return false;
     if (bgrImage.empty() || bgrImage.type() != CV_8UC3) return false;
 
@@ -252,6 +316,9 @@ bool OcrWorkerClient::runSingleRequestLocked(
         !worker::writeString(m_pipe.get(), modelTier, /*overlapped=*/true) ||
         !worker::writeString(m_pipe.get(), scriptMode, /*overlapped=*/true) ||
         !worker::writeString(m_pipe.get(), traceId, /*overlapped=*/true)) {
+        if (outReadStatus) {
+            *outReadStatus = worker::PipeReadStatus::ErrorOrEof;
+        }
         return false;
     }
 
@@ -261,9 +328,11 @@ bool OcrWorkerClient::runSingleRequestLocked(
         outStats,
         outActiveTier,
         /*overlapped=*/true,
-        kOcrRequestTimeoutMs,
+        kOcrStageTimeoutMs,
         m_childProcess.get(),
-        onStage);
+        onStage,
+        isColdStart ? kOcrColdStartTimeoutMs : kOcrStageTimeoutMs,
+        outReadStatus);
 }
 
 OcrWorkerExtractStatus OcrWorkerClient::extractTextEx(
@@ -293,7 +362,7 @@ OcrWorkerExtractStatus OcrWorkerClient::extractTextEx(
 
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto tWallStart = std::chrono::steady_clock::now();
-    bool safeCpu = m_safeCpuModeLatched.load(std::memory_order_acquire);
+    bool safeCpu = isSafeCpuModeLatched();
     bool triedFreshNormal = false;
 
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -307,7 +376,7 @@ OcrWorkerExtractStatus OcrWorkerClient::extractTextEx(
         bool reusedExisting = false;
         if (!ensureWorkerConnectedLocked(exePath, modelTier, modelDir, safeCpu, &reusedExisting)) {
             if (!safeCpu) {
-                m_safeCpuModeLatched.store(true, std::memory_order_release);
+                engageSafeCpuCooldown("worker_startup_or_handshake_failed");
                 safeCpu = true;
                 LOG_WARN("OcrWorkerClient: OCR worker startup/handshake failed; retrying in CPU-only safe mode");
                 continue;
@@ -316,7 +385,15 @@ OcrWorkerExtractStatus OcrWorkerClient::extractTextEx(
             return OcrWorkerExtractStatus::WorkerFailed;
         }
 
-        if (runSingleRequestLocked(bgrImage, modelDir, modelTier, scriptMode, outResults, outStats, outActiveTier, onStage)) {
+        worker::PipeReadStatus readStatus = worker::PipeReadStatus::Ok;
+        if (runSingleRequestLocked(
+                bgrImage, modelDir, modelTier, scriptMode,
+                /*isColdStart=*/!reusedExisting,
+                outResults, outStats, outActiveTier, onStage, &readStatus)) {
+            if (!safeCpu) {
+                m_consecutiveTimeouts.store(0, std::memory_order_release);
+                m_safeCpuUntilUnixSec.store(0, std::memory_order_release);
+            }
             const long long wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - tWallStart).count();
             LOG_INFO("DeepOcrEngine: isolated worker (pid={}, safeCpu={}) recognized {} lines ({} quads -> {} strips, script={}, autoSwitched={}, refineCandidates={}, serverRefined={}) on {}x{} in {} ms (wall={} ms, load={} ms, det={} ms, pack={} ms, rec={} ms, refine={} ms, sessions={}, tier={})",
@@ -348,27 +425,42 @@ OcrWorkerExtractStatus OcrWorkerClient::extractTextEx(
             GetExitCodeProcess(m_childProcess.get(), &exitCode);
         }
         const DWORD failedPid = m_childPid.load(std::memory_order_acquire);
+        const bool isTimeout = (readStatus == worker::PipeReadStatus::Timeout) ||
+                               (exitCode == STILL_ACTIVE && readStatus != worker::PipeReadStatus::Aborted);
+        const bool isRealCrash = !isTimeout &&
+                                 (readStatus == worker::PipeReadStatus::Aborted || isLikelyRealCrashExitCode(exitCode));
         closeWorkerLocked(/*sendShutdownCmd=*/false);
 
-        if (reusedExisting && !triedFreshNormal) {
+        if (reusedExisting && !triedFreshNormal && !isRealCrash) {
             // 复用的老子进程可能刚好在请求临界点触发闲置自退出，先原模式干净重启一次
             triedFreshNormal = true;
-            LOG_INFO("OcrWorkerClient: reused OCR worker (pid={}, exitCode=0x{:X}) disconnected, restarting fresh worker",
-                     failedPid, static_cast<unsigned int>(exitCode));
+            LOG_INFO("OcrWorkerClient: reused OCR worker (pid={}, exitCode=0x{:X}, timeout={}) disconnected, restarting fresh worker",
+                     failedPid, static_cast<unsigned int>(exitCode), isTimeout ? "true" : "false");
             continue;
         }
 
         if (!safeCpu) {
-            // 新拉起的子进程在推理中崩溃、异常退出或超时：自动闩锁纯 CPU 安全模式再隔离重试一次，彻底绕过问题 GPU/DirectML 驱动
-            m_safeCpuModeLatched.store(true, std::memory_order_release);
+            if (isTimeout) {
+                const int timeoutStreak = m_consecutiveTimeouts.fetch_add(1, std::memory_order_acq_rel) + 1;
+                if (timeoutStreak >= kConsecutiveTimeoutsForSafeMode) {
+                    engageSafeCpuCooldown("consecutive_timeouts");
+                    LOG_WARN("OcrWorkerClient: isolated OCR worker timed out {} times consecutively (pid={}, exitCode=0x{:X}); entering {}s self-healing CPU safe mode and retrying once",
+                             timeoutStreak, failedPid, static_cast<unsigned int>(exitCode), kSafeCpuCooldownSeconds);
+                } else {
+                    LOG_WARN("OcrWorkerClient: isolated OCR worker timed out once (pid={}, exitCode=0x{:X}, streak={}/{}); retrying current request in CPU safe mode without latching session",
+                             failedPid, static_cast<unsigned int>(exitCode), timeoutStreak, kConsecutiveTimeoutsForSafeMode);
+                }
+            } else {
+                engageSafeCpuCooldown("worker_crash_or_driver_fault");
+                LOG_WARN("OcrWorkerClient: isolated OCR worker crashed or exited abnormally (pid={}, exitCode=0x{:X}); entering {}s self-healing CPU safe mode and retrying once",
+                         failedPid, static_cast<unsigned int>(exitCode), kSafeCpuCooldownSeconds);
+            }
             safeCpu = true;
-            LOG_WARN("OcrWorkerClient: isolated OCR worker (pid={}, exitCode=0x{:X}) crashed or timed out during inference; latching CPU-only safe worker mode and retrying once",
-                     failedPid, static_cast<unsigned int>(exitCode));
             continue;
         }
 
-        LOG_ERROR("OcrWorkerClient: isolated OCR worker failed even in CPU-only safe mode (pid={}, exitCode=0x{:X}); refusing unsafe in-process fallback",
-                  failedPid, static_cast<unsigned int>(exitCode));
+        LOG_ERROR("OcrWorkerClient: isolated OCR worker failed even in CPU-only safe mode (pid={}, exitCode=0x{:X}, timeout={}); refusing unsafe in-process fallback",
+                  failedPid, static_cast<unsigned int>(exitCode), isTimeout ? "true" : "false");
         break;
     }
 

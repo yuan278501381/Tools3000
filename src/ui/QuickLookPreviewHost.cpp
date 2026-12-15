@@ -21,7 +21,7 @@ namespace tools3000::ui {
 
 namespace {
 
-constexpr wchar_t kPreviewHandlerIidStr[] = L"{8895b1c6-b41f-4c1c-a562-0d56425083f6}";
+constexpr wchar_t kPreviewHandlerIidStr[] = L"{8895b1c6-b41f-4c1c-a562-0d564250836f}";
 constexpr wchar_t kPreviewHostWndClass[] = L"Tools3000_QuickLookPreviewHost";
 constexpr uint64_t kPreviewHostLaunchTimeoutMs = 3500;
 constexpr uint64_t kMaxInMemoryStreamBytes = 64ULL * 1024ULL * 1024ULL;

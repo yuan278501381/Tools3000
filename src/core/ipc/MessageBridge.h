@@ -1,6 +1,6 @@
 #pragma once
 // ─────────────────────────────────────────────────────────────────────────────
-// MessageBridge — WebView2 ↔ C++ IPC 桥接层
+// MessageBridge — 原生 GPUI 宿主 <-> C++ IPC 桥接层
 //
 // 职责:
 //   1. 定义 JS ↔ C++ 通信协议（JSON-RPC 风格）
@@ -33,7 +33,7 @@ using MessageHandler = std::function<json(const json& params)>;
 /// 原始 JSON 直通消息处理器类型: 接收请求参数，直接返回已序列化的 result JSON 文本（零二次 parse/dump）
 using RawMessageHandler = std::function<std::string(const json& params)>;
 
-/// 事件推送器类型: 由 WebView2 层实现，用于向 JS 发送消息
+/// 事件推送器类型: 由原生 UI 宿主通信层实现，用于向 UI 进程推送消息
 using EventPusher = std::function<void(const std::string& eventName, const json& data)>;
 
 /// 异步响应回调。可能在任意工作线程上被调用，调用方需自行切回所需线程。
@@ -82,7 +82,7 @@ public:
     std::string handleMessage(const std::string& messageJson);
 
     /// 将方法标记为异步执行。被标记的方法会在后台线程池中运行，调用
-    /// handleMessageAsync 的线程（通常是 WebView2 的 UI 线程）不会被阻塞。
+    /// handleMessageAsync 的线程（通常是宿主主 UI 线程）不会被阻塞。
     /// 适用于跨进程、跨磁盘等耗时不可控的处理器。
     void markMethodAsync(const std::string& method);
 
@@ -96,9 +96,6 @@ public:
 
     /// 进程内直接调用已注册的处理器
     json invokeHandler(const std::string& method, const json& params = json::object());
-
-    /// 设置事件推送器（由 WebView2 初始化时调用，兼容模式）
-    void setEventPusher(EventPusher pusher);
 
     /// 注册具名事件推送器（支持多个 WebView 窗口同时接收事件）
     void registerEventPusher(const std::string& name, EventPusher pusher);

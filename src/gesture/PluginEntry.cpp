@@ -258,6 +258,163 @@ tools3000::core::HotkeyDef configuredHotkey(const std::string& name,
     return tools3000::core::HotkeyDef::fromString(text).value_or(fallback);
 }
 
+void applyAllowedScreenRecordToken(std::string_view rawToken, uint32_t& mask, bool& allowButtonWheel) {
+    std::string token;
+    token.reserve(rawToken.size());
+    for (unsigned char ch : rawToken) {
+        if (!std::isspace(ch)) {
+            token.push_back(static_cast<char>(std::tolower(ch)));
+        }
+    }
+    if (token.empty()) return;
+
+    if (token == "all" || token == "*") {
+        mask |= ScreenRecordOptions::kDefaultAllowedTriggerMask;
+        allowButtonWheel = true;
+    } else if (token == "right" || token == "rbutton") {
+        mask |= GestureTriggerMask::Right;
+    } else if (token == "middle" || token == "mbutton") {
+        mask |= GestureTriggerMask::Middle;
+    } else if (token == "x1" || token == "xbutton1" || token == "side1") {
+        mask |= GestureTriggerMask::X1;
+    } else if (token == "x2" || token == "xbutton2" || token == "side2") {
+        mask |= GestureTriggerMask::X2;
+    } else if (token == "side") {
+        mask |= GestureTriggerMask::X1 | GestureTriggerMask::X2;
+    } else if (token == "left" || token == "lbutton" || token == "left_mod" || token == "left+mod") {
+        mask |= GestureTriggerMask::Left;
+    } else if (token == "wheel") {
+        allowButtonWheel = true;
+        mask |= GestureTriggerMask::AnyEdgeWheel;
+    } else if (token == "button_wheel") {
+        allowButtonWheel = true;
+    } else if (token == "edge" || token == "edges") {
+        mask |= GestureTriggerMask::AnyEdge;
+    } else if (token == "edge_slide") {
+        mask |= GestureTriggerMask::AnyEdgeSlide |
+                GestureTriggerMask::EdgeTopRight |
+                GestureTriggerMask::EdgeTopMiddle |
+                GestureTriggerMask::EdgeTopLeft;
+    } else if (token == "edge_wheel") {
+        mask |= GestureTriggerMask::AnyEdgeWheel;
+    } else if (token == "edge_click" || token == "edge_middle_click") {
+        mask |= GestureTriggerMask::AnyEdgeMiddleClick;
+    } else if (token == "edge_top_slide") {
+        mask |= GestureTriggerMask::EdgeTopSlide |
+                GestureTriggerMask::EdgeTopRight |
+                GestureTriggerMask::EdgeTopMiddle |
+                GestureTriggerMask::EdgeTopLeft;
+    } else if (token == "edge_bottom_slide") {
+        mask |= GestureTriggerMask::EdgeBottomSlide;
+    } else if (token == "edge_left_slide") {
+        mask |= GestureTriggerMask::EdgeLeftSlide;
+    } else if (token == "edge_right_slide") {
+        mask |= GestureTriggerMask::EdgeRightSlide;
+    } else if (token == "edge_top_wheel") {
+        mask |= GestureTriggerMask::EdgeTopWheel;
+    } else if (token == "edge_bottom_wheel") {
+        mask |= GestureTriggerMask::EdgeBottomWheel;
+    } else if (token == "edge_left_wheel") {
+        mask |= GestureTriggerMask::EdgeLeftWheel;
+    } else if (token == "edge_right_wheel") {
+        mask |= GestureTriggerMask::EdgeRightWheel;
+    } else if (token == "edge_top_middle_click") {
+        mask |= GestureTriggerMask::EdgeTopMiddleClick;
+    } else if (token == "edge_bottom_middle_click") {
+        mask |= GestureTriggerMask::EdgeBottomMiddleClick;
+    } else if (token == "edge_left_middle_click") {
+        mask |= GestureTriggerMask::EdgeLeftMiddleClick;
+    } else if (token == "edge_right_middle_click") {
+        mask |= GestureTriggerMask::EdgeRightMiddleClick;
+    }
+}
+
+ScreenRecordOptions parseScreenRecordOptions(const nlohmann::json& params) {
+    ScreenRecordOptions opts{};
+    if (!params.is_object()) {
+        return opts;
+    }
+
+    if (params.contains("allowedTriggers") && !params["allowedTriggers"].is_null()) {
+        const auto& triggers = params["allowedTriggers"];
+        if (triggers.is_array() && !triggers.empty()) {
+            uint32_t mask = GestureTriggerMask::None;
+            bool allowButtonWheel = false;
+            for (const auto& item : triggers) {
+                if (item.is_string()) {
+                    applyAllowedScreenRecordToken(item.get<std::string>(), mask, allowButtonWheel);
+                }
+            }
+            if (mask != GestureTriggerMask::None || allowButtonWheel) {
+                opts.allowedTriggerMask = (mask != GestureTriggerMask::None)
+                    ? mask
+                    : ScreenRecordOptions::kDefaultAllowedTriggerMask;
+                opts.allowButtonWheel = allowButtonWheel;
+            }
+        } else if (triggers.is_object() && !triggers.empty()) {
+            uint32_t mask = GestureTriggerMask::None;
+            bool allowButtonWheel = false;
+            for (const auto& [k, v] : triggers.items()) {
+                if (v.is_boolean() && v.get<bool>()) {
+                    applyAllowedScreenRecordToken(k, mask, allowButtonWheel);
+                }
+            }
+            if (mask != GestureTriggerMask::None || allowButtonWheel) {
+                opts.allowedTriggerMask = (mask != GestureTriggerMask::None)
+                    ? mask
+                    : ScreenRecordOptions::kDefaultAllowedTriggerMask;
+                opts.allowButtonWheel = allowButtonWheel;
+            }
+        } else if (triggers.is_string()) {
+            const auto token = triggers.get<std::string>();
+            if (!token.empty()) {
+                uint32_t mask = GestureTriggerMask::None;
+                bool allowButtonWheel = false;
+                applyAllowedScreenRecordToken(token, mask, allowButtonWheel);
+                if (mask != GestureTriggerMask::None || allowButtonWheel) {
+                    opts.allowedTriggerMask = (mask != GestureTriggerMask::None)
+                        ? mask
+                        : ScreenRecordOptions::kDefaultAllowedTriggerMask;
+                    opts.allowButtonWheel = allowButtonWheel;
+                }
+            }
+        }
+    }
+
+    if (params.contains("timeoutMs") && params["timeoutMs"].is_number_integer()) {
+        opts.timeoutMs = std::clamp(params["timeoutMs"].get<int>(), 5000, 120000);
+    }
+
+    if (params.contains("hintText") && params["hintText"].is_string()) {
+        std::string sanitized;
+        const std::string raw = params["hintText"].get<std::string>();
+        sanitized.reserve((std::min<size_t>)(raw.size(), 160));
+        for (unsigned char ch : raw) {
+            if (ch < 0x20 || ch == 0x7F) continue;
+            sanitized.push_back(static_cast<char>(ch));
+            if (sanitized.size() >= 160) break;
+        }
+        opts.hintText = std::move(sanitized);
+    }
+
+    return opts;
+}
+
+nlohmann::json screenRecordResultToJson(const ScreenRecordResult& res) {
+    return {
+        {"code", res.code},
+        {"bareCode", res.bareCode},
+        {"edge", res.edge},
+        {"triggerButton", res.triggerButton},
+        {"hasCtrl", res.hasCtrl},
+        {"hasAlt", res.hasAlt},
+        {"hasShift", res.hasShift},
+        {"isWheel", res.isWheel},
+        {"isClick", res.isClick},
+        {"label", res.label}
+    };
+}
+
 }  // namespace
 
 class GesturePlugin : public tools3000::core::IPlugin {
@@ -377,18 +534,27 @@ public:
             engine.setPaused(!engine.isPaused());
         });
         m_cancelSubscription = bus.subscribe<tools3000::core::CancelTransientUiEvent>([](const tools3000::core::CancelTransientUiEvent&) {
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            if (engine.isScreenRecording()) {
+                engine.cancelScreenRecord("escape");
+                return;
+            }
             // 仅当真实中止了正在绘制中的手势时才刷清可能残留的修饰键，绝不在普通空闲态按 Esc 时误发 SendInput(KEYUP) 破坏系统组合键 (Issue #38)
-            if (tools3000::gesture::GestureEngine::instance().cancelActiveGesture()) {
+            if (engine.cancelActiveGesture()) {
                 tools3000::core::WinUtils::emergencyFlushInputState();
             }
         });
         m_sessionSubscription = bus.subscribe<tools3000::core::SystemSessionChangedEvent>([](const tools3000::core::SystemSessionChangedEvent&) {
-            tools3000::gesture::GestureEngine::instance().cancelActiveGesture();
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            engine.cancelScreenRecord("cancelled");
+            engine.cancelActiveGesture();
             tools3000::gesture::MouseHook::instance().resetTriggerState();
             tools3000::core::WinUtils::emergencyFlushInputState();
         });
         m_powerSubscription = bus.subscribe<tools3000::core::SystemPowerChangedEvent>([](const tools3000::core::SystemPowerChangedEvent&) {
-            tools3000::gesture::GestureEngine::instance().cancelActiveGesture();
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            engine.cancelScreenRecord("cancelled");
+            engine.cancelActiveGesture();
             tools3000::gesture::MouseHook::instance().resetTriggerState();
             tools3000::core::WinUtils::emergencyFlushInputState();
         });
@@ -441,6 +607,7 @@ public:
                 {"paused", engine.isPaused()},
                 {"enabled", engine.isEnabled()},
                 {"active", engine.isEnabled() && !engine.isPaused()},
+                {"screenRecording", engine.isScreenRecording()},
                 {"triggerButton", engine.triggerButton()},
                 {"trailVisible", engine.trailVisible()},
                 {"trailFadeEnabled", engine.trailFadeEnabled()},
@@ -683,6 +850,7 @@ public:
                 {"paused", engine.isPaused()},
                 {"enabled", engine.isEnabled()},
                 {"active", engine.isEnabled() && !engine.isPaused()},
+                {"screenRecording", engine.isScreenRecording()},
                 {"triggerButton", engine.triggerButton()},
                 {"trailVisible", engine.trailVisible()},
                 {"trailFadeEnabled", engine.trailFadeEnabled()},
@@ -821,6 +989,64 @@ public:
             };
         });
 
+        mb.registerHandler("gesture.startScreenRecord", [](const nlohmann::json& params) -> nlohmann::json {
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            auto opts = parseScreenRecordOptions(params);
+
+            // 若手势主开关当前关闭导致钩子未启动，自动临时拉起引擎运行时，录制结束或取消后主线程自动回收卸载
+            if (!engine.isRunning()) {
+                if (!engine.start()) {
+                    const auto lang = tools3000::core::UiI18n::getEffectiveLanguage();
+                    const bool isZh = (lang == tools3000::core::UiLanguage::ZhCN ||
+                                       lang == tools3000::core::UiLanguage::ZhTW);
+                    return {
+                        {"success", false},
+                        {"recording", false},
+                        {"error", isZh
+                            ? "无法安装系统鼠标钩子，请先启用鼠标手势"
+                            : "Failed to install mouse hook; please enable mouse gestures first"}
+                    };
+                }
+                opts.ownsTemporaryRuntime = true;
+            }
+
+            const bool ok = engine.startScreenRecord(
+                [](const tools3000::gesture::ScreenRecordResult& result) {
+                    tools3000::core::MessageBridge::instance().pushEvent(
+                        "gesture.screenRecordCaptured",
+                        screenRecordResultToJson(result));
+                },
+                [](const std::string& reason) {
+                    tools3000::core::MessageBridge::instance().pushEvent(
+                        "gesture.screenRecordCancelled",
+                        {{"reason", reason}});
+                },
+                opts);
+
+            return {
+                {"success", ok},
+                {"recording", engine.isScreenRecording()},
+                {"timeoutMs", opts.timeoutMs}
+            };
+        });
+
+        mb.registerHandler("gesture.cancelScreenRecord", [](const nlohmann::json& params) -> nlohmann::json {
+            std::string reason = "cancelled";
+            if (params.is_object() && params.contains("reason") && params["reason"].is_string()) {
+                const std::string requested = params["reason"].get<std::string>();
+                if (requested == "escape" || requested == "cancelled" || requested == "timeout") {
+                    reason = requested;
+                }
+            }
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            const bool cancelled = engine.cancelScreenRecord(reason);
+            return {
+                {"success", true},
+                {"recording", engine.isScreenRecording()},
+                {"cancelled", cancelled}
+            };
+        });
+
         mb.registerHandler("gesture.getScopeRules", [](const nlohmann::json&) -> nlohmann::json {
             return tools3000::gesture::GestureEngine::instance().scopeRules().toJson();
         });
@@ -843,10 +1069,6 @@ public:
         });
 
         // 注册 HotCorner 相关 IPC
-        mb.registerHandler("gesture.updateHotCorners", [](const nlohmann::json& params) -> nlohmann::json {
-            return updateHotCornerSettings(params);
-        });
-
         // hotcorner.getSettings —— 返回四个角的动作和启用状态
         mb.registerHandler("hotcorner.getSettings", [](const nlohmann::json&) -> nlohmann::json {
             auto& hce = tools3000::gesture::HotCornerEngine::instance();
