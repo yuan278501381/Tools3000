@@ -320,6 +320,9 @@ impl SettingsAppView {
             ),
         };
 
+        let vp_h: f32 = window.viewport_size().height.into();
+        let effective_max_h = max_h_px.min((vp_h - 40.0).max(320.0));
+
         Some(
             div()
                 .id("global-modal-backdrop")
@@ -343,7 +346,8 @@ impl SettingsAppView {
                         .id("global-modal-card-stop")
                         .w(px(max_w_px))
                         .max_w_full()
-                        .max_h(px(max_h_px))
+                        .max_h(px(effective_max_h))
+                        .max_h_full()
                         .rounded(px(if is_onboarding { 18.0 } else { R_OVERLAY }))
                         .bg(pal.overlay_bg)
                         .border_1()
@@ -2643,7 +2647,7 @@ impl SettingsAppView {
             //   Row 2: 视觉捕获双子星（区域截图 F1 · 直接贴图 F3）
             //   Row 3: 识字翻译直连链（离线 OCR Ctrl+Shift+O · 划词/原位翻译 Alt+X）
             //   Row 4: 录屏与文件快跳（电影级录屏 Ctrl+Shift+R · 对话框快跳 Ctrl+G）
-            //   Row 5: 粘贴队列成对键（顺序粘贴 Alt+Q · 连续录制 Alt+Shift+Q）
+            //   Row 5: 粘贴队列成对键（先连续录制 Alt+Shift+Q · 再顺序粘贴 Alt+Q，遵循递进工作流）
             //   Row 6: 桌面分屏成对键（磁吸分屏 Win+Shift+~ · 工作区快照 Win+Ctrl+~）
             1 => {
                 let rows: Vec<(&str, u32, u32, &str, String)> = vec![
@@ -2655,8 +2659,8 @@ impl SettingsAppView {
                     ("globe", 0x0891B2, 0x22D3EE, "划词 / 原位翻译", hk_tr.clone()),
                     ("video", 0xD97706, 0xFBBF24, "电影级区域录屏", hk_rec.clone()),
                     ("folder-symlink", 0xCA8A04, 0xFCD34D, "文件对话框快跳", hk_dlg.clone()),
-                    ("list-ordered", 0x059669, 0x34D399, "粘贴队列 · 顺序粘贴", hk_q_next.clone()),
                     ("play", 0xE11D48, 0xFB7185, "粘贴队列 · 连续录制", hk_q_rec.clone()),
+                    ("list-ordered", 0x059669, 0x34D399, "粘贴队列 · 顺序粘贴", hk_q_next.clone()),
                     ("layout-grid", 0x4F46E5, 0x818CF8, "磁吸分屏 · 布局编辑", hk_snap.clone()),
                     ("app-window", 0x7C3AED, 0xA78BFA, "工作区快照面板", hk_ws.clone()),
                 ];
@@ -3998,19 +4002,25 @@ impl SettingsAppView {
                                                 v_flex()
                                                     .flex_1()
                                                     .min_w_0()
+                                                    .overflow_hidden()
                                                     .gap(px(1.0))
                                                     .child(
                                                         div()
+                                                            .w_full()
+                                                            .min_w_0()
                                                             .text_size(px(12.4))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_primary)
-                                                            .overflow_hidden()
+                                                            .truncate()
                                                             .child(wtitle.clone()),
                                                     )
                                                     .child(
                                                         div()
+                                                            .w_full()
+                                                            .min_w_0()
                                                             .text_size(px(11.8))
                                                             .text_color(pal.text_muted)
+                                                            .truncate()
                                                             .child(wproc.clone()),
                                                     ),
                                             )

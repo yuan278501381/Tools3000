@@ -65,10 +65,13 @@ impl TodoAppView {
         let vw: f32 = vp.width.into();
         let vh: f32 = vp.height.into();
 
-        let card_shell = |width: f32| {
+        let popover_max_h = (vh - 104.0).clamp(180.0, 560.0);
+        let card_shell = || v_flex().w_full().min_w_0();
+        let wrap_card_inner = |id: &'static str, width: f32, content: gpui_kit::AnyElement| {
             v_flex()
-                .w(px(width))
-                .max_h(px(560.0))
+                .id(id)
+                .w(px(width.min((vw - 24.0).max(220.0))))
+                .max_h(px(popover_max_h))
                 .rounded(px(12.0))
                 .bg(opaque_popover_bg(pal))
                 .border_1()
@@ -81,7 +84,19 @@ impl TodoAppView {
                 .on_mouse_down(MouseButton::Right, |_, _, cx| {
                     cx.stop_propagation();
                 })
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_h(px((popover_max_h - 2.0).max(160.0)))
+                        .overflow_y_scrollbar()
+                        .child(content),
+                )
         };
+        macro_rules! wrap_card {
+            ($id:expr, $w:expr, $content:expr) => {
+                wrap_card_inner($id, $w, ($content).into_any_element())
+            };
+        }
 
         // 精准光标落位菜单（清单右键 / 分组右键 / 任务右键 + 级联移动浮卡）
         let positioned_node: Option<gpui_kit::AnyElement> = match &pop {
@@ -99,12 +114,16 @@ impl TodoAppView {
                         .absolute()
                         .left(px(left))
                         .top(px(top))
-                        .child(self.render_sidebar_context_menu(
-                            card_shell(menu_w),
-                            list_id.clone(),
-                            list_name.clone(),
-                            pal,
-                            cx,
+                        .child(wrap_card!(
+                            "todo-pop-sidebar-list",
+                            menu_w,
+                            self.render_sidebar_context_menu(
+                                card_shell(),
+                                list_id.clone(),
+                                list_name.clone(),
+                                pal,
+                                cx,
+                            )
                         ))
                         .into_any_element(),
                 )
@@ -123,12 +142,16 @@ impl TodoAppView {
                         .absolute()
                         .left(px(left))
                         .top(px(top))
-                        .child(self.render_sidebar_group_menu(
-                            card_shell(menu_w),
-                            group_id.clone(),
-                            group_name.clone(),
-                            pal,
-                            cx,
+                        .child(wrap_card!(
+                            "todo-pop-sidebar-group",
+                            menu_w,
+                            self.render_sidebar_group_menu(
+                                card_shell(),
+                                group_id.clone(),
+                                group_name.clone(),
+                                pal,
+                                cx,
+                            )
                         ))
                         .into_any_element(),
                 )
@@ -160,13 +183,17 @@ impl TodoAppView {
                                 .absolute()
                                 .left(px(left))
                                 .top(px(top))
-                                .child(self.render_task_context_menu(
-                                    card_shell(menu_w),
-                                    task_id.clone(),
-                                    *anchor,
-                                    *move_sub_open,
-                                    pal,
-                                    cx,
+                                .child(wrap_card!(
+                                    "todo-pop-task-menu",
+                                    menu_w,
+                                    self.render_task_context_menu(
+                                        card_shell(),
+                                        task_id.clone(),
+                                        *anchor,
+                                        *move_sub_open,
+                                        pal,
+                                        cx,
+                                    )
                                 )),
                         )
                         .when(*move_sub_open, |wrap| {
@@ -175,11 +202,15 @@ impl TodoAppView {
                                     .absolute()
                                     .left(px(sub_left))
                                     .top(px(sub_top))
-                                    .child(self.render_cascade_move_list_card(
-                                        card_shell(sub_w),
-                                        task_id.clone(),
-                                        pal,
-                                        cx,
+                                    .child(wrap_card!(
+                                        "todo-pop-task-move-sub",
+                                        sub_w,
+                                        self.render_cascade_move_list_card(
+                                            card_shell(),
+                                            task_id.clone(),
+                                            pal,
+                                            cx,
+                                        )
                                     )),
                             )
                         })
@@ -200,38 +231,62 @@ impl TodoAppView {
                 ActivePopover::Reminder => (
                     true,
                     84.0,
-                    self.render_reminder_popover(card_shell(308.0), pal, cx)
-                        .into_any_element(),
+                    wrap_card!(
+                        "todo-pop-reminder",
+                        308.0,
+                        self.render_reminder_popover(card_shell(), pal, cx)
+                    )
+                    .into_any_element(),
                 ),
                 ActivePopover::DueDate { year, month } => (
                     true,
                     84.0,
-                    self.render_duedate_popover(card_shell(296.0), year, month, pal, cx)
-                        .into_any_element(),
+                    wrap_card!(
+                        "todo-pop-duedate",
+                        296.0,
+                        self.render_duedate_popover(card_shell(), year, month, pal, cx)
+                    )
+                    .into_any_element(),
                 ),
                 ActivePopover::Recurrence => (
                     true,
                     84.0,
-                    self.render_recurrence_popover(card_shell(312.0), pal, cx)
-                        .into_any_element(),
+                    wrap_card!(
+                        "todo-pop-recurrence",
+                        312.0,
+                        self.render_recurrence_popover(card_shell(), pal, cx)
+                    )
+                    .into_any_element(),
                 ),
                 ActivePopover::Assignee => (
                     true,
                     110.0,
-                    self.render_assignee_popover(card_shell(298.0), pal, cx)
-                        .into_any_element(),
+                    wrap_card!(
+                        "todo-pop-assignee",
+                        298.0,
+                        self.render_assignee_popover(card_shell(), pal, cx)
+                    )
+                    .into_any_element(),
                 ),
                 ActivePopover::MoveToList => (
                     true,
                     68.0,
-                    self.render_move_list_popover(card_shell(268.0), pal, cx)
-                        .into_any_element(),
+                    wrap_card!(
+                        "todo-pop-move-list",
+                        268.0,
+                        self.render_move_list_popover(card_shell(), pal, cx)
+                    )
+                    .into_any_element(),
                 ),
                 ActivePopover::ListMoreMenu => (
                     true,
                     88.0,
-                    self.render_list_more_menu(card_shell(286.0), pal, cx)
-                        .into_any_element(),
+                    wrap_card!(
+                        "todo-pop-list-more",
+                        286.0,
+                        self.render_list_more_menu(card_shell(), pal, cx)
+                    )
+                    .into_any_element(),
                 ),
             };
 
@@ -259,6 +314,7 @@ impl TodoAppView {
                 .id("todo-popover-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(rgba(0x00000001))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.active_popover = ActivePopover::None;

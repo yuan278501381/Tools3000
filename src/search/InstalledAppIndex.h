@@ -204,9 +204,23 @@ struct FusionOptions {
     int balancedBookmarkScoreThreshold = 72;
     double balancedFrecencyThreshold = 200.0;
     double balancedBookmarkFrecencyThreshold = 100.0;
+    /// 可选自定义结果来源优先级序列（规范集合：app / command / folder / file / bookmark / web）。
+    /// 为空时沿用既有 3 档静态 profile 行为，确保完全向后兼容。
+    std::vector<std::string> resultTypeOrder;
+    /// 可选不参与「全部」综合混排的结果来源类型集合（单分类 Tab 显式查看不受影响）。
+    std::unordered_set<std::string> disabledTypes;
 };
 
-/// 3 档可配置结果优先级融合与去重引擎（纯函数，可直接用于防回退单元测试）
+/// 返回默认 6 类结果来源优先级顺序：应用 -> 系统设置与命令 -> 文件夹 -> 文件 -> 浏览器书签 -> 网页搜索
+std::vector<std::string> defaultResultTypeOrder();
+
+/// 规范化结果来源优先级配置（白名单校验、去重并自动补齐缺失项）
+std::vector<std::string> normalizeResultTypeOrder(const nlohmann::json& raw);
+
+/// 规范化不参与综合混排的结果类型集合（白名单校验并去重）
+std::vector<std::string> normalizeDisabledResultTypes(const nlohmann::json& raw);
+
+/// 3 档 / 自定义优先级结果融合与去重引擎（纯函数，可直接用于防回退单元测试）
 nlohmann::json fuseSearchResults(
     const nlohmann::json& filesJson,
     const nlohmann::json& appsJson,

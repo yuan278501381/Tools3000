@@ -25,6 +25,7 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, hsla, px, ClipboardItem, Context, FontWeight, InteractiveElement as _,
@@ -4088,11 +4089,13 @@ impl SearchAppView {
     pub(super) fn render_column_menu_overlay(
         &self,
         menu: &ColumnMenuState,
+        vp_h: f32,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let visible_count = self.columns_config.visible.len();
         let target_col = menu.target_col.clone();
+        let menu_max_h = (vp_h - menu.y - 12.0).clamp(200.0, 560.0);
         let recent_ext: Vec<TableColId> = self
             .columns_config
             .recent
@@ -4128,6 +4131,8 @@ impl SearchAppView {
                     .left(px(menu.x))
                     .top(px(menu.y))
                     .w(px(248.0))
+                    .max_h(px(menu_max_h))
+                    .overflow_y_scrollbar()
                     .p(px(5.0))
                     .rounded(px(R_OVERLAY))
                     .bg(pal.popover_bg)

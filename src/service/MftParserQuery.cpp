@@ -2030,7 +2030,14 @@ inline void packPathPrefixKey(const tools3000::service::FileIndexStore& store,
 
 inline uint64_t packRelevanceSortKey(const ViewportSlotHit& hit,
                                      const tools3000::service::StoredFileRecord& rec,
-                                     bool promotedByFrecency) noexcept {
+                                     bool promotedByFrecency,
+                                     FolderFileOrder folderFileOrder = FolderFileOrder::Mixed) noexcept {
+    uint64_t kindBit = 0ULL;
+    if (folderFileOrder == FolderFileOrder::FoldersFirst) {
+        kindBit = rec.isDirectory() ? 0ULL : 1ULL;
+    } else if (folderFileOrder == FolderFileOrder::FilesFirst) {
+        kindBit = rec.isDirectory() ? 1ULL : 0ULL;
+    }
     const uint64_t effTier = promotedByFrecency
         ? static_cast<uint64_t>(tools3000::service::kPathTierAppLauncher)
         : static_cast<uint64_t>(hit.pathTier & 0x07u);
@@ -2038,12 +2045,13 @@ inline uint64_t packRelevanceSortKey(const ViewportSlotHit& hit,
         std::clamp<int>(hit.matchRank, 0, 31));
     const uint64_t notExactStem = (hit.flags & 0x02u) ? 0ULL : 1ULL;
     const uint64_t invFolderPrio = static_cast<uint64_t>(
-        8191 - std::clamp<int>(hit.folderPriority, 0, 8191));
+        4095 - std::clamp<int>(hit.folderPriority, 0, 4095));
     const uint64_t invMtime = static_cast<uint64_t>(UINT32_MAX - rec.lastWriteSec);
     const uint64_t nameLen = static_cast<uint64_t>(rec.nameLength() & 0x3FFu);
-    return (effTier << 61) |
-           (clampedRank << 56) |
-           (notExactStem << 55) |
+    return (kindBit << 63) |
+           (effTier << 60) |
+           (clampedRank << 55) |
+           (notExactStem << 54) |
            (invFolderPrio << 42) |
            (invMtime << 10) |
            nameLen;
@@ -2943,7 +2951,8 @@ void MftParser::ExtractViewportSortKeys(
     const tools3000::service::db::RunHistorySnapshot* runHistorySnap,
     const std::unordered_set<std::wstring>* runHistoryBasenamesLower,
     std::vector<ViewportSortKeyEntry>& outKeys,
-    const CancellationCheck& isCancelled) const {
+    const CancellationCheck& isCancelled,
+    FolderFileOrder folderFileOrder) const {
     if (beginIdx >= endIdx || endIdx > hits.size()) return;
     const size_t count = endIdx - beginIdx;
     const bool hasRunHistory = (runHistorySnap != nullptr && !runHistorySnap->empty() &&
@@ -3054,7 +3063,7 @@ void MftParser::ExtractViewportSortKeys(
                                 }
                             }
                         }
-                        entry.primaryKey = packRelevanceSortKey(h, *rec, promoted);
+                        entry.primaryKey = packRelevanceSortKey(h, *rec, promoted, folderFileOrder);
                         entry.secondaryKey = static_cast<uint16_t>(UINT16_MAX - frecBonus);
                     }
                     break;

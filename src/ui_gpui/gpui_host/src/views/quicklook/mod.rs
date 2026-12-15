@@ -1628,16 +1628,19 @@ impl QuickLookAppView {
                         .p(px(8.0))
                         .gap(px(4.0))
                         .rounded(px(10.0))
-                        .bg(pal.surface_bg)
+                        .bg(pal.popover_bg)
                         .border_1()
-                        .border_color(pal.border_subtle)
+                        .border_color(pal.overlay_border)
                         .shadow_lg()
+                        .occlude()
+                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .overflow_y_scroll()
                         .children(layers_list.iter().enumerate().map(|(i, ly)| {
                             let hidden = hidden_layers.contains(&ly.name);
                             let name_toggle = ly.name.clone();
                             h_flex()
                                 .id(SharedString::from(format!("ql-dxf-ly-{i}")))
+                                .flex_shrink_0()
                                 .w_full()
                                 .h(px(26.0))
                                 .px(px(7.0))
@@ -2856,21 +2859,29 @@ impl Render for QuickLookAppView {
                                 .absolute()
                                 .bottom(px(14.0))
                                 .right(px(16.0))
+                                .max_w(px(480.0))
+                                .overflow_hidden()
                                 .px(px(12.0))
                                 .py(px(6.0))
                                 .gap(px(6.0))
                                 .rounded(px(8.0))
-                                .bg(pal.surface_bg)
+                                .bg(pal.popover_bg)
                                 .border_1()
                                 .border_color(pal.accent_border)
                                 .shadow_lg()
                                 .items_center()
-                                .child(lucide_svg("check-circle-2", 13.0).text_color(pal.accent_text))
+                                .child(
+                                    lucide_svg("check-circle-2", 13.0)
+                                        .flex_shrink_0()
+                                        .text_color(pal.accent_text),
+                                )
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
+                                        .truncate()
                                         .child(msg),
                                 ),
                         )

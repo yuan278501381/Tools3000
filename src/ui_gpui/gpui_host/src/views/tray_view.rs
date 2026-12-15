@@ -3416,8 +3416,12 @@ impl Render for TrayMenuView {
         } else {
             hex_alpha(0x18181B, 0x12)
         };
-        let exit_tint_bg = hex_alpha(0xE11D48, if pal.dark { 0x1A } else { 0x0F });
-        let exit_tint_bd = hex_alpha(0xE11D48, if pal.dark { 0x3A } else { 0x2B });
+        let exit_tint_bg = if pal.translucent_active && !pal.dark {
+            hex_alpha(0xFFF1F2, 0xCE)
+        } else {
+            hex_alpha(0xE11D48, if pal.dark { 0x1F } else { 0x10 })
+        };
+        let exit_tint_bd = hex_alpha(0xE11D48, if pal.dark { 0x42 } else { 0x36 });
 
         let panel = v_flex()
             .id("tray-menu-shell")

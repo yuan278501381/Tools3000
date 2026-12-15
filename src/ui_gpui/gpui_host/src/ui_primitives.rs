@@ -794,6 +794,9 @@ pub fn physical_syntax_keycap(
 /// 雕塑级精致分组卡片（r_10 + 纯净/半透白瓷平面 + 轻细描边 + 轻盈空气影）
 pub fn elevated_card(pal: GpuiPalette) -> Div {
     v_flex()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .rounded(px(R_CARD))
         .bg(pal.surface_bg)
         .border_1()

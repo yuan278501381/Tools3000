@@ -11,6 +11,7 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, img, point, px, rgba, Bounds, Hsla, IntoElement, ObjectFit, ParentElement as _,
     PathBuilder, Styled as _, StyledImage as _, Window,
@@ -522,20 +523,28 @@ impl ResolvedListTheme {
     }
 }
 
-/// 渲染指定清单主题的全幅背景层（绝对定位填满纸面容器；0 KB 矢量 GPU 艺术画布 / 渐变 / 本地壁纸）
-pub fn render_list_theme_backdrop(theme: &ResolvedListTheme, dark_mode: bool) -> impl IntoElement {
+/// 渲染指定清单主题的全幅背景层（绝对定位填满纸面容器；原生 GPU 精确圆角裁剪，彻底消灭 90° 硬直角）
+pub fn render_list_theme_backdrop(
+    theme: &ResolvedListTheme,
+    dark_mode: bool,
+    tl_radius: f32,
+    tr_radius: f32,
+) -> impl IntoElement {
     let tid = theme.theme_id.clone();
     let kind = theme.kind;
     let p_hex = theme.primary_hex;
     let s_hex = theme.secondary_hex;
     let a_hex = theme.accent_hex;
     let img_path = theme.image_path.clone();
+    let uses_procedural_canvas = matches!(kind, ListThemeKind::Solid | ListThemeKind::Art);
 
     div()
         .absolute()
         .inset_0()
+        .rounded_tl(px(tl_radius))
+        .rounded_tr(px(tr_radius))
         .overflow_hidden()
-        .bg(theme.canvas_bg)
+        .when(!uses_procedural_canvas, |d| d.bg(theme.canvas_bg))
         .children(match kind {
             ListThemeKind::Image => {
                 let mut layers = Vec::new();
@@ -543,6 +552,8 @@ pub fn render_list_theme_backdrop(theme: &ResolvedListTheme, dark_mode: bool) ->
                     layers.push(
                         img(path)
                             .size_full()
+                            .rounded_tl(px(tl_radius))
+                            .rounded_tr(px(tr_radius))
                             .object_fit(ObjectFit::Cover)
                             .into_any_element(),
                     );
@@ -552,6 +563,8 @@ pub fn render_list_theme_backdrop(theme: &ResolvedListTheme, dark_mode: bool) ->
                     div()
                         .absolute()
                         .inset_0()
+                        .rounded_tl(px(tl_radius))
+                        .rounded_tr(px(tr_radius))
                         .bg(if dark_mode {
                             rgba(0x090B1070)
                         } else {
@@ -563,13 +576,13 @@ pub fn render_list_theme_backdrop(theme: &ResolvedListTheme, dark_mode: bool) ->
             }
             ListThemeKind::Solid => {
                 vec![render_procedural_backdrop_canvas(
-                    tid, p_hex, s_hex, a_hex, false, dark_mode,
+                    tid, p_hex, s_hex, a_hex, false, dark_mode, tl_radius, tr_radius,
                 )
                 .into_any_element()]
             }
             ListThemeKind::Art => {
                 vec![render_procedural_backdrop_canvas(
-                    tid, p_hex, s_hex, a_hex, true, dark_mode,
+                    tid, p_hex, s_hex, a_hex, true, dark_mode, tl_radius, tr_radius,
                 )
                 .into_any_element()]
             }
@@ -582,7 +595,8 @@ pub fn render_theme_swatch_preview(preset: &ListThemePreset, dark_mode: bool) ->
     match preset.kind {
         ListThemeKind::Solid => div()
             .size_full()
-            .bg(rgb(preset.primary_hex))
+            .rounded(px(5.0))
+            .overflow_hidden()
             .child(render_procedural_backdrop_canvas(
                 preset.id.to_string(),
                 preset.primary_hex,
@@ -590,6 +604,8 @@ pub fn render_theme_swatch_preview(preset: &ListThemePreset, dark_mode: bool) ->
                 preset.accent_hex,
                 false,
                 dark_mode,
+                5.0,
+                5.0,
             ))
             .into_any_element(),
         ListThemeKind::Tint => div()
@@ -605,7 +621,8 @@ pub fn render_theme_swatch_preview(preset: &ListThemePreset, dark_mode: bool) ->
             .into_any_element(),
         ListThemeKind::Art => div()
             .size_full()
-            .bg(rgb(preset.primary_hex))
+            .rounded(px(5.0))
+            .overflow_hidden()
             .child(render_procedural_backdrop_canvas(
                 preset.id.to_string(),
                 preset.primary_hex,
@@ -613,6 +630,8 @@ pub fn render_theme_swatch_preview(preset: &ListThemePreset, dark_mode: bool) ->
                 preset.accent_hex,
                 true,
                 dark_mode,
+                5.0,
+                5.0,
             ))
             .into_any_element(),
         ListThemeKind::Default | ListThemeKind::Image => div().size_full().into_any_element(),
@@ -633,7 +652,7 @@ fn lerp_rgb(c0: u32, c1: u32, t: f32) -> u32 {
     (r << 16) | (g << 8) | b
 }
 
-/// 零体积纯 GPUI GPU 渐变与矢量山水/极光/海浪/日落程序化画布（兼作大画布与迷你预览缩略块）
+/// 零体积纯 GPUI GPU 渐变与矢量山水/极光/海浪/日落程序化画布（原生圆角几何裁切，告别 90° 硬直角）
 fn render_procedural_backdrop_canvas(
     theme_id: String,
     primary_hex: u32,
@@ -641,6 +660,8 @@ fn render_procedural_backdrop_canvas(
     accent_hex: u32,
     is_art: bool,
     dark_mode: bool,
+    tl_radius: f32,
+    tr_radius: f32,
 ) -> impl IntoElement {
     canvas(
         move |_, _, _| {},
@@ -652,8 +673,18 @@ fn render_procedural_backdrop_canvas(
             if w <= 1.0 || h <= 1.0 {
                 return;
             }
+            let r_tl = tl_radius.clamp(0.0, (w * 0.5).min(h * 0.5));
+            let r_tr = tr_radius.clamp(0.0, (w * 0.5).min(h * 0.5));
+            let corner_inset = |dy: f32, r: f32| -> f32 {
+                if r <= 0.1 || dy >= r {
+                    0.0
+                } else {
+                    let rem = (r - dy).max(0.0);
+                    (r - (r * r - rem * rem).max(0.0).sqrt()).max(0.0)
+                }
+            };
 
-            // 1. 48 段丝滑垂直大气渐变基底（平滑无阶梯条纹，纯净高级媲美原生 Fluent 2 纯色画布）
+            // 1. 丝滑垂直大气渐变基底：顶圆角区采用 0.5px 高精度弧线扫描多边形，主体 48 段细腻微梯度渐变
             let top_c = if dark_mode && !is_art {
                 lerp_rgb(primary_hex, 0x0E1117, 0.36)
             } else {
@@ -664,21 +695,45 @@ fn render_procedural_backdrop_canvas(
             } else {
                 secondary_hex
             };
-            let bands = 48usize;
-            for i in 0..bands {
-                let t0 = i as f32 / bands as f32;
-                let t1 = (i + 1) as f32 / bands as f32;
-                let col = lerp_rgb(top_c, bot_c, (t0 + t1) * 0.5);
-                let mut pb = PathBuilder::fill();
-                let by0 = y0 + h * t0;
-                let by1 = y0 + h * t1 + 0.6;
-                pb.move_to(point(px(x0), px(by0)));
-                pb.line_to(point(px(x0 + w), px(by0)));
-                pb.line_to(point(px(x0 + w), px(by1)));
-                pb.line_to(point(px(x0), px(by1)));
-                pb.close();
-                if let Ok(path) = pb.build() {
-                    window.paint_path(path, rgb(col));
+            let cap_h = r_tl.max(r_tr);
+            if cap_h > 0.5 {
+                let steps = (cap_h * 2.0).ceil().clamp(6.0, 32.0) as usize;
+                for i in 0..steps {
+                    let dy0 = cap_h * (i as f32 / steps as f32);
+                    let dy1 = cap_h * ((i + 1) as f32 / steps as f32);
+                    let col = lerp_rgb(top_c, bot_c, ((dy0 + dy1) * 0.5 / h).clamp(0.0, 1.0));
+                    let lx0 = x0 + corner_inset(dy0, r_tl);
+                    let lx1 = x0 + corner_inset(dy1, r_tl);
+                    let rx0 = x0 + w - corner_inset(dy0, r_tr);
+                    let rx1 = x0 + w - corner_inset(dy1, r_tr);
+                    let mut pb = PathBuilder::fill();
+                    pb.move_to(point(px(lx0), px(y0 + dy0)));
+                    pb.line_to(point(px(rx0), px(y0 + dy0)));
+                    pb.line_to(point(px(rx1), px(y0 + dy1 + 0.4)));
+                    pb.line_to(point(px(lx1), px(y0 + dy1 + 0.4)));
+                    pb.close();
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, rgb(col));
+                    }
+                }
+            }
+            let body_h = (h - cap_h).max(0.0);
+            if body_h > 0.1 {
+                let bands = 48usize;
+                for i in 0..bands {
+                    let by0 = y0 + cap_h + body_h * (i as f32 / bands as f32);
+                    let by1 = y0 + cap_h + body_h * ((i + 1) as f32 / bands as f32) + 0.6;
+                    let t_mid = (((by0 + by1) * 0.5 - y0) / h).clamp(0.0, 1.0);
+                    let col = lerp_rgb(top_c, bot_c, t_mid);
+                    let mut pb = PathBuilder::fill();
+                    pb.move_to(point(px(x0), px(by0)));
+                    pb.line_to(point(px(x0 + w), px(by0)));
+                    pb.line_to(point(px(x0 + w), px(by1)));
+                    pb.line_to(point(px(x0), px(by1)));
+                    pb.close();
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, rgb(col));
+                    }
                 }
             }
 

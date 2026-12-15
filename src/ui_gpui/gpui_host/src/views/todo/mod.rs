@@ -1548,10 +1548,13 @@ impl TodoAppView {
 
     fn render_import_panel(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
         let card = elevated_card(pal)
+            .flex_shrink_0()
             .mx(px(18.0))
             .mt(px(10.0))
+            .max_h(px(320.0))
+            .overflow_hidden()
             .p(px(14.0))
-            .gap(px(12.0))
+            .gap(px(10.0))
             .child(
                 h_flex()
                     .items_center()
@@ -1807,9 +1810,11 @@ impl TodoAppView {
                         .border_color(hex_alpha(0xE11D48, if pal.dark { 0x4E } else { 0x3A }))
                         .gap(px(8.0))
                         .items_center()
-                        .child(lucide_svg("circle-alert", 14.5).text_color(pal.danger))
+                        .child(lucide_svg("circle-alert", 14.5).flex_shrink_0().text_color(pal.danger))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.danger)
@@ -1897,6 +1902,8 @@ impl TodoAppView {
                         .when(warning_count > 0 && self.import_warnings_expanded, |inner| {
                             inner.child(
                                 v_flex()
+                                    .max_h(px(120.0))
+                                    .overflow_y_scrollbar()
                                     .p(px(8.0))
                                     .rounded(px(R_CONTROL))
                                     .bg(pal.surface_bg)
@@ -1905,6 +1912,8 @@ impl TodoAppView {
                                     .gap(px(4.0))
                                     .children(sum.warnings.into_iter().map(|w| {
                                         div()
+                                            .w_full()
+                                            .min_w_0()
                                             .text_size(px(11.5))
                                             .text_color(pal.text_secondary)
                                             .child(format!("- {w}"))
@@ -3076,7 +3085,13 @@ impl Render for TodoAppView {
         let can_rename_header =
             self.is_active_view_custom_list() && self.search_query.trim().is_empty();
 
-        // 主任务纸面容器（Fluent 2 8px 优雅内嵌上圆角 + 丝滑画布 + 紧凑任务卡片流，无缝衔接云母/亚克力侧栏）
+        // 主任务纸面容器（Fluent 2 10px 原生 GPU 圆角裁切画布 + 紧凑任务卡片流，无缝衔接云母/亚克力侧栏）
+        let canvas_tl_r = if self.compact_topmost { 0.0 } else { 10.0 };
+        let canvas_tr_r = if !self.compact_topmost && has_detail_open {
+            10.0
+        } else {
+            0.0
+        };
         let main_surface = div()
             .relative()
             .flex_1()
@@ -3084,14 +3099,19 @@ impl Render for TodoAppView {
             .min_w_0()
             .min_h_0()
             .when(!self.compact_topmost, |el| {
-                el.rounded_tl(px(8.0))
-                    .when(has_detail_open, |d| d.rounded_tr(px(8.0)))
+                el.rounded_tl(px(canvas_tl_r))
+                    .when(has_detail_open, |d| d.rounded_tr(px(canvas_tr_r)))
                     .border_l_1()
                     .border_t_1()
                     .border_color(pal.border_hairline)
             })
             .overflow_hidden()
-            .child(render_list_theme_backdrop(&list_theme, self.dark))
+            .child(render_list_theme_backdrop(
+                &list_theme,
+                self.dark,
+                canvas_tl_r,
+                canvas_tr_r,
+            ))
             .child(
                 v_flex()
                     .relative()

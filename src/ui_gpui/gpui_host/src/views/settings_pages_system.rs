@@ -46,8 +46,8 @@ use super::{
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{
-    detect_system_dark_mode, find_accent_spec, hex_alpha, normalize_accent_id, GpuiPalette,
-    SurfaceMaterial, ACCENT_PRESETS, MATERIAL_PRESETS,
+    cached_mono_font_family, detect_system_dark_mode, find_accent_spec, hex_alpha,
+    normalize_accent_id, GpuiPalette, SurfaceMaterial, ACCENT_PRESETS, MATERIAL_PRESETS,
 };
 use tools3000_win32_shell::probe_backdrop_capabilities;
 use crate::ui_primitives::{
@@ -1440,7 +1440,7 @@ impl SettingsAppView {
                                     .text_size(px(12.2))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_secondary)
-                                    .child("可执行程序路径 (customExePath)"),
+                                    .child("自定义可执行程序路径"),
                             )
                             .child(
                                 h_flex()
@@ -2623,12 +2623,17 @@ impl SettingsAppView {
                                 .gap(px(8.0))
                                 .child(
                                     h_flex()
+                                        .flex_1()
+                                        .min_w_0()
                                         .gap(px(8.0))
                                         .items_center()
                                         .flex_wrap()
-                                        .child(lucide_svg("archive", 14.0).text_color(pal.text_muted))
+                                        .child(lucide_svg("archive", 14.0).flex_shrink_0().text_color(pal.text_muted))
                                         .child(
                                             div()
+                                                .min_w_0()
+                                                .max_w_full()
+                                                .truncate()
                                                 .text_size(px(12.4))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .child(title),
@@ -2797,7 +2802,8 @@ impl SettingsAppView {
                                 accent_col: Hsla| {
             v_flex()
                 .flex_1()
-                .min_w(px(210.0))
+                .min_w_0()
+                .overflow_hidden()
                 .p(px(12.0))
                 .rounded(px(R_CARD))
                 .bg(pal.surface_elevated)
@@ -2806,11 +2812,16 @@ impl SettingsAppView {
                 .gap(px(7.0))
                 .child(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
                         .items_center()
                         .justify_between()
                         .gap(px(6.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(12.8))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
@@ -2820,12 +2831,16 @@ impl SettingsAppView {
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(px(12.0))
                         .text_color(pal.text_muted)
                         .child(desc),
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .px(px(8.0))
                         .py(px(5.0))
                         .rounded(px(R_CHIP))
@@ -2833,9 +2848,9 @@ impl SettingsAppView {
                         .border_1()
                         .border_color(pal.border_hairline)
                         .text_size(px(11.8))
-                        .font_family("Cascadia Code")
+                        .font_family(cached_mono_font_family())
                         .text_color(pal.text_secondary)
-                        .overflow_hidden()
+                        .truncate()
                         .child(url),
                 )
                 .when(!chips.is_empty(), |c| {
@@ -2957,7 +2972,8 @@ impl SettingsAppView {
                     .child(
                         v_flex()
                             .flex_1()
-                            .min_w(px(210.0))
+                            .min_w_0()
+                            .overflow_hidden()
                             .p(px(12.0))
                             .rounded(px(R_CARD))
                             .bg(pal.surface_elevated)
@@ -2966,11 +2982,16 @@ impl SettingsAppView {
                             .gap(px(7.0))
                             .child(
                                 h_flex()
+                                    .w_full()
+                                    .min_w_0()
                                     .items_center()
                                     .justify_between()
                                     .gap(px(6.0))
                                     .child(
                                         div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
                                             .text_size(px(12.8))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
@@ -2984,12 +3005,16 @@ impl SettingsAppView {
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .text_size(px(12.0))
                                     .text_color(pal.text_muted)
                                     .child(s3_status_text),
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .px(px(8.0))
                                     .py(px(5.0))
                                     .rounded(px(R_CHIP))
@@ -2997,9 +3022,9 @@ impl SettingsAppView {
                                     .border_1()
                                     .border_color(pal.border_hairline)
                                     .text_size(px(11.8))
-                                    .font_family("Cascadia Code")
+                                    .font_family(cached_mono_font_family())
                                     .text_color(pal.text_secondary)
-                                    .overflow_hidden()
+                                    .truncate()
                                     .child(s3_url),
                             )
                             .when(!s3_mods.is_empty(), |c| {
@@ -3165,7 +3190,7 @@ impl SettingsAppView {
                             .child(
                                 div()
                                     .text_size(px(12.0))
-                                    .font_family("Cascadia Code")
+                                    .font_family(cached_mono_font_family())
                                     .text_color(pal.text_primary)
                                     .child(proc_name.clone()),
                             )
@@ -3884,7 +3909,7 @@ impl SettingsAppView {
                                                             .border_1()
                                                             .border_color(pal.border_hairline)
                                                             .text_size(px(11.8))
-                                                            .font_family("Cascadia Code")
+                                                            .font_family(cached_mono_font_family())
                                                             .text_color(pal.text_secondary)
                                                             .child(kv)
                                                     })),
@@ -4887,7 +4912,7 @@ impl SettingsAppView {
                                         BTN_H_STANDARD,
                                     )
                                     .outline()
-                                    .icon(t3k_btn_icon("plus"))
+                                    .icon(t3k_btn_icon(if self.wf_create_open { "x" } else { "plus" }))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.wf_create_open = !this.wf_create_open;
                                         if this.wf_create_open {
@@ -5104,16 +5129,27 @@ impl SettingsAppView {
                             .child(
                                 v_flex()
                                     .flex_1()
-                                    .min_w(px(240.0))
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .gap(px(5.0))
                                     .child(
                                         h_flex()
+                                            .w_full()
+                                            .min_w_0()
                                             .gap(px(7.0))
                                             .items_center()
-                                            .child(lucide_svg("zap", 14.0).text_color(pal.text_secondary))
-                                            .child(div().text_size(px(13.2)).font_weight(FontWeight::SEMIBOLD).child(name))
+                                            .child(lucide_svg("zap", 14.0).flex_shrink_0().text_color(pal.text_secondary))
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(13.2))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
                                                     .px(px(6.5))
                                                     .py(px(1.5))
                                                     .rounded(px(R_CHIP))
@@ -5125,7 +5161,15 @@ impl SettingsAppView {
                                             ),
                                     )
                                     .when(!desc.is_empty(), |c| {
-                                        c.child(div().text_size(px(12.0)).text_color(pal.text_muted).child(desc))
+                                        c.child(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(12.0))
+                                                .text_color(pal.text_muted)
+                                                .child(desc),
+                                        )
                                     })
                                     .child(pipeline_flow_chips(&chip_steps, pal)),
                             )
@@ -5981,7 +6025,7 @@ impl SettingsAppView {
                     .flex_wrap()
                     .gap(px(8.0))
                     .child(section_heading(
-                        format!("6 大架构层级 · 22 项透明治理矩阵 ({} 项)", policies.len()),
+                        format!("6 大架构层级 · 透明治理矩阵 ({} 项)", policies.len()),
                         pal,
                     ))
                     .child(

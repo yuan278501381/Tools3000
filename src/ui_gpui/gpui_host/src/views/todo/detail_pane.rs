@@ -348,6 +348,8 @@ impl TodoAppView {
                                                                 )
                                                                 .child(
                                                                     div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
                                                                         .text_size(px(12.5))
                                                                         .text_color(
                                                                             if step.completed {

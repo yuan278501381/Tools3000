@@ -42,6 +42,13 @@ struct ViewportSlotHit {
     uint32_t lastWriteSec = 0;
 };
 
+/// 文件夹与普通文件在相关度主序中的相对优先策略（0 额外内存位编码，支持 2,000 万行原生并行排序）
+enum class FolderFileOrder : uint8_t {
+    Mixed = 0,
+    FoldersFirst = 1,
+    FilesFirst = 2,
+};
+
 /// 16 字节全局排序键（单条 uint64 比较解决 99.5% 排序，支持多线程分块排序 + 毫秒取消）
 struct ViewportSortKeyEntry {
     uint64_t primaryKey = 0;
@@ -219,7 +226,8 @@ public:
                                  const tools3000::service::db::RunHistorySnapshot* runHistorySnap,
                                  const std::unordered_set<std::wstring>* runHistoryBasenamesLower,
                                  std::vector<ViewportSortKeyEntry>& outKeys,
-                                 const CancellationCheck& isCancelled = {}) const;
+                                 const CancellationCheck& isCancelled = {},
+                                 FolderFileOrder folderFileOrder = FolderFileOrder::Mixed) const;
 
     // 在持有卷读锁的回调内安全访问底层索引（供跨卷排序名称平局决胜，避免逐次加解锁）
     template <typename Fn>

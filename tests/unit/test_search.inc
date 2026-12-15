@@ -5234,6 +5234,100 @@ TEST(SearchRankingFusionTest, EnforcesThreeRankingProfilesCapAndFrecencyBoost) {
         EXPECT_EQ(fused[1].value("name", ""), "EnvHelper");
         EXPECT_EQ(fused[3].value("resultType", ""), "file");
     }
+
+    // 5. 自定义 6 类结果优先级序列（resultTypeOrder）与单类禁用（disabledTypes）：
+    //    - 默认顺序 app -> command -> folder -> file -> bookmark -> web
+    //    - 调序为 file -> folder -> bookmark -> app -> command -> web 时文件稳居顶部、应用/命令不抢置顶
+    //    - 调序为 bookmark -> command -> app -> folder -> file 时书签置顶第一
+    //    - 禁用 bookmark/folder 时对应类型彻底不混入结果
+    {
+        nlohmann::json mixedFiles = nlohmann::json::array({
+            {
+                {"name", "env_notes.txt"},
+                {"path", "D:\\Work\\env_notes.txt"},
+                {"isDirectory", false},
+                {"resultType", "file"},
+                {"matchRank", 10}
+            },
+            {
+                {"name", "env_workspace"},
+                {"path", "D:\\Work\\env_workspace"},
+                {"isDirectory", true},
+                {"resultType", "file"},
+                {"matchRank", 10}
+            }
+        });
+
+        // 5a. 脏配置规范化自动去重并补齐 6 类
+        const auto norm = normalizeResultTypeOrder(nlohmann::json::array({"file", "BOGUS", "file", "bookmark"}));
+        ASSERT_EQ(norm.size(), 6u);
+        EXPECT_EQ(norm[0], "file");
+        EXPECT_EQ(norm[1], "bookmark");
+
+        // 5b. 默认 6 类顺序：精确别名直达置顶，同非精确级下严格遵循 应用 -> 命令 -> 文件夹 -> 文件 -> 书签
+        nlohmann::json nonExactCommands = nlohmann::json::array({
+            {
+                {"name", "编辑系统环境变量"},
+                {"path", "cmd://env_non_exact"},
+                {"isDirectory", false},
+                {"resultType", "command"},
+                {"exactAliasMatch", false},
+                {"launcherScore", 920},
+                {"frecencyScore", 0.0}
+            }
+        });
+        FusionOptions defOpts;
+        defOpts.profile = RankingProfile::BalancedFrecency;
+        defOpts.resultTypeOrder = defaultResultTypeOrder();
+        const auto defFused = fuseSearchResults(mixedFiles, appsJson, nonExactCommands, bookmarksJson, defOpts);
+        ASSERT_GE(defFused.size(), 6u);
+        EXPECT_EQ(defFused[0].value("resultType", ""), "app");
+        EXPECT_TRUE(defFused[0].value("topHitPinned", false));
+        // 命令排在应用之后、文件夹之前
+        auto firstIdxOf = [&](const std::string& kind) -> size_t {
+            for (size_t i = 0; i < defFused.size(); ++i) {
+                const std::string rt = defFused[i].value("resultType", "");
+                const bool isDir = defFused[i].value("isDirectory", false);
+                if (kind == "folder" && rt == "file" && isDir) return i;
+                if (kind == "file" && rt == "file" && !isDir) return i;
+                if (kind != "folder" && kind != "file" && rt == kind) return i;
+            }
+            return defFused.size();
+        };
+        EXPECT_LT(firstIdxOf("app"), firstIdxOf("command"));
+        EXPECT_LT(firstIdxOf("command"), firstIdxOf("folder"));
+        EXPECT_LT(firstIdxOf("folder"), firstIdxOf("file"));
+        EXPECT_LT(firstIdxOf("file"), firstIdxOf("bookmark"));
+
+        // 5b-exact: 当命令存在精确别名全匹配（如敲 `env`）时，即使 `app` 排在前面，精确命令仍直达首行
+        const auto exactFused = fuseSearchResults(mixedFiles, appsJson, commandsJson, bookmarksJson, defOpts);
+        ASSERT_GE(exactFused.size(), 2u);
+        EXPECT_EQ(exactFused[0].value("path", ""), "cmd://env");
+        EXPECT_TRUE(exactFused[0].value("topHitPinned", false));
+
+        // 5c. 用户将「文件」和「文件夹」拖到最前：文件第 0、文件夹第 1，应用与命令不再抢 topHitPinned
+        FusionOptions fileFirstOpts;
+        fileFirstOpts.profile = RankingProfile::BalancedFrecency;
+        fileFirstOpts.resultTypeOrder = {"file", "folder", "bookmark", "app", "command", "web"};
+        const auto ffFused = fuseSearchResults(mixedFiles, appsJson, commandsJson, bookmarksJson, fileFirstOpts);
+        ASSERT_GE(ffFused.size(), 5u);
+        EXPECT_EQ(ffFused[0].value("name", ""), "env_notes.txt");
+        EXPECT_FALSE(ffFused[0].value("isDirectory", false));
+        EXPECT_EQ(ffFused[1].value("name", ""), "env_workspace");
+        EXPECT_TRUE(ffFused[1].value("isDirectory", false));
+        EXPECT_EQ(ffFused[2].value("resultType", ""), "bookmark");
+        EXPECT_FALSE(ffFused[2].value("topHitPinned", false));
+
+        // 5d. 禁用 bookmark 与 folder 后彻底不混入结果
+        FusionOptions disOpts;
+        disOpts.resultTypeOrder = defaultResultTypeOrder();
+        disOpts.disabledTypes = {"bookmark", "folder"};
+        const auto disFused = fuseSearchResults(mixedFiles, appsJson, commandsJson, bookmarksJson, disOpts);
+        for (const auto& item : disFused) {
+            EXPECT_NE(item.value("resultType", ""), "bookmark");
+            EXPECT_FALSE(item.value("isDirectory", false));
+        }
+    }
 }
 
 TEST(InstalledAppIndexTest, BuildsLightweightAcronymsAndPersistsFrecency) {

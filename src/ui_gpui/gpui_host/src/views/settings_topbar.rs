@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -694,14 +695,19 @@ impl SettingsAppView {
         &self,
         pal: GpuiPalette,
         viewport_w: f32,
+        viewport_h: f32,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
         let kind = self.active_topbar_popover?;
         let tok = solid_popover_tokens(pal);
 
         let card_el: gpui_kit::AnyElement = match kind {
-            TopBarPopover::Lang => self.render_language_popover_card(pal, &tok, viewport_w, cx),
-            TopBarPopover::Theme => self.render_theme_material_popover_card(pal, &tok, viewport_w, cx),
+            TopBarPopover::Lang => {
+                self.render_language_popover_card(pal, &tok, viewport_w, viewport_h, cx)
+            }
+            TopBarPopover::Theme => {
+                self.render_theme_material_popover_card(pal, &tok, viewport_w, viewport_h, cx)
+            }
         };
 
         // 透明全屏外点关闭遮罩：加 .occlude() 物理阻断鼠标悬停穿透底层卡片触发误高亮或 Tooltip；浮卡阻止点击冒泡
@@ -729,6 +735,7 @@ impl SettingsAppView {
         pal: GpuiPalette,
         tok: &SolidPopoverTokens,
         viewport_w: f32,
+        viewport_h: f32,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let cur_pref = canonical_lang_pref(&self.lang);
@@ -877,12 +884,15 @@ impl SettingsAppView {
             lang_rows = lang_rows.child(row);
         }
 
+        let max_card_h = (viewport_h - TITLEBAR_H - 18.0).max(240.0);
         let mut card = v_flex()
             .id("topbar-lang-popover-card")
             .absolute()
             .top(px(TITLEBAR_H + 5.0))
             .right(px(right_offset))
             .w(px(card_w))
+            .max_h(px(max_card_h))
+            .overflow_y_scrollbar()
             .p(px(8.0))
             .gap(px(6.0))
             .rounded(px(12.0))
@@ -1075,6 +1085,7 @@ impl SettingsAppView {
         pal: GpuiPalette,
         tok: &SolidPopoverTokens,
         viewport_w: f32,
+        viewport_h: f32,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let card_w = (viewport_w - 28.0).clamp(310.0, 364.0);
@@ -1338,12 +1349,15 @@ impl SettingsAppView {
             "自动柔和回退"
         };
 
+        let max_card_h = (viewport_h - TITLEBAR_H - 18.0).max(240.0);
         v_flex()
             .id("topbar-theme-popover-card")
             .absolute()
             .top(px(TITLEBAR_H + 5.0))
             .right(px(right_offset))
             .w(px(card_w))
+            .max_h(px(max_card_h))
+            .overflow_y_scrollbar()
             .p(px(14.0))
             .gap(px(11.0))
             .rounded(px(12.0))
