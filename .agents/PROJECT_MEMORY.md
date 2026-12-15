@@ -6,6 +6,22 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] 全站 7 窗统一真 5 档材质（含托盘与超级面板）、二/三级模态与浮层四阶微晶材质体系、To Do 圆角/纯色背景与紧凑任务间距精雕 (`exp/ui-gpui`)
+- **1. 托盘菜单 / 超级面板与全站 7 窗严格统一跟随 5 档硬件材质（方案 C · 2026-12-15 拍板，保持默认 `Mica` 云母轻透） (`win32_shell/src/chrome.rs`, `window_shell.rs`, `theme_bridge.rs`, `main.rs`, `tray_view.rs`, `superpanel_view.rs`, `search_view.rs`, `todo/{mod,reminder_popup}.rs`, `quicklook/mod.rs`)**：
+  - **GPUI `WindowKind::PopUp` 启用真 DWM 材质根因与铁律**：此前 `build_floating_popup_options_at` 对托盘/超级面板传了 `WindowBackgroundAppearance::Transparent`（触发旧版 `SetWindowCompositionAttribute` 与 `DWMWA_SYSTEMBACKDROP_TYPE` 冲突）且未设硬件圆角，导致无法透出真 Win11 硬件云母/亚克力；现新增 `build_material_popup_options_at`（Win11 用 `MicaBackdrop`，Win10 降级回退 `Transparent`）与 `apply_dwm_popup_surface_backdrop`（Win11 首次设 `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND` 精准裁切 8px 硬件圆角防方角玻璃溢边 + 复用每 HWND 差分幂等缓存），并在 `sync_all_app_windows_backdrop` 中将 `"Tools3000 托盘菜单"` 与 `"Tools3000 超级面板"` 与 4 个主窗统一同步；
+  - **托盘与超级面板单层零叠涂**：移除 `tray_view.rs` 硬编码 `0xFAFAFC`/`0x111318` 底色与 `superpanel_view.rs` 顶栏双层叠涂，改用单层 `pal.window_bg` + Win11 硬件圆角 `8px`（免去与 DWM 外轮廓重叠的内框双边重影）；14 枚功能块 `active_tile_bg` 收敛至 `pal.surface_bg`；
+  - **补齐 6 个副窗热切材质漏刷漏洞**：为 `TrayMenuView`、`SuperPanelView`、`SearchAppView`、`TodoAppView`、`TodoReminderView`、`QuickLookAppView` 全部补齐 `surface_material: SurfaceMaterial` 字段并在 `main.rs` 统一透传 `cur_mat`，解决仅切材质（不改深浅/强调色）时副窗跳过重绘的 Bug（用户明确拍板保留「秒搜」文案不动）。
+- **2. 一/二/三级模态弹窗与无背幕弹出浮层「四阶微晶透光」光学体系（零死白割裂 + 零透字重影） (`theme_bridge.rs`, `settings_modals.rs`, `settings_topbar.rs`, `settings_pages_control.rs`, `todo/popovers.rs`, `search_{view,properties,overlays,table}.rs`)**：
+  - **物理渲染原则与单一事实源**：在 `GpuiPalette` 新增 `popover_bg`、`modal_scrim`、`overlay_border` 并重构 `overlay_bg`：
+    - 居中模态弹窗（配柔暗烟雾背幕 `modal_scrim` 过滤底层字反差）采用清透微晶阶梯（浅色 `Mica 0xF5` / `MicaAlt 0xEC` / `Acrylic 0xDC`，深色 `0xF5 / 0xEC / 0xDA`；`Solid` 纯白/曜石，`Warm` 温润宣纸/咖啡暖黑），背幕从厚重死黑 `0.36/0.62` 降为半透烟蓝轻幕（浅 `18%~21%` / 深 `43%~48%`），不再把背后磨砂亚克力蒙成死灰；
+    - 无背幕直浮于文字上的下拉浮卡/右键菜单（顶栏语言与外观浮卡、ToDo 日历与右键菜单、搜索筛选与右键浮卡、提醒通知卡）采用高阻光微晶态 `popover_bg`（浅/深 `0xFA / 0xF7 / 0xF0` + `Solid/Warm` 100% 实底），在 100% 杜绝透字重影的同时同步 5 档材质色温与微晶边框；
+    - 全面清扫 `settings_modals.rs`（欢迎引导弹窗）、`settings_topbar.rs`（`solid_popover_tokens`）、`todo/popovers.rs`（`opaque_popover_*`）及 `settings_pages_control.rs` / `search_*` 全部硬编码死白与黑幕，`theme.colors.popover` 同步指向 `pal.popover_bg`，并在 `theme_bridge::tests` 单测锁死全部四阶透光单调性。
+- **3. To Do 画布硬边大圆球根治、Fluent 2 内嵌圆角与黄金紧凑任务间距 (`todo/theme.rs`, `todo/mod.rs`)**：
+  - 彻底删除 `todo/theme.rs` 纯色主题里两枚无羽化硬边巨型椭圆（消除画布背景刀切大圆弧），升级为 48 段丝滑顶底微渐变；艺术主题光晕升级为 10 层同心衰减羽化软光圈 `paint_soft_glow`；
+  - `main_surface` 加入 Fluent 2 `8px` 内嵌上圆角（`rounded_tl(8)`，开详情栏同步 `rounded_tr(8)`）；任务卡片与新建栏统一收敛为 `6px` 精工圆角、`3px` 紧致呼吸间距（`py(1.5)`）与 `min_h(40px)/py(7.5px)` 精干高度（一屏多显 ~40% 任务），移除标题下方易被误认为渲染坏线的半截 2px 进度白线。
+- **4. 质量与部署核验**：
+  - `tools3000_gpui_host` **76/76 PASS** + `tools3000_win32_shell` **6/6 PASS**（0 errors / 0 warnings）；Release 编译 + DigiCert 时间戳签名 `Valid` + Defender 0 威胁 + 无缓存实机冒烟 (`6.82s`) PASS；已部署至 `C:\Program Files\Tools3000\`，4 枚核心二进制 SHA-256 100% 匹配，`Tools3000_Owned_WebView2_Count=0`，`tools3000.log` 0 ERROR。
+
 ### [2026-12-15] 搜索滚动条悬空/拖拽卡死根治、按需显式全文黄金法则与 `rankingProfile`/系统设置置顶全链路修复 (`exp/ui-gpui`)
 - **1. 搜索滚动条「悬在半空拉不动 + 拉动过程卡住」7 重根因全量根治 (`search_table.rs`, `search_view.rs`)**：
   - **几何错位与悬空根因**：① `search_table.rs` 重复扣减 `HSCROLL_GUTTER_H (12px)` 且右侧 `right_scrollbar_gutter` 缺底部 `12px` 角块（合计错位 `24px`）；② 行容器外层 `.border_1()` (2px) + `.gap(2px)` 实际行步进为 `base_row_h + 4.0`，旧代码多处混用 `+1.0`/`+2.0` 导致末行半截裁断且变高卡片漏算 `border_1()`；③ `canvas` 测得新高度写入原子槽后**从未调用 `window.refresh()`**，导致窗口拉高/`F11`/横幅显隐后滑块行程永久锁死在旧高度半空中；

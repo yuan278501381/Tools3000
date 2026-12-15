@@ -13,7 +13,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rgb, rgba, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    div, px, rgba, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use tools3000_todo_engine::{
@@ -34,31 +34,19 @@ use super::theme::{
 };
 use super::{ActivePopover, TodoAppView};
 
-/// 浮层卡片 100% 实体不透明底色（防止 Mica/Acrylic 窗口下 `pal.surface_bg` 带 Alpha 造成底层文字透字重影）
-fn opaque_popover_bg(dark: bool) -> gpui_kit::Rgba {
-    if dark {
-        rgb(0x1C1F28)
-    } else {
-        rgb(0xFFFFFF)
-    }
+/// 浮层卡片微晶材质底色（全站单一事实源 `pal.popover_bg`：随 5 档材质同步色温与高阻光微晶态，零透字重影）
+fn opaque_popover_bg(pal: GpuiPalette) -> gpui_kit::Hsla {
+    pal.popover_bg
 }
 
-/// 浮层内部子块/胶囊 100% 实体微差底色
-fn opaque_popover_sub_bg(dark: bool) -> gpui_kit::Rgba {
-    if dark {
-        rgb(0x252A36)
-    } else {
-        rgb(0xF4F5F8)
-    }
+/// 浮层内部子块/胶囊材质微差底色
+fn opaque_popover_sub_bg(pal: GpuiPalette) -> gpui_kit::Hsla {
+    pal.surface_elevated
 }
 
-/// 浮层外轮廓清晰边框色
-fn opaque_popover_border(dark: bool) -> gpui_kit::Rgba {
-    if dark {
-        rgb(0x363D4E)
-    } else {
-        rgb(0xD8DCE6)
-    }
+/// 浮层外轮廓微晶边框色
+fn opaque_popover_border(pal: GpuiPalette) -> gpui_kit::Hsla {
+    pal.overlay_border
 }
 
 impl TodoAppView {
@@ -82,9 +70,9 @@ impl TodoAppView {
                 .w(px(width))
                 .max_h(px(560.0))
                 .rounded(px(12.0))
-                .bg(opaque_popover_bg(pal.dark))
+                .bg(opaque_popover_bg(pal))
                 .border_1()
-                .border_color(opaque_popover_border(pal.dark))
+                .border_color(opaque_popover_border(pal))
                 .shadow(floating_shadows(pal.dark))
                 .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -484,7 +472,7 @@ impl TodoAppView {
                                     .px(px(8.0))
                                     .py(px(3.0))
                                     .rounded(px(5.0))
-                                    .bg(opaque_popover_sub_bg(pal.dark))
+                                    .bg(opaque_popover_sub_bg(pal))
                                     .border_1()
                                     .border_color(pal.border_hairline)
                                     .text_size(px(13.0))
@@ -538,7 +526,7 @@ impl TodoAppView {
                                         .bg(if active {
                                             pal.accent
                                         } else {
-                                            opaque_popover_sub_bg(pal.dark).into()
+                                            opaque_popover_sub_bg(pal).into()
                                         })
                                         .border_1()
                                         .border_color(if active {
@@ -958,7 +946,7 @@ impl TodoAppView {
                                             .bg(if active {
                                                 pal.accent
                                             } else {
-                                                opaque_popover_sub_bg(pal.dark).into()
+                                                opaque_popover_sub_bg(pal).into()
                                             })
                                             .border_1()
                                             .border_color(if active {
@@ -1001,7 +989,7 @@ impl TodoAppView {
                                             .bg(if picked {
                                                 pal.accent
                                             } else {
-                                                opaque_popover_sub_bg(pal.dark).into()
+                                                opaque_popover_sub_bg(pal).into()
                                             })
                                             .border_1()
                                             .border_color(if picked {
@@ -1147,7 +1135,7 @@ impl TodoAppView {
                                                 .bg(if is_cur {
                                                     pal.accent
                                                 } else {
-                                                    opaque_popover_sub_bg(pal.dark).into()
+                                                    opaque_popover_sub_bg(pal).into()
                                                 })
                                                 .border_1()
                                                 .border_color(if is_cur {
@@ -1469,7 +1457,7 @@ impl TodoAppView {
                             .mb(px(6.0))
                             .p(px(5.0))
                             .rounded(px(R_CONTROL))
-                            .bg(opaque_popover_sub_bg(pal.dark))
+                            .bg(opaque_popover_sub_bg(pal))
                             .border_1()
                             .border_color(pal.border_hairline)
                             .gap(px(2.0))
@@ -1630,7 +1618,7 @@ impl TodoAppView {
                                         .h(px(27.0))
                                         .px(px(8.0))
                                         .rounded(px(6.0))
-                                        .bg(opaque_popover_sub_bg(pal.dark))
+                                        .bg(opaque_popover_sub_bg(pal))
                                         .border_1()
                                         .border_color(if cur_theme_id.starts_with("image:") {
                                             pal.accent
@@ -1927,7 +1915,7 @@ impl TodoAppView {
                                 .mb(px(4.0))
                                 .p(px(4.0))
                                 .rounded(px(R_CONTROL))
-                                .bg(opaque_popover_sub_bg(pal.dark))
+                                .bg(opaque_popover_sub_bg(pal))
                                 .border_1()
                                 .border_color(pal.border_hairline)
                                 .gap(px(2.0))
@@ -2490,7 +2478,7 @@ impl TodoAppView {
                     .py(px(7.0))
                     .gap(px(6.0))
                     .items_center()
-                    .bg(opaque_popover_sub_bg(pal.dark))
+                    .bg(opaque_popover_sub_bg(pal))
                     .child(lucide_svg("search", 13.0).text_color(pal.text_muted))
                     .child(
                         div().flex_1().min_w_0().child(

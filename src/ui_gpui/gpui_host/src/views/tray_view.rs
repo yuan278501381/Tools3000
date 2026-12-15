@@ -28,11 +28,12 @@ use gpui_kit::{
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
+use tools3000_win32_shell::probe_backdrop_capabilities;
 
 use crate::assets_icons::lucide_svg;
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::theme_bridge::{
-    detect_system_dark_mode, hex_alpha, normalize_accent_id,
+    current_surface_material, detect_system_dark_mode, hex_alpha, normalize_accent_id,
     set_current_surface_material, GpuiPalette, SurfaceMaterial,
 };
 use crate::ui_primitives::{
@@ -41,7 +42,7 @@ use crate::ui_primitives::{
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, resize_popup_keeping_bottom_anchor_dip,
-    should_auto_dismiss_popup,
+    should_auto_dismiss_popup, sync_own_popup_backdrop_by_title,
 };
 
 pub const TRAY_WINDOW_TITLE: &str = "Tools3000 托盘菜单";
@@ -649,6 +650,7 @@ fn default_active_plugins() -> HashSet<String> {
 pub struct TrayMenuView {
     dark: bool,
     accent: String,
+    surface_material: SurfaceMaterial,
     invoker_dock_hwnd: i64,
     shown_at: Instant,
     show_gen: u64,
@@ -762,6 +764,7 @@ impl TrayMenuView {
         let mut view = Self {
             dark,
             accent,
+            surface_material: current_surface_material(),
             invoker_dock_hwnd,
             shown_at: Instant::now(),
             show_gen: 1,
@@ -959,12 +962,19 @@ impl TrayMenuView {
         );
     }
 
-    pub fn sync_appearance_from_host(&mut self, dark: bool, accent: String, cx: &mut Context<Self>) {
-        if self.dark == dark && self.accent == accent {
+    pub fn sync_appearance_from_host(
+        &mut self,
+        dark: bool,
+        accent: String,
+        material: SurfaceMaterial,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dark == dark && self.accent == accent && self.surface_material == material {
             return;
         }
         self.dark = dark;
         self.accent = accent;
+        self.surface_material = material;
         cx.notify();
     }
 
@@ -1190,7 +1200,10 @@ impl TrayMenuView {
                         }
                     }
                     if let Some(mat) = surface_material {
-                        set_current_surface_material(SurfaceMaterial::from_id(&mat));
+                        let parsed = SurfaceMaterial::from_id(&mat);
+                        self.surface_material = parsed;
+                        set_current_surface_material(parsed);
+                        let _ = sync_own_popup_backdrop_by_title(TRAY_WINDOW_TITLE, self.dark, parsed);
                     }
                 }
                 TrayAsyncPatch::UpdateState(banner) => {
@@ -1956,8 +1969,14 @@ impl TrayMenuView {
         let wide_items: Vec<TrayModuleSpec> =
             TRAY_MODULES.iter().copied().filter(|m| m.wide).collect();
 
-        // 精致下凹 Bento 托盘槽 + 浮起纯白瓷片胶囊（1:1 对标 WebView2 Bento Control Center 并升级现代宝石色）
-        let well_bg = if pal.dark {
+        // 精致下凹 Bento 托盘槽 + 随 5 档材质呼吸的微晶瓷片胶囊（半透态柔化底槽释放 DWM 玻璃层次，实体/暖纸态温润利落）
+        let well_bg = if pal.translucent_active {
+            if pal.dark {
+                hsla(0.0, 0.0, 0.0, 0.22)
+            } else {
+                hex_alpha(0x18181B, 0x07)
+            }
+        } else if pal.dark {
             hsla(0.0, 0.0, 0.0, 0.34)
         } else {
             match pal.material {
@@ -1970,17 +1989,7 @@ impl TrayMenuView {
         } else {
             hex_alpha(0x18181B, 0x10)
         };
-        let active_tile_bg = if pal.dark {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0x282420)),
-                _ => Hsla::from(rgb(0x1E222D)),
-            }
-        } else {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0xFFFDF9)),
-                _ => Hsla::from(rgb(0xFFFFFF)),
-            }
-        };
+        let active_tile_bg = pal.surface_bg;
         let active_tile_border = if pal.dark {
             hsla(0.0, 0.0, 1.0, 0.095)
         } else {
@@ -3391,19 +3400,13 @@ impl Render for TrayMenuView {
         let clipboard_active = self.active_plugins.contains("clipboard");
         let todo_active = self.active_plugins.contains("todo");
 
-        // 托盘浮窗专属 Studio Alabaster / Obsidian Atelier / Warm Editorial 高对比不透明底色
-        let tray_bg = if pal.dark {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0x161412)),
-                _ => Hsla::from(rgb(0x111318)),
-            }
-        } else {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0xF9F7F2)),
-                _ => Hsla::from(rgb(0xFAFAFC)),
-            }
-        };
-        let footer_well_bg = if pal.dark {
+        // 全站统一 5 档材质：半透态仅涂唯一一层 pal.window_bg 释放真 Win11 DWM 云母/深层云母/磨砂亚克力；
+        // 实体态（纯净瓷纸 / 护眼暖纸）100% 实底覆盖零透底。
+        let win11_hw_chrome = probe_backdrop_capabilities().supports_win11_backdrop;
+        let tray_bg = pal.window_bg;
+        let footer_well_bg = if pal.translucent_active {
+            pal.surface_bg
+        } else if pal.dark {
             hsla(0.0, 0.0, 1.0, 0.055)
         } else {
             hex_alpha(0x18181B, 0x0A)
@@ -3421,11 +3424,13 @@ impl Render for TrayMenuView {
             .relative()
             .size_full()
             .p(px(9.0))
-            .rounded(px(R_OVERLAY))
+            .rounded(px(if win11_hw_chrome { 8.0 } else { R_OVERLAY }))
             .bg(tray_bg)
-            .border_1()
-            .border_color(pal.border_subtle)
-            .shadow(floating_shadows(pal.dark))
+            .when(!win11_hw_chrome, |el| {
+                el.border_1()
+                    .border_color(pal.border_subtle)
+                    .shadow(floating_shadows(pal.dark))
+            })
             .text_color(pal.text_primary)
             .overflow_hidden()
             // 0. 左上角柔和主题氛围微光（底层非交互）

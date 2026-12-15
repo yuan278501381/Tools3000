@@ -653,7 +653,7 @@ fn render_procedural_backdrop_canvas(
                 return;
             }
 
-            // 1. 24 段丝滑垂直大气渐变基底
+            // 1. 48 段丝滑垂直大气渐变基底（平滑无阶梯条纹，纯净高级媲美原生 Fluent 2 纯色画布）
             let top_c = if dark_mode && !is_art {
                 lerp_rgb(primary_hex, 0x0E1117, 0.36)
             } else {
@@ -664,7 +664,7 @@ fn render_procedural_backdrop_canvas(
             } else {
                 secondary_hex
             };
-            let bands = 24usize;
+            let bands = 48usize;
             for i in 0..bands {
                 let t0 = i as f32 / bands as f32;
                 let t1 = (i + 1) as f32 / bands as f32;
@@ -682,31 +682,44 @@ fn render_procedural_backdrop_canvas(
                 }
             }
 
-            // 2. 柔光左上氛围微光带（Solid & Art 通用层次）
-            let paint_ellipse = |window: &mut Window, cx_r: f32, cy_r: f32, rx_r: f32, ry_r: f32, color: Hsla| {
-                let segs = 36usize;
+            // 2. 纯色主题 (Solid)：干干净净 100% 细腻微渐变，彻底告别硬边几何大椭圆贴片！
+            if !is_art {
+                return;
+            }
+
+            // 3. 艺术主题多环同心羽化软光晕（10 层高斯衰减叠绘，彻底消除生硬刀切圆弧边界）
+            let paint_soft_glow = |window: &mut Window, cx_r: f32, cy_r: f32, rx_r: f32, ry_r: f32, color: Hsla| {
+                let rings = 10usize;
+                let segs = 48usize;
                 let cx = x0 + w * cx_r;
                 let cy = y0 + h * cy_r;
-                let rx = w * rx_r;
-                let ry = h * ry_r;
-                let mut pb = PathBuilder::fill();
-                for s in 0..=segs {
-                    let ang = (s as f32 / segs as f32) * std::f32::consts::TAU;
-                    let pt = point(px(cx + rx * ang.cos()), px(cy + ry * ang.sin()));
-                    if s == 0 {
-                        pb.move_to(pt);
-                    } else {
-                        pb.line_to(pt);
+                let base_a = color.a;
+                let ring_a = (base_a / rings as f32) * 1.45;
+                for r in 0..rings {
+                    let scale = 1.0 - (r as f32 / rings as f32) * 0.72;
+                    let rx = w * rx_r * scale;
+                    let ry = h * ry_r * scale;
+                    let mut pb = PathBuilder::fill();
+                    for s in 0..=segs {
+                        let ang = (s as f32 / segs as f32) * std::f32::consts::TAU;
+                        let pt = point(px(cx + rx * ang.cos()), px(cy + ry * ang.sin()));
+                        if s == 0 {
+                            pb.move_to(pt);
+                        } else {
+                            pb.line_to(pt);
+                        }
                     }
-                }
-                pb.close();
-                if let Ok(path) = pb.build() {
-                    window.paint_path(path, color);
+                    pb.close();
+                    if let Ok(path) = pb.build() {
+                        let mut c = color;
+                        c.a = ring_a.min(0.42);
+                        window.paint_path(path, c);
+                    }
                 }
             };
 
             let paint_wave_layer = |window: &mut Window, base_y_ratio: f32, amp_ratio: f32, freq: f32, phase: f32, color: Hsla| {
-                let steps = 40usize;
+                let steps = 48usize;
                 let mut pb = PathBuilder::fill();
                 for i in 0..=steps {
                     let u = i as f32 / steps as f32;
@@ -731,56 +744,50 @@ fn render_procedural_backdrop_canvas(
                 }
             };
 
-            if !is_art {
-                paint_ellipse(window, 0.18, 0.08, 0.52, 0.36, rgba(0xFFFFFF18).into());
-                paint_ellipse(window, 0.86, 0.92, 0.48, 0.34, rgba(0x0000001A).into());
-                return;
-            }
-
-            // 3. 8 款精选艺术画布程序化地貌/光晕渲染
+            // 4. 8 款精选艺术画布程序化地貌/羽化光晕渲染
             match theme_id.as_str() {
                 "art:aurora" => {
-                    paint_ellipse(window, 0.28, 0.22, 0.48, 0.24, hex_alpha(0x34D399, 0x38));
-                    paint_ellipse(window, 0.72, 0.18, 0.45, 0.22, hex_alpha(0x818CF8, 0x36));
+                    paint_soft_glow(window, 0.28, 0.22, 0.48, 0.24, hex_alpha(0x34D399, 0x38));
+                    paint_soft_glow(window, 0.72, 0.18, 0.45, 0.22, hex_alpha(0x818CF8, 0x36));
                     paint_wave_layer(window, 0.70, 0.07, 0.9, 0.4, hex_alpha(0x0C1E33, 0xB8));
                     paint_wave_layer(window, 0.82, 0.05, 1.3, 1.8, hex_alpha(0x071322, 0xDF));
                 }
                 "art:forest" => {
-                    paint_ellipse(window, 0.78, 0.14, 0.42, 0.28, hex_alpha(0x6EE7B7, 0x26));
+                    paint_soft_glow(window, 0.78, 0.14, 0.42, 0.28, hex_alpha(0x6EE7B7, 0x26));
                     paint_wave_layer(window, 0.56, 0.09, 1.1, 0.2, hex_alpha(0x165B3A, 0x8C));
                     paint_wave_layer(window, 0.72, 0.07, 1.4, 2.0, hex_alpha(0x0E3D27, 0xC4));
                     paint_wave_layer(window, 0.86, 0.04, 1.8, 3.3, hex_alpha(0x072617, 0xE6));
                 }
                 "art:ocean" => {
-                    paint_ellipse(window, 0.50, 0.12, 0.55, 0.26, hex_alpha(0x99F6E4, 0x32));
+                    paint_soft_glow(window, 0.50, 0.12, 0.55, 0.26, hex_alpha(0x99F6E4, 0x32));
                     paint_wave_layer(window, 0.58, 0.05, 1.5, 0.6, hex_alpha(0xE0F2FE, 0x48));
                     paint_wave_layer(window, 0.68, 0.04, 1.2, 2.2, hex_alpha(0xE6CCA7, 0xC8));
                     paint_wave_layer(window, 0.80, 0.03, 0.9, 0.9, hex_alpha(0xD4B087, 0xEB));
                 }
                 "art:sunset" => {
-                    paint_ellipse(window, 0.68, 0.34, 0.26, 0.22, hex_alpha(0xFDE68A, 0x56));
-                    paint_ellipse(window, 0.68, 0.34, 0.52, 0.34, hex_alpha(0xFB923C, 0x32));
+                    paint_soft_glow(window, 0.68, 0.34, 0.26, 0.22, hex_alpha(0xFDE68A, 0x56));
+                    paint_soft_glow(window, 0.68, 0.34, 0.52, 0.34, hex_alpha(0xFB923C, 0x32));
                     paint_wave_layer(window, 0.66, 0.05, 0.9, 1.0, hex_alpha(0x7C3A57, 0xA8));
                     paint_wave_layer(window, 0.80, 0.04, 1.2, 2.6, hex_alpha(0x2D1E3E, 0xDC));
                 }
                 "art:desert" => {
-                    paint_ellipse(window, 0.24, 0.22, 0.22, 0.18, hex_alpha(0xFEF3C7, 0x58));
+                    paint_soft_glow(window, 0.24, 0.22, 0.22, 0.18, hex_alpha(0xFEF3C7, 0x58));
                     paint_wave_layer(window, 0.56, 0.08, 0.7, 0.3, hex_alpha(0xD9A26B, 0xCE));
                     paint_wave_layer(window, 0.72, 0.07, 0.8, 2.4, hex_alpha(0xB87743, 0xDE));
                     paint_wave_layer(window, 0.86, 0.05, 1.0, 4.1, hex_alpha(0x875029, 0xEC));
                 }
                 "art:nordic" => {
-                    paint_ellipse(window, 0.35, 0.16, 0.55, 0.28, hex_alpha(0xE0F2FE, 0x3C));
+                    paint_soft_glow(window, 0.35, 0.16, 0.55, 0.28, hex_alpha(0xE0F2FE, 0x3C));
                     paint_wave_layer(window, 0.60, 0.10, 1.1, 0.8, hex_alpha(0x3B647A, 0xAC));
                     paint_wave_layer(window, 0.76, 0.06, 1.5, 2.5, hex_alpha(0x1E3A4C, 0xD8));
                 }
                 "art:sakura" => {
-                    paint_ellipse(window, 0.26, 0.24, 0.44, 0.30, hex_alpha(0xFDE2E8, 0x46));
-                    paint_ellipse(window, 0.78, 0.62, 0.48, 0.36, hex_alpha(0xFDA4AF, 0x38));
+                    paint_soft_glow(window, 0.26, 0.24, 0.44, 0.30, hex_alpha(0xFDE2E8, 0x46));
+                    paint_soft_glow(window, 0.78, 0.62, 0.48, 0.36, hex_alpha(0xFDA4AF, 0x38));
                     paint_wave_layer(window, 0.74, 0.06, 1.0, 1.4, hex_alpha(0x9D2B54, 0x62));
                 }
                 _ => {
-                    paint_ellipse(window, 0.50, 0.18, 0.54, 0.28, hex_alpha(accent_hex, 0x2E));
+                    paint_soft_glow(window, 0.50, 0.18, 0.54, 0.28, hex_alpha(accent_hex, 0x2E));
                     paint_wave_layer(window, 0.62, 0.08, 1.0, 0.5, hex_alpha(0x162636, 0xA8));
                     paint_wave_layer(window, 0.78, 0.05, 1.4, 2.1, hex_alpha(0x0D1824, 0xDE));
                 }

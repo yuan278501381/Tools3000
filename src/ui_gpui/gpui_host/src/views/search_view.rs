@@ -3217,6 +3217,7 @@ struct ProgressiveScanState {
 pub struct SearchAppView {
     dark: bool,
     accent: String,
+    surface_material: crate::theme_bridge::SurfaceMaterial,
     query: String,
     folder_scope: Option<String>,
     search_mode: &'static str, // "name" | "content" | "both"
@@ -3575,6 +3576,7 @@ impl SearchAppView {
         let mut view = Self {
             dark,
             accent,
+            surface_material: crate::theme_bridge::current_surface_material(),
             query: init_q,
             folder_scope: init_scope,
             search_mode: "name",
@@ -4070,21 +4072,30 @@ impl SearchAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dark == dark && self.accent == accent {
+        let mat = crate::theme_bridge::current_surface_material();
+        if self.dark == dark && self.accent == accent && self.surface_material == mat {
             return;
         }
         self.dark = dark;
         self.accent = accent.clone();
+        self.surface_material = mat;
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.notify();
     }
 
-    pub fn sync_appearance_from_host(&mut self, dark: bool, accent: String, cx: &mut Context<Self>) {
-        if self.dark == dark && self.accent == accent {
+    pub fn sync_appearance_from_host(
+        &mut self,
+        dark: bool,
+        accent: String,
+        material: crate::theme_bridge::SurfaceMaterial,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dark == dark && self.accent == accent && self.surface_material == material {
             return;
         }
         self.dark = dark;
         self.accent = accent;
+        self.surface_material = material;
         cx.notify();
     }
 
@@ -9233,9 +9244,9 @@ impl SearchAppView {
                     .w(px(268.0))
                     .p(px(5.0))
                     .rounded(px(R_OVERLAY))
-                    .bg(pal.overlay_bg)
+                    .bg(pal.popover_bg)
                     .border_1()
-                    .border_color(pal.border_subtle)
+                    .border_color(pal.overlay_border)
                     .shadow(floating_shadows(pal.dark))
                     .gap(px(2.0))
                     .occlude()
@@ -9549,7 +9560,7 @@ impl SearchAppView {
             .id("search-rename-backdrop")
             .absolute()
             .inset_0()
-            .bg(hex_alpha(0x000000, if pal.dark { 0x80 } else { 0x40 }))
+            .bg(pal.modal_scrim)
             .flex()
             .items_center()
             .justify_center()
@@ -9566,7 +9577,7 @@ impl SearchAppView {
                     .rounded(px(R_OVERLAY))
                     .bg(pal.overlay_bg)
                     .border_1()
-                    .border_color(pal.border_subtle)
+                    .border_color(pal.overlay_border)
                     .shadow(floating_shadows(pal.dark))
                     .gap(px(12.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

@@ -22,10 +22,11 @@ use gpui_kit::{
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, emit_event};
+use tools3000_win32_shell::probe_backdrop_capabilities;
 
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
-use crate::theme_bridge::GpuiPalette;
+use crate::theme_bridge::{current_surface_material, GpuiPalette, SurfaceMaterial};
 use crate::ui_primitives::{
     animated_popup_enter, clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows,
     kbd_cap, R_CONTROL, R_OVERLAY,
@@ -314,6 +315,7 @@ pub fn filter_superpanel_actions<'a>(
 pub struct SuperPanelView {
     dark: bool,
     accent: String,
+    surface_material: SurfaceMaterial,
     context: SuperPanelContextSummary,
     actions: Vec<SuperPanelActionItem>,
     filter_query: String,
@@ -392,6 +394,7 @@ impl SuperPanelView {
         let mut view = Self {
             dark,
             accent,
+            surface_material: current_surface_material(),
             context: SuperPanelContextSummary::default(),
             actions: Vec::new(),
             filter_query: String::new(),
@@ -469,12 +472,19 @@ impl SuperPanelView {
         cx.notify();
     }
 
-    pub fn sync_appearance_from_host(&mut self, dark: bool, accent: String, cx: &mut Context<Self>) {
-        if self.dark == dark && self.accent == accent {
+    pub fn sync_appearance_from_host(
+        &mut self,
+        dark: bool,
+        accent: String,
+        material: SurfaceMaterial,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dark == dark && self.accent == accent && self.surface_material == material {
             return;
         }
         self.dark = dark;
         self.accent = accent;
+        self.surface_material = material;
         cx.notify();
     }
 
@@ -592,17 +602,20 @@ impl Render for SuperPanelView {
         let has_source = !self.context.source_app.is_empty();
         let ctx_icon = context_kind_icon(&self.context.kind);
 
+        let win11_hw_chrome = probe_backdrop_capabilities().supports_win11_backdrop;
         let panel = v_flex()
             .id("superpanel-shell")
             .size_full()
-            .rounded(px(R_OVERLAY))
-            .bg(pal.overlay_bg)
-            .border_1()
-            .border_color(pal.border_subtle)
-            .shadow(floating_shadows(pal.dark))
+            .rounded(px(if win11_hw_chrome { 8.0 } else { R_OVERLAY }))
+            .bg(pal.window_bg)
+            .when(!win11_hw_chrome, |el| {
+                el.border_1()
+                    .border_color(pal.border_subtle)
+                    .shadow(floating_shadows(pal.dark))
+            })
             .text_color(pal.text_primary)
             .overflow_hidden()
-            // 1. 顶部纯中性上下文摘要与过滤区
+            // 1. 顶部纯中性上下文摘要与过滤区（半透态零叠涂直出 DWM 硬件玻璃）
             .child(
                 v_flex()
                     .w_full()
@@ -611,7 +624,7 @@ impl Render for SuperPanelView {
                     .pt(px(10.0))
                     .pb(px(8.0))
                     .gap(px(7.0))
-                    .bg(pal.overlay_bg)
+                    .bg(pal.titlebar_bg)
                     .child(
                         h_flex()
                             .w_full()

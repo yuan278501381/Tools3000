@@ -39,7 +39,7 @@ use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{
     detect_system_dark_mode, find_accent_spec, hex_alpha, normalize_accent_id,
-    resolved_mono_font_family, set_current_surface_material, GpuiPalette, SurfaceMaterial,
+    resolved_mono_font_family, set_current_surface_material, GpuiPalette,
     ACCENT_PRESETS, MATERIAL_PRESETS,
 };
 use crate::ui_primitives::{
@@ -326,7 +326,7 @@ impl SettingsAppView {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(hsla(0.0, 0.0, 0.0, if pal.dark { 0.62 } else { 0.36 }))
+                .bg(pal.modal_scrim)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -345,23 +345,9 @@ impl SettingsAppView {
                         .max_w_full()
                         .max_h(px(max_h_px))
                         .rounded(px(if is_onboarding { 18.0 } else { R_OVERLAY }))
-                        .bg(if is_onboarding {
-                            if pal.dark {
-                                match pal.material {
-                                    SurfaceMaterial::Warm => Hsla::from(rgb(0x1A1815)),
-                                    _ => Hsla::from(rgb(0x14171F)),
-                                }
-                            } else {
-                                match pal.material {
-                                    SurfaceMaterial::Warm => Hsla::from(rgb(0xF9F7F2)),
-                                    _ => Hsla::from(rgb(0xF6F7FA)),
-                                }
-                            }
-                        } else {
-                            pal.overlay_bg
-                        })
+                        .bg(pal.overlay_bg)
                         .border_1()
-                        .border_color(pal.border_subtle)
+                        .border_color(pal.overlay_border)
                         .shadow(floating_shadows(pal.dark))
                         .overflow_hidden()
                         .flex()
@@ -2497,39 +2483,11 @@ impl SettingsAppView {
         let ob_accent_canonical = normalize_accent_id(&self.onboarding_accent);
         let ob_accent_label = find_accent_spec(ob_accent_canonical).label_zh;
 
-        // 弹窗内悬浮卡片衬底：保证在云母/亚克力半透窗口模式下弹窗自身依然通透锐利不发虚
-        let card_bg = if pal.dark {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0x24211D)),
-                _ => Hsla::from(rgb(0x1E222D)),
-            }
-        } else {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0xFFFDF9)),
-                _ => Hsla::from(rgb(0xFFFFFF)),
-            }
-        };
-        let inner_well_bg = if pal.dark {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0x1A1815)),
-                _ => Hsla::from(rgb(0x151821)),
-            }
-        } else {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0xF5F2EB)),
-                _ => Hsla::from(rgb(0xF4F5F8)),
-            }
-        };
-        let icon_tile_bg = if pal.dark {
-            Hsla::from(rgb(0x252A38))
-        } else {
-            Hsla::from(rgb(0xFFFFFF))
-        };
-        let icon_tile_border = if pal.dark {
-            Hsla::from(rgb(0x363E52))
-        } else {
-            Hsla::from(rgb(0xE4E8F0))
-        };
+        // 弹窗内悬浮卡片衬底：全部接入单一事实源，严格随 5 档材质自适应（半透呈微晶光感、暖纸呈温润宣纸）
+        let card_bg = pal.surface_bg;
+        let inner_well_bg = pal.surface_elevated;
+        let icon_tile_bg = pal.surface_elevated;
+        let icon_tile_border = pal.border_subtle;
 
         // 居中画廊式页头辅助（Step 0 独立大标题零副标题，其余步骤大标题 + 克制居中副标题）
         let gallery_header = |title: &'static str, subtitle: Option<&'static str>| {
@@ -2641,7 +2599,7 @@ impl SettingsAppView {
                                                 s.border_color(pal.accent_border).bg(if pal.dark {
                                                     pal.wash_strong
                                                 } else {
-                                                    Hsla::from(rgb(0xFFFFFF))
+                                                    pal.surface_elevated
                                                 })
                                             })
                                             // 复刻参考图纯白微晶立体小方盒（细腻描边 + 轻影 + 主题色精致矢量图标）

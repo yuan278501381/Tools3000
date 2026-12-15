@@ -11,7 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rgb, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, px, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use serde_json::Value;
@@ -21,7 +21,7 @@ use tools3000_todo_engine::{
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
 use crate::host_router::{push_host_command, HostUiCommand};
-use crate::theme_bridge::{hex_alpha, GpuiPalette};
+use crate::theme_bridge::{current_surface_material, hex_alpha, GpuiPalette, SurfaceMaterial};
 use crate::ui_primitives::{
     floating_shadows, tools3000_brand_logo, BTN_H_COMPACT, R_CONTROL,
 };
@@ -71,6 +71,7 @@ impl ReminderCardPayload {
 pub struct TodoReminderView {
     dark: bool,
     accent: String,
+    surface_material: SurfaceMaterial,
     payload: ReminderCardPayload,
 }
 
@@ -85,6 +86,7 @@ impl TodoReminderView {
         Self {
             dark,
             accent,
+            surface_material: current_surface_material(),
             payload,
         }
     }
@@ -94,12 +96,19 @@ impl TodoReminderView {
         cx.notify();
     }
 
-    pub fn sync_appearance_from_host(&mut self, dark: bool, accent: String, cx: &mut Context<Self>) {
-        if self.dark == dark && self.accent == accent {
+    pub fn sync_appearance_from_host(
+        &mut self,
+        dark: bool,
+        accent: String,
+        material: SurfaceMaterial,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dark == dark && self.accent == accent && self.surface_material == material {
             return;
         }
         self.dark = dark;
         self.accent = accent;
+        self.surface_material = material;
         cx.notify();
     }
 
@@ -159,21 +168,9 @@ impl Render for TodoReminderView {
         let time_label = format_reminder_display(&self.payload.reminder_at, Local::now())
             .map(|(s, _)| s)
             .unwrap_or_else(|| "现在".to_string());
-        let shell_bg = if pal.dark {
-            rgb(0x181B24)
-        } else {
-            rgb(0xFFFFFF)
-        };
-        let footer_bg = if pal.dark {
-            rgb(0x202430)
-        } else {
-            rgb(0xF5F6FA)
-        };
-        let shell_border = if pal.dark {
-            rgb(0x363D4E)
-        } else {
-            rgb(0xD8DCE6)
-        };
+        let shell_bg = pal.popover_bg;
+        let footer_bg = pal.surface_elevated;
+        let shell_border = pal.overlay_border;
         let tomorrow_9am = format!(
             "{} 09:00",
             (Local::now().date_naive() + Duration::days(1)).format("%Y-%m-%d")

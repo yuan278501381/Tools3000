@@ -188,6 +188,18 @@ pub fn desired_gpui_background_appearance(_material: SurfaceMaterial) -> WindowB
     }
 }
 
+/// 返回全窗悬浮弹窗（托盘右键菜单 / 超级面板）创建时应使用的背景清除模式：
+/// - Win11 硬件材质主机恒定采用 `MicaBackdrop`（配合 `DWMWCP_ROUND` 与 `DWMWA_SYSTEMBACKDROP_TYPE` 真硬件 5 档材质）；
+/// - Win10 / 虚拟机 / RDP 安全降级主机恒定采用 `Transparent`（保留无边框软件圆角实体壳）。
+pub fn desired_gpui_popup_background_appearance() -> WindowBackgroundAppearance {
+    let cap = probe_backdrop_capabilities();
+    if cap.supports_win11_backdrop {
+        WindowBackgroundAppearance::MicaBackdrop
+    } else {
+        WindowBackgroundAppearance::Transparent
+    }
+}
+
 /// 零闪烁 2 阶段 DWM 切换时序裁决结果（防止半透明 <-> 实底切换出现 1 帧透底黑洞或重复玻璃刷新）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackdropTransitionOrder {
@@ -385,8 +397,14 @@ pub struct GpuiPalette {
     pub surface_hover: Hsla,
     /// 侧栏选中态浮片底色（浅色为纯白浮起瓷片，深色为微亮浮雕曜石片）
     pub nav_active_bg: Hsla,
-    /// 浮层弹窗面（下拉/弹窗/超级面板/托盘，始终保证极高不透明度可读性）
+    /// 居中二级/三级模态弹窗主体面（配套 `modal_scrim` 背幕，随 5 档材质四阶微晶透光与色温自适应）
     pub overlay_bg: Hsla,
+    /// 无背幕直浮于正文之上的弹出卡/右键菜单面（顶栏语言与外观浮卡、ToDo 日历/菜单、搜索浮卡；高阻光微晶态防透字重影）
+    pub popover_bg: Hsla,
+    /// 居中模态弹窗全屏背幕遮罩（半透材质下清透烟蓝轻幕不压死背后的磨砂玻璃，暖纸为温润茶影幕）
+    pub modal_scrim: Hsla,
+    /// 浮层与模态弹窗专属微晶轮廓边框（强化 5 档材质悬浮景深）
+    pub overlay_border: Hsla,
     /// 输入框平面
     pub input_bg: Hsla,
     /// 分段控制器中性底槽
@@ -478,6 +496,9 @@ impl GpuiPalette {
                 surface_elevated,
                 nav_active_bg,
                 overlay_bg,
+                popover_bg,
+                modal_scrim,
+                overlay_border,
                 input_bg,
                 control_active,
                 text_primary,
@@ -485,14 +506,17 @@ impl GpuiPalette {
                 text_muted,
                 kbd_bg,
             ) = match (material, translucent_active) {
-                // 1. 深色 · 云母轻透 (Obsidian Mica：顶栏/侧栏柔和沁出壁纸微光，正文稳重静谧)
+                // 1. 深色 · 云母轻透 (Obsidian Mica：顶栏/侧栏柔和沁出壁纸微光，二三级模态呈微晶冷云母质感)
                 (SurfaceMaterial::Mica, true) => (
                     hex_alpha(0x101218, 0x26),
                     hex_alpha(0x151822, 0xB8),
                     hex_alpha(0x1D212B, 0xD4),
                     hex_alpha(0x252A38, 0xDC),
                     hsla(0.0, 0.0, 1.0, 0.11),
-                    calibrated_rgb(0x1C1F28),
+                    hex_alpha(0x1D212D, 0xF5),
+                    hex_alpha(0x1E222E, 0xFA),
+                    hex_alpha(0x060912, 0x7A),
+                    hsla(220.0 / 360.0, 0.24, 0.84, 0.16),
                     hex_alpha(0x0E1016, 0xB4),
                     hex_alpha(0x2A2F3D, 0xE6),
                     calibrated_rgb(0xF4F4F6),
@@ -500,14 +524,17 @@ impl GpuiPalette {
                     calibrated_rgb(0x7C8292),
                     hex_alpha(0x252935, 0xE0),
                 ),
-                // 2. 深色 · 深层云母 (Obsidian Mica Alt：近裸 DWM 深层壁纸渗透，浓郁沉浸)
+                // 2. 深色 · 深层云母 (Obsidian Mica Alt：近裸 DWM 深层壁纸渗透，二三级模态呈星夜深云母质感)
                 (SurfaceMaterial::MicaAlt, true) => (
                     hex_alpha(0x0D0F14, 0x06),
                     hex_alpha(0x131620, 0x94),
                     hex_alpha(0x1C202B, 0xBD),
                     hex_alpha(0x252A38, 0xCC),
                     hsla(0.0, 0.0, 1.0, 0.13),
-                    calibrated_rgb(0x1C1F28),
+                    hex_alpha(0x1A1E2C, 0xEC),
+                    hex_alpha(0x1B1F2E, 0xF7),
+                    hex_alpha(0x060912, 0x76),
+                    hsla(225.0 / 360.0, 0.28, 0.86, 0.18),
                     hex_alpha(0x0E1016, 0xA6),
                     hex_alpha(0x2A2F3E, 0xE2),
                     calibrated_rgb(0xF4F4F6),
@@ -515,14 +542,17 @@ impl GpuiPalette {
                     calibrated_rgb(0x868C9E),
                     hex_alpha(0x252A36, 0xDC),
                 ),
-                // 3. 深色 · 磨砂亚克力 (Obsidian Frosted Glass：96% 交给 DWM 硬件实时高斯模糊，清晰透出背后光影)
+                // 3. 深色 · 磨砂亚克力 (Obsidian Frosted Glass：96% 交给 DWM 硬件高斯模糊，二三级模态呈暗夜毛玻璃景深)
                 (SurfaceMaterial::Acrylic, true) => (
                     hex_alpha(0x10131C, 0x0A),
                     hex_alpha(0x141822, 0x78),
                     hex_alpha(0x1D222E, 0xBA),
                     hex_alpha(0x262C3C, 0xCC),
                     hsla(0.0, 0.0, 1.0, 0.14),
-                    calibrated_rgb(0x1E222C),
+                    hex_alpha(0x1B202E, 0xDA),
+                    hex_alpha(0x1C2130, 0xF0),
+                    hex_alpha(0x060912, 0x6E),
+                    hsla(215.0 / 360.0, 0.30, 0.88, 0.20),
                     hex_alpha(0x0F1218, 0xA8),
                     hex_alpha(0x2D3242, 0xE6),
                     calibrated_rgb(0xF7F8FA),
@@ -530,7 +560,7 @@ impl GpuiPalette {
                     calibrated_rgb(0x8C93A6),
                     hex_alpha(0x282D3B, 0xDF),
                 ),
-                // 4. 深色 · 护眼暖纸 (Warm Espresso Obsidian：烘培浓缩咖啡低蓝光暖黑)
+                // 4. 深色 · 护眼暖纸 (Warm Espresso Obsidian：烘培浓缩咖啡低蓝光暖黑，全层级统一暖调)
                 (SurfaceMaterial::Warm, _) => (
                     calibrated_rgb(0x171410),
                     calibrated_rgb(0x1F1B16),
@@ -538,6 +568,9 @@ impl GpuiPalette {
                     calibrated_rgb(0x322C24),
                     calibrated_rgb(0x342E26),
                     calibrated_rgb(0x26221C),
+                    calibrated_rgb(0x26221C),
+                    hex_alpha(0x0E0B07, 0x99),
+                    calibrated_rgb(0x3F372D),
                     calibrated_rgb(0x191612),
                     calibrated_rgb(0x39322A),
                     calibrated_rgb(0xF5F0E8),
@@ -553,6 +586,9 @@ impl GpuiPalette {
                     calibrated_rgb(0x222631),
                     calibrated_rgb(0x242834),
                     calibrated_rgb(0x1D2029),
+                    calibrated_rgb(0x1D2029),
+                    hex_alpha(0x000000, 0x94),
+                    calibrated_rgb(0x363D4E),
                     calibrated_rgb(0x111319),
                     calibrated_rgb(0x2B303E),
                     calibrated_rgb(0xF4F4F6),
@@ -583,6 +619,9 @@ impl GpuiPalette {
                 surface_hover: hsla(0.0, 0.0, 1.0, 0.055),
                 nav_active_bg,
                 overlay_bg,
+                popover_bg,
+                modal_scrim,
+                overlay_border,
                 input_bg,
                 control_track: hsla(0.0, 0.0, 1.0, 0.068),
                 control_active,
@@ -620,6 +659,9 @@ impl GpuiPalette {
                 surface_elevated,
                 nav_active_bg,
                 overlay_bg,
+                popover_bg,
+                modal_scrim,
+                overlay_border,
                 input_bg,
                 control_active,
                 ink_hex,
@@ -628,14 +670,17 @@ impl GpuiPalette {
                 text_muted,
                 kbd_bg,
             ) = match (material, translucent_active) {
-                // 1. 浅色 · 云母轻透 (Studio Mica：侧栏/顶栏柔美沁出桌面壁纸色相，主纸张洁净轻透防灰脏)
+                // 1. 浅色 · 云母轻透 (Studio Mica：侧栏/顶栏柔美沁出桌面壁纸色相，二三级模态呈清透冷云母白)
                 (SurfaceMaterial::Mica, true) => (
                     hex_alpha(0xF6F7FA, 0x16),
                     hex_alpha(0xFCFCFD, 0xDB),
                     hex_alpha(0xFFFFFF, 0xF0),
                     hex_alpha(0xF4F4F6, 0xE8),
                     hex_alpha(0xFFFFFF, 0xEC),
-                    calibrated_rgb(0xFFFFFF),
+                    hex_alpha(0xF8FAFE, 0xF5),
+                    hex_alpha(0xF9FBFF, 0xFA),
+                    hex_alpha(0x121826, 0x36),
+                    hex_alpha(0x182238, 0x1E),
                     hex_alpha(0xFFFFFF, 0xF2),
                     hex_alpha(0xFFFFFF, 0xF2),
                     0x18181Bu32,
@@ -644,14 +689,17 @@ impl GpuiPalette {
                     calibrated_rgb(0x71717A),
                     hex_alpha(0xF4F4F5, 0xEC),
                 ),
-                // 2. 浅色 · 深层云母 (Studio Mica Alt：近裸 DWM 深层壁纸色韵，顶栏/侧栏与底槽饱满通透)
+                // 2. 浅色 · 深层云母 (Studio Mica Alt：近裸 DWM 深层壁纸色韵，二三级模态呈珠光深云母雾白)
                 (SurfaceMaterial::MicaAlt, true) => (
                     hex_alpha(0xF5F6FA, 0x04),
                     hex_alpha(0xFAFAFC, 0xBD),
                     hex_alpha(0xFFFFFF, 0xE0),
                     hex_alpha(0xF4F4F6, 0xD8),
                     hex_alpha(0xFFFFFF, 0xE2),
-                    calibrated_rgb(0xFFFFFF),
+                    hex_alpha(0xF5F6FD, 0xEC),
+                    hex_alpha(0xF6F7FD, 0xF7),
+                    hex_alpha(0x121826, 0x34),
+                    hex_alpha(0x1E2542, 0x22),
                     hex_alpha(0xFFFFFF, 0xEA),
                     hex_alpha(0xFFFFFF, 0xEC),
                     0x18181Bu32,
@@ -660,14 +708,17 @@ impl GpuiPalette {
                     calibrated_rgb(0x646472),
                     hex_alpha(0xF4F4F5, 0xE2),
                 ),
-                // 3. 浅色 · 磨砂亚克力 (Frosted Milk Glass：仅 3% 冰白微膜，97% 全权交给 DWM 实时高斯模糊，一眼惊艳)
+                // 3. 浅色 · 磨砂亚克力 (Frosted Milk Glass：97% 交给 DWM 实时高斯模糊，二三级模态呈通透乳白毛玻璃景深)
                 (SurfaceMaterial::Acrylic, true) => (
                     hex_alpha(0xFFFFFF, 0x08),
                     hex_alpha(0xFAFAFC, 0x8A),
                     hex_alpha(0xFFFFFF, 0xCC),
                     hex_alpha(0xF4F5F8, 0xC4),
                     hex_alpha(0xFFFFFF, 0xDC),
-                    calibrated_rgb(0xFFFFFF),
+                    hex_alpha(0xF8FAFD, 0xDC),
+                    hex_alpha(0xF8FAFE, 0xF0),
+                    hex_alpha(0x121826, 0x2E),
+                    hex_alpha(0x142038, 0x24),
                     hex_alpha(0xFFFFFF, 0xE4),
                     hex_alpha(0xFFFFFF, 0xEA),
                     0x18181Bu32,
@@ -676,14 +727,17 @@ impl GpuiPalette {
                     calibrated_rgb(0x464652),
                     hex_alpha(0xF4F4F6, 0xDE),
                 ),
-                // 4. 浅色 · 护眼暖纸 (Warm Editorial：Notion / Things 3 温润米杏宣纸感，与纯净瓷纸温差鲜明)
+                // 4. 浅色 · 护眼暖纸 (Warm Editorial：Notion / Things 3 温润米杏宣纸感，全层级零冷白)
                 (SurfaceMaterial::Warm, _) => (
                     calibrated_rgb(0xE9E3D8),
                     calibrated_rgb(0xF6F2E9),
                     calibrated_rgb(0xFFFDF8),
                     calibrated_rgb(0xEFEAE0),
                     calibrated_rgb(0xFFFDF8),
-                    calibrated_rgb(0xFFFDF8),
+                    calibrated_rgb(0xFBF7EE),
+                    calibrated_rgb(0xFCF8EE),
+                    hex_alpha(0x2A2014, 0x44),
+                    calibrated_rgb(0xDFD5C3),
                     calibrated_rgb(0xFFFDF8),
                     calibrated_rgb(0xFFFDF8),
                     0x292524u32,
@@ -700,6 +754,9 @@ impl GpuiPalette {
                     calibrated_rgb(0xF4F4F5),
                     calibrated_rgb(0xFFFFFF),
                     calibrated_rgb(0xFFFFFF),
+                    calibrated_rgb(0xFFFFFF),
+                    hex_alpha(0x0F1117, 0x4D),
+                    calibrated_rgb(0xD8DCE6),
                     calibrated_rgb(0xFFFFFF),
                     calibrated_rgb(0xFFFFFF),
                     0x18181Bu32,
@@ -731,6 +788,9 @@ impl GpuiPalette {
                 surface_hover: hex_alpha(ink_hex, 0x0A),
                 nav_active_bg,
                 overlay_bg,
+                popover_bg,
+                modal_scrim,
+                overlay_border,
                 input_bg,
                 control_track: hex_alpha(ink_hex, 0x0C),
                 control_active,
@@ -955,7 +1015,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
             pal.window_bg
         };
         theme.colors.foreground = pal.text_primary;
-        theme.colors.popover = pal.overlay_bg;
+        theme.colors.popover = pal.popover_bg;
         theme.colors.popover_foreground = pal.text_primary;
         theme.colors.muted = pal.control_track;
         theme.colors.muted_foreground = pal.text_secondary;
@@ -1120,22 +1180,39 @@ mod tests {
         assert!(acrylic_light.window_bg.a < mica_win11.window_bg.a);
         assert!(acrylic_light.paper_bg.a < mica_alt_win11.paper_bg.a);
         assert!(mica_alt_win11.paper_bg.a < mica_win11.paper_bg.a);
+        // 二/三级模态弹窗与无背幕弹出卡四阶微晶透光阶梯（防死白割裂 + 零透字重影）
+        assert!(acrylic_light.surface_bg.a < acrylic_light.overlay_bg.a);
+        assert!(acrylic_light.overlay_bg.a < acrylic_light.popover_bg.a);
+        assert!(acrylic_light.popover_bg.a < 1.0);
+        assert!(acrylic_light.overlay_bg.a < mica_alt_win11.overlay_bg.a);
+        assert!(mica_alt_win11.overlay_bg.a < mica_win11.overlay_bg.a);
+        assert!(acrylic_light.popover_bg.a < mica_alt_win11.popover_bg.a);
+        assert!(mica_alt_win11.popover_bg.a < mica_win11.popover_bg.a);
+        assert!(acrylic_light.modal_scrim.a < mica_win11.modal_scrim.a);
 
         let mica_win10 = GpuiPalette::build_palette(false, "blue", SurfaceMaterial::Mica, false);
         assert!(!mica_win10.translucent_active);
         assert!((mica_win10.window_bg.a - 1.0).abs() < 0.01);
         assert!((mica_win10.sidebar_bg.a - 1.0).abs() < 0.01);
+        assert!((mica_win10.overlay_bg.a - 1.0).abs() < 0.01);
+        assert!((mica_win10.popover_bg.a - 1.0).abs() < 0.01);
 
         let acrylic_dark = GpuiPalette::build_palette(true, "violet", SurfaceMaterial::Acrylic, true);
         let mica_dark = GpuiPalette::build_palette(true, "violet", SurfaceMaterial::Mica, true);
         assert!(acrylic_dark.translucent_active);
         assert!(acrylic_dark.window_bg.a < mica_dark.window_bg.a);
         assert!(acrylic_dark.paper_bg.a < mica_dark.paper_bg.a);
+        assert!(acrylic_dark.overlay_bg.a < mica_dark.overlay_bg.a);
+        assert!(acrylic_dark.overlay_bg.a < acrylic_dark.popover_bg.a);
 
         let warm_light = GpuiPalette::build_palette(false, "amber", SurfaceMaterial::Warm, true);
         assert!(!warm_light.translucent_active);
         assert!((warm_light.window_bg.a - 1.0).abs() < 0.01);
+        assert!((warm_light.overlay_bg.a - 1.0).abs() < 0.01);
+        assert!((warm_light.popover_bg.a - 1.0).abs() < 0.01);
         assert_ne!(warm_light.window_bg, mica_win10.window_bg);
+        assert_ne!(warm_light.overlay_bg, mica_win10.overlay_bg);
+        assert_ne!(warm_light.popover_bg, mica_win10.popover_bg);
     }
 
     #[test]

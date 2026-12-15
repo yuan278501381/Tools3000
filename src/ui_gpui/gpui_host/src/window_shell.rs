@@ -16,13 +16,14 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 use tools3000_win32_shell::{
-    apply_dwm_surface_backdrop, apply_window_rect_two_stage, force_foreground_window,
-    force_hide_hwnd, is_any_mouse_button_down, is_cursor_outside_hwnd,
+    apply_dwm_popup_surface_backdrop, apply_dwm_surface_backdrop, apply_window_rect_two_stage,
+    force_foreground_window, force_hide_hwnd, is_any_mouse_button_down, is_cursor_outside_hwnd,
     probe_windows_gpu_environment, set_window_topmost, window_dpi_scale, GpuAdapterClass,
     GpuEnvironmentReport, RenderFallbackPolicy,
 };
 use crate::theme_bridge::{
-    current_surface_material, desired_gpui_background_appearance, SurfaceMaterial,
+    current_surface_material, desired_gpui_background_appearance,
+    desired_gpui_popup_background_appearance, SurfaceMaterial,
 };
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
@@ -183,8 +184,20 @@ pub fn sync_own_window_backdrop_by_title(
     false
 }
 
-/// 一次性同步全部 3 个标准主应用窗（设置中心 / 全局秒搜 / To Do）的 Win11 DWM 表面材质；
-/// 托盘与超级面板为自定义大圆角悬浮 PopUp，维持 Transparent 透明圆角壳以避免方角玻璃溢出
+/// 为单个全窗悬浮弹窗（托盘右键菜单 / 超级面板）应用 Win11 硬件圆角与官方 DWM 材质同步
+pub fn sync_own_popup_backdrop_by_title(
+    expected_title: &str,
+    dark: bool,
+    material: SurfaceMaterial,
+) -> bool {
+    if let Some(hwnd) = find_own_window_by_title(expected_title) {
+        return apply_dwm_popup_surface_backdrop(hwnd, dark, material.dwm_mode());
+    }
+    false
+}
+
+/// 一次性同步全站全部支持硬件材质的 6 个窗口（4 个主窗 + 托盘菜单 + 超级面板）的 Win11 DWM 表面材质；
+/// 全站严格统一跟随用户选中的 5 档材质，确保每处视觉材质零割裂。
 pub fn sync_all_app_windows_backdrop(dark: bool, material: SurfaceMaterial) {
     for title in [
         "Tools3000 设置中心",
@@ -193,6 +206,9 @@ pub fn sync_all_app_windows_backdrop(dark: bool, material: SurfaceMaterial) {
         "Tools3000 QuickLook",
     ] {
         let _ = sync_own_window_backdrop_by_title(title, dark, material);
+    }
+    for popup_title in ["Tools3000 托盘菜单", "Tools3000 超级面板"] {
+        let _ = sync_own_popup_backdrop_by_title(popup_title, dark, material);
     }
 }
 
@@ -1444,6 +1460,23 @@ pub fn build_floating_popup_options(
     cx: &App,
 ) -> WindowOptions {
     build_floating_popup_options_at(title, width_px, height_px, None, cx)
+}
+
+/// 构造支持 Win11 硬件 5 档表面材质（云母轻透 / 深层云母 / 磨砂亚克力 / 纯净瓷纸 / 护眼暖纸）
+/// 的全窗悬浮 PopUp 配置（用于托盘右键菜单与超级面板）：
+/// - Win11 硬件材质主机：使用 `MicaBackdrop` 预乘透明清屏 + `DWMWCP_ROUND` 硬件圆角裁切，
+///   避免 `Transparent` 触发旧版 `SetWindowCompositionAttribute` 与 `DWMWA_SYSTEMBACKDROP_TYPE` 冲突；
+/// - Win10 / 虚拟机 / RDP 降级主机：自动回退 `Transparent` 走软件圆角实体壳。
+pub fn build_material_popup_options_at(
+    title: &str,
+    width_px: f32,
+    height_px: f32,
+    initial_origin_dip: Option<(f32, f32)>,
+    cx: &App,
+) -> WindowOptions {
+    let mut opts = build_floating_popup_options_at(title, width_px, height_px, initial_origin_dip, cx);
+    opts.window_background = desired_gpui_popup_background_appearance();
+    opts
 }
 
 #[cfg(test)]
