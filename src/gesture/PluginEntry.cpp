@@ -1069,10 +1069,6 @@ public:
         });
 
         // 注册 HotCorner 相关 IPC
-        mb.registerHandler("gesture.updateHotCorners", [](const nlohmann::json& params) -> nlohmann::json {
-            return updateHotCornerSettings(params);
-        });
-
         // hotcorner.getSettings —— 返回四个角的动作和启用状态
         mb.registerHandler("hotcorner.getSettings", [](const nlohmann::json&) -> nlohmann::json {
             auto& hce = tools3000::gesture::HotCornerEngine::instance();

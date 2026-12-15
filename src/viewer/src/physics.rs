@@ -22,7 +22,7 @@ pub fn exp_smooth(current: f32, target: f32, speed: f32, dt_sec: f32) -> f32 {
 }
 
 /// 五次缓出曲线 `1 - (1 - t)^5`
-#[allow(dead_code)]
+#[cfg(test)]
 #[inline]
 pub fn ease_out_quint(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);

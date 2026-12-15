@@ -54,7 +54,6 @@ export const IGNORED_DIR_NAMES = new Set([
   'packages',
   CACHE_DIR_NAME,
   '.vs',
-  '.vite',
 ]);
 
 /**

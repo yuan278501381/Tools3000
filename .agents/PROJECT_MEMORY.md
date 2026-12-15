@@ -6,6 +6,25 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-16] 彻底移除 WebView2、世界级 16 语种 + 阿拉伯语 RTL 逻辑镜像体系、全仓死代码清理与 20 条社区 Issues 回复 (`exp/ui-gpui`)
+- **1. 20 条社区高优 Issues 统一回复（v1.7.0 测试中口径）**：
+  - 向 `yuan278501381/tools3000` 全部 20 个已修复 Open Issues（`#250, #249, #248, #247, #246, #245, #244, #243, #240, #236, #234, #233, #232, #230, #229, #228, #227, #221, #220, #218`）逐条发布专业简体中文回复，统一明确「已在 v1.7.0 修复，目前仍在测试中尚未正式发布」，不虚构 Release 链接且暂不关单。
+- **2. 彻底移除 WebView2 与旧版 React `ui/` 前端工程（Commit `e985b5e`，净删 229,394 行）**：
+  - 抢救迁移唯一思源黑体 500 字体至 `resources/fonts/noto-sans-sc-500.woff2`、离线更新日志生成器至 `scripts/generate-changelog-bundle.mjs`（输出 `resources/generated/changelogData.json`）及 6 重原生/多语言并发静态门禁至 `scripts/gates/*.mjs`；
+  - 物理删除 16 个 C++ WebView2 宿主与安全封装文件、`ui/` 整个目录与 3 个废弃前端构建脚本；`QuickLookWindow.{h,cpp}` 剥壳保核（3,855 -> 1,696 行，100% 保留 21 类文件解析、视频探针、Explorer 同步与 STA COM 原生 Office 预览托管）；移除设置页双引擎切换项；净化 `CMakeLists.txt`、`deploy.ps1`、`scripts/release.ps1`、`packaging/installer/installer.iss`（加强 `[InstallDelete]` 清扫旧版 `{app}\ui` 与 `WebView2Loader.dll`）、CI 工作流、`THIRD_PARTY_NOTICES.txt` 与 `SBOM.spdx.json`（彻底零 WebView2/npm）。
+- **3. 世界级 16 语种 + 阿拉伯语 RTL 逻辑镜像 + 防长语种重叠全栈架构**：
+  - **16 语种全量词典单一事实源 (`i18n/locales/*.json`, `settings_model/build.rs`, `gpui_host/src/i18n.rs`)**：取消旧白名单展平全部命名空间，通过编译期排序二分查找支持 16 语种 × **9,348 词条**（含 4,530 条 GPUI 全量增量词条）与自定义 `.t3klang.json` 热覆盖及完整导出；`#[cfg(test)]` 使用 `thread_local!` 隔离 `LocaleRuntime` 消除并发单测语种竞态；`theme_bridge.rs` 通过 Windows 原生 `IDWriteFactory5::UnpackFontFile(WOFF2)` 无损解压思源黑体 500，并按 16 语种动态选字族（阿语 `Segoe UI`/日文 `Yu Gothic UI`/韩文 `Malgun Gothic`/中文 `Noto Sans SC` 500）；修通 `("*", "appearance:changed")` 跨窗语种/主题热广播与 `--lang=<tag>` 参数；
+  - **阿拉伯语 RTL 逻辑镜像与 UAX #9 BiDi 隔离**：遵循 WinUI 3 / Fluent UI / Apple HIG 国际铁律——绝不对 GPUI Direct2D 窗口施加 `WS_EX_LAYOUTRTL`（会水平倒写字形），统一在 Flexbox 逻辑布局层以 `h_dir()` + `RtlStyledExt` 实现全 7 窗（设置/搜索/托盘/待办/提醒/超级面板/QuickLook）镜像（侧栏右置、滚动条左置、设置行/卡片头/托盘/待办圆角镜像），物理热力键盘、媒体时间轴、代码/Hex 视图与显示器预览严格保持 LTR，快捷键/路径/版本号/算式统一包裹 UAX #9 `LRI..PDI`；QuickLook Markdown 渲染实现 UAX #9 第一强字符 `text_first_strong_is_rtl`（HTML `dir="auto"` 语义），英文/中文文档在阿语 UI 下保持优雅左对齐；
+  - **防长语种重叠与 7 重 CI 门禁 (`scripts/gates/check-i18n.mjs`)**：全 7 窗落实 `min_w_0` + `flex_wrap` + `truncated_text_with_tooltip` 悬停全显；实机 17 窗 Per-Monitor DPI-Aware 完整分辨率截图审计（EN/DE/AR/JA/ZH）抓出并闭环修复 7 项细节（历史选区轮换键漏译、默认文件管理器说明行 `min_w_0` 折行、手势左栏标题防截断、阿语卡片头齐右对齐、阿语托盘 14 枚胶囊 0 省略号、QuickLook Markdown 自动语向及 54 处高频术语精修）；将 **GPUI `tr_zh*` 100% 词典收录防回退** 与 **锚点/索引占位符防损坏** 永久固化进 `scripts/gates/check-i18n.mjs`。
+- **4. 全仓 C++ / Rust / 脚本 / 资源死代码深度清理与 80.45 GB 磁盘空间释放**：
+  - **C++ 侧**：净删 1,813 行（`I18nLogCatalog.cpp` 清理 183 条死/重复日志至 578 条；`src/main.cpp` 修复 `clipboard.showWindow` 重复注册遮蔽 Bug 并清理 69 个 0 调用方孤儿 IPC 与 3 处旧 `Tools3000_Todo.exe` 分支；删除 `src/gesture/RadialMenuStyle.h`、10 项 `CMakeLists.txt` 死变量与 2 处死方法）；
+  - **Rust / 脚本 / 资源 / 磁盘侧**：清理 `gpui_host`（移除 `legacy_poll_pending` 死轮询机、10+ 死函数、12 死字段与冗余 `#[allow(dead_code)]`）、`window_kit`（11+ 死函数与 0 残留 `#[allow(dead_code)]`）、`viewer` 死函数；删除 5 个废弃脚本与 6 项废弃品牌归档资源；清理未跟踪历史巨石编译垃圾（`src/native_ui/` 80.32 GB、`packages/Microsoft.Web.WebView2.*` 54 MB 等）累计释放 **80.45 GB**。
+- **5. 全链路质量、签名与瘦身交付实证**：
+  - 6 重并发静态门禁 100% PASS（16/16 语种 × 9,348 词条 + 14/14 原生词典 × 1,404 条 + 578 条日志 + 37 处 `trimWorkingSet`）；
+  - 全仓单测 100% PASS（0 warnings）：Rust 6 大工作区 **395/395**（`ui_shared` 45、`ui_gpui` 119、`clipboard_ui` 37、`window_kit` 107、`viewer` 74、`cli` 13）+ C++ 7 域 **1,187/1,187** + CAT-TIA **13/13**；
+  - `deploy_dist\` 全 13 枚自有产物 DigiCert TSA 签名 `Valid`、0 WebView2 残留、无缓存打包实机冒烟 `6.87s` PASS、本机 `C:\Program Files\Tools3000\` 热部署 13/13 SHA-256 `MATCH`（`Tools3000_Owned_WebView2_Count=0`）；
+  - 安装包尽管内嵌完整 16 语种 9,348 词条仍实现净瘦身：`release_assets\Tools3000-v1.6.45-gpui-Setup.exe` **`44.70 MB`**（较前版 `45.21 MB` 减 `0.51 MB`，SHA-256 `5A5967A647A2C5CAA81A29A2AC2208E0602445115B553C28F567B301B53C2303`，Defender `%TEMP%` 实扫 `found no threats`），便携包 `release_assets\Tools3000-v1.6.45-gpui-win-x64-portable.zip` **`62.06 MB`**（较前版 `62.75 MB` 减 `0.69 MB`，SHA-256 `2C30654422C375B551365DFEA39AD4A246DAED59174F2639C02E7B766C92E765`）。
+
 ### [2026-12-16] 20 项社区高优 Issues 批量终局清零（截图/HDR/OCR离线直链导入/翻译/热键/oink/索引缓存/剪贴板去重/WinRAR/酷呆桌面/PPTX/在线更新原子事务/手势禁用/GPUI冷启与竞态）(`exp/ui-gpui`)
 - **1. 截图稳态、HDR 色调映射、历史持久化、贴图层级与独立阴影 (`#248`, `#221`, `#230`, `#240`, `#247`)**：
   - `#248` Excel 按 F1 截图崩溃：`WindowElementDetector` 废除无上限 `FindAllBuildCache` 改用 `IUIAutomationTreeWalker`（限 160 节点 / 15ms 预算）并对 `excel.exe`/`et.exe`/`soffice.bin`（`XLMAIN`/`XLDESK`/`EXCEL7`）降级为客户区+视觉边缘探测；后台线程全包 `try/catch(...)` + 纯 C 风格 SEH `__try/__except`；`CaptureOverlay` 冻屏 DIB 封装为自定义 `cv::MatAllocator` 引用计数 `FrozenSurfaceLease` 彻底消灭并发 UAF；`OverlayUiaProvider` 全部 `noexcept` 包裹异常吞并；

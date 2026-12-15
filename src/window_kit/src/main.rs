@@ -2926,7 +2926,6 @@ impl ManagedRuntime {
                                 app_name: direct_app.get_str("appName", "").to_string(),
                                 title_hint: direct_app.get_str("titleHint", "").to_string(),
                                 aumid: direct_app.get_str("aumid", "").to_string(),
-                                icon_data_url: String::new(),
                                 monitor_id: String::new(),
                                 monitor_friendly: String::new(),
                                 monitor_orientation: None,
@@ -3544,7 +3543,7 @@ unsafe extern "system" fn control_wnd_proc(
                                 &trace,
                             ) {
                                 HubEventOutcome::None | HubEventOutcome::ConfigMutated => {}
-                                HubEventOutcome::Closed { .. } => {
+                                HubEventOutcome::Closed => {
                                     let muted = rt.is_muted();
                                     let qs_open = rt.quick_switch.is_open();
                                     rt.focus_border.refresh(

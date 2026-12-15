@@ -3504,56 +3504,6 @@ TEST(GestureAuditRegressionTest, A1_ExemptInteractiveOverlayClassesAndPointBypas
     hook.setActiveTriggerMask(prevMask);
 }
 
-TEST(GestureAuditRegressionTest, A2_D3_RadialMenuEdgeClampSectorLayoutAndLifecycle) {
-    const RECT workArea{0, 0, 1920, 1040};
-    const POINT topLeftOrigin = RadialMenuStyle::clampWindowOrigin({5, 5}, 400, workArea, 8);
-    EXPECT_GE(topLeftOrigin.x, workArea.left + 8);
-    EXPECT_GE(topLeftOrigin.y, workArea.top + 8);
-
-    const POINT bottomRightOrigin = RadialMenuStyle::clampWindowOrigin({1918, 1035}, 400, workArea, 8);
-    EXPECT_LE(bottomRightOrigin.x + 400, workArea.right - 8);
-    EXPECT_LE(bottomRightOrigin.y + 400, workArea.bottom - 8);
-
-    const RECT negMonitorWork{-1920, 0, 0, 1080};
-    const POINT negOrigin = RadialMenuStyle::clampWindowOrigin({-1916, 12}, 400, negMonitorWork, 8);
-    EXPECT_GE(negOrigin.x, negMonitorWork.left + 8);
-    EXPECT_LE(negOrigin.x + 400, negMonitorWork.right - 8);
-
-    const auto m4 = RadialMenuStyle::metricsForDpi(96, 4);
-    const auto m12 = RadialMenuStyle::metricsForDpi(96, 12);
-    const auto m16 = RadialMenuStyle::metricsForDpi(96, 16);
-    EXPECT_GT(m12.outerRadius, m4.outerRadius);
-    EXPECT_GT(m16.outerRadius, m12.outerRadius);
-
-    // 验证 8、12、16 扇区下所有扇区文字包围盒两两零重叠
-    for (int count : {8, 12, 16}) {
-        const auto metrics = RadialMenuStyle::metricsForDpi(96, static_cast<size_t>(count));
-        const float cx = metrics.windowSize * 0.5f;
-        const float cy = metrics.windowSize * 0.5f;
-        std::vector<D2D1_RECT_F> boxes;
-        boxes.reserve(static_cast<size_t>(count));
-        for (int i = 0; i < count; ++i) {
-            boxes.push_back(RadialMenuStyle::computeSectorTextBox(
-                cx, cy,
-                static_cast<float>(metrics.innerRadius),
-                static_cast<float>(metrics.outerRadius),
-                i, count, 1.0f));
-        }
-        for (int i = 0; i < count; ++i) {
-            EXPECT_LT(boxes[i].left, boxes[i].right);
-            EXPECT_LT(boxes[i].top, boxes[i].bottom);
-            for (int j = i + 1; j < count; ++j) {
-                const bool separated =
-                    boxes[i].right <= boxes[j].left + 0.5f ||
-                    boxes[j].right <= boxes[i].left + 0.5f ||
-                    boxes[i].bottom <= boxes[j].top + 0.5f ||
-                    boxes[j].bottom <= boxes[i].top + 0.5f;
-                EXPECT_TRUE(separated) << "Sector text box overlap at count=" << count << " i=" << i << " j=" << j;
-            }
-        }
-    }
-}
-
 TEST(GestureAuditRegressionTest, A3_C73_PauseDoesNotDisablePluginAndSyncsTrayIcon) {
     auto& cfg = tools3000::core::ConfigManager::instance();
     const auto tempGestureCfgDir = std::filesystem::temp_directory_path() / (L"tools3000_gest_audit_cfg_" + std::to_wstring(GetCurrentProcessId()));

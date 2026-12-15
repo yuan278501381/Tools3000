@@ -107,8 +107,6 @@ pub struct QuickSwitchViewState {
     pub session_gen: u64,
     pub theme: SlintThemeSpec,
     pub window_rect: RectI,
-    #[allow(dead_code)]
-    pub dpi: u32,
     pub items: Vec<QuickSwitchRowData>,
     /// 仅当列表内容真正发生变化（首次开窗/过滤词变化/关闭或增删项）时为 true；
     /// 普通 Tab/上下键切项或悬停选行必须为 false，严禁重建 VecModel 触发行 TouchArea 重建抢焦点！
@@ -273,8 +271,6 @@ pub enum SlintUiEvent {
     QsKeyCommand {
         key: String,
         shift: bool,
-        #[allow(dead_code)]
-        ctrl: bool,
     },
     QsDismissed,
     QsBoundsChanged {
@@ -1783,11 +1779,10 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
                     w.on_action_requested(|act| {
                         push_ui_event(SlintUiEvent::QsAction(act.to_string()));
                     });
-                    w.on_key_command(|key, shift, ctrl| {
+                    w.on_key_command(|key, shift, _ctrl| {
                         push_ui_event(SlintUiEvent::QsKeyCommand {
                             key: key.to_string(),
                             shift,
-                            ctrl,
                         });
                     });
                     w.on_dismiss_requested(|| push_ui_event(SlintUiEvent::QsDismissed));

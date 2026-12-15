@@ -3764,12 +3764,11 @@ TEST(InPlaceTextReplacerTest, FiveGuardsFingerprintReadOnlyAndOutcomeMatrix) {
     EXPECT_EQ(InPlaceTextReplacer::decideReplaceOutcome(true, true, true, true), InPlaceReplaceOutcome::FallbackPopup);
 }
 
-// 原生宿主常量单元测试：纯 GPUI / Todo 独立宿主二进制名契约
+// 原生宿主常量单元测试：纯 GPUI 宿主二进制名契约
 TEST(UiEnginePolicyTest, GpuiHostConstantsAreWellFormed) {
     using namespace tools3000::ui;
 
     EXPECT_STREQ(kGpuiHostExeName, L"Tools3000_GpuiHost.exe");
-    EXPECT_STREQ(kTodoHostExeName, L"Tools3000_Todo.exe");
 }
 
 // 待办零轮询后台提醒守护服务测试：本地/UTC 时间戳解析、WAL 重放覆盖与已确认防重

@@ -1470,15 +1470,6 @@ public:
             return {{"success", true}};
         });
 
-        mb.registerHandler("recording.togglePause", [](const nlohmann::json&) -> nlohmann::json {
-            return {{"success", toggleRecordingPauseWithFeedback()}};
-        });
-
-        mb.registerHandler("recording.snapshot", [](const nlohmann::json&) -> nlohmann::json {
-            ScreenRecorder::instance().requestSnapshot();
-            return {{"success", true}};
-        });
-
         auto serializeRegionHistoryItems = []() -> nlohmann::json {
             nlohmann::json arr = nlohmann::json::array();
             for (const auto& entry : CaptureRegionHistory::instance().entries()) {
@@ -1743,20 +1734,6 @@ public:
             const bool ok = CaptureRegionHistory::instance().setPinned(
                 params["id"].get<std::string>(), params["pinned"].get<bool>());
             if (!ok) return {{"success", false}, {"error", "region not found or pinned limit reached"}};
-            const bool saved = persistAndBroadcastRegionHistory();
-            auto payload = buildRegionHistoryStatePayload();
-            payload["success"] = saved;
-            return payload;
-        });
-
-        mb.registerHandler("capture.renameRegion", [persistAndBroadcastRegionHistory, buildRegionHistoryStatePayload](const nlohmann::json& params) -> nlohmann::json {
-            if (!params.is_object() || !params.contains("id") || !params["id"].is_string() ||
-                !params.contains("name") || !params["name"].is_string()) {
-                return {{"success", false}, {"error", "invalid payload"}};
-            }
-            const bool ok = CaptureRegionHistory::instance().rename(
-                params["id"].get<std::string>(), params["name"].get<std::string>());
-            if (!ok) return {{"success", false}, {"error", "region not found"}};
             const bool saved = persistAndBroadcastRegionHistory();
             auto payload = buildRegionHistoryStatePayload();
             payload["success"] = saved;
@@ -2116,53 +2093,6 @@ public:
             };
         });
 
-        mb.registerHandler("recording.getStatus", [](const nlohmann::json&) -> nlohmann::json {
-            auto& recorder = tools3000::capture::ScreenRecorder::instance();
-            const auto stats = recorder.stats();
-            return {
-                {"state", static_cast<int>(recorder.state())},
-                {"frameCount", stats.frameCount},
-                {"droppedFrameCount", stats.droppedFrameCount},
-                {"durationSec", stats.durationSec},
-                {"countdownRemaining", stats.countdownRemaining},
-                {"diskFreeBytes", stats.diskFreeBytes},
-                {"estimatedRemainingSec", stats.estimatedRemainingSec},
-                {"storageWarning", stats.storageWarning},
-                {"captureLatencyMs", stats.captureLatencyMs},
-                {"conversionLatencyMs", stats.conversionLatencyMs},
-                {"encodeLatencyMs", stats.encodeLatencyMs},
-                {"pipelineLatencyMs", stats.pipelineLatencyMs},
-                {"effectiveFps", stats.effectiveFps},
-                {"adaptiveFrameStep", stats.adaptiveFrameStep},
-                {"performanceLimited", stats.performanceLimited},
-                {"gpuExperimentRequested", stats.gpuExperimentRequested},
-                {"gpuExperimentAvailable", stats.gpuExperimentAvailable},
-                {"gpuExperimentStatus", stats.gpuExperimentStatus},
-                {"stopReason", stats.stopReason},
-                {"fileSizeBytes", stats.fileSizeBytes},
-                {"captureBackend", stats.captureBackend},
-                {"encoderName", stats.encoderName},
-                {"hardwareEncoder", stats.hardwareEncoder},
-                {"audioEncoderName", stats.audioEncoderName},
-                {"systemAudioActive", stats.systemAudioActive},
-                {"microphoneActive", stats.microphoneActive},
-                {"droppedAudioFrames", stats.droppedAudioFrames},
-                {"audioDiscontinuities", stats.audioDiscontinuities},
-                {"audioReconnectAttempts", stats.audioReconnectAttempts},
-                {"audioReconnectSuccesses", stats.audioReconnectSuccesses},
-                {"systemAudioPeak", stats.systemAudioPeak},
-                {"microphonePeak", stats.microphonePeak},
-                {"mixedAudioPeak", stats.mixedAudioPeak},
-                {"systemAudioMuted", stats.systemAudioMuted},
-                {"microphoneMuted", stats.microphoneMuted},
-                {"windowCaptureMode", stats.windowCaptureMode},
-                {"targetWindowMinimized", stats.targetWindowMinimized},
-                {"processLoopbackActive", stats.processLoopbackActive},
-                {"windowInBackground", RecordingEnvironmentGuard::instance().isWindowInBackground()},
-                {"audioError", stats.audioError}
-            };
-        });
-
         mb.registerHandler("recording.startOverlay", [runOnUiThread](const nlohmann::json& params) -> nlohmann::json {
             auto& recorder = ScreenRecorder::instance();
             if (recorder.state() != RecordState::Idle || recorder.isStopping()) {
@@ -2182,74 +2112,6 @@ public:
                 overlay.startSelection(opts, OverlayMode::RecordRegion, scope);
             });
             return {{"success", true}, {"mode", modeStr}};
-        });
-
-        mb.registerHandler("recording.listWindows", [](const nlohmann::json&) -> nlohmann::json {
-            nlohmann::json list = nlohmann::json::array();
-            for (const auto& w : enumerateCapturableWindows()) {
-                list.push_back({
-                    {"hwnd", static_cast<uint64_t>(reinterpret_cast<uintptr_t>(w.hwnd))},
-                    {"pid", static_cast<uint32_t>(w.processId)},
-                    {"processName", w.processName},
-                    {"title", w.title},
-                    {"x", w.x},
-                    {"y", w.y},
-                    {"width", w.width},
-                    {"height", w.height}
-                });
-            }
-            return {
-                {"supported", isWgcWindowCaptureSupported()},
-                {"windows", std::move(list)}
-            };
-        });
-
-        mb.registerHandler("recording.startWindow", [runOnUiThread](const nlohmann::json& params) -> nlohmann::json {
-            if (!params.is_object() || !params.contains("hwnd")) {
-                return {{"success", false}, {"error", "missing hwnd"}};
-            }
-            const uint64_t rawHwnd = params.value("hwnd", static_cast<uint64_t>(0));
-            HWND targetHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(rawHwnd));
-            if (!targetHwnd || !IsWindow(targetHwnd)) {
-                return {{"success", false}, {"error", "invalid hwnd"}};
-            }
-            if (!isWgcWindowCaptureSupported()) {
-                return {{"success", false}, {"error", "wgc_unsupported"}};
-            }
-            RECT wrc{};
-            if (FAILED(DwmGetWindowAttribute(targetHwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &wrc, sizeof(wrc))) ||
-                wrc.right <= wrc.left || wrc.bottom <= wrc.top) {
-                GetWindowRect(targetHwnd, &wrc);
-            }
-            CaptureRegion region{wrc.left, wrc.top, (std::max)(2, static_cast<int>(wrc.right - wrc.left)),
-                                 (std::max)(2, static_cast<int>(wrc.bottom - wrc.top))};
-            auto& cfg = tools3000::core::ConfigManager::instance();
-            RecordSetupOptions setup{};
-            setup.format = recordFormatFromConfig(params.value("format", cfg.get<std::string>("/recording/format", "mp4_h264")));
-            setup.fps = std::clamp(params.value("fps", cfg.get<int>("/recording/fps", 30)), 1, 120);
-            setup.bitrateMbps = std::clamp(params.value("bitrateMbps", cfg.get<int>("/recording/bitrate", 8)), 1, 100);
-            setup.captureSystemAudio = params.value("captureSystemAudio", cfg.get<bool>("/recording/captureSystemAudio", kDefaultCaptureSystemAudio));
-            setup.captureMicrophone = params.value("captureMicrophone", cfg.get<bool>("/recording/captureMicrophone", kDefaultCaptureMicrophone));
-            setup.countdownSeconds = std::clamp(params.value("countdownSeconds", cfg.get<int>("/recording/countdownSeconds", 0)), 0, 10);
-            setup.studioMode = params.value("studioMode", false);
-            setup.targetWindowHwnd = targetHwnd;
-            setup.lockTargetWindow = true;
-            setup.captureTargetAppAudioOnly = params.value(
-                "captureTargetAppAudioOnly", cfg.get<bool>("/recording/captureTargetAppAudioOnly", true));
-
-            runOnUiThread([region, setup]() {
-                startRecordingForRegion(region, setup);
-            });
-            return {{"success", true}};
-        });
-
-        mb.registerHandler("recording.toggleBackgroundWindow", [](const nlohmann::json&) -> nlohmann::json {
-            HWND target = ScreenRecorder::instance().activeTargetWindow();
-            if (!target || !IsWindow(target)) {
-                return {{"success", false}, {"error", "no_active_window_recording"}};
-            }
-            const bool inBg = RecordingEnvironmentGuard::instance().toggleBackgroundWindow(target);
-            return {{"success", true}, {"windowInBackground", inBg}};
         });
 
         mb.registerHandler("recording.getCapabilities", [](const nlohmann::json&) -> nlohmann::json {
@@ -3299,20 +3161,6 @@ public:
             });
         });
 
-        mb.registerHandler("capture.cancelAllPinClickThrough", [callOnUiThread](const nlohmann::json&) -> nlohmann::json {
-            return callOnUiThread([]() -> nlohmann::json {
-                tools3000::capture::PinWindow::cancelAllClickThrough();
-                return {{"success", true}};
-            });
-        });
-
-        mb.registerHandler("capture.togglePinClickThrough", [callOnUiThread](const nlohmann::json&) -> nlohmann::json {
-            return callOnUiThread([]() -> nlohmann::json {
-                bool toggled = tools3000::capture::PinWindow::toggleClickThroughUnderCursor();
-                return {{"success", true}, {"toggled", toggled}};
-            });
-        });
-
         mb.registerHandler("capture.inspectScrollControlBar", [callOnUiThread](const nlohmann::json& params) -> nlohmann::json {
             return callOnUiThread([params]() -> nlohmann::json {
                 const float scale = params.value("scale", 1.0f);
@@ -3827,20 +3675,6 @@ public:
             return result;
         });
 
-        mb.registerHandler("history.getThumbnail", [](const nlohmann::json& params) -> nlohmann::json {
-            const uint64_t id = params.value("id", static_cast<uint64_t>(0));
-            const int index = params.value("index", -1);
-            if (id == 0 && index < 0) return {{"success", false}};
-            auto& hist = tools3000::capture::CaptureHistory::instance();
-            const auto thumb = (id > 0) ? hist.getThumbnailById(id) : hist.getThumbnail(index);
-            if (!thumb || thumb->empty()) return {{"success", false}};
-            
-            std::vector<uint8_t> buffer;
-            cv::imencode(".png", *thumb, buffer);
-            std::string base64 = tools3000::core::WinUtils::base64Encode(buffer);
-            return {{"success", true}, {"base64", base64}};
-        });
-
         mb.registerHandler("history.remove", [](const nlohmann::json& params) -> nlohmann::json {
             const uint64_t id = params.value("id", static_cast<uint64_t>(0));
             const int index = params.value("index", -1);
@@ -3905,7 +3739,6 @@ public:
                  "capture.copyHistoryItem",
                  "capture.saveHistoryItemAs",
                  "history.getAll",
-                 "history.getThumbnail",
                  "translate.testConnection",
              }) {
             mb.markMethodAsync(asyncMethod);

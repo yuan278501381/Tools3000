@@ -377,13 +377,6 @@ impl ViewportCamera {
         self.slideshow_transition_damping = false;
     }
 
-    /// 窗口 DPI 或分辨率变化时，保持现有旋转与翻转状态立即重新适配 Fit 模式
-    #[allow(dead_code)]
-    pub fn refit_preserving_rotation(&mut self, img_w: f32, img_h: f32, view_w: f32, view_h: f32) {
-        let mode = self.fit_layout_mode;
-        self.snap_to_fit_mode(img_w, img_h, view_w, view_h, mode);
-    }
-
     /// 顺时针 / 逆时针 90° 连续丝滑旋转，同步联动重算宽高互换后的新适应倍率
     pub fn rotate_step(
         &mut self,

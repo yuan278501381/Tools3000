@@ -58,7 +58,6 @@ public:
     static std::string extractArchiveToTempOrFolder(const std::wstring& archivePath, const std::string& entryPathUtf8 = {});
     /// 供 GPUI QuickLook 窗口复用独立隔离 STA Office/WPS COM 原生预览宿主
     void setOfficeNativeViewModeForHwnd(HWND hostHwnd, bool enabled, const std::wstring& filePath);
-    void updateNativePreviewViewportForHwnd(HWND hostHwnd, int clientLeft, int clientTop, int clientRight, int clientBottom);
 
     std::wstring currentFilePath() const;
     HWND getHwnd() const;

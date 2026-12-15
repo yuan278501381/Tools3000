@@ -16,7 +16,6 @@
 #include "gesture/MonitorBrightnessController.h"
 #include "gesture/HotCornerEngine.h"
 #include "gesture/ScopeRule.h"
-#include "gesture/RadialMenuStyle.h"
 #include "gesture/MouseHook.h"
 #include "gesture/GestureEngine.h"
 #include "gesture/GestureTrailOverlay.h"

@@ -59,14 +59,14 @@ trigger: always_on
 ## 3. 前端 (React/TypeScript) 工程与排版渲染规范 (Frontend Development)
 1. **多语言同构矩阵与 7 重防护门禁 (Internationalization Matrix Gate - i18n)**：
    - **动态键类型断言**：`react-i18next` 的 `t()` 函数使用严格联合类型校验，动态变量传键必须显式断言为 `as any`（如 `t(item.key as any)`）以消除 `TS2345`；
-   - **多语言 7 重防护门禁 (`check-i18n.js`)**：
-     1. 中英文字典 100% 同构双向对齐（`en.json` 与 `zh.json`）；
-     2. 英文包绝对 0 汉字字符污染；
-     3. 中文包 0 未翻译英文泄漏（专有名词除外）；
-     4. 动态变量插值 `{{param}}` 100% 双向对齐；
-     5. 全库源码所有 `labelKey` / `t()` 引用 100% 在字典中真实存在；
-     6. 全库源码 0 裸中文硬编码与 100% 英文 Fallback；
-     7. 全库 UI 预设与选项实体 100% 接入 `labelKey`/`nameKey` 国际化管线。
+   - **多语言 7 重防护门禁 (`scripts/gates/check-i18n.mjs`)**：
+     1. 全量 16 语种单一事实源词典 (`i18n/locales/*.json`) 100% 同构双向对齐；
+     2. 所有 `forbidHanScript` 语种绝对 0 汉字污染，全语种 0 Unicode Emoji；
+     3. 中文包 0 未翻译英文泄漏（专有名词白名单除外）；
+     4. 动态变量插值 `{{param}}` 与索引占位符 `{0}/{1}` 100% 双向对齐且 0 翻译锚点残留；
+     5. 根目录 `VERSION` 与 C++ 内置模块多语言契约 100% 完整；
+     6. Rust/GPUI 静态字典键引用与全部 `tr_zh*` 文案 100% 收录于 `i18n/locales/zh.json`（防静默回退中文）；
+     7. 全 7 窗支持阿拉伯语 (`ar`) Flexbox 逻辑镜像 (`h_dir` / `RtlStyledExt`) 与 UAX #9 `LRI..PDI` 技术令牌隔离（Markdown 正文采用首强字符 `dir="auto"` 语义）。
 2. **字体排版与渲染工程标准 (Typography & Font Rendering Standards - 方案 B & C 黄金准则 & 排版单一事实源)**：
    - **零系统字体污染 (Zero System Font Pollution)**：严禁在安装包中向 Windows `C:\Windows\Fonts` 写入字体或修改系统注册表，杜绝管理员权限受限、DirectWrite 进程锁定导致的卸载残留以及字体分发版权合规风险；
    - **WebFont 选型权衡架构记忆 (WebFont vs Native Font Stack Trade-offs & 方案 B 黄金准则)**：
@@ -103,9 +103,9 @@ trigger: always_on
 1. **最高权限自启动计划任务与 Everyone 权限 (Elevated Auto-Start Task)**：每个用户的 Tools3000 计划任务可以以 `HighestAvailable` 权限运行，并授予 `Everyone` 完全控制权限。这是经过权衡并明确接受的安全折衷。
 2. **CLI 卸载默认清理个人数据 (Destructive CLI Uninstall Default)**：`install.ps1 -Uninstall`、`uninstall.ps1` 和 `uninstall.cmd` 在未指定 `-KeepPersonalData` 时默认删除 Tools3000 的配置、缓存、截图与录像文件。该破坏性默认行为符合产品设计意图。
 3. **QuickLook 媒体预览格式占位 (QuickLook Format Placeholders)**：QuickLook 允许在视频、音频与 PDF 的内嵌预览功能尚未完全就绪时，先行声明并识别这些文件格式。此行为属于已确认的产品演进范畴，非阻断发布的缺陷。
-4. **搜索服务生命周期契约 (Search Service Lifecycle Contract)**：搜索服务生命周期严格遵循 `DEMAND_START`（按需启动）。Tools3000 主程序启动、后台隐藏 WebView 预载、设置页状态轮询、窗口获焦及 Tools3000 主程序退出均绝不允许启动搜索服务。只有当用户产生显式呼出搜索的操作时才允许启动该服务。搜索服务一旦启动，将在本次 Windows 会话中跨搜索窗口隐藏与 Tools3000 主程序退出而持续常驻，直至 Windows 关机/重启或管理员手动终止；下一次 Windows 开机绝不得自启动搜索服务。
+4. **搜索服务生命周期契约 (Search Service Lifecycle Contract)**：搜索服务生命周期严格遵循 `DEMAND_START`（按需启动）。Tools3000 主程序启动、后台隐藏 GPUI 预载、设置页状态轮询、窗口获焦及 Tools3000 主程序退出均绝不允许启动搜索服务。只有当用户产生显式呼出搜索的操作时才允许启动该服务。搜索服务一旦启动，将在本次 Windows 会话中跨搜索窗口隐藏与 Tools3000 主程序退出而持续常驻，直至 Windows 关机/重启或管理员手动终止；下一次 Windows 开机绝不得自启动搜索服务。
 5. **Lua 脚本可信本地自动化定位 (Trusted Local Lua Automation)**：Lua 引擎定位为宿主授予的可信本地自动化扩展通道，直接与宿主 API/IPC 交互，非防范恶意外代码的隔离沙箱环境。
-6. **WebView2 宿主进程环境启动标志 (`WebViewEnvironmentManager.cpp` Sandbox Flags)**：2026-11-11 项目负责人明确确认保留 `WebViewEnvironmentManager.cpp` 中现有的 `--no-sandbox`、`--allow-no-sandbox-job` 与 `--disable-features=RendererCodeIntegrity` 启动标志不动，以确保管理员令牌与嵌套 Job Object 生命周期绑定下的跨环境兼容性。
+6. **纯原生无 WebView2 架构定型 (Pure-Native Zero-WebView2 Architecture, 2026-12-16)**：全仓已彻底淘汰并物理移除 Microsoft Edge WebView2 宿主及旧版 React `ui/` 前端工程（净删 229,394 行），全套桌面界面统一收敛至 C++20 原生引擎 + Rust GPUI / Slint 纯原生渲染栈；历史 `WebViewEnvironmentManager.cpp` 启动标志基线随之自然退役，安装包 `[InstallDelete]` 自动清扫旧版 `{app}\ui` 与 `WebView2Loader.dll` 残留。
 
 ---
 

@@ -1171,7 +1171,6 @@ mod tests {
             args: String::new(),
             title_hint: String::new(),
             aumid: String::new(),
-            icon_data_url: String::new(),
             monitor_id: "DISPLAY#OFFLINE_4K".to_string(),
             monitor_friendly: "Dell 4K".to_string(),
             monitor_orientation: Some(MonitorOrientation::Landscape),
@@ -1195,13 +1194,9 @@ mod tests {
             id: "ws1".to_string(),
             name: "Dev".to_string(),
             bound_layout_id: String::new(),
-            desktop_id: String::new(),
-            desktop_name: String::new(),
             move_existing_windows: true,
             minimize_unrelated: None,
             unrelated_action: None,
-            create_desktop_shortcut: false,
-            last_launched_at: None,
             apps: vec![app.clone()],
         };
         let cfg = WindowKitConfig::default();
