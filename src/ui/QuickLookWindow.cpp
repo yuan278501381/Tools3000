@@ -1524,26 +1524,6 @@ void QuickLookWindow::setOfficeNativeViewModeForHwnd(HWND hostHwnd, bool enabled
     (void)m_nativePreviewHost.startPreview(hostHwnd, norm, clsid, screenRc, isQuickLookDarkTheme());
 }
 
-void QuickLookWindow::updateNativePreviewViewportForHwnd(
-    HWND hostHwnd, int clientLeft, int clientTop, int clientRight, int clientBottom) {
-    if (clientRight <= clientLeft + 20 || clientBottom <= clientTop + 20) return;
-    m_nativeViewportClientRect = {clientLeft, clientTop, clientRight, clientBottom};
-    m_hasNativeViewportRect = true;
-    if (!m_nativePreviewHost.isActive() || !hostHwnd || !IsWindow(hostHwnd)) return;
-    const float scale = tools3000::core::dpi::scaleForWindow(hostHwnd);
-    RECT localRc{
-        scaleQuickLookLogicalPx(clientLeft, scale),
-        scaleQuickLookLogicalPx(clientTop, scale),
-        scaleQuickLookLogicalPx(clientRight, scale),
-        scaleQuickLookLogicalPx(clientBottom, scale)
-    };
-    POINT tl{localRc.left, localRc.top};
-    POINT br{localRc.right, localRc.bottom};
-    ClientToScreen(hostHwnd, &tl);
-    ClientToScreen(hostHwnd, &br);
-    const RECT screenRc{tl.x, tl.y, br.x, br.y};
-    m_nativePreviewHost.syncScreenRect(screenRc, IsWindowVisible(hostHwnd) && !IsIconic(hostHwnd));
-}
 
 
 QuickLookWindow& QuickLookWindow::instance() {

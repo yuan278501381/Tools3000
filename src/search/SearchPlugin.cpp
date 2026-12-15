@@ -3219,16 +3219,6 @@ public:
                 tools3000::core::WinUtils::utf8ToWstring(path));
         };
 
-        mb.registerHandler("search.getFileIcon", [resolveIconDataUri](const nlohmann::json& params) -> nlohmann::json {
-            const std::string ext = params.value("ext", "");
-            const bool isDir = params.value("isDirectory", false);
-            const std::string path = params.value("path", "");
-            const std::string resultType = params.value("resultType", "");
-            const std::string browserSource = params.value("browserSource", "");
-            const std::string base64 = resolveIconDataUri(ext, isDir, path, resultType, browserSource);
-            return {{"success", true}, {"iconBase64", base64}};
-        });
-
         mb.registerHandler("search.batchGetIcons", [resolveIconDataUri](const nlohmann::json& params) -> nlohmann::json {
             nlohmann::json result = nlohmann::json::object();
             bool truncated = false;
@@ -3380,14 +3370,6 @@ public:
             return {{"success", false}};
         });
 
-        mb.registerHandler("search.saveSnapshot", [](const nlohmann::json&) -> nlohmann::json {
-            nlohmann::json req;
-            req["action"] = "saveSnapshot";
-            DWORD err = 0;
-            auto res = querySearchService(req.dump(), err);
-            return {{"success", res.has_value()}};
-        });
-
         // 这些处理器要跨进程等待搜索服务或执行潜在阻塞的磁盘/Shell 图标提取。放在
         // WebView2 的 UI 线程上同步执行会让搜索窗口在整个等待期间无法响应键盘
         // 输入。打开文件、定位文件夹、属性窗口和右键菜单等 Shell 操作有前台窗口/
@@ -3411,11 +3393,9 @@ public:
                  "search.recordRun",
                  "search.recordSearch",
                  "search.getDrives",
-                 "search.getFileIcon",
                  "search.batchGetIcons",
                  "search.batchGetProperties",
                  "search.getDbStats",
-                 "search.saveSnapshot",
                  "search.warmup",
                  "search.renamePath",
              }) {

@@ -15,47 +15,38 @@ use std::sync::OnceLock;
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1HwndRenderTarget,
-    ID2D1RenderTarget, D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget, D2D1_FACTORY_OPTIONS,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
     AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HDC,
 };
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
-};
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, HICON, ULW_ALPHA};
+use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
-/// 全局共享无状态 D2D / DWrite / WIC 工厂（按需创建，冷路径可完整释放归还提交内存）
+/// 全局共享无状态 D2D / DWrite 工厂（按需创建，冷路径可完整释放归还提交内存）
 pub struct SharedGraphics {
     pub d2d_factory: ID2D1Factory,
     pub dwrite_factory: IDWriteFactory,
-    #[allow(dead_code)]
-    pub wic_factory: Option<IWICImagingFactory>,
     dc_target: RefCell<Option<ID2D1DCRenderTarget>>,
 }
 
 impl SharedGraphics {
-    /// 真正需要像素绘制时再惰性创建 SharedGraphics，避免常驻或空转重建 D2D/DWrite/WIC
+    /// 真正需要像素绘制时再惰性创建 SharedGraphics，避免常驻或空转重建 D2D/DWrite
     pub fn ensure(slot: &mut Option<SharedGraphics>) -> Option<&SharedGraphics> {
         if slot.is_none() {
             *slot = Self::new().ok();
@@ -71,12 +62,9 @@ impl SharedGraphics {
                     .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory failed: {e}"))?;
-            let wic_factory: Option<IWICImagingFactory> =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
             Ok(Self {
                 d2d_factory,
                 dwrite_factory,
-                wic_factory,
                 dc_target: RefCell::new(None),
             })
         }
@@ -114,44 +102,6 @@ impl SharedGraphics {
 
     pub fn invalidate_dc_target(&self) {
         *self.dc_target.borrow_mut() = None;
-    }
-
-    #[allow(dead_code)]
-    pub fn create_hwnd_target(
-        &self,
-        hwnd: HWND,
-        width_px: u32,
-        height_px: u32,
-        dpi: u32,
-    ) -> Result<ID2D1HwndRenderTarget, String> {
-        let dpi_f = (dpi.max(96)) as f32;
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: dpi_f,
-            dpiY: dpi_f,
-            usage: D2D1_RENDER_TARGET_USAGE_NONE,
-            minLevel: Default::default(),
-        };
-        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-            hwnd,
-            pixelSize: D2D_SIZE_U {
-                width: width_px.max(1),
-                height: height_px.max(1),
-            },
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-        };
-        unsafe {
-            let rt = self
-                .d2d_factory
-                .CreateHwndRenderTarget(&props, &hwnd_props)
-                .map_err(|e| format!("CreateHwndRenderTarget failed: {e}"))?;
-            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            Ok(rt)
-        }
     }
 
     pub fn create_text_format_ex(
@@ -297,61 +247,6 @@ impl SharedGraphics {
     /// 精确测量文本在给定 DirectWrite TextFormat 下的渲染宽度（用于德/俄/法/波/阿语等长文案自适应按钮与胶囊）
     pub fn measure_text_width(&self, text: &str, format: &IDWriteTextFormat) -> Option<f32> {
         measure_dwrite_text_width(&self.dwrite_factory, text, format)
-    }
-
-    /// 创建支持省略号自动截断与局部高亮着色的 DirectWrite TextLayout
-    #[allow(dead_code)]
-    pub fn create_trimmed_text_layout(
-        &self,
-        text: &str,
-        format: &IDWriteTextFormat,
-        max_width: f32,
-        max_height: f32,
-    ) -> Option<IDWriteTextLayout> {
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        unsafe {
-            let layout = self
-                .dwrite_factory
-                .CreateTextLayout(&wide, format, max_width.max(4.0), max_height.max(4.0))
-                .ok()?;
-            if let Ok(ellipsis) = self.dwrite_factory.CreateEllipsisTrimmingSign(format) {
-                let trim = DWRITE_TRIMMING {
-                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                    delimiter: 0,
-                    delimiterCount: 0,
-                };
-                let _ = layout.SetTrimming(&trim, &ellipsis);
-            }
-            Some(layout)
-        }
-    }
-
-    /// 将 Win32 HICON 通过 WIC 转换为预乘 BGRA ID2D1Bitmap（单次转换，绝不泄漏中间对象）
-    #[allow(dead_code)]
-    pub fn hicon_to_d2d_bitmap(
-        &self,
-        rt: &ID2D1RenderTarget,
-        hicon: HICON,
-    ) -> Option<ID2D1Bitmap> {
-        if hicon.is_invalid() {
-            return None;
-        }
-        let wic = self.wic_factory.as_ref()?;
-        unsafe {
-            let wic_bmp = wic.CreateBitmapFromHICON(hicon).ok()?;
-            let converter = wic.CreateFormatConverter().ok()?;
-            converter
-                .Initialize(
-                    &wic_bmp,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )
-                .ok()?;
-            rt.CreateBitmapFromWicBitmap(&converter, None).ok()
-        }
     }
 }
 

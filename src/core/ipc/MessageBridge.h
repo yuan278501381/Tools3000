@@ -97,9 +97,6 @@ public:
     /// 进程内直接调用已注册的处理器
     json invokeHandler(const std::string& method, const json& params = json::object());
 
-    /// 设置事件推送器（由原生 UI 宿主初始化时调用，兼容模式）
-    void setEventPusher(EventPusher pusher);
-
     /// 注册具名事件推送器（支持多个 WebView 窗口同时接收事件）
     void registerEventPusher(const std::string& name, EventPusher pusher);
 

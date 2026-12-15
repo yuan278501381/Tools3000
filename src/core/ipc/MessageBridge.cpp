@@ -1856,10 +1856,6 @@ json MessageBridge::invokeHandler(const std::string& method, const json& params)
     return result;
 }
 
-void MessageBridge::setEventPusher(EventPusher pusher) {
-    registerEventPusher("default", std::move(pusher));
-}
-
 void MessageBridge::registerEventPusher(const std::string& name, EventPusher pusher) {
     std::unique_lock lock(m_mutex);
     if (pusher) {
@@ -2492,7 +2488,6 @@ void MessageBridge::registerBuiltinHandlers() {
              "app.restart",
              "app.restartElevated",
              "app.restartDemoted",
-             "app.trimMemory",
              "app.installUpdate",
              "general.getSettings",
              "general.updateSettings",
@@ -2503,11 +2498,9 @@ void MessageBridge::registerBuiltinHandlers() {
              "config.reset",
              "capture.browseDirectory",
              "window.getOpenWindows",
-             "window.getForegroundInfo",
              "window.startScreenPick",
              "window.cancelScreenPick",
              "picasaViewer.getStatus",
-             "picasaViewer.setEnabled",
              "picasaViewer.updateSettings",
              "picasaViewer.associateAll",
              "picasaViewer.unassociateAll",
@@ -3101,15 +3094,6 @@ void MessageBridge::registerBuiltinHandlers() {
         };
     });
 
-    registerHandler("app.trimMemory", [](const json&) -> json {
-        releasePluginResourcesAndTrim();
-        EventBus::instance().publish(ConfigChangedEvent{"/perf/trimMemoryRequested", "1"});
-        return {{"success", true}};
-    });
-
-    registerRawHostHandler("config.getAll", [](const json&) -> std::string {
-        return ConfigManager::instance().toJsonString(-1);
-    });
     registerHandler("config.get", [](const json& params) -> json {
         std::string key = params.value("key", "");
         if (key.empty() || key.front() != '/') {
@@ -3237,15 +3221,6 @@ void MessageBridge::registerBuiltinHandlers() {
 
     registerHandler("perf.getMetrics", [](const json&) -> json {
         return PerformanceMonitor::instance().getMetrics().toJson();
-    });
-    registerHandler("perf.getHistory", [](const json& params) -> json {
-        int count = std::clamp(params.value("count", 30), 1, 120);
-        auto history = PerformanceMonitor::instance().getHistory(count);
-        json arr = json::array();
-        for (const auto& m : history) {
-            arr.push_back(m.toJson());
-        }
-        return arr;
     });
     registerHandler("perf.trimMemory", [](const json&) -> json {
         const auto before = PerformanceMonitor::instance().sampleNow();
@@ -3399,27 +3374,6 @@ void MessageBridge::registerBuiltinHandlers() {
             return na < nb;
         });
         return hotkeys;
-    });
-    registerHandler("hotkey.check", [](const json& params) -> json {
-        const std::string name = canonicalHotkeyName(params.value("name", ""));
-        const std::string text = params.value("hotkey", "");
-        if (text.empty()) {
-            return {{"conflict", false}, {"conflictType", "none"}, {"conflictWith", ""}};
-        }
-        const auto parsed = HotkeyDef::fromString(text);
-        if (!parsed) {
-            return {
-                {"conflict", true},
-                {"conflictType", "invalid"},
-                {"conflictWith", UiI18n::trUtf8("无效的快捷键格式", "Invalid shortcut format")}
-            };
-        }
-        auto info = HotkeyManager::instance().checkConflict(*parsed, name);
-        return {
-            {"conflict", info.hasConflict},
-            {"conflictType", info.conflictType},
-            {"conflictWith", info.conflictWith}
-        };
     });
     registerHandler("hotkey.rebind", [](const json& params) -> json {
         const std::string name = canonicalHotkeyName(params.value("name", ""));
@@ -4890,28 +4844,6 @@ void MessageBridge::registerBuiltinHandlers() {
         return {{"windows", std::move(arr)}};
     });
 
-    registerHostHandler("window.getForegroundInfo", [](const json&) -> json {
-        HWND hwnd = GetForegroundWindow();
-        if (!hwnd) return {{"success", false}};
-        std::wstring procName;
-        DWORD pid = 0;
-        if (!ScreenWindowPicker::resolveRealWindowProcess(hwnd, procName, pid)) {
-            return {{"success", false}};
-        }
-        if (pid == GetCurrentProcessId() || ScreenWindowPicker::isTools3000SuiteProcess(procName)) {
-            return {{"success", false}, {"isSelfProcess", true}};
-        }
-        std::wstring title = WinUtils::getWindowTitle(hwnd);
-        std::wstring cls = WinUtils::getWindowClassName(hwnd);
-        return {
-            {"success", true},
-            {"title", WinUtils::wstringToUtf8(title)},
-            {"processName", WinUtils::wstringToUtf8(procName)},
-            {"windowClass", WinUtils::wstringToUtf8(cls)},
-            {"pid", pid}
-        };
-    });
-
     registerHostHandler("window.startScreenPick", [](const json& params) -> json {
         uint32_t timeoutMs = 60000;
         if (params.is_object() && params.contains("timeoutMs") && params["timeoutMs"].is_number_unsigned()) {
@@ -4947,22 +4879,6 @@ void MessageBridge::registerBuiltinHandlers() {
 
     registerHostHandler("picasaViewer.getStatus", [](const json&) -> json {
         return buildPicasaViewerStatusJson();
-    });
-
-    registerHostHandler("picasaViewer.setEnabled", [](const json& params) -> json {
-        if (!params.is_object() || !params.contains("enabled") || !params["enabled"].is_boolean()) {
-            return {{"success", false}, {"error", "enabled is required"}};
-        }
-        std::string error;
-        const bool ok = applyPicasaViewerEnabledState(params["enabled"].get<bool>(), error);
-        if (ok) {
-            releasePluginResourcesAndTrim();
-        }
-        return {
-            {"success", ok},
-            {"error", error},
-            {"status", buildPicasaViewerStatusJson()}
-        };
     });
 
     registerHostHandler("picasaViewer.updateSettings", [](const json& params) -> json {

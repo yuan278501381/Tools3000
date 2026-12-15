@@ -7,9 +7,7 @@
 //                          - 记住上次分区、虚拟桌面独立绑定、键盘循环切区与实时预览
 // ─────────────────────────────────────────────────────────────────────────────
 
-use crate::core::config::{
-    parse_hex_color, SnapTriggerMode, WindowKitConfig, ZoneLayout, ZoneLayoutType,
-};
+use crate::core::config::{parse_hex_color, SnapTriggerMode, WindowKitConfig, ZoneLayoutType};
 use crate::core::constants::{
     ANIM_SNAP_OVERLAY_FADE_MS, SNAP_MULTI_ZONE_EDGE_THRESHOLD_PX, SNAP_TOP_EDGE_CANCEL_PX,
     SNAP_TOP_EDGE_TRIGGER_PX, SNAP_UNSNAP_RESTORE_DRAG_PX, SNAP_ZONES_WINDOW_CLASS,
@@ -1184,6 +1182,3 @@ unsafe extern "system" fn snap_overlay_wnd_proc(
 ) -> LRESULT {
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
-
-#[allow(dead_code)]
-fn _keep_layout_type_ref(_: &ZoneLayout) {}

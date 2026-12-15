@@ -1721,16 +1721,6 @@ TEST(DpiUtilsTest, HighDpiSharedMetrics) {
     const SIZE alreadyFits = fitSizeToWorkArea({800, 600}, {0, 0, 1920, 1080}, 24);
     EXPECT_EQ(alreadyFits.cx, 800);
     EXPECT_EQ(alreadyFits.cy, 600);
-
-    const auto radial100 = tools3000::gesture::RadialMenuStyle::metricsForDpi(96);
-    const auto radial150 = tools3000::gesture::RadialMenuStyle::metricsForDpi(144);
-    const auto radial200 = tools3000::gesture::RadialMenuStyle::metricsForDpi(192);
-    EXPECT_TRUE(radial100.windowSize == 400 && radial100.outerRadius == 150 &&
-                radial100.innerRadius == 40);
-    EXPECT_TRUE(radial150.windowSize == 600 && radial150.outerRadius == 225 &&
-                radial150.innerRadius == 60);
-    EXPECT_TRUE(radial200.windowSize == 800 && radial200.outerRadius == 300 &&
-                radial200.innerRadius == 80);
 }
 
 // (check_toolbar_inside_surface 已归位至 test_capture_suite.cpp，解除 Core 单元测试对 OpenCV 头文件的耦合)

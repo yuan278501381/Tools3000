@@ -69,21 +69,9 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 拦截对 Windows Shell / 桌面窗口的关闭请求: hwnd=0x{:X} class={} exe={}",
             "[{}] Intercepting close request for Windows Shell or desktop window: hwnd=0x{:X} class={} exe={}"
         }},
-        {"创建聚光灯独立渲染线程唤醒事件失败", {
-            "[{}] 创建聚光灯独立渲染线程唤醒事件失败",
-            "[{}] Failed to create spotlight independent render thread wake event"
-        }},
-        {"创建聚光灯独立渲染线程就绪事件失败", {
-            "[{}] 创建聚光灯独立渲染线程就绪事件失败",
-            "[{}] Failed to create spotlight independent render thread ready event"
-        }},
         {"聚光灯独立渲染线程或 DirectComposition 硬件上下文初始化失败", {
             "[{}] 聚光灯独立渲染线程或 DirectComposition 硬件上下文初始化失败",
             "[{}] Failed to initialize spotlight render thread or DirectComposition hardware context"
-        }},
-        {"鼠标演示与特效 Overlay 初始化完成 (独立专用渲染线程 + DirectComposition 硬件加速)", {
-            "[{}] 鼠标演示与特效 Overlay 初始化完成 (独立专用渲染线程 + DirectComposition 硬件加速)",
-            "[{}] Spotlight and mouse FX overlay initialized (dedicated render thread + DirectComposition hardware acceleration)"
         }},
         {"SpotlightOverlay: 独立专用渲染管线与硬件上下文已注销", {
             "[{}] SpotlightOverlay: 独立专用渲染管线与硬件上下文已注销",
@@ -93,49 +81,9 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] SpotlightOverlay: 聚光灯已完全隐藏并完成物理内存收缩 (DirectComposition GPU 直通)",
             "[{}] SpotlightOverlay: Spotlight fully hidden and physical memory trimmed (DirectComposition GPU direct)"
         }},
-        {"SpotlightOverlay 独立渲染线程未能成功建窗或绑定合成器", {
-            "[{}] SpotlightOverlay 独立渲染线程未能成功建窗或绑定合成器",
-            "[{}] SpotlightOverlay independent render thread failed to create window or bind compositor"
-        }},
-        {"SpotlightOverlay: D3D11CreateDevice 失败: hr=0x{:X}", {
-            "[{}] SpotlightOverlay: D3D11CreateDevice 失败: hr=0x{:X}",
-            "[{}] SpotlightOverlay: D3D11CreateDevice failed: hr=0x{:X}"
-        }},
         {"EventBus: 取消订阅超时，可能存在未完成的在途调用, id={}", {
             "[{}] EventBus: 取消订阅超时，可能存在未完成的在途调用, id={}",
             "[{}] EventBus: Retire subscription timeout, pending calls remaining, id={}"
-        }},
-        {"SpotlightOverlay: D2D1CreateFactory 失败: hr=0x{:X}", {
-            "[{}] SpotlightOverlay: D2D1CreateFactory 失败: hr=0x{:X}",
-            "[{}] SpotlightOverlay: D2D1CreateFactory failed: hr=0x{:X}"
-        }},
-        {"SpotlightOverlay: DCompositionCreateDevice 失败: hr=0x{:X}", {
-            "[{}] SpotlightOverlay: DCompositionCreateDevice 失败: hr=0x{:X}",
-            "[{}] SpotlightOverlay: DCompositionCreateDevice failed: hr=0x{:X}"
-        }},
-        {"SpotlightOverlay: DirectComposition 挂载视觉树失败", {
-            "[{}] SpotlightOverlay: DirectComposition 挂载视觉树失败",
-            "[{}] SpotlightOverlay: DirectComposition visual tree attach failed"
-        }},
-        {"SpotlightOverlay: DirectComposition 硬件加速合成引擎就绪", {
-            "[{}] SpotlightOverlay: DirectComposition 硬件加速合成引擎就绪",
-            "[{}] SpotlightOverlay: DirectComposition hardware acceleration composition engine ready"
-        }},
-        {"SpotlightOverlay: DirectComposition CreateSurface 失败: hr=0x{:X}", {
-            "[{}] SpotlightOverlay: DirectComposition CreateSurface 失败: hr=0x{:X}",
-            "[{}] SpotlightOverlay: DirectComposition CreateSurface failed: hr=0x{:X}"
-        }},
-        {"SpotlightOverlay: DirectComposition BeginDraw 失败: hr=0x{:X}", {
-            "[{}] SpotlightOverlay: DirectComposition BeginDraw 失败: hr=0x{:X}",
-            "[{}] SpotlightOverlay: DirectComposition BeginDraw failed: hr=0x{:X}"
-        }},
-        {"SpotlightOverlay: 覆盖层组件及硬件渲染上下文已注销", {
-            "[{}] SpotlightOverlay: 覆盖层组件及硬件渲染上下文已注销",
-            "[{}] SpotlightOverlay: Overlay component and hardware render context uninitialized"
-        }},
-        {"SpotlightOverlay: 聚光灯已完全隐藏并完成物理内存收缩", {
-            "[{}] SpotlightOverlay: 聚光灯已完全隐藏并完成物理内存收缩",
-            "[{}] SpotlightOverlay: Spotlight fully hidden and physical memory trimmed"
         }},
         {"鼠标演示与特效 Overlay 初始化完成 (基于通用 MouseFeedbackOverlayBase 硬件加速管线)", {
             "[{}] 鼠标演示与特效 Overlay 初始化完成 (基于通用 MouseFeedbackOverlayBase 硬件加速管线)",
@@ -153,57 +101,13 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] SpotlightOverlay: 聚光灯下点击鼠标退出 (button={})",
             "[{}] SpotlightOverlay: Mouse clicked to dismiss spotlight (button={})"
         }},
-        {"ShellContextMenuService: QueryContextMenu 返回 hr=0x{:08X}, itemsCount={}", {
-            "[{}] ShellContextMenuService: QueryContextMenu 返回 hr=0x{:08X}, itemsCount={}",
-            "[{}] ShellContextMenuService: QueryContextMenu returned hr=0x{:08X}, itemsCount={}"
-        }},
-        {"ShellContextMenuService: 检测到第三方 Shell 扩展执行超时 (500ms 熔断)，自动触发原生自愈降级菜单！", {
-            "[{}] ShellContextMenuService: 检测到第三方 Shell 扩展执行超时 (500ms 熔断)，自动触发原生自愈降级菜单！",
-            "[{}] ShellContextMenuService: Detected third-party shell extension timeout (500ms circuit breaker), activating fallback menu!"
-        }},
         {"ShellContextMenuService: 即将弹出原生菜单, path={}, x={}, y={}, isFallback={}", {
             "[{}] ShellContextMenuService: 即将弹出原生菜单, path={}, x={}, y={}, isFallback={}",
             "[{}] ShellContextMenuService: About to pop context menu, path={}, x={}, y={}, isFallback={}"
         }},
-        {"ShellContextMenuService: [Build __TIMESTAMP__] 即将调用 QueryContextMenu, flags=0x{:08X}...", {
-            "[{}] ShellContextMenuService: [Build __TIMESTAMP__] 即将调用 QueryContextMenu, flags=0x{:08X}...",
-            "[{}] ShellContextMenuService: [Build __TIMESTAMP__] About to call QueryContextMenu, flags=0x{:08X}..."
-        }},
-        {"ShellContextMenuService: 即将调用 QueryContextMenu...", {
-            "[{}] ShellContextMenuService: 即将调用 QueryContextMenu...",
-            "[{}] ShellContextMenuService: About to call QueryContextMenu..."
-        }},
-        {"ShellContextMenuService: 尝试直接从 Desktop IShellFolder 绑定绝对 PIDL 上下文菜单...", {
-            "[{}] ShellContextMenuService: 尝试直接从 Desktop IShellFolder 绑定绝对 PIDL 上下文菜单...",
-            "[{}] ShellContextMenuService: Attempting to bind absolute PIDL context menu directly from Desktop IShellFolder..."
-        }},
-        {"ShellContextMenuService: 尝试直接从文件夹自身视图绑定上下文菜单...", {
-            "[{}] ShellContextMenuService: 尝试直接从文件夹自身视图绑定上下文菜单...",
-            "[{}] ShellContextMenuService: Attempting to bind context menu directly from folder view..."
-        }},
-        {"ShellContextMenuService: 无法获取目标对象右键菜单 (文件或文件夹), path={}", {
-            "[{}] ShellContextMenuService: 无法获取目标对象右键菜单 (文件或文件夹), path={}",
-            "[{}] ShellContextMenuService: Failed to get context menu for target (file or folder), path={}"
-        }},
         {"ShellContextMenuService: 开始解析路径 PIDL, path={}", {
             "[{}] ShellContextMenuService: 开始解析路径 PIDL, path={}",
             "[{}] ShellContextMenuService: Start parsing path PIDL, path={}"
-        }},
-        {"ShellContextMenuService: 无法将路径解析为 PIDL, path={}", {
-            "[{}] ShellContextMenuService: 无法将路径解析为 PIDL, path={}",
-            "[{}] ShellContextMenuService: Failed to parse path to PIDL, path={}"
-        }},
-        {"ShellContextMenuService: 开始解析路径 PIDL, path={}", {
-            "[{}] ShellContextMenuService: 开始解析路径 PIDL, path={}",
-            "[{}] ShellContextMenuService: Starting PIDL resolution for path, path={}"
-        }},
-        {"ShellContextMenuService: QueryContextMenu 返回 hr=0x{:08X}, itemsCount={}", {
-            "[{}] ShellContextMenuService: QueryContextMenu 返回 hr=0x{:08X}, itemsCount={}",
-            "[{}] ShellContextMenuService: QueryContextMenu returned hr=0x{:08X}, itemsCount={}"
-        }},
-        {"ShellContextMenuService: 即将弹出原生菜单, path={}, x={}, y={}, isFallback={}", {
-            "[{}] ShellContextMenuService: 即将弹出原生菜单, path={}, x={}, y={}, isFallback={}",
-            "[{}] ShellContextMenuService: About to show native shell menu, path={}, x={}, y={}, isFallback={}"
         }},
         {"ShellContextMenuService: 原生菜单已关闭, command={}", {
             "[{}] ShellContextMenuService: 原生菜单已关闭, command={}",
@@ -212,34 +116,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"ShellContextMenuService: 捕获第三方 Shell 扩展异常，已安全隔离防御", {
             "[{}] ShellContextMenuService: 捕获第三方 Shell 扩展异常，已安全隔离防御",
             "[{}] ShellContextMenuService: Caught 3rd-party shell extension exception, safely isolated"
-        }},
-        {"ShellContextMenuService: 检测到第三方 Shell 扩展执行超时 (300ms 熔断)，自动触发原生自愈降级菜单！", {
-            "[{}] ShellContextMenuService: 检测到第三方 Shell 扩展执行超时 (300ms 熔断)，自动触发原生自愈降级菜单！",
-            "[{}] ShellContextMenuService: 3rd-party shell extension timed out (300ms circuit breaker), auto-fallback to self-healing menu!"
-        }},
-        {"鼠标钩子执行耗时过长(当前耗时 {} ms), 触发安全熔断机制, 将暂停工作 {} ms 以保护系统响应", {
-            "[{}] 鼠标钩子执行耗时过长(当前耗时 {} ms), 触发安全熔断机制, 将暂停工作 {} ms 以保护系统响应",
-            "[{}] Mouse hook execution took too long ({} ms), triggering circuit breaker, pausing for {} ms to protect system responsiveness"
-        }},
-        {"SearchPlugin: 收到 showShellContextMenu 请求, filepath={}", {
-            "[{}] SearchPlugin: 收到 showShellContextMenu 请求, filepath={}",
-            "[{}] SearchPlugin: Received showShellContextMenu request, filepath={}"
-        }},
-        {"SearchPlugin: showShellContextMenu 调度结果 started={}", {
-            "[{}] SearchPlugin: showShellContextMenu 调度结果 started={}",
-            "[{}] SearchPlugin: showShellContextMenu dispatch result started={}"
-        }},
-        {"Tools3000 实时调试控制台已激活 (Debug Mode)", {
-            "[{}] Tools3000 实时调试控制台已激活 (Debug Mode)",
-            "[{}] Tools3000 Live Debug Console Activated (Debug Mode)"
-        }},
-        {"前台窗口为 Tools3000 自身界面，放行按键不触发手势", {
-            "[{}] 前台窗口为 Tools3000 自身界面，放行按键不触发手势",
-            "[{}] Foreground window is Tools3000 internal UI, pass-through button without gesture"
-        }},
-        {"光标所在窗口为 Tools3000 自身界面，放行按键不触发手势", {
-            "[{}] 光标所在窗口为 Tools3000 自身界面，放行按键不触发手势",
-            "[{}] Window under cursor is Tools3000 internal UI, pass-through button without gesture"
         }},
         {"DXGI 捕获不可用，回退 GDI: {}", {
             "[{}] DXGI 捕获不可用，回退 GDI: {}",
@@ -393,10 +269,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 标注引擎: 渲染水印 text='{}' opacity={:.2f} angle={:.1f} spacing={}",
             "[{}] Annotation engine: render watermark text='{}' opacity={:.2f} angle={:.1f} spacing={}"
         }},
-        {"标注引擎: 渲染智能消除 radius={}", {
-            "[{}] 标注引擎: 渲染智能消除 radius={}",
-            "[{}] Annotation engine: render smart inpaint radius={}"
-        }},
         {"贴图窗口创建失败", {
             "[{}] 贴图窗口创建失败",
             "[{}] Failed to create pin window"
@@ -432,14 +304,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"贴图鼠标穿透: {}", {
             "[{}] 贴图鼠标穿透: {}",
             "[{}] Pin click-through: {}"
-        }},
-        {"贴图保存对话框创建失败: hr=0x{:08X}", {
-            "[{}] 贴图保存对话框创建失败: hr=0x{:08X}",
-            "[{}] Pin save dialog creation failed: hr=0x{:08X}"
-        }},
-        {"贴图保存对话框失败: hr=0x{:08X}", {
-            "[{}] 贴图保存对话框失败: hr=0x{:08X}",
-            "[{}] Pin save dialog failed: hr=0x{:08X}"
         }},
         {"贴图已保存: {}", {
             "[{}] 贴图已保存: {}",
@@ -496,14 +360,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"录制指示器已隐藏", {
             "[{}] 录制指示器已隐藏",
             "[{}] operation"
-        }},
-        {"当前 Windows 版本无法从捕获中排除录制悬浮条: error={}", {
-            "[{}] 当前 Windows 版本无法从捕获中排除录制悬浮条: error={}",
-            "[{}] operation Windows operation: error={}"
-        }},
-        {"无法从屏幕录制中排除呼吸发光线框: error={}", {
-            "[{}] 无法从屏幕录制中排除呼吸发光线框: error={}",
-            "[{}] Failed to exclude breathing border frame from screen recording: error={}"
         }},
         {"截图完成: {}x{}", {
             "[{}] 截图完成: {}x{}",
@@ -596,14 +452,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"BitBlt 失败, error={}", {
             "[{}] BitBlt 失败, error={}",
             "[{}] BitBlt failed , error={}"
-        }},
-        {"无法打开剪贴板, error={}", {
-            "[{}] 无法打开剪贴板, error={}",
-            "[{}] Failed to open clipboard, error={}"
-        }},
-        {"无法打开文件: {}", {
-            "[{}] 无法打开文件: {}",
-            "[{}] Failed to open file: {}"
         }},
         {"保存截图失败: {}", {
             "[{}] 保存截图失败: {}",
@@ -833,29 +681,9 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 长截图帧捕获失败: backend={}, error={}",
             "[{}] Scroll capture frame grab failed: backend={}, error={}"
         }},
-        {"拼接帧 {}/{}: offset={}, 结果高度={}", {
-            "[{}] 拼接帧 {}/{}: offset={}, 结果高度={}",
-            "[{}] operation {}/{}: offset={}, operation={}"
-        }},
-        {"缩小模板匹配置信度过低: {:.3f}", {
-            "[{}] 缩小模板匹配置信度过低: {:.3f}",
-            "[{}] Scaled template match confidence too low: {:.3f}"
-        }},
-        {"模板匹配置信度过低: {:.3f}", {
-            "[{}] 模板匹配置信度过低: {:.3f}",
-            "[{}] Template match confidence too low: {:.3f}"
-        }},
         {"模板匹配: confidence={:.3f}, offset={}", {
             "[{}] 模板匹配: confidence={:.3f}, offset={}",
             "[{}] Template match: confidence={:.3f}, offset={}"
-        }},
-        {"当前 Windows 版本无法从捕获中排除长截图预览: error={}", {
-            "[{}] 当前 Windows 版本无法从捕获中排除长截图预览: error={}",
-            "[{}] operation Windows operation: error={}"
-        }},
-        {"无法从录屏中排除快捷键提示层: error={}", {
-            "[{}] 无法从录屏中排除快捷键提示层: error={}",
-            "[{}] Failed to exclude shortcut hint overlay from recording: error={}"
         }},
         {"无法创建配置目录: path={}, error={}", {
             "[{}] 无法创建配置目录: path={}, error={}",
@@ -948,10 +776,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"配置变更回调执行异常: callbackId={}, error={}", {
             "[{}] 配置变更回调执行异常: callbackId={}, error={}",
             "[{}] Config change callback exception: callbackId={}, error={}"
-        }},
-        {"无法打开配置导出临时文件: {}", {
-            "[{}] 无法打开配置导出临时文件: {}",
-            "[{}] Failed to open config export temp file: {}"
         }},
         {"配置已导出到: {}", {
             "[{}] 配置已导出到: {}",
@@ -1077,10 +901,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 注册快捷键失败: name={}, def={}, error={}",
             "[{}] Failed to register hotkey: name={}, def={}, error={}"
         }},
-        {"快捷键 {} 已被其他程序占用", {
-            "[{}] 快捷键 {} 已被其他程序占用",
-            "[{}] operation {} operation"
-        }},
         {"注册快捷键成功: name={}, def={}, id={}", {
             "[{}] 注册快捷键成功: name={}, def={}, id={}",
             "[{}] Hotkey registered successfully: name={}, def={}, id={}"
@@ -1096,10 +916,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"尝试重绑定不存在的快捷键: name={}", {
             "[{}] 尝试重绑定不存在的快捷键: name={}",
             "[{}] operation: name={}"
-        }},
-        {"快捷键重绑定成功（会话外不占用）: name={}, {} → {}", {
-            "[{}] 快捷键重绑定成功（会话外不占用）: name={}, {} → {}",
-            "[{}] operationsucceeded （operation）: name={}, {} → {}"
         }},
         {"重绑定快捷键失败: name={}, newDef={}", {
             "[{}] 重绑定快捷键失败: name={}, newDef={}",
@@ -1145,18 +961,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] KeyboardHook 发生未知异常",
             "[{}] KeyboardHook operationexception"
         }},
-        {"安装全局核心鼠标钩子失败, error={}", {
-            "[{}] 安装全局核心鼠标钩子失败, error={}",
-            "[{}] operationfailed , error={}"
-        }},
-        {"全局核心鼠标钩子安装成功", {
-            "[{}] 全局核心鼠标钩子安装成功",
-            "[{}] Global mouse hook installed successfully"
-        }},
-        {"全局核心鼠标钩子已卸载", {
-            "[{}] 全局核心鼠标钩子已卸载",
-            "[{}] operation"
-        }},
         {"MouseHook 活动事件分发异常: {}", {
             "[{}] MouseHook 活动事件分发异常: {}",
             "[{}] MouseHook operationexception : {}"
@@ -1196,14 +1000,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"IPC 处理器未知异常: id={}", {
             "[{}] IPC 处理器未知异常: id={}",
             "[{}] IPC operationexception : id={}"
-        }},
-        {"异步 IPC 响应回调异常: {}", {
-            "[{}] 异步 IPC 响应回调异常: {}",
-            "[{}] operation IPC operationexception : {}"
-        }},
-        {"异步 IPC 响应回调未知异常", {
-            "[{}] 异步 IPC 响应回调未知异常",
-            "[{}] operation IPC operationexception"
         }},
         {"异步 IPC 线程池已启动: threads={}", {
             "[{}] 异步 IPC 线程池已启动: threads={}",
@@ -1256,14 +1052,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"日志系统正在关闭...", {
             "[{}] 日志系统正在关闭...",
             "[{}] Logging system is shutting down..."
-        }},
-        {"截图完成, 尺寸={}x{}", {
-            "[{}] 截图完成, 尺寸={}x{}",
-            "[{}] operationcompleted , operation={}x{}"
-        }},
-        {"钩子安装失败, errorCode={}", {
-            "[{}] 钩子安装失败, errorCode={}",
-            "[{}] Hook installation failed, errorCode={}"
         }},
         {"[Lua] keyboard.sendKeys 无法解析主键: {}", {
             "[{}] [Lua] keyboard.sendKeys 无法解析主键: {}",
@@ -1477,10 +1265,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 更新检查完成: {}",
             "[{}] Update check completed: {}"
         }},
-        {"ShellContextMenuService: 捕获第三方 Shell 扩展异常，已安全隔离防御", {
-            "[{}] ShellContextMenuService: 捕获第三方 Shell 扩展异常，已安全隔离防御",
-            "[{}] ShellContextMenuService: operation Shell operationexception ，operation"
-        }},
         {"DialogEngine: 生命周期 WinEvent 钩子注册失败, error={}", {
             "[{}] DialogEngine: 生命周期 WinEvent 钩子注册失败, error={}",
             "[{}] DialogEngine: operation WinEvent operationfailed , error={}"
@@ -1488,14 +1272,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"DialogEngine: 前台窗口钩子注册失败, error={}", {
             "[{}] DialogEngine: 前台窗口钩子注册失败, error={}",
             "[{}] DialogEngine: operationwindow operationfailed , error={}"
-        }},
-        {"DialogEngine: 位置钩子注册失败, error={}", {
-            "[{}] DialogEngine: 位置钩子注册失败, error={}",
-            "[{}] DialogEngine: operationfailed , error={}"
-        }},
-        {"DialogEngine: 按钮调用钩子注册失败, error={}", {
-            "[{}] DialogEngine: 按钮调用钩子注册失败, error={}",
-            "[{}] DialogEngine: operationfailed , error={}"
         }},
         {"DialogEngine: WinEvent 线程就绪, tid={}", {
             "[{}] DialogEngine: WinEvent 线程就绪, tid={}",
@@ -1521,21 +1297,9 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 停止文件对话框增强引擎",
             "[{}] stopped file operation"
         }},
-        {"DialogEngine: 收到候选对话框 SHOW, hwnd=0x{:X}, pid={}", {
-            "[{}] DialogEngine: 收到候选对话框 SHOW, hwnd=0x{:X}, pid={}",
-            "[{}] DialogEngine: operation SHOW, hwnd=0x{:X}, pid={}"
-        }},
-        {"DialogEngine: 对话框动作, hwnd=0x{:X}, action={}", {
-            "[{}] DialogEngine: 对话框动作, hwnd=0x{:X}, action={}",
-            "[{}] DialogEngine: operation, hwnd=0x{:X}, action={}"
-        }},
         {"DialogEngine: 候选窗口不是文件对话框, hwnd=0x{:X}", {
             "[{}] DialogEngine: 候选窗口不是文件对话框, hwnd=0x{:X}",
             "[{}] DialogEngine: operationwindow operationfile operation, hwnd=0x{:X}"
-        }},
-        {"DialogEngine: 文件对话框会话已建立, hwnd=0x{:X}, pid={}, exe={}", {
-            "[{}] DialogEngine: 文件对话框会话已建立, hwnd=0x{:X}, pid={}, exe={}",
-            "[{}] DialogEngine: File dialog session established, hwnd=0x{:X}, pid={}, exe={}"
         }},
         {"DialogEngine: 文件对话框会话已建立, hwnd=0x{:X}, pid={}, exe={}, initial={}, restore={}", {
             "[{}] DialogEngine: 文件对话框会话已建立, hwnd=0x{:X}, pid={}, exe={}, initial={}, restore={}",
@@ -1552,58 +1316,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"DialogEngine: 对话框关闭但未提交记忆, exe={}, cancelled={}, confirmed={}, selectionChanged={}", {
             "[{}] DialogEngine: 对话框关闭但未提交记忆, exe={}, cancelled={}, confirmed={}, selectionChanged={}",
             "[{}] DialogEngine: operation, exe={}, cancelled={}, confirmed={}, selectionChanged={}"
-        }},
-        {"UIA: 地址栏回车后对话框意外关闭", {
-            "[{}] UIA: 地址栏回车后对话框意外关闭",
-            "[{}] UIA: operation"
-        }},
-        {"UIA: {} 已向地址栏安全提交导航: {}", {
-            "[{}] UIA: {} 已向地址栏安全提交导航: {}",
-            "[{}] UIA: {} operation: {}"
-        }},
-        {"UIA: IUIAutomation 接口不可用", {
-            "[{}] UIA: IUIAutomation 接口不可用",
-            "[{}] UIA: IUIAutomation operation"
-        }},
-        {"UIA: {} 候选未通过地址栏硬校验 id={}, belongs={}, upper={}, ", {
-            "[{}] UIA: {} 候选未通过地址栏硬校验 id={}, belongs={}, upper={}, ",
-            "[{}] UIA: {} operation id={}, belongs={}, upper={},"
-        }},
-        {"UIA: 地址栏 ValuePattern::SetValue 失败 hr=0x{:X}", {
-            "[{}] UIA: 地址栏 ValuePattern::SetValue 失败 hr=0x{:X}",
-            "[{}] UIA: operation ValuePattern::SetValue failed hr=0x{:X}"
-        }},
-        {"UIA: {} 未能发送到目标对话框", {
-            "[{}] UIA: {} 未能发送到目标对话框",
-            "[{}] UIA: {} operation"
-        }},
-        {"UIA: 所有地址栏激活方式均未通过安全校验，本次不导航", {
-            "[{}] UIA: 所有地址栏激活方式均未通过安全校验，本次不导航",
-            "[{}] UIA: operation，operation"
-        }},
-        {"拒绝导航到不存在或非目录路径: {}", {
-            "[{}] 拒绝导航到不存在或非目录路径: {}",
-            "[{}] operationdirectory operation: {}"
-        }},
-        {"执行文件对话框导航: hwnd=0x{:X}, type={}, targetPath={}", {
-            "[{}] 执行文件对话框导航: hwnd=0x{:X}, type={}, targetPath={}",
-            "[{}] operationfile operation: hwnd=0x{:X}, type={}, targetPath={}"
-        }},
-        {"UIA: Modern 对话框导航失败，目标路径={}", {
-            "[{}] UIA: Modern 对话框导航失败，目标路径={}",
-            "[{}] UIA: Modern operationfailed ，operation={}"
-        }},
-        {"Legacy: 未找到底部输入控件, hwnd=0x{:X}", {
-            "[{}] Legacy: 未找到底部输入控件, hwnd=0x{:X}",
-            "[{}] Legacy: operation, hwnd=0x{:X}"
-        }},
-        {"Legacy 导航导致对话框意外关闭，已停止后续操作: {}", {
-            "[{}] Legacy 导航导致对话框意外关闭，已停止后续操作: {}",
-            "[{}] Legacy operation，stopped operation: {}"
-        }},
-        {"Legacy: 已提交目录导航并恢复底部输入内容: {}", {
-            "[{}] Legacy: 已提交目录导航并恢复底部输入内容: {}",
-            "[{}] Legacy: operationdirectory operationresumed operation: {}"
         }},
         {"创建 DialogRibbonOverlay 窗口失败", {
             "[{}] 创建 DialogRibbonOverlay 窗口失败",
@@ -1801,18 +1513,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 触发键按下: trigger={}, pos=({},{}), hwnd=0x{:X}",
             "[{}] Trigger key down: trigger={}, pos=({},{}), hwnd=0x{:X}"
         }},
-        {"前台窗口处于全屏独占，手势引擎自动放行: hwnd=0x{:X} class={}", {
-            "[{}] 前台窗口处于全屏独占，手势引擎自动放行: hwnd=0x{:X} class={}",
-            "[{}] operationwindow operation，operation: hwnd=0x{:X} class={}"
-        }},
-        {"全屏但是生产力窗口，继续手势: hwnd=0x{:X} class={}", {
-            "[{}] 全屏但是生产力窗口，继续手势: hwnd=0x{:X} class={}",
-            "[{}] operationwindow ，operation: hwnd=0x{:X} class={}"
-        }},
-        {"窗口在手势黑名单, 不拦截: process='{}', class='{}'", {
-            "[{}] 窗口在手势黑名单, 不拦截: process='{}', class='{}'",
-            "[{}] Window in gesture blacklist, skipping: process='{}', class='{}'"
-        }},
         {"GestureEngine 发生未捕获异常: {}", {
             "[{}] GestureEngine 发生未捕获异常: {}",
             "[{}] GestureEngine operationexception : {}"
@@ -1821,17 +1521,9 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] GestureEngine 发生未知异常",
             "[{}] GestureEngine operationexception"
         }},
-        {"手势追踪开始: pos=({},{}) hwnd=0x{:X} class={} compositorSurface={}", {
-            "[{}] 手势追踪开始: pos=({},{}) hwnd=0x{:X} class={} compositorSurface={}",
-            "[{}] operationstarting : pos=({},{}) hwnd=0x{:X} class={} compositorSurface={}"
-        }},
         {"手势追踪开始: pos=({},{}), modifiers=0x{:02X}, edgeZone={}, trailVisible={}", {
             "[{}] 手势追踪开始: pos=({},{}), modifiers=0x{:02X}, edgeZone={}, trailVisible={}",
             "[{}] operationstarting : pos=({},{}), modifiers=0x{:02X}, edgeZone={}, trailVisible={}"
-        }},
-        {"手势绘制超过 10 秒后松手结束 ({}ms)，红底调侃淡出", {
-            "[{}] 手势绘制超过 10 秒后松手结束 ({}ms)，红底调侃淡出",
-            "[{}] operation 10 operation ({}ms)，operation"
         }},
         {"手势追踪结束: 轨迹太短，还原为普通点击", {
             "[{}] 手势追踪结束: 轨迹太短，还原为普通点击",
@@ -1876,14 +1568,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"未找到手势映射: fullCode={}, bareCode={}", {
             "[{}] 未找到手势映射: fullCode={}, bareCode={}",
             "[{}] Gesture mapping not found: fullCode={}, bareCode={}"
-        }},
-        {"检测到手势物理按键已松开但抬起事件丢失，自动恢复状态机: triggerVk=0x{:X}", {
-            "[{}] 检测到手势物理按键已松开但抬起事件丢失，自动恢复状态机: triggerVk=0x{:X}",
-            "[{}] Detected physical gesture trigger button released but UP event lost, auto-recovering state machine: triggerVk=0x{:X}"
-        }},
-        {"滚轮切换虚拟桌面节流中 (间隔 {}ms < 120ms)，抑制过频切换", {
-            "[{}] 滚轮切换虚拟桌面节流中 (间隔 {}ms < 120ms)，抑制过频切换",
-            "[{}] Wheel virtual desktop switch throttled (interval {}ms < 120ms), suppressing excessive switching"
         }},
         {"手势动作队列已满，丢弃最旧动作", {
             "[{}] 手势动作队列已满，丢弃最旧动作",
@@ -1977,10 +1661,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 手势识别完成: code={}, arrows={}, 点数={}, 总距离={:.1f}px",
             "[{}] operationcompleted : code={}, arrows={}, operation={}, operation={:.1f}px"
         }},
-        {"创建手势轨迹覆盖层窗口失败", {
-            "[{}] 创建手势轨迹覆盖层窗口失败",
-            "[{}] create operationwindow failed"
-        }},
         {"手势轨迹覆盖层初始化成功 (专用异步渲染管线已启动)", {
             "[{}] 手势轨迹覆盖层初始化成功 (专用异步渲染管线已启动)",
             "[{}] Gesture trail overlay initialized (Dedicated async render pipeline started)"
@@ -2005,24 +1685,12 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 创建手势轨迹窗口失败",
             "[{}] create operationwindow failed"
         }},
-        {"创建手势结果卡片窗口失败，轨迹仍可绘制", {
-            "[{}] 创建手势结果卡片窗口失败，轨迹仍可绘制",
-            "[{}] create operationwindow failed ，operation"
-        }},
         {"手势覆盖层初始化完成 (原生分层窗口硬件合成加速管线已就绪)", {
             "[{}] 手势覆盖层初始化完成 (原生分层窗口硬件合成加速管线已就绪)",
             "[{}] Gesture overlay initialized (Native layered window hardware compositing pipeline ready)"
         }},
         {"手势轨迹 Direct2D 帧提交失败", {
             "[{}] 手势轨迹 Direct2D 帧提交失败",
-            "[{}] operation Direct2D operationfailed"
-        }},
-        {"手势轨迹已提交: points={}, {}x{}", {
-            "[{}] 手势轨迹已提交: points={}, {}x{}",
-            "[{}] operation: points={}, {}x{}"
-        }},
-        {"手势结果卡片 Direct2D 帧提交失败", {
-            "[{}] 手势结果卡片 Direct2D 帧提交失败",
             "[{}] operation Direct2D operationfailed"
         }},
         {"HotCornerEngine: 屏幕触发角引擎已启动", {
@@ -2045,61 +1713,13 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] HotCornerEngine: 忽略无效动作 '{}': {}",
             "[{}] HotCornerEngine: operation '{}': {}"
         }},
-        {"鼠标钩子已安装, 跳过重复安装", {
-            "[{}] 鼠标钩子已安装, 跳过重复安装",
-            "[{}] Mouse hook already installed, skipping duplicate installation"
-        }},
-        {"安装鼠标钩子失败, error={}", {
-            "[{}] 安装鼠标钩子失败, error={}",
-            "[{}] operationfailed , error={}"
-        }},
-        {"低级鼠标钩子已安装", {
-            "[{}] 低级鼠标钩子已安装",
-            "[{}] Low-level mouse hook installed"
-        }},
-        {"低级鼠标钩子已卸载", {
-            "[{}] 低级鼠标钩子已卸载",
-            "[{}] operation"
-        }},
-        {"鼠标钩子暂停状态: paused={}", {
-            "[{}] 鼠标钩子暂停状态: paused={}",
-            "[{}] Mouse hook paused state: paused={}"
-        }},
         {"鼠标手势触发模式已更新: mode={}", {
             "[{}] 鼠标手势触发模式已更新: mode={}",
             "[{}] Mouse gesture trigger mode updated: mode={}"
         }},
-        {"鼠标钩子熔断冷却期满，自动尝试恢复工作状态", {
-            "[{}] 鼠标钩子熔断冷却期满，自动尝试恢复工作状态",
-            "[{}] Mouse hook breaker cooldown elapsed, restoring active state"
-        }},
-        {"MouseHook 发生未捕获异常: {}", {
-            "[{}] MouseHook 发生未捕获异常: {}",
-            "[{}] MouseHook operationexception : {}"
-        }},
-        {"MouseHook 发生未知异常", {
-            "[{}] MouseHook 发生未知异常",
-            "[{}] MouseHook operationexception"
-        }},
-        {"鼠标钩子回调执行耗时过长: {} ms ({} us) type={}", {
-            "[{}] 鼠标钩子回调执行耗时过长: {} ms ({} us) type={}",
-            "[{}] Mouse hook callback execution exceeded budget: {} ms ({} us) type={}"
-        }},
-        {"【熔断告警】鼠标钩子回调耗时 {} ms (阈值 {} ms)，触发全局熔断机制保护系统！", {
-            "[{}] 【熔断告警】鼠标钩子回调耗时 {} ms (阈值 {} ms)，触发全局熔断机制保护系统！",
-            "[{}] 【operation】operation {} ms (operation {} ms)，operation！"
-        }},
-        {"鼠标钩子熔断复位回调异常", {
-            "[{}] 鼠标钩子熔断复位回调异常",
-            "[{}] Mouse hook breaker reset callback exception"
-        }},
         {"GesturePlugin: 初始化手势引擎", {
             "[{}] GesturePlugin: 初始化手势引擎",
             "[{}] GesturePlugin: initialize operation"
-        }},
-        {"GesturePlugin: 内置命令触发轮盘菜单", {
-            "[{}] GesturePlugin: 内置命令触发轮盘菜单",
-            "[{}] GesturePlugin: operation"
         }},
         {"IPC: hotcorner.getSettings 查询触发角配置", {
             "[{}] IPC: hotcorner.getSettings 查询触发角配置",
@@ -2109,30 +1729,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] IPC: hotcorner.updateSettings 更新触发角配置",
             "[{}] IPC: hotcorner.updateSettings operationconfig"
         }},
-        {"IPC: radialmenu.getItems 查询轮盘菜单项", {
-            "[{}] IPC: radialmenu.getItems 查询轮盘菜单项",
-            "[{}] IPC: radialmenu.getItems operation"
-        }},
-        {"IPC: radialmenu.updateItems 更新轮盘菜单项", {
-            "[{}] IPC: radialmenu.updateItems 更新轮盘菜单项",
-            "[{}] IPC: radialmenu.updateItems operation"
-        }},
-        {"radialmenu.updateItems: 缺少 items 数组参数", {
-            "[{}] radialmenu.updateItems: 缺少 items 数组参数",
-            "[{}] radialmenu.updateItems: operation items operation"
-        }},
-        {"radialmenu.updateItems: 已更新 {} 个菜单项", {
-            "[{}] radialmenu.updateItems: 已更新 {} 个菜单项",
-            "[{}] radialmenu.updateItems: operation {} operation"
-        }},
-        {"GesturePlugin: 从配置加载 {} 个轮盘菜单项", {
-            "[{}] GesturePlugin: 从配置加载 {} 个轮盘菜单项",
-            "[{}] GesturePlugin: operationconfig operation {} operation"
-        }},
-        {"GesturePlugin: 使用默认轮盘菜单项, 数量={}", {
-            "[{}] GesturePlugin: 使用默认轮盘菜单项, 数量={}",
-            "[{}] GesturePlugin: using default pie menu items, count={}"
-        }},
         {"GesturePlugin: 手势引擎启动失败", {
             "[{}] GesturePlugin: 手势引擎启动失败",
             "[{}] GesturePlugin: operationfailed"
@@ -2140,14 +1736,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"GesturePlugin: 卸载手势引擎", {
             "[{}] GesturePlugin: 卸载手势引擎",
             "[{}] GesturePlugin: operation"
-        }},
-        {"手势轮盘高 DPI 渲染资源创建失败", {
-            "[{}] 手势轮盘高 DPI 渲染资源创建失败",
-            "[{}] operation DPI operationcreate failed"
-        }},
-        {"RadialMenu: 忽略未知命令 '{}'", {
-            "[{}] RadialMenu: 忽略未知命令 '{}'",
-            "[{}] RadialMenu: operation '{}'"
         }},
         {"添加作用域规则: id={}, name={}, process={}, class={}", {
             "[{}] 添加作用域规则: id={}, name={}, process={}, class={}",
@@ -2289,14 +1877,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] SearchPlugin: SCM 服务未提供当前用户端点，拒绝启动第二个索引进程, error={}",
             "[{}] SearchPlugin: SCM operation，operationindex operation, error={}"
         }},
-        {"SearchPlugin: 已请求索引服务停机", {
-            "[{}] SearchPlugin: 已请求索引服务停机",
-            "[{}] SearchPlugin: operationindex operation"
-        }},
-        {"SearchPlugin: 索引服务停机请求失败, error={}", {
-            "[{}] SearchPlugin: 索引服务停机请求失败, error={}",
-            "[{}] SearchPlugin: index operationfailed , error={}"
-        }},
         {"SearchPlugin: 初始化搜索引擎", {
             "[{}] SearchPlugin: 初始化搜索引擎",
             "[{}] SearchPlugin: Initializing search engine"
@@ -2309,41 +1889,9 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] SearchPlugin: 管道调用超时或返回空, error={}",
             "[{}] SearchPlugin: operation, error={}"
         }},
-        {"SearchPlugin: 重命名失败 {} -> {}, error={}", {
-            "[{}] SearchPlugin: 重命名失败 {} -> {}, error={}",
-            "[{}] SearchPlugin: operationfailed {} -> {}, error={}"
-        }},
         {"SearchPlugin: 关闭", {
             "[{}] SearchPlugin: 关闭",
             "[{}] SearchPlugin: Stopped"
-        }},
-        {"SearchPlugin: 启动 2 分钟空闲索引服务休眠看门狗 (timeout={}s)", {
-            "[{}] SearchPlugin: 启动 2 分钟空闲索引服务休眠看门狗 (timeout={}s)",
-            "[{}] SearchPlugin: Starting 2-minute idle index service shutdown watchdog (timeout={}s)"
-        }},
-        {"SearchPlugin: 启动空闲索引服务休眠看门狗 (timeout={}s)", {
-            "[{}] SearchPlugin: 启动空闲索引服务休眠看门狗 (timeout={}s)",
-            "[{}] SearchPlugin: Starting idle index service shutdown watchdog (timeout={}s)"
-        }},
-        {"SearchPlugin: 用户重新唤起搜索，已取消索引服务休眠看门狗", {
-            "[{}] SearchPlugin: 用户重新唤起搜索，已取消索引服务休眠看门狗",
-            "[{}] SearchPlugin: Search summoned by user, cancelled idle index service shutdown watchdog"
-        }},
-        {"SearchPlugin: 搜索窗口闲置达到 2 分钟且未开启常驻后台，自动安全休眠索引服务", {
-            "[{}] SearchPlugin: 搜索窗口闲置达到 2 分钟且未开启常驻后台，自动安全休眠索引服务",
-            "[{}] SearchPlugin: Search window idle for 2 minutes and background residency disabled, shutting down index service safely"
-        }},
-        {"SearchPlugin: 搜索窗口闲置达到超时时间且未开启常驻后台，自动安全休眠索引服务", {
-            "[{}] SearchPlugin: 搜索窗口闲置达到超时时间且未开启常驻后台，自动安全休眠索引服务",
-            "[{}] SearchPlugin: Search window idle reached timeout and background residency disabled, shutting down index service safely"
-        }},
-        {"SearchPlugin: 搜索窗口已隐藏且空闲超时设置为 0，立即安全休眠索引服务", {
-            "[{}] SearchPlugin: 搜索窗口已隐藏且空闲超时设置为 0，立即安全休眠索引服务",
-            "[{}] SearchPlugin: Search window hidden with 0-timeout, shutting down index service immediately"
-        }},
-        {"创建/更新托盘图标未成功，启动自愈定时器, error={}", {
-            "[{}] 创建/更新托盘图标未成功，启动自愈定时器, error={}",
-            "[{}] Tray icon create/update failed, starting self-healing timer, error={}"
         }},
         {"创建/更新托盘图标未成功(第{}次尝试)，启动自愈定时器, error={}, hwnd=0x{:X}", {
             "[{}] 创建/更新托盘图标未成功(第{}次尝试)，启动自愈定时器, error={}, hwnd=0x{:X}",
@@ -2369,138 +1917,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 托盘快捷功能回调异常: feature={}, error={}",
             "[{}] Tray quick feature callback exception: feature={}, error={}"
         }},
-        {"SearchWindow: 打包 UI 缺失，已拒绝连接开发服务器", {
-            "[{}] SearchWindow: 打包 UI 缺失，已拒绝连接开发服务器",
-            "[{}] SearchWindow: operation UI operation，operation"
-        }},
-        {"设置窗口已激活（复用已有窗口）", {
-            "[{}] 设置窗口已激活（复用已有窗口）",
-            "[{}] Settings window activated (reused existing)"
-        }},
-        {"设置窗口已激活（复用已有窗口，已取消闲置销毁定时器）", {
-            "[{}] 设置窗口已激活（复用已有窗口，已取消闲置销毁定时器）",
-            "[{}] Settings window activated (reused existing window, idle destroy timer cancelled)"
-        }},
-        {"创建设置窗口失败", {
-            "[{}] 创建设置窗口失败",
-            "[{}] create operationwindow failed"
-        }},
-        {"设置窗口已创建并显示", {
-            "[{}] 设置窗口已创建并显示",
-            "[{}] Settings window created and shown"
-        }},
-        {"设置窗口已按需创建并显示", {
-            "[{}] 设置窗口已按需创建并显示",
-            "[{}] Settings window created on-demand and shown"
-        }},
-        {"设置窗口已按需创建，正等待 WebView2 首帧就绪后丝滑呈现", {
-            "[{}] 设置窗口已按需创建，正等待 WebView2 首帧就绪后丝滑呈现",
-            "[{}] Settings window created on-demand, awaiting WebView2 first-frame ready for smooth presentation"
-        }},
-        {"设置窗口后台静默预热完成", {
-            "[{}] 设置窗口后台静默预热完成",
-            "[{}] Settings window background warmup completed"
-        }},
-        {"设置窗口后台静默预热失败", {
-            "[{}] 设置窗口后台静默预热失败",
-            "[{}] Settings window background warmup failed"
-        }},
-        {"设置窗口已隐藏", {
-            "[{}] 设置窗口已隐藏",
-            "[{}] Settings window hidden"
-        }},
-        {"设置窗口已隐藏，已启动 {} 分钟闲置自动销毁倒计时", {
-            "[{}] 设置窗口已隐藏，已启动 {} 分钟闲置自动销毁倒计时",
-            "[{}] Settings window hidden, {}-minute idle auto-destroy timer started"
-        }},
-        {"设置窗口已隐藏（自动释放内存开关已关闭，保持后台常驻）", {
-            "[{}] 设置窗口已隐藏（自动释放内存开关已关闭，保持后台常驻）",
-            "[{}] Settings window hidden (auto-release disabled, keeping resident in background)"
-        }},
-        {"设置窗口已销毁", {
-            "[{}] 设置窗口已销毁",
-            "[{}] Settings window destroyed"
-        }},
-        {"设置窗口已彻底销毁并释放 WebView2 渲染器", {
-            "[{}] 设置窗口已彻底销毁并释放 WebView2 渲染器",
-            "[{}] Settings window completely destroyed and WebView2 renderer released"
-        }},
-        {"设置窗口已闲置到期，自动销毁 Win32 窗口并释放 WebView2 渲染进程物理内存", {
-            "[{}] 设置窗口已闲置到期，自动销毁 Win32 窗口并释放 WebView2 渲染进程物理内存",
-            "[{}] Settings window idle timeout reached; auto-destroying Win32 window and releasing WebView2 renderer RAM"
-        }},
-        {"CreateWindowExW 失败, error={}", {
-            "[{}] CreateWindowExW 失败, error={}",
-            "[{}] CreateWindowExW failed , error={}"
-        }},
-        {"Win32 设置窗口已创建, size={}x{} on DPI {}", {
-            "[{}] Win32 设置窗口已创建, size={}x{} on DPI {}",
-            "[{}] Win32 SettingsWindow created, size={}x{} on DPI {}"
-        }},
-        {"WebView2 环境获取失败, hr=0x{:08X}", {
-            "[{}] WebView2 环境获取失败, hr=0x{:08X}",
-            "[{}] WebView2 operationfailed , hr=0x{:08X}"
-        }},
-        {"WebView2 控件创建已因窗口销毁而取消", {
-            "[{}] WebView2 控件创建已因窗口销毁而取消",
-            "[{}] WebView2 operationcreate operationwindow destroy operation"
-        }},
-        {"WebView2 控件创建失败, hr=0x{:08X}", {
-            "[{}] WebView2 控件创建失败, hr=0x{:08X}",
-            "[{}] WebView2 control creation failed, hr=0x{:08X}"
-        }},
-        {"WebView2 控件创建请求失败, hr=0x{:08X}", {
-            "[{}] WebView2 控件创建请求失败, hr=0x{:08X}",
-            "[{}] WebView2 operationcreate operationfailed , hr=0x{:08X}"
-        }},
-        {"读取开发服务器动态端口文件异常: {}", {
-            "[{}] 读取开发服务器动态端口文件异常: {}",
-            "[{}] Failed to read dynamic dev server port file: {}"
-        }},
-        {"读取开发服务器动态端口文件发生未知异常", {
-            "[{}] 读取开发服务器动态端口文件发生未知异常",
-            "[{}] Unknown exception occurred while reading dynamic dev server port file"
-        }},
-        {"WebView2 控件就绪", {
-            "[{}] WebView2 控件就绪",
-            "[{}] WebView2 control ready"
-        }},
-        {"WebMessageReceived 处理异常: {}", {
-            "[{}] WebMessageReceived 处理异常: {}",
-            "[{}] WebMessageReceived operationexception : {}"
-        }},
-        {"WebMessageReceived 处理未知异常", {
-            "[{}] WebMessageReceived 处理未知异常",
-            "[{}] WebMessageReceived operationexception"
-        }},
-        {"WebView2 导航成功: {}", {
-            "[{}] WebView2 导航成功: {}",
-            "[{}] WebView2 navigation succeeded: {}"
-        }},
-        {"WebView2 导航失败, status={}", {
-            "[{}] WebView2 导航失败, status={}",
-            "[{}] WebView2 operationfailed , status={}"
-        }},
-        {"WebView2 正在加载前端 UI: {}", {
-            "[{}] WebView2 正在加载前端 UI: {}",
-            "[{}] WebView2 loading frontend UI: {}"
-        }},
-        {"打包 UI 缺失: {}", {
-            "[{}] 打包 UI 缺失: {}",
-            "[{}] operation UI operation: {}"
-        }},
-        {"成功读取到动态开发服务器地址: {}", {
-            "[{}] 成功读取到动态开发服务器地址: {}",
-            "[{}] succeeded operation: {}"
-        }},
-        {"未找到本地 UI 文件及动态端口文件, 尝试连接默认开发服务器 http://localhost:5173", {
-            "[{}] 未找到本地 UI 文件及动态端口文件, 尝试连接默认开发服务器 http://localhost:5173",
-            "[{}] Local UI files not found, connecting to dev server http://localhost:5173"
-        }},
-        {"鼠标演示与特效 Overlay 初始化完成 (Taskbar Safe)", {
-            "[{}] 鼠标演示与特效 Overlay 初始化完成 (Taskbar Safe)",
-            "[{}] Mouse demonstration & overlay initialized (Taskbar Safe)"
-        }},
         {"前台处于全屏独占应用，自动免打扰跳过鼠标聚光灯触发: hwnd=0x{:X}", {
             "[{}] 前台处于全屏独占应用，自动免打扰跳过鼠标聚光灯触发: hwnd=0x{:X}",
             "[{}] operation，operation: hwnd=0x{:X}"
@@ -2516,46 +1932,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"ToastOverlay 窗口过程未知异常", {
             "[{}] ToastOverlay 窗口过程未知异常",
             "[{}] ToastOverlay window operationexception"
-        }},
-        {"TrayWindow: 打包 UI 缺失，已拒绝连接开发服务器", {
-            "[{}] TrayWindow: 打包 UI 缺失，已拒绝连接开发服务器",
-            "[{}] TrayWindow: operation UI operation，operation"
-        }},
-        {"TrayWindow: WebView2 导航失败, status={}", {
-            "[{}] TrayWindow: WebView2 导航失败, status={}",
-            "[{}] TrayWindow: WebView2 operationfailed , status={}"
-        }},
-        {"WebView2 环境获取回调异常: {}", {
-            "[{}] WebView2 环境获取回调异常: {}",
-            "[{}] WebView2 operationexception : {}"
-        }},
-        {"WebView2 环境获取回调未知异常", {
-            "[{}] WebView2 环境获取回调未知异常",
-            "[{}] WebView2 operationexception"
-        }},
-        {"共享 WebView2 环境创建失败, hr=0x{:08X}", {
-            "[{}] 共享 WebView2 环境创建失败, hr=0x{:08X}",
-            "[{}] operation WebView2 operationcreate failed , hr=0x{:08X}"
-        }},
-        {"共享 WebView2 环境已就绪", {
-            "[{}] 共享 WebView2 环境已就绪",
-            "[{}] Shared WebView2 environment ready"
-        }},
-        {"WebView2 环境就绪回调异常: {}", {
-            "[{}] WebView2 环境就绪回调异常: {}",
-            "[{}] WebView2 operationexception : {}"
-        }},
-        {"WebView2 环境就绪回调未知异常", {
-            "[{}] WebView2 环境就绪回调未知异常",
-            "[{}] WebView2 operationexception"
-        }},
-        {"已拒绝非可信 WebView 消息来源", {
-            "[{}] 已拒绝非可信 WebView 消息来源",
-            "[{}] operation WebView operation"
-        }},
-        {"已阻止 WebView 导航到非可信来源", {
-            "[{}] 已阻止 WebView 导航到非可信来源",
-            "[{}] operation WebView operation"
         }},
         {"贴图编辑底图复制异常: {}", {
             "[{}] 贴图编辑底图复制异常: {}",
@@ -2576,54 +1952,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"插件初始化失败后的清理发生未知异常: {}", {
             "[{}] 插件初始化失败后的清理发生未知异常: {}",
             "[{}] Unknown exception during plugin cleanup after initialization failure: {}"
-        }},
-        {"读取活动资源管理器路径失败: {}", {
-            "[{}] 读取活动资源管理器路径失败: {}",
-            "[{}] Failed to read active File Explorer path: {}"
-        }},
-        {"读取活动资源管理器路径发生未知异常", {
-            "[{}] 读取活动资源管理器路径发生未知异常",
-            "[{}] Unknown exception reading active File Explorer path"
-        }},
-        {"构建最近路径按钮失败: {}", {
-            "[{}] 构建最近路径按钮失败: {}",
-            "[{}] Failed to build recent path button: {}"
-        }},
-        {"构建最近路径按钮发生未知异常", {
-            "[{}] 构建最近路径按钮发生未知异常",
-            "[{}] Unknown exception building recent path button"
-        }},
-        {"作用域窗口类通配符规则无效: {}", {
-            "[{}] 作用域窗口类通配符规则无效: {}",
-            "[{}] Invalid scope window class wildcard rule: {}"
-        }},
-        {"作用域窗口类通配符规则发生未知异常", {
-            "[{}] 作用域窗口类通配符规则发生未知异常",
-            "[{}] Unknown exception in scope window class wildcard rule"
-        }},
-        {"作用域窗口类正则规则无效: {}", {
-            "[{}] 作用域窗口类正则规则无效: {}",
-            "[{}] Invalid scope window class regex rule: {}"
-        }},
-        {"作用域窗口类正则规则发生未知异常", {
-            "[{}] 作用域窗口类正则规则发生未知异常",
-            "[{}] Unknown exception in scope window class regex rule"
-        }},
-        {"作用域进程名通配符规则无效: {}", {
-            "[{}] 作用域进程名通配符规则无效: {}",
-            "[{}] Invalid scope process name wildcard rule: {}"
-        }},
-        {"作用域进程名通配符规则发生未知异常", {
-            "[{}] 作用域进程名通配符规则发生未知异常",
-            "[{}] Unknown exception in scope process name wildcard rule"
-        }},
-        {"作用域进程名正则规则无效: {}", {
-            "[{}] 作用域进程名正则规则无效: {}",
-            "[{}] Invalid scope process name regex rule: {}"
-        }},
-        {"作用域进程名正则规则发生未知异常", {
-            "[{}] 作用域进程名正则规则发生未知异常",
-            "[{}] Unknown exception in scope process name regex rule"
         }},
         {"忽略无效的 --window-pos 参数: {}", {
             "[{}] 忽略无效的 --window-pos 参数: {}",
@@ -2649,25 +1977,9 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] search.getDbStats 返回了无效 JSON: {}",
             "[{}] search.getDbStats returned invalid JSON: {}"
         }},
-        {"QuickLook WebMessage 处理异常: {}", {
-            "[{}] QuickLook WebMessage 处理异常: {}",
-            "[{}] QuickLook WebMessage handling exception: {}"
-        }},
-        {"QuickLook WebMessage 处理发生未知异常", {
-            "[{}] QuickLook WebMessage 处理发生未知异常",
-            "[{}] QuickLook WebMessage handling unknown exception"
-        }},
         {"聚光灯颜色格式无效，使用默认蓝色: {}", {
             "[{}] 聚光灯颜色格式无效，使用默认蓝色: {}",
             "[{}] Invalid spotlight color format, falling back to default blue: {}"
-        }},
-        {"WebView2 关闭回调异常: {}", {
-            "[{}] WebView2 关闭回调异常: {}",
-            "[{}] WebView2 close callback exception: {}"
-        }},
-        {"WebView2 关闭回调发生未知异常", {
-            "[{}] WebView2 关闭回调发生未知异常",
-            "[{}] WebView2 close callback unknown exception"
         }},
         {"拒绝不安全的配置导出路径: {}", {
             "[{}] 拒绝不安全的配置导出路径: {}",
@@ -2728,18 +2040,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"拒绝 WebView IPC 提供的未授权配置导出路径", {
             "[{}] 拒绝 WebView IPC 提供的未授权配置导出路径",
             "[{}] Refused unauthorized config export path provided by WebView IPC"
-        }},
-        {"SearchWindow: get_CoreWebView2 失败: HRESULT=0x{:08X}", {
-            "[{}] SearchWindow: get_CoreWebView2 失败: HRESULT=0x{:08X}",
-            "[{}] SearchWindow: get_CoreWebView2 failed: HRESULT=0x{:08X}"
-        }},
-        {"SettingsWindow: get_CoreWebView2 失败, hr=0x{:08X}", {
-            "[{}] SettingsWindow: get_CoreWebView2 失败, hr=0x{:08X}",
-            "[{}] SettingsWindow: get_CoreWebView2 failed, hr=0x{:08X}"
-        }},
-        {"SettingsWindow: get_Settings 失败, hr=0x{:08X}", {
-            "[{}] SettingsWindow: get_Settings 失败, hr=0x{:08X}",
-            "[{}] SettingsWindow: get_Settings failed, hr=0x{:08X}"
         }},
         {"保存截图失败: 数据或路径为空", {
             "[{}] 保存截图失败: 数据或路径为空",
@@ -2817,14 +2117,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 渲染线程创建手势覆盖层窗口失败",
             "[{}] Render thread failed to create gesture overlay window"
         }},
-        {"创建 DirectComposition 轨迹表面失败: {}x{}, hr=0x{:X}", {
-            "[{}] 创建 DirectComposition 轨迹表面失败: {}x{}, hr=0x{:X}",
-            "[{}] Failed to create DirectComposition trail surface: {}x{}, hr=0x{:X}"
-        }},
-        {"DirectComposition 离屏表面 BeginDraw 失败, hr=0x{:X}", {
-            "[{}] DirectComposition 离屏表面 BeginDraw 失败, hr=0x{:X}",
-            "[{}] Failed to BeginDraw on DirectComposition offscreen surface, hr=0x{:X}"
-        }},
         {"手势轨迹已提交: points={}, {}x{}, dcomp={}", {
             "[{}] 手势轨迹已提交: points={}, {}x{}, dcomp={}",
             "[{}] Gesture trail committed: points={}, {}x{}, dcomp={}"
@@ -2857,14 +2149,6 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 呼出 Windows 原生托盘快捷菜单 (自愈降级/Shift直通管线)",
             "[{}] Showing Windows native tray context menu (fallback / Shift pass-through pipeline)"
         }},
-        {"TrayWindow: CreateCoreWebView2Controller 失败, res=0x{:08X}", {
-            "[{}] TrayWindow: CreateCoreWebView2Controller 失败, res=0x{:08X}",
-            "[{}] TrayWindow: CreateCoreWebView2Controller failed, res=0x{:08X}"
-        }},
-        {"TrayWindow: WebView2 渲染环境已就绪", {
-            "[{}] TrayWindow: WebView2 渲染环境已就绪",
-            "[{}] TrayWindow: WebView2 render environment ready"
-        }},
         {"手势触发掩码已同步: 0x{:08X}", {
             "[{}] 手势触发掩码已同步: 0x{:08X}",
             "[{}] Gesture trigger mask synchronized: 0x{:08X}"
@@ -2873,25 +2157,9 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 创建 DirectComposition 前台轨迹表面失败: {}x{}, hr=0x{:X}",
             "[{}] Failed to create DirectComposition front trail surface: {}x{}, hr=0x{:X}"
         }},
-        {"创建 DirectComposition 后台轨迹表面失败: {}x{}, hr=0x{:X}", {
-            "[{}] 创建 DirectComposition 后台轨迹表面失败: {}x{}, hr=0x{:X}",
-            "[{}] Failed to create DirectComposition back trail surface: {}x{}, hr=0x{:X}"
-        }},
-        {"在新 DirectComposition 表面上预渲染失败", {
-            "[{}] 在新 DirectComposition 表面上预渲染失败",
-            "[{}] Failed to prerender on new DirectComposition surface"
-        }},
         {"DirectComposition 表面 BeginDraw 失败: hr=0x{:X}", {
             "[{}] DirectComposition 表面 BeginDraw 失败: hr=0x{:X}",
             "[{}] DirectComposition surface BeginDraw failed: hr=0x{:X}"
-        }},
-        {"创建 DirectComposition 后台翻转表面失败: hr=0x{:X}", {
-            "[{}] 创建 DirectComposition 后台翻转表面失败: hr=0x{:X}",
-            "[{}] Failed to create DirectComposition back flip surface: hr=0x{:X}"
-        }},
-        {"手势轨迹后台表面渲染失败", {
-            "[{}] 手势轨迹后台表面渲染失败",
-            "[{}] Failed to render gesture trail to back surface"
         }},
         {"创建 DirectComposition Toast 双表面失败: hr1=0x{:X}, hr2=0x{:X}", {
             "[{}] 创建 DirectComposition Toast 双表面失败: hr1=0x{:X}, hr2=0x{:X}",

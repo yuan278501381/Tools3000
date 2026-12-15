@@ -143,17 +143,7 @@ find_library(WEBPMUX_LIBRARY NAMES libwebpmux webpmux REQUIRED)
 
 # ── 文件收集 ──────────────────────────────────────────────────────────────────
 file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS "src/core/*.cpp" "src/core/*.h")
-file(GLOB_RECURSE GESTURE_SOURCES CONFIGURE_DEPENDS "src/gesture/*.cpp" "src/gesture/*.h")
-file(GLOB_RECURSE CAPTURE_SOURCES CONFIGURE_DEPENDS "src/capture/*.cpp" "src/capture/*.h")
-file(GLOB_RECURSE KEYCAST_SOURCES CONFIGURE_DEPENDS "src/keycast/*.cpp" "src/keycast/*.h")
-file(GLOB_RECURSE TRAY_SOURCES CONFIGURE_DEPENDS "src/tray/*.cpp" "src/tray/*.h")
-file(GLOB_RECURSE UI_SOURCES CONFIGURE_DEPENDS "src/ui/*.cpp" "src/ui/*.h")
-file(GLOB_RECURSE OCR_SOURCES CONFIGURE_DEPENDS "src/ocr/*.cpp" "src/ocr/*.h")
-file(GLOB_RECURSE SEARCH_SOURCES CONFIGURE_DEPENDS "src/search/*.cpp" "src/search/*.h")
-file(GLOB_RECURSE SERVICE_SOURCES CONFIGURE_DEPENDS "src/service/*.cpp" "src/service/*.h")
-file(GLOB_RECURSE DIALOG_SOURCES CONFIGURE_DEPENDS "src/dialog/*.cpp" "src/dialog/*.h")
 
-set(HOST_SOURCES src/main.cpp ${TRAY_SOURCES} ${UI_SOURCES} src/Tools3000.rc)
 set_property(SOURCE src/Tools3000.rc PROPERTY OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/resources/app.ico"
     "${CMAKE_SOURCE_DIR}/resources/tray.ico"

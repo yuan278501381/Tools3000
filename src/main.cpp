@@ -1709,10 +1709,7 @@ void initializeSubsystems(HWND hwnd) {
             if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
                 return;
             }
-            const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
-            if (!todoExe.empty()) {
-                ShellExecuteW(nullptr, L"open", todoExe.c_str(), nullptr, todoExe.parent_path().c_str(), SW_SHOWNORMAL);
-            } else if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
+            if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
                 auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
                 if (gpui.ensureConnected(4000)) {
                     gpui.grantForegroundToHost();
@@ -1972,14 +1969,6 @@ void initializeSubsystems(HWND hwnd) {
                     return {{"success", false}, {"disabled", true}};
                 }
                 toggleSearchSafe();
-                return {{"success", true}};
-            });
-        tools3000::core::MessageBridge::instance().registerHostHandler(
-            "search.toggleInFolder", [openSearchWithScope](const nlohmann::json&) -> nlohmann::json {
-                if (!g_searchFeatureEnabled.load(std::memory_order_acquire)) {
-                    return {{"success", false}, {"disabled", true}};
-                }
-                openSearchWithScope(true);
                 return {{"success", true}};
             });
         tools3000::core::MessageBridge::instance().registerHostHandler(
@@ -2255,24 +2244,14 @@ void initializeSubsystems(HWND hwnd) {
         const bool ok = tools3000::core::ActionPipelineEngine::instance().dispatchWorkflow(id, snap);
         return {{"success", ok}};
     });
-    tools3000::core::MessageBridge::instance().registerHostHandler("superPanel.getPayload", [](const nlohmann::json& params) -> nlohmann::json {
-        POINT pt{};
-        GetCursorPos(&pt);
-        const std::string query = jsonStringOr(params, "query");
-        const auto snap = tools3000::ui::NativeSuperPanelHost::captureContextSnapshot(pt, GetForegroundWindow(), false);
-        return tools3000::core::ActionPipelineEngine::instance().buildSuperPanelPayload(
-            snap, tools3000::core::isUiLanguageChinese(), query);
-    });
-    auto showSuperPanelRpc = [](const nlohmann::json&) -> nlohmann::json {
+    tools3000::core::MessageBridge::instance().registerHostHandler("superPanel.show", [](const nlohmann::json&) -> nlohmann::json {
         tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
             POINT pt{};
             GetCursorPos(&pt);
             tools3000::ui::NativeSuperPanelHost::instance().toggleAtCursor(pt, GetForegroundWindow());
         });
         return {{"success", true}};
-    };
-    tools3000::core::MessageBridge::instance().registerHostHandler("superPanel.show", showSuperPanelRpc);
-    tools3000::core::MessageBridge::instance().registerHostHandler("workflow.showSuperPanel", showSuperPanelRpc);
+    });
     auto quickAddTodoViaBinary = [](const nlohmann::json& payload) -> bool {
         // 优先走常驻 GPUI 宿主管道直写（<1ms 且实时刷新已打开的待办窗）
         auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
@@ -2281,13 +2260,9 @@ void initializeSubsystems(HWND hwnd) {
                 return true;
             }
         }
-        // GPUI 已智能退场归 0 MB 时，优先唤起 Tools3000_GpuiHost.exe --quick-add-json 5ms 无头零 GPU 写库；
-        // 若不存在则回退旧独立 Tools3000_Todo.exe。
-        std::filesystem::path hostExe =
+        // GPUI 已智能退场归 0 MB 时，唤起 Tools3000_GpuiHost.exe --quick-add-json 5ms 无头零 GPU 写库。
+        const std::filesystem::path hostExe =
             tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kGpuiHostExeName);
-        if (hostExe.empty()) {
-            hostExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
-        }
         if (hostExe.empty()) return false;
         const std::wstring jsonW = tools3000::core::WinUtils::utf8ToWstring(payload.dump());
         std::wstring escaped;
@@ -2315,14 +2290,6 @@ void initializeSubsystems(HWND hwnd) {
         CloseHandle(pi.hProcess);
         return waitRes == WAIT_OBJECT_0 && exitCode == 0;
     };
-    tools3000::core::MessageBridge::instance().registerHostHandler("todo.open", [](const nlohmann::json& params) -> nlohmann::json {
-        std::string err;
-        const bool ok = openTodoWindowForView(jsonStringOr(params, "view"), jsonStringOr(params, "taskId"), &err);
-        if (!ok) {
-            return {{"success", false}, {"error", err.empty() ? "todo_open_failed" : err}};
-        }
-        return {{"success", true}};
-    });
     tools3000::core::MessageBridge::instance().registerAsyncHostHandler("todo.browseAttachmentFiles", [](const nlohmann::json&) -> nlohmann::json {
         return tools3000::ui::todo_host::browseAttachmentFiles();
     });
@@ -2381,13 +2348,6 @@ void initializeSubsystems(HWND hwnd) {
         tools3000::core::WinUtils::copyToClipboard(text);
         return {{"success", true}};
     });
-    tools3000::core::MessageBridge::instance().registerHostHandler("todo.notifyReminder", [](const nlohmann::json& params) -> nlohmann::json {
-        const std::wstring titleW = tools3000::core::WinUtils::utf8ToWstring(
-            jsonStringOr(params, "title").empty() ? "Tools3000 待办提醒" : jsonStringOr(params, "title"));
-        const std::wstring bodyW = tools3000::core::WinUtils::utf8ToWstring(jsonStringOr(params, "body"));
-        tools3000::tray::TrayIcon::instance().showNotification(titleW, bodyW, NIIF_INFO, 8000);
-        return {{"success", true}};
-    });
     tools3000::core::MessageBridge::instance().registerAsyncHostHandler("todo.browseImportFile", [](const nlohmann::json&) -> nlohmann::json {
         // 在异步工作线程中以 STA 初始化 COM 并弹出原生打开文件对话框，绝不阻塞主消息泵且不改动进程当前目录
         const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -2425,9 +2385,6 @@ void initializeSubsystems(HWND hwnd) {
         }
         return {{"success", true}, {"canceled", true}, {"path", ""}};
     });
-    tools3000::core::MessageBridge::instance().registerHostHandler("todo.quickAdd", [quickAddTodoViaBinary](const nlohmann::json& params) -> nlohmann::json {
-        return {{"success", quickAddTodoViaBinary(params)}};
-    });
     tools3000::core::EventBus::instance().subscribe<tools3000::core::ActionAddTodoEvent>(
         [quickAddTodoViaBinary](const tools3000::core::ActionAddTodoEvent& ev) {
             if (ev.title.empty()) return;
@@ -2447,7 +2404,7 @@ void initializeSubsystems(HWND hwnd) {
         });
 
     // 注册 QuickLook 快速预览 IPC 处理器
-    auto showQuickLookHandler = [](const nlohmann::json& params) -> nlohmann::json {
+    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.previewFile", [](const nlohmann::json& params) -> nlohmann::json {
         const std::string pathUtf8 = jsonStringOr(params, "path");
         if (pathUtf8.empty()) {
             return {{"success", false}, {"error", "path_empty"}};
@@ -2457,9 +2414,7 @@ void initializeSubsystems(HWND hwnd) {
             tools3000::ui::QuickLookWindow::instance().show(targetW);
         });
         return {{"success", true}};
-    };
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.show", showQuickLookHandler);
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.previewFile", showQuickLookHandler);
+    });
     tools3000::core::MessageBridge::instance().registerHostHandler("clipboard.showWindow", [](const nlohmann::json&) -> nlohmann::json {
         if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/clipboard/enabled", true)) {
             return {{"success", false}, {"error", "clipboard_disabled"}};
@@ -2489,31 +2444,6 @@ void initializeSubsystems(HWND hwnd) {
                 tools3000::ui::QuickLookWindow::instance().hide();
             });
         }
-        return {{"success", true}};
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.copyPath", [](const nlohmann::json& params) -> nlohmann::json {
-        std::string pathUtf8 = jsonStringOr(params, "path");
-        if (pathUtf8.empty()) pathUtf8 = tools3000::core::WinUtils::wstringToUtf8(tools3000::ui::QuickLookWindow::instance().currentFilePath());
-        tools3000::core::WinUtils::copyToClipboard(pathUtf8);
-        return {{"success", true}};
-    });
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.hide", [](const nlohmann::json&) -> nlohmann::json {
-        tools3000::core::MainThreadDispatcher::instance().post([]() {
-            tools3000::ui::QuickLookWindow::instance().hide();
-        });
-        return {{"success", true}};
-    });
-
-    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.stepSelection", [](const nlohmann::json& params) -> nlohmann::json {
-        const int delta = jsonIntOr(params, "delta", 1) < 0 ? -1 : 1;
-        tools3000::core::MainThreadDispatcher::instance().post([delta]() {
-            if (tools3000::ui::QuickLookWindow::instance().isGpuiSearchVisible()) {
-                tools3000::ui::NativeUiHostClient::gpuiInstance().sendEvent(
-                    "search", "tools3000:stepQuickLook", {{"delta", delta}});
-                return;
-            }
-            tools3000::ui::QuickLookWindow::instance().stepSiblingAsync(delta);
-        });
         return {{"success", true}};
     });
 
@@ -2666,22 +2596,6 @@ void initializeSubsystems(HWND hwnd) {
                     reinterpret_cast<HWND>(static_cast<uintptr_t>(hwndU64)),
                     enabled,
                     tools3000::core::WinUtils::utf8ToWstring(pathUtf8));
-            });
-            return {{"ok", true}};
-        });
-
-    tools3000::core::MessageBridge::instance().registerHostHandler(
-        "quicklook.setNativePreviewRectForHwnd",
-        [](const nlohmann::json& params) -> nlohmann::json {
-            const int left = jsonIntOr(params, "left", 0);
-            const int top = jsonIntOr(params, "top", 56);
-            const int right = jsonIntOr(params, "right", 0);
-            const int bottom = jsonIntOr(params, "bottom", 0);
-            const uint64_t hwndU64 = (params.is_object() && params.contains("hwnd") && params["hwnd"].is_number_unsigned())
-                ? params["hwnd"].get<uint64_t>() : 0;
-            tools3000::core::MainThreadDispatcher::instance().post([left, top, right, bottom, hwndU64]() {
-                tools3000::ui::QuickLookWindow::instance().updateNativePreviewViewportForHwnd(
-                    reinterpret_cast<HWND>(static_cast<uintptr_t>(hwndU64)), left, top, right, bottom);
             });
             return {{"ok", true}};
         });
@@ -3206,13 +3120,6 @@ void initializeSubsystems(HWND hwnd) {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         } else {
             return {{"success", false}, {"error", "unknown tray action"}};
-        }
-        return {{"success", true}};
-    });
-
-    tools3000::core::MessageBridge::instance().registerHostHandler("tray.hide", [](const nlohmann::json&) -> nlohmann::json {
-        if (auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance(); gpui.isConnected()) {
-            (void)gpui.sendCommand("tray", "hide", nlohmann::json::object());
         }
         return {{"success", true}};
     });
@@ -3915,331 +3822,6 @@ void initializeSubsystems(HWND hwnd) {
             return {{"success", saved}};
         });
 
-        mb.registerHostHandler("clipboard.query", [](const nlohmann::json& params) -> nlohmann::json {
-            const std::string q = params.is_object() ? params.value("query", "") : "";
-            const std::string kind = params.is_object() ? params.value("kind", "all") : "all";
-            const std::string groupId = params.is_object() ? params.value("groupId", "") : "";
-            const uint32_t limit = params.is_object() ? params.value("limit", 80u) : 80u;
-            const uint32_t offset = params.is_object() ? params.value("offset", 0u) : 0u;
-            const bool excludePinned = params.is_object() && params.contains("excludePinned") && params["excludePinned"].is_boolean()
-                ? params["excludePinned"].get<bool>()
-                : (kind != "pinned" && tools3000::clipboard::ClipboardManager::instance().getSettings().hidePinnedInOtherCategories);
-            return tools3000::clipboard::ClipboardManager::instance().queryItems(q, kind, limit, offset, groupId, excludePinned);
-        });
-
-        mb.registerHostHandler("clipboard.getItem", [](const nlohmann::json& params) -> nlohmann::json {
-            const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
-            auto item = tools3000::clipboard::ClipboardManager::instance().getItem(id);
-            return {{"success", item.is_object()}, {"item", std::move(item)}};
-        });
-
-        mb.registerHostHandler("clipboard.pasteItem", [](const nlohmann::json& params) -> nlohmann::json {
-            const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
-            const auto settings = tools3000::clipboard::ClipboardManager::instance().getSettings();
-            const bool hasExplicitPlain = params.is_object() && params.contains("plainTextOnly") && params["plainTextOnly"].is_boolean();
-            bool plainTextOnly = hasExplicitPlain
-                ? params["plainTextOnly"].get<bool>()
-                : settings.plainTextByDefault;
-            if (!hasExplicitPlain && plainTextOnly) {
-                const auto item = tools3000::clipboard::ClipboardManager::instance().getItem(id);
-                const std::string kind = item.is_object() ? item.value("kind", "text") : "text";
-                if (kind == "image" || kind == "files") {
-                    plainTextOnly = false;
-                }
-            }
-            const bool autoPaste = params.is_object()
-                ? params.value("autoPaste", settings.autoPaste)
-                : settings.autoPaste;
-            auto& clipHost = tools3000::ui::activeClipboardPopupHost();
-            const bool defaultHideAfter = settings.hideOnPaste && !clipHost.isPinned();
-            const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
-            const HWND prevHwnd = clipHost.resolvePasteTargetHwnd();
-            if (hideAfter) {
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::activeClipboardPopupHost().hide();
-                });
-            } else if (autoPaste) {
-                clipHost.armPasteKeepOpenGrace();
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::activeClipboardPopupHost().markPasteKeepOpenSession();
-                });
-            }
-            const bool ok = tools3000::clipboard::ClipboardManager::instance().activateItem(
-                id, plainTextOnly, autoPaste, prevHwnd);
-            LOG_INFO("Clipboard IPC pasteItem: id={}, plain={}, autoPaste={}, hideAfter={}, hasTarget={}, ok={}",
-                     id, plainTextOnly, autoPaste, hideAfter, prevHwnd != nullptr, ok);
-            return {{"success", ok}};
-        });
-
-        auto extractIdList = [](const nlohmann::json& params) -> std::vector<uint64_t> {
-            std::vector<uint64_t> out;
-            if (!params.is_object() || !params.contains("ids") || !params["ids"].is_array()) return out;
-            out.reserve((std::min<size_t>)(params["ids"].size(), 1000u));
-            for (const auto& v : params["ids"]) {
-                if (v.is_number_unsigned()) {
-                    out.push_back(v.get<uint64_t>());
-                } else if (v.is_number_integer() && v.get<int64_t>() > 0) {
-                    out.push_back(static_cast<uint64_t>(v.get<int64_t>()));
-                } else if (v.is_number_float()) {
-                    const double d = v.get<double>();
-                    if (d > 0.0 && d < 9007199254740992.0 && std::floor(d) == d) {
-                        out.push_back(static_cast<uint64_t>(d));
-                    }
-                }
-                if (out.size() >= 1000u) break;
-            }
-            return out;
-        };
-
-        mb.registerHostHandler("clipboard.pasteItemsBatch", [extractIdList](const nlohmann::json& params) -> nlohmann::json {
-            const auto ids = extractIdList(params);
-            if (ids.empty()) return {{"success", false}, {"error", "empty ids"}};
-            const auto settings = tools3000::clipboard::ClipboardManager::instance().getSettings();
-            const std::string separator = params.is_object() ? params.value("separator", "\n") : "\n";
-            const bool autoPaste = params.is_object() ? params.value("autoPaste", settings.autoPaste) : settings.autoPaste;
-            auto& clipHost = tools3000::ui::activeClipboardPopupHost();
-            const bool defaultHideAfter = settings.hideOnPaste && !clipHost.isPinned();
-            const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
-            const HWND prevHwnd = clipHost.resolvePasteTargetHwnd();
-            if (hideAfter) {
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::activeClipboardPopupHost().hide();
-                });
-            } else if (autoPaste) {
-                clipHost.armPasteKeepOpenGrace();
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::activeClipboardPopupHost().markPasteKeepOpenSession();
-                });
-            }
-            const bool ok = tools3000::clipboard::ClipboardManager::instance().activateItemsBatch(
-                ids, separator, autoPaste, prevHwnd);
-            return {{"success", ok}};
-        });
-
-        mb.registerHostHandler("clipboard.queueGetState", [](const nlohmann::json&) -> nlohmann::json {
-            return tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson();
-        });
-
-        mb.registerHostHandler("clipboard.queueEnqueueIds", [extractIdList](const nlohmann::json& params) -> nlohmann::json {
-            const auto ids = extractIdList(params);
-            if (ids.empty()) return {{"success", false}, {"error", "empty ids"}};
-            const bool append = params.is_object() ? params.value("append", false) : false;
-            const bool defaultHideAfter = !append && !tools3000::ui::activeClipboardPopupHost().isPinned();
-            const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
-            const size_t added = tools3000::clipboard::ClipboardManager::instance().enqueueClipboardIds(ids, append);
-            if (added > 0 && hideAfter) {
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::activeClipboardPopupHost().hide();
-                });
-            }
-            return {
-                {"success", added > 0},
-                {"added", added},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queueEnqueueSplitLines", [](const nlohmann::json& params) -> nlohmann::json {
-            const std::string text = params.is_object() ? params.value("text", "") : "";
-            const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
-            const bool append = params.is_object() ? params.value("append", false) : false;
-            const bool defaultHideAfter = !append && !tools3000::ui::activeClipboardPopupHost().isPinned();
-            const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
-            std::string sourceText = text;
-            if (sourceText.empty() && id > 0) {
-                const auto item = tools3000::clipboard::ClipboardManager::instance().getItem(id);
-                if (item.is_object()) {
-                    sourceText = item.value("text", "");
-                }
-            }
-            const size_t added = tools3000::clipboard::ClipboardManager::instance().enqueueSplitLines(sourceText, append);
-            if (added > 0 && hideAfter) {
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::activeClipboardPopupHost().hide();
-                });
-            }
-            return {
-                {"success", added > 0},
-                {"added", added},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queueToggleRecord", [](const nlohmann::json& params) -> nlohmann::json {
-            const bool hideAfter = params.is_object() ? params.value("hideAfter", false) : false;
-            const bool rec = tools3000::clipboard::ClipboardManager::instance().togglePasteQueueRecording();
-            if (rec && hideAfter && !tools3000::ui::activeClipboardPopupHost().isPinned()) {
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::activeClipboardPopupHost().hide();
-                });
-            }
-            return {
-                {"success", true},
-                {"recording", rec},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queuePasteNext", [](const nlohmann::json& params) -> nlohmann::json {
-            const bool hasPlain = params.is_object() && params.contains("plainTextOnly") && params["plainTextOnly"].is_boolean();
-            const bool plainText = hasPlain ? params["plainTextOnly"].get<bool>() : false;
-            auto& clipHost = tools3000::ui::activeClipboardPopupHost();
-            const bool hideAfter = params.is_object()
-                ? params.value("hideAfter", !clipHost.isPinned())
-                : !clipHost.isPinned();
-            const HWND prevHwnd = clipHost.resolvePasteTargetHwnd();
-            if (hideAfter && clipHost.isVisible()) {
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::activeClipboardPopupHost().hide();
-                });
-            }
-            const bool ok = tools3000::clipboard::ClipboardManager::instance().pasteNextFromQueue(
-                prevHwnd, plainText, hasPlain);
-            return {
-                {"success", ok},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queueSkipNext", [](const nlohmann::json&) -> nlohmann::json {
-            const bool ok = tools3000::clipboard::ClipboardManager::instance().skipNextInQueue();
-            return {
-                {"success", ok},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queueStepBack", [](const nlohmann::json&) -> nlohmann::json {
-            const bool ok = tools3000::clipboard::ClipboardManager::instance().stepBackInQueue();
-            return {
-                {"success", ok},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queueJumpTo", [](const nlohmann::json& params) -> nlohmann::json {
-            const size_t idx = params.is_object() ? params.value("index", static_cast<size_t>(0)) : 0;
-            const bool ok = tools3000::clipboard::ClipboardManager::instance().jumpToInQueue(idx);
-            return {
-                {"success", ok},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queueRemoveItem", [](const nlohmann::json& params) -> nlohmann::json {
-            const uint64_t qid = params.is_object() ? params.value("queueItemId", static_cast<uint64_t>(0)) : 0;
-            const bool ok = tools3000::clipboard::ClipboardManager::instance().removeFromQueue(qid);
-            return {
-                {"success", ok},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queueMoveItem", [](const nlohmann::json& params) -> nlohmann::json {
-            const size_t fromIdx = params.is_object() ? params.value("fromIndex", static_cast<size_t>(0)) : 0;
-            const size_t toIdx = params.is_object() ? params.value("toIndex", static_cast<size_t>(0)) : 0;
-            const bool ok = tools3000::clipboard::ClipboardManager::instance().moveItemInQueue(fromIdx, toIdx);
-            return {
-                {"success", ok},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queueSetLoopMode", [](const nlohmann::json& params) -> nlohmann::json {
-            const bool loop = params.is_object() ? params.value("loopMode", false) : false;
-            tools3000::clipboard::ClipboardManager::instance().setPasteQueueLoopMode(loop);
-            return {
-                {"success", true},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queueAutoFillTab", [](const nlohmann::json&) -> nlohmann::json {
-            auto& clipHost = tools3000::ui::activeClipboardPopupHost();
-            const HWND prevHwnd = clipHost.resolvePasteTargetHwnd();
-            if (clipHost.isVisible() && !clipHost.isPinned()) {
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::activeClipboardPopupHost().hide();
-                });
-            }
-            const bool ok = tools3000::clipboard::ClipboardManager::instance().startPasteQueueAutoFillTab(prevHwnd);
-            return {
-                {"success", ok},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queueStopAutoFill", [](const nlohmann::json&) -> nlohmann::json {
-            tools3000::clipboard::ClipboardManager::instance().stopPasteQueueAutoFill();
-            return {
-                {"success", true},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.queueClear", [](const nlohmann::json&) -> nlohmann::json {
-            tools3000::clipboard::ClipboardManager::instance().clearPasteQueue();
-            return {
-                {"success", true},
-                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
-            };
-        });
-
-        mb.registerHostHandler("clipboard.togglePin", [](const nlohmann::json& params) -> nlohmann::json {
-            const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
-            const int res = tools3000::clipboard::ClipboardManager::instance().togglePin(id);
-            return {{"success", res >= 0}, {"pinned", res == 1}};
-        });
-
-        mb.registerHostHandler("clipboard.deleteItem", [](const nlohmann::json& params) -> nlohmann::json {
-            const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
-            return {{"success", tools3000::clipboard::ClipboardManager::instance().deleteItem(id)}};
-        });
-
-        mb.registerHostHandler("clipboard.deleteItems", [extractIdList](const nlohmann::json& params) -> nlohmann::json {
-            const auto ids = extractIdList(params);
-            const bool skipPinned = params.is_object() ? params.value("skipPinned", false) : false;
-            const uint32_t removed = tools3000::clipboard::ClipboardManager::instance().deleteItems(ids, skipPinned);
-            LOG_INFO("Clipboard IPC deleteItems: requested={}, removed={}, skipPinned={}",
-                     ids.size(), removed, skipPinned);
-            return {{"success", true}, {"removed", removed}};
-        });
-
-        mb.registerHostHandler("clipboard.updateItemText", [](const nlohmann::json& params) -> nlohmann::json {
-            const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
-            const std::string text = params.is_object() ? params.value("text", "") : "";
-            const bool ok = tools3000::clipboard::ClipboardManager::instance().updateItemText(id, text);
-            return {{"success", ok}};
-        });
-
-        mb.registerHostHandler("clipboard.listGroups", [](const nlohmann::json&) -> nlohmann::json {
-            return tools3000::clipboard::ClipboardManager::instance().listGroups();
-        });
-
-        mb.registerHostHandler("clipboard.createGroup", [](const nlohmann::json& params) -> nlohmann::json {
-            const std::string name = params.is_object() ? params.value("name", "") : "";
-            auto grp = tools3000::clipboard::ClipboardManager::instance().createGroup(name);
-            return {{"success", grp.is_object()}, {"group", std::move(grp)}};
-        });
-
-        mb.registerHostHandler("clipboard.renameGroup", [](const nlohmann::json& params) -> nlohmann::json {
-            const std::string id = params.is_object() ? params.value("id", "") : "";
-            const std::string name = params.is_object() ? params.value("name", "") : "";
-            return {{"success", tools3000::clipboard::ClipboardManager::instance().renameGroup(id, name)}};
-        });
-
-        mb.registerHostHandler("clipboard.deleteGroup", [](const nlohmann::json& params) -> nlohmann::json {
-            const std::string id = params.is_object() ? params.value("id", "") : "";
-            return {{"success", tools3000::clipboard::ClipboardManager::instance().deleteGroup(id)}};
-        });
-
-        mb.registerHostHandler("clipboard.setItemsGroup", [extractIdList](const nlohmann::json& params) -> nlohmann::json {
-            const auto ids = extractIdList(params);
-            const std::string groupId = params.is_object() ? params.value("groupId", "") : "";
-            const uint32_t updated = tools3000::clipboard::ClipboardManager::instance().setItemsGroup(ids, groupId);
-            return {{"success", true}, {"updated", updated}};
-        });
-
         mb.registerHostHandler("clipboard.clearHistory", [](const nlohmann::json& params) -> nlohmann::json {
             const bool keepPinned = params.is_object() ? params.value("keepPinned", true) : true;
             const uint32_t removed = tools3000::clipboard::ClipboardManager::instance().clearHistory(keepPinned);
@@ -4257,14 +3839,6 @@ void initializeSubsystems(HWND hwnd) {
                 return {{"success", true}};
             }
             return {{"success", false}};
-        });
-
-        mb.registerHostHandler("clipboard.setActivePreviewTarget", [](const nlohmann::json& params) -> nlohmann::json {
-            const uint64_t imageItemId = params.is_object()
-                ? params.value("imageItemId", static_cast<uint64_t>(0))
-                : 0;
-            tools3000::ui::activeClipboardPopupHost().setActiveSelectedImageId(imageItemId);
-            return {{"success", true}};
         });
 
         tools3000::core::HotkeyManager::instance().setContextualPinPasteHandler([]() -> bool {
@@ -4293,40 +3867,6 @@ void initializeSubsystems(HWND hwnd) {
                 false
             });
             return true;
-        });
-
-        mb.registerHostHandler("clipboard.pinImage", [](const nlohmann::json& params) -> nlohmann::json {
-            const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
-            const bool autoOcr = params.is_object() ? params.value("autoOcr", false) : false;
-            const bool autoTranslate = params.is_object() ? params.value("autoTranslate", false) : false;
-            const auto blobPath = tools3000::clipboard::ClipboardManager::instance().resolveImageBlobPath(id);
-            std::error_code ec;
-            if (blobPath.empty() || !std::filesystem::exists(blobPath, ec)) {
-                return {{"success", false}, {"error", "image file not found"}};
-            }
-            tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::ui::activeClipboardPopupHost().hide();
-            });
-            tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinImageFileEvent{
-                tools3000::core::WinUtils::wstringToUtf8(blobPath.wstring()),
-                autoOcr,
-                autoTranslate
-            });
-            return {{"success", true}};
-        });
-
-        mb.registerHostHandler("clipboard.showWindow", [](const nlohmann::json&) -> nlohmann::json {
-            tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::ui::activeClipboardPopupHost().show(GetModuleHandleW(nullptr));
-            });
-            return {{"success", true}};
-        });
-
-        mb.registerHostHandler("clipboard.hideWindow", [](const nlohmann::json&) -> nlohmann::json {
-            tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::ui::activeClipboardPopupHost().hide();
-            });
-            return {{"success", true}};
         });
 
         mb.registerHostHandler("clipboard.captureFixedPlacement", [](const nlohmann::json&) -> nlohmann::json {
@@ -5063,13 +4603,6 @@ bool openTodoWindowForView(const std::string& view, const std::string& taskId, s
             (void)gpui.sendCommand("todo", "show", payload);
             return true;
         }
-    }
-    const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
-    if (!todoExe.empty()) {
-        const std::wstring args = view.empty() ? L"" : (L"--view " + tools3000::core::WinUtils::utf8ToWstring(view));
-        ShellExecuteW(nullptr, L"open", todoExe.c_str(), args.empty() ? nullptr : args.c_str(),
-                      todoExe.parent_path().c_str(), SW_SHOWNORMAL);
-        return true;
     }
     if (outError) *outError = "todo_binary_missing";
     return false;

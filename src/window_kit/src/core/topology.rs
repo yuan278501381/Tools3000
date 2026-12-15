@@ -41,11 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION
 
 pub const WIN10_1809_SERVER2019_BUILD: u32 = 17_763;
 pub const WIN10_20H1_BUILD: u32 = 19_041;
-#[allow(dead_code)]
-pub const SERVER_2022_BUILD: u32 = 20_348;
 pub const WIN11_21H2_BUILD: u32 = 22_000;
-#[allow(dead_code)]
-pub const WIN11_24H2_SERVER2025_BUILD: u32 = 26_100;
 
 /// DWM 暗色标题栏属性编号分档（Win10 1809/Server 2019 为 19；Win10 20H1+/Server 2022+/Win11 为 20）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +92,7 @@ impl WindowsBuildInfo {
     }
 
     /// Win10 1809 / Server 2019 / Server 2022 需走 RGN 回退圆角（非 Win11 DWM 硬件圆角）
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const fn needs_rgn_rounded_corners_fallback(self) -> bool {
         !self.supports_win11_dwm_corners()
     }
@@ -224,7 +220,6 @@ impl NormalizedWorkRect {
         RectI::from_xywh(x, y, w, h)
     }
 
-    #[allow(dead_code)]
     pub fn to_json(&self) -> JsonValue {
         let mut obj = JsonValue::object();
         obj.insert("relX", JsonValue::Number((self.rel_x * 10000.0).round() / 10000.0));
@@ -461,7 +456,7 @@ pub struct VirtualDesktopTopology {
 }
 
 impl VirtualDesktopTopology {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn contains_desktop(&self, desktop_id: &str) -> bool {
         let trimmed = desktop_id.trim();
         if trimmed.is_empty() {
@@ -477,24 +472,6 @@ impl VirtualDesktopTopology {
             .iter()
             .find(|d| d.is_current)
             .or_else(|| self.desktops.first())
-    }
-
-    #[allow(dead_code)]
-    pub fn to_json(&self) -> JsonValue {
-        let mut obj = JsonValue::object();
-        obj.insert("reliable", JsonValue::Bool(self.reliable));
-        obj.insert("currentDesktopId", JsonValue::String(self.current_id.clone()));
-        let mut arr = JsonValue::array();
-        for d in &self.desktops {
-            let mut item = JsonValue::object();
-            item.insert("id", JsonValue::String(d.id.clone()));
-            item.insert("name", JsonValue::String(d.name.clone()));
-            item.insert("index", JsonValue::from_usize(d.index));
-            item.insert("isCurrent", JsonValue::Bool(d.is_current));
-            arr.push(item);
-        }
-        obj.insert("desktops", arr);
-        obj
     }
 }
 
@@ -929,7 +906,7 @@ impl Drop for VirtualDesktopRegWatcher {
 // 4. 离线显示器与已删除虚拟桌面绑定审计器（零破坏性保留 + 透明可清理）
 // ─────────────────────────────────────────────────────────────────────────────
 
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingAuditSummary {
     pub online_binding_keys: Vec<String>,
@@ -939,7 +916,7 @@ pub struct BindingAuditSummary {
     pub removed_desktop_keys: Vec<String>,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn audit_monitor_desktop_bindings<'a>(
     binding_keys: impl IntoIterator<Item = &'a str>,
     live_monitors: &[MonitorInfo],

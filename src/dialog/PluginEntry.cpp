@@ -240,15 +240,6 @@ private:
             return selected ? json(*selected) : json(nullptr);
         });
 
-        bridge.registerHandler("dialog.getRecentPaths", [](const json&) -> json {
-            return PathMemoryManager::instance().getRecentPaths(20);
-        });
-
-        bridge.registerHandler("dialog.clearRecentPaths", [](const json&) -> json {
-            PathMemoryManager::instance().clearRecentPaths();
-            return {{"success", true}};
-        });
-
         bridge.registerHandler("dialog.getFavorites", [](const json&) -> json {
             return PathMemoryManager::instance().getFavorites();
         });
@@ -330,11 +321,6 @@ private:
                 PathMemoryManager::instance().setBlacklist(params["blacklist"].get<std::vector<std::string>>());
             }
             return {{"success", true}};
-        });
-
-        bridge.registerHandler("dialog.getActiveExplorerPath", [](const json&) -> json {
-            const std::string path = ExplorerTracker::instance().getActiveExplorerPath();
-            return {{"path", path}};
         });
 
         bridge.registerHandler("dialog.inspectWindow", [](const json& params) -> json {

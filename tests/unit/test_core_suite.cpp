@@ -21,7 +21,6 @@
 #include "gesture/GestureRecognizer.h"
 #include "gesture/BuiltinCommands.h"
 #include "gesture/HotCornerEngine.h"
-#include "gesture/RadialMenuStyle.h"
 #include "service/PinyinEngine.h"
 #include "keycast/KeycastStyle.h"
 #include "ocr/OcrResultStyle.h"
