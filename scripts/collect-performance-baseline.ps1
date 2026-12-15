@@ -101,8 +101,8 @@ function Measure-SearchFirstOpen {
     for ($index = 1; $index -le $RunCount; ++$index) {
         $snapshot = Join-Path $Paths.Directory ('search-first-open-{0:D3}.json' -f $index)
         $outputArgument = '--performance-baseline-output="' + $snapshot.Replace('"', '""') + '"'
-        # This is an opt-in benchmark-only launch. The host creates the real
-        # SearchWindow, records search.hostShow, hides it after one message-pump
+        # This is an opt-in benchmark-only launch. The host triggers the real
+        # GPUI search host, records search.hostShow, hides it after one message-pump
         # turn, and exits. It never sends synthetic input to another process.
         $process = Start-Process -FilePath $programPath -ArgumentList @(
             '--silent', $outputArgument, '--performance-baseline-scenario=search-first-open') -PassThru
@@ -132,7 +132,7 @@ function Measure-SearchFirstOpen {
             max = ($values | Measure-Object -Maximum).Maximum
         }
         # This is host-window readiness, not a claim that remote search data or
-        # WebView rendering has completed. Those need their own scene metrics.
+        # full GPUI frame rendering has completed. Those need their own scene metrics.
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Paths.SearchFirstOpen -Encoding utf8
 }
 
@@ -143,20 +143,13 @@ function Get-MachineMetadata {
         [pscustomobject]@{ name = $_.Name; driverVersion = $_.DriverVersion; pnpDeviceId = $_.PNPDeviceID }
     })
     $memory = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
-    $webViewVersion = $null
-    foreach ($registryPath in @(
-        'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F1E7A4F2-1F9D-4D09-8B12-D7C6C1EAFBE7}',
-        'HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F1E7A4F2-1F9D-4D09-8B12-D7C6C1EAFBE7}')) {
-        $value = Get-ItemProperty -Path $registryPath -Name pv -ErrorAction SilentlyContinue
-        if ($value.pv) { $webViewVersion = [string]$value.pv; break }
-    }
     return [pscustomobject]@{
         collectedUtc = [DateTime]::UtcNow.ToString('o')
         os = [pscustomobject]@{ caption = $os.Caption; version = $os.Version; build = $os.BuildNumber }
         cpu = [pscustomobject]@{ name = $cpu.Name; logicalProcessors = $cpu.NumberOfLogicalProcessors }
         memoryBytes = $memory.TotalPhysicalMemory
         gpu = $gpu
-        webView2Version = $webViewVersion
+        uiEngine = 'GPUI-0.3'
         processDpiAwareness = 'recorded by Tools3000 benchmark host when available'
     }
 }
@@ -230,7 +223,7 @@ public static class Tools3000BaselineNative {
 function Get-Tools3000ProcessTreeSnapshot {
     param([int]$RootPid = 0)
 
-    $cimProcs = @(Get-CimInstance Win32_Process -Filter "Name='Tools3000.exe' OR Name='msedgewebview2.exe' OR Name='Tools3000_Service.exe'" -ErrorAction SilentlyContinue)
+    $cimProcs = @(Get-CimInstance Win32_Process -Filter "Name='Tools3000.exe' OR Name='Tools3000_GpuiHost.exe' OR Name='Tools3000_WindowKit.exe' OR Name='Tools3000_Service.exe'" -ErrorAction SilentlyContinue)
     $byId = @{}
     foreach ($p in $cimProcs) { $byId[[int]$p.ProcessId] = $p }
 
@@ -242,12 +235,10 @@ function Get-Tools3000ProcessTreeSnapshot {
     $rootIdSet = [System.Collections.Generic.HashSet[int]]::new()
     foreach ($r in $roots) { [void]$rootIdSet.Add([int]$r.ProcessId) }
 
-    # 递归收拢归属于目标 Tools3000 主进程的所有子孙进程 (msedgewebview2 / --worker=*)
+    # 递归收拢归属于目标 Tools3000 主进程的所有子孙进程 (Tools3000_GpuiHost / Tools3000_WindowKit / --worker=*)
     $treeIds = [System.Collections.Generic.HashSet[int]]::new($rootIdSet)
     if ($RootPid -gt 0) {
-        # WebView2 browser 进程可能经由独立用户数据目录启动，先通过命令行 user-data-dir 锚点补齐再递归子进程
         foreach ($r in $roots) {
-            $rCmd = [string]$r.CommandLine
             foreach ($p in $cimProcs) {
                 if ([int]$p.ParentProcessId -eq [int]$r.ProcessId) {
                     [void]$treeIds.Add([int]$p.ProcessId)
@@ -269,7 +260,7 @@ function Get-Tools3000ProcessTreeSnapshot {
     }
 
     $perfMap = @{}
-    foreach ($perf in @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "Name LIKE 'Tools3000%' OR Name LIKE 'msedgewebview2%'" -ErrorAction SilentlyContinue)) {
+    foreach ($perf in @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "Name LIKE 'Tools3000%'" -ErrorAction SilentlyContinue)) {
         $perfMap[[int]$perf.IDProcess] = [double]$perf.WorkingSetPrivate
     }
 
@@ -285,10 +276,14 @@ function Get-Tools3000ProcessTreeSnapshot {
         $cmd = [string]$p.CommandLine
         $role = if ($p.Name -ieq 'Tools3000_Service.exe') {
             'search-service'
+        } elseif ($p.Name -ieq 'Tools3000_GpuiHost.exe') {
+            'gpui-host'
+        } elseif ($p.Name -ieq 'Tools3000_WindowKit.exe') {
+            'window-kit'
         } elseif ($p.Name -ieq 'Tools3000.exe') {
             if ($cmd -match '--worker=([a-zA-Z0-9_-]+)') { "worker:$($Matches[1])" } else { 'host' }
         } else {
-            if ($cmd -match '--type=([a-zA-Z0-9_-]+)') { "wv2:$($Matches[1])" } else { 'wv2:browser' }
+            $p.Name
         }
         $privWsBytes = if ($perfMap.ContainsKey($pidInt)) { $perfMap[$pidInt] } else { [double]$procObj.WorkingSet64 }
         $entries += [pscustomobject]@{

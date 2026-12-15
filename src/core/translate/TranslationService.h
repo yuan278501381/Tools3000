@@ -167,6 +167,7 @@ private:
         std::string iid;
         std::string key;
         std::string token;
+        std::string cookieHeader;
         int64_t expireUnix = 0;
         uint32_t reqSeq = 0;
     };

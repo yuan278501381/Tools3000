@@ -220,7 +220,10 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
         m_ocrRunning.store(true, std::memory_order_release);
 
         auto& cfg = tools3000::core::ConfigManager::instance();
-        const OcrCapturePresentation presentation = loadOcrCapturePresentation(cfg);
+        const bool shiftHeld = (GetKeyState(VK_SHIFT) < 0);
+        const OcrCapturePresentation presentation = shiftHeld
+            ? OcrCapturePresentation::SilentCopy
+            : loadOcrCapturePresentation(cfg);
 
         cv::Mat img = cropped.clone();
         CaptureRegion capturedReg = region;
@@ -292,6 +295,9 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
             tools3000::core::TraceId::setCurrent(traceId);
             const bool zh = useChineseCaptureToast();
             std::string displayText;
+            bool recognizedNonEmpty = false;
+            bool copiedToClipboard = false;
+            bool recognitionFailed = false;
             tools3000::ocr::OcrPageExtraction page;
             try {
                 page = tools3000::ocr::OcrEngine::instance().extractPage(img);
@@ -301,9 +307,13 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                     for (const auto& q : page.qrCodes) fullText += q.text + "\r\n";
                 }
                 if (!fullText.empty()) {
-                    if (m_ocrGeneration.load(std::memory_order_acquire) == myGen &&
-                        tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true)) {
+                    recognizedNonEmpty = true;
+                    const bool shouldCopy = shouldCopyOcrResultToClipboard(
+                        presentation,
+                        tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true));
+                    if (m_ocrGeneration.load(std::memory_order_acquire) == myGen && shouldCopy) {
                         tools3000::core::WinUtils::copyToClipboard(fullText);
+                        copiedToClipboard = true;
                     }
                     LOG_INFO("OCR 提取完成, 行数={}", page.lines.size());
                     displayText = std::move(fullText);
@@ -313,9 +323,11 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                 }
             } catch (const std::exception& e) {
                 LOG_ERROR("OCR(覆盖层) 异常: {}", e.what());
+                recognitionFailed = true;
                 displayText = tools3000::core::trUtf8CstrFor(zh, "识别失败", "Recognition failed");
             } catch (...) {
                 LOG_ERROR("OCR(覆盖层) 未知异常");
+                recognitionFailed = true;
                 displayText = tools3000::core::trUtf8CstrFor(zh, "识别失败", "Recognition failed");
             }
 
@@ -372,11 +384,17 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                         }
                     });
             } else {
-                const bool copied = tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true);
-                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                    copied
-                        ? (tools3000::core::trWCstrFor(zh, L"OCR 识别完成并已复制", L"OCR completed and copied"))
-                        : (tools3000::core::trWCstrFor(zh, L"OCR 识别完成", L"OCR completed"))});
+                std::wstring toastMsg;
+                if (recognitionFailed) {
+                    toastMsg = tools3000::core::trWCstrFor(zh, L"识别失败", L"Recognition failed");
+                } else if (!recognizedNonEmpty) {
+                    toastMsg = tools3000::core::trWCstrFor(zh, L"未识别到文字", L"No text recognized");
+                } else if (copiedToClipboard) {
+                    toastMsg = tools3000::core::trWCstrFor(zh, L"OCR 识别完成并已复制", L"OCR completed and copied");
+                } else {
+                    toastMsg = tools3000::core::trWCstrFor(zh, L"OCR 识别完成", L"OCR completed");
+                }
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{std::move(toastMsg)});
                 tools3000::core::WinUtils::trimWorkingSet();
             }
             (void)presentation;

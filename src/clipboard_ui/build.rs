@@ -60,7 +60,7 @@ fn find_windows_rc_exe() -> Option<PathBuf> {
 }
 
 fn generate_i18n_catalog(manifest_dir: &Path, out_dir: &Path) {
-    let locales_dir = manifest_dir.join("..").join("..").join("ui").join("src").join("i18n").join("locales");
+    let locales_dir = manifest_dir.join("..").join("..").join("i18n").join("locales");
     let mut en_keys: BTreeMap<String, String> = BTreeMap::new();
     let mut all_langs: Vec<(&str, BTreeMap<String, String>)> = Vec::with_capacity(LOCALE_BUNDLES.len());
 

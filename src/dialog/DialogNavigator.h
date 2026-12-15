@@ -43,6 +43,8 @@ struct DialogControlSnapshot {
     HWND addressToolbarHwnd{nullptr};
     HWND fileNameEditHwnd{nullptr};
     HWND fileNameComboHwnd{nullptr};
+    HWND customPathEditHwnd{nullptr};
+    HWND customPathComboHwnd{nullptr};
     HWND fileTypeComboHwnd{nullptr};
     HWND shellViewHwnd{nullptr};
     HWND okButtonHwnd{nullptr};
@@ -127,6 +129,7 @@ public:
 
     // 查找核心控件句柄
     static HWND findPathEditControl(HWND dialogHwnd);
+    static HWND findCustomExtractPathEditControl(HWND dialogHwnd);
     static HWND findAddressBandControl(HWND dialogHwnd);
     static HWND findShellViewControl(HWND dialogHwnd);
     static HWND findOkButtonControl(HWND dialogHwnd);

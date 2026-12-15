@@ -133,15 +133,14 @@ void ActionPipelineEngine::registerDefaultSteps() {
         auto& svc = translate::TranslationService::instance();
         const auto settings = svc.loadSettings();
         const std::string uiLang = ConfigManager::instance().get<std::string>("/general/language", "zh");
-        const std::string configuredTarget =
-            (!wf.targetLang.empty() && wf.targetLang != "auto") ? wf.targetLang : settings.targetLang;
-        const std::string effectiveTarget = translate::TranslationService::resolveEffectiveTargetLanguage(
-            {trimmed}, configuredTarget, settings.secondaryTargetLang, uiLang);
+        const bool hasExplicitWorkflowTarget = (!wf.targetLang.empty() && wf.targetLang != "auto");
 
         translate::TranslationBatchRequest req;
         req.texts = {trimmed};
         req.sourceLangOverride = "auto";
-        req.targetLangOverride = effectiveTarget;
+        // 由 TranslationService::translateBatchWithSettings 作为单一事实源执行一次语种解析，消除双重翻转
+        req.targetLangOverride = hasExplicitWorkflowTarget ? wf.targetLang : std::string{};
+        req.lockTargetLanguage = hasExplicitWorkflowTarget;
         req.uiLanguageCode = uiLang;
 
         const auto res = svc.translateBatchWithSettings(req, settings, nullptr);
@@ -394,7 +393,7 @@ nlohmann::json ActionPipelineEngine::buildCatalogJson() const {
         {"items", std::move(items)},
         {"inputs", {"selected_text", "selected_files", "clipboard", "region_capture", "smart_auto"}},
         {"steps", {"trim_text", "clean_newlines", "normalize_spaces", "to_uppercase", "to_lowercase",
-                   "url_encode", "url_decode", "base64_encode", "base64_decode", "extract_urls", "translate"}},
+                   "url_encode", "url_decode", "base64_encode", "base64_decode", "extract_urls", "translate", "ocr"}},
         {"outputs", {"replace_inplace", "popup_translate", "copy_clipboard", "web_search", "pin_clipboard", "send_to_todo", "toast"}},
     };
 }
@@ -697,7 +696,11 @@ nlohmann::json ActionPipelineEngine::buildSuperPanelPayload(
     }
 
     if (previewLine.size() > 120) {
-        previewLine.resize(117);
+        size_t cut = 117;
+        while (cut > 0 && (static_cast<unsigned char>(previewLine[cut]) & 0xC0) == 0x80) {
+            --cut;
+        }
+        previewLine.resize(cut);
         previewLine += "...";
     }
 

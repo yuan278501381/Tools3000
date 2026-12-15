@@ -423,32 +423,37 @@ std::string QuickTranslatePopupWindow::nextQuickTargetLanguage(std::string_view 
 }
 
 void QuickTranslatePopupWindow::loadQuickLanguagePrefs(std::string& outSource, std::string& outTarget) const {
-    using tools3000::core::translate::TranslationService;
-    auto& cfg = tools3000::core::ConfigManager::instance();
-    const std::string rawSrc = cfg.get<std::string>(kCfgQuickSourceLang, "auto");
-    const std::string rawDst = cfg.get<std::string>(kCfgQuickTargetLang, "auto");
-    const std::string canonSrc = TranslationService::canonicalizeLanguageCode(rawSrc);
-    const std::string canonDst = TranslationService::canonicalizeLanguageCode(rawDst);
-    outSource = (canonSrc.empty() || canonSrc == "auto" || !findLangEntry(canonSrc)) ? "auto" : canonSrc;
-    outTarget = (canonDst.empty() || canonDst == "auto" || !findLangEntry(canonDst)) ? "auto" : canonDst;
+    // 每次新划词均回归智能双向自动互译（或设置页显式配置的目标语种），绝不因历史临时切换而永久锁死单向
+    outSource = "auto";
+    outTarget = "auto";
 }
 
 void QuickTranslatePopupWindow::saveQuickLanguagePrefs(
-    std::string_view sourcePref, std::string_view targetPref) const {
-    auto& cfg = tools3000::core::ConfigManager::instance();
-    const std::string srcVal = sourcePref.empty() ? std::string("auto") : std::string(sourcePref);
-    const std::string dstVal = targetPref.empty() ? std::string("auto") : std::string(targetPref);
-    cfg.mergePatch({
-        {"translate", {
-            {"quickSourceLang", srcVal},
-            {"quickTargetLang", dstVal}
-        }}
-    }, "/translate");
+    std::string_view /*sourcePref*/, std::string_view /*targetPref*/) const {
+    // 浮窗内点击交换按钮或临时切换语种仅作用于当前浮窗会话，不再持久化锁死 /translate/quickTargetLang
 }
 
 bool QuickTranslatePopupWindow::initialize(HINSTANCE hInstance) {
     m_hInstance = hInstance ? hInstance : GetModuleHandleW(nullptr);
     m_shuttingDown.store(false, std::memory_order_release);
+
+    // 自愈解锁历史上因浮窗内点击切换语种而被误写入锁死的持久化 quickSourceLang / quickTargetLang
+    try {
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        const std::string legacySrc = cfg.get<std::string>(kCfgQuickSourceLang, "auto");
+        const std::string legacyDst = cfg.get<std::string>(kCfgQuickTargetLang, "auto");
+        if (legacySrc != "auto" || legacyDst != "auto") {
+            cfg.mergePatch({
+                {"translate", {
+                    {"quickSourceLang", "auto"},
+                    {"quickTargetLang", "auto"}
+                }}
+            }, "/translate");
+            LOG_INFO("QuickTranslatePopupWindow: cleared legacy persisted quick language lock (src={}, dst={})",
+                     legacySrc, legacyDst);
+        }
+    } catch (...) {
+    }
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -579,16 +584,17 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
             loadQuickLanguagePrefs(sourcePref, targetPref);
 
             const bool lockTarget = (targetPref != "auto");
+            const std::string uiLangTag = tools3000::core::UiI18n::getEffectiveLanguageTag();
             const std::string effectiveTarget = lockTarget
                 ? targetPref
                 : tools3000::core::translate::TranslationService::resolveEffectiveTargetLanguage(
                       {cleaned},
                       settings.targetLang,
                       settings.secondaryTargetLang,
-                      tools3000::core::UiI18n::getEffectiveLanguageTag());
+                      uiLangTag);
             const std::string providerLabel = formatProviderDisplayLabel(settings);
 
-            LOG_INFO("Global translate executing: reqId={}, source={}, chars={}, srcLang={}, target={}, locked={}, provider={}",
+            LOG_INFO("Global translate executing: reqId={}, source={}, chars={}, srcLang={}, previewTarget={}, locked={}, provider={}",
                      reqId, fromClipboard ? "clipboard" : "selection", cleaned.size(),
                      sourcePref, effectiveTarget, lockTarget, settings.provider);
 
@@ -600,13 +606,14 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
                         sourcePref, targetPref, effectiveTarget, cursorPt);
                 });
 
-            // 4. 异步调用统一 TranslationService 单一事实源（挂载长耗时阶段回调：重试/切备用引擎/分批进度）
+            // 4. 异步调用统一 TranslationService 单一事实源：
+            //    自动模式下严禁把 previewTarget 回填进 targetLangOverride，避免二次 resolveEffectiveTargetLanguage 导致方向翻转
             tools3000::core::translate::TranslationBatchRequest req;
             req.texts = {cleaned};
             req.sourceLangOverride = sourcePref;
-            req.targetLangOverride = effectiveTarget;
+            req.targetLangOverride = lockTarget ? targetPref : std::string{};
             req.lockTargetLanguage = lockTarget;
-            req.uiLanguageCode = tools3000::core::UiI18n::getEffectiveLanguageTag();
+            req.uiLanguageCode = uiLangTag;
             req.onStage = [this, reqId, settings](
                               tools3000::core::translate::TranslationStage stage,
                               uint32_t current,
@@ -708,13 +715,14 @@ void QuickTranslatePopupWindow::translateTextAsync(
     const std::string targetPref = (canonDst.empty() || canonDst == "auto") ? "auto" : canonDst;
     const bool lockTarget = (targetPref != "auto");
 
+    const std::string uiLangTag = tools3000::core::UiI18n::getEffectiveLanguageTag();
     const std::string effectiveTarget = lockTarget
         ? targetPref
         : tools3000::core::translate::TranslationService::resolveEffectiveTargetLanguage(
               {cleaned},
               settings.targetLang,
               settings.secondaryTargetLang,
-              tools3000::core::UiI18n::getEffectiveLanguageTag());
+              uiLangTag);
     const std::string providerLabel = formatProviderDisplayLabel(settings);
 
     tools3000::core::MainThreadDispatcher::instance().post(
@@ -730,16 +738,16 @@ void QuickTranslatePopupWindow::translateTextAsync(
         cancelActiveWorkerLocked();
         m_activeCancelFlag = cancelFlag;
         prevWorker = std::move(m_workerThread);
-        m_workerThread = std::jthread([this, reqId, cleaned, sourcePref, effectiveTarget, lockTarget, settings, providerLabel, bypassCache, cancelFlag, traceId]() {
+        m_workerThread = std::jthread([this, reqId, cleaned, sourcePref, targetPref, effectiveTarget, lockTarget, uiLangTag, settings, providerLabel, bypassCache, cancelFlag, traceId]() {
             tools3000::core::TraceId::setCurrent(traceId);
             if (cancelFlag->load(std::memory_order_acquire)) return;
 
             tools3000::core::translate::TranslationBatchRequest req;
             req.texts = {cleaned};
             req.sourceLangOverride = sourcePref;
-            req.targetLangOverride = effectiveTarget;
+            req.targetLangOverride = lockTarget ? targetPref : std::string{};
             req.lockTargetLanguage = lockTarget;
-            req.uiLanguageCode = tools3000::core::UiI18n::getEffectiveLanguageTag();
+            req.uiLanguageCode = uiLangTag;
             req.bypassCache = bypassCache;
             req.onStage = [this, reqId, settings](
                               tools3000::core::translate::TranslationStage stage,

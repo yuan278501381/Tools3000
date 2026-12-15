@@ -3,7 +3,7 @@
 Tools3000 CI/CD 自动化部署脚本 (Idempotent Deployment Script)
 
 .DESCRIPTION
-此脚本一键完成环境检测、依赖安装、前端构建、C++ 编译和成品打包，完全幂等。支持 sccache 极速编译与 vcpkg 二进制缓存。
+此脚本一键完成环境检测、静态规范门禁、Rust / C++ 双轨并发编译和成品打包，完全幂等。支持 sccache 极速编译与 vcpkg 二进制缓存。
 
 .EXAMPLE
 .\deploy.ps1 -Configuration Release
@@ -16,9 +16,9 @@ param (
     [ValidateSet("x64", "arm64")]
     [string]$Arch = "x64",              # Windows 目标架构；ARM64 使用交叉编译工具链
     [string]$VcpkgRoot = "",
-    [switch]$Quick = $false,             # 极速增量开发模式 (复用 node_modules 与未改动的前端产物)
-    [switch]$CleanBuild = $false,        # 强制全量冷建 (清理 build/、重新 npm ci、清空第三方 DLL 签名缓存)
-    [switch]$SkipUI = $false,            # 跳过前端构建，直接复用 ui/dist/index.html 已有产物
+    [switch]$Quick = $false,             # 极速增量开发模式
+    [switch]$CleanBuild = $false,        # 强制全量冷建 (清理 build/、清空第三方 DLL 签名缓存)
+    [switch]$SkipUI = $false,            # 保留兼容参数（原生 GPUI 宿主随 Rust 轨道自动编译）
     [switch]$SkipTests = $false,         # 跳过单元测试与端到端门禁
     [switch]$NoTestCache = $false,       # 强制忽略 CAT-TIA 测试通过凭证，执行全量冷复验
     [switch]$SkipInstaller = $false,     # 跳过 Inno Setup 安装包生成
@@ -166,57 +166,34 @@ Write-Log "目标架构: $Arch (vcpkg: $VcpkgTargetTriplet)"
 Write-Log "======================================================="
 
 # ------------------------------------------------------------------------------
-# 1. 前端构建策略判定 (实际编译将与 Rust / C++ 三轨并发执行)
+# 1. 构建前静态质量门禁与离线更新日志生成 (GPUI 0.3.0 原生界面资产同步)
 # ------------------------------------------------------------------------------
-Write-Log "检查前端环境 (ui/)..."
-$ShouldRunFrontendTrack = $false
-if (Test-Path "ui/package.json") {
-    $DistIndex = Join-Path $ScriptDir "ui\dist\index.html"
-    $SkipFrontend = $false
-
-    if ($SkipUI) {
-        if (Test-Path -LiteralPath $DistIndex) {
-            $SkipFrontend = $true
-            Write-Log "[INFO] 已指定 -SkipUI，智能跳过前端构建并直接复用现有产物 ($DistIndex)" "SUCCESS"
-        } else {
-            Write-Log "已指定 -SkipUI 但前端产物不存在 ($DistIndex)，执行必要的前端构建..." "WARN"
-        }
-    } elseif ($Quick -and -not $CleanBuild -and (Test-Path -LiteralPath $DistIndex)) {
-        $DistTime = (Get-Item -LiteralPath $DistIndex).LastWriteTime
-        $UiSourceFiles = @(Get-ChildItem -Path (Join-Path $ScriptDir "ui") -Recurse -File | Where-Object {
-            $_.FullName -notlike "*\node_modules\*" -and
-            $_.FullName -notlike "*\dist\*" -and
-            $_.FullName -notlike "*\.git\*"
-        })
-        if (Test-Path -LiteralPath $VersionFile) {
-            $UiSourceFiles += Get-Item -LiteralPath $VersionFile
-        }
-        $NewerSources = @($UiSourceFiles | Where-Object { $_.LastWriteTime -gt $DistTime })
-        if ($NewerSources.Count -eq 0) {
-            $SkipFrontend = $true
-            Write-Log "[INFO] 极速模式: 前端源码与 VERSION 无变更，智能跳过前端构建并执行 C++ 静态规范门禁 ($DistIndex)" "SUCCESS"
-            Push-Location ui
-            try {
-                foreach ($NativeGate in @("logger-check", "trim-workingset-check")) {
-                    npm run $NativeGate
-                    if ($LASTEXITCODE -ne 0) {
-                        throw "C++ 静态规范门禁失败: npm run $NativeGate (退出码: $LASTEXITCODE)"
-                    }
-                }
-            } finally {
-                Pop-Location
-            }
-        } else {
-            Write-Log "检测到 $($NewerSources.Count) 个前端源码或版本文件有更新，将在并行轨道执行前端构建..." "INFO"
-        }
-    }
-
-    if (-not $SkipFrontend) {
-        $ShouldRunFrontendTrack = $true
-    }
-} else {
-    Write-Log "未发现前端工程 (ui/package.json)，跳过前端构建。" "WARN"
+Write-Log "执行构建前静态质量门禁与离线更新日志生成..."
+if (-not (Get-Command "node" -ErrorAction SilentlyContinue)) {
+    throw "找不到 Node.js；无法执行仓库级静态门禁与离线更新日志生成。"
 }
+$ChangelogGenScript = Join-Path $ScriptDir "scripts\generate-changelog-bundle.mjs"
+if (-not (Test-Path -LiteralPath $ChangelogGenScript -PathType Leaf)) {
+    throw "缺少离线更新日志生成脚本: $ChangelogGenScript"
+}
+& node $ChangelogGenScript
+if ($LASTEXITCODE -ne 0) {
+    throw "生成离线更新日志分块失败！退出码: $LASTEXITCODE"
+}
+Write-Log "[OK] 离线更新日志分块 (resources/generated/changelogData.json) 已就绪。" "SUCCESS"
+
+$StaticGatesScript = Join-Path $ScriptDir "scripts\gates\run-static-gates.mjs"
+if (-not (Test-Path -LiteralPath $StaticGatesScript -PathType Leaf)) {
+    throw "缺少仓库级静态规范门禁入口: $StaticGatesScript"
+}
+$StaticGatesSw = [System.Diagnostics.Stopwatch]::StartNew()
+& node $StaticGatesScript
+if ($LASTEXITCODE -ne 0) {
+    throw "仓库级 6 重静态规范门禁失败！退出码: $LASTEXITCODE"
+}
+$StaticGatesSw.Stop()
+Record-PhaseTiming -PhaseName "Repository Static Quality Gates" -Seconds $StaticGatesSw.Elapsed.TotalSeconds
+Write-Log ("仓库级静态规范门禁全部通过 ({0:N2}s)。" -f $StaticGatesSw.Elapsed.TotalSeconds) "SUCCESS"
 
 # ------------------------------------------------------------------------------
 # 2. Vcpkg 依赖安装与二进制归档缓存 (Binary Cache Acceleration)
@@ -360,23 +337,7 @@ if (-not (Test-Path -LiteralPath $VcpkgToolchain)) {
 }
 
 # ------------------------------------------------------------------------------
-# 3. WebView2 SDK 固定哈希恢复
-# ------------------------------------------------------------------------------
-Write-Log "检查 WebView2 SDK..."
-$RestoreWebView2Script = Join-Path $ScriptDir "scripts\restore-webview2.ps1"
-if (-not (Test-Path -LiteralPath $RestoreWebView2Script -PathType Leaf)) {
-    throw "缺少 WebView2 SDK 恢复脚本: $RestoreWebView2Script"
-}
-$WebView2Sdk = & $RestoreWebView2Script -ProjectRoot $ScriptDir
-$WebView2Version = [string]$WebView2Sdk.Version
-$WebView2TargetDir = [string]$WebView2Sdk.TargetDirectory
-if (-not $WebView2Version -or -not (Test-Path -LiteralPath $WebView2TargetDir)) {
-    throw "WebView2 SDK 恢复后仍不可用。"
-}
-Write-Log "已就绪 WebView2 SDK: $WebView2TargetDir" "SUCCESS"
-
-# ------------------------------------------------------------------------------
-# 4. CMake 构建 C++ 核心与插件 (含 sccache 编译器级缓存)
+# 3. CMake 构建 C++ 核心与插件 (含 sccache 编译器级缓存)
 # ------------------------------------------------------------------------------
 Write-Log "准备 C++ 构建环境..."
 
@@ -403,9 +364,7 @@ if (-not (Get-Command "cmake" -ErrorAction SilentlyContinue)) {
     throw "仍然无法找到 CMake！请确保已安装 C++ 桌面开发工作负载，或尝试在 'Developer PowerShell for VS' 窗口中运行此脚本。"
 }
 
-$CMakeExtraArgs = @(
-    "-DTOOLS3000_SKIP_POSTBUILD_UI_SYNC=ON"
-)
+$CMakeExtraArgs = @()
 if ($StaticAnalysis) {
     $CMakeExtraArgs += "-DTOOLS3000_ENABLE_MSVC_ANALYSIS=ON"
 } else {
@@ -489,23 +448,11 @@ if (-not $CargoCmd -and ($RequireSigning -or $RequirePublicTrust)) {
     throw "正式发布门禁 (-RequireSigning / -RequirePublicTrust) 要求必须具备 Rust cargo 工具链以现场编译最新 $ViewerExeName，严禁静默复用过期旧二进制！"
 }
 
-# ── 启动三轨并行编译引擎 (前端 UI || Rust 看图器 || C++ CMake 增量构建) ──────────
+# ── 启动双轨并行编译引擎 (Rust 全仓原生宿主与工具 || C++ CMake 增量构建) ──────
 $ParallelBuildSw = [System.Diagnostics.Stopwatch]::StartNew()
-$FrontendTrackTask = $null
 $RustTrackTask = $null
 
 try {
-    if ($ShouldRunFrontendTrack) {
-        $FrontendScript = Join-Path $ScriptDir "scripts\Build-FrontendTrack.ps1"
-        $FrontendArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $FrontendScript, "-UiDir", (Join-Path $ScriptDir "ui"))
-        if ($Quick) { $FrontendArgs += "-Quick" }
-        if ($CleanBuild) { $FrontendArgs += "-CleanBuild" }
-        if ($UseNoTestCache) { $FrontendArgs += "-NoTestCache" }
-        if ($SkipTests) { $FrontendArgs += "-SkipTests" }
-        Write-Log "[PARALLEL] 启动轨道 1/3 (后台): 前端 UI CAT-TIA 门禁 + Vite 打包..." "INFO"
-        $FrontendTrackTask = Start-BackgroundPwshTask -Name "Frontend-UI" -Arguments $FrontendArgs -WorkingDir $ScriptDir
-    }
-
     if ($CargoCmd) {
         $RustScript = Join-Path $ScriptDir "scripts\Build-RustViewerTrack.ps1"
         $RustArgs = @(
@@ -519,13 +466,13 @@ try {
         )
         if ($SkipTests) { $RustArgs += "-SkipTests" }
         if ($UseNoTestCache) { $RustArgs += "-NoTestCache" }
-        Write-Log "[PARALLEL] 启动轨道 2/3 (后台): Rust 全仓自发现并发单测 + Release 编译..." "INFO"
-        $RustTrackTask = Start-BackgroundPwshTask -Name "Rust-PicasaViewer" -Arguments $RustArgs -WorkingDir $ScriptDir
+        Write-Log "[PARALLEL] 启动轨道 1/2 (后台): Rust 全仓自发现并发单测 + Release 编译 (含 GPUI 宿主)..." "INFO"
+        $RustTrackTask = Start-BackgroundPwshTask -Name "Rust-Workspace" -Arguments $RustArgs -WorkingDir $ScriptDir
     } else {
         Write-Log "未检测到 cargo 工具链，开发构建尝试复用已有预编译产物: $ViewerExeName" "WARN"
     }
 
-    Write-Log "[PARALLEL] 启动轨道 3/3 (主线): C++ CMake 增量构建 ($Configuration, $Arch)..." "INFO"
+    Write-Log "[PARALLEL] 启动轨道 2/2 (主线): C++ CMake 增量构建 ($Configuration, $Arch)..." "INFO"
     $CppSw = [System.Diagnostics.Stopwatch]::StartNew()
     $BuildDir = Join-Path $ScriptDir $BuildDirectoryName
     if ($CleanBuild -and (Test-Path -LiteralPath $BuildDir)) {
@@ -634,41 +581,25 @@ try {
     $CppSw.Stop()
     Write-Log ("C++ 增量编译完成 ({0:N2}s)。" -f $CppSw.Elapsed.TotalSeconds) "SUCCESS"
 
-    # ── 三轨汇合点 (Join) ────────────────────────────────────────────────────
+    # ── 双轨汇合点 (Join) ────────────────────────────────────────────────────
     if ($RustTrackTask) {
         $RustSec = Complete-BackgroundPwshTask -Task $RustTrackTask
         $RustTrackTask = $null
-        Write-Log ("Rust Picasa 看图器轨道汇合完成 ({0:N2}s)。" -f $RustSec) "SUCCESS"
-    }
-    if ($FrontendTrackTask) {
-        $UiSec = Complete-BackgroundPwshTask -Task $FrontendTrackTask
-        $FrontendTrackTask = $null
-        Write-Log ("前端 UI 轨道汇合完成 ({0:N2}s)。" -f $UiSec) "SUCCESS"
+        Write-Log ("Rust 全仓轨道汇合完成 ({0:N2}s)。" -f $RustSec) "SUCCESS"
     }
 } finally {
     # 任一主线异常退出时确保彻底回收未结束的后台编译子进程，零僵尸残留
-    foreach ($bgTask in @($FrontendTrackTask, $RustTrackTask)) {
-        if ($bgTask -and $bgTask.Proc -and -not $bgTask.Proc.HasExited) {
-            try { $bgTask.Proc.Kill($true) } catch {}
-        }
+    if ($RustTrackTask -and $RustTrackTask.Proc -and -not $RustTrackTask.Proc.HasExited) {
+        try { $RustTrackTask.Proc.Kill($true) } catch {}
     }
 }
 
 $ParallelBuildSw.Stop()
-Record-PhaseTiming -PhaseName "Parallel Build (UI || Rust || C++)" -Seconds $ParallelBuildSw.Elapsed.TotalSeconds
+Record-PhaseTiming -PhaseName "Parallel Build (Rust || C++)" -Seconds $ParallelBuildSw.Elapsed.TotalSeconds
 
-# 三轨汇合后无竞争同步最新 ui/dist 到 build/bin/$Configuration/ui（保障直接运行 build 输出亦为最新前端）
 $BuiltExeCheck = Join-Path $BuildDir "bin\$Configuration\Tools3000.exe"
 if (-not (Test-Path -LiteralPath $BuiltExeCheck)) {
     $BuiltExeCheck = Join-Path $BuildDir "bin\Tools3000.exe"
-}
-if ((Test-Path -LiteralPath (Join-Path $ScriptDir "ui\dist")) -and (Test-Path -LiteralPath $BuiltExeCheck)) {
-    $BuildUiSyncDir = Join-Path (Split-Path -Parent $BuiltExeCheck) "ui"
-    if (Test-Path -LiteralPath $BuildUiSyncDir) {
-        Remove-Item -LiteralPath $BuildUiSyncDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    New-Item -ItemType Directory -Path $BuildUiSyncDir -Force | Out-Null
-    Copy-Item -Path (Join-Path $ScriptDir "ui\dist\*") -Destination $BuildUiSyncDir -Recurse -Force
 }
 
 $BuiltViewerExe = $ViewerBinCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
@@ -904,6 +835,33 @@ if (Test-Path $ExePath) {
     Assert-PeMachineArchitecture -FilePath $StagedClipboardUiDll -ExpectedArch $Arch
     Write-Log "已复制并校验 Rust/Slint 剪贴板原生界面动态库: $ClipboardUiDllName"
 
+    $GpuiHostExeName = "Tools3000_GpuiHost.exe"
+    $GpuiHostCandidates = @(
+        (Join-Path $ScriptDir "src\ui_gpui\target\$ViewerRustTarget\release\$GpuiHostExeName"),
+        (Join-Path $ScriptDir "src\ui_gpui\target\release\$GpuiHostExeName"),
+        (Join-Path $ExeDir $GpuiHostExeName)
+    )
+    # 严防历史产物逆向覆盖：在所有真实存在的候选产物中按 LastWriteTimeUtc 降序消费最新编译版本
+    $BuiltGpuiHostItem = $GpuiHostCandidates |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        ForEach-Object { Get-Item -LiteralPath $_ } |
+        Sort-Object LastWriteTimeUtc -Descending |
+        Select-Object -First 1
+    $BuiltGpuiHostExe = if ($BuiltGpuiHostItem) { $BuiltGpuiHostItem.FullName } else { $null }
+    if (-not $BuiltGpuiHostExe) {
+        throw "找不到编译后的必需产物 $GpuiHostExeName (架构: $Arch, 目标: $ViewerRustTarget)。GPUI 0.3.0 原生宿主为唯一界面宿主，请确保 Rust 工具链已完成 src/ui_gpui/gpui_host 编译。"
+    }
+    $StagedGpuiHostExe = Join-Path $StagingDir $GpuiHostExeName
+    Copy-Item -LiteralPath $BuiltGpuiHostExe -Destination $StagedGpuiHostExe -Force
+    Assert-PeMachineArchitecture -FilePath $StagedGpuiHostExe -ExpectedArch $Arch
+    if (Test-Path -LiteralPath $BuiltExeCheck) {
+        $BuildDirGpuiTarget = Join-Path (Split-Path -Parent $BuiltExeCheck) $GpuiHostExeName
+        if (-not ([System.IO.Path]::GetFullPath($BuiltGpuiHostExe).Equals([System.IO.Path]::GetFullPath($BuildDirGpuiTarget), [System.StringComparison]::OrdinalIgnoreCase))) {
+            Copy-Item -LiteralPath $BuiltGpuiHostExe -Destination $BuildDirGpuiTarget -Force
+        }
+    }
+    Write-Log "已复制并校验 GPUI 0.3.0 原生多窗宿主: $GpuiHostExeName ($BuiltGpuiHostExe)"
+
     # 基于全量自有 EXE + Core + Plugin_*.dll 的 PE 常规导入表与 /DELAYLOAD 延迟导入表递归可达闭包，
     # 100% 精准拉取生产真实依赖的第三方运行库（零漏缺、零死库冗余、同步加速签名/解压/安装）。
     $DelaySyncScript = Join-Path $ScriptDir "scripts\sync-delayed-dlls.ps1"
@@ -980,8 +938,6 @@ foreach ($VcDll in $VcRuntimeNames) {
 }
 Write-Log "已按白名单复制必需 Visual C++ Runtime ($($VcRuntimeNames -join ', ')): $VcCrtDir"
 
-# WebView2 已通过 WebView2LoaderStatic.lib 静态链接入 Tools3000.exe，无需额外分发外部 WebView2Loader.dll。
-
 # 白名单资产注入 (resources/)
 $TargetResourcesDir = Join-Path $StagingDir "resources"
 New-Item -ItemType Directory -Path $TargetResourcesDir -ErrorAction SilentlyContinue | Out-Null
@@ -1005,18 +961,15 @@ if (Test-Path "resources\sounds") {
 if (Test-Path "resources\locales") {
     Copy-Item "resources\locales" -Destination $TargetResourcesDir -Recurse
 }
-Write-Log "已通过白名单注入运行必需资源 (ico, png, scripts/, wallpapers/, sounds/, locales/)"
-
-if (Test-Path "ui/dist") {
-    $UiDeployDir = Join-Path $StagingDir "ui"
-    New-Item -ItemType Directory -Path $UiDeployDir | Out-Null
-    Copy-Item "ui/dist\*" -Destination $UiDeployDir -Recurse
-    # 排除测试用 demo 网页
-    if (Test-Path (Join-Path $UiDeployDir "theme_demo.html")) {
-        Remove-Item -Force (Join-Path $UiDeployDir "theme_demo.html")
-    }
-    Write-Log "已复制纯净前端产物 (ui/)"
+$BundledFontSource = Join-Path $ScriptDir "resources\fonts\noto-sans-sc-500.woff2"
+if (-not (Test-Path -LiteralPath $BundledFontSource -PathType Leaf)) {
+    throw "缺少内置思源黑体字体文件: $BundledFontSource"
 }
+$TargetFontsDir = Join-Path $TargetResourcesDir "fonts"
+New-Item -ItemType Directory -Path $TargetFontsDir -Force | Out-Null
+Copy-Item -LiteralPath $BundledFontSource -Destination (Join-Path $TargetFontsDir "noto-sans-sc-500.woff2") -Force
+Write-Log "已通过白名单注入运行必需资源 (ico, png, scripts/, wallpapers/, sounds/, locales/, fonts/noto-sans-sc-500.woff2)"
+
 if (Test-Path "LICENSE") { Copy-Item "LICENSE" -Destination $StagingDir }
 if (Test-Path "LICENSE-EXCEPTION.md") { Copy-Item "LICENSE-EXCEPTION.md" -Destination $StagingDir }
 $NoticeScript = Join-Path $ScriptDir "scripts\generate-third-party-notices.ps1"
@@ -1028,7 +981,7 @@ if (-not (Test-Path $InstalledVcpkgDir)) {
     $InstalledVcpkgDir = Join-Path $BuildDir "vcpkg_installed"
 }
 & $NoticeScript -VcpkgInstalledDir $InstalledVcpkgDir `
-    -Triplet $VcpkgTargetTriplet -UiDir (Join-Path $ScriptDir "ui") `
+    -Triplet $VcpkgTargetTriplet `
     -OutputDirectory $StagingDir -ProjectVersion $ProjectVersion
 if ($LASTEXITCODE -ne 0) { throw "第三方许可与 SBOM 生成失败" }
 
@@ -1037,11 +990,13 @@ $ServiceExeArtifact = "Tools3000_Service.exe"
 $ViewerExeArtifact = "Tools3000_Picasa_Viewer.exe"
 $WindowKitExeArtifact = "Tools3000_WindowKit.exe"
 $ClipboardUiDllArtifact = "Tools3000_ClipboardUi.dll"
+$GpuiHostExeArtifact = "Tools3000_GpuiHost.exe"
 
 $RequiredArtifacts = @(
-    $MainExeArtifact, $ServiceExeArtifact, $ViewerExeArtifact, $WindowKitExeArtifact, $ClipboardUiDllArtifact, $CliExeName, "Tools3000Core.dll",
+    $MainExeArtifact, $ServiceExeArtifact, $ViewerExeArtifact, $WindowKitExeArtifact, $GpuiHostExeArtifact, $ClipboardUiDllArtifact, $CliExeName, "Tools3000Core.dll",
     "LICENSE", "LICENSE-EXCEPTION.md", "THIRD_PARTY_NOTICES.txt", "SBOM.spdx.json",
-    "ui\index.html", "plugins\Plugin_Gesture.dll", "plugins\Plugin_Capture.dll",
+    "resources\fonts\noto-sans-sc-500.woff2",
+    "plugins\Plugin_Gesture.dll", "plugins\Plugin_Capture.dll",
     "plugins\Plugin_Keycast.dll", "plugins\Plugin_Search.dll",
     "plugins\Plugin_DialogEnhancer.dll",
     "plugins\Plugin_Gesture.plugin.json", "plugins\Plugin_Capture.plugin.json",
@@ -1090,6 +1045,7 @@ $OwnedArtifacts = @(
     (Join-Path $StagingDir $ServiceExeArtifact),
     (Join-Path $StagingDir $ViewerExeArtifact),
     (Join-Path $StagingDir $WindowKitExeArtifact),
+    (Join-Path $StagingDir $GpuiHostExeArtifact),
     (Join-Path $StagingDir $ClipboardUiDllArtifact),
     (Join-Path $StagingDir $CliExeName),
     (Join-Path $StagingDir "Tools3000Core.dll")
@@ -1209,6 +1165,7 @@ if (Get-Process -Name "Tools3000*", "Tools3000_Service*" -ErrorAction SilentlyCo
     taskkill /F /T /IM Tools3000_Service.exe 2>$null | Out-Null
     taskkill /F /T /IM Tools3000_Picasa_Viewer.exe 2>$null | Out-Null
     taskkill /F /T /IM Tools3000_WindowKit.exe 2>$null | Out-Null
+    taskkill /F /T /IM Tools3000_GpuiHost.exe 2>$null | Out-Null
     taskkill /F /T /IM tools3000-cli.exe 2>$null | Out-Null
     Get-Process -Name "Tools3000*", "Tools3000_Service*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 250
@@ -1254,6 +1211,7 @@ if (Test-Path -LiteralPath $DeployPluginsDir) {
 }
 Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $ViewerExeArtifact) -ExpectedArch $Arch
 Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $WindowKitExeArtifact) -ExpectedArch $Arch
+Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $GpuiHostExeArtifact) -ExpectedArch $Arch
 Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $ClipboardUiDllArtifact) -ExpectedArch $Arch
 Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $CliExeName) -ExpectedArch $Arch
 if ($RequireSigning -or $RequirePublicTrust) {
@@ -1262,6 +1220,7 @@ if ($RequireSigning -or $RequirePublicTrust) {
         (Join-Path $DeployDir $ServiceExeArtifact),
         (Join-Path $DeployDir $ViewerExeArtifact),
         (Join-Path $DeployDir $WindowKitExeArtifact),
+        (Join-Path $DeployDir $GpuiHostExeArtifact),
         (Join-Path $DeployDir $ClipboardUiDllArtifact),
         (Join-Path $DeployDir $CliExeName),
         (Join-Path $DeployDir "Tools3000Core.dll")
@@ -1409,7 +1368,7 @@ if ((Test-Path -LiteralPath $MpCmdRun) -and $env:CI -ne 'true' -and $env:GITHUB_
     $AvGateDir = Join-Path ([System.IO.Path]::GetTempPath()) "tools3000_av_gate_$TraceID"
     New-Item -ItemType Directory -Path $AvGateDir -Force | Out-Null
     try {
-        foreach ($CoreBin in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000_Picasa_Viewer.exe", "Tools3000_WindowKit.exe", "Tools3000_ClipboardUi.dll", "Tools3000Core.dll")) {
+        foreach ($CoreBin in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000_Picasa_Viewer.exe", "Tools3000_WindowKit.exe", "Tools3000_GpuiHost.exe", "Tools3000_ClipboardUi.dll", "Tools3000Core.dll")) {
             $SrcBin = Join-Path $DeployDir $CoreBin
             if (Test-Path -LiteralPath $SrcBin) {
                 Copy-Item -LiteralPath $SrcBin -Destination (Join-Path $AvGateDir $CoreBin) -Force

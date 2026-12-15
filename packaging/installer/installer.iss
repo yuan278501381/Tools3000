@@ -702,17 +702,25 @@ Source: "{#DeployDir}\Tools3000.exe"; DestDir: "{app}"; Flags: ignoreversion uni
 Source: "{#DeployDir}\Tools3000_Service.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#DeployDir}\Tools3000_Picasa_Viewer.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#DeployDir}\Tools3000_WindowKit.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+Source: "{#DeployDir}\Tools3000_GpuiHost.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#DeployDir}\tools3000-cli.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
-; 其余全量资源与依赖文件（排除已明确声明的 DLL/EXE/JSON 避免二次拷贝冲突，且绝不配置 ProgramData users-modify）
-Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests*.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,Tools3000_WindowKit.exe,tools3000-cli.exe"
+; GPUI 原生界面内置思源黑体单字重无损字体（必选分发资产）
+Source: "{#DeployDir}\resources\fonts\noto-sans-sc-500.woff2"; DestDir: "{app}\resources\fonts"; Flags: ignoreversion uninsrestartdelete
+; 其余全量资源与依赖文件（排除已明确声明的 DLL/EXE/JSON/字体避免二次拷贝冲突，且绝不配置 ProgramData users-modify）
+Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests*.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,Tools3000_WindowKit.exe,Tools3000_GpuiHost.exe,tools3000-cli.exe,noto-sans-sc-500.woff2"
 
 [InstallDelete]
 Type: files; Name: "{app}\*gtest*.dll"
 Type: files; Name: "{app}\*gmock*.dll"
 Type: files; Name: "{app}\Plugin_*.dll"
 Type: files; Name: "{app}\Tools3000Tests*.*"
-; 覆盖升级时清理历史版本遗留的带旧哈希前端静态资源（避免反复升级累积数十 MB 过期 JS/CSS）
-Type: filesandordirs; Name: "{app}\ui\assets"
+; 覆盖升级时清理历史版本遗留的独立实验宿主、巨型动态库与旧版独立预览器（彻底释放磁盘空间）
+Type: files; Name: "{app}\Tools3000_UiHost.exe"
+Type: files; Name: "{app}\Tools3000_NativeUi.dll"
+Type: files; Name: "{app}\Tools3000_Todo.exe"
+Type: files; Name: "{app}\Tools3000_QuickLook.exe"
+; 从 v1.6.x 及更早 WebView2 版本升级时自动清零整个 {app}\ui 历史前端目录与 WebView2Loader.dll
+Type: filesandordirs; Name: "{app}\ui"
 ; 覆盖升级时顺带清理历史版本遗留的 0 引用冗余 DLL（经 PE 导入/延迟导入表可达闭包裁除）
 Type: files; Name: "{app}\WebView2Loader.dll"
 Type: files; Name: "{app}\vccorlib140.dll"
@@ -745,6 +753,7 @@ Type: files; Name: "{app}\*.log"
 Type: files; Name: "{app}\*.old_del_*"
 Type: files; Name: "{app}\plugins\*.old_del_*"
 Type: files; Name: "{app}\ui\assets\*.old_del_*"
+Type: dirifempty; Name: "{app}\resources\fonts"
 Type: dirifempty; Name: "{app}\resources\sounds"
 Type: dirifempty; Name: "{app}\resources\locales\native"
 Type: dirifempty; Name: "{app}\resources\locales"
@@ -762,8 +771,8 @@ Name: "{group}\{cm:UninstallProgram,Tools3000}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Tools3000"; Filename: "{app}\Tools3000.exe"; Tasks: desktopicon; AppUserModelID: "Yy1.Tools3000"
 
 [Run]
-; 服务只负责承载按需索引。安装、系统启动和 WebView 预加载都不得启动它；
-; SearchWindow::show() 在用户通过快捷键、托盘或设置页按钮主动唤起时发送 search.warmup。
+; 服务只负责承载按需索引。安装、系统启动与后台宿主预载都不得启动它；
+; 仅在用户通过快捷键、托盘或设置页主动唤起搜索时按需触发 search.warmup。
 Filename: "{sys}\sc.exe"; Parameters: "create Tools3000_SearchService binPath= ""{app}\Tools3000_Service.exe"" start= demand DisplayName= ""Tools3000 Search Service"""; Flags: runhidden waituntilterminated; StatusMsg: "{cm:InstallingService}"; Check: IsSearchServiceInstallNeeded
 Filename: "{sys}\sc.exe"; Parameters: "config Tools3000_SearchService binPath= ""{app}\Tools3000_Service.exe"" start= demand DisplayName= ""Tools3000 Search Service"""; Flags: runhidden waituntilterminated; Check: IsSearchServiceConfigNeeded
 Filename: "{sys}\sc.exe"; Parameters: "description Tools3000_SearchService ""Tools3000 本地文件快速搜索索引"""; Flags: runhidden waituntilterminated; Check: IsSearchComponentSelected
@@ -1011,7 +1020,9 @@ begin
      IsFileLocked(AppDir + '\Tools3000.exe') or
      IsFileLocked(AppDir + '\Tools3000_Service.exe') or
      IsFileLocked(AppDir + '\Tools3000_Picasa_Viewer.exe') or
-     IsFileLocked(AppDir + '\Tools3000_WindowKit.exe') then
+     IsFileLocked(AppDir + '\Tools3000_WindowKit.exe') or
+     IsFileLocked(AppDir + '\Tools3000_GpuiHost.exe') or
+     IsFileLocked(AppDir + '\Tools3000_UiHost.exe') then
   begin
     Result := True;
     Exit;
@@ -1338,13 +1349,16 @@ begin
 
   // 关键防自杀铁律：针对 Tools3000.exe 绝严禁加 /t（终止进程树）！
   // 应用内一键更新时，Setup.exe / Setup.tmp 可能是旧版 Tools3000.exe 的子进程；加 /t 会沿 PPID 进程树把安装器自己当场强杀自爆！
-  // WebView2 等受管子进程已绑定至 Tools3000.exe 的 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE Job，主进程退出后由内核自动清零。
+  // GPUI 宿主等受管子进程已绑定至 Tools3000.exe 的 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE Job，主进程退出后由内核自动清零。
   if IsTools3000Running() or AreAppFilesLockedInDir(NormDir) then
   begin
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Tools3000.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Picasa_Viewer.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_WindowKit.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_GpuiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_UiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Todo.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im tools3000-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   StopSearchServiceNativeForDir(NormDir);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -1389,6 +1403,8 @@ begin
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Tools3000.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Picasa_Viewer.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_WindowKit.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_GpuiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_UiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im tools3000-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
     end;
@@ -2995,6 +3011,7 @@ begin
   end;
   if DeleteCachesIndexes then
   begin
+    // 保留清扫历史 v1.6.x WebView2 遗留缓存目录，帮助老用户卸载时彻底归零磁盘残留
     DelTree(LocalRoot + '\webview2_data', True, True, True);
     DelTree(LocalRoot + '\temp', True, True, True);
     DeleteFile(LocalRoot + '\Tools3000.db');
@@ -3064,6 +3081,8 @@ begin
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Tools3000.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Picasa_Viewer.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_WindowKit.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_GpuiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_UiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im tools3000-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     end;

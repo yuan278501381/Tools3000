@@ -31,6 +31,20 @@ bool isForeignHotkeyThread(DWORD ownerThreadId) noexcept {
     return ownerThreadId != 0 && ownerThreadId != GetCurrentThreadId();
 }
 
+/// 判定是否为需要强制由 WH_KEYBOARD_LL 原子接管的系统保留空格组合键：
+/// - Alt+Space：Windows 窗口系统菜单保留键；
+/// - Ctrl+Space（含 Ctrl+Shift+Space）：Windows IME/TSF 输入法切换保留键。
+/// 均不走易被系统/输入法占用的 RegisterHotKey，由底层钩子原子吞噬 Down/Auto-Repeat/配对 Up。
+bool isSystemReservedSpaceHotkey(const HotkeyDef& def) noexcept {
+    if (def.isDoubleTap() || def.virtualKey != VK_SPACE) {
+        return false;
+    }
+    const UINT mods = static_cast<UINT>(def.modifiers);
+    const bool isAltSpace = (def.modifiers == ModKey::Alt);
+    const bool isCtrlSpace = ((mods & MOD_CONTROL) != 0) && ((mods & (MOD_ALT | MOD_WIN)) == 0);
+    return isAltSpace || isCtrlSpace;
+}
+
 template <typename Result, typename Operation>
 Result dispatchToHotkeyThread(DWORD ownerThreadId,
                               const char* operationName,
@@ -98,6 +112,10 @@ bool HotkeyDef::isDoubleTap() const noexcept {
 
 bool HotkeyDef::isEmpty() const noexcept {
     return virtualKey == 0 && !isDoubleTap();
+}
+
+bool HotkeyDef::operator==(const HotkeyDef& other) const noexcept {
+    return modifiers == other.modifiers && virtualKey == other.virtualKey && doubleTap == other.doubleTap;
 }
 
 bool HotkeyDef::isSafe() const {
@@ -398,8 +416,8 @@ bool HotkeyManager::canFallbackToHook(const HotkeyDef& def) {
     if (def.isDoubleTap()) return true;
     // 1. 单功能键 (F1~F24、PrintScreen、多媒体控制键等) 经常被 Explorer / 系统保留
     if (isSingleFunctionKey(def)) return true;
-    // 2. Windows 窗口系统菜单保留键 Alt+Space (如 QuickLook / 搜索呼出)
-    if (def.modifiers == ModKey::Alt && def.virtualKey == VK_SPACE) return true;
+    // 2. Windows 窗口系统菜单保留键 Alt+Space 与输入法切换保留键 Ctrl+Space (均由底层钩子原子接管)
+    if (isSystemReservedSpaceHotkey(def)) return true;
     // 3. Windows 内核调试器保留键 F12、易被系统截图工具占用的 PrintScreen 任意组合及带 Win 键的系统级保留快捷键
     if (def.virtualKey == VK_F12 || def.virtualKey == VK_SNAPSHOT) return true;
     if ((static_cast<UINT>(def.modifiers) & static_cast<UINT>(ModKey::Win)) != 0) return true;
@@ -418,7 +436,11 @@ bool HotkeyManager::bindEntryOsHotkeyLocked(
     if (def.isEmpty()) {
         return false;
     }
-    if (preferHook && !def.isDoubleTap()) {
+    // Alt+Space（系统窗口菜单保留键）与 Ctrl+Space（IME/TSF 输入法切换保留键）：
+    // 若走 RegisterHotKey(MOD_NOREPEAT)，易被输入法占用或长按连击/切焦时漏出空格与切换输入法；
+    // 强制走底层 WH_KEYBOARD_LL 钩子可原子吞噬首次按下、全部长按连击及配对抬起，且不触发输入法切换。
+    const bool forceHookForSpace = isSystemReservedSpaceHotkey(def);
+    if ((preferHook || forceHookForSpace) && !def.isDoubleTap()) {
         KeyboardHook::instance().registerHookHotkey(id, def, name, callback);
         KeyboardHook::instance().install();
         outUseHook = true;
@@ -1153,7 +1175,7 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
     }
 
     if (m_paused.load(std::memory_order_relaxed)) {
-        bool canReg = preferHook && !def.isDoubleTap();
+        bool canReg = (preferHook || isSystemReservedSpaceHotkey(def)) && !def.isDoubleTap();
         if (!canReg && !def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
             UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
             if (RegisterHotKey(m_hwnd, id, mods, def.virtualKey) != FALSE) {
@@ -1316,7 +1338,7 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
     }
 
     if (m_paused.load(std::memory_order_relaxed)) {
-        bool canReg = it->second.preferHook && !newDef.isDoubleTap();
+        bool canReg = (it->second.preferHook || isSystemReservedSpaceHotkey(newDef)) && !newDef.isDoubleTap();
         if (!canReg && !newDef.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
             UINT mods = static_cast<UINT>(newDef.modifiers) | MOD_NOREPEAT;
             if (RegisterHotKey(m_hwnd, it->second.id, mods, newDef.virtualKey) != FALSE) {
@@ -1790,6 +1812,8 @@ void HotkeyManager::handleHotkeyMessage(WPARAM wParam) {
             callback();
         } catch (const std::exception& e) {
             LOG_ERROR("快捷键回调异常: name={}, error={}", name, e.what());
+        } catch (...) {
+            LOG_ERROR("Hotkey callback threw unknown exception: name={}", name);
         }
     }
 }

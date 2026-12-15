@@ -3,17 +3,51 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::model::{
-    detect_color_hex, fnv1a_128_hex, now_epoch_ms, push_json_str, sanitize_blob_filename,
-    sanitize_group_name, ClipKind, ClipboardEntry, ClipboardGroup, MAX_GROUPS, MAX_TEXT_BYTES,
+    compute_text_content_hash, detect_color_hex, fnv1a_128_hex, now_epoch_ms, push_json_str,
+    sanitize_blob_filename, sanitize_group_name, ClipKind, ClipboardEntry, ClipboardGroup,
+    MAX_GROUPS, MAX_TEXT_BYTES,
 };
 use crate::storage::{
     blobs_dir, gc_unreferenced_blobs, load_snapshot, save_snapshot_with_sync,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-pub struct ClipboardStore {
+static GLOBAL_DEDUP_ENABLED: AtomicBool = AtomicBool::new(true);
+static ACTIVE_STORE_WEAK: OnceLock<Mutex<Weak<Mutex<StoreInner>>>> = OnceLock::new();
+
+fn active_store_slot() -> &'static Mutex<Weak<Mutex<StoreInner>>> {
+    ACTIVE_STORE_WEAK.get_or_init(|| Mutex::new(Weak::new()))
+}
+
+pub fn set_global_dedup_enabled(enabled: bool) {
+    GLOBAL_DEDUP_ENABLED.store(enabled, Ordering::Release);
+    if let Ok(guard) = active_store_slot().lock() {
+        if let Some(arc) = guard.upgrade() {
+            if let Ok(mut inner) = arc.lock() {
+                inner.dedup_enabled = enabled;
+            }
+        }
+    }
+}
+
+pub fn touch_active_store_item(id: u64, now_ms: u64) -> bool {
+    let upgraded = active_store_slot()
+        .lock()
+        .ok()
+        .and_then(|weak| weak.upgrade());
+    if let Some(arc) = upgraded {
+        if let Ok(mut inner) = arc.lock() {
+            return inner.touch_item(id, now_ms);
+        }
+    }
+    false
+}
+
+struct StoreInner {
     data_dir: PathBuf,
     next_id: u64,
     next_group_id: u64,
@@ -21,14 +55,27 @@ pub struct ClipboardStore {
     entries: Vec<ClipboardEntry>,
     pending_durable_sync: bool,
     initial_blob_gc_done: bool,
+    dedup_enabled: bool,
+}
+
+pub struct ClipboardStore {
+    inner: Arc<Mutex<StoreInner>>,
 }
 
 impl ClipboardStore {
     pub fn open(data_dir: PathBuf) -> Self {
+        let dedup_enabled = GLOBAL_DEDUP_ENABLED.load(Ordering::Acquire);
+        let store = Self::open_with_dedup(data_dir, dedup_enabled);
+        if let Ok(mut slot) = active_store_slot().lock() {
+            *slot = Arc::downgrade(&store.inner);
+        }
+        store
+    }
+
+    pub fn open_with_dedup(data_dir: PathBuf, dedup_enabled: bool) -> Self {
         let _ = fs::create_dir_all(blobs_dir(&data_dir));
-        let mut loaded = load_snapshot(&data_dir);
-        sort_entries(&mut loaded.entries);
-        Self {
+        let loaded = load_snapshot(&data_dir);
+        let mut inner = StoreInner {
             data_dir,
             next_id: loaded.next_id,
             next_group_id: loaded.next_group_id,
@@ -36,11 +83,332 @@ impl ClipboardStore {
             entries: loaded.entries,
             pending_durable_sync: false,
             initial_blob_gc_done: false,
+            dedup_enabled,
+        };
+        inner.migrate_and_dedup_on_open();
+        Self {
+            inner: Arc::new(Mutex::new(inner)),
         }
+    }
+
+    pub fn set_dedup_enabled(&mut self, enabled: bool) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.dedup_enabled = enabled;
+        }
+    }
+
+    pub fn dedup_enabled(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|inner| inner.dedup_enabled)
+            .unwrap_or(true)
+    }
+
+    pub fn touch_item(&mut self, id: u64, now_ms: u64) -> bool {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.touch_item(id, now_ms))
+            .unwrap_or(false)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn add_item(
+        &mut self,
+        raw_kind: u8,
+        raw_text: &str,
+        raw_image_file: &str,
+        image_width: u32,
+        image_height: u32,
+        raw_hash: &str,
+        source_app: &str,
+        byte_size: u64,
+        max_items: u32,
+        max_days: u32,
+        raw_html_file: &str,
+        raw_rtf_file: &str,
+    ) -> u64 {
+        self.inner
+            .lock()
+            .map(|mut inner| {
+                inner.add_item(
+                    raw_kind,
+                    raw_text,
+                    raw_image_file,
+                    image_width,
+                    image_height,
+                    raw_hash,
+                    source_app,
+                    byte_size,
+                    max_items,
+                    max_days,
+                    raw_html_file,
+                    raw_rtf_file,
+                )
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn query_json(
+        &self,
+        query: &str,
+        filter_kind: &str,
+        group_id: &str,
+        limit: usize,
+        offset: usize,
+    ) -> String {
+        self.query_json_with_options(query, filter_kind, group_id, limit, offset, false)
+    }
+
+    pub fn query_json_with_options(
+        &self,
+        query: &str,
+        filter_kind: &str,
+        group_id: &str,
+        limit: usize,
+        offset: usize,
+        exclude_pinned: bool,
+    ) -> String {
+        self.inner
+            .lock()
+            .map(|inner| {
+                inner.query_json_with_options(
+                    query,
+                    filter_kind,
+                    group_id,
+                    limit,
+                    offset,
+                    exclude_pinned,
+                )
+            })
+            .unwrap_or_else(|_| {
+                "{\"total\":0,\"matched\":0,\"pinnedCount\":0,\"hiddenPinnedCount\":0,\"items\":[]}"
+                    .to_string()
+            })
+    }
+
+    pub fn get_item_json(&self, id: u64) -> Option<String> {
+        self.inner.lock().ok()?.get_item_json(id)
+    }
+
+    pub fn toggle_pin(&mut self, id: u64) -> Option<bool> {
+        self.inner.lock().ok()?.toggle_pin(id)
+    }
+
+    pub fn delete_item(&mut self, id: u64) -> bool {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.delete_item(id))
+            .unwrap_or(false)
+    }
+
+    pub fn delete_items_batch(&mut self, ids: &[u64], skip_pinned: bool) -> u32 {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.delete_items_batch(ids, skip_pinned))
+            .unwrap_or(0)
+    }
+
+    pub fn update_item_text(&mut self, id: u64, raw_text: &str) -> bool {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.update_item_text(id, raw_text))
+            .unwrap_or(false)
+    }
+
+    pub fn list_groups_json(&self) -> String {
+        self.inner
+            .lock()
+            .map(|inner| inner.list_groups_json())
+            .unwrap_or_else(|_| "{\"groups\":[]}".to_string())
+    }
+
+    pub fn create_group(&mut self, raw_name: &str) -> Option<String> {
+        self.inner.lock().ok()?.create_group(raw_name)
+    }
+
+    pub fn rename_group(&mut self, group_id: &str, raw_new_name: &str) -> bool {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.rename_group(group_id, raw_new_name))
+            .unwrap_or(false)
+    }
+
+    pub fn delete_group(&mut self, group_id: &str) -> bool {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.delete_group(group_id))
+            .unwrap_or(false)
+    }
+
+    pub fn set_items_group(&mut self, ids: &[u64], group_id: &str) -> u32 {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.set_items_group(ids, group_id))
+            .unwrap_or(0)
+    }
+
+    pub fn clear_history(&mut self, keep_pinned: bool) -> u32 {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.clear_history(keep_pinned))
+            .unwrap_or(0)
+    }
+
+    pub fn prune(&mut self, max_items: u32, max_days: u32) -> u32 {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.prune(max_items, max_days))
+            .unwrap_or(0)
+    }
+
+    pub fn stats_json(&self) -> String {
+        self.inner
+            .lock()
+            .map(|inner| inner.stats_json())
+            .unwrap_or_else(|_| {
+                "{\"totalCount\":0,\"pinnedCount\":0,\"groupCount\":0,\"textCount\":0,\"imageCount\":0,\"filesCount\":0,\"colorCount\":0,\"contentBytes\":0,\"diskBytes\":0,\"dataDir\":\"\"}".to_string()
+            })
+    }
+
+    pub fn flush_durable(&mut self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.flush_durable();
+        }
+    }
+
+    #[cfg(test)]
+    fn is_pending_durable_sync(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|inner| inner.pending_durable_sync)
+            .unwrap_or(false)
+    }
+}
+
+impl StoreInner {
+    /// 启动加载历史快照时，按归一化文本指纹执行一次幂等去重合并：
+    /// 保留置顶态与收藏分组、累加复制次数、保留最大 updated_ms，并清理被淘汰的孤儿富文本 blob。
+    fn migrate_and_dedup_on_open(&mut self) {
+        if self.entries.is_empty() {
+            return;
+        }
+
+        // 先按最新更新倒序排列，确保每组重复记录的首条为最新内容主条目
+        self.entries.sort_by(|a, b| {
+            b.updated_ms
+                .cmp(&a.updated_ms)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+
+        let original = std::mem::take(&mut self.entries);
+        let mut deduped: Vec<ClipboardEntry> = Vec::with_capacity(original.len());
+        let mut seen: HashMap<(u8, String), usize> = HashMap::with_capacity(original.len());
+        let mut changed = false;
+        let mut dropped_blob = false;
+
+        for mut entry in original {
+            if matches!(entry.kind, ClipKind::Text | ClipKind::Color | ClipKind::Files) {
+                let normalized_hash = compute_text_content_hash(entry.kind, &entry.text);
+                if entry.content_hash != normalized_hash {
+                    entry.content_hash = normalized_hash;
+                    changed = true;
+                }
+            }
+
+            if self.dedup_enabled && !entry.content_hash.is_empty() {
+                let key = (entry.kind as u8, entry.content_hash.clone());
+                if let Some(&master_idx) = seen.get(&key) {
+                    changed = true;
+                    let master = &mut deduped[master_idx];
+                    if entry.pinned {
+                        master.pinned = true;
+                    }
+                    if master.group_id.is_empty() && !entry.group_id.is_empty() {
+                        master.group_id = entry.group_id;
+                    }
+                    master.copy_count = master
+                        .copy_count
+                        .max(1)
+                        .saturating_add(entry.copy_count.max(1));
+                    if entry.created_ms > 0
+                        && (master.created_ms == 0 || entry.created_ms < master.created_ms)
+                    {
+                        master.created_ms = entry.created_ms;
+                    }
+                    if entry.updated_ms > master.updated_ms {
+                        master.updated_ms = entry.updated_ms;
+                    }
+                    if master.source_app.is_empty() && !entry.source_app.is_empty() {
+                        master.source_app = entry.source_app;
+                    }
+                    if master.color_hex.is_empty() && !entry.color_hex.is_empty() {
+                        master.color_hex = entry.color_hex;
+                    }
+                    if master.html_rel_path.is_empty() {
+                        master.html_rel_path = entry.html_rel_path;
+                    } else if !entry.html_rel_path.is_empty()
+                        && entry.html_rel_path != master.html_rel_path
+                    {
+                        dropped_blob = true;
+                    }
+                    if master.rtf_rel_path.is_empty() {
+                        master.rtf_rel_path = entry.rtf_rel_path;
+                    } else if !entry.rtf_rel_path.is_empty()
+                        && entry.rtf_rel_path != master.rtf_rel_path
+                    {
+                        dropped_blob = true;
+                    }
+                    if master.image_rel_path.is_empty() {
+                        master.image_rel_path = entry.image_rel_path;
+                        if entry.image_width > 0 {
+                            master.image_width = entry.image_width;
+                        }
+                        if entry.image_height > 0 {
+                            master.image_height = entry.image_height;
+                        }
+                    } else if !entry.image_rel_path.is_empty()
+                        && entry.image_rel_path != master.image_rel_path
+                    {
+                        dropped_blob = true;
+                    }
+                    master.rebuild_derived_fields();
+                    continue;
+                }
+                seen.insert(key, deduped.len());
+            }
+
+            deduped.push(entry);
+        }
+
+        self.entries = deduped;
+        sort_entries(&mut self.entries);
+
+        if changed {
+            let _ = self.persist();
+            if dropped_blob {
+                gc_unreferenced_blobs(&self.data_dir, &self.entries);
+                self.initial_blob_gc_done = true;
+            }
+        }
+    }
+
+    fn touch_item(&mut self, id: u64, now_ms: u64) -> bool {
+        let Some(pos) = self.entries.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        let target_ms = if now_ms > 0 {
+            now_ms
+        } else {
+            monotonic_now_ms(&self.entries, now_epoch_ms())
+        };
+        self.entries[pos].updated_ms = target_ms;
+        sort_entries(&mut self.entries);
+        let _ = self.persist();
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_item(
         &mut self,
         raw_kind: u8,
         raw_text: &str,
@@ -82,66 +450,87 @@ impl ClipboardStore {
             return 0;
         }
 
-        let content_hash = if !raw_hash.trim().is_empty() {
-            raw_hash.trim().to_ascii_lowercase()
+        // Text / Color / Files 强制按换行归一化后的纯内容计算指纹，彻底排除 HTML/RTF 路径差异导致的重复漏判
+        let content_hash = if kind == ClipKind::Image {
+            if !raw_hash.trim().is_empty() {
+                raw_hash.trim().to_ascii_lowercase()
+            } else {
+                let mut key_bytes = Vec::with_capacity(image_rel_path.len() + 2);
+                key_bytes.push(kind as u8);
+                key_bytes.extend_from_slice(image_rel_path.as_bytes());
+                fnv1a_128_hex(&key_bytes)
+            }
         } else {
-            let mut key_bytes = Vec::with_capacity(text.len() + html_rel_path.len() + rtf_rel_path.len() + 16);
-            key_bytes.push(kind as u8);
-            key_bytes.extend_from_slice(text.as_bytes());
-            if !html_rel_path.is_empty() {
-                key_bytes.push(0x1e);
-                key_bytes.extend_from_slice(html_rel_path.as_bytes());
-            }
-            if !rtf_rel_path.is_empty() {
-                key_bytes.push(0x1f);
-                key_bytes.extend_from_slice(rtf_rel_path.as_bytes());
-            }
-            fnv1a_128_hex(&key_bytes)
+            compute_text_content_hash(kind, &text)
         };
-
-        let now = now_epoch_ms();
-
-        // 去重顶置：命中同类型 + 同内容哈希时更新时间戳、计数与来源，保留置顶与分组归属，不产生重复垃圾记录
-        if let Some(existing) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.kind == kind && !e.content_hash.is_empty() && e.content_hash == content_hash)
-        {
-            existing.updated_ms = now;
-            existing.copy_count = existing.copy_count.saturating_add(1);
-            if !source_app.is_empty() {
-                existing.source_app = source_app.to_string();
-            }
-            if !image_rel_path.is_empty() {
-                existing.image_rel_path = image_rel_path;
-            }
-            if !html_rel_path.is_empty() {
-                existing.html_rel_path = html_rel_path;
-            }
-            if !rtf_rel_path.is_empty() {
-                existing.rtf_rel_path = rtf_rel_path;
-            }
-            if image_width > 0 {
-                existing.image_width = image_width;
-            }
-            if image_height > 0 {
-                existing.image_height = image_height;
-            }
-            existing.rebuild_derived_fields();
-            let id = existing.id;
-            sort_entries(&mut self.entries);
-            let _ = self.persist();
-            return id;
-        }
-
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
 
         let effective_bytes = if byte_size > 0 {
             byte_size
         } else {
             text.len() as u64
         };
+        let now = monotonic_now_ms(&self.entries, now_epoch_ms());
+
+        // 去重浮顶：命中同类型 + 同归一化内容指纹时更新时间戳、计数、最新文本与富文本，保留置顶与分组归属
+        if self.dedup_enabled {
+            if let Some(existing) = self.entries.iter_mut().find(|e| {
+                e.kind == kind && !e.content_hash.is_empty() && e.content_hash == content_hash
+            }) {
+                let mut replaced_blob = false;
+                existing.updated_ms = now;
+                existing.copy_count = existing.copy_count.saturating_add(1);
+                if kind != ClipKind::Image {
+                    existing.text = text;
+                    existing.byte_size = effective_bytes;
+                    if !color_hex.is_empty() {
+                        existing.color_hex = color_hex;
+                    }
+                }
+                if !source_app.is_empty() {
+                    existing.source_app = source_app.to_string();
+                }
+                if !image_rel_path.is_empty() {
+                    if !existing.image_rel_path.is_empty()
+                        && existing.image_rel_path != image_rel_path
+                    {
+                        replaced_blob = true;
+                    }
+                    existing.image_rel_path = image_rel_path;
+                }
+                if !html_rel_path.is_empty() {
+                    if !existing.html_rel_path.is_empty()
+                        && existing.html_rel_path != html_rel_path
+                    {
+                        replaced_blob = true;
+                    }
+                    existing.html_rel_path = html_rel_path;
+                }
+                if !rtf_rel_path.is_empty() {
+                    if !existing.rtf_rel_path.is_empty() && existing.rtf_rel_path != rtf_rel_path {
+                        replaced_blob = true;
+                    }
+                    existing.rtf_rel_path = rtf_rel_path;
+                }
+                if image_width > 0 {
+                    existing.image_width = image_width;
+                }
+                if image_height > 0 {
+                    existing.image_height = image_height;
+                }
+                existing.rebuild_derived_fields();
+                let id = existing.id;
+                sort_entries(&mut self.entries);
+                let _ = self.persist();
+                if replaced_blob {
+                    gc_unreferenced_blobs(&self.data_dir, &self.entries);
+                }
+                return id;
+            }
+        }
+
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+
         if kind == ClipKind::Image && text.is_empty() {
             text = format!("Image {}x{}", image_width, image_height);
         }
@@ -176,18 +565,7 @@ impl ClipboardStore {
         id
     }
 
-    pub fn query_json(
-        &self,
-        query: &str,
-        filter_kind: &str,
-        group_id: &str,
-        limit: usize,
-        offset: usize,
-    ) -> String {
-        self.query_json_with_options(query, filter_kind, group_id, limit, offset, false)
-    }
-
-    pub fn query_json_with_options(
+    fn query_json_with_options(
         &self,
         query: &str,
         filter_kind: &str,
@@ -325,7 +703,7 @@ impl ClipboardStore {
         removed
     }
 
-    pub fn update_item_text(&mut self, id: u64, raw_text: &str) -> bool {
+    fn update_item_text(&mut self, id: u64, raw_text: &str) -> bool {
         let text = if raw_text.len() > MAX_TEXT_BYTES {
             truncate_utf8_bytes(raw_text, MAX_TEXT_BYTES)
         } else {
@@ -335,36 +713,86 @@ impl ClipboardStore {
             return false;
         }
 
-        let mut had_rich_blob = false;
-        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) else {
+        let Some(target_idx) = self.entries.iter().position(|e| e.id == id) else {
             return false;
         };
-        if entry.kind == ClipKind::Image || entry.kind == ClipKind::Files {
+        if self.entries[target_idx].kind == ClipKind::Image
+            || self.entries[target_idx].kind == ClipKind::Files
+        {
             return false;
         }
 
-        if let Some(hex) = detect_color_hex(&text) {
-            entry.kind = ClipKind::Color;
-            entry.color_hex = hex;
+        let (new_kind, new_color_hex) = if let Some(hex) = detect_color_hex(&text) {
+            (ClipKind::Color, hex)
         } else {
-            entry.kind = ClipKind::Text;
-            entry.color_hex.clear();
+            (ClipKind::Text, String::new())
+        };
+        let new_hash = compute_text_content_hash(new_kind, &text);
+        let now = monotonic_now_ms(&self.entries, now_epoch_ms());
+
+        let mut had_rich_blob = false;
+        {
+            let entry = &mut self.entries[target_idx];
+            entry.kind = new_kind;
+            entry.color_hex = new_color_hex;
+            if !entry.html_rel_path.is_empty() || !entry.rtf_rel_path.is_empty() {
+                had_rich_blob = true;
+                entry.html_rel_path.clear();
+                entry.rtf_rel_path.clear();
+            }
+            entry.content_hash = new_hash.clone();
+            entry.byte_size = text.len() as u64;
+            entry.text = text;
+            entry.updated_ms = now;
+            entry.rebuild_derived_fields();
         }
 
-        if !entry.html_rel_path.is_empty() || !entry.rtf_rel_path.is_empty() {
-            had_rich_blob = true;
-            entry.html_rel_path.clear();
-            entry.rtf_rel_path.clear();
-        }
+        // 若开启去重且编辑后内容与已有条目冲突，安全合重：保留置顶态、分组、累计复制次数并清理孤儿 blob
+        if self.dedup_enabled {
+            let mut merged_pinned = false;
+            let mut merged_group = String::new();
+            let mut merged_copy_add = 0u32;
+            let mut merged_min_created = u64::MAX;
+            let mut conflict_ids: HashSet<u64> = HashSet::new();
 
-        let mut key_bytes = Vec::with_capacity(text.len() + 4);
-        key_bytes.push(entry.kind as u8);
-        key_bytes.extend_from_slice(text.as_bytes());
-        entry.content_hash = fnv1a_128_hex(&key_bytes);
-        entry.byte_size = text.len() as u64;
-        entry.text = text;
-        entry.updated_ms = now_epoch_ms();
-        entry.rebuild_derived_fields();
+            for other in &self.entries {
+                if other.id != id && other.kind == new_kind && other.content_hash == new_hash {
+                    conflict_ids.insert(other.id);
+                    if other.pinned {
+                        merged_pinned = true;
+                    }
+                    if merged_group.is_empty() && !other.group_id.is_empty() {
+                        merged_group = other.group_id.clone();
+                    }
+                    merged_copy_add = merged_copy_add.saturating_add(other.copy_count.max(1));
+                    if other.created_ms > 0 && other.created_ms < merged_min_created {
+                        merged_min_created = other.created_ms;
+                    }
+                    if entry_has_blob(other) {
+                        had_rich_blob = true;
+                    }
+                }
+            }
+
+            if !conflict_ids.is_empty() {
+                self.entries.retain(|e| !conflict_ids.contains(&e.id));
+                if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
+                    if merged_pinned {
+                        entry.pinned = true;
+                    }
+                    if entry.group_id.is_empty() && !merged_group.is_empty() {
+                        entry.group_id = merged_group;
+                    }
+                    entry.copy_count = entry.copy_count.saturating_add(merged_copy_add);
+                    if merged_min_created < u64::MAX
+                        && (entry.created_ms == 0 || merged_min_created < entry.created_ms)
+                    {
+                        entry.created_ms = merged_min_created;
+                    }
+                    entry.rebuild_derived_fields();
+                }
+            }
+        }
 
         sort_entries(&mut self.entries);
         let _ = self.persist();
@@ -673,6 +1101,16 @@ fn matches_kind_filter(entry: &ClipboardEntry, filter: &str) -> bool {
     }
 }
 
+/// 保证同一毫秒内重复复制或触达浮顶时时间戳严格单调递增，确保新操作稳定排在未固定区第 1 位
+fn monotonic_now_ms(entries: &[ClipboardEntry], now: u64) -> u64 {
+    let max_existing = entries.iter().map(|e| e.updated_ms).max().unwrap_or(0);
+    if max_existing >= now {
+        max_existing.saturating_add(1)
+    } else {
+        now
+    }
+}
+
 /// 置顶优先，同优先级按最近更新时间戳倒序排列
 fn sort_entries(entries: &mut [ClipboardEntry]) {
     entries.sort_by(|a, b| {
@@ -890,16 +1328,16 @@ mod tests {
         let dir = make_temp_dir("durable_flush");
         {
             let mut store = ClipboardStore::open(dir.clone());
-            assert!(!store.pending_durable_sync);
+            assert!(!store.is_pending_durable_sync());
             let id = store.add_item(0, "Fast Page Cache Entry", "", 0, 0, "", "Weixin.exe", 21, 50, 30, "", "");
             assert!(id > 0);
-            assert!(store.pending_durable_sync);
+            assert!(store.is_pending_durable_sync());
             // 页缓存原子写后立即可被重启重读
             let mid_reopen = ClipboardStore::open(dir.clone());
             assert!(mid_reopen.query_json("", "all", "", 10, 0).contains("Fast Page Cache Entry"));
             // 退出前执行一次物理落盘同步并清脏标志
             store.flush_durable();
-            assert!(!store.pending_durable_sync);
+            assert!(!store.is_pending_durable_sync());
         }
         let reopened = ClipboardStore::open(dir.clone());
         assert!(reopened.query_json("", "all", "", 10, 0).contains("Fast Page Cache Entry"));
@@ -933,6 +1371,239 @@ mod tests {
         assert!(store.delete_item(img_id));
         assert!(!live_png.exists());
         assert!(!live_thumb.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn extract_item_ids_in_order(query_json: &str) -> Vec<u64> {
+        let mut ids = Vec::new();
+        let needle = "\"id\":";
+        let mut rest = query_json;
+        while let Some(idx) = rest.find(needle) {
+            let after = &rest[idx + needle.len()..];
+            let end = after
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(after.len());
+            if let Ok(id) = after[..end].parse::<u64>() {
+                ids.push(id);
+            }
+            rest = &after[end..];
+        }
+        ids
+    }
+
+    #[test]
+    fn deduplicates_same_text_with_different_html_source_url_and_gcs_stale_blob() {
+        let dir = make_temp_dir("dedup_html_source_url");
+        let blobs = blobs_dir(&dir);
+        fs::create_dir_all(&blobs).unwrap();
+
+        let html_v1 = blobs.join("h_page_a_0001.html");
+        let html_v2 = blobs.join("h_page_b_0002.html");
+        fs::write(&html_v1, b"SourceURL:https://a.example\n<b>Tools3000</b>").unwrap();
+        fs::write(&html_v2, b"SourceURL:https://b.example\n<b>Tools3000</b>").unwrap();
+
+        let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+        let id1 = store.add_item(0, "Tools3000", "", 0, 0, "", "chrome.exe", 9, 50, 30, "h_page_a_0001.html", "");
+        let id2 = store.add_item(0, "Another item", "", 0, 0, "", "Code.exe", 12, 50, 30, "", "");
+        assert_ne!(id1, id2);
+
+        // 从不同网页复制相同纯文本（不同 HTML SourceURL 对应不同 html_rel_path）应命中去重并浮顶至第 1 位
+        let id1_dup = store.add_item(0, "Tools3000", "", 0, 0, "", "msedge.exe", 9, 50, 30, "h_page_b_0002.html", "");
+        assert_eq!(id1_dup, id1);
+
+        let list = store.query_json("", "all", "", 10, 0);
+        assert!(list.contains("\"total\":2"), "list={}", list);
+        assert_eq!(extract_item_ids_in_order(&list), vec![id1, id2]);
+
+        let detail = store.get_item_json(id1).unwrap();
+        assert!(detail.contains("\"copyCount\":2"), "detail={}", detail);
+        assert!(detail.contains("\"htmlFile\":\"h_page_b_0002.html\""), "detail={}", detail);
+        assert!(detail.contains("\"sourceApp\":\"msedge.exe\""), "detail={}", detail);
+
+        // 旧的孤儿富文本 HTML blob 必须已被 GC，新的保留
+        assert!(!html_v1.exists(), "stale html_v1 should be GCed on dedup replacement");
+        assert!(html_v2.exists(), "latest html_v2 must be kept");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deduplicates_crlf_and_lf_newlines_and_promotes_to_top_of_unpinned() {
+        let dir = make_temp_dir("dedup_crlf_lf");
+        let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+
+        let pinned_id = store.add_item(0, "Pinned Top", "", 0, 0, "", "Code.exe", 10, 50, 30, "", "");
+        assert_eq!(store.toggle_pin(pinned_id), Some(true));
+
+        let id_crlf = store.add_item(0, "line1\r\nline2\r\nline3", "", 0, 0, "", "Notepad.exe", 0, 50, 30, "", "");
+        let id_mid = store.add_item(0, "middle entry", "", 0, 0, "", "Code.exe", 0, 50, 30, "", "");
+
+        // 相同文本仅换行符不同（\n 替换 \r\n）应去重并浮顶至未固定区第 1 位（紧跟置顶区之后）
+        let id_lf = store.add_item(0, "line1\nline2\nline3", "", 0, 0, "", "WindowsTerminal.exe", 0, 50, 30, "", "");
+        assert_eq!(id_lf, id_crlf);
+
+        // 孤立 \r 也应归一化到同一指纹
+        let id_cr = store.add_item(0, "line1\rline2\rline3", "", 0, 0, "", "Code.exe", 0, 50, 30, "", "");
+        assert_eq!(id_cr, id_crlf);
+
+        let list = store.query_json("", "all", "", 10, 0);
+        assert!(list.contains("\"total\":3"), "list={}", list);
+        assert_eq!(extract_item_ids_in_order(&list), vec![pinned_id, id_crlf, id_mid]);
+
+        let detail = store.get_item_json(id_crlf).unwrap();
+        assert!(detail.contains("\"copyCount\":3"), "detail={}", detail);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_legacy_duplicate_entries_idempotently_on_open() {
+        use crate::storage::save_snapshot;
+
+        let dir = make_temp_dir("legacy_migration");
+        let blobs = blobs_dir(&dir);
+        fs::create_dir_all(&blobs).unwrap();
+        let old_html = blobs.join("h_legacy_old.html");
+        let new_html = blobs.join("h_legacy_new.html");
+        fs::write(&old_html, b"<span>old</span>").unwrap();
+        fs::write(&new_html, b"<span>new</span>").unwrap();
+
+        let group = ClipboardGroup {
+            id: "grp_1".to_string(),
+            name: "Work".to_string(),
+            created_ms: 1000,
+        };
+        // 模拟老版本因 html_rel_path 不同与 \r\n/\n 不同产生的 2 条重复历史
+        let mut e_old = ClipboardEntry {
+            id: 1,
+            kind: ClipKind::Text,
+            text: "Alpha\r\nBeta".to_string(),
+            preview: String::new(),
+            image_rel_path: String::new(),
+            image_width: 0,
+            image_height: 0,
+            content_hash: "legacy_hash_with_html_1".to_string(),
+            source_app: "chrome.exe".to_string(),
+            color_hex: String::new(),
+            byte_size: 11,
+            created_ms: 10_000,
+            updated_ms: 12_000,
+            pinned: true,
+            copy_count: 2,
+            group_id: "grp_1".to_string(),
+            html_rel_path: "h_legacy_old.html".to_string(),
+            rtf_rel_path: String::new(),
+            search_blob_lower: String::new(),
+        };
+        e_old.rebuild_derived_fields();
+
+        let mut e_new = ClipboardEntry {
+            id: 2,
+            kind: ClipKind::Text,
+            text: "Alpha\nBeta".to_string(),
+            preview: String::new(),
+            image_rel_path: String::new(),
+            image_width: 0,
+            image_height: 0,
+            content_hash: "legacy_hash_with_html_2".to_string(),
+            source_app: "msedge.exe".to_string(),
+            color_hex: String::new(),
+            byte_size: 10,
+            created_ms: 20_000,
+            updated_ms: 30_000,
+            pinned: false,
+            copy_count: 3,
+            group_id: String::new(),
+            html_rel_path: "h_legacy_new.html".to_string(),
+            rtf_rel_path: String::new(),
+            search_blob_lower: String::new(),
+        };
+        e_new.rebuild_derived_fields();
+
+        save_snapshot(&dir, 3, 2, &[group], &[e_old, e_new]).unwrap();
+
+        {
+            let store = ClipboardStore::open_with_dedup(dir.clone(), true);
+            let list = store.query_json("", "all", "", 10, 0);
+            assert!(list.contains("\"total\":1"), "list={}", list);
+            assert!(list.contains("\"pinned\":true"), "must preserve pinned: {}", list);
+            assert!(list.contains("\"groupId\":\"grp_1\""), "must preserve group_id: {}", list);
+            assert!(list.contains("\"copyCount\":5"), "must sum copy_count 2+3=5: {}", list);
+            assert!(list.contains("\"updatedAt\":30000"), "must preserve max updated_ms: {}", list);
+            assert!(!old_html.exists(), "old orphan rich html should be GCed");
+            assert!(new_html.exists(), "latest rich html should be preserved");
+        }
+
+        // 再次打开必须幂等（不再改动 copy_count 且无多余脏写标记）
+        {
+            let reopened = ClipboardStore::open_with_dedup(dir.clone(), true);
+            assert!(!reopened.is_pending_durable_sync());
+            let list = reopened.query_json("", "all", "", 10, 0);
+            assert!(list.contains("\"total\":1"), "list={}", list);
+            assert!(list.contains("\"copyCount\":5"), "idempotent reopen copyCount: {}", list);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merges_conflict_on_update_item_text_and_respects_dedup_disabled() {
+        let dir = make_temp_dir("edit_conflict_and_dedup_toggle");
+        let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+        let _ = store.create_group("Fav");
+        let id1 = store.add_item(0, "Target Content", "", 0, 0, "", "Code.exe", 0, 50, 30, "", "");
+        assert_eq!(store.toggle_pin(id1), Some(true));
+        assert_eq!(store.set_items_group(&[id1], "grp_1"), 1);
+        let id2 = store.add_item(0, "Draft Content", "", 0, 0, "", "Notepad.exe", 0, 50, 30, "", "");
+
+        // 编辑 id2 使其与 id1 文本冲突（换行不同也应归一化识别冲突），安全合重并保留 pinned / group / copy_count
+        assert!(store.update_item_text(id2, "Target Content"));
+        let list = store.query_json("", "all", "", 10, 0);
+        assert!(list.contains("\"total\":1"), "list={}", list);
+        let detail = store.get_item_json(id2).unwrap();
+        assert!(detail.contains("\"pinned\":true"), "detail={}", detail);
+        assert!(detail.contains("\"groupId\":\"grp_1\""), "detail={}", detail);
+        assert!(detail.contains("\"copyCount\":2"), "detail={}", detail);
+
+        // 关闭去重开关后，允许保留完全相同的重复条目
+        store.set_dedup_enabled(false);
+        let id3 = store.add_item(0, "Repeat Allowed", "", 0, 0, "", "Code.exe", 0, 50, 30, "", "");
+        let id4 = store.add_item(0, "Repeat Allowed", "", 0, 0, "", "Code.exe", 0, 50, 30, "", "");
+        assert_ne!(id3, id4);
+        assert!(store.query_json("", "all", "", 10, 0).contains("\"total\":3"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn touch_item_refreshes_updated_ms_and_promotes_to_top() {
+        let dir = make_temp_dir("touch_promote");
+        let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+
+        let id1 = store.add_item(0, "First item", "", 0, 0, "", "Code.exe", 0, 50, 30, "", "");
+        let id2 = store.add_item(0, "Second item", "", 0, 0, "", "Code.exe", 0, 50, 30, "", "");
+        let id3 = store.add_item(0, "Third item", "", 0, 0, "", "Code.exe", 0, 50, 30, "", "");
+
+        let before = store.query_json("", "all", "", 10, 0);
+        assert_eq!(extract_item_ids_in_order(&before), vec![id3, id2, id1]);
+
+        // touch id1（now_ms = 0 自动单调浮顶至未固定区第 1 位）
+        assert!(store.touch_item(id1, 0));
+        let after = store.query_json("", "all", "", 10, 0);
+        assert_eq!(extract_item_ids_in_order(&after), vec![id1, id3, id2]);
+
+        // 显式指定更大的 now_ms 浮顶 id2，并验证持久化生效
+        let explicit_ts = now_epoch_ms().saturating_add(60_000);
+        assert!(store.touch_item(id2, explicit_ts));
+        let after_explicit = store.query_json("", "all", "", 10, 0);
+        assert_eq!(extract_item_ids_in_order(&after_explicit), vec![id2, id1, id3]);
+        assert!(store.get_item_json(id2).unwrap().contains(&format!("\"updatedAt\":{}", explicit_ts)));
+        assert!(!store.touch_item(999_999, 0));
+
+        let reopened = ClipboardStore::open_with_dedup(dir.clone(), true);
+        let reopened_list = reopened.query_json("", "all", "", 10, 0);
+        assert_eq!(extract_item_ids_in_order(&reopened_list), vec![id2, id1, id3]);
 
         let _ = fs::remove_dir_all(&dir);
     }

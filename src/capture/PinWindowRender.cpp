@@ -1737,6 +1737,7 @@ void PinWindow::render() {
         //     * VividGlow：静止态即带清晰柔和主题/分组外发光环，聚焦时进一步提亮加宽；
         //     * ShadowOnly：全态零彩色边，仅呈现干净 360° 物理悬浮柔影。
         const bool showPinBorder = isPinBorderEnabled();
+        const bool showPinShadow = m_showShadow;
         const PinBorderStyle borderStyle = pinBorderStyle();
         const float scaledCardR = (m_cardCornerRadius > 0.5f)
             ? std::clamp(m_cardCornerRadius * m_scale, 3.0f, (std::max)(3.0f, (std::min)(size.width, size.height) * 0.5f))
@@ -1744,7 +1745,7 @@ void PinWindow::render() {
         const bool isSourceTextCard = !m_pinnedSourceText.empty();
         const bool hasGroup = (m_groupId >= PinGroupConstants::kMinGroupId);
         const bool isActiveHighlight = (m_focused || m_isHovering);
-        if (!m_zoomStageActive && !m_folded && (m_clickThrough || showPinBorder)) {
+        if (!m_zoomStageActive && !m_folded && (m_clickThrough || showPinBorder || showPinShadow)) {
             wantBorderChrome = true;
             borderChromeReq.dpiScale = curDpiScale;
             borderChromeReq.cornerRadiusPx = scaledCardR;
@@ -1763,6 +1764,16 @@ void PinWindow::render() {
                 borderChromeReq.glowIntensity = 0.42f;
                 borderChromeReq.shadowRadiusPx = 8.0f * curDpiScale;
                 borderChromeReq.shadowIntensity = pal.isDark ? 0.34f : 0.22f;
+            } else if (!showPinBorder && showPinShadow) {
+                // #247: 边框关闭但独立阴影开启 -> 仅呈现纯净外扩投影，无边框描边与外发光
+                borderChromeReq.color = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+                borderChromeReq.strokeWidthPx = 0.0f;
+                borderChromeReq.glowPx = 0.0f;
+                borderChromeReq.glowIntensity = 0.0f;
+                borderChromeReq.shadowRadiusPx = (isActiveHighlight ? 10.5f : 9.0f) * curDpiScale;
+                borderChromeReq.shadowIntensity = pal.isDark
+                    ? (isActiveHighlight ? 0.48f : 0.42f)
+                    : (isActiveHighlight ? 0.32f : 0.27f);
             } else if (borderStyle == PinBorderStyle::ShadowOnly) {
                 borderChromeReq.color = pal.isDark
                     ? D2D1::ColorF(0.88f, 0.92f, 0.98f, isActiveHighlight ? 0.30f : 0.18f)
@@ -1813,6 +1824,12 @@ void PinWindow::render() {
                     borderChromeReq.shadowRadiusPx = 9.0f * curDpiScale;
                     borderChromeReq.shadowIntensity = pal.isDark ? 0.42f : 0.27f;
                 }
+            }
+
+            // #247: 阴影开关与边框样式完全解耦；关闭阴影时全样式（含穿透态）阴影强度归 0
+            if (!showPinShadow) {
+                borderChromeReq.shadowIntensity = 0.0f;
+                borderChromeReq.shadowRadiusPx = 0.0f;
             }
         }
 
@@ -2116,6 +2133,7 @@ void PinWindow::render() {
     if (wantBorderChrome && hasVisibleWinRc) {
         borderChromeReq.ownerHwnd = m_hwnd;
         borderChromeReq.pinScreenRect = currentWinRc;
+        PinBorderChromeWindow::instance().setLowestPinAnchor(PinWindow::findLowestVisiblePinHwnd());
         PinBorderChromeWindow::instance().showOrUpdate(borderChromeReq);
     } else if (m_hwnd) {
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);

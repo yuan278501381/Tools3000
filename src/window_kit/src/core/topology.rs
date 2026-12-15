@@ -41,11 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION
 
 pub const WIN10_1809_SERVER2019_BUILD: u32 = 17_763;
 pub const WIN10_20H1_BUILD: u32 = 19_041;
-#[allow(dead_code)]
-pub const SERVER_2022_BUILD: u32 = 20_348;
 pub const WIN11_21H2_BUILD: u32 = 22_000;
-#[allow(dead_code)]
-pub const WIN11_24H2_SERVER2025_BUILD: u32 = 26_100;
 
 /// DWM 暗色标题栏属性编号分档（Win10 1809/Server 2019 为 19；Win10 20H1+/Server 2022+/Win11 为 20）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +92,7 @@ impl WindowsBuildInfo {
     }
 
     /// Win10 1809 / Server 2019 / Server 2022 需走 RGN 回退圆角（非 Win11 DWM 硬件圆角）
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const fn needs_rgn_rounded_corners_fallback(self) -> bool {
         !self.supports_win11_dwm_corners()
     }
@@ -224,7 +220,6 @@ impl NormalizedWorkRect {
         RectI::from_xywh(x, y, w, h)
     }
 
-    #[allow(dead_code)]
     pub fn to_json(&self) -> JsonValue {
         let mut obj = JsonValue::object();
         obj.insert("relX", JsonValue::Number((self.rel_x * 10000.0).round() / 10000.0));
@@ -461,7 +456,7 @@ pub struct VirtualDesktopTopology {
 }
 
 impl VirtualDesktopTopology {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn contains_desktop(&self, desktop_id: &str) -> bool {
         let trimmed = desktop_id.trim();
         if trimmed.is_empty() {
@@ -477,24 +472,6 @@ impl VirtualDesktopTopology {
             .iter()
             .find(|d| d.is_current)
             .or_else(|| self.desktops.first())
-    }
-
-    #[allow(dead_code)]
-    pub fn to_json(&self) -> JsonValue {
-        let mut obj = JsonValue::object();
-        obj.insert("reliable", JsonValue::Bool(self.reliable));
-        obj.insert("currentDesktopId", JsonValue::String(self.current_id.clone()));
-        let mut arr = JsonValue::array();
-        for d in &self.desktops {
-            let mut item = JsonValue::object();
-            item.insert("id", JsonValue::String(d.id.clone()));
-            item.insert("name", JsonValue::String(d.name.clone()));
-            item.insert("index", JsonValue::from_usize(d.index));
-            item.insert("isCurrent", JsonValue::Bool(d.is_current));
-            arr.push(item);
-        }
-        obj.insert("desktops", arr);
-        obj
     }
 }
 
@@ -929,7 +906,7 @@ impl Drop for VirtualDesktopRegWatcher {
 // 4. 离线显示器与已删除虚拟桌面绑定审计器（零破坏性保留 + 透明可清理）
 // ─────────────────────────────────────────────────────────────────────────────
 
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingAuditSummary {
     pub online_binding_keys: Vec<String>,
@@ -939,7 +916,7 @@ pub struct BindingAuditSummary {
     pub removed_desktop_keys: Vec<String>,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn audit_monitor_desktop_bindings<'a>(
     binding_keys: impl IntoIterator<Item = &'a str>,
     live_monitors: &[MonitorInfo],
@@ -981,7 +958,13 @@ pub fn audit_monitor_desktop_bindings<'a>(
     summary
 }
 
-/// 跨 Win10 / Server 2019+ / Win11 硬件/RGN 通用圆角双保险（用于 WS_POPUP 无标题栏工具浮窗）
+/// 统一判定当前会话是否具备 Win11 本地桌面 DWM 硬件圆角能力（SSOT：供圆角与非客户区策略共享）
+#[inline]
+pub fn should_use_win11_hardware_corners() -> bool {
+    windows_build_info().supports_win11_dwm_corners() && !is_remote_desktop_session()
+}
+
+/// 跨 Win10 / Server 2019+ / Win11 硬件/RGN 通用圆角双保险（用于无标题栏工具浮窗）
 pub fn apply_cross_os_popup_chrome(
     hwnd: HWND,
     dark_mode: bool,
@@ -990,7 +973,8 @@ pub fn apply_cross_os_popup_chrome(
     radius_px: i32,
 ) {
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWCP_ROUND, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
     };
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
 
@@ -1006,8 +990,12 @@ pub fn apply_cross_os_popup_chrome(
             );
         }
 
-        if os.supports_win11_dwm_corners() && !is_remote_desktop_session() {
-            let pref = DWMWCP_ROUND;
+        if should_use_win11_hardware_corners() {
+            let pref = if radius_px > 0 {
+                DWMWCP_ROUND
+            } else {
+                DWMWCP_DONOTROUND
+            };
             let hr = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -1015,17 +1003,21 @@ pub fn apply_cross_os_popup_chrome(
                 size_of::<u32>() as u32,
             );
             if hr.is_ok() {
-                // Win11 原生硬件圆角成功时不叠加 GDI RGN（避免锯齿）
+                // Win11 原生硬件圆角成功时不叠加 GDI RGN（避免锯齿与 DWM 降级）
                 let _ = SetWindowRgn(hwnd, None, false);
                 return;
             }
         }
 
-        // Win10 / Server 2019 / Server 2022 / RDP 自动回退平滑圆角 RGN
-        if width > 0 && height > 0 && radius_px > 0 {
-            let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius_px * 2, radius_px * 2);
-            if !rgn.is_invalid() {
-                let _ = SetWindowRgn(hwnd, rgn, false);
+        // Win10 / Server 2019 / Server 2022 / RDP 自动回退平滑圆角 RGN（最大化 radius_px == 0 时清除 RGN）
+        if width > 0 && height > 0 {
+            if radius_px > 0 {
+                let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius_px * 2, radius_px * 2);
+                if !rgn.is_invalid() {
+                    let _ = SetWindowRgn(hwnd, rgn, false);
+                }
+            } else {
+                let _ = SetWindowRgn(hwnd, None, false);
             }
         }
     }

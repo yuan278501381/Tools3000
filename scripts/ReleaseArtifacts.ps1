@@ -7,14 +7,14 @@ function Remove-ProjectArtifactDirectorySafely {
 
     $RootPath = [System.IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\')
     $TargetPath = [System.IO.Path]::GetFullPath((Join-Path $RootPath $RelativePath))
-    $AllowedPaths = @("Output", "deploy_dist", "ui\dist", "release_assets") |
+    $AllowedPaths = @("Output", "deploy_dist", "release_assets") |
         ForEach-Object { [System.IO.Path]::GetFullPath((Join-Path $RootPath $_)) }
     if (-not ($AllowedPaths | Where-Object {
             $_.Equals($TargetPath, [System.StringComparison]::OrdinalIgnoreCase)
         })) {
         throw "Refusing to clean a directory outside the release artifact allowlist: $TargetPath"
     }
-    # Check every component, including ui/ for ui/dist, before recursive removal.
+    # Check every path component for reparse points before recursive removal.
     $CurrentPath = $TargetPath
     while (-not $CurrentPath.Equals($RootPath, [System.StringComparison]::OrdinalIgnoreCase)) {
         if (Test-Path -LiteralPath $CurrentPath) {

@@ -169,7 +169,6 @@ pub enum TemplateKind {
 }
 
 impl TemplateKind {
-    #[allow(dead_code)]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -1060,15 +1059,6 @@ impl UnrelatedWindowAction {
             _ => Self::Keep,
         }
     }
-
-    #[allow(dead_code)]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Keep => "keep",
-            Self::Minimize => "minimize",
-            Self::MinimizeToTray => "minimize_to_tray",
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -1083,8 +1073,6 @@ pub struct WorkspaceAppEntry {
     pub app_name: String,
     pub title_hint: String,
     pub aumid: String,
-    #[allow(dead_code)]
-    pub icon_data_url: String,
     pub monitor_id: String,
     pub monitor_friendly: String,
     pub monitor_orientation: Option<MonitorOrientation>,
@@ -1109,17 +1097,9 @@ pub struct WorkspaceProfile {
     pub id: String,
     pub name: String,
     pub bound_layout_id: String,
-    #[allow(dead_code)]
-    pub desktop_id: String,
-    #[allow(dead_code)]
-    pub desktop_name: String,
     pub move_existing_windows: bool,
     pub minimize_unrelated: Option<bool>,
     pub unrelated_action: Option<UnrelatedWindowAction>,
-    #[allow(dead_code)]
-    pub create_desktop_shortcut: bool,
-    #[allow(dead_code)]
-    pub last_launched_at: Option<u64>,
     pub apps: Vec<WorkspaceAppEntry>,
 }
 
@@ -1224,7 +1204,7 @@ impl WindowKitConfig {
     }
 
     /// 兼容旧签名（不带方向时仅按 monitor + desktop + active_layout_id 解析）
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn layout_for_monitor(&self, monitor_id: &str, desktop_id: Option<&str>) -> &ZoneLayout {
         self.layout_for_monitor_with_orientation(monitor_id, desktop_id, None)
     }
@@ -1282,7 +1262,7 @@ impl WindowKitConfig {
     }
 
     /// 根据 0..=9 布局快捷键编号查找对应布局
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn find_layout_by_hotkey_digit(&self, digit: u8) -> Option<&ZoneLayout> {
         self.snap_zones
             .layouts
@@ -1564,19 +1544,12 @@ impl WindowKitConfig {
                     }
                     let name = item.get_str("name", &id).to_string();
                     let bound_layout_id = item.get_str("boundLayoutId", "").trim().to_string();
-                    let desktop_id = item.get_str("desktopId", "").trim().to_string();
-                    let desktop_name = item.get_str("desktopName", "").trim().to_string();
                     let move_existing_windows = item.get_bool("moveExistingWindows", true);
                     let minimize_unrelated = item.get("minimizeUnrelated").and_then(|v| v.as_bool());
                     let unrelated_action = item
                         .get("unrelatedAction")
                         .and_then(|v| v.as_str())
                         .map(UnrelatedWindowAction::from_str_value);
-                    let create_desktop_shortcut = item.get_bool("createDesktopShortcut", false);
-                    let last_launched_at = item
-                        .get("lastLaunchedAt")
-                        .and_then(|v| v.as_f64())
-                        .and_then(|n| if n >= 0.0 { Some(n as u64) } else { None });
                     let mut apps = Vec::new();
                     if let Some(app_arr) = item.get("apps").and_then(|v| v.as_array()) {
                         for a in app_arr {
@@ -1619,7 +1592,6 @@ impl WindowKitConfig {
                                     .unwrap_or("")
                                     .to_string(),
                                 aumid,
-                                icon_data_url: a.get_str("iconDataUrl", "").to_string(),
                                 monitor_id: a.get_str("monitorId", "").to_string(),
                                 monitor_friendly: a.get_str("monitorFriendly", "").to_string(),
                                 monitor_orientation: a
@@ -1652,13 +1624,9 @@ impl WindowKitConfig {
                         id,
                         name,
                         bound_layout_id,
-                        desktop_id,
-                        desktop_name,
                         move_existing_windows,
                         minimize_unrelated,
                         unrelated_action,
-                        create_desktop_shortcut,
-                        last_launched_at,
                         apps,
                     });
                 }

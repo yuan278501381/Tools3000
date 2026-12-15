@@ -48,9 +48,6 @@ pub struct ResolvedWorkspaceTarget {
     pub display_name: String,
     /// 清洗后的精准启动参数（可直接传给启动引擎）
     pub launch_args: String,
-    /// 用于复用匹配已有窗口的项目特征词（小写）
-    #[allow(dead_code)]
-    pub match_token: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -548,15 +545,6 @@ pub fn query_all_open_explorer_folders() -> HashMap<isize, String> {
         }
     }
     result
-}
-
-/// 查询单个资源管理器窗口当前的真实目录路径
-#[allow(dead_code)]
-pub fn query_explorer_window_folder(hwnd: HWND) -> Option<String> {
-    if hwnd.0.is_null() {
-        return None;
-    }
-    query_all_open_explorer_folders().remove(&(hwnd.0 as isize))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1857,12 +1845,6 @@ pub fn extract_target_path_from_cli(raw_args: &str, verify_disk_exists: bool) ->
     None
 }
 
-/// 兼容旧名：提取项目/文档路径
-#[allow(dead_code)]
-pub fn extract_project_path_from_cli(raw_args: &str, verify_disk_exists: bool) -> Option<String> {
-    extract_target_path_from_cli(raw_args, verify_disk_exists)
-}
-
 /// 剥离 Electron/Chromium/UWP/Win11 记事本内部噪声标志，保留有意义的启动参数
 pub fn sanitize_cli_args_for_storage(process_name: &str, raw_args: &str) -> String {
     let trimmed = raw_args.trim();
@@ -1993,22 +1975,6 @@ fn is_browser_process(process_name: &str) -> bool {
     )
 }
 
-/// 兼容单参数入口：无共享上下文时按需退化
-#[allow(dead_code)]
-pub fn resolve_captured_window_target(
-    hwnd: HWND,
-    process_name: &str,
-    title: &str,
-    raw_args: &str,
-    explorer_folders: &HashMap<isize, String>,
-) -> ResolvedWorkspaceTarget {
-    let ctx = WorkspaceCaptureContext {
-        explorer_folders: explorer_folders.clone(),
-        ..Default::default()
-    };
-    resolve_captured_window_target_with_context(hwnd, process_name, title, raw_args, &ctx)
-}
-
 /// 捕获窗口时的统一全谱系目标识别入口（支持文件夹 + IDE 项目 + Win11 记事本 + Typora/Word/Excel/PDF/Sublime 等任意具体文档）：
 pub fn resolve_captured_window_target_with_context(
     hwnd: HWND,
@@ -2026,7 +1992,6 @@ pub fn resolve_captured_window_target_with_context(
                 return ResolvedWorkspaceTarget {
                     entry_kind: "folder",
                     launch_args: quote_windows_path_arg(&norm),
-                    match_token: normalize_path_key(&norm),
                     display_name: leaf,
                     project_path: norm,
                 };
@@ -2066,7 +2031,6 @@ pub fn resolve_captured_window_target_with_context(
             return ResolvedWorkspaceTarget {
                 entry_kind: "app",
                 launch_args: quote_windows_path_arg(&proj),
-                match_token: leaf.to_ascii_lowercase(),
                 display_name: display,
                 project_path: proj,
             };
@@ -2077,7 +2041,6 @@ pub fn resolve_captured_window_target_with_context(
             project_path: String::new(),
             display_name: base_name,
             launch_args: sanitize_cli_args_for_storage(process_name, raw_args),
-            match_token: String::new(),
         };
     }
 
@@ -2105,7 +2068,6 @@ pub fn resolve_captured_window_target_with_context(
             return ResolvedWorkspaceTarget {
                 entry_kind: "app",
                 launch_args: quote_windows_path_arg(&proj),
-                match_token: leaf.to_ascii_lowercase(),
                 display_name: display,
                 project_path: proj,
             };
@@ -2147,7 +2109,6 @@ pub fn resolve_captured_window_target_with_context(
             return ResolvedWorkspaceTarget {
                 entry_kind: "app",
                 launch_args: quote_windows_path_arg(&doc_path),
-                match_token: leaf.to_ascii_lowercase(),
                 display_name: display,
                 project_path: doc_path,
             };
@@ -2158,7 +2119,6 @@ pub fn resolve_captured_window_target_with_context(
             project_path: String::new(),
             display_name: base_name,
             launch_args: String::new(),
-            match_token: String::new(),
         };
     }
 
@@ -2206,7 +2166,6 @@ pub fn resolve_captured_window_target_with_context(
             project_path: target_path,
             display_name: display,
             launch_args,
-            match_token: leaf.to_ascii_lowercase(),
         };
     }
 
@@ -2215,7 +2174,6 @@ pub fn resolve_captured_window_target_with_context(
         project_path: String::new(),
         display_name: base_name,
         launch_args: clean_args,
-        match_token: String::new(),
     }
 }
 
@@ -2435,7 +2393,6 @@ mod tests {
             app_name: "Tools3000".to_string(),
             title_hint: "Tools3000".to_string(),
             aumid: String::new(),
-            icon_data_url: String::new(),
             monitor_id: String::new(),
             monitor_friendly: String::new(),
             monitor_orientation: None,
@@ -2651,7 +2608,6 @@ mod tests {
             app_name: "Notepad".to_string(),
             title_hint: "notes.txt - 记事本".to_string(),
             aumid: String::new(),
-            icon_data_url: String::new(),
             monitor_id: String::new(),
             monitor_friendly: String::new(),
             monitor_orientation: None,

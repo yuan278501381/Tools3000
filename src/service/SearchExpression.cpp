@@ -184,8 +184,8 @@ bool parseExplicitDateSpan(std::wstring_view text, uint64_t& outStartFt, uint64_
     return outStartFt > 0 && outEndFt >= outStartFt;
 }
 
-void parseDateModifiedClause(std::wstring s, SearchClause& clause) noexcept {
-    clause.filterType = SearchFilterType::DateModified;
+void parseDateFilterClause(std::wstring s, SearchClause& clause, SearchFilterType targetType) noexcept {
+    clause.filterType = targetType;
     clause.hasValidDateRange = false;
     clause.dateMinFileTime = 0;
     clause.dateMaxFileTime = UINT64_MAX;
@@ -203,19 +203,19 @@ void parseDateModifiedClause(std::wstring s, SearchClause& clause) noexcept {
     const uint64_t todayStartFt = localSystemTimeToFileTime(todayStartSt);
     const uint64_t nowFt = localSystemTimeToFileTime(nowLocal);
 
-    if (lower == L"today") {
+    if (lower == L"today" || lower == L"今天") {
         clause.dateMinFileTime = todayStartFt;
         clause.dateMaxFileTime = todayStartFt + kOneDayFileTime - 1;
         clause.hasValidDateRange = true;
         return;
     }
-    if (lower == L"yesterday") {
+    if (lower == L"yesterday" || lower == L"昨天") {
         clause.dateMinFileTime = (todayStartFt >= kOneDayFileTime) ? (todayStartFt - kOneDayFileTime) : 1;
         clause.dateMaxFileTime = (todayStartFt > 0) ? (todayStartFt - 1) : UINT64_MAX;
         clause.hasValidDateRange = true;
         return;
     }
-    if (lower == L"thisweek" || lower == L"week") {
+    if (lower == L"thisweek" || lower == L"week" || lower == L"本周") {
         const uint64_t daysSinceMonday = (nowLocal.wDayOfWeek == 0) ? 6ULL : static_cast<uint64_t>(nowLocal.wDayOfWeek - 1);
         const uint64_t weekStartFt = (todayStartFt >= daysSinceMonday * kOneDayFileTime)
             ? (todayStartFt - daysSinceMonday * kOneDayFileTime)
@@ -225,7 +225,19 @@ void parseDateModifiedClause(std::wstring s, SearchClause& clause) noexcept {
         clause.hasValidDateRange = true;
         return;
     }
-    if (lower == L"thismonth" || lower == L"month") {
+    if (lower == L"lastweek" || lower == L"上周") {
+        const uint64_t daysSinceMonday = (nowLocal.wDayOfWeek == 0) ? 6ULL : static_cast<uint64_t>(nowLocal.wDayOfWeek - 1);
+        const uint64_t thisWeekStart = (todayStartFt >= daysSinceMonday * kOneDayFileTime)
+            ? (todayStartFt - daysSinceMonday * kOneDayFileTime)
+            : 1;
+        clause.dateMinFileTime = (thisWeekStart >= 7ULL * kOneDayFileTime)
+            ? (thisWeekStart - 7ULL * kOneDayFileTime)
+            : 1;
+        clause.dateMaxFileTime = (thisWeekStart > 0) ? (thisWeekStart - 1) : UINT64_MAX;
+        clause.hasValidDateRange = true;
+        return;
+    }
+    if (lower == L"thismonth" || lower == L"month" || lower == L"本月") {
         SYSTEMTIME monthStart = todayStartSt;
         monthStart.wDay = 1;
         SYSTEMTIME monthEnd = todayStartSt;
@@ -239,7 +251,31 @@ void parseDateModifiedClause(std::wstring s, SearchClause& clause) noexcept {
         clause.hasValidDateRange = clause.dateMinFileTime > 0;
         return;
     }
-    if (lower == L"thisyear" || lower == L"year") {
+    if (lower == L"lastmonth" || lower == L"上月") {
+        WORD prevYear = nowLocal.wYear;
+        WORD prevMonth = nowLocal.wMonth;
+        if (prevMonth <= 1) {
+            prevMonth = 12;
+            prevYear = (prevYear > 1970) ? static_cast<WORD>(prevYear - 1) : prevYear;
+        } else {
+            prevMonth = static_cast<WORD>(prevMonth - 1);
+        }
+        SYSTEMTIME mStart = todayStartSt;
+        mStart.wYear = prevYear;
+        mStart.wMonth = prevMonth;
+        mStart.wDay = 1;
+        SYSTEMTIME mEnd = mStart;
+        mEnd.wDay = daysInMonth(prevYear, prevMonth);
+        mEnd.wHour = 23;
+        mEnd.wMinute = 59;
+        mEnd.wSecond = 59;
+        mEnd.wMilliseconds = 999;
+        clause.dateMinFileTime = localSystemTimeToFileTime(mStart);
+        clause.dateMaxFileTime = localSystemTimeToFileTime(mEnd);
+        clause.hasValidDateRange = clause.dateMinFileTime > 0;
+        return;
+    }
+    if (lower == L"thisyear" || lower == L"year" || lower == L"今年") {
         SYSTEMTIME yearStart = todayStartSt;
         yearStart.wMonth = 1;
         yearStart.wDay = 1;
@@ -255,13 +291,31 @@ void parseDateModifiedClause(std::wstring s, SearchClause& clause) noexcept {
         clause.hasValidDateRange = clause.dateMinFileTime > 0;
         return;
     }
-    if (lower == L"last7days" || lower == L"pastweek" || lower == L"7d") {
+    if (lower == L"lastyear" || lower == L"去年") {
+        const WORD prevYear = (nowLocal.wYear > 1970) ? static_cast<WORD>(nowLocal.wYear - 1) : nowLocal.wYear;
+        SYSTEMTIME yStart = todayStartSt;
+        yStart.wYear = prevYear;
+        yStart.wMonth = 1;
+        yStart.wDay = 1;
+        SYSTEMTIME yEnd = yStart;
+        yEnd.wMonth = 12;
+        yEnd.wDay = 31;
+        yEnd.wHour = 23;
+        yEnd.wMinute = 59;
+        yEnd.wSecond = 59;
+        yEnd.wMilliseconds = 999;
+        clause.dateMinFileTime = localSystemTimeToFileTime(yStart);
+        clause.dateMaxFileTime = localSystemTimeToFileTime(yEnd);
+        clause.hasValidDateRange = clause.dateMinFileTime > 0;
+        return;
+    }
+    if (lower == L"last7days" || lower == L"past7days" || lower == L"pastweek" || lower == L"7d" || lower == L"近7天") {
         clause.dateMinFileTime = (nowFt >= 7ULL * kOneDayFileTime) ? (nowFt - 7ULL * kOneDayFileTime) : 1;
         clause.dateMaxFileTime = UINT64_MAX;
         clause.hasValidDateRange = true;
         return;
     }
-    if (lower == L"last30days" || lower == L"pastmonth" || lower == L"30d") {
+    if (lower == L"last30days" || lower == L"past30days" || lower == L"pastmonth" || lower == L"30d" || lower == L"近30天") {
         clause.dateMinFileTime = (nowFt >= 30ULL * kOneDayFileTime) ? (nowFt - 30ULL * kOneDayFileTime) : 1;
         clause.dateMaxFileTime = UINT64_MAX;
         clause.hasValidDateRange = true;
@@ -336,6 +390,161 @@ void parseDateModifiedClause(std::wstring s, SearchClause& clause) noexcept {
     }
 }
 
+void parseNumericComparisonClause(std::wstring s, SearchClause& clause, SearchFilterType targetType) noexcept {
+    clause.filterType = targetType;
+    clause.sizeOp = SearchClause::SizeOp::Equal;
+    clause.sizeBytes = 0;
+    clause.sizeMaxBytes = UINT64_MAX;
+    auto parseU64 = [](std::wstring_view sv) noexcept -> uint64_t {
+        uint64_t v = 0;
+        for (wchar_t ch : sv) {
+            if (ch < L'0' || ch > L'9') break;
+            v = v * 10ULL + static_cast<uint64_t>(ch - L'0');
+        }
+        return v;
+    };
+    const size_t rangeDots = s.find(L"..");
+    const size_t rangeDash = (rangeDots == std::wstring::npos && s.size() > 1 && s[0] != L'-')
+        ? s.find(L'-', 1)
+        : std::wstring::npos;
+    if (rangeDots != std::wstring::npos || rangeDash != std::wstring::npos) {
+        const size_t splitPos = (rangeDots != std::wstring::npos) ? rangeDots : rangeDash;
+        const size_t sepLen = (rangeDots != std::wstring::npos) ? 2 : 1;
+        clause.sizeOp = SearchClause::SizeOp::Range;
+        clause.sizeBytes = parseU64(std::wstring_view(s).substr(0, splitPos));
+        clause.sizeMaxBytes = parseU64(std::wstring_view(s).substr(splitPos + sepLen));
+        if (clause.sizeMaxBytes < clause.sizeBytes) {
+            std::swap(clause.sizeBytes, clause.sizeMaxBytes);
+        }
+        return;
+    }
+    std::wstring_view sv(s);
+    if (sv.starts_with(L">=")) {
+        clause.sizeOp = SearchClause::SizeOp::GreaterEqual;
+        sv.remove_prefix(2);
+    } else if (sv.starts_with(L"<=")) {
+        clause.sizeOp = SearchClause::SizeOp::LessEqual;
+        sv.remove_prefix(2);
+    } else if (sv.starts_with(L">")) {
+        clause.sizeOp = SearchClause::SizeOp::Greater;
+        sv.remove_prefix(1);
+    } else if (sv.starts_with(L"<")) {
+        clause.sizeOp = SearchClause::SizeOp::Less;
+        sv.remove_prefix(1);
+    } else if (sv.starts_with(L"=")) {
+        clause.sizeOp = SearchClause::SizeOp::Equal;
+        sv.remove_prefix(1);
+    }
+    clause.sizeBytes = parseU64(sv);
+}
+
+inline bool evalNumericComparison(uint64_t actual, const SearchClause& clause) noexcept {
+    switch (clause.sizeOp) {
+        case SearchClause::SizeOp::Equal:        return actual == clause.sizeBytes;
+        case SearchClause::SizeOp::Greater:      return actual > clause.sizeBytes;
+        case SearchClause::SizeOp::GreaterEqual: return actual >= clause.sizeBytes;
+        case SearchClause::SizeOp::Less:         return actual < clause.sizeBytes;
+        case SearchClause::SizeOp::LessEqual:    return actual <= clause.sizeBytes;
+        case SearchClause::SizeOp::Range:        return actual >= clause.sizeBytes && actual <= clause.sizeMaxBytes;
+    }
+    return false;
+}
+
+inline bool isWordBoundaryChar(wchar_t ch) noexcept {
+    return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9');
+}
+
+bool matchWholeWordInName(std::wstring_view name, std::wstring_view needle, bool caseSensitive) noexcept {
+    if (needle.empty() || needle.size() > name.size()) return false;
+    const size_t maxStart = name.size() - needle.size();
+    for (size_t i = 0; i <= maxStart; ++i) {
+        const bool leftOk = (i == 0) || !isWordBoundaryChar(name[i - 1]);
+        if (!leftOk) continue;
+        const size_t endPos = i + needle.size();
+        const bool rightOk = (endPos == name.size()) || !isWordBoundaryChar(name[endPos]);
+        if (!rightOk) continue;
+        bool eq = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            const wchar_t a = caseSensitive ? name[i + j] : fastTowLower(name[i + j]);
+            const wchar_t b = caseSensitive ? needle[j] : fastTowLower(needle[j]);
+            if (a != b) {
+                eq = false;
+                break;
+            }
+        }
+        if (eq) return true;
+    }
+    return false;
+}
+
+bool matchStartsWithName(std::wstring_view name, std::wstring_view prefix, bool caseSensitive) noexcept {
+    if (prefix.empty() || prefix.size() > name.size()) return false;
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        const wchar_t a = caseSensitive ? name[i] : fastTowLower(name[i]);
+        const wchar_t b = caseSensitive ? prefix[i] : fastTowLower(prefix[i]);
+        if (a != b) return false;
+    }
+    return true;
+}
+
+bool matchEndsWithName(std::wstring_view name, std::wstring_view suffix, bool caseSensitive) noexcept {
+    if (suffix.empty()) return false;
+    auto checkTail = [&](std::wstring_view target) noexcept -> bool {
+        if (suffix.size() > target.size()) return false;
+        const size_t off = target.size() - suffix.size();
+        for (size_t i = 0; i < suffix.size(); ++i) {
+            const wchar_t a = caseSensitive ? target[off + i] : fastTowLower(target[off + i]);
+            const wchar_t b = caseSensitive ? suffix[i] : fastTowLower(suffix[i]);
+            if (a != b) return false;
+        }
+        return true;
+    };
+    if (checkTail(name)) return true;
+    // 同时允许按不含扩展名的主干名匹配（如 endwith:_v2 命中 report_v2.pdf）
+    const size_t dot = name.rfind(L'.');
+    if (dot != std::wstring_view::npos && dot > 0) {
+        return checkTail(name.substr(0, dot));
+    }
+    return false;
+}
+
+bool isDirectoryEmptyOnDisk(const std::wstring& dirPath) noexcept {
+    if (dirPath.empty()) return false;
+    std::wstring query = dirPath;
+    if (query.back() != L'\\' && query.back() != L'/') {
+        query.push_back(L'\\');
+    }
+    query.push_back(L'*');
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileExW(
+        query.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    bool empty = true;
+    do {
+        if (!(fd.cFileName[0] == L'.' &&
+              (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))) {
+            empty = false;
+            break;
+        }
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+    return empty;
+}
+
+uint64_t computePathDepth(std::wstring_view fullPath) noexcept {
+    uint64_t depth = 0;
+    for (size_t i = 0; i < fullPath.size(); ++i) {
+        if (fullPath[i] == L'\\' || fullPath[i] == L'/') {
+            if (i + 1 < fullPath.size()) {
+                ++depth;
+            }
+        }
+    }
+    return depth;
+}
+
 struct RawQueryToken {
     std::wstring text;
     bool quotedLiteral = false;
@@ -351,16 +560,17 @@ struct CategoryMacroSpec {
 
 constexpr std::wstring_view kDocMacroAliases[] = {L"doc:", L"docs:", L"document:", L"文档:"};
 constexpr std::wstring_view kDocMacroExtensions[] = {
-    L"doc", L"docx", L"docm", L"dot", L"dotx",
-    L"xls", L"xlsx", L"xlsm", L"xlsb", L"xlt", L"xltx",
-    L"ppt", L"pptx", L"pptm", L"pot", L"potx",
-    L"pdf", L"txt", L"md", L"markdown", L"rtf", L"csv", L"tsv",
+    L"doc", L"docx", L"docm", L"dot", L"dotx", L"dotm",
+    L"xls", L"xlsx", L"xlsm", L"xlsb", L"xlt", L"xltx", L"xltm", L"xlam",
+    L"ppt", L"pptx", L"pptm", L"pot", L"potx", L"potm", L"pps", L"ppsx", L"ppsm", L"sldx", L"sldm",
+    L"pdf", L"txt", L"md", L"markdown", L"rtf", L"csv", L"tsv", L"wri",
     L"wps", L"wpt", L"et", L"ett", L"dps", L"dpt",
-    L"ofd", L"xps", L"odt", L"ods", L"odp",
+    L"ofd", L"xps", L"odt", L"ods", L"odp", L"ott", L"ots", L"otp", L"fodt", L"fods", L"fodp", L"wpd",
+    L"vsd", L"vsdx", L"pub",
     L"pages", L"numbers", L"key",
-    L"epub", L"mobi", L"azw3", L"chm",
-    L"eml", L"msg", L"one", L"xmind",
-    L"tex", L"bib", L"rst", L"adoc", L"org", L"log", L"diff", L"patch"
+    L"epub", L"mobi", L"azw", L"azw3", L"djvu", L"fb2", L"chm",
+    L"mht", L"mhtml", L"eml", L"msg", L"one", L"xmind", L"mmap", L"opml",
+    L"tex", L"bib", L"rst", L"adoc", L"org"
 };
 
 constexpr std::wstring_view kPicMacroAliases[] = {L"pic:", L"img:", L"image:", L"图片:"};
@@ -375,8 +585,8 @@ constexpr std::wstring_view kPicMacroExtensions[] = {
 constexpr std::wstring_view kVideoMacroAliases[] = {L"video:", L"vid:", L"视频:"};
 constexpr std::wstring_view kVideoMacroExtensions[] = {
     L"mp4", L"mkv", L"avi", L"mov", L"wmv", L"flv", L"webm", L"m4v",
-    L"mpg", L"mpeg", L"ts", L"m2ts", L"rm", L"rmvb", L"3gp", L"vob",
-    L"asf", L"f4v", L"ogv", L"mts", L"mp2", L"divx"
+    L"mpg", L"mpeg", L"m2ts", L"rm", L"rmvb", L"3gp", L"vob",
+    L"asf", L"f4v", L"ogv", L"mp2", L"divx"
 };
 
 constexpr std::wstring_view kAudioMacroAliases[] = {L"audio:", L"音频:"};
@@ -405,7 +615,7 @@ constexpr std::wstring_view kCodeMacroExtensions[] = {
     L"sql", L"prc", L"fnc", L"trg", L"pks", L"pkb", L"pls", L"ch", L"pld", L"abap",
     L"asm", L"s", L"glsl", L"hlsl", L"wgsl",
     L"json", L"jsonc", L"json5", L"yaml", L"yml", L"toml", L"xml", L"xaml",
-    L"ini", L"cfg", L"conf", L"proto", L"graphql", L"gql", L"cmake", L"gradle"
+    L"ini", L"cfg", L"conf", L"proto", L"graphql", L"gql", L"cmake", L"gradle", L"diff", L"patch"
 };
 
 constexpr CategoryMacroSpec kCategoryMacros[] = {
@@ -440,11 +650,15 @@ void normalizeFullwidthOperatorColon(std::wstring& token) {
 
     static constexpr std::wstring_view kKnownPrefixes[] = {
         L"content:", L"内容:", L"文档内容:", L"c:",
-        L"file:", L"folder:", L"dir:", L"文件夹:",
-        L"ext:", L"path:", L"parent:", L"p:",
-        L"regex:", L"r:", L"exact:", L"case:", L"cs:",
-        L"pinyin:", L"py:", L"nopy:", L"size:",
-        L"dm:", L"datemodified:", L"date:", L"modified:",
+        L"file:", L"文件:", L"folder:", L"dir:", L"文件夹:", L"目录:",
+        L"ext:", L"后缀:", L"path:", L"路径:", L"parent:", L"p:",
+        L"regex:", L"r:", L"exact:", L"wfn:", L"wholefilename:",
+        L"ww:", L"wholeword:", L"startwith:", L"endwith:",
+        L"empty:", L"len:", L"depth:", L"parents:",
+        L"case:", L"cs:", L"pinyin:", L"py:", L"nopy:",
+        L"size:", L"大小:",
+        L"dm:", L"datemodified:", L"date:", L"modified:", L"日期:", L"修改日期:",
+        L"dc:", L"datecreated:", L"创建日期:",
         L"sort:", L"orderby:",
         L"doc:", L"docs:", L"document:", L"文档:",
         L"pic:", L"img:", L"image:", L"图片:",
@@ -577,20 +791,21 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
         }
     }
 
-    if (startsWithNoCase(token, L"file:")) {
+    if (startsWithNoCase(token, L"file:") || startsWithNoCase(token, L"文件:")) {
         clause.filterType = SearchFilterType::FileOnly;
-        token = token.substr(5);
+        token = token.substr(startsWithNoCase(token, L"file:") ? 5 : 3);
         stripOuterQuotes(token);
     } else if (startsWithNoCase(token, L"folder:") || startsWithNoCase(token, L"dir:") ||
-               startsWithNoCase(token, L"文件夹:")) {
+               startsWithNoCase(token, L"文件夹:") || startsWithNoCase(token, L"目录:")) {
         clause.filterType = SearchFilterType::FolderOnly;
         if (startsWithNoCase(token, L"folder:")) token = token.substr(7);
         else if (startsWithNoCase(token, L"dir:")) token = token.substr(4);
-        else token = token.substr(4);
+        else if (startsWithNoCase(token, L"文件夹:")) token = token.substr(4);
+        else token = token.substr(3);
         stripOuterQuotes(token);
-    } else if (startsWithNoCase(token, L"ext:")) {
+    } else if (startsWithNoCase(token, L"ext:") || startsWithNoCase(token, L"后缀:")) {
         clause.filterType = SearchFilterType::Extension;
-        std::wstring exts = token.substr(4);
+        std::wstring exts = token.substr(startsWithNoCase(token, L"ext:") ? 4 : 3);
         stripOuterQuotes(exts);
         size_t start = 0;
         while (start < exts.size()) {
@@ -611,9 +826,9 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
             clause.extList.emplace_back(macroSpec->extensions[mi]);
         }
         return clause;
-    } else if (startsWithNoCase(token, L"path:")) {
+    } else if (startsWithNoCase(token, L"path:") || startsWithNoCase(token, L"路径:")) {
         clause.filterType = SearchFilterType::Path;
-        token = token.substr(5);
+        token = token.substr(startsWithNoCase(token, L"path:") ? 5 : 3);
         stripOuterQuotes(token);
     } else if (startsWithNoCase(token, L"parent:") || startsWithNoCase(token, L"p:")) {
         clause.filterType = SearchFilterType::Parent;
@@ -674,10 +889,41 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
         }
         clause.rawPattern = token;
         return clause;
-    } else if (startsWithNoCase(token, L"exact:")) {
+    } else if (startsWithNoCase(token, L"exact:") || startsWithNoCase(token, L"wfn:") ||
+               startsWithNoCase(token, L"wholefilename:")) {
         clause.filterType = SearchFilterType::Exact;
+        const size_t colonPos = token.find(L':');
+        token = (colonPos != std::wstring::npos) ? token.substr(colonPos + 1) : std::wstring();
+        stripOuterQuotes(token);
+    } else if (startsWithNoCase(token, L"ww:") || startsWithNoCase(token, L"wholeword:")) {
+        clause.filterType = SearchFilterType::WholeWord;
+        const size_t colonPos = token.find(L':');
+        token = (colonPos != std::wstring::npos) ? token.substr(colonPos + 1) : std::wstring();
+        stripOuterQuotes(token);
+    } else if (startsWithNoCase(token, L"startwith:")) {
+        clause.filterType = SearchFilterType::StartsWith;
+        token = token.substr(10);
+        stripOuterQuotes(token);
+    } else if (startsWithNoCase(token, L"endwith:")) {
+        clause.filterType = SearchFilterType::EndsWith;
+        token = token.substr(8);
+        stripOuterQuotes(token);
+    } else if (startsWithNoCase(token, L"empty:")) {
+        clause.filterType = SearchFilterType::Empty;
         token = token.substr(6);
         stripOuterQuotes(token);
+        return clause;
+    } else if (startsWithNoCase(token, L"len:")) {
+        std::wstring spec = token.substr(4);
+        stripOuterQuotes(spec);
+        parseNumericComparisonClause(std::move(spec), clause, SearchFilterType::NameLength);
+        return clause;
+    } else if (startsWithNoCase(token, L"depth:") || startsWithNoCase(token, L"parents:")) {
+        const size_t colonPos = token.find(L':');
+        std::wstring spec = (colonPos != std::wstring::npos) ? token.substr(colonPos + 1) : std::wstring();
+        stripOuterQuotes(spec);
+        parseNumericComparisonClause(std::move(spec), clause, SearchFilterType::PathDepth);
+        return clause;
     } else if (startsWithNoCase(token, L"content:") || startsWithNoCase(token, L"内容:") ||
                startsWithNoCase(token, L"文档内容:") ||
                (startsWithNoCase(token, L"c:") && token.size() > 2 && token[2] != L'\\' && token[2] != L'/')) {
@@ -709,15 +955,24 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
         token = token.substr(5);
         stripOuterQuotes(token);
     } else if (startsWithNoCase(token, L"dm:") || startsWithNoCase(token, L"datemodified:") ||
-               startsWithNoCase(token, L"date:") || startsWithNoCase(token, L"modified:")) {
+               startsWithNoCase(token, L"date:") || startsWithNoCase(token, L"modified:") ||
+               startsWithNoCase(token, L"日期:") || startsWithNoCase(token, L"修改日期:")) {
         const size_t colonPos = token.find(L':');
         std::wstring spec = (colonPos != std::wstring::npos) ? token.substr(colonPos + 1) : std::wstring();
         stripOuterQuotes(spec);
-        parseDateModifiedClause(std::move(spec), clause);
+        parseDateFilterClause(std::move(spec), clause, SearchFilterType::DateModified);
         return clause;
-    } else if (startsWithNoCase(token, L"size:")) {
+    } else if (startsWithNoCase(token, L"dc:") || startsWithNoCase(token, L"datecreated:") ||
+               startsWithNoCase(token, L"创建日期:")) {
+        const size_t colonPos = token.find(L':');
+        std::wstring spec = (colonPos != std::wstring::npos) ? token.substr(colonPos + 1) : std::wstring();
+        stripOuterQuotes(spec);
+        parseDateFilterClause(std::move(spec), clause, SearchFilterType::DateCreated);
+        return clause;
+    } else if (startsWithNoCase(token, L"size:") || startsWithNoCase(token, L"大小:")) {
         clause.filterType = SearchFilterType::Size;
-        std::wstring s = token.substr(5);
+        const size_t colonPos = token.find(L':');
+        std::wstring s = (colonPos != std::wstring::npos) ? token.substr(colonPos + 1) : std::wstring();
         stripOuterQuotes(s);
         const auto parseSizeValue = [](const std::wstring& expr) -> uint64_t {
             std::wstring clean = SearchExpression::normalize(expr);
@@ -875,7 +1130,9 @@ static std::wstring expandEnvStrings(const std::wstring& input) {
 bool groupRequiresDiskStat(const SearchOrGroup& group) noexcept {
     for (const auto& clause : group.clauses) {
         if (clause.filterType == SearchFilterType::Size ||
-            clause.filterType == SearchFilterType::DateModified) {
+            clause.filterType == SearchFilterType::DateModified ||
+            clause.filterType == SearchFilterType::DateCreated ||
+            clause.filterType == SearchFilterType::Empty) {
             return true;
         }
     }
@@ -934,6 +1191,10 @@ bool isClauseRecordLocalOnly(const SearchClause& clause) noexcept {
         case SearchFilterType::Extension:
         case SearchFilterType::Drive:
         case SearchFilterType::Exact:
+        case SearchFilterType::WholeWord:
+        case SearchFilterType::StartsWith:
+        case SearchFilterType::EndsWith:
+        case SearchFilterType::NameLength:
         case SearchFilterType::Content:
             return true;
         case SearchFilterType::PinyinOnly:
@@ -989,12 +1250,19 @@ void SearchExpression::recomputePathRequirement(const SearchParseOptions& option
             if (clause.filterType == SearchFilterType::Content ||
                 clause.filterType == SearchFilterType::Extension ||
                 clause.filterType == SearchFilterType::Drive ||
-                clause.filterType == SearchFilterType::Exact) {
+                clause.filterType == SearchFilterType::Exact ||
+                clause.filterType == SearchFilterType::WholeWord ||
+                clause.filterType == SearchFilterType::StartsWith ||
+                clause.filterType == SearchFilterType::EndsWith ||
+                clause.filterType == SearchFilterType::NameLength) {
                 continue;
             }
             if (clause.filterType == SearchFilterType::Size ||
-                clause.filterType == SearchFilterType::DateModified) {
-                // 磁盘属性过滤仅在元数据未水合时需要完整路径 stat，绝不污染其他普通词子的路径匹配语义
+                clause.filterType == SearchFilterType::DateModified ||
+                clause.filterType == SearchFilterType::DateCreated ||
+                clause.filterType == SearchFilterType::Empty ||
+                clause.filterType == SearchFilterType::PathDepth) {
+                // 磁盘属性/路径深度过滤仅在需要时回溯完整路径，绝不污染其他普通词子的路径匹配语义
                 m_requiresFullPath = true;
                 continue;
             }
@@ -2509,9 +2777,55 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
         }
 
         case SearchFilterType::Exact:
-            matched = caseSensitive
-                ? (record.fileName == clause.rawPattern)
-                : equalsIgnoreCase(record.fileName, clause.pattern);
+            if (clause.hasWildcard) {
+                matched = SearchExpression::matchWildcard(clause.rawPattern, record.fileName, caseSensitive);
+            } else {
+                matched = caseSensitive
+                    ? (record.fileName == clause.rawPattern)
+                    : equalsIgnoreCase(record.fileName, clause.pattern);
+            }
+            break;
+
+        case SearchFilterType::WholeWord:
+            matched = matchWholeWordInName(
+                record.fileName, caseSensitive ? clause.rawPattern : clause.pattern, caseSensitive);
+            break;
+
+        case SearchFilterType::StartsWith:
+            matched = matchStartsWithName(
+                record.fileName, caseSensitive ? clause.rawPattern : clause.pattern, caseSensitive);
+            break;
+
+        case SearchFilterType::EndsWith:
+            matched = matchEndsWithName(
+                record.fileName, caseSensitive ? clause.rawPattern : clause.pattern, caseSensitive);
+            break;
+
+        case SearchFilterType::NameLength:
+            matched = evalNumericComparison(static_cast<uint64_t>(record.fileName.size()), clause);
+            break;
+
+        case SearchFilterType::PathDepth: {
+            const std::wstring& fullP = getPath();
+            matched = !fullP.empty() && evalNumericComparison(computePathDepth(fullP), clause);
+            break;
+        }
+
+        case SearchFilterType::Empty:
+            if (record.isDirectory) {
+                const std::wstring& fullP = getPath();
+                matched = isDirectoryEmptyOnDisk(fullP);
+            } else {
+                uint64_t effectiveSize = record.fileSize;
+                if (effectiveSize == 0) {
+                    if (const WIN32_FILE_ATTRIBUTE_DATA* attr = getAttr()) {
+                        if ((attr->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                            effectiveSize = (static_cast<uint64_t>(attr->nFileSizeHigh) << 32) | attr->nFileSizeLow;
+                        }
+                    }
+                }
+                matched = (effectiveSize == 0);
+            }
             break;
 
         case SearchFilterType::Regex:
@@ -2633,6 +2947,25 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
                 matched = (effectiveWriteTime > 0 &&
                            effectiveWriteTime >= clause.dateMinFileTime &&
                            effectiveWriteTime <= clause.dateMaxFileTime);
+            }
+            break;
+
+        case SearchFilterType::DateCreated:
+            if (!clause.hasValidDateRange) {
+                matched = true;
+            } else {
+                uint64_t effectiveCreateTime = record.creationTime;
+                if (effectiveCreateTime == 0) {
+                    if (const WIN32_FILE_ATTRIBUTE_DATA* attr = getAttr()) {
+                        ULARGE_INTEGER uli{};
+                        uli.LowPart = attr->ftCreationTime.dwLowDateTime;
+                        uli.HighPart = attr->ftCreationTime.dwHighDateTime;
+                        effectiveCreateTime = uli.QuadPart;
+                    }
+                }
+                matched = (effectiveCreateTime > 0 &&
+                           effectiveCreateTime >= clause.dateMinFileTime &&
+                           effectiveCreateTime <= clause.dateMaxFileTime);
             }
             break;
 
@@ -2910,6 +3243,16 @@ SearchExpression::InMemoryMatchStatus SearchExpression::evaluateInMemoryWithDirM
             }
             if (clause.filterType == SearchFilterType::DateModified &&
                 clause.hasValidDateRange && !isMetadataHydrated && record.lastWriteTime == 0) {
+                hasIndeterminateClause = true;
+                continue;
+            }
+            if (clause.filterType == SearchFilterType::DateCreated &&
+                clause.hasValidDateRange && !isMetadataHydrated && record.creationTime == 0) {
+                hasIndeterminateClause = true;
+                continue;
+            }
+            if (clause.filterType == SearchFilterType::Empty &&
+                (record.isDirectory || (!isMetadataHydrated && record.fileSize == 0))) {
                 hasIndeterminateClause = true;
                 continue;
             }

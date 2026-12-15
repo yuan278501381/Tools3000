@@ -370,6 +370,7 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
         pin->m_markupElements.clear();
     }
     pin->m_cardCornerRadius = (std::max)(0.0f, cardCornerRadius);
+    pin->m_showShadow = globalShowShadow();
     pin->m_pinnedSourceText = std::move(sourceText);
     pin->m_contentFingerprint = PinPasteCoordinator::computeContentFingerprint(pin->m_sourceImage, pin->m_pinnedSourceText);
     if (s_activeGroupFilter >= PinGroupConstants::kMinGroupId &&
@@ -415,11 +416,11 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
     }
 
     ShowWindow(pin->m_hwnd, SW_SHOW);
-    pin->focusWindow();
-    pin->render();
-
     s_instances.push_back(pin);
     s_allHidden = false;
+    pin->focusWindow();
+    pin->render();
+    syncPinZOrderPool(pin->m_hwnd);
     refreshGroupBar();
     // 超过 256MB 全局热像素预算时，自动按 LRU 将后台非活跃贴图 CPU 矩阵转入无损压缩槽（保留其屏幕 D2D 纹理零闪烁）
     enforceGlobalPinMemoryBudget(pin.get());
@@ -516,9 +517,11 @@ void PinWindow::close() {
     );
     if (s_instances.empty()) {
         s_activeGroupFilter = PinGroupConstants::kFilterAllGroups;
+        PinBorderChromeWindow::instance().setLowestPinAnchor(nullptr);
         PinGroupBarOverlay::instance().shutdown();
         broadcastGroupStateChanged();
     } else {
+        syncPinZOrderPool();
         if (closedGroup >= PinGroupConstants::kMinGroupId &&
             s_activeGroupFilter == closedGroup &&
             countInGroup(closedGroup) == 0) {
@@ -650,6 +653,112 @@ PinBorderStyle PinWindow::pinBorderStyle() noexcept {
     return parsePinBorderStyle(raw);
 }
 
+bool PinWindow::globalShowShadow() {
+    return tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowShadow", true);
+}
+
+void PinWindow::setGlobalShowShadow(bool show) {
+    tools3000::core::ConfigManager::instance().set<bool>("/capture/pinShowShadow", show);
+    for (auto& pin : s_instances) {
+        if (!pin || !pin->isAlive()) continue;
+        pin->m_showShadow = show;
+        if (pin->m_hwnd && IsWindow(pin->m_hwnd) && IsWindowVisible(pin->m_hwnd)) {
+            if (pin->m_zoomStageActive && pin->m_zoomStage && pin->m_zoomStage->isActive()) {
+                pin->renderCurrentZoomStageFrame();
+            } else {
+                pin->render();
+            }
+        }
+    }
+    syncPinZOrderPool();
+    LOG_INFO("PinWindow: global showShadow set to {}", show ? "true" : "false");
+}
+
+void PinWindow::setShowShadow(bool show) {
+    if (m_showShadow == show) return;
+    m_showShadow = show;
+    if (m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd)) {
+        if (m_zoomStageActive && m_zoomStage && m_zoomStage->isActive()) {
+            renderCurrentZoomStageFrame();
+        } else {
+            render();
+        }
+        syncPinZOrderPool();
+    }
+}
+
+bool PinWindow::showShadow() const {
+    return m_showShadow;
+}
+
+HWND PinWindow::findLowestVisiblePinHwnd() noexcept {
+    std::vector<HWND> visiblePins;
+    visiblePins.reserve(s_instances.size());
+    for (const auto& pin : s_instances) {
+        if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindow(pin->m_hwnd) || !IsWindowVisible(pin->m_hwnd)) {
+            continue;
+        }
+        if ((GetWindowLongPtrW(pin->m_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
+            visiblePins.push_back(pin->m_hwnd);
+        }
+    }
+    if (visiblePins.empty()) return nullptr;
+    if (visiblePins.size() == 1) return visiblePins[0];
+
+    HWND lowest = nullptr;
+    int guard = 0;
+    for (HWND cur = GetTopWindow(nullptr); cur && guard++ < 512; cur = GetWindow(cur, GW_HWNDNEXT)) {
+        if ((GetWindowLongPtrW(cur, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) break;
+        for (HWND pinHwnd : visiblePins) {
+            if (cur == pinHwnd) {
+                lowest = cur;
+                break;
+            }
+        }
+    }
+    return lowest ? lowest : visiblePins.front();
+}
+
+void PinWindow::syncPinZOrderPool(HWND raisedPinHwnd) noexcept {
+    static thread_local bool s_inZOrderSync = false;
+    if (s_inZOrderSync) return;
+    s_inZOrderSync = true;
+    struct SyncGuard {
+        bool& flag;
+        ~SyncGuard() noexcept { flag = false; }
+    } guard{s_inZOrderSync};
+
+    const HWND activeMenuRoot = PinContextMenu::instance().activeRootHwnd();
+    const bool menuValid = (activeMenuRoot && IsWindow(activeMenuRoot) &&
+                            (GetWindowLongPtrW(activeMenuRoot, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+
+    const auto& floatingBar = PinFloatingBarWindow::instance();
+    const HWND barHwnd = floatingBar.isVisible() ? floatingBar.hwnd() : nullptr;
+    const bool barValid = (barHwnd && IsWindow(barHwnd) && IsWindowVisible(barHwnd) &&
+                           (GetWindowLongPtrW(barHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+
+    if (raisedPinHwnd && IsWindow(raisedPinHwnd) && IsWindowVisible(raisedPinHwnd)) {
+        // 维护池顶边界：[活动菜单] > [悬浮工具栏] > [本次置前的贴图本体]
+        HWND insertAfter = HWND_TOPMOST;
+        if (barValid) {
+            if (menuValid) {
+                SetWindowPos(barHwnd, activeMenuRoot, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            insertAfter = barHwnd;
+        } else if (menuValid) {
+            insertAfter = activeMenuRoot;
+        }
+        SetWindowPos(raisedPinHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    } else if (barValid) {
+        SetWindowPos(barHwnd, menuValid ? activeMenuRoot : HWND_TOPMOST,
+                     0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    // 维护池底边界：所有贴图外扩投影/光环统一沉降到最低可见贴图本体的正下方
+    const HWND lowestPin = findLowestVisiblePinHwnd();
+    PinBorderChromeWindow::instance().syncAllChromeZOrder(lowestPin);
+}
+
 bool PinWindow::isHoverToolbarVisible() const noexcept {
     if (m_hoverAlpha > 0.01f &&
         m_toolbarRect.right > m_toolbarRect.left &&
@@ -723,6 +832,7 @@ void PinWindow::toggleHideAll() {
         // 一键隐藏全部贴图属于显式冷退场路径：卸载全部大尺寸 D2D 纹理与无损压缩 CPU 像素后归还系统工作集
         tools3000::core::WinUtils::trimWorkingSet();
     } else {
+        syncPinZOrderPool();
         enforceGlobalPinMemoryBudget();
     }
     refreshGroupBar();
@@ -799,6 +909,7 @@ void PinWindow::arrangeAll() {
         ++countInCol;
         ++i;
     }
+    syncPinZOrderPool();
     refreshGroupBar();
     LOG_INFO("已整理 {} 张贴图", i);
 }
@@ -1058,6 +1169,8 @@ void PinWindow::setActiveGroupFilter(int groupFilter) {
     enforceGlobalPinMemoryBudget(firstVisible.get());
     if (firstVisible && !firstVisible->m_clickThrough) {
         firstVisible->focusWindow();
+    } else {
+        syncPinZOrderPool();
     }
     refreshGroupBar();
 }
@@ -1177,6 +1290,7 @@ void PinWindow::arrangeGroup(int groupId) {
         curX += w + gap;
         rowMaxH = (std::max)(rowMaxH, h);
     }
+    syncPinZOrderPool();
     refreshGroupBar();
 }
 
@@ -1300,19 +1414,70 @@ PinWindow::~PinWindow() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void PinWindow::focusWindow() {
+    focusWindowInternal(/*raiseZOrder=*/true);
+}
+
+void PinWindow::focusWindowPreserveZOrder() {
+    focusWindowInternal(/*raiseZOrder=*/false);
+}
+
+void PinWindow::focusWindowInternal(bool raiseZOrder) {
     if (!m_hwnd || !IsWindow(m_hwnd) || m_clickThrough) return;
+
+    auto isAliveVisiblePin = [](HWND candidate) noexcept -> bool {
+        if (!candidate || !IsWindow(candidate) || !IsWindowVisible(candidate)) return false;
+        for (const auto& pin : s_instances) {
+            if (pin && pin->isAlive() && pin->m_hwnd == candidate) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    HWND prevAbovePin = nullptr;
+    if (!raiseZOrder) {
+        int guard = 0;
+        for (HWND cur = GetWindow(m_hwnd, GW_HWNDPREV); cur && guard++ < 256; cur = GetWindow(cur, GW_HWNDPREV)) {
+            if (isAliveVisiblePin(cur)) {
+                prevAbovePin = cur;
+                break;
+            }
+        }
+    }
+
+    struct SuppressZGuard {
+        bool& flag;
+        bool prev;
+        SuppressZGuard(bool& f, bool enable) noexcept : flag(f), prev(f) {
+            if (enable) flag = true;
+        }
+        ~SuppressZGuard() noexcept { flag = prev; }
+    } suppressGuard(m_suppressZOrderRaise, !raiseZOrder);
+
     HWND fg = GetForegroundWindow();
     if (fg != m_hwnd) {
-        DWORD fgTid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
-        DWORD selfTid = GetCurrentThreadId();
-        bool attached = false;
-        if (fgTid != 0 && fgTid != selfTid) {
-            attached = AttachThreadInput(fgTid, selfTid, TRUE) != FALSE;
-        }
-        SetForegroundWindow(m_hwnd);
-        BringWindowToTop(m_hwnd);
-        if (attached) {
-            AttachThreadInput(fgTid, selfTid, FALSE);
+        const DWORD fgTid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+        const DWORD selfTid = GetCurrentThreadId();
+        if (raiseZOrder) {
+            bool attached = false;
+            if (fgTid != 0 && fgTid != selfTid) {
+                attached = AttachThreadInput(fgTid, selfTid, TRUE) != FALSE;
+            }
+            SetForegroundWindow(m_hwnd);
+            BringWindowToTop(m_hwnd);
+            if (attached) {
+                AttachThreadInput(fgTid, selfTid, FALSE);
+            }
+        } else if (fgTid != selfTid) {
+            // 跨进程获焦以承接悬停快捷键：严禁 BringWindowToTop，且借 WM_WINDOWPOSCHANGING 注入 SWP_NOZORDER 守住原层级
+            bool attached = false;
+            if (fgTid != 0) {
+                attached = AttachThreadInput(fgTid, selfTid, TRUE) != FALSE;
+            }
+            SetForegroundWindow(m_hwnd);
+            if (attached) {
+                AttachThreadInput(fgTid, selfTid, FALSE);
+            }
         }
     }
     SetActiveWindow(m_hwnd);
@@ -1320,6 +1485,25 @@ void PinWindow::focusWindow() {
     if (!m_focused) {
         m_focused = true;
         InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+
+    if (raiseZOrder) {
+        syncPinZOrderPool(m_hwnd);
+    } else if (prevAbovePin && IsWindow(prevAbovePin)) {
+        // 双保险校验：若系统内核仍试图在跨进程激活时提前当前窗，立即无激活归位至 prevAbovePin 紧下方
+        bool movedAbove = false;
+        int guard = 0;
+        for (HWND cur = GetWindow(m_hwnd, GW_HWNDNEXT); cur && guard++ < 256; cur = GetWindow(cur, GW_HWNDNEXT)) {
+            if (cur == prevAbovePin) {
+                movedAbove = true;
+                break;
+            }
+        }
+        if (movedAbove) {
+            m_suppressZOrderRaise = false;
+            SetWindowPos(m_hwnd, prevAbovePin, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            syncPinZOrderPool();
+        }
     }
 }
 
@@ -1446,6 +1630,7 @@ void PinWindow::setClickThrough(bool enable) {
     }
     applyLayeredOpacity();
     render();
+    syncPinZOrderPool(enable ? nullptr : m_hwnd);
     LOG_INFO("贴图鼠标穿透: {}", enable ? "开启" : "关闭");
     const bool isZh = tools3000::core::isUiLanguageChinese();
     tools3000::core::EventBus::instance().publish(
@@ -1614,7 +1799,9 @@ void PinWindow::renderCurrentZoomStageFrame() {
     m_dpiScale = frame.dpiScale;
     frame.focused = m_focused;
     frame.clickThrough = m_clickThrough;
+    frame.showShadow = m_showShadow;
     frame.groupId = m_groupId;
+    frame.ownerHwnd = m_hwnd;
     frame.badgeText = activeHudBadgeText();
     if (frame.badgeText.empty()) {
         frame.badgeText = std::format(L"{}%", static_cast<int>(std::lround(m_zoomCurScale * 100.0)));
@@ -1739,7 +1926,9 @@ bool PinWindow::startOrUpdateZoomStage(const RECT& currentPinRect, double initia
     m_dpiScale = firstFrame.dpiScale;
     firstFrame.focused = m_focused;
     firstFrame.clickThrough = m_clickThrough;
+    firstFrame.showShadow = m_showShadow;
     firstFrame.groupId = m_groupId;
+    firstFrame.ownerHwnd = m_hwnd;
     firstFrame.badgeText = pctText;
 
     if (!m_zoomStage->beginSession(firstFrame)) {
@@ -1757,7 +1946,7 @@ bool PinWindow::startOrUpdateZoomStage(const RECT& currentPinRect, double initia
 
 void PinWindow::handleMouseWheel(WPARAM wParam, LPARAM lParam) {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
-    focusWindow();
+    focusWindowPreserveZOrder();
     const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
     const bool ctrl = (LOWORD(wParam) & MK_CONTROL) != 0 ||
                       ((GetKeyState(VK_CONTROL) & 0x8000) != 0);

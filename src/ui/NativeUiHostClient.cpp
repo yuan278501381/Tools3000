@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NativeUiHostClient.cpp — Tools3000_UiHost.exe 双管道真全双工宿主通信实现
+// NativeUiHostClient.cpp — Tools3000_GpuiHost.exe 双管道真全双工宿主通信实现
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ui/NativeUiHostClient.h"
@@ -18,8 +18,6 @@ namespace tools3000::ui {
 
 namespace {
 
-constexpr const wchar_t* kUiHostExeName = L"Tools3000_UiHost.exe";
-constexpr const char* kEventPusherName = "native_ui_host";
 constexpr DWORD kPipeBufferBytes = 256u * 1024u;
 constexpr uint64_t kCrashWindowMs = 10'000u;
 constexpr size_t kMaxCrashesPerWindow = 5u;
@@ -94,30 +92,9 @@ std::wstring quoteCommandArg(const std::wstring& s) {
 
 }  // namespace
 
-NativeUiHostClient& NativeUiHostClient::instance() {
-    static NativeUiHostClient inst(L"Tools3000_UiHost.exe", L"Tools3000_UiHost", "native_ui_host", true);
-    return inst;
-}
-
 NativeUiHostClient& NativeUiHostClient::gpuiInstance() {
-    static NativeUiHostClient inst(L"Tools3000_GpuiHost.exe", L"Tools3000_GpuiHost", "gpui_ui_host", true);
+    static NativeUiHostClient inst(kGpuiHostExeName, L"Tools3000_GpuiHost", "gpui_ui_host", true);
     return inst;
-}
-
-NativeUiHostClient& NativeUiHostClient::quickLookInstance() {
-    static NativeUiHostClient inst(L"Tools3000_QuickLook.exe", L"Tools3000_QuickLook", "native_quicklook_host", false);
-    return inst;
-}
-
-NativeUiHostClient& NativeUiHostClient::activeHostForPolicy() {
-    const auto engine = resolveConfiguredUiEngine(isGpuiHostAvailable(), isHostAvailable());
-    if (engine == UiEngineKind::Gpui) {
-        return gpuiInstance();
-    }
-    if (engine == UiEngineKind::Slint) {
-        return instance();
-    }
-    return isGpuiHostAvailable() ? gpuiInstance() : instance();
 }
 
 NativeUiHostClient::~NativeUiHostClient() {
@@ -125,7 +102,7 @@ NativeUiHostClient::~NativeUiHostClient() {
 }
 
 std::filesystem::path NativeUiHostClient::resolveHostExePath(const wchar_t* exeName) {
-    const wchar_t* targetExe = (exeName && exeName[0] != L'\0') ? exeName : kUiHostExeName;
+    const wchar_t* targetExe = (exeName && exeName[0] != L'\0') ? exeName : kGpuiHostExeName;
     const auto exeDir = tools3000::core::WinUtils::getExeDirectory();
     std::error_code ec;
 
@@ -141,15 +118,11 @@ std::filesystem::path NativeUiHostClient::resolveHostExePath(const wchar_t* exeN
 #endif
     std::filesystem::path cur = exeDir;
     for (int depth = 0; depth < 6; ++depth) {
-        const std::array<std::filesystem::path, 8> candidates = {
+        const std::array<std::filesystem::path, 4> candidates = {
             cur / L"src" / L"ui_gpui" / L"target" / kTargetTriple / L"release" / targetExe,
             cur / L"src" / L"ui_gpui" / L"target" / L"release" / targetExe,
             cur / L"src" / L"ui_gpui" / L"target" / kTargetTriple / L"debug" / targetExe,
             cur / L"src" / L"ui_gpui" / L"target" / L"debug" / targetExe,
-            cur / L"src" / L"native_ui" / L"target" / kTargetTriple / L"release" / targetExe,
-            cur / L"src" / L"native_ui" / L"target" / L"release" / targetExe,
-            cur / L"src" / L"native_ui" / L"target" / kTargetTriple / L"debug" / targetExe,
-            cur / L"src" / L"native_ui" / L"target" / L"debug" / targetExe,
         };
         for (const auto& cand : candidates) {
             if (std::filesystem::is_regular_file(cand, ec)) {
@@ -162,16 +135,8 @@ std::filesystem::path NativeUiHostClient::resolveHostExePath(const wchar_t* exeN
     return {};
 }
 
-bool NativeUiHostClient::isHostAvailable() {
-    return !resolveHostExePath(L"Tools3000_UiHost.exe").empty();
-}
-
 bool NativeUiHostClient::isGpuiHostAvailable() {
-    return !resolveHostExePath(L"Tools3000_GpuiHost.exe").empty();
-}
-
-bool NativeUiHostClient::isQuickLookSandboxAvailable() {
-    return !resolveHostExePath(L"Tools3000_QuickLook.exe").empty() || isHostAvailable();
+    return !resolveHostExePath(kGpuiHostExeName).empty();
 }
 
 bool NativeUiHostClient::isConnected() const noexcept {
@@ -211,18 +176,16 @@ bool NativeUiHostClient::ensureConnected(uint32_t timeoutMs) {
         return true;
     }
     m_shuttingDown.store(false, std::memory_order_release);
+    m_gracefulIdleExit.store(false, std::memory_order_release);
     return startSessionLocked(timeoutMs);
 }
 
 bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     stopSessionInternal(/*sendShutdownFrame=*/false);
 
-    auto hostExe = resolveHostExePath(m_exeName.c_str());
-    if (hostExe.empty() && m_exeName != kUiHostExeName) {
-        hostExe = resolveHostExePath(kUiHostExeName);
-    }
+    const auto hostExe = resolveHostExePath(m_exeName.c_str());
     if (hostExe.empty()) {
-        LOG_WARN("NativeUiHostClient: native UI host executable not found");
+        LOG_WARN("NativeUiHostClient: native GPUI host executable not found");
         return false;
     }
 
@@ -287,10 +250,11 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
                            L" --parent-pid " + std::to_wstring(selfPid) +
                            L" --app-dir " + quoteCommandArg(appDir.wstring());
 
+    // GUI 宿主子进程（windows_subsystem = "windows"）绝不设置 STARTF_USESHOWWINDOW + SW_HIDE：
+    // 否则 Windows 会将该进程首个创建窗口的 SetWindowPlacement/ShowWindow(SW_SHOWNORMAL) 强制劫持为 SW_HIDE，
+    // 导致设置中心首窗永久隐身（Vis=False）且后续点击任务栏/托盘完全无响应。
     STARTUPINFOW si{};
     si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
 
     std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
@@ -340,8 +304,11 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     }
     CloseHandle(pi.hThread);
 
-    // 异步超时守护线程：若子进程异常退出或连接超时，用 CancelSynchronousIo 立即唤醒 ConnectNamedPipe
+    // 异步超时守护线程：采用内核事件 WaitForMultipleObjects 零轮询守卫，
+    // 管道一连上 SetEvent 0ms 立即唤醒结束，彻底消除原 40ms 轮询阻塞冷启延时；
+    // 若子进程异常早退或连接超时，用 CancelSynchronousIo 立即解阻 ConnectNamedPipe。
     std::atomic<bool> connectDone{false};
+    HANDLE connectDoneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE mainThreadDup = nullptr;
     DuplicateHandle(
         GetCurrentProcess(),
@@ -351,16 +318,12 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
         THREAD_ALL_ACCESS,
         FALSE,
         0);
-    std::thread guardThread([proc = pi.hProcess, mainThreadDup, timeoutMs, &connectDone]() {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-        while (!connectDone.load(std::memory_order_acquire)) {
-            if (WaitForSingleObject(proc, 40) == WAIT_OBJECT_0 ||
-                std::chrono::steady_clock::now() >= deadline) {
-                if (!connectDone.load(std::memory_order_acquire) && mainThreadDup) {
-                    CancelSynchronousIo(mainThreadDup);
-                }
-                break;
-            }
+    std::thread guardThread([proc = pi.hProcess, mainThreadDup, connectDoneEvent, timeoutMs, &connectDone]() {
+        HANDLE waitHandles[2] = { proc, connectDoneEvent };
+        const DWORD waitCount = connectDoneEvent ? 2u : 1u;
+        const DWORD waitRes = WaitForMultipleObjects(waitCount, waitHandles, FALSE, timeoutMs);
+        if (waitRes != WAIT_OBJECT_0 + 1 && !connectDone.load(std::memory_order_acquire) && mainThreadDup) {
+            CancelSynchronousIo(mainThreadDup);
         }
     });
 
@@ -372,7 +335,9 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     const bool c2hOk = connectOne(hC2h);
     const bool h2cOk = c2hOk && connectOne(hH2c);
     connectDone.store(true, std::memory_order_release);
+    if (connectDoneEvent) SetEvent(connectDoneEvent);
     if (guardThread.joinable()) guardThread.join();
+    if (connectDoneEvent) CloseHandle(connectDoneEvent);
     if (mainThreadDup) CloseHandle(mainThreadDup);
 
     if (!c2hOk || !h2cOk) {
@@ -434,8 +399,8 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
         m_eventPusherRegistered = true;
     }
 
-    LOG_INFO("NativeUiHostClient: connected to Tools3000_UiHost.exe (pid={}, session={})",
-             pi.dwProcessId, sid);
+    LOG_INFO("NativeUiHostClient: connected to {} (pid={}, session={})",
+             tools3000::core::WinUtils::wstringToUtf8(m_exeName), pi.dwProcessId, sid);
 
     // 通知所有已注册模块重推初始状态快照
     std::vector<ReadyCallback> readyCbs;
@@ -748,6 +713,11 @@ void NativeUiHostClient::handleInboundMessage(const std::string& rawJson, uint64
     }
 
     if (kind == "event") {
+        if (target == "lifecycle" && method == "idleExit") {
+            m_gracefulIdleExit.store(true, std::memory_order_release);
+            LOG_INFO("NativeUiHostClient: host announced graceful idle exit (0 MB standby)");
+            return;
+        }
         TargetEventCallback cb;
         {
             std::lock_guard<std::mutex> ll(m_listenersMutex);
@@ -823,7 +793,21 @@ void NativeUiHostClient::onSessionDisconnected(uint64_t sessionId) {
     if (!wasConnected || m_shuttingDown.load(std::memory_order_acquire)) {
         return;
     }
-    LOG_WARN("NativeUiHostClient: Tools3000_UiHost.exe disconnected unexpectedly (session={}); core unaffected",
+    const bool gracefulIdle = m_gracefulIdleExit.exchange(false, std::memory_order_acq_rel);
+    bool exitedZero = false;
+    if (m_childProcess) {
+        DWORD exitCode = STILL_ACTIVE;
+        if (GetExitCodeProcess(m_childProcess, &exitCode) && exitCode == 0) {
+            exitedZero = true;
+        }
+    }
+    if (gracefulIdle || exitedZero) {
+        m_hostPid.store(0, std::memory_order_release);
+        LOG_INFO("NativeUiHostClient: UI host exited cleanly for idle memory reclamation (session={}); will relaunch on demand",
+                 sessionId);
+        return;
+    }
+    LOG_WARN("NativeUiHostClient: Tools3000_GpuiHost.exe disconnected unexpectedly (session={}); core unaffected",
              sessionId);
     if (m_autoRestartEnabled.load(std::memory_order_acquire)) {
         scheduleCrashRecovery(sessionId);

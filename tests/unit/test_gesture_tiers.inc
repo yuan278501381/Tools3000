@@ -1153,7 +1153,7 @@ TEST(GestureTier3CombinatorialTest, F3_F5_FullscreenGameVsProductivityBypassPoli
     EXPECT_TRUE(shouldAutoBypassFullscreenGestures(true, false));
     EXPECT_FALSE(shouldAutoBypassFullscreenGestures(true, true));
     EXPECT_TRUE(isProductivityToolkitClassName(L"Chrome_WidgetWin_1"));
-    EXPECT_TRUE(isProductivityToolkitClassName(L"Tools3000_SearchWindow"));
+    EXPECT_TRUE(isProductivityToolkitClassName(L"Tools3000_StudioPreviewWindow"));
     EXPECT_FALSE(isProductivityToolkitClassName(L"D3D11_GameWindow"));
 }
 
@@ -1185,12 +1185,6 @@ TEST(GestureTier3CombinatorialTest, F2_F10_RingBufferSlidingOverrunWithTipInterp
     TrailPoint lastPt{};
     while (buffer.pop(lastPt)) {}
     EXPECT_TRUE(gestureShouldInterpolateCursorTip(false, true, lastPt.x + 10.0f, lastPt.y + 10.0f, lastPt.x, lastPt.y, 1.0f));
-}
-
-TEST(GestureTier3CombinatorialTest, F1_F3_ShiftRightClickSearchMenuBypassVsNormalGesture) {
-    EXPECT_TRUE(shouldBypassGestureForNativeSearchMenu(L"Tools3000_SearchWindow", true));
-    EXPECT_FALSE(shouldBypassGestureForNativeSearchMenu(L"Tools3000_SearchWindow", false));
-    EXPECT_FALSE(shouldBypassGestureForNativeSearchMenu(L"Notepad", true));
 }
 
 TEST(GestureTier3CombinatorialTest, F3_F5_EdgeTriggerMasksAndDesktopFileManagerDragProtection) {

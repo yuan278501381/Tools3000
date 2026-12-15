@@ -395,9 +395,49 @@ bool InPlaceTextReplacer::probeFocusedControlEditable(
                         }
                     }
                     VariantClear(&vRo);
-                } else if (isLikelyReadOnlyControlType(ctrlType)) {
-                    confirmedReadOnly = true;
-                    editable = false;
+                } else {
+                    BOOL isEnabled = TRUE;
+                    (void)focused->get_CurrentIsEnabled(&isEnabled);
+                    BOOL isFocusable = TRUE;
+                    (void)focused->get_CurrentIsKeyboardFocusable(&isFocusable);
+
+                    if (!isEnabled || !isFocusable || isLikelyReadOnlyControlType(ctrlType)) {
+                        confirmedReadOnly = true;
+                        editable = false;
+                    } else if (ctrlType == UIA_DocumentControlTypeId) {
+                        // 浏览器网页正文 / PDF 视图常暴露为无 ValuePattern 的 UIA_DocumentControlTypeId：
+                        // 仅当 TextPattern 明确声明 IsReadOnly == FALSE（如富文本编辑器/Word/contenteditable）才允许原位替换，
+                        // 其余一律判定只读并无缝降级弹出划词翻译浮窗，彻底消灭“浏览器里按了毫无反应”。
+                        bool documentConfirmedEditable = false;
+                        Microsoft::WRL::ComPtr<IUIAutomationTextPattern> textPat;
+                        if (SUCCEEDED(focused->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&textPat))) && textPat) {
+                            Microsoft::WRL::ComPtr<IUIAutomationTextRange> probeRange;
+                            Microsoft::WRL::ComPtr<IUIAutomationTextRangeArray> selArr;
+                            if (SUCCEEDED(textPat->GetSelection(&selArr)) && selArr) {
+                                int selLen = 0;
+                                if (SUCCEEDED(selArr->get_Length(&selLen)) && selLen > 0) {
+                                    (void)selArr->GetElement(0, &probeRange);
+                                }
+                            }
+                            if (!probeRange) {
+                                (void)textPat->get_DocumentRange(&probeRange);
+                            }
+                            if (probeRange) {
+                                VARIANT vTextRo{};
+                                VariantInit(&vTextRo);
+                                if (SUCCEEDED(probeRange->GetAttributeValue(UIA_IsReadOnlyAttributeId, &vTextRo))) {
+                                    if (vTextRo.vt == VT_BOOL && vTextRo.boolVal == VARIANT_FALSE) {
+                                        documentConfirmedEditable = true;
+                                    }
+                                }
+                                VariantClear(&vTextRo);
+                            }
+                        }
+                        if (!documentConfirmedEditable) {
+                            confirmedReadOnly = true;
+                            editable = false;
+                        }
+                    }
                 }
             }
         }
@@ -528,8 +568,20 @@ void InPlaceTextReplacer::waitForTriggerModifiersReleased(uint32_t maxWaitMs) no
         if (!anyDown) return;
         Sleep(12);
     }
-    // 超时仍有触发修饰键按住（用户长按热键），执行精准软释放防止串键
+    // 超时仍有触发修饰键按住（用户长按热键），执行精准软释放（Alt 加 VK_F24 掩护键并间隔 25ms）防止触发浏览器菜单栏吞掉 Ctrl+C
     std::vector<INPUT> releases;
+    const bool altHeld = ((GetAsyncKeyState(VK_LMENU) & 0x8000) != 0) ||
+                         ((GetAsyncKeyState(VK_RMENU) & 0x8000) != 0) ||
+                         ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+    if (altHeld) {
+        INPUT f24Down{};
+        f24Down.type = INPUT_KEYBOARD;
+        f24Down.ki.wVk = VK_F24;
+        INPUT f24Up = f24Down;
+        f24Up.ki.dwFlags = KEYEVENTF_KEYUP;
+        releases.push_back(f24Down);
+        releases.push_back(f24Up);
+    }
     for (WORD vk : mods) {
         if ((GetAsyncKeyState(vk) & 0x8000) != 0) {
             INPUT in{};
@@ -541,7 +593,7 @@ void InPlaceTextReplacer::waitForTriggerModifiersReleased(uint32_t maxWaitMs) no
     }
     if (!releases.empty()) {
         SendInput(static_cast<UINT>(releases.size()), releases.data(), sizeof(INPUT));
-        Sleep(15);
+        Sleep(25);
     }
 }
 
@@ -572,8 +624,8 @@ std::string InPlaceTextReplacer::captureSelectedTextWithSnapshot(
     sendCtrlKeyCombo('C');
 
     std::wstring captured;
-    for (int i = 0; i < 18; ++i) {
-        Sleep(12);
+    for (int i = 0; i < 28; ++i) {
+        Sleep(10);
         if (GetClipboardSequenceNumber() != seqBefore) {
             captured = readClipboardUnicodeTextNow();
             break;

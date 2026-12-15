@@ -68,13 +68,19 @@ public:
     /// 查询当前活跃 Worker 的 PID（无活跃进程时返回 0）
     DWORD activeWorkerPid() const noexcept;
 
-    /// 查询是否因检测到子进程 GPU/驱动异常而自动闩锁纯 CPU 安全模式
+    /// 查询当前是否处于纯 CPU 安全降级模式（带 10 分钟冷却 TTL，到期自动自愈重探 GPU）
     bool isSafeCpuModeLatched() const noexcept;
 
-    /// 测试专用：复位纯 CPU 安全模式闩锁
+    /// 查询纯 CPU 安全降级模式的剩余冷却秒数（0 表示未处于安全降级态）
+    int safeCpuCooldownRemainingSeconds() const noexcept;
+
+    /// 主动重置纯 CPU 安全降级状态并清除连续超时计数（供设置页手动恢复 GPU 与测试复用）
+    void resetSafeCpuMode() noexcept;
+
+    /// 测试专用：复位纯 CPU 安全模式闩锁（转发至 resetSafeCpuMode）
     void resetSafeCpuModeForTest() noexcept;
 
-    /// 测试专用：注入自定义 Tools3000.exe 路径及可选覆盖闲置超时秒数（<=0 保持默认 900s 两阶段保活）
+    /// 测试专用：注入自定义 Tools3000.exe 路径及可选覆盖闲置超时秒数（<=0 保持默认两阶段保活）
     void setTestOverride(bool enabled, const std::filesystem::path& workerExePath = {}, int idleSecondsOverride = 0);
 
 private:
@@ -82,6 +88,9 @@ private:
     ~OcrWorkerClient();
     OcrWorkerClient(const OcrWorkerClient&) = delete;
     OcrWorkerClient& operator=(const OcrWorkerClient&) = delete;
+
+    static int64_t currentUnixSeconds() noexcept;
+    void engageSafeCpuCooldown(const char* reason) noexcept;
 
     bool ensureWorkerConnectedLocked(
         const std::filesystem::path& exePath,
@@ -96,10 +105,12 @@ private:
         const std::filesystem::path& modelDir,
         const std::string& modelTier,
         const std::string& scriptMode,
+        bool isColdStart,
         std::vector<OcrResult>& outResults,
         DeepOcrRunStats& outStats,
         std::string& outActiveTier,
-        const OcrStageCallback& onStage = {});
+        const OcrStageCallback& onStage = {},
+        worker::PipeReadStatus* outReadStatus = nullptr);
 
     mutable std::mutex m_mutex;
     worker::ScopedHandle m_pipe;
@@ -108,7 +119,8 @@ private:
     std::string m_workerTier;
     std::filesystem::path m_workerModelDir;
     bool m_workerSafeCpuMode = false;
-    std::atomic<bool> m_safeCpuModeLatched{false};
+    std::atomic<int64_t> m_safeCpuUntilUnixSec{0};
+    std::atomic<int> m_consecutiveTimeouts{0};
 
     mutable std::mutex m_configMutex;
     bool m_testOverrideSet = false;

@@ -59,7 +59,7 @@ struct EnvInsightSnapshot {
 };
 
 /// 槽 3（/v1/mod）内置模块目录修订号单一事实源（随新增模块/子模块递增，供服务端分母精准统计零稀释）
-inline constexpr int kBuiltinModuleCatalogRev = 2;
+inline constexpr int kBuiltinModuleCatalogRev = 3;
 
 /// 槽 3（/v1/mod）稳态内置模块与引擎粗桶快照（满 72h 生效，不含版本/硬件/OS）
 struct ModInsightSnapshot {
@@ -137,7 +137,7 @@ public:
 
     static const char* currentVersion() noexcept;
     static constexpr int64_t SteadyStateMinAgeSeconds = 72LL * 3600LL;
-    static constexpr int BuiltinModuleCatalogRev = 2;
+    static constexpr int BuiltinModuleCatalogRev = 3;
     static UtcCalendarBuckets computeUtcCalendarBuckets(int64_t unixSeconds);
     static bool parseServerUtcBucketsHeader(std::string_view headerValue, UtcCalendarBuckets& outBuckets);
     static std::string classifyWindowsOsClass(
@@ -227,6 +227,8 @@ public:
     static std::string buildStandardReleaseAssetName(std::string_view version, bool portableMode, bool arm64);
     static std::string extractExpectedSha256ForAsset(std::string_view sha256SumsBody, std::string_view assetName);
     static std::string formatReleaseNotesSummary(std::string_view rawNotes, size_t maxBytes = 600);
+    static bool isInnoInstalledDirectory(const std::filesystem::path& exeDir) noexcept;
+    static bool canWriteToDirectory(const std::filesystem::path& dir) noexcept;
     static bool isPortableDirectory(const std::filesystem::path& exeDir) noexcept;
     static std::wstring buildInstallerParameters();
     static std::wstring buildInstallerParametersForDir(const std::filesystem::path& installDir);

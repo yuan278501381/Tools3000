@@ -25,8 +25,7 @@ use windows::Win32::Devices::Display::{
 };
 use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
@@ -542,7 +541,6 @@ pub struct WindowInfo {
     pub hwnd: HWND,
     pub pid: u32,
     pub title: String,
-    #[allow(dead_code)]
     pub class_name: String,
     pub process_name: String,
     pub exe_path: String,
@@ -550,24 +548,6 @@ pub struct WindowInfo {
     pub monitor_id: String,
     pub is_maximized: bool,
     pub is_minimized: bool,
-}
-
-impl WindowInfo {
-    #[allow(dead_code)]
-    pub fn to_workspace_json(&self) -> JsonValue {
-        let mut obj = JsonValue::object();
-        obj.insert("hwnd", JsonValue::from_i64(self.hwnd.0 as isize as i64));
-        obj.insert("pid", JsonValue::from_u64(self.pid as u64));
-        obj.insert("title", JsonValue::String(self.title.clone()));
-        obj.insert("className", JsonValue::String(self.class_name.clone()));
-        obj.insert("processName", JsonValue::String(self.process_name.clone()));
-        obj.insert("exePath", JsonValue::String(self.exe_path.clone()));
-        obj.insert("monitorId", JsonValue::String(self.monitor_id.clone()));
-        obj.insert("rect", self.rect.to_json());
-        obj.insert("maximized", JsonValue::Bool(self.is_maximized));
-        obj.insert("minimized", JsonValue::Bool(self.is_minimized));
-        obj
-    }
 }
 
 pub fn is_hung_window(hwnd: HWND) -> bool {
@@ -959,12 +939,6 @@ pub fn get_window_aumid(hwnd: HWND) -> Option<String> {
     crate::core::app_icon::resolve_window_aumid(hwnd)
 }
 
-/// 通过 `shell:AppsFolder\{AUMID}` 与 `IExtractIconW` 提取原生 UWP HICON（保留向后兼容导出）
-#[allow(dead_code)]
-pub fn get_uwp_shell_icon(aumid: &str) -> Option<SafeIcon> {
-    crate::core::app_icon::extract_uwp_shell_hicon_legacy(aumid, 48)
-}
-
 /// 将任意 Win32 HICON 安全光栅化为 32bpp Top-Down BGRA 像素缓冲（零裸 DIB 指针解引用）
 ///
 /// 全程仅通过 Win32 安全 API（`CreateDIBSection` + `PatBlt` + `DrawIconEx` + `GetDIBits`）
@@ -1076,23 +1050,6 @@ pub fn hicon_to_rgba8(hicon: HICON, target_px: u32) -> Option<(u32, u32, Vec<u8>
         px.swap(0, 2); // BGRA -> RGBA
     }
     Some((sz, sz, pixels))
-}
-
-/// 抽取指定窗口的高清 RGBA8 彩色图标（全形态 UWP/MSIX/Win32 统一多级引擎，默认跟随系统深浅主题）
-#[allow(dead_code)]
-pub fn extract_window_icon_rgba8(
-    hwnd: HWND,
-    exe_path: &str,
-    aumid: &str,
-    target_px: u32,
-) -> Option<(u32, u32, Vec<u8>)> {
-    crate::core::app_icon::extract_window_icon_rgba8_themed(
-        hwnd,
-        exe_path,
-        aumid,
-        target_px,
-        is_system_dark_mode(),
-    )
 }
 
 /// 抽取指定窗口的高清 RGBA8 彩色图标（显式绑定宿主界面深浅主题，自动切换 altform-lightunplated / altform-unplated）
@@ -2343,39 +2300,6 @@ pub fn kill_window_process_safe(hwnd: HWND) -> bool {
     false
 }
 
-/// 为顶层卡片窗口应用跨 Win10 / Server 2019+ / Win11 硬件圆角与深浅色标题栏属性
-#[allow(dead_code)]
-pub fn apply_win11_card_chrome(hwnd: HWND, dark_mode: bool, small_radius: bool) {
-    use crate::core::topology::windows_build_info;
-    use windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE;
-
-    let os = windows_build_info();
-    unsafe {
-        if let Some(attr) = os.dark_mode_attr() {
-            let dark: i32 = if dark_mode { 1 } else { 0 };
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWINDOWATTRIBUTE(attr.as_u32() as i32),
-                &dark as *const i32 as *const c_void,
-                size_of::<i32>() as u32,
-            );
-        }
-        if os.supports_win11_dwm_corners() {
-            let pref = if small_radius {
-                DWMWCP_ROUNDSMALL
-            } else {
-                DWMWCP_ROUND
-            };
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &pref as *const _ as *const c_void,
-                size_of::<u32>() as u32,
-            );
-        }
-    }
-}
-
 /// 检测当前交互式桌面是否存在运行中的 Windows 任务栏（Shell_TrayWnd）
 pub fn is_shell_taskbar_present() -> bool {
     let cls = to_wide("Shell_TrayWnd");
@@ -2383,22 +2307,6 @@ pub fn is_shell_taskbar_present() -> bool {
         windows::Win32::UI::WindowsAndMessaging::FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null())
             .map(|h| !h.0.is_null())
             .unwrap_or(false)
-    }
-}
-
-/// 轻量调整顶层卡片不透明度（0..=255），供覆盖层平滑淡入动效使用
-#[allow(dead_code)]
-pub fn set_window_layered_alpha(hwnd: HWND, alpha: u8) {
-    use windows::Win32::Foundation::COLORREF;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetLayeredWindowAttributes, SetWindowLongPtrW, LWA_ALPHA, WS_EX_LAYERED,
-    };
-    unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        if (ex & WS_EX_LAYERED.0) == 0 {
-            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | WS_EX_LAYERED.0) as isize);
-        }
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
     }
 }
 
@@ -2504,11 +2412,7 @@ pub fn get_virtual_desktop_name(desktop_guid: &str) -> Option<String> {
 /// 真实桌面可见窗口快照（用于 1:1 全屏布局编辑器的边缘磁吸参考线与「一键从当前窗口生成布局」）
 #[derive(Debug, Clone)]
 pub struct RealWindowSnapshot {
-    #[allow(dead_code)]
-    pub hwnd: HWND,
     pub process_name: String,
-    #[allow(dead_code)]
-    pub title: String,
     pub rect: RectI,
     pub is_maximized: bool,
 }
@@ -2542,9 +2446,7 @@ pub fn enumerate_visible_windows_on_monitor(
             continue;
         }
         out.push(RealWindowSnapshot {
-            hwnd: w.hwnd,
             process_name: w.process_name,
-            title: w.title,
             rect: clipped,
             is_maximized: w.is_maximized,
         });

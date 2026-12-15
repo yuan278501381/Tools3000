@@ -623,6 +623,169 @@ float KeycastOverlay::calculateItemWidth(const KeycastItem& item, float dpiScale
     return calculateItemWidthLocked(item, dpiScale, settings);
 }
 
+namespace {
+
+enum class KeycastGlyphKind {
+    None,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Backspace,
+    MediaPrev,
+    MediaNext,
+    MediaPlayPause,
+    MediaStop,
+    VolumeMute,
+    VolumeDown,
+    VolumeUp,
+};
+
+KeycastGlyphKind resolveKeycastGlyphKind(const std::string& tok) {
+    if (tok == "Up" || tok == "ArrowUp") return KeycastGlyphKind::ArrowUp;
+    if (tok == "Down" || tok == "ArrowDown") return KeycastGlyphKind::ArrowDown;
+    if (tok == "Left" || tok == "ArrowLeft") return KeycastGlyphKind::ArrowLeft;
+    if (tok == "Right" || tok == "ArrowRight") return KeycastGlyphKind::ArrowRight;
+    if (tok == "Backspace" || tok == "BackSpace" || tok == "Bksp") return KeycastGlyphKind::Backspace;
+    if (tok == "MediaPrev" || tok == "MediaPrevTrack") return KeycastGlyphKind::MediaPrev;
+    if (tok == "MediaNext" || tok == "MediaNextTrack") return KeycastGlyphKind::MediaNext;
+    if (tok == "MediaPlayPause" || tok == "PlayPause") return KeycastGlyphKind::MediaPlayPause;
+    if (tok == "MediaStop") return KeycastGlyphKind::MediaStop;
+    if (tok == "VolumeMute") return KeycastGlyphKind::VolumeMute;
+    if (tok == "VolumeDown") return KeycastGlyphKind::VolumeDown;
+    if (tok == "VolumeUp") return KeycastGlyphKind::VolumeUp;
+    return KeycastGlyphKind::None;
+}
+
+std::string formatKeycastDisplayLabel(const std::string& tok) {
+    if (tok == "Escape") return "Esc";
+    if (tok == "Delete") return "Del";
+    if (tok == "Insert") return "Ins";
+    if (tok == "PageUp") return "PgUp";
+    if (tok == "PageDown") return "PgDn";
+    if (tok == "PrintScreen" || tok == "PrtScn") return "PrtSc";
+    if (tok == "CapsLock") return "Caps";
+    if (tok == "ScrollLock") return "ScrLk";
+    if (tok == "Return") return "Enter";
+    if (tok == "Control") return "Ctrl";
+    if (tok == "Command") return "Cmd";
+    return tok;
+}
+
+void drawKeycastVectorGlyph(
+    ID2D1RenderTarget* rt,
+    ID2D1Factory* factory,
+    ID2D1SolidColorBrush* brush,
+    KeycastGlyphKind kind,
+    const D2D1_RECT_F& rect,
+    float strokeW,
+    float alpha) {
+    if (!rt || !factory || !brush || kind == KeycastGlyphKind::None) return;
+    brush->SetOpacity(0.95f * alpha);
+    const float w = rect.right - rect.left;
+    const float h = rect.bottom - rect.top;
+    auto pt = [&](float gx, float gy) -> D2D1_POINT_2F {
+        return D2D1::Point2F(rect.left + (gx / 24.0f) * w, rect.top + (gy / 24.0f) * h);
+    };
+
+    Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStyle;
+    D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
+        D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+        D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_SOLID, 0.0f);
+    factory->CreateStrokeStyle(props, nullptr, 0, &roundStyle);
+    ID2D1StrokeStyle* ss = roundStyle.Get();
+
+    auto fillPoly = [&](std::initializer_list<D2D1_POINT_2F> pts) {
+        if (pts.size() < 3) return;
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
+        if (FAILED(factory->CreatePathGeometry(&geo))) return;
+        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(geo->Open(&sink))) return;
+        auto it = pts.begin();
+        sink->BeginFigure(*it++, D2D1_FIGURE_BEGIN_FILLED);
+        for (; it != pts.end(); ++it) sink->AddLine(*it);
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink->Close();
+        rt->FillGeometry(geo.Get(), brush);
+    };
+
+    auto strokePoly = [&](std::initializer_list<D2D1_POINT_2F> pts, bool closed) {
+        if (pts.size() < 2) return;
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
+        if (FAILED(factory->CreatePathGeometry(&geo))) return;
+        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(geo->Open(&sink))) return;
+        auto it = pts.begin();
+        sink->BeginFigure(*it++, D2D1_FIGURE_BEGIN_HOLLOW);
+        for (; it != pts.end(); ++it) sink->AddLine(*it);
+        sink->EndFigure(closed ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN);
+        sink->Close();
+        rt->DrawGeometry(geo.Get(), brush, strokeW, ss);
+    };
+
+    switch (kind) {
+    case KeycastGlyphKind::ArrowUp:
+        rt->DrawLine(pt(12, 19), pt(12, 5), brush, strokeW, ss);
+        strokePoly({pt(6, 11), pt(12, 5), pt(18, 11)}, false);
+        break;
+    case KeycastGlyphKind::ArrowDown:
+        rt->DrawLine(pt(12, 5), pt(12, 19), brush, strokeW, ss);
+        strokePoly({pt(6, 13), pt(12, 19), pt(18, 13)}, false);
+        break;
+    case KeycastGlyphKind::ArrowLeft:
+        rt->DrawLine(pt(19, 12), pt(5, 12), brush, strokeW, ss);
+        strokePoly({pt(11, 6), pt(5, 12), pt(11, 18)}, false);
+        break;
+    case KeycastGlyphKind::ArrowRight:
+        rt->DrawLine(pt(5, 12), pt(19, 12), brush, strokeW, ss);
+        strokePoly({pt(13, 6), pt(19, 12), pt(13, 18)}, false);
+        break;
+    case KeycastGlyphKind::Backspace:
+        strokePoly({pt(9.5f, 5.5f), pt(20.5f, 5.5f), pt(20.5f, 18.5f), pt(9.5f, 18.5f), pt(3.5f, 12.0f)}, true);
+        rt->DrawLine(pt(12.2f, 9.5f), pt(17.2f, 14.5f), brush, strokeW, ss);
+        rt->DrawLine(pt(17.2f, 9.5f), pt(12.2f, 14.5f), brush, strokeW, ss);
+        break;
+    case KeycastGlyphKind::MediaPrev:
+        rt->DrawLine(pt(5.5f, 6.0f), pt(5.5f, 18.0f), brush, strokeW * 1.15f, ss);
+        fillPoly({pt(18.5f, 6.0f), pt(8.5f, 12.0f), pt(18.5f, 18.0f)});
+        break;
+    case KeycastGlyphKind::MediaNext:
+        fillPoly({pt(5.5f, 6.0f), pt(15.5f, 12.0f), pt(5.5f, 18.0f)});
+        rt->DrawLine(pt(18.5f, 6.0f), pt(18.5f, 18.0f), brush, strokeW * 1.15f, ss);
+        break;
+    case KeycastGlyphKind::MediaPlayPause:
+        fillPoly({pt(4.0f, 6.0f), pt(12.5f, 12.0f), pt(4.0f, 18.0f)});
+        rt->DrawLine(pt(16.0f, 6.5f), pt(16.0f, 17.5f), brush, strokeW * 1.15f, ss);
+        rt->DrawLine(pt(20.0f, 6.5f), pt(20.0f, 17.5f), brush, strokeW * 1.15f, ss);
+        break;
+    case KeycastGlyphKind::MediaStop: {
+        D2D1_ROUNDED_RECT sr = D2D1::RoundedRect(
+            D2D1::RectF(pt(6.0f, 6.0f).x, pt(6.0f, 6.0f).y, pt(18.0f, 18.0f).x, pt(18.0f, 18.0f).y),
+            w * 0.08f, h * 0.08f);
+        rt->FillRoundedRectangle(&sr, brush);
+        break;
+    }
+    case KeycastGlyphKind::VolumeMute:
+        fillPoly({pt(3.5f, 9.5f), pt(7.5f, 9.5f), pt(12.0f, 5.5f), pt(12.0f, 18.5f), pt(7.5f, 14.5f), pt(3.5f, 14.5f)});
+        rt->DrawLine(pt(15.5f, 9.0f), pt(21.0f, 14.5f), brush, strokeW, ss);
+        rt->DrawLine(pt(21.0f, 9.0f), pt(15.5f, 14.5f), brush, strokeW, ss);
+        break;
+    case KeycastGlyphKind::VolumeDown:
+        fillPoly({pt(4.5f, 9.5f), pt(8.5f, 9.5f), pt(13.0f, 5.5f), pt(13.0f, 18.5f), pt(8.5f, 14.5f), pt(4.5f, 14.5f)});
+        strokePoly({pt(16.5f, 9.2f), pt(18.0f, 12.0f), pt(16.5f, 14.8f)}, false);
+        break;
+    case KeycastGlyphKind::VolumeUp:
+        fillPoly({pt(3.5f, 9.5f), pt(7.5f, 9.5f), pt(12.0f, 5.5f), pt(12.0f, 18.5f), pt(7.5f, 14.5f), pt(3.5f, 14.5f)});
+        strokePoly({pt(15.2f, 9.2f), pt(16.7f, 12.0f), pt(15.2f, 14.8f)}, false);
+        strokePoly({pt(18.2f, 6.8f), pt(20.5f, 12.0f), pt(18.2f, 17.2f)}, false);
+        break;
+    case KeycastGlyphKind::None:
+        break;
+    }
+}
+
+}  // namespace
+
 float KeycastOverlay::calculateItemWidthLocked(
     const KeycastItem& item,
     float dpiScale,
@@ -635,13 +798,14 @@ float KeycastOverlay::calculateItemWidthLocked(
 
     auto isSpecialKey = [&isModifier](const std::string& tok) -> bool {
         if (isModifier(tok)) return true;
+        if (resolveKeycastGlyphKind(tok) != KeycastGlyphKind::None) return true;
         return tok == "Space" || tok == "Tab" || tok == "Enter" || tok == "Return" ||
                tok == "Backspace" || tok == "Delete" || tok == "Del" || tok == "Esc" ||
                tok == "Escape" || tok == "CapsLock" || tok == "Caps" || tok == "Insert" ||
-               tok == "Home" || tok == "End" || tok == "PageUp" || tok == "PageDown" ||
+               tok == "Ins" || tok == "Home" || tok == "End" || tok == "PageUp" || tok == "PageDown" ||
                tok == "PgUp" || tok == "PgDn" || tok == "Up" || tok == "Down" ||
-               tok == "Left" || tok == "Right" || tok == "PrtScn" || tok == "PrintScreen" ||
-               tok == "ScrollLock" || tok == "Pause" || tok == "NumLock" ||
+               tok == "Left" || tok == "Right" || tok == "PrtScn" || tok == "PrtSc" || tok == "PrintScreen" ||
+               tok == "ScrollLock" || tok == "ScrLk" || tok == "Pause" || tok == "NumLock" ||
                tok == "Menu" || tok == "Sleep" || tok == "PlayPause" ||
                tok.starts_with("Volume") || tok.starts_with("Media") ||
                tok.starts_with("Browser") || tok.starts_with("Launch") ||
@@ -687,7 +851,8 @@ float KeycastOverlay::calculateItemWidthLocked(
         if (token == "Win") {
             totalW += curHasBox ? dyn.winWidth : (dyn.fontSize * 1.20f);
         } else if (isModifier(token)) {
-            std::wstring wtoken = tools3000::core::WinUtils::utf8ToWstring(token);
+            const std::string disp = formatKeycastDisplayLabel(token);
+            std::wstring wtoken = tools3000::core::WinUtils::utf8ToWstring(disp);
             float textW = measureTextLayoutWidth(
                 m_dwriteFactory.Get(), keycapFmt.Get(), wtoken, dyn.keycapFontSize * 0.58f);
             float btnW = curHasBox
@@ -695,12 +860,21 @@ float KeycastOverlay::calculateItemWidthLocked(
                 : (textW + dyn.fontSize * 0.25f);
             totalW += btnW;
         } else if (isSpecialKey(token)) {
-            std::wstring wtoken = tools3000::core::WinUtils::utf8ToWstring(token);
-            float textW = measureTextLayoutWidth(
-                m_dwriteFactory.Get(), keycapFmt.Get(), wtoken, dyn.charWidth);
-            float minCapW = (token == "Space") ? (dyn.fontSize * 2.2f) : dyn.winWidth;
-            float btnW = (std::max)(minCapW, textW + dyn.fontSize * 0.70f);
-            totalW += btnW;
+            const KeycastGlyphKind glyph = resolveKeycastGlyphKind(token);
+            if (glyph != KeycastGlyphKind::None) {
+                const float iconCapW = (glyph == KeycastGlyphKind::Backspace || glyph == KeycastGlyphKind::MediaPlayPause)
+                    ? (dyn.winWidth * 1.12f)
+                    : dyn.winWidth;
+                totalW += iconCapW;
+            } else {
+                const std::string disp = formatKeycastDisplayLabel(token);
+                std::wstring wtoken = tools3000::core::WinUtils::utf8ToWstring(disp);
+                float textW = measureTextLayoutWidth(
+                    m_dwriteFactory.Get(), keycapFmt.Get(), wtoken, dyn.charWidth);
+                float minCapW = (token == "Space") ? (dyn.fontSize * 2.2f) : dyn.winWidth;
+                float btnW = (std::max)(minCapW, textW + dyn.fontSize * 0.70f);
+                totalW += btnW;
+            }
         } else {
             std::wstring wtoken = tools3000::core::WinUtils::utf8ToWstring(token);
             float textW = measureTextLayoutWidth(
@@ -1182,13 +1356,14 @@ void KeycastOverlay::drawKeycapCapsule(
 
     auto isSpecialKey = [&isModifier](const std::string& tok) -> bool {
         if (isModifier(tok)) return true;
+        if (resolveKeycastGlyphKind(tok) != KeycastGlyphKind::None) return true;
         return tok == "Space" || tok == "Tab" || tok == "Enter" || tok == "Return" ||
                tok == "Backspace" || tok == "Delete" || tok == "Del" || tok == "Esc" ||
                tok == "Escape" || tok == "CapsLock" || tok == "Caps" || tok == "Insert" ||
-               tok == "Home" || tok == "End" || tok == "PageUp" || tok == "PageDown" ||
+               tok == "Ins" || tok == "Home" || tok == "End" || tok == "PageUp" || tok == "PageDown" ||
                tok == "PgUp" || tok == "PgDn" || tok == "Up" || tok == "Down" ||
-               tok == "Left" || tok == "Right" || tok == "PrtScn" || tok == "PrintScreen" ||
-               tok == "ScrollLock" || tok == "Pause" || tok == "NumLock" ||
+               tok == "Left" || tok == "Right" || tok == "PrtScn" || tok == "PrtSc" || tok == "PrintScreen" ||
+               tok == "ScrollLock" || tok == "ScrLk" || tok == "Pause" || tok == "NumLock" ||
                tok == "Menu" || tok == "Sleep" || tok == "PlayPause" ||
                tok.starts_with("Volume") || tok.starts_with("Media") ||
                tok.starts_with("Browser") || tok.starts_with("Launch") ||
@@ -1242,7 +1417,8 @@ void KeycastOverlay::drawKeycapCapsule(
             drawWindowsLogo(logoRect, alpha);
             curX += winW;
         } else if (isModifier(token)) {
-            std::wstring wtoken = tools3000::core::WinUtils::utf8ToWstring(token);
+            const std::string disp = formatKeycastDisplayLabel(token);
+            std::wstring wtoken = tools3000::core::WinUtils::utf8ToWstring(disp);
             Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
             m_dwriteFactory->CreateTextLayout(
                 wtoken.c_str(), static_cast<UINT32>(wtoken.length()),
@@ -1279,40 +1455,70 @@ void KeycastOverlay::drawKeycapCapsule(
             }
             curX += btnW;
         } else if (isSpecialKey(token)) {
-            std::wstring wtoken = tools3000::core::WinUtils::utf8ToWstring(token);
-            Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-            m_dwriteFactory->CreateTextLayout(
-                wtoken.c_str(), static_cast<UINT32>(wtoken.length()),
-                m_keycapTextFormat.Get(), 2000.0f, 1000.0f, &layout);
+            const KeycastGlyphKind glyph = resolveKeycastGlyphKind(token);
+            if (glyph != KeycastGlyphKind::None) {
+                const float btnW = (glyph == KeycastGlyphKind::Backspace || glyph == KeycastGlyphKind::MediaPlayPause)
+                    ? (dyn.winWidth * 1.12f)
+                    : dyn.winWidth;
+                const float btnH = capHeight;
+                const float topY = capCenterY - btnH / 2.0f;
 
-            DWRITE_TEXT_METRICS m{};
-            if (layout) layout->GetMetrics(&m);
-            const float textW = (std::max)(m.width, m.widthIncludingTrailingWhitespace);
+                D2D1_ROUNDED_RECT rrect = D2D1::RoundedRect(
+                    D2D1::RectF(curX, topY, curX + btnW, topY + btnH),
+                    dyn.capRadius, dyn.capRadius
+                );
+                m_brushFuncKeyBg->SetOpacity(alpha);
+                m_renderTarget->FillRoundedRectangle(&rrect, m_brushFuncKeyBg.Get());
+                m_brushFuncKeyBorder->SetOpacity(alpha);
+                m_renderTarget->DrawRoundedRectangle(&rrect, m_brushFuncKeyBorder.Get(), dyn.borderWidth);
 
-            float minCapW = (token == "Space") ? (dyn.fontSize * 2.2f) : dyn.winWidth;
-            float btnW = (std::max)(minCapW, textW + dyn.fontSize * 0.70f);
-            float btnH = capHeight;
-            float topY = capCenterY - btnH / 2.0f;
+                const float glyphSize = (std::max)(dyn.logoSize * 1.05f, dyn.keycapFontSize * 0.92f);
+                const D2D1_RECT_F gRect = D2D1::RectF(
+                    curX + (btnW - glyphSize) / 2.0f,
+                    capCenterY - glyphSize / 2.0f,
+                    curX + (btnW + glyphSize) / 2.0f,
+                    capCenterY + glyphSize / 2.0f
+                );
+                const float strokeW = (std::max)(1.6f, glyphSize * 0.095f);
+                drawKeycastVectorGlyph(m_renderTarget.Get(), m_d2dFactory.Get(), m_brushText.Get(), glyph, gRect, strokeW, alpha);
+                curX += btnW;
+            } else {
+                const std::string disp = formatKeycastDisplayLabel(token);
+                std::wstring wtoken = tools3000::core::WinUtils::utf8ToWstring(disp);
+                Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+                m_dwriteFactory->CreateTextLayout(
+                    wtoken.c_str(), static_cast<UINT32>(wtoken.length()),
+                    m_keycapTextFormat.Get(), 2000.0f, 1000.0f, &layout);
 
-            D2D1_ROUNDED_RECT rrect = D2D1::RoundedRect(
-                D2D1::RectF(curX, topY, curX + btnW, topY + btnH),
-                dyn.capRadius, dyn.capRadius
-            );
+                DWRITE_TEXT_METRICS m{};
+                if (layout) layout->GetMetrics(&m);
+                const float textW = (std::max)(m.width, m.widthIncludingTrailingWhitespace);
 
-            m_brushFuncKeyBg->SetOpacity(alpha);
-            m_renderTarget->FillRoundedRectangle(&rrect, m_brushFuncKeyBg.Get());
-            m_brushFuncKeyBorder->SetOpacity(alpha);
-            m_renderTarget->DrawRoundedRectangle(&rrect, m_brushFuncKeyBorder.Get(), dyn.borderWidth);
+                float minCapW = (token == "Space") ? (dyn.fontSize * 2.2f) : dyn.winWidth;
+                float btnW = (std::max)(minCapW, textW + dyn.fontSize * 0.70f);
+                float btnH = capHeight;
+                float topY = capCenterY - btnH / 2.0f;
 
-            m_brushText->SetOpacity(alpha);
-            if (layout) {
-                float textDrawX = curX + (btnW - m.width) / 2.0f - m.left;
-                float textDrawY = capCenterY - m.height / 2.0f - m.top;
-                m_renderTarget->DrawTextLayout(
-                    D2D1::Point2F(textDrawX, textDrawY),
-                    layout.Get(), m_brushText.Get());
+                D2D1_ROUNDED_RECT rrect = D2D1::RoundedRect(
+                    D2D1::RectF(curX, topY, curX + btnW, topY + btnH),
+                    dyn.capRadius, dyn.capRadius
+                );
+
+                m_brushFuncKeyBg->SetOpacity(alpha);
+                m_renderTarget->FillRoundedRectangle(&rrect, m_brushFuncKeyBg.Get());
+                m_brushFuncKeyBorder->SetOpacity(alpha);
+                m_renderTarget->DrawRoundedRectangle(&rrect, m_brushFuncKeyBorder.Get(), dyn.borderWidth);
+
+                m_brushText->SetOpacity(alpha);
+                if (layout) {
+                    float textDrawX = curX + (btnW - m.width) / 2.0f - m.left;
+                    float textDrawY = capCenterY - m.height / 2.0f - m.top;
+                    m_renderTarget->DrawTextLayout(
+                        D2D1::Point2F(textDrawX, textDrawY),
+                        layout.Get(), m_brushText.Get());
+                }
+                curX += btnW;
             }
-            curX += btnW;
         } else {
             // 普通单字符键（如 C, V, E 等）: 使用 m_textFormat (SemiBold 清秀字重，无底座纯白高亮悬浮)
             std::wstring wtoken = tools3000::core::WinUtils::utf8ToWstring(token);

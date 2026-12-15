@@ -97,8 +97,6 @@ impl Drop for OwnedBitmap {
 #[derive(Debug, Clone, Default)]
 pub struct PackageAppIdentity {
     pub is_uwp_frame: bool,
-    #[allow(dead_code)]
-    pub app_pid: u32,
     pub aumid: String,
     pub app_id: String,
     pub package_full_name: String,
@@ -347,7 +345,6 @@ pub fn inspect_package_identity(
 
     PackageAppIdentity {
         is_uwp_frame,
-        app_pid,
         aumid,
         app_id,
         package_full_name,

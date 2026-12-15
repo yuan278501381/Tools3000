@@ -200,6 +200,10 @@ pub fn capture_desktop_snapshot(
                 continue;
             }
         }
+        // 严禁把 Tools3000 自身设置中心/秒搜/悬浮宿主误捕获进用户工作区快照
+        if crate::core::filter::is_tools3000_own_process(&w.process_name) {
+            continue;
+        }
         // 严格只捕获当前虚拟桌面窗口，绝不串抓其他虚拟桌面！
         if !vd_filter.is_on_current_desktop(w.hwnd) {
             continue;
@@ -1167,7 +1171,6 @@ mod tests {
             args: String::new(),
             title_hint: String::new(),
             aumid: String::new(),
-            icon_data_url: String::new(),
             monitor_id: "DISPLAY#OFFLINE_4K".to_string(),
             monitor_friendly: "Dell 4K".to_string(),
             monitor_orientation: Some(MonitorOrientation::Landscape),
@@ -1191,13 +1194,9 @@ mod tests {
             id: "ws1".to_string(),
             name: "Dev".to_string(),
             bound_layout_id: String::new(),
-            desktop_id: String::new(),
-            desktop_name: String::new(),
             move_existing_windows: true,
             minimize_unrelated: None,
             unrelated_action: None,
-            create_desktop_shortcut: false,
-            last_launched_at: None,
             apps: vec![app.clone()],
         };
         let cfg = WindowKitConfig::default();

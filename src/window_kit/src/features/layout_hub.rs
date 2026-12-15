@@ -81,10 +81,7 @@ pub struct OpenHubRequest {
 pub enum HubEventOutcome {
     None,
     ConfigMutated,
-    Closed {
-        #[allow(dead_code)]
-        restore_settings: bool,
-    },
+    Closed,
     LaunchFullEditor(OpenEditorRequest),
 }
 
@@ -383,9 +380,7 @@ impl LayoutHubManager {
         if matches!(ev, SlintUiEvent::HubClosed) {
             let restore = self.close(trace_id);
             notify_host_hub_sync(cfg, config_dir, false, restore, trace_id);
-            return HubEventOutcome::Closed {
-                restore_settings: restore,
-            };
+            return HubEventOutcome::Closed;
         }
 
         let mut launch_editor: Option<OpenEditorRequest> = None;

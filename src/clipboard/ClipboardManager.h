@@ -55,6 +55,8 @@ struct ClipboardSettings {
     bool plainTextByDefault = false;
     bool captureImages = true;
     bool captureFiles = true;
+    bool dedupEnabled = true;
+    bool promoteOnPaste = false;
     bool hidePinnedInOtherCategories = false;
     bool hideOnBlur = true;
     bool hideOnPaste = true;
@@ -162,7 +164,8 @@ public:
                             bool autoPaste, HWND targetHwnd = nullptr);
 
     // ── 粘贴队列（顺序接力粘贴 / Paste Queue）统一引擎接口 ──
-    static constexpr ULONG_PTR kPasteQueueInjectedTag = 0x54335051u; ///< "T3PQ" 防底层钩子自触发递归
+    static constexpr ULONG_PTR kInternalKeyboardInjectedTag = 0x54334B42u; ///< "T3KB" 通用内部合成按键防自回环签名
+    static constexpr ULONG_PTR kPasteQueueInjectedTag = 0x54335051u;       ///< "T3PQ" 防底层钩子自触发递归
 
     nlohmann::json getPasteQueueStateJson() const;
     PasteQueueSnapshot getPasteQueueSnapshot() const;
@@ -196,7 +199,7 @@ public:
     /// 注册内容变更通知回调（用于向独立悬浮面板推送实时更新，避免反向依赖 UI 层）
     void setChangeNotifier(std::function<void(const std::string&)> cb);
 
-    /// 注册同进程目标窗口焦点恢复回调（如 SettingsWindow WebView2 焦点恢复，避免反向依赖 UI 层）
+    /// 注册同进程目标窗口焦点恢复回调（避免反向依赖 UI 层）
     void setTargetFocusRestorer(std::function<void(HWND)> cb);
 
     /// 登记来源应用的可执行文件路径并提取/缓存其友好名称与彩色原生图标（线程安全，供后台采集与测试调用）
@@ -210,7 +213,7 @@ public:
         bool isNativeNonOleEdit = false; ///< 标准 Win32 Edit / TEdit 等原生不支持 OLE 文本拖入的编辑框
     };
 
-    /// 登记当前活跃剪贴板悬浮面板顶层句柄（同时兼容 WebView2 与 Slint 原生窗口，防止误贴入自身或误拦截搜索框按键）
+    /// 登记当前活跃剪贴板悬浮面板顶层句柄（防止误贴入自身或误拦截搜索框按键）
     static void setActiveClipboardPopupHwnd(HWND hwnd) noexcept;
     static HWND activeClipboardPopupHwnd() noexcept;
     static bool isClipboardPopupHwnd(HWND hwnd) noexcept;

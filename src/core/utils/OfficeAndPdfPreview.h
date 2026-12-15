@@ -70,6 +70,14 @@ struct PdfPreviewResult {
     std::vector<std::string> pageDataUris;
 };
 
+struct PdfSinglePageResult {
+    bool ok = false;
+    bool passwordProtected = false;
+    uint32_t totalPageCount = 0;
+    uint32_t pageIndex = 0;
+    std::string pageDataUri;
+};
+
 class TOOLS3000CORE_API OfficeAndPdfPreview {
 public:
     static SpreadsheetPreviewResult extractXlsxPreview(
@@ -95,6 +103,11 @@ public:
         const std::wstring& filePath,
         uint32_t maxPages = 6,
         uint32_t targetWidthPx = 1240);
+
+    static PdfSinglePageResult renderPdfSinglePage(
+        const std::wstring& filePath,
+        uint32_t pageIndex,
+        uint32_t targetWidthPx = 1440);
 
     static PdfPreviewResult renderPdfPreviewPagesFromMemory(
         const uint8_t* pdfBytes,

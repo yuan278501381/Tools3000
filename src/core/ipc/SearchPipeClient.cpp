@@ -12,9 +12,9 @@
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
-#include "service/PipeEndpoint.h"
-#include "service/PipeProtocol.h"
-#include "service/SearchRequestLimits.h"
+#include "common/search_protocol/PipeEndpoint.h"
+#include "common/search_protocol/PipeProtocol.h"
+#include "common/search_protocol/SearchRequestLimits.h"
 
 #include <bcrypt.h>
 #include <nlohmann/json.hpp>

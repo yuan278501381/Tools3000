@@ -17,18 +17,15 @@ static NOTO_SC_FAMILY: OnceLock<Option<String>> = OnceLock::new();
 /// 在 app_dir 下按发布目录与开发目录候选顺序查找 noto-sans-sc-500*.woff2
 pub fn locate_noto_sc_woff2(app_dir: &Path) -> Option<PathBuf> {
     let mut search_dirs = Vec::new();
-    // 1. 正式部署目录: <exeDir>/ui/assets/noto-sans-sc-500-*.woff2
-    search_dirs.push(app_dir.join("ui").join("assets"));
-    // 2. 兼容 build/bin -> ../../ui/dist/assets 与 ../../ui/src/assets/fonts
+    // 1. 正式部署目录: <exeDir>/resources/fonts/noto-sans-sc-500.woff2
+    search_dirs.push(app_dir.join("resources").join("fonts"));
+    // 2. 兼容开发目录: 上溯至仓库根 resources/fonts
     if let Some(p1) = app_dir.parent() {
-        search_dirs.push(p1.join("ui").join("dist").join("assets"));
-        search_dirs.push(p1.join("ui").join("src").join("assets").join("fonts"));
+        search_dirs.push(p1.join("resources").join("fonts"));
         if let Some(p2) = p1.parent() {
-            search_dirs.push(p2.join("ui").join("dist").join("assets"));
-            search_dirs.push(p2.join("ui").join("src").join("assets").join("fonts"));
+            search_dirs.push(p2.join("resources").join("fonts"));
             if let Some(p3) = p2.parent() {
-                search_dirs.push(p3.join("ui").join("dist").join("assets"));
-                search_dirs.push(p3.join("ui").join("src").join("assets").join("fonts"));
+                search_dirs.push(p3.join("resources").join("fonts"));
             }
         }
     }
@@ -160,7 +157,7 @@ mod tests {
     fn decodes_repo_bundled_noto_sans_sc_woff2_to_valid_sfnt() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let woff2 = locate_noto_sc_woff2(&manifest_dir)
-            .expect("should locate repo ui/src/assets/fonts/noto-sans-sc-500.woff2");
+            .expect("should locate repo resources/fonts/noto-sans-sc-500.woff2");
         let raw = std::fs::read(&woff2).expect("read woff2");
         let sfnt = decode_woff2_to_sfnt(&raw).expect("decode woff2 to sfnt");
         assert!(sfnt.len() > 100_000, "decoded font unexpectedly small: {}", sfnt.len());

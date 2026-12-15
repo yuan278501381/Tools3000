@@ -169,6 +169,40 @@ inline HMONITOR resolveMonitorForTrayAnchor(POINT anchor) noexcept {
     return mon;
 }
 
+/// 判断指定窗口是否属于任务栏或托盘溢出窗口白名单 (Shell_TrayWnd, Shell_SecondaryTrayWnd, NotifyIconOverflowWindow, TopLevelWindowForOverflowXamlIsland, XamlExplorerHostIslandWindow, TrayNotifyWnd, SysPager, ToolbarWindow32)
+inline bool isTaskbarOrOverflowWindow(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    auto matchClass = [](HWND h) {
+        wchar_t cls[128] = {};
+        if (GetClassNameW(h, cls, static_cast<int>(sizeof(cls) / sizeof(cls[0]))) == 0) return false;
+        if (_wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
+            _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+            _wcsicmp(cls, L"NotifyIconOverflowWindow") == 0 ||
+            _wcsicmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0 ||
+            _wcsicmp(cls, L"XamlExplorerHostIslandWindow") == 0 ||
+            _wcsicmp(cls, L"TrayNotifyWnd") == 0 ||
+            _wcsicmp(cls, L"SysPager") == 0 ||
+            _wcsicmp(cls, L"ToolbarWindow32") == 0) {
+            return true;
+        }
+        // 对 Windows 11 WinUI/XAML 岛屿窗口增强检测 (DesktopWindowContentBridge 归属于 Shell 进程时属于任务栏/托盘)
+        if (_wcsicmp(cls, L"Windows.UI.Composition.DesktopWindowContentBridge") == 0) {
+            HWND shell = GetShellWindow();
+            if (shell) {
+                DWORD shellPid = 0, targetPid = 0;
+                GetWindowThreadProcessId(shell, &shellPid);
+                GetWindowThreadProcessId(h, &targetPid);
+                if (shellPid != 0 && targetPid == shellPid) return true;
+            }
+        }
+        return false;
+    };
+    if (matchClass(hwnd)) return true;
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root && root != hwnd && matchClass(root)) return true;
+    return false;
+}
+
 }  // namespace tools3000::tray
 
 #endif  // TOOLS3000_TRAY_TRAYPLACEMENT_H

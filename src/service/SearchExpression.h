@@ -50,20 +50,27 @@ struct FileRecordInit {
 
 enum class SearchFilterType {
     None,
-    FileOnly,      // file:
-    FolderOnly,    // folder:, dir:
-    Extension,     // ext:jpg;png, ext:txt
-    Path,          // path:text
+    FileOnly,      // file:, 文件:
+    FolderOnly,    // folder:, dir:, 文件夹:, 目录:
+    Extension,     // ext:jpg;png, ext:txt, 后缀:pdf
+    Path,          // path:text, 路径:text
     Parent,        // parent:dir, p:dir
     Drive,         // c:, d:
-    Exact,         // exact:foo.txt
+    Exact,         // exact:foo.txt, wfn:foo.txt, wholefilename:foo.txt
+    WholeWord,     // ww:test, wholeword:test
+    StartsWith,    // startwith:prefix
+    EndsWith,      // endwith:suffix
     Regex,         // regex:pattern, r:pattern
     CaseSensitive, // case:text
     PinyinOnly,    // pinyin:text, py:text
     NoPinyin,      // nopy:text
     Content,       // content:text, c:text, 内容:text
-    Size,          // size:>100mb, size:<10kb, size:>=1gb
-    DateModified   // dm:today, dm:2026-09, dm:>2026-09-01, datemodified:, date:
+    Size,          // size:>100mb, size:large, 大小:>10mb
+    DateModified,  // dm:today, dm:lastweek, dm:2026-09, 日期:今天
+    DateCreated,   // dc:today, datecreated:2026-09, 创建日期:本周
+    Empty,         // empty: (空文件夹或 0 字节文件)
+    NameLength,    // len:>40, len:10..20
+    PathDepth      // depth:2, parents:<=3
 };
 
 struct SearchClause {
