@@ -442,7 +442,8 @@ fn format_compact_shortcut(raw: &str) -> String {
             let tok = part.trim();
             match tok.to_ascii_lowercase().as_str() {
                 "control" => "Ctrl".to_string(),
-                "backspace" => "Bksp".to_string(),
+                // 保留标准协议词 "Backspace"，交由 ui_primitives::kbd_cap_compact 统一渲染实体退格矢量图标 ⌫，绝不输出晦涩缩写 "Bksp"
+                "backspace" | "bksp" => "Backspace".to_string(),
                 "delete" => "Del".to_string(),
                 "escape" => "Esc".to_string(),
                 "printscreen" | "snapshot" => "PrtSc".to_string(),
@@ -3710,6 +3711,7 @@ mod tests {
     fn compact_shortcut_normalizes_verbose_names() {
         assert_eq!(format_compact_shortcut("Control+Shift+PrintScreen"), "Ctrl+Shift+PrtSc");
         assert_eq!(format_compact_shortcut("Alt+Escape"), "Alt+Esc");
+        assert_eq!(format_compact_shortcut("Ctrl+Alt+Bksp"), "Ctrl+Alt+Backspace");
         assert_eq!(format_compact_shortcut("  "), "");
     }
 

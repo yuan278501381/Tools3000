@@ -64,10 +64,11 @@ use crate::window_shell::{
     current_working_set_mb, find_own_window_hwnd_u64, hide_own_window_by_title,
     is_own_window_visible, is_search_window_foreground_on_current_desktop,
     place_and_focus_popup_window, place_bottom_right_toast_window, predict_popup_origin_dip,
-    restore_search_window_placement_on_cursor_monitor, restore_settings_window_placement,
-    reveal_and_focus_own_window, save_search_window_placement, save_settings_window_placement,
-    sync_own_popup_backdrop_by_title, sync_own_window_backdrop_by_title,
-    DEFAULT_SETTINGS_HEIGHT_DIP, DEFAULT_SETTINGS_WIDTH_DIP, GpuiHostDiagnostics,
+    restore_search_window_placement_and_check_maximized, restore_settings_window_placement,
+    reveal_and_focus_own_window, reveal_and_focus_own_window_with_maximize,
+    save_settings_window_placement, sync_own_popup_backdrop_by_title,
+    sync_own_window_backdrop_by_title, DEFAULT_SETTINGS_HEIGHT_DIP, DEFAULT_SETTINGS_WIDTH_DIP,
+    GpuiHostDiagnostics,
 };
 
 const TITLE_SETTINGS: &str = "Tools3000 设置中心";
@@ -112,6 +113,7 @@ struct OpenWindows {
     quicklook: Option<(AnyWindowHandle, Entity<QuickLookAppView>)>,
     opening_settings: bool,
     opening_search: bool,
+    pending_toggle_close_search: bool,
     opening_todo: bool,
     opening_reminder: bool,
     opening_tray: bool,
@@ -519,14 +521,19 @@ fn open_or_focus_search(
 ) {
     let existing = wins.borrow().search.clone();
     if let Some((handle, view)) = existing {
-        // 世界级热键语义（仅在当前活动虚拟桌面的前台获焦态生效，避免误杀后台或跨桌面窗口）：
+        // 世界级热键语义（仅在当前活动虚拟桌面的前台获焦态或首帧呼出过渡期生效，绝不误杀后台或跨桌面窗口）：
         //   - 若用户已显式选中结果行 -> 再次按搜索快捷键直接触发 QuickLook 快速预览；
-        //   - 若未选中任何结果行 -> 再次按搜索快捷键优雅保存位置并关闭隐藏搜索窗。
-        let has_non_empty_scope = matches!(folder_scope, Some(Some(_)));
+        //   - 若未选中任何结果行 -> 再次按搜索快捷键立即保存位置并隐藏搜索窗，绝不等待全盘检索完成！
+        let has_non_empty_query = initial_query.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let mut view_recently_shown = false;
+        let _ = handle.update(cx, |_, _, cx| {
+            view_recently_shown = view.read(cx).is_visible_and_active_toggle_candidate();
+        });
+        let fg_on_current_desktop = is_search_window_foreground_on_current_desktop(TITLE_SEARCH);
+        let visible_now = is_own_window_visible(TITLE_SEARCH);
         if is_toggle
-            && initial_query.as_deref().map_or(true, |s| s.trim().is_empty())
-            && !has_non_empty_scope
-            && is_search_window_foreground_on_current_desktop(TITLE_SEARCH)
+            && !has_non_empty_query
+            && (fg_on_current_desktop || (visible_now && view_recently_shown))
         {
             let mut handled_as_preview = false;
             let _ = handle.update(cx, |_, window, cx| {
@@ -537,7 +544,6 @@ fn open_or_focus_search(
             if handled_as_preview {
                 return;
             }
-            save_search_window_placement(TITLE_SEARCH);
             let _ = handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.on_hidden_by_toggle(window, cx));
             });
@@ -548,9 +554,12 @@ fn open_or_focus_search(
         let q_clone = initial_query.clone();
         let scope_clone = folder_scope.clone();
         let accent_sync = accent.clone();
+        let view_for_restore = view.clone();
         if handle
             .update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| {
+                    // 先锁住位置恢复保护位，防止窗口从隐藏复显前误写盘覆盖用户记忆坐标
+                    v.mark_placement_restoring();
                     let scope_triggered = if let Some(next_scope) = scope_clone {
                         v.apply_folder_scope(next_scope, window, cx)
                     } else {
@@ -558,25 +567,31 @@ fn open_or_focus_search(
                     };
                     v.focus_and_apply_query(q_clone, scope_triggered, window, cx);
                 });
-                window.activate_window();
             })
             .is_ok()
         {
-            // 严格脱离 &mut App (AppCell) 借用栈后再执行跨屏定位与窗口几何还原，
-            // 严防同步 SetWindowPos / ShowWindow 重入 WndProc(WM_SIZE) 被吞导致 SwapChain 变形！
+            // 严格脱离 &mut App (AppCell) 借用栈后再执行跨屏定位与窗口几何还原：
+            // 1. 先在隐藏态 1:1 复原记忆坐标与尺寸（0 居中闪烁）；
+            // 2. 再一次性置前显现并解锁位置记忆；
+            // 3. 严防同步 SetWindowPos / ShowWindow 重入 WndProc(WM_SIZE) 被吞导致 SwapChain 变形！
             let h_async = handle;
             cx.spawn(async move |cx| {
-                let _ = restore_search_window_placement_on_cursor_monitor(TITLE_SEARCH);
+                let (_restored, want_max) =
+                    restore_search_window_placement_and_check_maximized(TITLE_SEARCH);
                 let color_changed = window_shell::sync_color_profile_for_window_title(TITLE_SEARCH);
-                if color_changed {
-                    let _ = cx.update(|cx| {
-                        let _ = h_async.update(cx, |_, window, cx| {
+                reveal_and_focus_own_window_with_maximize(TITLE_SEARCH, want_max);
+                sync_gpui_search_state_to_cpp(true);
+                let _ = cx.update(|cx| {
+                    let _ = h_async.update(cx, |_, window, cx| {
+                        if color_changed {
                             apply_gpui_theme(dark, &accent_sync, Some(window), cx);
+                        }
+                        view_for_restore.update(cx, |v, cx| {
+                            v.mark_placement_restored();
+                            v.refocus_query_input(window, cx);
                         });
                     });
-                }
-                reveal_and_focus_own_window(TITLE_SEARCH);
-                sync_gpui_search_state_to_cpp(true);
+                });
             })
             .detach();
             return;
@@ -584,9 +599,18 @@ fn open_or_focus_search(
         wins.borrow_mut().search = None;
     }
     if wins.borrow().opening_search {
+        // 冷启建窗期间用户再次按下 Alt+Space：绝不静默丢弃，记录待关闭意图待首帧完成后秒关！
+        if is_toggle && initial_query.as_deref().map_or(true, |s| s.trim().is_empty()) {
+            let mut g = wins.borrow_mut();
+            g.pending_toggle_close_search = !g.pending_toggle_close_search;
+        }
         return;
     }
-    wins.borrow_mut().opening_search = true;
+    {
+        let mut g = wins.borrow_mut();
+        g.opening_search = true;
+        g.pending_toggle_close_search = false;
+    }
 
     let init_folder_scope = folder_scope.flatten();
     let opts = build_search_window_options(TITLE_SEARCH, 980.0, 640.0, cx);
@@ -594,17 +618,46 @@ fn open_or_focus_search(
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| SearchAppView::new(initial_query, init_folder_scope, dark, accent, window, cx))
     });
-    cx.spawn(async move |_| {
+    cx.spawn(async move |cx| {
         let res = task.await;
-        let mut guard = wins.borrow_mut();
-        guard.opening_search = false;
-        if let Ok(pair) = res {
-            guard.search = Some(pair);
-            drop(guard);
-            let _ = restore_search_window_placement_on_cursor_monitor(TITLE_SEARCH);
-            reveal_and_focus_own_window(TITLE_SEARCH);
+        let should_close_immediately;
+        let pair_opt = {
+            let mut guard = wins.borrow_mut();
+            guard.opening_search = false;
+            should_close_immediately = guard.pending_toggle_close_search;
+            guard.pending_toggle_close_search = false;
+            if let Ok(pair) = res {
+                let p = pair.clone();
+                guard.search = Some(pair);
+                Some(p)
+            } else {
+                None
+            }
+        };
+        if let Some((handle, view)) = pair_opt {
+            if should_close_immediately {
+                let _ = cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| v.on_hidden_by_toggle(window, cx));
+                    });
+                });
+                hide_own_window_by_title(TITLE_SEARCH);
+                sync_gpui_search_state_to_cpp(false);
+                return;
+            }
+            let (_restored, want_max) =
+                restore_search_window_placement_and_check_maximized(TITLE_SEARCH);
             sync_own_window_backdrop_by_title(TITLE_SEARCH, dark, current_surface_material());
+            reveal_and_focus_own_window_with_maximize(TITLE_SEARCH, want_max);
             sync_gpui_search_state_to_cpp(true);
+            let _ = cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |v, cx| {
+                        v.mark_placement_restored();
+                        v.refocus_query_input(window, cx);
+                    });
+                });
+            });
         }
     })
     .detach();

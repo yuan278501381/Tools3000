@@ -422,7 +422,11 @@ bool HotkeyManager::bindEntryOsHotkeyLocked(
     if (def.isEmpty()) {
         return false;
     }
-    if (preferHook && !def.isDoubleTap()) {
+    // Alt+Space 为 Windows 系统窗口菜单保留键：
+    // 若走 RegisterHotKey(MOD_NOREPEAT)，长按自动连击或窗口切焦瞬间易将空格字符/WM_SYSCHAR 漏入搜索输入框；
+    // 强制走底层 WH_KEYBOARD_LL 钩子可原子吞噬首次按下、全部长按连击及配对抬起，并支持按住 Alt 连续点按 Space 秒开秒关！
+    const bool isAltSpace = (def.modifiers == ModKey::Alt && def.virtualKey == VK_SPACE);
+    if ((preferHook || isAltSpace) && !def.isDoubleTap()) {
         KeyboardHook::instance().registerHookHotkey(id, def, name, callback);
         KeyboardHook::instance().install();
         outUseHook = true;

@@ -146,13 +146,26 @@ pub fn is_eligible_user_window(
     true
 }
 
+/// 判断进程是否属于 Tools3000 自身套件宿主（禁止自动居中/自动分区劫持自身搜索/设置/悬浮窗位置）
+pub fn is_tools3000_own_process(process_name: &str) -> bool {
+    let low = process_name.trim().to_ascii_lowercase();
+    let stem = low.strip_suffix(".exe").unwrap_or(&low);
+    matches!(
+        stem,
+        "tools3000" | "tools3000_gpuihost" | "tools3000_windowkit" | "tools3000_clipboardui"
+    )
+}
+
 /// 严格判定 EVENT_OBJECT_SHOW 自动居中（centerNewWindows）的合法顶层主窗口资格：
-/// 在常规用户窗口资格基础上，进一步屏蔽禁用窗口、标准系统对话框 (#32770) 与无边框纯 WS_POPUP 浮层。
+/// 在常规用户窗口资格基础上，进一步屏蔽 Tools3000 自有宿主窗口、禁用窗口、标准系统对话框 (#32770) 与无边框纯 WS_POPUP 浮层。
 pub fn is_eligible_for_auto_center(
     meta: &WindowCandidateMeta,
     excluded_apps: &[String],
 ) -> bool {
     if !is_eligible_user_window(meta, false, excluded_apps) {
+        return false;
+    }
+    if is_tools3000_own_process(&meta.process_name) {
         return false;
     }
     if meta.is_disabled {

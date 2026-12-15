@@ -1472,19 +1472,40 @@ impl SettingsAppView {
                         .items_center()
                         .justify_center()
                         .gap(px(0.5))
-                        .child(
-                            div()
-                                .font_family(mono.clone())
-                                .text_size(px(label_px))
-                                .line_height(px(label_px + 2.0))
-                                .font_weight(if count > 0 {
-                                    FontWeight::BOLD
+                        .child({
+                            let glyph_icon: Option<&'static str> = match spec.label {
+                                "Win" => Some("key-win"),
+                                "Bksp" => Some("key-backspace"),
+                                "↑" => Some("arrow-up"),
+                                "↓" => Some("arrow-down"),
+                                "←" => Some("arrow-left"),
+                                "→" => Some("arrow-right"),
+                                _ => None,
+                            };
+                            if let Some(icon_name) = glyph_icon {
+                                let icon_px: f32 = if icon_name == "key-win" {
+                                    (label_px + 1.0f32).clamp(11.0, 14.0)
                                 } else {
-                                    FontWeight::SEMIBOLD
-                                })
-                                .text_color(vis.fg)
-                                .child(spec.label),
-                        )
+                                    (label_px + 2.5f32).clamp(12.0, 15.5)
+                                };
+                                lucide_svg(icon_name, icon_px)
+                                    .text_color(vis.fg)
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .font_family(mono.clone())
+                                    .text_size(px(label_px))
+                                    .line_height(px(label_px + 2.0))
+                                    .font_weight(if count > 0 {
+                                        FontWeight::BOLD
+                                    } else {
+                                        FontWeight::SEMIBOLD
+                                    })
+                                    .text_color(vis.fg)
+                                    .child(spec.label)
+                                    .into_any_element()
+                            }
+                        })
                         .when(show_sub_count, |col| {
                             col.child(
                                 div()

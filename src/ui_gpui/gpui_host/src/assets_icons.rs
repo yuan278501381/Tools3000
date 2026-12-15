@@ -159,7 +159,17 @@ const LUCIDE_SVGS: &[(&str, &str)] = &[
     ("t3k-icons/table-2.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"/></svg>"##),
     ("t3k-icons/type.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" x2="15" y1="20" y2="20"/><line x1="12" x2="12" y1="4" y2="20"/></svg>"##),
     ("t3k-icons/volume-x.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/></svg>"##),
+    ("t3k-icons/volume-1.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/></svg>"##),
     ("t3k-icons/wrap-text.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="3" x2="21" y1="6" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" x2="10" y1="18" y2="18"/></svg>"##),
+    // ── 实体 Windows 键盘键帽专属高精 24x24 矢量图标（SSOT）──────────────────
+    ("t3k-icons/key-win.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="3" y="3" width="8.2" height="8.2" rx="1.1"/><rect x="12.8" y="3" width="8.2" height="8.2" rx="1.1"/><rect x="3" y="12.8" width="8.2" height="8.2" rx="1.1"/><rect x="12.8" y="12.8" width="8.2" height="8.2" rx="1.1"/></svg>"##),
+    ("t3k-icons/key-backspace.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5a2 2 0 0 0-1.344.519l-6.328 5.74a1 1 0 0 0 0 1.481l6.328 5.741A2 2 0 0 0 10 19h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2z"/><path d="m12 9 6 6"/><path d="m18 9-6 6"/></svg>"##),
+    ("t3k-icons/key-play-pause.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M3.5 6.4c0-1.05 1.15-1.7 2.04-1.14l6.5 4.1c.83.52.83 1.76 0 2.28l-6.5 4.1c-.89.56-2.04-.09-2.04-1.14V6.4z"/><rect x="14.5" y="5.5" width="2.4" height="13" rx="0.8"/><rect x="18.6" y="5.5" width="2.4" height="13" rx="0.8"/></svg>"##),
+    ("t3k-icons/key-stop.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="5" y="5" width="14" height="14" rx="2.2"/></svg>"##),
+    ("t3k-icons/arrow-right.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>"##),
+    ("t3k-icons/skip-back.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="4" y="5" width="2.6" height="14" rx="1"/><path d="M18.8 5.6c.8-.52 1.85.06 1.85 1.02v10.76c0 .96-1.05 1.54-1.85 1.02l-8.4-5.38a1.2 1.2 0 0 1 0-2.04l8.4-5.38z"/></svg>"##),
+    ("t3k-icons/skip-forward.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M5.2 5.6c-.8-.52-1.85.06-1.85 1.02v10.76c0 .96 1.05 1.54 1.85 1.02l8.4-5.38a1.2 1.2 0 0 0 0-2.04L5.2 5.6z"/><rect x="17.4" y="5" width="2.6" height="14" rx="1"/></svg>"##),
+    ("t3k-icons/corner-down-left.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg>"##),
 ];
 
 impl AssetSource for Tools3000Assets {
@@ -238,7 +248,9 @@ mod tests {
             "arrow-left", "binary", "book-open", "box", "check-circle-2", "code-2", "disc-3",
             "file-archive", "file-code-2", "file-warning", "flip-horizontal-2", "folder-output",
             "grid-2x2", "link", "link-2", "loader-circle", "message-square-text", "presentation",
-            "rotate-cw", "table-2", "type", "volume-x", "wrap-text",
+            "rotate-cw", "table-2", "type", "volume-x", "volume-1", "wrap-text",
+            "key-win", "key-backspace", "key-play-pause", "key-stop",
+            "arrow-right", "skip-back", "skip-forward", "corner-down-left",
         ] {
             let path = t3k_icon_path(name);
             let loaded = Tools3000Assets.load(path.as_ref()).expect("load ok");

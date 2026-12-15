@@ -17,9 +17,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, hsla, point, pulsating_between, px, rgb, Animation, AnimationExt as _, Bounds,
-    BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement as _, PathBuilder, Pixels, SharedString, Stateful,
+    canvas, div, hsla, point, pulsating_between, px, rgb, Animation, AnimationExt as _,
+    AnyElement, Bounds, BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _,
 };
 
@@ -368,14 +368,142 @@ pub fn split_hotkey_tokens(combo: &str) -> Vec<&str> {
     parts
 }
 
-/// 全局标准 3D PBT 实体单键帽（瓷白/曜石键面 + 2.5px 立体厚底键壁 + 顶缘内高光 + 贴地柔影 + 等宽刻字）
+/// 实体 Windows 键盘键帽视觉表征（唯一事实源 SSOT）：
+/// 底层配置/RPC 仍保留原始协议字符串（如 `Win+D` / `MediaPrev` / `Ctrl+Shift+Escape` / `Backspace`），
+/// 表现层统一转换为人类低头看实体键盘 0.1 秒即可直觉辨识的印字与高精矢量图标，彻底消除代码感与认知负担。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeycapVisual {
+    /// 纯矢量图标键帽（Windows 四格田字徽标、四向方向键、退格 ⌫、多媒体上一曲/下一曲/播放暂停/停止、音量三联）
+    Icon(&'static str),
+    /// 实体键盘标准印字规范化（Esc / Del / Ins / PgUp / PgDn / PrtSc / Caps / ScrLk / Ctrl / 双击 等）
+    Text(&'static str),
+    /// 原样直出（单字母 A~Z、数字 0~9、F1~F24、Home/End、LAlt/RCtrl、`{path}` 等）
+    Verbatim,
+}
+
+/// 将任意按键协议 Token 归一为实体 Windows 键盘视觉表征（不区分大小写，零硬编码分散重复）
+pub fn resolve_keycap_visual(raw_token: &str) -> KeycapVisual {
+    let trimmed = raw_token.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        // Windows 田字格徽标键
+        "win" | "windows" | "lwin" | "rwin" | "super" | "meta" => KeycapVisual::Icon("key-win"),
+        // 实体四向方向键
+        "up" | "arrowup" | "↑" => KeycapVisual::Icon("arrow-up"),
+        "down" | "arrowdown" | "↓" => KeycapVisual::Icon("arrow-down"),
+        "left" | "arrowleft" | "←" => KeycapVisual::Icon("arrow-left"),
+        "right" | "arrowright" | "→" => KeycapVisual::Icon("arrow-right"),
+        // 实体退格键（带 × 箭尾廓形，彻底告别晦涩缩写 Bksp）
+        "backspace" | "bksp" | "back" | "⌫" => KeycapVisual::Icon("key-backspace"),
+        // 实体多媒体键（彻底告别 MediaPrev / MediaNext / VolumeMute 等代码串）
+        "mediaprev" | "mediaprevtrack" | "mediaprevioustrack" | "prevtrack" | "⏮" => {
+            KeycapVisual::Icon("skip-back")
+        }
+        "medianext" | "medianexttrack" | "nexttrack" | "⏭" => KeycapVisual::Icon("skip-forward"),
+        "mediaplaypause" | "playpause" | "⏯" => KeycapVisual::Icon("key-play-pause"),
+        "mediastop" | "⏹" => KeycapVisual::Icon("key-stop"),
+        "volumemute" | "mute" => KeycapVisual::Icon("volume-x"),
+        "volumedown" => KeycapVisual::Icon("volume-1"),
+        "volumeup" => KeycapVisual::Icon("volume-2"),
+        // 实体键盘通用标准印字
+        "escape" | "esc" => KeycapVisual::Text("Esc"),
+        "delete" | "del" => KeycapVisual::Text("Del"),
+        "insert" | "ins" => KeycapVisual::Text("Ins"),
+        "pageup" | "page up" | "pgup" | "prior" => KeycapVisual::Text("PgUp"),
+        "pagedown" | "page down" | "pgdn" | "next" => KeycapVisual::Text("PgDn"),
+        "printscreen" | "print screen" | "prtscn" | "prtsc" | "snapshot" => {
+            KeycapVisual::Text("PrtSc")
+        }
+        "control" | "ctrl" => KeycapVisual::Text("Ctrl"),
+        "alt" | "option" => KeycapVisual::Text("Alt"),
+        "shift" => KeycapVisual::Text("Shift"),
+        "capslock" | "caps lock" | "caps" => KeycapVisual::Text("Caps"),
+        "scrolllock" | "scroll lock" | "scrlk" => KeycapVisual::Text("ScrLk"),
+        "numlock" | "num lock" => KeycapVisual::Text("NumLock"),
+        "return" | "enter" | "↵" => KeycapVisual::Text("Enter"),
+        "space" | "spacebar" => KeycapVisual::Text("Space"),
+        "tab" => KeycapVisual::Text("Tab"),
+        "home" => KeycapVisual::Text("Home"),
+        "end" => KeycapVisual::Text("End"),
+        "pause" => KeycapVisual::Text("Pause"),
+        "apps" | "menu" => KeycapVisual::Text("Menu"),
+        "backquote" | "grave" => KeycapVisual::Text("`"),
+        "double" => KeycapVisual::Text("双击"),
+        _ => KeycapVisual::Verbatim,
+    }
+}
+
+/// 纯文本场景下的实体按键符号规范化（用于提示文案、搜索或测试输出）
+#[allow(dead_code)]
+pub fn format_keycap_text_token(raw_token: &str) -> String {
+    let trimmed = raw_token.trim();
+    match resolve_keycap_visual(trimmed) {
+        KeycapVisual::Icon("key-win") => "Win".to_string(),
+        KeycapVisual::Icon("arrow-up") => "↑".to_string(),
+        KeycapVisual::Icon("arrow-down") => "↓".to_string(),
+        KeycapVisual::Icon("arrow-left") => "←".to_string(),
+        KeycapVisual::Icon("arrow-right") => "→".to_string(),
+        KeycapVisual::Icon("key-backspace") => "⌫".to_string(),
+        KeycapVisual::Icon("skip-back") => "⏮".to_string(),
+        KeycapVisual::Icon("skip-forward") => "⏭".to_string(),
+        KeycapVisual::Icon("key-play-pause") => "⏯".to_string(),
+        KeycapVisual::Icon("key-stop") => "⏹".to_string(),
+        KeycapVisual::Icon("volume-x") => "静音".to_string(),
+        KeycapVisual::Icon("volume-1") => "音量-".to_string(),
+        KeycapVisual::Icon("volume-2") => "音量+".to_string(),
+        KeycapVisual::Icon(_) => trimmed.to_string(),
+        KeycapVisual::Text(lbl) => lbl.to_string(),
+        KeycapVisual::Verbatim => trimmed.to_string(),
+    }
+}
+
+/// 按统一实体键盘规范渲染单颗键帽内部字形或矢量图标（供所有键帽/菜单提示复用）
+fn render_keycap_glyph(
+    raw_token: &str,
+    icon_px: f32,
+    text_px: f32,
+    mono_font: SharedString,
+    weight: FontWeight,
+    color: Hsla,
+) -> AnyElement {
+    match resolve_keycap_visual(raw_token) {
+        KeycapVisual::Icon(icon_name) => {
+            let eff_px = if icon_name == "key-win" {
+                (icon_px - 1.2).max(10.0)
+            } else {
+                icon_px
+            };
+            lucide_svg(icon_name, eff_px)
+                .text_color(color)
+                .into_any_element()
+        }
+        KeycapVisual::Text(lbl) => div()
+            .font_family(mono_font)
+            .text_size(px(text_px))
+            .font_weight(weight)
+            .text_color(color)
+            .whitespace_nowrap()
+            .child(lbl)
+            .into_any_element(),
+        KeycapVisual::Verbatim => div()
+            .font_family(mono_font)
+            .text_size(px(text_px))
+            .font_weight(weight)
+            .text_color(color)
+            .whitespace_nowrap()
+            .child(raw_token.trim().to_string())
+            .into_any_element(),
+    }
+}
+
+/// 全局标准 3D PBT 实体单键帽（瓷白/曜石键面 + 2.5px 立体厚底键壁 + 顶缘内高光 + 贴地柔影 + 实体键盘矢量/印字）
 pub fn kbd_cap(text: impl Into<String>, pal: GpuiPalette) -> Div {
     let label = text.into();
     let tok = pbt_keycap_tokens(pal);
+    let is_icon = matches!(resolve_keycap_visual(&label), KeycapVisual::Icon(_));
     div()
         .h(px(24.0))
-        .min_w(px(25.0))
-        .px(px(7.5))
+        .min_w(px(26.0))
+        .px(px(if is_icon { 6.5 } else { 7.5 }))
         .pb(px(1.0))
         .flex_shrink_0()
         .flex()
@@ -418,25 +546,25 @@ pub fn kbd_cap(text: impl Into<String>, pal: GpuiPalette) -> Div {
                 inset: false,
             },
         ])
-        .child(
-            div()
-                .font_family(cached_mono_font_family())
-                .text_size(px(11.6))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tok.text_col)
-                .whitespace_nowrap()
-                .child(label),
-        )
+        .child(render_keycap_glyph(
+            &label,
+            13.2,
+            11.8,
+            cached_mono_font_family(),
+            FontWeight::SEMIBOLD,
+            tok.text_col,
+        ))
 }
 
-/// 精致紧凑型 3D PBT 实体单键帽（专供托盘菜单、右键上下文菜单、搜索/设置底部状态栏等 24~28px 紧致行）
+/// 精致紧凑型 3D PBT 实体单键帽（专供托盘菜单、手势表、触发角快捷组合、搜索/设置底部状态栏等紧致行）
 pub fn kbd_cap_compact(text: impl Into<String>, pal: GpuiPalette) -> Div {
     let label = text.into();
     let tok = pbt_keycap_tokens(pal);
+    let is_icon = matches!(resolve_keycap_visual(&label), KeycapVisual::Icon(_));
     div()
-        .h(px(20.0))
-        .min_w(px(20.0))
-        .px(px(5.5))
+        .h(px(21.0))
+        .min_w(px(22.0))
+        .px(px(if is_icon { 5.0 } else { 5.5 }))
         .pb(px(0.5))
         .flex_shrink_0()
         .flex()
@@ -472,15 +600,14 @@ pub fn kbd_cap_compact(text: impl Into<String>, pal: GpuiPalette) -> Div {
                 inset: false,
             },
         ])
-        .child(
-            div()
-                .font_family(cached_mono_font_family())
-                .text_size(px(10.8))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tok.text_col)
-                .whitespace_nowrap()
-                .child(label),
-        )
+        .child(render_keycap_glyph(
+            &label,
+            12.0,
+            11.2,
+            cached_mono_font_family(),
+            FontWeight::SEMIBOLD,
+            tok.text_col,
+        ))
 }
 
 /// 全局标准 3D PBT 组合键帽组（自动拆分为独立实体键帽并以轻盈等宽 `+` 串联，如 `[Alt] + [Shift] + [Space]`）
@@ -534,21 +661,39 @@ pub fn kbd_combo_compact(combo: &str, pal: GpuiPalette) -> Div {
     row
 }
 
-/// 右键上下文菜单轻盈等宽快捷键提示（对标 WebView2 / WinUI 3 / macOS 菜单：绝不挤压左侧菜单文案）
+/// 右键上下文菜单轻盈快捷键提示（对标 WinUI 3 / macOS 菜单：零挤压左侧文案，同步支持实体键盘矢量图标与印字）
 pub fn menu_shortcut_hint(combo: &str, pal: GpuiPalette) -> Div {
-    let trimmed = combo.trim();
-    if trimmed.is_empty() {
+    let parts = split_hotkey_tokens(combo);
+    if parts.is_empty() {
         return div();
     }
-    div()
+    let mono = cached_mono_font_family();
+    let mut row = h_flex()
         .flex_shrink_0()
         .pl(px(10.0))
-        .font_family(cached_mono_font_family())
-        .text_size(px(11.8))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(pal.text_muted)
-        .whitespace_nowrap()
-        .child(trimmed.to_string())
+        .gap(px(2.5))
+        .items_center();
+    for (idx, part) in parts.into_iter().enumerate() {
+        if idx > 0 {
+            row = row.child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(11.8))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_muted)
+                    .child("+"),
+            );
+        }
+        row = row.child(render_keycap_glyph(
+            part,
+            11.8,
+            11.8,
+            mono.clone(),
+            FontWeight::MEDIUM,
+            pal.text_muted,
+        ));
+    }
+    row
 }
 
 /// 机械键盘内凹定位板录制槽（内容自适应宽度：紧贴内部 3D 实体键帽或提示文案自动伸缩，零多余空白）
@@ -649,21 +794,25 @@ pub fn hotkey_empty_prompt(text: &'static str, pal: GpuiPalette) -> Div {
         .child(text)
 }
 
-/// 将快捷键字符串统一规范为宽敞舒展的物理键帽文案（如 `"Ctrl+Shift+R"` -> `"Ctrl + Shift + R"`）
+/// 将快捷键字符串统一规范为宽敞舒展的物理键帽文本（如 `"Ctrl+Shift+Escape"` -> `"Ctrl + Shift + Esc"`）
+#[allow(dead_code)]
 pub fn format_display_keycap_combo(raw: &str) -> String {
     let parts = split_hotkey_tokens(raw);
     if parts.is_empty() {
         String::new()
     } else {
-        parts.join(" + ")
+        parts
+            .into_iter()
+            .map(format_keycap_text_token)
+            .collect::<Vec<_>>()
+            .join(" + ")
     }
 }
 
-/// 逼真 3D 实体机械键帽（高定单颗连贯按键：等宽字形 + 瓷白/曜石键面 + 2.5px 立体厚底键壁 + 顶缘内高光 + 贴地投影）
-/// 专为新手引导快捷键矩阵与高显眼度快捷键胶囊打造，与全局 `kbd_cap` 共享同一套 PBT 色彩令牌。
+/// 逼真 3D 实体机械键帽（高定连贯胶囊或独立实体图标混排，专为新手引导快捷键矩阵打造，共享全站实体键帽语义引擎）
 pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -> Div {
-    let formatted = format_display_keycap_combo(combo);
-    if formatted.is_empty() {
+    let parts = split_hotkey_tokens(combo);
+    if parts.is_empty() {
         return div()
             .px(px(9.0))
             .py(px(3.0))
@@ -678,6 +827,27 @@ pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -
     }
 
     let tok = pbt_keycap_tokens(pal);
+    let mut inner = h_flex().gap(px(4.5)).items_center();
+    for (idx, part) in parts.into_iter().enumerate() {
+        if idx > 0 {
+            inner = inner.child(
+                div()
+                    .font_family(mono_font.clone())
+                    .text_size(px(11.2))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_muted)
+                    .child("+"),
+            );
+        }
+        inner = inner.child(render_keycap_glyph(
+            part,
+            13.2,
+            12.0,
+            mono_font.clone(),
+            FontWeight::SEMIBOLD,
+            tok.text_col,
+        ));
+    }
 
     div()
         .h(px(27.0))
@@ -695,15 +865,7 @@ pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -
         .border_r_1()
         .border_b(px(2.5))
         .border_color(tok.border_top_side)
-        .child(
-            div()
-                .font_family(mono_font)
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tok.text_col)
-                .whitespace_nowrap()
-                .child(formatted),
-        )
+        .child(inner)
         .shadow(vec![
             BoxShadow {
                 color: tok.top_highlight,
@@ -1287,9 +1449,270 @@ pub fn wrap_truncated_cell_tooltip(
         .child(inner)
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 全站统一「真实物理比例阳极氧化铝合金微晶显示器」可视化组件 (SSOT)
+// 供窗口管理 SnapZones、屏幕触发角、按键回显 6 方位舞台统一复用，按实际屏幕纵横比渲染
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 按真实物理分辨率 `(phys_w, phys_h)` 在 `(max_w, max_h)` 包围盒内严格等比缩放虚拟显示器内屏尺寸：
+/// - 完整支持 16:10 (3456×2160)、16:9 (1920×1080)、3:2 (2880×1920)、4:3、21:9 (3440×1440)、
+///   32:9 超宽带鱼屏 (5120×1440) 与 9:16 / 10:16 竖屏副屏；
+/// - 仅在物理数据异常 (0) 时默认回退 16:9，并以合理夹紧防极端比例压扁或溢出。
+pub fn compute_monitor_mockup_size(
+    phys_w: u32,
+    phys_h: u32,
+    max_w: f32,
+    max_h: f32,
+) -> (f32, f32) {
+    let raw_aspect = if phys_w > 0 && phys_h > 0 {
+        phys_w as f32 / phys_h as f32
+    } else {
+        16.0 / 9.0
+    };
+    let aspect = raw_aspect.clamp(0.45, 3.6);
+    let safe_max_w = max_w.max(120.0);
+    let safe_max_h = max_h.max(100.0);
+
+    let mut w = safe_max_w;
+    let mut h = w / aspect;
+    if h > safe_max_h {
+        h = safe_max_h;
+        w = h * aspect;
+    }
+    (w.round(), h.round())
+}
+
+/// 将真实物理分辨率映射为人类一眼读懂的比例标识（如 `16:10`、`16:9`、`21:9 超宽`、`9:16 竖屏`）
+pub fn format_monitor_aspect_badge(phys_w: u32, phys_h: u32) -> String {
+    if phys_w == 0 || phys_h == 0 {
+        return "16:9".to_string();
+    }
+    let r = phys_w as f32 / phys_h as f32;
+    let is_portrait = phys_h > phys_w;
+    let norm = if is_portrait { 1.0 / r } else { r };
+    let base = if (norm - 32.0 / 9.0).abs() <= 0.18 {
+        "32:9"
+    } else if (norm - 21.0 / 9.0).abs() <= 0.14 {
+        "21:9"
+    } else if (norm - 16.0 / 9.0).abs() <= 0.06 {
+        "16:9"
+    } else if (norm - 16.0 / 10.0).abs() <= 0.06 {
+        "16:10"
+    } else if (norm - 3.0 / 2.0).abs() <= 0.05 {
+        "3:2"
+    } else if (norm - 4.0 / 3.0).abs() <= 0.06 {
+        "4:3"
+    } else if (norm - 5.0 / 4.0).abs() <= 0.05 {
+        "5:4"
+    } else {
+        return if is_portrait {
+            format!("1:{norm:.2} 竖屏")
+        } else {
+            format!("{norm:.2}:1")
+        };
+    };
+    if is_portrait {
+        let mut parts = base.split(':');
+        if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
+            return format!("{b}:{a} 竖屏");
+        }
+        format!("{base} 竖屏")
+    } else {
+        base.to_string()
+    }
+}
+
+/// 全站统一「超窄边阳极氧化铝合金微晶显示器」外壳（含仿真 Win11 底部任务栏、双段纤细金属立柱与椭圆形底座）：
+/// - 调用方只需提供真实比例的 `(screen_w, screen_h)` 及工作区内容 `screen_body`（自动位于底部 10px 仿真任务栏上方）；
+/// - 可选底部轻注脚 `caption`（如 `主显示器 · 3456×2160 (16:10)`）。
+pub fn aluminum_monitor_mockup(
+    screen_w: f32,
+    screen_h: f32,
+    caption: Option<String>,
+    screen_body: impl IntoElement,
+    pal: GpuiPalette,
+) -> Div {
+    let stand_neck_w = (screen_w * 0.085).clamp(28.0, 42.0);
+    let stand_base_w = (screen_w * 0.25).clamp(84.0, 128.0);
+    let usable_h = (screen_h - 10.0).max(60.0);
+
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .py(px(4.0))
+        .items_center()
+        .child(
+            // 超窄 4.5px 阳极氧化深钛铝合金外框
+            div()
+                .p(px(4.5))
+                .rounded(px(12.0))
+                .bg(if pal.dark {
+                    rgb(0x272B36)
+                } else {
+                    rgb(0x333947)
+                })
+                .border_1()
+                .border_color(if pal.dark {
+                    hsla(0.0, 0.0, 1.0, 0.14)
+                } else {
+                    hex_alpha(0x18181B, 0x26)
+                })
+                .shadow(floating_shadows(pal.dark))
+                .child(
+                    div()
+                        .relative()
+                        .w(px(screen_w))
+                        .h(px(screen_h))
+                        .rounded(px(8.0))
+                        .bg(if pal.dark {
+                            rgb(0x131722)
+                        } else {
+                            rgb(0xEEF2F8)
+                        })
+                        .overflow_hidden()
+                        // 屏幕工作区（精确避开底部 10px 仿真任务栏）
+                        .child(
+                            div()
+                                .relative()
+                                .w(px(screen_w))
+                                .h(px(usable_h))
+                                .overflow_hidden()
+                                .child(screen_body),
+                        )
+                        // 底部 10px 极简仿真 Windows 11 居中任务栏指示条
+                        .child(
+                            h_flex()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(10.0))
+                                .bg(if pal.dark {
+                                    hsla(0.0, 0.0, 1.0, 0.06)
+                                } else {
+                                    hex_alpha(0x18181B, 0x0C)
+                                })
+                                .items_center()
+                                .justify_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .w(px(12.0))
+                                        .h(px(3.5))
+                                        .rounded(px(99.0))
+                                        .bg(pal.accent),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(6.0))
+                                        .h(px(3.5))
+                                        .rounded(px(99.0))
+                                        .bg(pal.border_strong),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(6.0))
+                                        .h(px(3.5))
+                                        .rounded(px(99.0))
+                                        .bg(pal.border_strong),
+                                ),
+                        ),
+                ),
+        )
+        // 纤细现代金属立柱
+        .child(
+            div()
+                .w(px(stand_neck_w))
+                .h(px(7.0))
+                .bg(if pal.dark {
+                    rgb(0x2D3240)
+                } else {
+                    rgb(0x9CA3AF)
+                }),
+        )
+        // 纤薄椭圆形金属底座
+        .child(
+            div()
+                .w(px(stand_base_w))
+                .h(px(4.5))
+                .rounded(px(99.0))
+                .bg(if pal.dark {
+                    rgb(0x3B4252)
+                } else {
+                    rgb(0xB4BCC8)
+                }),
+        )
+        .when_some(caption, |col, cap| {
+            col.child(
+                div()
+                    .pt(px(6.0))
+                    .text_size(px(11.8))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_muted)
+                    .child(cap),
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keycap_visual_maps_all_physical_keyboard_symbols_and_abbreviations() {
+        assert_eq!(resolve_keycap_visual("Win"), KeycapVisual::Icon("key-win"));
+        assert_eq!(resolve_keycap_visual("Super"), KeycapVisual::Icon("key-win"));
+        assert_eq!(resolve_keycap_visual("MediaPrev"), KeycapVisual::Icon("skip-back"));
+        assert_eq!(resolve_keycap_visual("MediaNext"), KeycapVisual::Icon("skip-forward"));
+        assert_eq!(resolve_keycap_visual("PlayPause"), KeycapVisual::Icon("key-play-pause"));
+        assert_eq!(resolve_keycap_visual("MediaStop"), KeycapVisual::Icon("key-stop"));
+        assert_eq!(resolve_keycap_visual("VolumeMute"), KeycapVisual::Icon("volume-x"));
+        assert_eq!(resolve_keycap_visual("VolumeDown"), KeycapVisual::Icon("volume-1"));
+        assert_eq!(resolve_keycap_visual("VolumeUp"), KeycapVisual::Icon("volume-2"));
+        assert_eq!(resolve_keycap_visual("Backspace"), KeycapVisual::Icon("key-backspace"));
+        assert_eq!(resolve_keycap_visual("Bksp"), KeycapVisual::Icon("key-backspace"));
+        assert_eq!(resolve_keycap_visual("Up"), KeycapVisual::Icon("arrow-up"));
+        assert_eq!(resolve_keycap_visual("Down"), KeycapVisual::Icon("arrow-down"));
+        assert_eq!(resolve_keycap_visual("Left"), KeycapVisual::Icon("arrow-left"));
+        assert_eq!(resolve_keycap_visual("Right"), KeycapVisual::Icon("arrow-right"));
+        assert_eq!(resolve_keycap_visual("Escape"), KeycapVisual::Text("Esc"));
+        assert_eq!(resolve_keycap_visual("Delete"), KeycapVisual::Text("Del"));
+        assert_eq!(resolve_keycap_visual("Insert"), KeycapVisual::Text("Ins"));
+        assert_eq!(resolve_keycap_visual("PageUp"), KeycapVisual::Text("PgUp"));
+        assert_eq!(resolve_keycap_visual("PageDown"), KeycapVisual::Text("PgDn"));
+        assert_eq!(resolve_keycap_visual("PrintScreen"), KeycapVisual::Text("PrtSc"));
+        assert_eq!(resolve_keycap_visual("Double"), KeycapVisual::Text("双击"));
+        assert_eq!(resolve_keycap_visual("F1"), KeycapVisual::Verbatim);
+        assert_eq!(format_display_keycap_combo("Ctrl+Shift+Escape"), "Ctrl + Shift + Esc");
+        assert_eq!(format_display_keycap_combo("Ctrl+Alt+Bksp"), "Ctrl + Alt + ⌫");
+        assert_eq!(format_display_keycap_combo("Alt+Left"), "Alt + ←");
+    }
+
+    #[test]
+    fn monitor_mockup_preserves_real_physical_aspect_ratios_across_displays() {
+        // 16:10 笔电屏 (3456x2160) -> 精确 1.60 比例
+        let (w1, h1) = compute_monitor_mockup_size(3456, 2160, 480.0, 275.0);
+        assert_eq!((w1, h1), (440.0, 275.0));
+        assert_eq!(format_monitor_aspect_badge(3456, 2160), "16:10");
+
+        // 16:9 标准屏 (2560x1440) -> 精确 1.778 比例
+        let (w2, h2) = compute_monitor_mockup_size(2560, 1440, 480.0, 275.0);
+        assert_eq!((w2, h2), (480.0, 270.0));
+        assert_eq!(format_monitor_aspect_badge(2560, 1440), "16:9");
+
+        // 21:9 带鱼屏 (3440x1440) -> 更宽更扁
+        let (w3, h3) = compute_monitor_mockup_size(3440, 1440, 500.0, 275.0);
+        assert_eq!(w3, 500.0);
+        assert!((205.0..=215.0).contains(&h3));
+        assert_eq!(format_monitor_aspect_badge(3440, 1440), "21:9");
+
+        // 9:16 竖屏副屏 (1080x1920) -> 真正竖起来
+        let (w4, h4) = compute_monitor_mockup_size(1080, 1920, 480.0, 275.0);
+        assert_eq!(h4, 275.0);
+        assert!((150.0..=160.0).contains(&w4));
+        assert_eq!(format_monitor_aspect_badge(1080, 1920), "9:16 竖屏");
+    }
 
     #[test]
     fn truncated_text_width_estimator_distinguishes_short_and_overflowing_cells() {
