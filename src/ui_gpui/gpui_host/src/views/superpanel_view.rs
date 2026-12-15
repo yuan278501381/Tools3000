@@ -640,7 +640,7 @@ impl Render for SuperPanelView {
                                     .child(lucide_svg(ctx_icon, 14.0).text_color(pal.text_secondary))
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .truncate()
@@ -655,7 +655,7 @@ impl Render for SuperPanelView {
                                                 .bg(pal.control_track)
                                                 .border_1()
                                                 .border_color(pal.border_hairline)
-                                                .text_size(px(12.0))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .truncate()
@@ -666,7 +666,7 @@ impl Render for SuperPanelView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(format!("{} 项", filtered.len())),
@@ -754,7 +754,7 @@ impl Render for SuperPanelView {
                                 .child(lucide_svg("zap", 20.0).text_color(pal.text_muted))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(px(crate::typography::TYPE_BODY))
                                         .text_color(pal.text_secondary)
                                         .child(empty_msg),
                                 ),
@@ -841,7 +841,7 @@ impl Render for SuperPanelView {
                                 row.child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
                                         .child(item.category),
@@ -855,14 +855,14 @@ impl Render for SuperPanelView {
                 desktop_status_bar(pal)
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child("↑↓ 选择 · Enter 执行"),
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child("Esc 关闭"),

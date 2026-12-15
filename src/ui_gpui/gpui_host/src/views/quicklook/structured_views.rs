@@ -83,7 +83,7 @@ where
                         .items_center()
                         .child(
                             div()
-                                .text_size(px(12.2))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .child(if direct_size.trim().is_empty() {
@@ -97,7 +97,7 @@ where
                         .when(!q_low.is_empty(), |r| {
                             r.child(
                                 div()
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.accent_text)
                                     .child(format!("筛选命中 {matched_count} 项")),
                             )
@@ -130,7 +130,7 @@ where
                                     .on_click(move |_, _, cx| cb(sb, cx))
                                     .child(
                                         div()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if active { pal.accent_text } else { pal.text_secondary })
                                             .child(lbl),
@@ -185,7 +185,7 @@ where
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(12.5))
+                                        .text_size(px(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -202,7 +202,7 @@ where
                                         .w(px(76.0))
                                         .text_right()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
                                         .child(item.formatted_size.clone()),
                                 )
@@ -211,7 +211,7 @@ where
                                         .w(px(136.0))
                                         .text_right()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child(item.modified.clone()),
                                 )
@@ -281,14 +281,14 @@ where
                                 .border_1()
                                 .border_color(pal.accent_border)
                                 .font_family(cached_mono_font_family())
-                                .text_size(px(11.8))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.accent_text)
                                 .child(arch.format.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(12.2))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .child(format!(
@@ -299,7 +299,7 @@ where
                         .when(!ratio_str.is_empty(), |r| {
                             r.child(
                                 div()
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(ratio_str),
                             )
@@ -316,7 +316,7 @@ where
                                     .child(lucide_svg("lock", 11.5).text_color(pal.warning))
                                     .child(
                                         div()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.warning)
                                             .child("含加密条目"),
@@ -345,7 +345,7 @@ where
                         .child(lucide_svg("folder-output", 12.5).text_color(pal.accent_text))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.accent_text)
                                 .child(if extracting { "正在解压…" } else { "解压到当前目录" }),
@@ -362,7 +362,7 @@ where
                 .child(lucide_svg("file-archive", 32.0).text_color(pal.text_muted))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(if !arch.detail_note.is_empty() {
@@ -425,7 +425,7 @@ where
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(12.2))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -445,7 +445,7 @@ where
                                         .w(px(72.0))
                                         .text_right()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
                                         .child(e.formatted_size.clone()),
                                 )
@@ -454,7 +454,7 @@ where
                                         .w(px(128.0))
                                         .text_right()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child(e.modified.clone()),
                                 ),
@@ -514,7 +514,7 @@ where
                         .gap(px(10.0))
                         .child(
                             div()
-                                .text_size(px(18.0))
+                                .text_size(px(crate::typography::TYPE_DISPLAY))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(pal.text_primary)
                                 .child(title),
@@ -529,7 +529,7 @@ where
                                         .rounded(px(4.0))
                                         .bg(pal.accent_soft)
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent_text)
                                         .child(font.format.clone()),
@@ -541,7 +541,7 @@ where
                                             .py(px(2.0))
                                             .rounded(px(4.0))
                                             .bg(pal.control_track)
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child("Variable 可变字体"),
@@ -578,7 +578,7 @@ where
                                     .border_1()
                                     .border_color(pal.border_hairline)
                                     .font_family(cached_mono_font_family())
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_secondary)
                                     .child(format!(
                                         "{}: {:.0}..{:.0} (默认 {:.0})",
@@ -610,7 +610,7 @@ where
                             .on_click(move |_, _, cx| cb(i, cx))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if active { pal.accent_text } else { pal.text_secondary })
                                     .child(nm.clone()),
@@ -640,7 +640,7 @@ where
                                 .w(px(42.0))
                                 .flex_shrink_0()
                                 .font_family(cached_mono_font_family())
-                                .text_size(px(11.8))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(format!("{:.0}px", sz)),
                         )
@@ -668,14 +668,14 @@ where
                 .child(
                     div()
                         .font_family(cached_mono_font_family())
-                        .text_size(px(13.0))
+                        .text_size(px(crate::typography::TYPE_BODY))
                         .text_color(pal.text_primary)
                         .child("ABCDEFGHIJKLMNOPQRSTUVWXYZ  abcdefghijklmnopqrstuvwxyz"),
                 )
                 .child(
                     div()
                         .font_family(cached_mono_font_family())
-                        .text_size(px(13.0))
+                        .text_size(px(crate::typography::TYPE_BODY))
                         .text_color(pal.text_secondary)
                         .child("0123456789  !@#$%^&*()-_=+[]{}|;:',.<>/?"),
                 )
@@ -683,7 +683,7 @@ where
                     col.child(
                         div()
                             .pt(px(4.0))
-                            .text_size(px(11.8))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
                             .child(font.copyright.clone()),
                     )
@@ -701,7 +701,7 @@ fn meta_kv(k: &str, v: &str, pal: GpuiPalette) -> impl IntoElement {
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(px(11.8))
+                .text_size(px(crate::typography::TYPE_CAPTION))
                 .text_color(pal.text_muted)
                 .child(format!("{k}:")),
         )
@@ -709,7 +709,7 @@ fn meta_kv(k: &str, v: &str, pal: GpuiPalette) -> impl IntoElement {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(12.0))
+                .text_size(px(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.text_primary)
                 .truncate()
@@ -815,7 +815,7 @@ where
                                 .gap(px(4.0))
                                 .child(
                                     div()
-                                        .text_size(px(15.5))
+                                        .text_size(px(crate::typography::TYPE_TITLE))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -824,7 +824,7 @@ where
                                 .when(!artist.is_empty(), |col| {
                                     col.child(
                                         div()
-                                            .text_size(px(12.2))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_secondary)
                                             .truncate()
                                             .child(artist),
@@ -841,7 +841,7 @@ where
                                                 .rounded(px(4.0))
                                                 .bg(pal.control_track)
                                                 .font_family(cached_mono_font_family())
-                                                .text_size(px(11.8))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_secondary)
                                                 .child(ext.to_ascii_uppercase()),
                                         )
@@ -849,7 +849,7 @@ where
                                             r.child(
                                                 div()
                                                     .font_family(cached_mono_font_family())
-                                                    .text_size(px(11.8))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
                                                     .child(format!(
                                                         "{} kbps",
@@ -891,14 +891,14 @@ where
                                 .child(
                                     div()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
                                         .child(format_duration_sec(pos_sec)),
                                 )
                                 .child(
                                     div()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child(format_duration_sec(effective_dur_sec)),
                                 ),
@@ -931,7 +931,7 @@ where
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(12.5))
+                                                .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(gpui_kit::white())
                                                 .child(if is_playing { "暂停 (Space)" } else { "播放 (Space)" }),
@@ -981,7 +981,7 @@ where
                             .p(px(8.0))
                             .rounded(px(R_CONTROL))
                             .bg(pal.surface_bg)
-                            .text_size(px(11.8))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
                             .child(
                                 err_msg
@@ -1059,7 +1059,7 @@ where
                         .child(lucide_svg(if probing { "loader-circle" } else { "film" }, 34.0).text_color(pal.text_muted))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(crate::typography::TYPE_BODY))
                                 .text_color(pal.text_muted)
                                 .child(if probing {
                                     "正在经 FFmpeg 探针抽取视频关键帧与编码参数…"
@@ -1103,7 +1103,7 @@ where
                         .child(lucide_svg("play", 13.0).text_color(gpui_kit::white()))
                         .child(
                             div()
-                                .text_size(px(12.2))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(gpui_kit::white())
                                 .child("外部播放器播放 (Enter)"),
@@ -1118,7 +1118,7 @@ where
                     .gap(px(7.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_secondary)
                             .child(format!("关键帧预览胶片条（{} 帧 · 点击切换大图）", frames.len())),
@@ -1160,7 +1160,7 @@ where
                                             .py(px(3.0))
                                             .text_center()
                                             .font_family(cached_mono_font_family())
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(if active { pal.accent_text } else { pal.text_muted })
                                             .child(format_duration_sec(fr.timestamp_sec)),
                                     )
@@ -1179,7 +1179,7 @@ fn video_chip(text: String, pal: GpuiPalette) -> impl IntoElement {
         .border_1()
         .border_color(pal.border_subtle)
         .font_family(cached_mono_font_family())
-        .text_size(px(11.8))
+        .text_size(px(crate::typography::TYPE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(pal.text_secondary)
         .child(text)
@@ -1268,7 +1268,7 @@ where
                                 .gap(px(3.0))
                                 .child(
                                     div()
-                                        .text_size(px(15.0))
+                                        .text_size(px(crate::typography::TYPE_SUBHEAD))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -1276,7 +1276,7 @@ where
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
                                         .child(format!(
                                             "{} · {} · 修改于 {}",
@@ -1304,7 +1304,7 @@ where
                             .border_color(pal.border_hairline)
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.accent_text)
                                     .child("PE 程序集元信息"),
@@ -1341,7 +1341,7 @@ where
                                     .justify_between()
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.accent_text)
                                             .child("Windows 快捷方式目标"),
@@ -1363,7 +1363,7 @@ where
                                                 .child(lucide_svg("eye", 11.5).text_color(pal.accent_text))
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.8))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.accent_text)
                                                         .child("直接预览目标文件"),
@@ -1396,7 +1396,7 @@ where
                                 .child(lucide_svg("external-link", 13.0).text_color(gpui_kit::white()))
                                 .child(
                                     div()
-                                        .text_size(px(12.2))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(gpui_kit::white())
                                         .child("默认程序打开 (Enter)"),
@@ -1419,7 +1419,7 @@ where
                                     .child(lucide_svg("binary", 13.0).text_color(pal.text_primary))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_primary)
                                             .child(if show_hex { "收起十六进制视图 (M)" } else { "展开 Hex 十六进制视图 (M)" }),
@@ -1443,7 +1443,7 @@ where
                                 .child(lucide_svg("lock-open", 13.0).text_color(pal.text_secondary))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child("检测文件占用解锁"),
@@ -1471,7 +1471,7 @@ where
                             .border_b_1()
                             .border_color(pal.border_hairline)
                             .font_family(cached_mono_font_family())
-                            .text_size(px(11.8))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted)
                             .child("OFFSET    00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  |ASCII|"),
@@ -1479,7 +1479,7 @@ where
                     .children(lines.into_iter().map(|ln| {
                         div()
                             .font_family(cached_mono_font_family())
-                            .text_size(px(11.8))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .line_height(px(18.0))
                             .text_color(pal.text_primary)
                             .child(ln.to_string())

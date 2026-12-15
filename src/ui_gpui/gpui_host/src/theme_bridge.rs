@@ -16,7 +16,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use gpui_kit::component::scroll::ScrollbarMode;
@@ -865,14 +865,37 @@ pub fn read_bundled_font_bytes() -> Option<(String, Vec<u8>)> {
     None
 }
 
-/// 将已预读的内置字体字节注入 GPUI DirectWrite 文本系统
-pub fn register_bundled_font_bytes(cx: &App, bytes: Vec<u8>) {
+/// 全局 UI 字体解析缓存（可刷新：允许在干净虚拟机后台注入内置思源黑体后热升级生效）
+static UI_FONT_CACHE: OnceLock<RwLock<Option<SharedString>>> = OnceLock::new();
+
+/// 检查主机是否已本地安装首选现代中文无衬线字族（若已安装直接本地白嫖，0 磁盘读取与重复注册）
+pub fn has_preferred_cjk_font_installed(cx: &App) -> bool {
+    ["Noto Sans SC", "Source Han Sans SC", "HarmonyOS Sans SC"]
+        .iter()
+        .any(|family| family_is_installed(cx, family))
+}
+
+/// 将已预读的内置字体字节注入 GPUI DirectWrite 文本系统，并热刷新全局 UI 字体与活跃窗口
+pub fn register_bundled_font_bytes(cx: &mut App, bytes: Vec<u8>) {
     let _ = cx.text_system().add_fonts(vec![bytes.into()]);
+    if let Ok(mut guard) = UI_FONT_CACHE.get_or_init(|| RwLock::new(None)).write() {
+        *guard = None;
+    }
+    let next_font = resolved_ui_font_family(cx);
+    if cx.has_global::<Theme>() {
+        Theme::update(cx, |theme| {
+            theme.font_family = next_font.clone();
+        });
+        cx.refresh_windows();
+    }
 }
 
 /// 向 GPUI DirectWrite 文本系统同步注册内置单文件字体（兼容独立工具与测试场景）
 #[allow(dead_code)]
-pub fn register_bundled_fonts(cx: &App) -> Option<String> {
+pub fn register_bundled_fonts(cx: &mut App) -> Option<String> {
+    if has_preferred_cjk_font_installed(cx) {
+        return Some(resolved_ui_font_family(cx).to_string());
+    }
     let (display_path, bytes) = read_bundled_font_bytes()?;
     register_bundled_font_bytes(cx, bytes);
     Some(display_path)
@@ -888,25 +911,29 @@ fn family_is_installed(cx: &App, family: &str) -> bool {
 
 /// 解析全局唯一合法 UI 字体名（严禁 CSS 逗号拼接栈导致 DirectWrite 回退失真）
 pub fn resolved_ui_font_family(cx: &App) -> SharedString {
-    static UI_FONT: OnceLock<SharedString> = OnceLock::new();
-    UI_FONT
-        .get_or_init(|| {
-            // 若主机已安装现代高保真中文字族或内置了思源黑体 TTF 则优先启用，否则使用原生 Win11 可变体
-            for candidate in [
-                "Noto Sans SC",
-                "Source Han Sans SC",
-                "HarmonyOS Sans SC",
-                "Segoe UI Variable Text",
-                "Microsoft YaHei UI",
-                "Segoe UI",
-            ] {
-                if family_is_installed(cx, candidate) {
-                    return SharedString::from(candidate);
-                }
-            }
-            SharedString::from(".SystemUIFont")
-        })
-        .clone()
+    let lock = UI_FONT_CACHE.get_or_init(|| RwLock::new(None));
+    if let Ok(guard) = lock.read() {
+        if let Some(cached) = guard.as_ref() {
+            return cached.clone();
+        }
+    }
+    let resolved = [
+        "Noto Sans SC",
+        "Source Han Sans SC",
+        "HarmonyOS Sans SC",
+        "Segoe UI Variable Text",
+        "Microsoft YaHei UI",
+        "Segoe UI",
+    ]
+    .iter()
+    .find(|&&candidate| family_is_installed(cx, candidate))
+    .map(|&s| SharedString::from(s))
+    .unwrap_or_else(|| SharedString::from(".SystemUIFont"));
+
+    if let Ok(mut guard) = lock.write() {
+        *guard = Some(resolved.clone());
+    }
+    resolved
 }
 
 /// 模块级等宽字体缓存，保证无 `&App` 上下文的纯视觉原语（如全局 3D 实体键帽）也能 0 开销使用同一等宽字族
@@ -1102,7 +1129,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
 
         theme.font_family = ui_font;
         theme.mono_font_family = mono_font;
-        theme.font_size = px(13.0);
+        theme.font_size = px(crate::typography::TYPE_BODY);
         theme.mono_font_size = px(12.0);
         theme.radius = px(7.0);
         theme.radius_lg = px(10.0);

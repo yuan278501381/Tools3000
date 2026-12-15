@@ -20,6 +20,7 @@ mod host_router;
 mod ipc_errors;
 mod memory_governor;
 mod theme_bridge;
+mod typography;
 mod ui_primitives;
 mod views;
 mod window_shell;
@@ -41,9 +42,9 @@ use crate::memory_governor::{
     REMINDER_IDLE_DESTROY_SECS,
 };
 use crate::theme_bridge::{
-    apply_gpui_theme, current_surface_material, detect_system_dark_mode, normalize_accent_id,
-    read_bundled_font_bytes, register_bundled_font_bytes, set_current_surface_material,
-    SurfaceMaterial,
+    apply_gpui_theme, current_surface_material, detect_system_dark_mode,
+    has_preferred_cjk_font_installed, normalize_accent_id, read_bundled_font_bytes,
+    register_bundled_font_bytes, set_current_surface_material, SurfaceMaterial,
 };
 use crate::views::quicklook::{QuickLookAppView, QUICKLOOK_WINDOW_TITLE};
 use crate::views::search_view::SearchAppView;
@@ -280,6 +281,7 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConf
     for h in handles_to_destroy {
         destroy_window_handle_safely(h, cx);
     }
+    SettingsAppView::clear_all_settings_static_caches();
     let _ = trim_own_working_set(true, cfg.is_hdd);
 }
 
@@ -1183,17 +1185,20 @@ fn main() {
             }
             apply_gpui_theme(initial_dark, &initial_accent, None, cx);
 
-            // 后台线程异步预读内置 1.1MB 思源黑体并微任务注入 DirectWrite，绝不阻塞首窗弹出
-            cx.spawn(async move |cx| {
-                let loaded = cx
-                    .background_executor()
-                    .spawn(async { read_bundled_font_bytes() })
-                    .await;
-                if let Some((_path, bytes)) = loaded {
-                    let _ = cx.update(|cx| register_bundled_font_bytes(cx, bytes));
-                }
-            })
-            .detach();
+            // 方案 B 本地白嫖：若主机已安装思源黑体 / 鸿蒙黑体则 0 磁盘 I/O 直接复用；
+            // 仅在未安装（如干净虚拟机/普通终端机）时后台无阻塞读取内置 1.1MB 思源黑体并热刷新全部窗口字体
+            if !has_preferred_cjk_font_installed(cx) {
+                cx.spawn(async move |cx| {
+                    let loaded = cx
+                        .background_executor()
+                        .spawn(async { read_bundled_font_bytes() })
+                        .await;
+                    if let Some((_path, bytes)) = loaded {
+                        let _ = cx.update(|cx| register_bundled_font_bytes(cx, bytes));
+                    }
+                })
+                .detach();
+            }
 
             let wins = Rc::new(RefCell::new(OpenWindows::default()));
             // 冷启动立即探测主显示器 ICC / ACM / HDR 色彩管线（普通 sRGB 与 ACM/HDR 零开销直通）
@@ -1209,6 +1214,8 @@ fn main() {
                         .unwrap_or(false);
                     if is_settings {
                         save_settings_window_placement(TITLE_SETTINGS);
+                        // 设置窗关闭立即回收进程级缩略图与工作区图标解码缓存，防止关窗后静态位图滞留堆内存
+                        SettingsAppView::clear_all_settings_static_caches();
                     }
                     wins_closed.borrow_mut().clear_closed(closed_id);
                 })

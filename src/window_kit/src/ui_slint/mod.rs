@@ -21,7 +21,7 @@ use crate::core::config::parse_hex_color;
 use crate::core::constants::WM_WK_INTERNAL_SLINT_EVENT;
 use crate::core::geometry::RectI;
 use crate::core::i18n::{UiKey, WindowKitLanguage};
-use crate::core::topology::apply_cross_os_popup_chrome;
+use crate::core::topology::{apply_cross_os_popup_chrome, should_use_win11_hardware_corners};
 use crate::{wk_info, wk_warn};
 use generated::{
     LayoutCardItem, LayoutHubWindow, MonitorCardItem, QuickSwitchRowItem, QuickSwitchWindow,
@@ -46,20 +46,24 @@ use windows::Win32::Graphics::Dwm::{
     DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HBITMAP, HDC,
+    CreateBitmap, CreateDIBSection, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW,
+    MonitorFromRect, SetWindowRgn, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+    HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, GetCursor, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
-    IsWindow, LoadCursorW, PostMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, GWL_EXSTYLE, HCURSOR, HICON, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST,
-    ICONINFO, IDC_SIZEALL, MA_NOACTIVATE, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SM_CXCURSOR,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_HELP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WM_SYSCOMMAND, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    IsIconic, IsWindow, IsZoomed, LoadCursorW, PostMessageW, SetCursor, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HCURSOR, HICON, HTCLIENT,
+    HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IDC_SIZEALL, MA_NOACTIVATE, MNC_CLOSE,
+    NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SM_CXCURSOR, STYLESTRUCT, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_HELP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCPAINT, WM_SETCURSOR, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WS_BORDER, WS_CAPTION,
+    WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_SYSMENU,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -506,6 +510,9 @@ fn ensure_slint_thread() -> bool {
                 .with_winit_event_loop_builder(el_builder)
                 .with_winit_window_attributes_hook(|mut attrs| {
                     use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+                    // 非 Win11 系统（Win10 / Server 2019 / Server 2022 / RDP）禁用 undecorated_shadow，
+                    // 防止 DWM 在无边框浮窗顶部拉出 1px 浅灰/蓝色标题栏伪影线
+                    attrs = attrs.with_undecorated_shadow(should_use_win11_hardware_corners());
                     if let Some(hints) = PENDING_WINDOW_CREATE_HINTS.with(|c| c.get()) {
                         attrs = attrs
                             .with_active(hints.active)
@@ -1027,10 +1034,26 @@ fn upgrade_winit_sizeall_cursor_to_grab(hwnd: HWND) -> bool {
 
 /// 统一 Slint 浮窗 Win32 子类钩子（共享覆盖 QuickSwitch / WorkspaceHub / LayoutHub）：
 /// 1) 彻底拦截 Alt 触发的系统菜单 (SC_KEYMENU) 与菜单字符蜂鸣 (WM_MENUCHAR)，
-///    杜绝双击 Alt 呼出/切换 WorkspaceHub 或按住 Alt 操作 QuickSwitch 时 winit DefWindowProc
-///    进入系统菜单模态循环导致抢焦、失焦自关或交替失效；
-/// 2) 将 winit 0.30 在 Windows 下把 CursorIcon::Grab/Grabbing 回退为 IDC_SIZEALL (四向箭头)
-///    的平台限制无损升格为 DPI 感知高清张开/握紧矢量抓手光标，与 Search/Clipboard 100% 视觉一致！
+/// 纯函数：剥离 winit 默认为 no-frame 顶层窗保留的标题栏/经典边框位（WS_CAPTION | WS_DLGFRAME | WS_BORDER | WS_SYSMENU），
+/// 同时完整保留 WS_THICKFRAME (WS_SIZEBOX) 等尺寸缩放与裁剪位，彻底消灭 Win10/Server 2019/RDP 经典蓝色标题栏条且不损 8 向拖缩！
+#[inline]
+pub(crate) const fn strip_frameless_caption_style(style: u32) -> u32 {
+    style & !(WS_CAPTION.0 | WS_DLGFRAME.0 | WS_BORDER.0 | WS_SYSMENU.0)
+}
+
+/// 纯函数：剥离 winit 默认保留的经典 3D 边框扩展样式位（WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE）
+#[inline]
+pub(crate) const fn strip_frameless_ex_style(ex_style: u32) -> u32 {
+    ex_style & !(WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0 | WS_EX_CLIENTEDGE.0)
+}
+
+/// Slint 顶层无边框窗口 Win32 深度子类化拦截：
+/// 1) 剥离并永久拦截 WM_STYLECHANGING 企图写回的 WS_CAPTION / WS_BORDER / WS_SYSMENU（防 winit apply_diff 复写）；
+/// 2) 拦截 WM_NCCALCSIZE（含 wparam == 0）、WM_NCACTIVATE（强制 lparam = -1 静默更新激活态不画非客户区）
+///    及非 Win11 DWM 态下的 WM_NCPAINT，从根部彻底根治 Windows Server 2019 / Win10 / RDP 偶现蓝色标题栏条；
+/// 3) 拦截 WM_SYSCOMMAND(SC_KEYMENU / SC_CONTEXTHELP) / WM_MENUCHAR / WM_HELP / WM_MOUSEACTIVATE；
+/// 4) 非 Win11 回退圆角 RGN 在 WM_SIZE 拖缩时实时同步刷新，避免缩放裁边；
+/// 5) 将 winit 0.30 的 IDC_SIZEALL (四向箭头) 无损升格为 DPI 感知高清张开/握紧矢量抓手光标！
 unsafe extern "system" fn slint_host_subclass_proc(
     hwnd: HWND,
     msg: u32,
@@ -1040,6 +1063,59 @@ unsafe extern "system" fn slint_host_subclass_proc(
     _ref_data: usize,
 ) -> LRESULT {
     match msg {
+        WM_STYLECHANGING => {
+            if lparam.0 != 0 {
+                let ss = &mut *(lparam.0 as *mut STYLESTRUCT);
+                if wparam.0 as i32 == GWL_STYLE.0 {
+                    ss.styleNew = strip_frameless_caption_style(ss.styleNew);
+                } else if wparam.0 as i32 == GWL_EXSTYLE.0 {
+                    ss.styleNew = strip_frameless_ex_style(ss.styleNew);
+                }
+            }
+        }
+        WM_NCCALCSIZE => {
+            if wparam.0 != 0 && lparam.0 != 0 && IsZoomed(hwnd).as_bool() {
+                let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                let hmon = MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                    params.rgrc[0] = mi.rcWork;
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_NCACTIVATE => {
+            if !IsIconic(hwnd).as_bool() {
+                // lparam = -1：仍让 winit 正常处理焦点状态变化（保持失焦自关），但严格禁止 DefWindowProc 绘制任何非客户区蓝条！
+                return DefSubclassProc(hwnd, msg, wparam, LPARAM(-1));
+            }
+        }
+        WM_NCPAINT => {
+            if !should_use_win11_hardware_corners() {
+                return LRESULT(0);
+            }
+        }
+        WM_SIZE => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if !should_use_win11_hardware_corners() && !IsIconic(hwnd).as_bool() {
+                if IsZoomed(hwnd).as_bool() {
+                    let _ = SetWindowRgn(hwnd, None, false);
+                } else {
+                    let w = (lparam.0 & 0xFFFF) as i32;
+                    let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+                    if w > 0 && h > 0 {
+                        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, 16, 16);
+                        if !rgn.is_invalid() {
+                            let _ = SetWindowRgn(hwnd, rgn, false);
+                        }
+                    }
+                }
+            }
+            return res;
+        }
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 as u32) & 0xFFF0;
             if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
@@ -1282,8 +1358,19 @@ fn apply_slint_win32_chrome(
     let Some(hwnd) = extract_win32_hwnd(win) else {
         return;
     };
+    // 必须先挂载子类（无论是否 no_activate！），确保后续 SetWindowLongPtrW / SetWindowPos 触发的
+    // WM_STYLECHANGING / WM_NCCALCSIZE / WM_NCACTIVATE / WM_NCPAINT 全程受零蓝条护栏保护
+    ensure_slint_host_subclass(hwnd);
     unsafe {
-        let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let cur_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let clean_style = strip_frameless_caption_style(cur_style);
+        let style_changed = clean_style != cur_style;
+        if style_changed {
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style as isize);
+        }
+
+        let cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut ex = strip_frameless_ex_style(cur_ex);
         if tool_window {
             ex |= WS_EX_TOOLWINDOW.0;
         }
@@ -1295,7 +1382,23 @@ fn apply_slint_win32_chrome(
         if topmost {
             ex |= WS_EX_TOPMOST.0;
         }
-        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+        let ex_changed = ex != cur_ex;
+        if ex_changed {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+        }
+
+        if style_changed || ex_changed {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND(std::ptr::null_mut()),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+
         let sz = win.size();
         apply_cross_os_popup_chrome(
             hwnd,
@@ -1308,9 +1411,6 @@ fn apply_slint_win32_chrome(
             let flags = SWP_NOMOVE | SWP_NOSIZE | if no_activate { SWP_NOACTIVATE } else { windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0) };
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
         }
-    }
-    if !no_activate {
-        ensure_slint_host_subclass(hwnd);
     }
 }
 
@@ -3063,5 +3163,48 @@ mod tests {
             );
         }
         assert_eq!(PENDING_WINDOW_CREATE_HINTS.with(|c| c.get()), None);
+    }
+
+    #[test]
+    fn frameless_style_sanitizer_strips_caption_while_preserving_8way_resize() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+            WS_VISIBLE,
+        };
+        let winit_default = WS_CAPTION.0
+            | WS_BORDER.0
+            | WS_DLGFRAME.0
+            | WS_SYSMENU.0
+            | WS_THICKFRAME.0
+            | WS_CLIPSIBLINGS.0
+            | WS_CLIPCHILDREN.0
+            | WS_MAXIMIZEBOX.0
+            | WS_MINIMIZEBOX.0
+            | WS_VISIBLE.0;
+        let clean = strip_frameless_caption_style(winit_default);
+        // 彻底剔除触发 Server 2019 / Win10 蓝条的标题栏与经典边框位
+        assert_eq!(clean & WS_CAPTION.0, 0);
+        assert_eq!(clean & WS_DLGFRAME.0, 0);
+        assert_eq!(clean & WS_BORDER.0, 0);
+        assert_eq!(clean & WS_SYSMENU.0, 0);
+        // 100% 保留 8 向自由拖缩与裁剪位
+        assert_ne!(clean & WS_THICKFRAME.0, 0);
+        assert_ne!(clean & WS_CLIPSIBLINGS.0, 0);
+        assert_ne!(clean & WS_CLIPCHILDREN.0, 0);
+        assert_ne!(clean & WS_VISIBLE.0, 0);
+
+        let winit_ex = WS_EX_WINDOWEDGE.0
+            | WS_EX_DLGMODALFRAME.0
+            | WS_EX_CLIENTEDGE.0
+            | WS_EX_TOOLWINDOW.0
+            | WS_EX_TOPMOST.0
+            | WS_EX_NOACTIVATE.0;
+        let clean_ex = strip_frameless_ex_style(winit_ex);
+        assert_eq!(clean_ex & WS_EX_WINDOWEDGE.0, 0);
+        assert_eq!(clean_ex & WS_EX_DLGMODALFRAME.0, 0);
+        assert_eq!(clean_ex & WS_EX_CLIENTEDGE.0, 0);
+        assert_ne!(clean_ex & WS_EX_TOOLWINDOW.0, 0);
+        assert_ne!(clean_ex & WS_EX_TOPMOST.0, 0);
+        assert_ne!(clean_ex & WS_EX_NOACTIVATE.0, 0);
     }
 }

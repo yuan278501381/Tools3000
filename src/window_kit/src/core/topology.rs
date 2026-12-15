@@ -981,7 +981,13 @@ pub fn audit_monitor_desktop_bindings<'a>(
     summary
 }
 
-/// 跨 Win10 / Server 2019+ / Win11 硬件/RGN 通用圆角双保险（用于 WS_POPUP 无标题栏工具浮窗）
+/// 统一判定当前会话是否具备 Win11 本地桌面 DWM 硬件圆角能力（SSOT：供圆角与非客户区策略共享）
+#[inline]
+pub fn should_use_win11_hardware_corners() -> bool {
+    windows_build_info().supports_win11_dwm_corners() && !is_remote_desktop_session()
+}
+
+/// 跨 Win10 / Server 2019+ / Win11 硬件/RGN 通用圆角双保险（用于无标题栏工具浮窗）
 pub fn apply_cross_os_popup_chrome(
     hwnd: HWND,
     dark_mode: bool,
@@ -1006,7 +1012,7 @@ pub fn apply_cross_os_popup_chrome(
             );
         }
 
-        if os.supports_win11_dwm_corners() && !is_remote_desktop_session() {
+        if should_use_win11_hardware_corners() {
             let pref = DWMWCP_ROUND;
             let hr = DwmSetWindowAttribute(
                 hwnd,
@@ -1015,17 +1021,21 @@ pub fn apply_cross_os_popup_chrome(
                 size_of::<u32>() as u32,
             );
             if hr.is_ok() {
-                // Win11 原生硬件圆角成功时不叠加 GDI RGN（避免锯齿）
+                // Win11 原生硬件圆角成功时不叠加 GDI RGN（避免锯齿与 DWM 降级）
                 let _ = SetWindowRgn(hwnd, None, false);
                 return;
             }
         }
 
-        // Win10 / Server 2019 / Server 2022 / RDP 自动回退平滑圆角 RGN
-        if width > 0 && height > 0 && radius_px > 0 {
-            let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius_px * 2, radius_px * 2);
-            if !rgn.is_invalid() {
-                let _ = SetWindowRgn(hwnd, rgn, false);
+        // Win10 / Server 2019 / Server 2022 / RDP 自动回退平滑圆角 RGN（最大化 radius_px == 0 时清除 RGN）
+        if width > 0 && height > 0 {
+            if radius_px > 0 {
+                let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius_px * 2, radius_px * 2);
+                if !rgn.is_invalid() {
+                    let _ = SetWindowRgn(hwnd, rgn, false);
+                }
+            } else {
+                let _ = SetWindowRgn(hwnd, None, false);
             }
         }
     }

@@ -977,7 +977,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(14.0))
+                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(trend_title),
@@ -996,14 +996,14 @@ impl SettingsAppView {
                                             .child(
                                                 div()
                                                     .font_family(mono.clone())
-                                                    .text_size(px(11.8))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.accent_text)
                                                     .child(hpt.tooltip_title.clone()),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.8))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
                                                     .child(format!(
@@ -1015,7 +1015,7 @@ impl SettingsAppView {
                                             .into_any_element()
                                     } else {
                                         div()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(format!(
@@ -1056,7 +1056,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(14.0))
+                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child("Top 10 高频按键排行"),
@@ -1064,7 +1064,7 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(format!(
@@ -1079,7 +1079,7 @@ impl SettingsAppView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(12.2))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child("暂无按键频次明细")
                                     .into_any_element()
@@ -1161,7 +1161,7 @@ impl SettingsAppView {
                                                     div()
                                                         .w(px(24.0))
                                                         .font_family(mono.clone())
-                                                        .text_size(px(11.8))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(if is_top3 {
                                                             FontWeight::BOLD
                                                         } else {
@@ -1210,7 +1210,7 @@ impl SettingsAppView {
                                                         .child(
                                                             div()
                                                                 .font_family(mono.clone())
-                                                                .text_size(px(12.0))
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(pal.text_primary)
                                                                 .child(format_thousands(*cnt)),
@@ -1218,7 +1218,7 @@ impl SettingsAppView {
                                                         .child(
                                                             div()
                                                                 .font_family(mono.clone())
-                                                                .text_size(px(11.2))
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_muted)
                                                                 .child(format!("{share_pct:.1}%")),
@@ -1510,7 +1510,7 @@ impl SettingsAppView {
                             col.child(
                                 div()
                                     .font_family(mono.clone())
-                                    .text_size(px(9.0))
+                                    .text_size(px(crate::typography::TYPE_HARDWARE_SILKSCREEN))
                                     .line_height(px(10.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(vis.sub_fg)
@@ -1613,7 +1613,7 @@ impl SettingsAppView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(14.2))
+                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(format!("物理机械键盘热力图 · {layout_subtitle}")),
@@ -1674,7 +1674,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.8))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(if active {
                                                         FontWeight::SEMIBOLD
                                                     } else {
@@ -1874,7 +1874,7 @@ impl SettingsAppView {
                                             .child(
                                                 div()
                                                     .font_family(mono.clone())
-                                                    .text_size(px(8.5))
+                                                    .text_size(px(crate::typography::TYPE_HARDWARE_SILKSCREEN))
                                                     .line_height(px(9.5))
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(if on {
@@ -1970,7 +1970,7 @@ impl SettingsAppView {
                         h_flex()
                             .gap(px(6.0))
                             .items_center()
-                            .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("低频"))
+                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child("低频"))
                             .child(
                                 h_flex()
                                     .gap(px(3.0))
@@ -1985,7 +1985,7 @@ impl SettingsAppView {
                                             .border_color(pal.border_hairline)
                                     })),
                             )
-                            .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("高频峰值")),
+                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child("高频峰值")),
                     )
                     .child(if let Some((lbl, full_name, cnt, rank)) = selected_key_info {
                         let pct = if total_vk_hits > 0 {
@@ -2010,7 +2010,7 @@ impl SettingsAppView {
                             .child(render_mini_pbt_badge(lbl, true, pal))
                             .child(
                                 div()
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(format!(
@@ -2026,7 +2026,7 @@ impl SettingsAppView {
                                     .rounded(px(4.0))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(pal.wash_strong))
-                                    .text_size(px(11.5))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.stats_selected_vk = None;
@@ -2059,7 +2059,7 @@ impl SettingsAppView {
                             .child(render_mini_pbt_badge(lbl, false, pal))
                             .child(
                                 div()
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .child(format!(
@@ -2070,7 +2070,7 @@ impl SettingsAppView {
                             .into_any_element()
                     } else {
                         div()
-                            .text_size(px(11.8))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
                             .child("当前周期暂无按键记录，点击或悬停任意键帽查看详情")
                             .into_any_element()
@@ -2092,7 +2092,7 @@ impl SettingsAppView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.2))
+                .text_size(px(crate::typography::TYPE_CAPTION))
                 .text_color(pal.text_muted)
                 .child("暂无历史趋势样本，日常使用后将自动按日汇总")
                 .into_any_element();
@@ -2357,7 +2357,7 @@ impl SettingsAppView {
                             .children(y_ticks.into_iter().map(|val| {
                                 div()
                                     .font_family(mono.clone())
-                                    .text_size(px(11.2))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(format_compact_axis(val))
@@ -2425,7 +2425,7 @@ impl SettingsAppView {
                                                             hex_alpha(0xD97706, if pal.dark { 0x60 } else { 0x3A })
                                                         })
                                                         .font_family(mono.clone())
-                                                        .text_size(px(11.0))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(if is_hov {
                                                             pal.accent_text
@@ -2453,7 +2453,7 @@ impl SettingsAppView {
                             .flex_1()
                             .text_center()
                             .font_family(mono.clone())
-                            .text_size(px(11.5))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(if is_active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                             .text_color(if is_active { pal.text_primary } else { pal.text_muted })
                             .child(if show_label {
@@ -2561,7 +2561,7 @@ fn render_kpi_card(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.2))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(label),
@@ -2584,7 +2584,7 @@ fn render_kpi_card(
         .child(
             div()
                 .font_family(mono)
-                .text_size(px(22.0))
+                .text_size(px(crate::typography::TYPE_DISPLAY))
                 .line_height(px(26.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(if accent_value { pal.accent_text } else { pal.text_primary })
@@ -2595,7 +2595,7 @@ fn render_kpi_card(
                 .gap(px(4.5))
                 .child(
                     div()
-                        .text_size(px(11.8))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)
                         .truncate()
@@ -2645,7 +2645,7 @@ fn render_mini_pbt_badge(label: &str, active: bool, pal: GpuiPalette) -> impl In
         .items_center()
         .justify_center()
         .font_family(mono)
-        .text_size(px(11.5))
+        .text_size(px(crate::typography::TYPE_CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
         .child(label.to_string())

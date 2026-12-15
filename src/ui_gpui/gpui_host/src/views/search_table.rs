@@ -2173,7 +2173,7 @@ impl SearchAppView {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.0))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
                         .child(d.col.label_zh()),
@@ -2663,7 +2663,7 @@ impl SearchAppView {
                                         .bg(bbg)
                                         .border_1()
                                         .border_color(bbd)
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(bfg)
                                         .child(tag),
@@ -2676,7 +2676,7 @@ impl SearchAppView {
                                         .px(px(5.0))
                                         .rounded(px(4.0))
                                         .bg(pal.accent_soft)
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent_text)
                                         .child(format!("×{}", hit.run_count)),
@@ -2706,7 +2706,7 @@ impl SearchAppView {
                         let dir_inner = div()
                             .w_full()
                             .min_w_0()
-                            .text_size(px(12.5))
+                            .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if empty_dir {
                                 dash_color
@@ -2781,7 +2781,7 @@ impl SearchAppView {
                                     .rounded(px(99.0))
                                     .bg(pal.accent_soft)
                                     .font_family(mono_font.clone())
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.accent_text)
                                     .child(count_txt)
@@ -2789,7 +2789,7 @@ impl SearchAppView {
                             } else {
                                 div()
                                     .font_family(mono_font.clone())
-                                    .text_size(px(12.2))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(dash_color)
                                     .child("—")
@@ -2968,7 +2968,7 @@ impl SearchAppView {
                                     .w_full()
                                     .min_w_0()
                                     .font_family(mono_font.clone())
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_primary)
                                     .truncate()
@@ -2984,7 +2984,7 @@ impl SearchAppView {
                                         .rounded(px(4.0))
                                         .bg(pal.accent_soft)
                                         .font_family(mono_font.clone())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent_text)
                                         .child(format!("L{}", snip.line_number)),
@@ -3000,7 +3000,7 @@ impl SearchAppView {
                                     r.child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(format!("+{extra_cnt}")),
                                     )
@@ -3077,7 +3077,7 @@ impl SearchAppView {
                                     .rounded(px(4.0))
                                     .bg(pal.accent_soft)
                                     .font_family(mono_font.clone())
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.accent_text)
                                     .cursor_pointer()
@@ -3100,7 +3100,7 @@ impl SearchAppView {
                                     .flex_1()
                                     .min_w_0()
                                     .font_family(mono_font.clone())
-                                    .text_size(px(12.2))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_primary)
                                     .truncate()
@@ -3339,7 +3339,7 @@ impl SearchAppView {
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(if is_sorted {
                                                 pal.accent_text
@@ -4142,7 +4142,7 @@ impl SearchAppView {
                         .flex()
                         .items_center()
                         .font_family(mono_font.clone())
-                        .text_size(px(11.8))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
                         .child(format!(
@@ -4230,7 +4230,7 @@ impl SearchAppView {
                                     .justify_between()
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
                                             .child("选择与管理列"),
@@ -4238,14 +4238,14 @@ impl SearchAppView {
                                     .child(
                                         div()
                                             .font_family(cached_mono_font_family())
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(format!("已显 {visible_count} 列")),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child("拖拽表头可自由调序 · 双击分隔线拟合列宽"),
                             ),
@@ -4275,7 +4275,7 @@ impl SearchAppView {
                                     .child(lucide_svg("maximize-2", 12.5).text_color(pal.text_secondary))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_primary)
                                             .truncate()
@@ -4304,7 +4304,7 @@ impl SearchAppView {
                                         .child(lucide_svg("eye-off", 12.5).text_color(pal.text_secondary))
                                         .child(
                                             div()
-                                                .text_size(px(12.0))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
                                                 .truncate()
@@ -4382,7 +4382,7 @@ impl SearchAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if required {
                                                 pal.text_muted
@@ -4399,7 +4399,7 @@ impl SearchAppView {
                                         .px(px(5.0))
                                         .rounded(px(R_CHIP))
                                         .bg(pal.control_track)
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child("必选"),
                                 )
@@ -4412,7 +4412,7 @@ impl SearchAppView {
                                 div()
                                     .px(px(9.0))
                                     .py(px(2.0))
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child("最近使用的扩展列"),
                             )
@@ -4446,7 +4446,7 @@ impl SearchAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_primary)
                                             .truncate()
                                             .child(label),
@@ -4472,7 +4472,7 @@ impl SearchAppView {
                             .child(lucide_svg("plus", 13.0).text_color(pal.accent_text))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.accent_text)
                                     .child("添加属性列（48+ 媒体/EXIF/哈希）…"),
@@ -4495,7 +4495,7 @@ impl SearchAppView {
                             .child(lucide_svg("columns-3", 13.0).text_color(pal.text_secondary))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_primary)
                                     .child("管理表格列与顺序…"),
@@ -4519,7 +4519,7 @@ impl SearchAppView {
                             .child(lucide_svg("sliders-horizontal", 12.5).text_color(pal.text_secondary))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_primary)
                                     .child("自动调整所有列宽（自适应）"),
@@ -4542,7 +4542,7 @@ impl SearchAppView {
                             .child(lucide_svg("rotate-ccw", 12.5).text_color(pal.text_secondary))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_primary)
                                     .child("恢复默认 7 列与顺序"),

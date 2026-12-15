@@ -205,7 +205,7 @@ impl Render for TodoReminderView {
                                     .child(tools3000_brand_logo(16.0))
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child("待办提醒"),
@@ -224,7 +224,7 @@ impl Render for TodoReminderView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.0))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.accent_text)
                                                     .child(time_label),
@@ -256,7 +256,7 @@ impl Render for TodoReminderView {
                             .justify_center()
                             .child(
                                 div()
-                                    .text_size(px(14.5))
+                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .truncate()
@@ -281,7 +281,7 @@ impl Render for TodoReminderView {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(11.5))
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_secondary)
                                                                 .child(format!(
                                                                     "截止 {}",
@@ -301,7 +301,7 @@ impl Render for TodoReminderView {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(11.5))
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_secondary)
                                                                 .child(format!(
                                                                     "跟进人: {}",

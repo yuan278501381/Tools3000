@@ -932,7 +932,7 @@ where
                                 .child(
                                     div()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_muted)
                                         .child(lang_label),
@@ -953,7 +953,7 @@ where
                                         .child(lucide_svg("copy", 11.5).text_color(pal.text_secondary))
                                         .child(
                                             div()
-                                                .text_size(px(11.8))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .child("复制代码"),
@@ -1004,7 +1004,7 @@ where
                                         .min_w_0()
                                         .px(px(10.0))
                                         .py(px(7.0))
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .child(h.clone())
@@ -1026,7 +1026,7 @@ where
                                         .min_w_0()
                                         .px(px(10.0))
                                         .py(px(6.5))
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
                                         .child(row.get(ci).cloned().unwrap_or_default())
                                 }))
@@ -1072,7 +1072,7 @@ where
                 .border_color(pal.border_hairline)
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_secondary)
                         .child(format!("文档内嵌图像 ({} 张)", embedded_images.len())),

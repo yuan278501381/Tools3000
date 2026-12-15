@@ -1867,7 +1867,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
             if (!gpui.isConnected()) return;
             auto& cfg = tools3000::core::ConfigManager::instance();
-            const std::string policy = cfg.get<std::string>("/general/gpuiMemoryPolicy", "warm_standby");
+            const std::string policy = cfg.get<std::string>("/general/gpuiMemoryPolicy", "auto_exit");
             const bool keepSearch = cfg.get<bool>("/search/keepWindowResident", false);
             bool isHdd = false;
             try {

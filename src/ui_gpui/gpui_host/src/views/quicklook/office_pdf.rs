@@ -79,7 +79,7 @@ where
                             .on_click(move |_, _, cx| cb(i, cx))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                     .text_color(if active { pal.accent_text } else { pal.text_secondary })
                                     .child(sh.name.clone()),
@@ -89,7 +89,7 @@ where
                         r.child(
                             div()
                                 .ml(px(6.0))
-                                .text_size(px(11.8))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(format!("共 {total_sheet_count} 个工作表")),
                         )
@@ -163,7 +163,7 @@ where
                                         .border_r_1()
                                         .border_color(pal.border_hairline)
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_muted)
                                         .child("#"),
@@ -183,7 +183,7 @@ where
                                         .items_center()
                                         .border_r_1()
                                         .border_color(pal.border_hairline)
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -215,7 +215,7 @@ where
                                         .border_r_1()
                                         .border_color(pal.border_hairline)
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child(format!("{}", orig_ri + 1)),
                                 )
@@ -240,7 +240,7 @@ where
                                                 cb(copy_v.clone(), cx);
                                             }
                                         })
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -251,7 +251,7 @@ where
                             col.child(
                                 div()
                                     .p(px(12.0))
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(format!(
                                         "当前已渲染前 260 行（匹配 {total_matched} 行），按 Enter 使用 Excel/WPS 打开完整表格"
@@ -266,7 +266,7 @@ where
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(px(crate::typography::TYPE_BODY))
                 .text_color(pal.text_muted)
                 .child("工作簿暂无可预览的单元格数据")
                 .into_any_element()
@@ -330,7 +330,7 @@ where
                                 .child(
                                     div()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if active { pal.accent_text } else { pal.text_muted })
                                         .child(format!("#{:02}", sl.slide_number)),
@@ -341,7 +341,7 @@ where
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .truncate()
@@ -382,7 +382,7 @@ where
                                             .pb(px(10.0))
                                             .border_b_1()
                                             .border_color(pal.border_hairline)
-                                            .text_size(px(20.0))
+                                            .text_size(px(crate::typography::TYPE_DISPLAY))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(pal.text_primary)
                                             .child(slide.title.clone()),
@@ -404,7 +404,7 @@ where
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_size(px(13.5))
+                                                .text_size(px(crate::typography::TYPE_BODY))
                                                 .line_height(px(22.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
@@ -434,7 +434,7 @@ where
                                                         .min_w_0()
                                                         .px(px(8.0))
                                                         .py(px(6.0))
-                                                        .text_size(px(12.0))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(if ri == 0 {
                                                             FontWeight::SEMIBOLD
                                                         } else {
@@ -476,14 +476,14 @@ where
                                     .border_color(pal.border_hairline)
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
                                             .child("演讲者备注"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.2))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .line_height(px(20.0))
                                             .text_color(pal.text_primary)
                                             .child(slide.notes.clone()),
@@ -497,7 +497,7 @@ where
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(13.0))
+                        .text_size(px(crate::typography::TYPE_BODY))
                         .text_color(pal.text_muted)
                         .child("该演示文稿为空")
                         .into_any_element()
@@ -542,13 +542,13 @@ where
                                             }
                                         })
                                         .child(lucide_svg("chevron-left", 13.0).text_color(pal.text_primary))
-                                        .child(div().text_size(px(12.0)).text_color(pal.text_primary).child("上一页")),
+                                        .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("上一页")),
                                 )
                                 .child(
                                     div()
                                         .px(px(8.0))
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_secondary)
                                         .child(format!("{} / {}", (active_slide + 1).min(total), pres.total_slide_count.max(total))),
@@ -571,7 +571,7 @@ where
                                                 next_cb(active_slide + 1, cx);
                                             }
                                         })
-                                        .child(div().text_size(px(12.0)).text_color(pal.text_primary).child("下一页"))
+                                        .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("下一页"))
                                         .child(lucide_svg("chevron-right", 13.0).text_color(pal.text_primary)),
                                 ),
                         )
@@ -596,7 +596,7 @@ where
                                     }))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if show_notes { pal.accent_text } else { pal.text_secondary })
                                             .child("演讲者备注"),
@@ -644,14 +644,14 @@ where
             )
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(px(crate::typography::TYPE_SUBHEAD))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.text_primary)
                     .child("此 PDF 文档已启用密码加密保护"),
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(crate::typography::TYPE_BODY))
                     .text_color(pal.text_secondary)
                     .child("请使用系统默认 PDF 阅读器输入密码查看"),
             )
@@ -669,7 +669,7 @@ where
                     .child(lucide_svg("external-link", 13.5).text_color(gpui_kit::white()))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(gpui_kit::white())
                             .child("使用外部阅读器打开"),
@@ -718,7 +718,7 @@ where
                                 .border_color(pal.border_subtle)
                                 .hover(|s| s.bg(pal.wash_strong))
                                 .on_click(move |_, _, cx| first_cb(0, cx))
-                                .child(div().text_size(px(11.8)).text_color(pal.text_secondary).child("首页")),
+                                .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child("首页")),
                         )
                         .child(
                             h_flex()
@@ -739,13 +739,13 @@ where
                                     }
                                 })
                                 .child(lucide_svg("chevron-left", 12.5).text_color(pal.text_primary))
-                                .child(div().text_size(px(12.0)).text_color(pal.text_primary).child("上一页")),
+                                .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("上一页")),
                         )
                         .child(
                             div()
                                 .px(px(10.0))
                                 .font_family(cached_mono_font_family())
-                                .text_size(px(12.0))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.accent_text)
                                 .child(format!("第 {} / {} 页", cur_idx + 1, safe_total)),
@@ -768,7 +768,7 @@ where
                                         next_cb(cur_idx + 1, cx);
                                     }
                                 })
-                                .child(div().text_size(px(12.0)).text_color(pal.text_primary).child("下一页"))
+                                .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("下一页"))
                                 .child(lucide_svg("chevron-right", 12.5).text_color(pal.text_primary)),
                         )
                         .child(
@@ -784,12 +784,12 @@ where
                                 .border_color(pal.border_subtle)
                                 .hover(|s| s.bg(pal.wash_strong))
                                 .on_click(move |_, _, cx| last_cb(safe_total.saturating_sub(1), cx))
-                                .child(div().text_size(px(11.8)).text_color(pal.text_secondary).child("末页")),
+                                .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child("末页")),
                         ),
                 )
                 .child(
                     div()
-                        .text_size(px(11.8))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .text_color(pal.text_muted)
                         .child("WinRT 原生矢量渲染 · 支持全页按需加载与 PageUp/PageDown 翻页"),
                 ),
@@ -822,7 +822,7 @@ where
                         .child(
                             div()
                                 .font_family(cached_mono_font_family())
-                                .text_size(px(11.8))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(format!(
                                     "Page {} / {} · {:.0}%",
@@ -846,7 +846,7 @@ where
                         .child(lucide_svg("loader-circle", 24.0).text_color(pal.accent_text))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(crate::typography::TYPE_BODY))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_secondary)
                                 .child(format!("正在按需高清渲染第 {} 页…", cur_idx + 1)),
@@ -855,7 +855,7 @@ where
                 } else {
                     div()
                         .p(px(24.0))
-                        .text_size(px(13.0))
+                        .text_size(px(crate::typography::TYPE_BODY))
                         .text_color(pal.text_muted)
                         .child("该 PDF 页暂无法光栅化，请按 Enter 使用系统默认阅读器查看")
                         .into_any_element()

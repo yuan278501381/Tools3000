@@ -8514,7 +8514,7 @@ impl SearchAppView {
                                             .items_center()
                                             .child(
                                                 div()
-                                                    .text_size(px(12.0))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .truncate()
@@ -8528,7 +8528,7 @@ impl SearchAppView {
                                                     .bg(pal.control_track)
                                                     .border_1()
                                                     .border_color(pal.border_hairline)
-                                                    .text_size(px(11.0))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child(kind_label),
@@ -8536,7 +8536,7 @@ impl SearchAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(18.0))
+                                            .text_size(px(crate::typography::TYPE_DISPLAY))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(pal.text_primary)
                                             .child(format!("= {}", calc.display_value)),
@@ -8598,14 +8598,14 @@ impl SearchAppView {
                                 }))
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_muted)
                                         .child(tag),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .child(val),
@@ -8684,7 +8684,7 @@ impl SearchAppView {
                                                 .py(px(1.0))
                                                 .rounded(px(R_CHIP))
                                                 .bg(pal.control_track)
-                                                .text_size(px(11.0))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .child(item.group),
@@ -8693,7 +8693,7 @@ impl SearchAppView {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_size(px(12.0))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .truncate()
@@ -8704,7 +8704,7 @@ impl SearchAppView {
                                     div()
                                         .w_full()
                                         .min_w_0()
-                                        .text_size(px(11.5))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .truncate()
                                         .child(item.desc),
@@ -8770,7 +8770,7 @@ impl SearchAppView {
                                     .child(lucide_svg("sparkles", 14.5).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(13.2))
+                                            .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .truncate()
@@ -8819,7 +8819,7 @@ impl SearchAppView {
                                     } else {
                                         pal.border_hairline
                                     })
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(if active {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -8923,7 +8923,7 @@ impl SearchAppView {
                                     .child(lucide_svg("history", 14.0).text_color(pal.text_secondary))
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .truncate()
@@ -8969,7 +8969,7 @@ impl SearchAppView {
                     .child(if filtered.is_empty() {
                         div()
                             .py(px(10.0))
-                            .text_size(px(12.0))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
                             .child("暂无匹配的搜索历史，输入关键词停留 1.3 秒或回车执行后自动沉淀")
                             .into_any_element()
@@ -9021,7 +9021,7 @@ impl SearchAppView {
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_size(px(12.0))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(if is_act {
                                                         pal.accent_text
@@ -9037,7 +9037,7 @@ impl SearchAppView {
                                                         .px(px(4.5))
                                                         .rounded(px(R_CHIP))
                                                         .bg(pal.control_track)
-                                                        .text_size(px(11.8))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .text_color(pal.text_muted)
                                                         .child(format!("×{}", h.search_count)),
                                                 )
@@ -9124,7 +9124,7 @@ impl SearchAppView {
                                         .child(lucide_svg("star", 13.5).text_color(pal.accent_text))
                                         .child(
                                             div()
-                                                .text_size(px(12.5))
+                                                .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .child("固定常用搜索"),
@@ -9132,7 +9132,7 @@ impl SearchAppView {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child("输入关键词后点顶栏星标即可固定"),
                                 ),
@@ -9150,7 +9150,7 @@ impl SearchAppView {
                                 .child(lucide_svg("bookmark", 14.0).text_color(pal.text_muted))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
                                         .child("暂无固定搜索卡片 — 可将高频项目目录、扩展名或全文查询一键固定在此，秒级还原"),
                                 )
@@ -9211,7 +9211,7 @@ impl SearchAppView {
                                                     .gap(px(2.0))
                                                     .child(
                                                         div()
-                                                            .text_size(px(12.5))
+                                                            .text_size(px(crate::typography::TYPE_BODY))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
                                                             .truncate()
@@ -9219,7 +9219,7 @@ impl SearchAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.8))
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .text_color(pal.text_muted)
                                                             .truncate()
                                                             .child(if sub_meta.is_empty() {
@@ -9279,7 +9279,7 @@ impl SearchAppView {
                                         .child(lucide_svg("history", 13.5).text_color(pal.text_secondary))
                                         .child(
                                             div()
-                                                .text_size(px(12.5))
+                                                .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .child("最近搜索历史"),
@@ -9294,7 +9294,7 @@ impl SearchAppView {
                                             .rounded(px(R_CHIP))
                                             .cursor_pointer()
                                             .hover(|s| s.bg(pal.wash_strong))
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.clear_all_history(cx);
@@ -9305,7 +9305,7 @@ impl SearchAppView {
                         )
                         .child(if self.search_history.is_empty() {
                             div()
-                                .text_size(px(12.0))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child("暂无历史记录 · 键入关键词停顿 1.3s 或回车打开结果将自动记入")
                                 .into_any_element()
@@ -9335,7 +9335,7 @@ impl SearchAppView {
                                         .child(lucide_svg("clock", 12.0).text_color(pal.text_muted))
                                         .child(
                                             div()
-                                                .text_size(px(12.0))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
                                                 .child(h.search.clone()),
@@ -9346,7 +9346,7 @@ impl SearchAppView {
                                                     .px(px(4.5))
                                                     .rounded(px(R_CHIP))
                                                     .bg(pal.control_track)
-                                                    .text_size(px(11.8))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(format!("×{}", h.search_count)),
@@ -9391,7 +9391,7 @@ impl SearchAppView {
                                     .child(lucide_svg("zap", 13.5).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child("快捷检索示例"),
@@ -9399,7 +9399,7 @@ impl SearchAppView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .truncate()
                                     .child(ready_subtitle),
@@ -9428,14 +9428,14 @@ impl SearchAppView {
                                     }))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.accent_text)
                                             .child(*ex),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(*desc),
                                     )
@@ -9473,7 +9473,7 @@ impl SearchAppView {
                                     .child(lucide_svg("star", 11.5).text_color(pal.text_muted))
                                     .child(
                                         div()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_secondary)
                                             .child("固定搜索"),
                                     ),
@@ -9503,7 +9503,7 @@ impl SearchAppView {
                                     .child(lucide_svg("history", 11.5).text_color(pal.text_muted))
                                     .child(
                                         div()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_secondary)
                                             .child("搜索历史"),
                                     ),
@@ -9530,7 +9530,7 @@ impl SearchAppView {
                                 .child(lucide_svg("sliders-horizontal", 11.0).text_color(pal.text_muted))
                                 .child(
                                     div()
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child("自定义首页显示"),
                                 ),
@@ -9596,7 +9596,7 @@ impl SearchAppView {
                         .child(lucide_svg(icon, 13.5).text_color(pal.text_secondary))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .truncate()
@@ -9660,7 +9660,7 @@ impl SearchAppView {
                         div()
                             .px(px(9.0))
                             .py(px(5.0))
-                            .text_size(px(11.8))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted)
                             .truncate()
@@ -9717,7 +9717,7 @@ impl SearchAppView {
                                         .child(lucide_svg("eye", 13.5).text_color(pal.text_secondary))
                                         .child(
                                             div()
-                                                .text_size(px(12.0))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
                                                 .truncate()
@@ -9806,7 +9806,7 @@ impl SearchAppView {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_primary)
                                             .truncate()
@@ -9843,7 +9843,7 @@ impl SearchAppView {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_primary)
                                             .truncate()
@@ -9995,7 +9995,7 @@ impl SearchAppView {
                                     .child(lucide_svg("pencil", 15.0).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(13.5))
+                                            .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child("重命名文件 / 文件夹"),
@@ -10016,7 +10016,7 @@ impl SearchAppView {
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
                             .truncate()
                             .child(format!("所在位置：{}", modal.hit.parent_dir)),
@@ -10101,7 +10101,7 @@ impl SearchAppView {
                                     div()
                                         .w_full()
                                         .text_center()
-                                        .text_size(px(13.5))
+                                        .text_size(px(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -10120,7 +10120,7 @@ impl SearchAppView {
                                                 .bg(pal.control_track)
                                                 .border_1()
                                                 .border_color(pal.border_hairline)
-                                                .text_size(px(11.0))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .child(hit.ext_label.clone()),
@@ -10133,7 +10133,7 @@ impl SearchAppView {
                                                 .bg(pal.surface_elevated)
                                                 .border_1()
                                                 .border_color(pal.border_hairline)
-                                                .text_size(px(11.0))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_secondary)
                                                 .child(cat_zh),
                                         )
@@ -10146,7 +10146,7 @@ impl SearchAppView {
                                                     .bg(pal.accent_soft)
                                                     .border_1()
                                                     .border_color(pal.accent_border)
-                                                    .text_size(px(11.0))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.accent_text)
                                                     .child(format!("打开 {} 次", hit.run_count)),
@@ -10167,7 +10167,7 @@ impl SearchAppView {
                                         .gap(px(4.0))
                                         .child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_muted)
                                                 .child("完整路径"),
@@ -10179,7 +10179,7 @@ impl SearchAppView {
                                                 .bg(pal.surface_elevated)
                                                 .border_1()
                                                 .border_color(pal.border_hairline)
-                                                .text_size(px(11.5))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_secondary)
                                                 .child(render_highlighted_text(
                                                     hit.path.clone(),
@@ -10195,7 +10195,7 @@ impl SearchAppView {
                                             .gap(px(5.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(11.5))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_muted)
                                                     .child(format!(
@@ -10250,7 +10250,7 @@ impl SearchAppView {
                                                                 .py(px(1.0))
                                                                 .rounded(px(R_CHIP))
                                                                 .bg(pal.accent_soft)
-                                                                .text_size(px(10.5))
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(pal.accent_text)
                                                                 .child(format!("L{line_no}")),
@@ -10260,7 +10260,7 @@ impl SearchAppView {
                                                                 .flex_1()
                                                                 .min_w_0()
                                                                 .overflow_hidden()
-                                                                .text_size(px(11.5))
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_primary)
                                                                 .child(render_highlighted_text(
                                                                     snip.line_content.clone(),
@@ -10290,13 +10290,13 @@ impl SearchAppView {
                                                 .gap(px(2.0))
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.0))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .text_color(pal.text_muted)
                                                         .child("体积"),
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.0))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_primary)
                                                         .truncate()
@@ -10320,13 +10320,13 @@ impl SearchAppView {
                                                 .gap(px(2.0))
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.0))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .text_color(pal.text_muted)
                                                         .child("修改时间"),
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.5))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_primary)
                                                         .truncate()
@@ -10347,13 +10347,13 @@ impl SearchAppView {
                                             .items_center()
                                             .child(
                                                 div()
-                                                    .text_size(px(11.0))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
                                                     .child("创建时间"),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.5))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child(hit.created_label.clone()),
@@ -10522,7 +10522,7 @@ impl SearchAppView {
                         .child(
                             div()
                                 .text_center()
-                                .text_size(px(12.0))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child("选中任意检索结果\n即可检视元信息、全文摘录与快捷动作"),
                         ),
@@ -10778,7 +10778,7 @@ impl Render for SearchAppView {
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_size(px(13.0))
+                                        .text_size(px(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .child(SEARCH_WINDOW_TITLE),
@@ -10816,7 +10816,7 @@ impl Render for SearchAppView {
                                                 }))
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.8))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.accent_text)
                                                         .child(ml),
@@ -10932,7 +10932,7 @@ impl Render for SearchAppView {
                                                 pal.border_hairline
                                             })
                                             .hover(|s| s.bg(pal.wash_strong))
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(if self.syntax_help_open {
                                                 pal.text_primary
@@ -11041,7 +11041,7 @@ impl Render for SearchAppView {
                                 .child(div().size(px(6.5)).rounded(px(99.0)).bg(dot_col))
                                 .child(
                                     div()
-                                        .text_size(px(12.2))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent_text)
                                         .child(eng.name),
@@ -11082,7 +11082,7 @@ impl Render for SearchAppView {
                                 .child(
                                     div()
                                         .max_w(px(160.0))
-                                        .text_size(px(12.2))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent_text)
                                         .truncate()
@@ -11146,7 +11146,7 @@ impl Render for SearchAppView {
                                 }))
                                 .child(
                                     div()
-                                        .text_size(px(12.2))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if is_content_chip {
                                             pal.accent_text
@@ -11179,7 +11179,7 @@ impl Render for SearchAppView {
                         )
                     })
                     .child(
-                        div().flex_1().min_w_0().text_size(px(16.0)).child(
+                        div().flex_1().min_w_0().text_size(px(crate::typography::TYPE_TITLE)).child(
                             Input::new(&self.query_input)
                                 .appearance(false)
                                 .large(),
@@ -11272,7 +11272,7 @@ impl Render for SearchAppView {
                                         .when(vp_w >= 580.0, |b| {
                                             b.child(
                                                 div()
-                                                    .text_size(px(11.8))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
                                                     .child(if has_q {
@@ -11323,7 +11323,7 @@ impl Render for SearchAppView {
                                 .bg(pal.control_track)
                                 .border_1()
                                 .border_color(pal.border_hairline)
-                                .text_size(px(11.8))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .child("路径模式"),
@@ -11368,7 +11368,7 @@ impl Render for SearchAppView {
                                 .child(Spinner::new().color(pal.accent))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .child("全盘索引服务正在极速加载，就绪后自动刷新结果…"),
@@ -11404,7 +11404,7 @@ impl Render for SearchAppView {
                             .child(lucide_svg("circle-alert", 14.5).text_color(pal.warning))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_primary)
                                     .child(err),
@@ -11487,7 +11487,7 @@ impl Render for SearchAppView {
                                 .child(
                                     div()
                                         .text_center()
-                                        .text_size(px(13.0))
+                                        .text_size(px(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(empty_title),
@@ -11593,7 +11593,7 @@ impl Render for SearchAppView {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(11.8))
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
                                                                 .child(eng.name),
@@ -11667,7 +11667,7 @@ impl Render for SearchAppView {
                             .child(div().size(px(6.0)).rounded(px(99.0)).bg(status_dot_color))
                             .child(
                                 div()
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .truncate()
@@ -11728,7 +11728,7 @@ impl Render for SearchAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if self.settings.live_refresh_enabled {
                                                 pal.accent_text
@@ -11764,7 +11764,7 @@ impl Render for SearchAppView {
                                         .child(lucide_svg("x", 10.5).text_color(pal.danger))
                                         .child(
                                             div()
-                                                .text_size(px(11.8))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.danger)
                                                 .child("停止"),

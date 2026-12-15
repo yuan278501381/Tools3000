@@ -1765,7 +1765,7 @@ impl TrayMenuView {
                                     .gap(px(1.0))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .truncate()
@@ -1773,7 +1773,7 @@ impl TrayMenuView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child("点击查看更新日志"),
                                     ),
@@ -1834,7 +1834,7 @@ impl TrayMenuView {
                     .child(lucide_svg("refresh-cw", 13.5).text_color(pal.warning))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_primary)
                             .child("模块变更需重启生效"),
@@ -2056,11 +2056,11 @@ impl TrayMenuView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(if active || paused {
                                         FontWeight::MEDIUM
                                     } else {
-                                        FontWeight::NORMAL
+                                        FontWeight::MEDIUM
                                     })
                                     .text_color(if paused {
                                         pal.warning
@@ -2158,11 +2158,11 @@ impl TrayMenuView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(if active {
                                             FontWeight::MEDIUM
                                         } else {
-                                            FontWeight::NORMAL
+                                            FontWeight::MEDIUM
                                         })
                                         .text_color(if active {
                                             pal.text_primary
@@ -2216,8 +2216,8 @@ impl TrayMenuView {
                     .child(lucide_svg(icon, 14.0).text_color(pal.text_secondary))
                     .child(
                         div()
-                            .text_size(px(12.6))
-                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(crate::typography::TYPE_BODY))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_primary)
                             .truncate()
                             .child(label),
@@ -2365,7 +2365,7 @@ impl TrayMenuView {
                                 .child(lucide_svg("layers", 13.5).text_color(pal.accent_text))
                                 .child(
                                     div()
-                                        .text_size(px(12.3))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -2385,7 +2385,7 @@ impl TrayMenuView {
                                         .bg(pill_bg)
                                         .border_1()
                                         .border_color(chip_bd)
-                                        .text_size(px(11.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(summary)
@@ -2449,7 +2449,7 @@ impl TrayMenuView {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(11.2))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .truncate()
@@ -2498,7 +2498,7 @@ impl TrayMenuView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.3))
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(if style_active {
                                                                 pal.accent_text
@@ -2547,7 +2547,7 @@ impl TrayMenuView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.3))
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.accent_text)
                                                             .child("新建分组"),
@@ -2580,7 +2580,7 @@ impl TrayMenuView {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(11.3))
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
                                                                 .child("自动归组"),
@@ -2618,7 +2618,7 @@ impl TrayMenuView {
                                                     el.shadow(pill_shadows(pal.dark))
                                                 })
                                                 .hover(|s| s.bg(pal.wash_strong))
-                                                .text_size(px(11.4))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(if all_active {
                                                     FontWeight::SEMIBOLD
                                                 } else {
@@ -2684,7 +2684,7 @@ impl TrayMenuView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.4))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(if active {
                                                             FontWeight::SEMIBOLD
                                                         } else {
@@ -2699,11 +2699,11 @@ impl TrayMenuView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.0))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(if active {
                                                             FontWeight::SEMIBOLD
                                                         } else {
-                                                            FontWeight::NORMAL
+                                                            FontWeight::MEDIUM
                                                         })
                                                         .text_color(if active {
                                                             pal.accent_text
@@ -2738,7 +2738,7 @@ impl TrayMenuView {
                                                         el.shadow(pill_shadows(pal.dark))
                                                     })
                                                     .hover(|s| s.bg(pal.wash_strong))
-                                                    .text_size(px(11.4))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(if ungrouped_active {
                                                         FontWeight::SEMIBOLD
                                                     } else {
@@ -2819,11 +2819,11 @@ impl TrayMenuView {
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(11.0))
+                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                                     .font_weight(if selected {
                                                                         FontWeight::SEMIBOLD
                                                                     } else {
-                                                                        FontWeight::NORMAL
+                                                                        FontWeight::MEDIUM
                                                                     })
                                                                     .text_color(if selected {
                                                                         pal.text_primary
@@ -2853,7 +2853,7 @@ impl TrayMenuView {
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
-                                                        .text_size(px(11.2))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(target_color)
                                                         .child(format!("#{target_id}")),
@@ -3059,7 +3059,7 @@ impl TrayMenuView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.4))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_secondary)
                                                         .truncate()
@@ -3096,7 +3096,7 @@ impl TrayMenuView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.4))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_secondary)
                                                         .truncate()
@@ -3134,7 +3134,7 @@ impl TrayMenuView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.4))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.danger)
                                                         .truncate()
@@ -3187,7 +3187,7 @@ impl TrayMenuView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.4))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_secondary)
                                                         .truncate()
@@ -3223,7 +3223,7 @@ impl TrayMenuView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.4))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_secondary)
                                                         .truncate()
@@ -3259,7 +3259,7 @@ impl TrayMenuView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.4))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.danger)
                                                         .truncate()
@@ -3299,7 +3299,7 @@ impl TrayMenuView {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_size(px(11.4))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .truncate()
@@ -3316,7 +3316,7 @@ impl TrayMenuView {
                                                         .py(px(2.5))
                                                         .rounded(px(5.0))
                                                         .bg(pal.danger)
-                                                        .text_size(px(11.3))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(Hsla::from(rgb(0xFFFFFF)))
                                                         .cursor_pointer()
@@ -3340,7 +3340,7 @@ impl TrayMenuView {
                                                         .bg(chip_idle_bg)
                                                         .border_1()
                                                         .border_color(chip_bd)
-                                                        .text_size(px(11.3))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_secondary)
                                                         .cursor_pointer()
@@ -3432,7 +3432,7 @@ impl Render for TrayMenuView {
                                     .child(tools3000_brand_logo(17.0))
                                     .child(
                                         div()
-                                            .text_size(px(13.0))
+                                            .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(pal.text_primary)
                                             .child("Tools3000"),
@@ -3450,7 +3450,7 @@ impl Render for TrayMenuView {
                                             .bg(footer_well_bg)
                                             .border_1()
                                             .border_color(footer_well_bd)
-                                            .text_size(px(11.3))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
                                             .child(format!("{active_cnt}/{total_cnt}")),
@@ -3639,7 +3639,7 @@ impl Render for TrayMenuView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.2))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .truncate()
@@ -3680,7 +3680,7 @@ impl Render for TrayMenuView {
                                     .child(lucide_svg("log-out", 13.0).text_color(pal.danger))
                                     .child(
                                         div()
-                                            .text_size(px(12.2))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.danger)
                                             .child("退出"),

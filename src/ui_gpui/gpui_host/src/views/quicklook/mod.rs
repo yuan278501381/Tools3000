@@ -1547,7 +1547,7 @@ impl QuickLookAppView {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_secondary)
                                 .child(if self.payload.truncated {
                                     "大文件预览已保护性截断，可按需加载更大片段或按 Enter 打开完整文件".to_string()
@@ -1570,7 +1570,7 @@ impl QuickLookAppView {
                                     .on_click(cx.listener(|this, _, _, cx| this.reload_large_text(cx)))
                                     .child(
                                         div()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.accent_text)
                                             .child("加载更多至 2 MB"),
@@ -1649,7 +1649,7 @@ impl QuickLookAppView {
                         div()
                             .px(px(6.0))
                             .font_family(cached_mono_font_family())
-                            .text_size(px(11.8))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(format!("{zoom_pct}%")),
@@ -1667,7 +1667,7 @@ impl QuickLookAppView {
                                 this.dxf_state.reset_fit();
                                 cx.notify();
                             }))
-                            .child(div().text_size(px(11.8)).text_color(pal.text_primary).child("适应视图")),
+                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("适应视图")),
                     )
                     .child(
                         h_flex()
@@ -1684,7 +1684,7 @@ impl QuickLookAppView {
                             }))
                             .child(
                                 div()
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_primary)
                                     .child(if light_paper { "经典黑底" } else { "打印白底" }),
                             ),
@@ -1707,7 +1707,7 @@ impl QuickLookAppView {
                             .child(lucide_svg("layers", 12.0).text_color(pal.text_primary))
                             .child(
                                 div()
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_primary)
                                     .child(format!("图层 ({})", layers_list.len())),
                             ),
@@ -1768,7 +1768,7 @@ impl QuickLookAppView {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_size(px(11.8))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(if hidden { pal.text_muted } else { pal.text_primary })
                                                 .truncate()
                                                 .child(ly.name.clone()),
@@ -1777,7 +1777,7 @@ impl QuickLookAppView {
                                 .child(
                                     div()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child(format!("{}", ly.count)),
                                 )
@@ -1797,7 +1797,7 @@ impl QuickLookAppView {
                     .border_1()
                     .border_color(pal.border_subtle)
                     .font_family(cached_mono_font_family())
-                    .text_size(px(11.8))
+                    .text_size(px(crate::typography::TYPE_CAPTION))
                     .text_color(pal.text_secondary)
                     .child(format!("{total_ents} 矢量实体 · 滚轮缩放 · 左键平移 · 双击适应")),
             )
@@ -1902,7 +1902,7 @@ impl QuickLookAppView {
                             }))
                             .child(
                                 div()
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(if wireframe { pal.accent_text } else { pal.text_primary })
                                     .child(if wireframe { "实体 + 线框" } else { "实体着色" }),
                             ),
@@ -1920,7 +1920,7 @@ impl QuickLookAppView {
                                 this.mesh_state.reset_iso();
                                 cx.notify();
                             }))
-                            .child(div().text_size(px(11.8)).text_color(pal.text_primary).child("重置等轴测")),
+                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("重置等轴测")),
                     ),
             )
             .child(
@@ -1935,7 +1935,7 @@ impl QuickLookAppView {
                     .border_1()
                     .border_color(pal.border_subtle)
                     .font_family(cached_mono_font_family())
-                    .text_size(px(11.8))
+                    .text_size(px(crate::typography::TYPE_CAPTION))
                     .text_color(pal.text_secondary)
                     .child(format!(
                         "{tris} 面 · {:.1} × {:.1} × {:.1}",
@@ -1961,7 +1961,7 @@ impl QuickLookAppView {
                 .child(lucide_svg("loader-circle", 26.0).text_color(pal.accent_text))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child("正在零阻塞解析文件内容…"),
@@ -1978,14 +1978,14 @@ impl QuickLookAppView {
                 .child(lucide_svg("file-warning", 32.0).text_color(pal.warning))
                 .child(
                     div()
-                        .text_size(px(14.0))
+                        .text_size(px(crate::typography::TYPE_SUBHEAD))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
                         .child("文件不存在或暂无法访问"),
                 )
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .text_color(pal.text_muted)
                         .child(self.current_path.clone()),
                 )
@@ -2001,7 +2001,7 @@ impl QuickLookAppView {
                 .child(lucide_svg("app-window", 26.0).text_color(pal.accent_text))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child("已切换至本机 Office/WPS 隔离原生预览宿主"),
@@ -2072,7 +2072,7 @@ impl QuickLookAppView {
                         .child(lucide_svg("image", 30.0).text_color(pal.text_muted))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(crate::typography::TYPE_BODY))
                                 .text_color(pal.text_secondary)
                                 .child(if self.payload.design_fallback || self.payload.image_fallback_failed {
                                     "暂无法直接解码该图像格式，请按 Enter 使用专业软件打开"
@@ -2568,7 +2568,7 @@ impl Render for QuickLookAppView {
                                         .child(lucide_svg("arrow-left", 12.5).text_color(pal.accent_text))
                                         .child(
                                             div()
-                                                .text_size(px(11.8))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.accent_text)
                                                 .child("返回"),
@@ -2592,7 +2592,7 @@ impl Render for QuickLookAppView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(13.2))
+                                    .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(pal.text_primary)
                                     .truncate()
@@ -2606,7 +2606,7 @@ impl Render for QuickLookAppView {
                                     .rounded(px(4.0))
                                     .bg(pal.control_track)
                                     .font_family(cached_mono_font_family())
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_secondary)
                                     .child(self.payload.type_badge_label()),
@@ -2780,7 +2780,7 @@ impl Render for QuickLookAppView {
                                     .when(!compact_bar, |el| {
                                         el.child(
                                             div()
-                                                .text_size(px(12.0))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(gpui_kit::white())
                                                 .child("打开"),
@@ -2829,7 +2829,7 @@ impl Render for QuickLookAppView {
                             r.child(
                                 div()
                                     .font_family(cached_mono_font_family())
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(format!("{cur_m} / {total_m} 行命中")),
                             )
@@ -2932,7 +2932,7 @@ impl Render for QuickLookAppView {
                                 .child(
                                     div()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .child(format!("{} / {}", cur_p + 1, tot_p)),
@@ -2976,7 +2976,7 @@ impl Render for QuickLookAppView {
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -2997,7 +2997,7 @@ impl Render for QuickLookAppView {
                             .flex_1()
                             .min_w_0()
                             .font_family(cached_mono_font_family())
-                            .text_size(px(11.8))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_secondary)
                             .truncate()
                             .child(self.footer_meta_summary()),
@@ -3069,7 +3069,7 @@ fn ql_tool_pill(
         }))
         .child(
             div()
-                .text_size(px(11.8))
+                .text_size(px(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if active { pal.accent_text } else { pal.text_primary })
                 .child(label.to_string()),
@@ -3081,7 +3081,7 @@ fn footer_key_hint(key: &str, label: &str, pal: GpuiPalette) -> impl IntoElement
         .gap(px(4.0))
         .items_center()
         .child(kbd_cap_compact(key, pal))
-        .child(div().text_size(px(11.8)).text_color(pal.text_muted).child(label.to_string()))
+        .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(label.to_string()))
 }
 
 fn strip_html_tags_readable(html: &str) -> String {
