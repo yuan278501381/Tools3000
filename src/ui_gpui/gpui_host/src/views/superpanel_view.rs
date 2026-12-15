@@ -27,8 +27,8 @@ use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::GpuiPalette;
 use crate::ui_primitives::{
-    animated_popup_enter, desktop_status_bar, flat_divider, floating_shadows, kbd_cap, R_CONTROL,
-    R_OVERLAY,
+    animated_popup_enter, clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows,
+    kbd_cap, R_CONTROL, R_OVERLAY,
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, should_auto_dismiss_popup,
@@ -695,11 +695,22 @@ impl Render for SuperPanelView {
                             .child(lucide_svg("search", 14.0).text_color(pal.text_muted))
                             .child(
                                 div().flex_1().min_w_0().child(
-                                    Input::new(&self.filter_input)
-                                        .appearance(false)
-                                        .cleanable(true),
+                                    Input::new(&self.filter_input).appearance(false),
                                 ),
-                            ),
+                            )
+                            .when(!self.filter_query.is_empty(), |row| {
+                                row.child(
+                                    clear_search_capsule("superpanel-clear-filter", None, pal)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.filter_query.clear();
+                                            this.filter_input.update(cx, |st, cx| {
+                                                st.set_value(String::new(), window, cx);
+                                                st.focus(window, cx);
+                                            });
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     ),
             )
             .child(flat_divider(pal))

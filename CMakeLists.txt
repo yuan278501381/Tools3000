@@ -618,7 +618,7 @@ set_target_properties(Tools3000 PROPERTIES OUTPUT_NAME "Tools3000")
 tools3000_add_version_resource(Tools3000 "Tools3000 Desktop Productivity Toolkit" "Tools3000.exe" VFT_APP)
 target_include_directories(Tools3000 PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(Tools3000 PRIVATE "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}" Tools3000Core
-    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 comdlg32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version ${TOOLS3000_RUST_STD_WIN_LIBS}
+    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 comdlg32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version propsys ${TOOLS3000_RUST_STD_WIN_LIBS}
 )
 
 # A runnable host build must contain the same validated plugin bundle that the
@@ -944,7 +944,7 @@ if(BUILD_TESTING)
         LINK_LIBS
             "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}"
             user32 shell32 gdi32 msimg32 dwmapi windowscodecs d2d1 dwrite
-            ole32 oleaut32 shcore advapi32 shlwapi wtsapi32 version uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
+            ole32 oleaut32 shcore advapi32 shlwapi wtsapi32 version propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
         OWNED_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote
         TEST_SOURCES
             tests/unit/test_ui_lifecycle.inc

@@ -28,7 +28,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Icon, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, hsla, point, px, rgb, AnyElement, AppContext as _, Bounds, ClipboardItem,
+    canvas, div, hsla, point, px, AnyElement, AppContext as _, Bounds, ClipboardItem,
     Context, Div, ElementId, Entity, Focusable as _, FontWeight, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, PathBuilder, Pixels, Render, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
@@ -56,11 +56,11 @@ use crate::theme_bridge::{
     set_current_surface_material, GpuiPalette, SurfaceMaterial,
 };
 use crate::ui_primitives::{
-    animated_page_enter, desktop_status_bar, elevated_card, flat_divider, floating_shadows,
-    friendly_backend_error, hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt,
-    kbd_combo, kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading,
-    segmented_item, segmented_track, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
-    R_CONTROL, TAB_H_STANDARD, TITLEBAR_H,
+    animated_page_enter, clear_search_capsule, desktop_status_bar, elevated_card, flat_divider,
+    floating_shadows, friendly_backend_error, hotkey_empty_prompt, hotkey_recorder_slot,
+    hotkey_recording_prompt, kbd_combo, kbd_combo_compact, mono_nav_icon, paper_surface,
+    pill_shadows, section_heading, segmented_item, segmented_track, BTN_H_COMPACT, BTN_H_STANDARD,
+    R_CARD, R_CHIP, R_CONTROL, TAB_H_STANDARD, TITLEBAR_H,
 };
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 
@@ -4007,7 +4007,7 @@ impl SettingsAppView {
                                 div()
                                     .size(px(18.0))
                                     .rounded(px(99.0))
-                                    .bg(rgb(swatch_hex))
+                                    .bg(crate::theme_bridge::calibrated_rgb(swatch_hex))
                                     .border_1()
                                     .border_color(pal.border_subtle),
                             )
@@ -4404,11 +4404,23 @@ impl SettingsAppView {
                         .child(lucide_svg("search", 13.5).text_color(pal.text_muted))
                         .child(
                             div().flex_1().min_w_0().child(
-                                Input::new(&self.search_input)
-                                    .appearance(false)
-                                    .cleanable(true),
+                                Input::new(&self.search_input).appearance(false),
                             ),
                         )
+                        .when(!self.search_query.trim().is_empty(), |row| {
+                            row.child(
+                                clear_search_capsule("settings-clear-search", None, pal)
+                                    .tooltip(|w, cx| Tooltip::new("清空搜索").build(w, cx))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.search_query.clear();
+                                        this.search_input.update(cx, |st, cx| {
+                                            st.set_value(String::new(), window, cx);
+                                            st.focus(window, cx);
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .when(self.search_query.trim().is_empty(), |row| {
                             row.child(
                                 div()

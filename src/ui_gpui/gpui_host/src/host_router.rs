@@ -53,6 +53,14 @@ pub enum HostUiCommand {
         payload: Value,
     },
     HideSuperPanel,
+    ShowQuickLook {
+        path: String,
+        preview_only: bool,
+    },
+    HideQuickLook,
+    StepQuickLookSibling {
+        delta: i32,
+    },
     SetAppearance {
         dark: Option<bool>,
         accent: Option<String>,
@@ -227,6 +235,35 @@ fn handle_envelope(env: HostEnvelope) {
                 lang,
             });
         }
+        ("quicklook", "show") => {
+            if let Some(p) = env.payload.get("path").and_then(Value::as_str) {
+                if !p.trim().is_empty() {
+                    push_host_command(HostUiCommand::ShowQuickLook {
+                        path: p.to_string(),
+                        preview_only: false,
+                    });
+                }
+            }
+        }
+        ("quicklook", "preview") => {
+            if let Some(p) = env.payload.get("path").and_then(Value::as_str) {
+                if !p.trim().is_empty() {
+                    push_host_command(HostUiCommand::ShowQuickLook {
+                        path: p.to_string(),
+                        preview_only: true,
+                    });
+                }
+            }
+        }
+        ("quicklook", "hide") => {
+            push_host_command(HostUiCommand::HideQuickLook);
+        }
+        ("quicklook", "stepSibling") => {
+            let delta = json_i32(&env.payload, "delta", 1);
+            push_host_command(HostUiCommand::StepQuickLookSibling {
+                delta: if delta < 0 { -1 } else { 1 },
+            });
+        }
         (_, "setMemoryPolicy") => {
             let policy = env
                 .payload
@@ -271,7 +308,7 @@ pub fn try_connect_parent_pipe(diag: &GpuiHostDiagnostics) -> bool {
         return false;
     };
 
-    for target in ["settings", "search", "todo", "tray", "superpanel", "*"] {
+    for target in ["settings", "search", "todo", "tray", "superpanel", "quicklook", "*"] {
         register_target_handler(target, Arc::new(handle_envelope));
     }
 

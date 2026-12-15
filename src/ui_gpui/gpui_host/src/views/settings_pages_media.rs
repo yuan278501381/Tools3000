@@ -26,7 +26,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, img, px, relative, rgb, AppContext as _, Context, Div, FontWeight, Image, ImageFormat,
+    div, img, px, relative, AppContext as _, Context, Div, FontWeight, Image, ImageFormat,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
 };
@@ -2553,7 +2553,7 @@ impl SettingsAppView {
                                                         div()
                                                             .size(px(8.0))
                                                             .rounded(px(99.0))
-                                                            .bg(rgb(col_u32)),
+                                                            .bg(crate::theme_bridge::calibrated_rgb(col_u32)),
                                                     )
                                                     .child(
                                                         div()
@@ -2644,7 +2644,7 @@ impl SettingsAppView {
                                                                     div()
                                                                         .size(px(12.0))
                                                                         .rounded(px(99.0))
-                                                                        .bg(rgb(*pu32)),
+                                                                        .bg(crate::theme_bridge::calibrated_rgb(*pu32)),
                                                                 )
                                                         },
                                                     ),

@@ -91,6 +91,7 @@
 #include "ui/SlintClipboardWindow.h"
 #include "ui/FileLocksmithWindow.h"
 #include "ui/QuickLookWindow.h"
+#include "core/utils/OfficeAndPdfPreview.h"
 #include "ui/QuickLookPreviewHost.h"
 #include "ui/QuickTranslatePopupWindow.h"
 #include "ui/InPlaceTextReplacer.h"
@@ -2500,6 +2501,11 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 searchWin.stepQuickLookSelection(delta);
                 return;
             }
+            if (tools3000::ui::QuickLookWindow::instance().isGpuiSearchVisible()) {
+                tools3000::ui::NativeUiHostClient::gpuiInstance().sendEvent(
+                    "search", "tools3000:stepQuickLook", {{"delta", delta}});
+                return;
+            }
             tools3000::ui::QuickLookWindow::instance().stepSiblingAsync(delta);
         });
         return {{"success", true}};
@@ -2553,6 +2559,175 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         });
         return {{"success", true}};
     });
+
+    // ── GPUI 0.3.0 原生 QuickLook 零 WebView2 增强异步 RPC 簇 ──────────────────
+    tools3000::core::MessageBridge::instance().registerAsyncRawHostHandler(
+        "quicklook.inspect",
+        [](const nlohmann::json& params) -> std::string {
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            if (pathUtf8.empty()) {
+                return R"({"exists":false,"error":"missing_path"})";
+            }
+            const size_t maxTextBytes = static_cast<size_t>(
+                std::clamp(jsonIntOr(params, "maxTextBytes", 262144), 4096, 2 * 1024 * 1024));
+            return tools3000::ui::QuickLookWindow::buildInspectPayloadJson(
+                tools3000::core::WinUtils::utf8ToWstring(pathUtf8), maxTextBytes);
+        });
+
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler(
+        "quicklook.renderPdfPage",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            const uint32_t pageIndex = static_cast<uint32_t>(std::max(0, jsonIntOr(params, "pageIndex", 0)));
+            const uint32_t targetWidth = static_cast<uint32_t>(
+                std::clamp(jsonIntOr(params, "targetWidthPx", 1440), 640, 2400));
+            if (pathUtf8.empty()) {
+                return {{"ok", false}, {"error", "missing_path"}};
+            }
+            auto page = tools3000::core::OfficeAndPdfPreview::renderPdfSinglePage(
+                tools3000::core::WinUtils::utf8ToWstring(pathUtf8), pageIndex, targetWidth);
+            return {
+                {"ok", page.ok},
+                {"passwordProtected", page.passwordProtected},
+                {"totalPageCount", page.totalPageCount},
+                {"pageIndex", page.pageIndex},
+                {"pageDataUri", std::move(page.pageDataUri)}
+            };
+        });
+
+    tools3000::core::MessageBridge::instance().registerAsyncRawHostHandler(
+        "quicklook.probeVideo",
+        [](const nlohmann::json& params) -> std::string {
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            if (pathUtf8.empty()) return R"({"ok":false})";
+            return tools3000::ui::QuickLookWindow::probeVideoMediaJson(
+                tools3000::core::WinUtils::utf8ToWstring(pathUtf8));
+        });
+
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler(
+        "quicklook.stepSibling",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            const int delta = jsonIntOr(params, "delta", 1) < 0 ? -1 : 1;
+            const std::wstring baseW = pathUtf8.empty()
+                ? tools3000::ui::QuickLookWindow::instance().currentFilePath()
+                : tools3000::core::WinUtils::utf8ToWstring(pathUtf8);
+            const std::wstring nextW = tools3000::ui::QuickLookWindow::instance().resolveSiblingPathSync(baseW, delta);
+            return {
+                {"ok", !nextW.empty()},
+                {"path", tools3000::core::WinUtils::wstringToUtf8(nextW)}
+            };
+        });
+
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler(
+        "quicklook.openWith",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            const bool ok = !pathUtf8.empty() &&
+                tools3000::ui::QuickLookWindow::openWithDialog(tools3000::core::WinUtils::utf8ToWstring(pathUtf8));
+            return {{"ok", ok}};
+        });
+
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler(
+        "quicklook.copyImage",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            const std::string dataUri = jsonStringOr(params, "dataUri");
+            const bool ok = tools3000::ui::QuickLookWindow::copyImageToClipboard(
+                tools3000::core::WinUtils::utf8ToWstring(pathUtf8), dataUri);
+            return {{"ok", ok}};
+        });
+
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler(
+        "quicklook.ocrImage",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            if (pathUtf8.empty()) return {{"ok", false}, {"error", "missing_path"}};
+            auto& mb = tools3000::core::MessageBridge::instance();
+            if (!mb.hasHandler("ocr.recognizeImageFile")) {
+                return {{"ok", false}, {"error", "ocr_plugin_unavailable"}};
+            }
+            const nlohmann::json rec = mb.invokeHandler("ocr.recognizeImageFile", {{"path", pathUtf8}});
+            const bool ok = rec.is_object() && rec.value("success", false);
+            if (ok && mb.hasHandler("ocr.openResultWindow")) {
+                nlohmann::json openReq = rec;
+                openReq["imagePath"] = pathUtf8;
+                (void)mb.invokeHandler("ocr.openResultWindow", openReq);
+            }
+            return {{"ok", ok}, {"result", rec}};
+        });
+
+    tools3000::core::MessageBridge::instance().registerAsyncRawHostHandler(
+        "quicklook.extractArchive",
+        [](const nlohmann::json& params) -> std::string {
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            const std::string entryPath = jsonStringOr(params, "entryPath");
+            if (pathUtf8.empty()) return R"({"ok":false,"error":"missing_path"})";
+            return tools3000::ui::QuickLookWindow::extractArchiveToTempOrFolder(
+                tools3000::core::WinUtils::utf8ToWstring(pathUtf8), entryPath);
+        });
+
+    tools3000::core::MessageBridge::instance().registerHostHandler(
+        "quicklook.stateSync",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const bool visible = jsonBoolOr(params, "visible", false);
+            const bool pinned = jsonBoolOr(params, "pinned", false);
+            const bool mediaPlaying = jsonBoolOr(params, "mediaPlaying", false);
+            const uint64_t hwndU64 = (params.is_object() && params.contains("hwnd") && params["hwnd"].is_number_unsigned())
+                ? params["hwnd"].get<uint64_t>()
+                : static_cast<uint64_t>(std::max<int64_t>(0, params.is_object() && params.contains("hwnd") && params["hwnd"].is_number_integer()
+                    ? params["hwnd"].get<int64_t>() : 0));
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            tools3000::ui::QuickLookWindow::instance().syncGpuiWindowState(
+                visible, pinned, static_cast<uintptr_t>(hwndU64),
+                tools3000::core::WinUtils::utf8ToWstring(pathUtf8), mediaPlaying);
+            return {{"ok", true}};
+        });
+
+    tools3000::core::MessageBridge::instance().registerHostHandler(
+        "quicklook.syncSearchState",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const bool visible = jsonBoolOr(params, "visible", false);
+            const uint64_t hwndU64 = (params.is_object() && params.contains("hwnd") && params["hwnd"].is_number_unsigned())
+                ? params["hwnd"].get<uint64_t>()
+                : static_cast<uint64_t>(std::max<int64_t>(0, params.is_object() && params.contains("hwnd") && params["hwnd"].is_number_integer()
+                    ? params["hwnd"].get<int64_t>() : 0));
+            tools3000::ui::QuickLookWindow::instance().syncGpuiSearchState(
+                visible, static_cast<uintptr_t>(hwndU64));
+            return {{"ok", true}};
+        });
+
+    tools3000::core::MessageBridge::instance().registerHostHandler(
+        "quicklook.setOfficeViewModeForHwnd",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const bool enabled = jsonBoolOr(params, "native", false);
+            const std::string pathUtf8 = jsonStringOr(params, "path");
+            const uint64_t hwndU64 = (params.is_object() && params.contains("hwnd") && params["hwnd"].is_number_unsigned())
+                ? params["hwnd"].get<uint64_t>() : 0;
+            tools3000::core::MainThreadDispatcher::instance().post([enabled, pathUtf8, hwndU64]() {
+                tools3000::ui::QuickLookWindow::instance().setOfficeNativeViewModeForHwnd(
+                    reinterpret_cast<HWND>(static_cast<uintptr_t>(hwndU64)),
+                    enabled,
+                    tools3000::core::WinUtils::utf8ToWstring(pathUtf8));
+            });
+            return {{"ok", true}};
+        });
+
+    tools3000::core::MessageBridge::instance().registerHostHandler(
+        "quicklook.setNativePreviewRectForHwnd",
+        [](const nlohmann::json& params) -> nlohmann::json {
+            const int left = jsonIntOr(params, "left", 0);
+            const int top = jsonIntOr(params, "top", 56);
+            const int right = jsonIntOr(params, "right", 0);
+            const int bottom = jsonIntOr(params, "bottom", 0);
+            const uint64_t hwndU64 = (params.is_object() && params.contains("hwnd") && params["hwnd"].is_number_unsigned())
+                ? params["hwnd"].get<uint64_t>() : 0;
+            tools3000::core::MainThreadDispatcher::instance().post([left, top, right, bottom, hwndU64]() {
+                tools3000::ui::QuickLookWindow::instance().updateNativePreviewViewportForHwnd(
+                    reinterpret_cast<HWND>(static_cast<uintptr_t>(hwndU64)), left, top, right, bottom);
+            });
+            return {{"ok", true}};
+        });
 
     // 注册打开诊断日志目录 IPC 处理器
     tools3000::core::MessageBridge::instance().registerHostHandler("app.openLogDir", [](const nlohmann::json&) -> nlohmann::json {
@@ -4552,7 +4727,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const bool qlVisible = ql.isVisible();
             const bool qlPinned = qlVisible && ql.isPinned();
             const bool qlFg = qlVisible && ql.isForegroundActive();
-            const bool searchFg = tools3000::ui::SearchWindow::instance().isForegroundActive();
+            const bool gpuiSearchFg = ql.isGpuiSearchForeground();
+            const bool searchFg = tools3000::ui::SearchWindow::instance().isForegroundActive() || gpuiSearchFg;
             const auto decision = tools3000::core::resolveSearchPreviewKeyDecision({
                 .captureOverlayVisible = tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible(),
                 .quickSwitchActive = tools3000::core::SharedInputCoherence::instance().isQuickSwitchActive(),
@@ -4569,7 +4745,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 return true;
             }
             if (decision == tools3000::core::SearchPreviewKeyDecision::TriggerSearchPreview) {
-                tools3000::core::MainThreadDispatcher::instance().postDeferred([vkCode, mods]() {
+                tools3000::core::MainThreadDispatcher::instance().postDeferred([vkCode, mods, gpuiSearchFg]() {
+                    if (gpuiSearchFg) {
+                        tools3000::ui::NativeUiHostClient::gpuiInstance().sendEvent(
+                            "search", "tools3000:triggerQuickLook", nlohmann::json::object());
+                        return;
+                    }
                     const auto toggleDef = tools3000::core::HotkeyManager::instance().getHotkeyDef("Toggle Search");
                     const bool sameAsToggleSearch = toggleDef.has_value() &&
                         !toggleDef->isDoubleTap() &&
@@ -4603,17 +4784,19 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     if (ql.isVisible()) {
                         const HWND fg = GetForegroundWindow();
                         const HWND searchHwnd = tools3000::ui::SearchWindow::instance().getHwnd();
-                        const bool searchFocused =
+                        const bool webSearchFocused =
                             searchHwnd && tools3000::ui::SearchWindow::instance().isVisible() &&
                             fg && (fg == searchHwnd || IsChild(searchHwnd, fg));
+                        const bool searchFocused = webSearchFocused || ql.isGpuiSearchForeground();
                         if (searchFocused) {
                             // 焦点位于搜索窗口：放行空格键，供输入框正常键入空格或结果列表按需预览
                             return false;
                         }
                         const HWND qlHwnd = ql.getHwnd();
                         const bool quickLookFocused = fg && qlHwnd && (fg == qlHwnd || IsChild(qlHwnd, fg));
-                        if (quickLookFocused && ql.isWebViewReady() && !ql.isPdfPreviewActive()) {
-                            // 焦点位于 QuickLook DOM（非跨源 PDF iframe）：交由前端区分 <video>/<audio>/按钮与普通关闭
+                        const bool gpuiMode = tools3000::ui::QuickLookWindow::shouldUseGpuiQuickLook();
+                        if (quickLookFocused && (gpuiMode || (ql.isWebViewReady() && !ql.isPdfPreviewActive()))) {
+                            // 焦点位于 QuickLook 内部（GPUI 原生窗口或 WebView2 DOM）：交由内部区分输入框/音频播放暂停与普通关闭
                             return false;
                         }
                         tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
@@ -4667,6 +4850,11 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 return true;
             }
             if (tools3000::ui::QuickLookWindow::instance().isVisible()) {
+                // GPUI QuickLook 位于前台获焦时放行 ESC 给内部执行分级退出（先关 Ctrl+F 页内搜索框，再关预览窗）
+                if (tools3000::ui::QuickLookWindow::shouldUseGpuiQuickLook() &&
+                    tools3000::ui::QuickLookWindow::instance().isForegroundActive()) {
+                    return false;
+                }
                 tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
                     tools3000::ui::QuickLookWindow::instance().hide();
                 });
@@ -4696,6 +4884,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                                 auto& searchWin = tools3000::ui::SearchWindow::instance();
                                 if (searchWin.isVisible()) {
                                     searchWin.stepQuickLookSelection(delta);
+                                } else if (tools3000::ui::QuickLookWindow::instance().isGpuiSearchVisible()) {
+                                    tools3000::ui::NativeUiHostClient::gpuiInstance().sendEvent(
+                                        "search", "tools3000:stepQuickLook", {{"delta", delta}});
                                 } else {
                                     tools3000::ui::QuickLookWindow::instance().stepSiblingAsync(delta);
                                 }
@@ -4707,8 +4898,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 }
                 const HWND searchHwnd = tools3000::ui::SearchWindow::instance().getHwnd();
                 const bool searchFocused =
-                    searchHwnd && tools3000::ui::SearchWindow::instance().isVisible() &&
-                    fg && (fg == searchHwnd || IsChild(searchHwnd, fg));
+                    (searchHwnd && tools3000::ui::SearchWindow::instance().isVisible() &&
+                     fg && (fg == searchHwnd || IsChild(searchHwnd, fg))) ||
+                    tools3000::ui::QuickLookWindow::instance().isGpuiSearchForeground();
                 if (searchFocused && (vkCode == VK_LEFT || vkCode == VK_RIGHT)) {
                     // 搜索框左右移动输入光标时不改变选中结果，无需触发预览刷新定时器
                     return false;
@@ -4846,19 +5038,21 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     //    - 历史剪贴板原生 Slint 面板仅在其功能总开关启用时，按内存/盘符(SSD vs HDD)/OS 三维画像错峰低优预热，绝不触碰搜索服务。
     const auto& startupResBudgets = tools3000::core::currentAdaptiveResourceBudgets();
     tools3000::ui::SlintClipboardWindow::instance().scheduleStartupWarmupIfEnabled();
-    const bool gpuiTrayActive =
+    const bool gpuiEngineActive =
         tools3000::ui::NativeUiHostClient::isGpuiHostAvailable() &&
         tools3000::ui::resolveConfiguredUiEngine(
             true,
             tools3000::ui::NativeUiHostClient::isHostAvailable()) == tools3000::ui::UiEngineKind::Gpui;
-    if (startupResBudgets.preloadTrayWebViewOnStartup && !gpuiTrayActive) {
+    if (startupResBudgets.preloadTrayWebViewOnStartup && !gpuiEngineActive) {
         tools3000::ui::TrayWindow::instance().preload(GetModuleHandleW(nullptr));
     }
 
-    // 用户主动启动时预热设置页；开机静默驻留不额外预热完整设置页。
-    if (preloadSettings) preloadSettingsWindow(GetModuleHandleW(nullptr));
+    // 用户主动启动时预热设置页；开机静默驻留与 GPUI 引擎模式下严禁预热 WebView2 设置/搜索窗，确保 0 冗余浏览器进程。
+    if (preloadSettings && !gpuiEngineActive) {
+        preloadSettingsWindow(GetModuleHandleW(nullptr));
+    }
 
-    if (startupResBudgets.preloadSearchWebViewOnStartup) {
+    if (startupResBudgets.preloadSearchWebViewOnStartup && !gpuiEngineActive) {
         tools3000::ui::SearchWindow::instance().preload(GetModuleHandleW(nullptr));
     }
     // Debug/console startup still follows the on-demand service contract.
@@ -5189,10 +5383,18 @@ static void maybeRunIdleMemoryWatermarkTrim(HWND hwnd) {
     // 既根治后台长时间飘高，又在机械硬盘上防高频清页造成 pagefile 硬缺页卡顿。
     const auto& resBudgets = tools3000::core::currentAdaptiveResourceBudgets();
 
-    // 若全部 5 个 WebView2 窗口均已闲置销毁且静默超过硬件分级宽限期，释放共享环境以归零浏览器/GPU/Utility 进程群
+    // 若全部 WebView2 窗口均已闲置销毁且静默超过宽限期，释放共享环境以归零浏览器/GPU/Utility 进程群；
+    // GPUI 模式下仅 QuickLook 偶发借用 WebView2，收紧至 10 秒即彻底退出残留子进程。
     if (!isAnyHostSurfaceActive()) {
-        (void)tools3000::ui::WebViewEnvironmentManager::instance().releaseEnvironmentIfIdle(
-            resBudgets.webViewEnvZeroRefReleaseMs);
+        const bool isGpuiMode =
+            tools3000::ui::NativeUiHostClient::isGpuiHostAvailable() &&
+            tools3000::ui::resolveConfiguredUiEngine(
+                true,
+                tools3000::ui::NativeUiHostClient::isHostAvailable()) == tools3000::ui::UiEngineKind::Gpui;
+        const uint64_t releaseGraceMs = isGpuiMode
+            ? 10'000u
+            : static_cast<uint64_t>(resBudgets.webViewEnvZeroRefReleaseMs);
+        (void)tools3000::ui::WebViewEnvironmentManager::instance().releaseEnvironmentIfIdle(releaseGraceMs);
     }
 
     const ULONGLONG kWatermarkCooldownMs = resBudgets.idleTrimCooldownMs;
@@ -5282,6 +5484,11 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             if (!quickLook.isVisible()) return 0;
             if (tools3000::ui::SearchWindow::instance().isVisible()) {
                 tools3000::ui::SearchWindow::instance().syncQuickLookForSelection();
+                return 0;
+            }
+            if (quickLook.isGpuiSearchVisible()) {
+                tools3000::ui::NativeUiHostClient::gpuiInstance().sendEvent(
+                    "search", "tools3000:syncQuickLook", nlohmann::json::object());
                 return 0;
             }
             if (!g_quickLookEnabled.load(std::memory_order_acquire)) return 0;

@@ -44,7 +44,9 @@ use super::{
 };
 use crate::assets_icons::lucide_svg;
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
-use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
+use crate::theme_bridge::{
+    cached_mono_font_family, calibrated_rgb, find_accent_spec, hex_alpha, GpuiPalette,
+};
 use crate::ui_primitives::{
     elevated_card, flat_divider, floating_shadows, friendly_backend_error, hotkey_empty_prompt,
     hotkey_recorder_slot, hotkey_recording_prompt, kbd_cap, kbd_combo, pulsing_status_pill,
@@ -5629,13 +5631,15 @@ impl SettingsAppView {
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
 
-            let stroke_hex = if color_mode == "custom" {
-                parse_hex_color(raw_color).unwrap_or(pal.accent_hex)
-            } else {
+            let accent_spec = find_accent_spec(&self.accent);
+            let custom_follows_theme = raw_color.trim().eq_ignore_ascii_case("auto");
+            let custom_stroke_hex = if custom_follows_theme {
                 pal.accent_hex
+            } else {
+                parse_hex_color(raw_color).unwrap_or(pal.accent_hex)
             };
-            let stroke_col = gpui_kit::Hsla::from(rgb(stroke_hex));
-            let stroke_glow = hex_alpha(stroke_hex, 0x38);
+            let stroke_col = calibrated_rgb(custom_stroke_hex);
+            let stroke_glow = hex_alpha(custom_stroke_hex, 0x38);
             let stroke_h = (trail_w * 1.35).clamp(2.0, 14.0);
 
             let guide_items: &[(&str, &str, &str)] = &[
@@ -5710,17 +5714,24 @@ impl SettingsAppView {
                                     (false, "浅色窗口背景效果", 0xF4F4F6u32, 0x18181Bu32, 0xFFFFFFu32),
                                     (true, "深色窗口背景效果", 0x16171Bu32, 0xF4F4F6u32, 0x0B0C0Fu32),
                                 ].into_iter().map(|(is_dark_bg, caption, bg_hex, fg_hex, outline_hex)| {
-                                    let eff_stroke = if color_mode == "auto" {
+                                    let use_theme_adaptive =
+                                        color_mode == "auto" || custom_follows_theme;
+                                    let eff_hex = if use_theme_adaptive {
                                         if is_dark_bg {
-                                            gpui_kit::Hsla::from(rgb(0x60B5FF))
+                                            accent_spec.dark_text_hex
                                         } else {
-                                            gpui_kit::Hsla::from(rgb(0x0067C0))
+                                            accent_spec.hex
                                         }
+                                    } else {
+                                        custom_stroke_hex
+                                    };
+                                    let eff_stroke = if use_theme_adaptive {
+                                        calibrated_rgb(eff_hex)
                                     } else {
                                         stroke_col
                                     };
-                                    let eff_glow = if color_mode == "auto" {
-                                        hex_alpha(if is_dark_bg { 0x60B5FF } else { 0x0067C0 }, 0x38)
+                                    let eff_glow = if use_theme_adaptive {
+                                        hex_alpha(eff_hex, 0x38)
                                     } else {
                                         stroke_glow
                                     };
@@ -13687,8 +13698,8 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .unwrap_or("auto");
 
-        // 实时颜色与对比度计算（1:1 对齐真实 Keycast 渲染逻辑）
-        let accent_hex = parse_hex_color(&self.accent).unwrap_or(0x0066FF);
+        // 实时颜色与对比度计算（1:1 对齐真实 Keycast 渲染逻辑，全部经 Per-Monitor ICC 校色）
+        let accent_hex = pal.accent_hex;
         let bg_hex = parse_hex_color(bg_str).unwrap_or(0x1C1C22);
         let bg_alpha = ((opacity * 255) / 100).clamp(51, 255) as u8;
         let capsule_bg = hex_alpha(bg_hex, bg_alpha);
@@ -13698,7 +13709,7 @@ impl SettingsAppView {
         } else {
             parse_hex_color(txt_str).unwrap_or(0xFFFFFF)
         };
-        let key_fg = gpui_kit::Hsla::from(rgb(txt_hex));
+        let key_fg = calibrated_rgb(txt_hex);
 
         let mod_bg_hex = if mod_bg_str.trim().eq_ignore_ascii_case("auto") {
             accent_hex
@@ -13727,7 +13738,7 @@ impl SettingsAppView {
         } else {
             parse_hex_color(mod_txt_str).unwrap_or(0xFFFFFF)
         };
-        let mod_cap_fg = gpui_kit::Hsla::from(rgb(mod_txt_hex));
+        let mod_cap_fg = calibrated_rgb(mod_txt_hex);
 
         // 字号在微预览画布内按比例平滑映射（严守 >= 11.8px 排版红线）
         let preview_font = (11.8 + ((font_size as f32 - 12.0) / 52.0) * 11.2).clamp(11.8, 23.0);

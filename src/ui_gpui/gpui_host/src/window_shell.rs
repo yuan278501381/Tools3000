@@ -186,8 +186,106 @@ pub fn sync_own_window_backdrop_by_title(
 /// 一次性同步全部 3 个标准主应用窗（设置中心 / 全局秒搜 / To Do）的 Win11 DWM 表面材质；
 /// 托盘与超级面板为自定义大圆角悬浮 PopUp，维持 Transparent 透明圆角壳以避免方角玻璃溢出
 pub fn sync_all_app_windows_backdrop(dark: bool, material: SurfaceMaterial) {
-    for title in ["Tools3000 设置中心", "Tools3000 搜索", "Tools3000 To Do"] {
+    for title in [
+        "Tools3000 设置中心",
+        "Tools3000 搜索",
+        "Tools3000 To Do",
+        "Tools3000 QuickLook",
+    ] {
         let _ = sync_own_window_backdrop_by_title(title, dark, material);
+    }
+}
+
+/// 获取自有 GPUI 窗口的 HWND 整数句柄（供 C++ 1000Hz 全局钩子零锁判定前台与联动）
+pub fn find_own_window_hwnd_u64(expected_title: &str) -> u64 {
+    find_own_window_by_title(expected_title)
+        .map(|h| h.0 as usize as u64)
+        .unwrap_or(0)
+}
+
+/// 设置或取消自有窗口置顶 (`HWND_TOPMOST` / `HWND_NOTOPMOST`)
+pub fn set_own_window_topmost(expected_title: &str, topmost: bool) -> bool {
+    if let Some(hwnd) = find_own_window_by_title(expected_title) {
+        set_window_topmost(hwnd, topmost);
+        return true;
+    }
+    false
+}
+
+/// 按媒体黄金比例定位 QuickLook 窗口：首次居中鼠标所在屏，同会话切换文件保持中心锚点并钳制工作区
+pub fn fit_quicklook_window_on_cursor_monitor(
+    expected_title: &str,
+    width_dip: f32,
+    height_dip: f32,
+    keep_center: bool,
+) -> bool {
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed};
+    let Some(hwnd) = find_own_window_by_title(expected_title) else {
+        return false;
+    };
+    unsafe {
+        if !IsWindow(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+            return false;
+        }
+        let hmon = if keep_center {
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        } else {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+        };
+        let (_dev, rc_work, scale) = query_monitor_work_and_scale(hmon);
+        let work_w = (rc_work.right - rc_work.left).max(640);
+        let work_h = (rc_work.bottom - rc_work.top).max(440);
+        let margin = (20.0 * scale).round() as i32;
+        let phys_w = ((width_dip as f64 * scale).round() as i32).clamp(520, (work_w - margin * 2).max(520));
+        let phys_h = ((height_dip as f64 * scale).round() as i32).clamp(360, (work_h - margin * 2).max(360));
+
+        let (x, y) = if keep_center {
+            let mut cur = RECT::default();
+            if GetWindowRect(hwnd, &mut cur).is_ok() {
+                let cx = (cur.left + cur.right) / 2;
+                let cy = (cur.top + cur.bottom) / 2;
+                let nx = (cx - phys_w / 2).clamp(rc_work.left + margin, (rc_work.right - phys_w - margin).max(rc_work.left + margin));
+                let ny = (cy - phys_h / 2).clamp(rc_work.top + margin, (rc_work.bottom - phys_h - margin).max(rc_work.top + margin));
+                (nx, ny)
+            } else {
+                (rc_work.left + (work_w - phys_w) / 2, rc_work.top + (work_h - phys_h) / 2)
+            }
+        } else {
+            (rc_work.left + (work_w - phys_w) / 2, rc_work.top + (work_h - phys_h) / 2)
+        };
+        apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, false);
+        true
+    }
+}
+
+/// 判定 QuickLook 失焦后是否应当自动隐藏（保护 GPUI 搜索窗与自身焦点，不误关）
+pub fn should_auto_dismiss_quicklook(quicklook_title: &str, search_title: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let Some(ql_hwnd) = find_own_window_by_title(quicklook_title) else {
+        return false;
+    };
+    unsafe {
+        if !IsWindow(ql_hwnd).as_bool() || !IsWindowVisible(ql_hwnd).as_bool() {
+            return false;
+        }
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let root = windows::Win32::UI::WindowsAndMessaging::GetAncestor(fg, GA_ROOT);
+        let eff = if root.0.is_null() { fg } else { root };
+        if eff == ql_hwnd {
+            return false;
+        }
+        if let Some(search_hwnd) = find_own_window_by_title(search_title) {
+            if eff == search_hwnd && IsWindowVisible(search_hwnd).as_bool() {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -675,12 +773,39 @@ pub fn build_app_window_options(
     }
 }
 
+/// 按当前显示器可用工作区逻辑尺寸自适应计算搜索窗首次默认尺寸（黄金比例，后续完全跟随用户记忆）：
+/// - 兼顾 1366×768 轻薄本、1080p@100%/125%、2.5K@150% 与 4K@200% 超宽屏；
+/// - 始终保留工作区四周呼吸边距，绝不超屏或过于局促。
+pub fn compute_adaptive_search_initial_size_dip(work_w_dip: f32, work_h_dip: f32) -> (f32, f32) {
+    let safe_w = work_w_dip.max(680.0);
+    let safe_h = work_h_dip.max(480.0);
+    let max_w = (safe_w - 48.0).max(640.0);
+    let max_h = (safe_h - 48.0).max(440.0);
+    let ideal_w = (safe_w * 0.68).clamp(860.0, 1220.0).min(max_w);
+    let ideal_h = (safe_h * 0.72).clamp(580.0, 760.0).min(max_h);
+    (ideal_w.round(), ideal_h.round())
+}
+
 /// 构造轻量悬浮搜索窗选项（支持 8 向调整尺寸 + 置顶聚焦 + 无原生绿标题栏 + 5 档材质透底）：
-/// 优先使用上次持久化记忆的逻辑宽高 (DIP)，避免冷启瞬间先按默认尺寸绘制再跳变！
+/// 首次打开按当前鼠标所在显示器工作区自适应黄金尺寸，之后 100% 尊重并复用用户手动调节后持久化的宽高。
 pub fn build_search_window_options(title: &str, width_px: f32, height_px: f32, cx: &App) -> WindowOptions {
+    let (adaptive_w, adaptive_h) = unsafe {
+        use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        let (_dev, rc_work, scale) = query_monitor_work_and_scale(hmon);
+        let work_w_dip = ((rc_work.right - rc_work.left) as f64 / scale.max(1.0)) as f32;
+        let work_h_dip = ((rc_work.bottom - rc_work.top) as f64 / scale.max(1.0)) as f32;
+        if work_w_dip >= 640.0 && work_h_dip >= 440.0 {
+            compute_adaptive_search_initial_size_dip(work_w_dip, work_h_dip)
+        } else {
+            (width_px, height_px)
+        }
+    };
     let (eff_w, eff_h) = SearchWindowPlacement::load_from_default_path()
         .map(|p| (p.width_dip.clamp(640.0, 2400.0), p.height_dip.clamp(440.0, 1600.0)))
-        .unwrap_or((width_px, height_px));
+        .unwrap_or((adaptive_w, adaptive_h));
     let win_size = size(px(eff_w), px(eff_h));
     let bounds = WindowBounds::Windowed(Bounds::centered(None, win_size, cx));
     let mut titlebar = TitleBar::title_bar_options();
@@ -916,13 +1041,18 @@ pub fn resolve_search_target_rect_phys(
     let max_w = (work_w - margin * 2).max(640).min(work_w);
     let max_h = (work_h - margin * 2).max(440).min(work_h);
 
+    let work_w_dip = (work_w as f64 / scale) as f32;
+    let work_h_dip = (work_h as f64 / scale) as f32;
     let (w_dip, h_dip, maximized) = match saved {
         Some(p) => (
             p.width_dip.clamp(640.0, 2400.0),
             p.height_dip.clamp(440.0, 1600.0),
             p.maximized,
         ),
-        None => (DEFAULT_SEARCH_WIDTH_DIP, DEFAULT_SEARCH_HEIGHT_DIP, false),
+        None => {
+            let (aw, ah) = compute_adaptive_search_initial_size_dip(work_w_dip, work_h_dip);
+            (aw, ah, false)
+        }
     };
 
     let phys_w = ((w_dip as f64 * scale).round() as i32).clamp(640.min(max_w), max_w);
@@ -1182,19 +1312,21 @@ pub fn restore_search_window_placement_on_cursor_monitor(expected_title: &str) -
         );
 
         if windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd).as_bool() && !maximized {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_RESTORE);
         }
         apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, false);
         if maximized {
-            let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindowAsync(hwnd, SW_SHOWMAXIMIZED);
         }
     }
     true
 }
 
-/// 切换自有窗口最大化 / 还原状态（支持 F11 与视图偏好最大化开关）
+/// 切换自有窗口最大化 / 还原状态（支持 F11）：
+/// 必须使用 `ShowWindowAsync` 而非同步 `ShowWindow`，严防在 GPUI 事件回调持有 `AppCell`
+/// 可变借用期间同步重入 `WndProc(WM_SIZE)` 导致 D3D11 SwapChain 未同步缩放、画面缩在左上角变形或右侧按钮裁切！
 pub fn toggle_own_window_maximized(expected_title: &str) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, SW_MAXIMIZE, SW_RESTORE};
+    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, ShowWindowAsync, SW_MAXIMIZE, SW_RESTORE};
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
         return false;
     };
@@ -1203,7 +1335,7 @@ pub fn toggle_own_window_maximized(expected_title: &str) -> bool {
             return false;
         }
         let next_max = !IsZoomed(hwnd).as_bool();
-        let _ = ShowWindow(hwnd, if next_max { SW_MAXIMIZE } else { SW_RESTORE });
+        let _ = ShowWindowAsync(hwnd, if next_max { SW_MAXIMIZE } else { SW_RESTORE });
         next_max
     }
 }
@@ -1388,5 +1520,25 @@ mod tests {
         );
         assert!(x3 >= 0 && x3 + w3 <= 1280);
         assert!(y3 >= 0 && y3 + h3 <= 720);
+    }
+
+    #[test]
+    fn adaptive_search_initial_size_fits_every_display_gracefully() {
+        // 1366x728 轻薄本 @100%
+        let (w1, h1) = compute_adaptive_search_initial_size_dip(1366.0, 728.0);
+        assert!((860.0..=1000.0).contains(&w1) && (560.0..=680.0).contains(&h1));
+        assert!(w1 <= 1366.0 - 48.0 && h1 <= 728.0 - 48.0);
+
+        // 2560x1392 @150% (1706x928 DIP)
+        let (w2, h2) = compute_adaptive_search_initial_size_dip(1706.0, 928.0);
+        assert!((1100.0..=1220.0).contains(&w2) && (640.0..=720.0).contains(&h2));
+
+        // 3840x2100 @200% (1920x1050 DIP) -> 封顶 1220x756
+        let (w3, h3) = compute_adaptive_search_initial_size_dip(1920.0, 1050.0);
+        assert_eq!((w3, h3), (1220.0, 756.0));
+
+        // 极窄小屏 800x540 -> 安全夹紧留边不越界
+        let (w4, h4) = compute_adaptive_search_initial_size_dip(800.0, 540.0);
+        assert!(w4 <= 752.0 && h4 <= 492.0 && w4 >= 640.0 && h4 >= 440.0);
     }
 }
