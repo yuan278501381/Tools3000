@@ -16,6 +16,9 @@
 - **3. 测试稳定性加固与 v1.7.0 双语发版说明 (`tests/unit/test_capture.inc`, `docs/RELEASE_NOTES_v1.7.0.md`)**：
   - 新增 `ScrollCaptureDeliveryAndHistoryHonorSchemeB2` 与 `CaptureHistoryPersistencePolicyTest`（隔离 `TOOLS3000_DATA_ROOT` 实测磁盘缓存写入与关闭持久化即时清盘）；修复 `PinContextMenuTest.LivePinContextMenuSurvivesHoverMouseMoveAndExecutesButtonClick` 硬编码 `tick == 1/2` 脆弱定时器与缺少 `PeekMessageW` 心跳刷新问题，以及 `PinWindowDragFirstAndZeroOcclusionTest` 移窗后 DWM 帧提交稳定等待（整套 `Tools3000Tests_Capture` 366/366 全绿）。
   - 以已正式发布的 `v1.6.45` 为对比基线撰写双语纯用户向 `docs/RELEASE_NOTES_v1.7.0.md`（实证署名全部 20 位社区反馈者），并通过 `scripts/release.ps1 -Version 1.7.0 -StageOnly -Install` 执行 Build-Once 本地预发暂存与本机安装。
+- **4. 发版版本号单一事实源全覆盖加固 (`scripts/release.ps1`, `scripts/verify-version.ps1`, `src/ui_gpui/Cargo.toml`, `src/ui_shared/Cargo.toml`, `src/ui_gpui/gpui_host/gpui_host.rc`, `src/cli/Cargo.toml`, `settings_view.rs`, `settings_pages_system.rs`)**：
+  - *实机审图抓漏*：检查本地预发实机截图底栏时发现 `Tools3000_GpuiHost.exe` 产物仍为 `ProductVersion = 1.6.45`（且 `tools3000-cli` 滞留在 `1.4.5`、`settings_pages_system.rs` 关于页兜底残留硬编码 `"2.3.x"`），系新增 Rust GPUI / CLI 工作区未接入发版自动同步与 `verify-version.ps1` 强校验门禁；
+  - *永久根治*：将 `src/ui_gpui/`、`src/ui_shared/`、`gpui_host.rc` 与 `src/cli/` 全部纳入 `scripts/release.ps1` 自动同步与提交列表，将 `Tools3000_GpuiHost.exe`、`Tools3000_Service.exe`、`Tools3000Core.dll` 纳入发布前 `ProductVersion` 强校验与 `release_stage_manifest.json` 密码学哈希锁定列表，同步补齐 `scripts/verify-version.ps1` 第 9/10 节 CI 守卫，并清除关于页硬编码 `"2.3.x"` 兜底与设置页底栏联机优先读宿主 `appVersion`。
 
 ### [2026-12-16] 跨窗深色主题同步、搜索设置拖拽排序与全站控件升维、16 语种精校、Code Scanning High 根治与 Awesome GPUI 高清实机大片 (`fix/ui-theme-search-i18n-codescan`)
 - **1. GitHub Code Scanning High 告警 `#3` (`rust/access-invalid-pointer`) 根治 (`src/ui_gpui/gpui_host/Cargo.toml`, `src/ui_gpui/gpui_host/src/window_shell.rs`)**：

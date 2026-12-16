@@ -6555,7 +6555,17 @@ impl Render for SettingsAppView {
         } else {
             i18n::t_or_str("sidebar.modifiedOnly", "仅看已修改", "Modified Only")
         };
-        let ver_str = format!("Tools3000 v{}", env!("CARGO_PKG_VERSION"));
+        let host_ver = self
+            .system_info
+            .get("appVersion")
+            .or_else(|| self.system_info.get("version"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let ver_str = format!(
+            "Tools3000 v{}",
+            host_ver.unwrap_or(env!("CARGO_PKG_VERSION"))
+        );
         let status_left_text = if ipc_online {
             ltr_isolate(&ver_str).to_string()
         } else {

@@ -8234,7 +8234,8 @@ impl SettingsAppView {
             .get("appVersion")
             .or_else(|| self.system_info.get("version"))
             .and_then(Value::as_str)
-            .unwrap_or("2.3.x")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
             .to_string();
         let build_date = self
             .system_info
