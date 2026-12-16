@@ -10,6 +10,7 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
+#include "core/translate/TranslateDictionaryAndTts.h"
 #include "core/translate/TranslationService.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/ThemeUtils.h"
@@ -650,6 +651,160 @@ void InPlaceTextReplacer::triggerSilentTranslateReplace(POINT cursorPt, HWND pre
         cursorPt,
         preferredHwnd,
         /*fallbackPopupOnReadOnly=*/true);
+}
+
+void InPlaceTextReplacer::triggerTripleSpaceLineTranslate(POINT cursorPt, HWND preferredHwnd) {
+    const uint64_t reqId = m_requestSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+
+    std::thread([this, reqId, cursorPt, preferredHwnd]() {
+        try {
+            // 护栏 2 + 3（前置强校验）：确认当前前景与焦点控件确实可编辑且绝非只读，否则直接静默中止，绝不发 Backspace
+            FocusFingerprint beforeFp = captureFocusFingerprint(preferredHwnd);
+            if (!beforeFp.foregroundHwnd || !IsWindow(beforeFp.foregroundHwnd)) {
+                return;
+            }
+            if (tools3000::core::WinUtils::isDesktopWindow(beforeFp.foregroundHwnd) ||
+                tools3000::core::WinUtils::isTaskbarWindow(beforeFp.foregroundHwnd)) {
+                return;
+            }
+            if (preferredHwnd && IsWindow(preferredHwnd)) {
+                const FocusFingerprint liveFp = captureFocusFingerprint();
+                if (liveFp.foregroundHwnd != preferredHwnd) {
+                    return;
+                }
+            }
+
+            FocusFingerprint probedFp{};
+            bool confirmedReadOnly = false;
+            const bool editable = probeFocusedControlEditable(&probedFp, &confirmedReadOnly);
+            if (!editable || confirmedReadOnly) {
+                LOG_DEBUG("InPlaceTextReplacer: triple-space aborted because focused control is read-only or non-editable");
+                return;
+            }
+            if (probedFp.foregroundHwnd) {
+                beforeFp = probedFp;
+            }
+
+            // 护栏 4：释放残余修饰键
+            waitForTriggerModifiersReleased(120);
+            if (!verifyFocusFingerprint(beforeFp, captureFocusFingerprint())) {
+                return;
+            }
+
+            // 清除刚敲入的 3 个触发空格
+            for (int i = 0; i < 3; ++i) {
+                INPUT bk[2]{};
+                bk[0].type = INPUT_KEYBOARD;
+                bk[0].ki.wVk = VK_BACK;
+                bk[1].type = INPUT_KEYBOARD;
+                bk[1].ki.wVk = VK_BACK;
+                bk[1].ki.dwFlags = KEYEVENTF_KEYUP;
+                SendInput(2, bk, sizeof(INPUT));
+                Sleep(8);
+            }
+            Sleep(20);
+
+            if (!verifyFocusFingerprint(beforeFp, captureFocusFingerprint())) {
+                return;
+            }
+
+            // 护栏 1：剪贴板全格式快照保护 + Shift+Home 选中当前行 + Ctrl+C 捕获并立刻还原剪贴板
+            auto& clipMgr = tools3000::clipboard::ClipboardManager::instance();
+            clipMgr.beginInternalClipboardBypass();
+            const auto savedSnapshot = snapshotClipboardLocked();
+            const DWORD seqBefore = GetClipboardSequenceNumber();
+
+            INPUT selHome[4]{};
+            selHome[0].type = INPUT_KEYBOARD;
+            selHome[0].ki.wVk = VK_LSHIFT;
+            selHome[1].type = INPUT_KEYBOARD;
+            selHome[1].ki.wVk = VK_HOME;
+            selHome[1].ki.dwFlags = KEYEVENTF_EXTENDEDKEY;
+            selHome[2].type = INPUT_KEYBOARD;
+            selHome[2].ki.wVk = VK_HOME;
+            selHome[2].ki.dwFlags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP;
+            selHome[3].type = INPUT_KEYBOARD;
+            selHome[3].ki.wVk = VK_LSHIFT;
+            selHome[3].ki.dwFlags = KEYEVENTF_KEYUP;
+            SendInput(4, selHome, sizeof(INPUT));
+            Sleep(25);
+
+            sendCtrlKeyCombo('C');
+
+            std::wstring capturedLine;
+            for (int i = 0; i < 28; ++i) {
+                Sleep(10);
+                if (GetClipboardSequenceNumber() != seqBefore) {
+                    capturedLine = readClipboardUnicodeTextNow();
+                    break;
+                }
+            }
+            restoreClipboardSnapshot(savedSnapshot);
+            clipMgr.endInternalClipboardBypass(GetClipboardSequenceNumber());
+
+            const std::string sanitized = QuickTranslatePopupWindow::sanitizeAndTrimInput(
+                tools3000::core::WinUtils::wstringToUtf8(capturedLine), 4000);
+            if (sanitized.empty()) {
+                return;
+            }
+
+            // 护栏 5：在光标旁展示 20px 鼠标穿透旋转微环（0 焦点抢夺）
+            showProgressSpinner(cursorPt);
+
+            tools3000::core::WorkflowDefinition wf;
+            wf.id = "preset.translate_replace";
+            wf.steps = {"trim_text", "translate"};
+            wf.targetLang = "auto";
+            const auto res = tools3000::core::ActionPipelineEngine::instance().runTextSteps(wf, sanitized);
+            hideProgressSpinner();
+
+            if (m_requestSeq.load(std::memory_order_acquire) != reqId) {
+                return;
+            }
+            if (!res.success || res.output.empty()) {
+                const std::wstring msg = tools3000::core::UiI18n::trW(
+                    L"静默翻译失败，请检查翻译设置或网络状态",
+                    L"Silent translation failed. Check translation settings or network.");
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+                return;
+            }
+
+            // 沉淀历史记录
+            tools3000::core::translate::TranslateVault::instance().addHistory(
+                sanitized, res.output, "auto", "auto", res.providerUsed);
+
+            // 护栏 2 终检：对比翻译前后前景窗口 & 焦点控件指纹完全未变才执行粘贴
+            const FocusFingerprint afterFp = captureFocusFingerprint();
+            const bool focusMatches = verifyFocusFingerprint(beforeFp, afterFp);
+            const std::wstring wideOut = tools3000::core::WinUtils::utf8ToWstring(res.output);
+            if (!focusMatches) {
+                writeTextToClipboardSilently(wideOut);
+                const std::wstring msg = tools3000::core::UiI18n::trW(
+                    L"焦点已切换，已取消自动粘贴并将译文写入剪贴板",
+                    L"Focus changed; skipped auto-paste and copied translation to clipboard");
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+                return;
+            }
+
+            clipMgr.beginInternalClipboardBypass();
+            const auto prePasteSnapshot = snapshotClipboardLocked();
+            if (writeTextToClipboardSilently(wideOut)) {
+                waitForTriggerModifiersReleased(100);
+                sendCtrlKeyCombo('V');
+                Sleep(120);
+            }
+            restoreClipboardSnapshot(prePasteSnapshot);
+            clipMgr.endInternalClipboardBypass(GetClipboardSequenceNumber());
+            LOG_INFO("InPlaceTextReplacer: triple-space line translate replaced successfully (inChars={}, outChars={})",
+                     sanitized.size(), res.output.size());
+        } catch (const std::exception& ex) {
+            hideProgressSpinner();
+            LOG_ERROR("InPlaceTextReplacer: exception during triple-space translate: {}", ex.what());
+        } catch (...) {
+            hideProgressSpinner();
+            LOG_ERROR("InPlaceTextReplacer: unknown exception during triple-space translate");
+        }
+    }).detach();
 }
 
 void InPlaceTextReplacer::runTransformAndReplaceAsync(

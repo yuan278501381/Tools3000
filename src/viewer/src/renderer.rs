@@ -257,6 +257,7 @@ struct StaticGeometries {
     flip_h_right: Option<ID2D1PathGeometry>,
     flip_v_top: Option<ID2D1PathGeometry>,
     flip_v_bot: Option<ID2D1PathGeometry>,
+    ocr_frame: Option<ID2D1PathGeometry>,
 }
 
 pub struct ViewerRenderer {
@@ -3545,6 +3546,29 @@ impl ViewerRenderer {
         self.d2d_ctx.SetTransform(&prev_mat);
     }
 
+    /// 极简高辨识度「四角取景扫描框 + 排版文字行」矢量 OCR 图标（复用预烘焙取景框几何体，0 帧内 COM 分配）
+    unsafe fn draw_ocr_icon(&self, cx: f32, cy: f32) {
+        let mut prev_mat = Matrix3x2::identity();
+        self.d2d_ctx.GetTransform(&mut prev_mat);
+        self.d2d_ctx
+            .SetTransform(&(Matrix3x2::translation(cx, cy) * prev_mat));
+        if let Some(frame) = self.geoms.ocr_frame.as_ref() {
+            self.d2d_ctx
+                .DrawGeometry(frame, &self.brush, 1.55, &self.stroke_round);
+        }
+        // 三条居中排版文字横线（上/中全宽 + 下 70% 短行，清晰表达文字提取语义）
+        for (x1, y) in [(3.3f32, -2.5f32), (3.3, 0.0), (1.1, 2.5)] {
+            self.d2d_ctx.DrawLine(
+                p2(-3.3, y),
+                p2(x1, y),
+                &self.brush,
+                1.45,
+                &self.stroke_round,
+            );
+        }
+        self.d2d_ctx.SetTransform(&prev_mat);
+    }
+
     unsafe fn draw_vector_icon(
         &self,
         action: ToolbarAction,
@@ -3622,6 +3646,9 @@ impl ViewerRenderer {
             }
             ToolbarAction::FlipVertical => {
                 self.draw_flip_icon(cx, cy, false, alpha);
+            }
+            ToolbarAction::OcrImage => {
+                self.draw_ocr_icon(cx, cy);
             }
             ToolbarAction::TogglePanorama => {
                 // 极简高精矢量经纬球面图标（外球环 + 中心经线椭圆 + 赤道纬线）
@@ -4433,6 +4460,76 @@ unsafe fn build_unit_crystal_cap(factory: &ID2D1Factory1) -> Option<ID2D1PathGeo
     Some(geom.into())
 }
 
+/// 预烘焙 OCR 图标的四角圆润取景扫描框路径（中心原点，总宽 12.8 x 高 11.6 DIP）
+unsafe fn build_ocr_frame_geometry(factory: &ID2D1Factory1) -> Option<ID2D1PathGeometry> {
+    let hx = 6.4f32;
+    let hy = 5.8f32;
+    let arm = 3.2f32;
+    let r = 1.6f32;
+    let arc_sz = D2D_SIZE_F {
+        width: r,
+        height: r,
+    };
+
+    let geom = factory.CreatePathGeometry().ok()?;
+    let sink = geom.Open().ok()?;
+
+    // 左上角
+    sink.BeginFigure(p2(-hx, -hy + arm), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink.AddLine(p2(-hx, -hy + r));
+    sink.AddArc(&D2D1_ARC_SEGMENT {
+        point: p2(-hx + r, -hy),
+        size: arc_sz,
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    });
+    sink.AddLine(p2(-hx + arm, -hy));
+    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+
+    // 右上角
+    sink.BeginFigure(p2(hx - arm, -hy), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink.AddLine(p2(hx - r, -hy));
+    sink.AddArc(&D2D1_ARC_SEGMENT {
+        point: p2(hx, -hy + r),
+        size: arc_sz,
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    });
+    sink.AddLine(p2(hx, -hy + arm));
+    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+
+    // 右下角
+    sink.BeginFigure(p2(hx, hy - arm), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink.AddLine(p2(hx, hy - r));
+    sink.AddArc(&D2D1_ARC_SEGMENT {
+        point: p2(hx - r, hy),
+        size: arc_sz,
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    });
+    sink.AddLine(p2(hx - arm, hy));
+    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+
+    // 左下角
+    sink.BeginFigure(p2(-hx + arm, hy), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink.AddLine(p2(-hx + r, hy));
+    sink.AddArc(&D2D1_ARC_SEGMENT {
+        point: p2(-hx, hy - r),
+        size: arc_sz,
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    });
+    sink.AddLine(p2(-hx, hy - arm));
+    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+
+    sink.Close().ok()?;
+    Some(geom.into())
+}
+
 unsafe fn build_static_geometries(factory: &ID2D1Factory1) -> StaticGeometries {
     let play_tri_unit = build_polygon_geometry_with(
         factory,
@@ -4504,6 +4601,7 @@ unsafe fn build_static_geometries(factory: &ID2D1Factory1) -> StaticGeometries {
         build_polygon_geometry_with(factory, &[p2(-5.2, -2.2), p2(5.0, -7.0), p2(5.0, -2.2)]);
     let flip_v_bot =
         build_polygon_geometry_with(factory, &[p2(-5.2, 2.2), p2(5.0, 7.0), p2(5.0, 2.2)]);
+    let ocr_frame = build_ocr_frame_geometry(factory);
 
     StaticGeometries {
         play_tri_unit,
@@ -4518,6 +4616,7 @@ unsafe fn build_static_geometries(factory: &ID2D1Factory1) -> StaticGeometries {
         flip_h_right,
         flip_v_top,
         flip_v_bot,
+        ocr_frame,
     }
 }
 
@@ -4897,6 +4996,7 @@ mod tests {
                 s.tip_panorama_enter,
                 s.tip_panorama_exit,
                 s.tip_panorama_compass,
+                s.tip_ocr_image,
             ];
             for tip in tips {
                 let w = measure_text_width(&renderer.dwrite, &renderer.fmt_status_bold, tip);
@@ -5139,6 +5239,119 @@ mod tests {
         assert!(
             r180 > 200 && g180 > 180 && b180 < 70,
             "yaw=180° (u=0/1 接缝处) 必须连续无黑线呈现黄色，实际 RGB=({r180},{g180},{b180})"
+        );
+    }
+
+    #[test]
+    fn ocr_toolbar_button_renders_crisp_vector_glyph_pixels() {
+        let view_w = 800u32;
+        let view_h = 600u32;
+        let mut renderer = ViewerRenderer::new_offscreen(view_w, view_h, 96.0, ViewerLanguage::ZhCN)
+            .expect("离屏渲染器初始化成功");
+        assert!(
+            renderer.geoms.ocr_frame.is_some(),
+            "预烘焙 OCR 四角扫描框几何体必须成功创建"
+        );
+        let img = solid_opaque_image(200, 200, 80, 100, 120);
+        let mut cam = ViewportCamera::default();
+        cam.reset_to_fit_with_mode(200.0, 200.0, view_w as f32, view_h as f32, FitLayoutMode::Overlay);
+        let siblings = vec![img.path.clone()];
+        let layout = ViewerUiLayout::compute(&LayoutInput {
+            view_w: view_w as f32,
+            view_h: view_h as f32,
+            sibling_count: 1,
+            current_index: 0,
+            filmstrip_scroll_offset: 0.0,
+            is_animated: false,
+            anim_playing: false,
+            is_slideshow: false,
+            is_windowed: false,
+            is_actual_zoom: false,
+            is_flipped_h: false,
+            is_flipped_v: false,
+            is_panorama: false,
+            panorama_detected: false,
+            show_info: false,
+            show_minimap: false,
+            img_eff_w: 200.0,
+            img_eff_h: 200.0,
+            exif_line_count: 3,
+        });
+        let ocr_btn = layout
+            .buttons
+            .iter()
+            .find(|b| b.action == ToolbarAction::OcrImage)
+            .expect("底部工具栏应存在 OCR 按钮");
+
+        let open_at = Instant::now();
+        let pano_cam = PanoramaCamera::new();
+        let params = RenderFrameParams {
+            now: open_at + Duration::from_secs(2),
+            open_started_at: open_at,
+            lang: ViewerLanguage::ZhCN,
+            view_w: view_w as f32,
+            view_h: view_h as f32,
+            dpi: 96.0,
+            backdrop_open_progress: 1.0,
+            open_anim_armed: true,
+            open_progress: 1.0,
+            close_progress: 0.0,
+            close_snapshot: None,
+            slide_progress: 1.0,
+            slide_dir: 0.0,
+            slide_is_crossfade: false,
+            slide_fast_repeat: false,
+            cinema_dim: 0.0,
+            slideshow_portal: None,
+            close_hover_anim: 0.0,
+            play_hover_anim: 0.0,
+            backdrop: BackdropMode::PicasaGlass,
+            simulated_desktop_bg: Some([0.1, 0.1, 0.1, 1.0]),
+            camera: &cam,
+            image: Some(&img),
+            fallback_thumb_path: None,
+            frame_index: 0,
+            error: None,
+            loading_name: None,
+            show_loading_box: false,
+            current_index: 0,
+            sibling_paths: &siblings,
+            is_slideshow: false,
+            is_windowed: false,
+            layout: &layout,
+            hovered: HitTarget::ToolbarButton(ToolbarAction::OcrImage),
+            anim_speed: 1.0,
+            selection_box: None,
+            toast_text: None,
+            show_info: false,
+            zoom_badge_alpha: 0.0,
+            panorama_mode: false,
+            panorama_camera: &pano_cam,
+        };
+        renderer.render(&params).expect("含 OCR 按钮悬停态渲染必须成功");
+        let fb = renderer.readback_offscreen_frame().expect("回读帧成功");
+
+        // 在按钮内部核心画布区采样，确认绘制出高亮度矢量扫描框与文字线像素（绝非空按钮）
+        let x0 = (ocr_btn.rect.left + 6.0).floor() as u32;
+        let x1 = (ocr_btn.rect.right - 6.0).ceil() as u32;
+        let y0 = (ocr_btn.rect.top + 4.0).floor() as u32;
+        let y1 = (ocr_btn.rect.bottom - 4.0).ceil() as u32;
+        let mut bright_pixels = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let off = ((y * view_w + x) * 4) as usize;
+                let luma = (fb.bgra_premul[off] as u32
+                    + fb.bgra_premul[off + 1] as u32
+                    + fb.bgra_premul[off + 2] as u32)
+                    / 3;
+                if luma > 160 {
+                    bright_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            bright_pixels >= 24,
+            "OCR 按钮内部应清晰渲染矢量扫描框与文字横线，实际亮像素仅 {bright_pixels}"
         );
     }
 }

@@ -49,7 +49,7 @@ use crate::window_shell::{
 
 pub const TRAY_WINDOW_TITLE: &str = "Tools3000 托盘菜单";
 pub const TRAY_DEFAULT_WIDTH_DIP: f32 = 356.0;
-pub const TRAY_DEFAULT_HEIGHT_DIP: f32 = 624.0;
+pub const TRAY_DEFAULT_HEIGHT_DIP: f32 = 654.0;
 const WATCHDOG_INTERVAL_MS: u64 = 80;
 const AUTO_DISMISS_GRACE_MS: u64 = 300;
 
@@ -216,6 +216,7 @@ struct TrayShortcuts {
     recording: String,
     pin_paste: String,
     pin_undo_close: String,
+    translator: String,
     search: String,
     clipboard: String,
     emergency_flush: String,
@@ -230,6 +231,7 @@ impl Default for TrayShortcuts {
             recording: String::new(),
             pin_paste: String::new(),
             pin_undo_close: "Shift+F3".to_string(),
+            translator: "Alt+Shift+T".to_string(),
             search: String::new(),
             clipboard: String::new(),
             emergency_flush: String::new(),
@@ -1082,7 +1084,7 @@ impl TrayMenuView {
             action_rows += 1;
         }
         if capture_active {
-            action_rows += 5;
+            action_rows += 6;
         }
         if search_active {
             action_rows += 1;
@@ -1476,6 +1478,9 @@ impl TrayMenuView {
                     }
                     if let Some(s) = map.get("Pin Undo Close") {
                         self.shortcuts.pin_undo_close = s.clone();
+                    }
+                    if let Some(s) = map.get("Open Translator") {
+                        self.shortcuts.translator = s.clone();
                     }
                     if let Some(s) = map.get("Toggle Search") {
                         self.shortcuts.search = s.clone();
@@ -1881,6 +1886,19 @@ impl TrayMenuView {
         hide_own_window_by_title(TRAY_WINDOW_TITLE);
         if is_ipc_connected() {
             call_rpc("tray", "capture.undoClosePin", json!({}), |_| {});
+        }
+        cx.notify();
+    }
+
+    fn run_open_translator(&mut self, cx: &mut Context<Self>) {
+        hide_own_window_by_title(TRAY_WINDOW_TITLE);
+        if is_ipc_connected() {
+            call_rpc("tray", "translate.openWindow", json!({}), |_| {});
+        } else {
+            push_host_command(HostUiCommand::ShowTranslator {
+                initial_text: None,
+                auto_translate: false,
+            });
         }
         cx.notify();
     }
@@ -3971,6 +3989,15 @@ impl Render for TrayMenuView {
                                     |this, _, _, cx| this.run_undo_close_pin(cx),
                                     cx,
                                 ))
+                                .child(self.render_action_row(
+                                    "open-translator",
+                                    "globe",
+                                    i18n::t_or("", "独立翻译窗", "Translator Window"),
+                                    &self.shortcuts.translator,
+                                    pal,
+                                    |this, _, _, cx| this.run_open_translator(cx),
+                                    cx,
+                                ))
                             })
                             .when(search_active, |col| {
                                 col.child(self.render_action_row(
@@ -4248,19 +4275,24 @@ mod tests {
     fn tray_shortcuts_default_and_hotkey_patch_cover_delayed_capture_and_pin_undo() {
         let dft = TrayShortcuts::default();
         assert_eq!(dft.pin_undo_close, "Shift+F3");
+        assert_eq!(dft.translator, "Alt+Shift+T");
         assert!(dft.delayed_capture.is_empty());
 
         let patch = parse_hotkeys_patch(&json!([
             { "name": "Delayed Capture", "shortcut": "Ctrl+Shift+F1" },
-            { "name": "Pin Undo Close", "shortcut": "Shift+F3" }
+            { "name": "Pin Undo Close", "shortcut": "Shift+F3" },
+            { "name": "Open Translator", "shortcut": "Alt+Shift+T" }
         ]))
         .expect("hotkeys patch parsed");
         match patch {
             TrayAsyncPatch::Hotkeys(map) => {
                 assert_eq!(map.get("Delayed Capture").map(String::as_str), Some("Ctrl+Shift+F1"));
                 assert_eq!(map.get("Pin Undo Close").map(String::as_str), Some("Shift+F3"));
+                assert_eq!(map.get("Open Translator").map(String::as_str), Some("Alt+Shift+T"));
             }
             _ => panic!("expected Hotkeys patch"),
         }
+        // 核验默认托盘高度已为新增「独立翻译窗」行留足 30 DIP 空间（绝不溢出截断）
+        assert!(TRAY_DEFAULT_HEIGHT_DIP >= 654.0);
     }
 }

@@ -178,11 +178,48 @@ impl ViewerUiLayout {
         }
 
         // 3b. 前景对称主控按钮簇（按钮精确遮盖 50 DIP 缩略图底部 16.5 DIP = 33.0% 黄金 1/3）：
-        //     [+] [-] [1:1]   |   ◀ (▶ 44 DIP 水晶播放圆球) ▶   |   [↺] [↻] [水平翻转] [垂直翻转]
-        let bw = TOOLBAR_BUTTON_W_DIP;
-        let actual_bw = TOOLBAR_ACTUAL_W_DIP;
+        //     [360°] [+] [-] [1:1]   |   ◀ (▶ 44 DIP 水晶播放圆球) ▶   |   [↺] [↻] [水平翻转] [垂直翻转] [OCR]
+        let wing_outer = 54.0f32;
+        let wing_inner = 16.5f32;
+        let wing_half_h = 15.2f32;
+        // 窄窗（480..560 DIP）自动微缩按钮宽与间距，确保右侧 5 键始终零溢出；>=560 DIP 保持 100% 原版黄金尺寸
+        let std_right_half = wing_outer
+            + 12.0
+            + TOOLBAR_BUTTON_W_DIP * 5.0
+            + TOOLBAR_BUTTON_GAP_DIP * 4.0
+            + 3.0 * 2.0;
+        let max_half = (cx - 10.0).max(wing_outer + 120.0);
+        let compact = if max_half < std_right_half {
+            ((max_half - wing_outer) / (std_right_half - wing_outer)).clamp(0.76, 1.0)
+        } else {
+            1.0
+        };
+        let bw = if compact < 1.0 {
+            (TOOLBAR_BUTTON_W_DIP * compact).floor().max(28.0)
+        } else {
+            TOOLBAR_BUTTON_W_DIP
+        };
+        let actual_bw = if compact < 1.0 {
+            (TOOLBAR_ACTUAL_W_DIP * compact).floor().max(34.0)
+        } else {
+            TOOLBAR_ACTUAL_W_DIP
+        };
         let bh = TOOLBAR_BUTTON_H_DIP;
-        let gap = TOOLBAR_BUTTON_GAP_DIP;
+        let gap = if compact < 1.0 {
+            (TOOLBAR_BUTTON_GAP_DIP * compact).max(3.0)
+        } else {
+            TOOLBAR_BUTTON_GAP_DIP
+        };
+        let pod_gap = if compact < 1.0 {
+            (12.0 * compact).max(8.0)
+        } else {
+            12.0
+        };
+        let group_gap = if compact < 1.0 {
+            (3.0 * compact).max(2.0)
+        } else {
+            3.0
+        };
         let btn_cy = bar_top + 48.0;
         let btn_top = btn_cy - bh * 0.5;
         let btn_bottom = btn_cy + bh * 0.5;
@@ -192,9 +229,6 @@ impl ViewerUiLayout {
         let play_rect = RectF::new(cx - play_r, btn_cy - play_r, cx + play_r, btn_cy + play_r);
 
         let show_nav = input.sibling_count > 1;
-        let wing_outer = 54.0f32;
-        let wing_inner = 16.5f32;
-        let wing_half_h = 15.2f32;
         let pod_left = if show_nav { cx - wing_outer } else { cx - play_r };
         let pod_right = if show_nav { cx + wing_outer } else { cx + play_r };
         layout.center_pod_rect =
@@ -235,8 +269,8 @@ impl ViewerUiLayout {
             });
         }
 
-        // 左侧 4 键（与右侧 4 键黄金对称）：[360°] [+] [-] [1:1]
-        let actual_right = layout.center_pod_rect.left - 12.0;
+        // 左侧 4 键：[360°] [+] [-] [1:1]
+        let actual_right = layout.center_pod_rect.left - pod_gap;
         let actual_left = actual_right - actual_bw;
         layout.buttons.push(ToolbarButtonLayout {
             action: ToolbarAction::ToggleActualSize,
@@ -266,7 +300,7 @@ impl ViewerUiLayout {
             hint_dot: false,
         });
 
-        let pano_right = zin_left - gap - 3.0;
+        let pano_right = zin_left - gap - group_gap;
         let pano_left = pano_right - bw;
         layout.buttons.push(ToolbarButtonLayout {
             action: ToolbarAction::TogglePanorama,
@@ -276,8 +310,8 @@ impl ViewerUiLayout {
             hint_dot: input.panorama_detected && !input.is_panorama,
         });
 
-        // 右侧 4 键：[↺ 逆时针旋转] [↻ 顺时针旋转] [水平翻转] [垂直翻转]
-        let rot_ccw_left = layout.center_pod_rect.right + 12.0;
+        // 右侧 5 键：[↺ 逆时针旋转] [↻ 顺时针旋转] | [水平翻转] [垂直翻转] | [文字识别 OCR]
+        let rot_ccw_left = layout.center_pod_rect.right + pod_gap;
         layout.buttons.push(ToolbarButtonLayout {
             action: ToolbarAction::RotateCcw,
             rect: RectF::new(rot_ccw_left, btn_top, rot_ccw_left + bw, btn_bottom),
@@ -295,7 +329,7 @@ impl ViewerUiLayout {
             hint_dot: false,
         });
 
-        let flip_h_left = rot_cw_left + bw + gap + 3.0;
+        let flip_h_left = rot_cw_left + bw + gap + group_gap;
         layout.buttons.push(ToolbarButtonLayout {
             action: ToolbarAction::FlipHorizontal,
             rect: RectF::new(flip_h_left, btn_top, flip_h_left + bw, btn_bottom),
@@ -309,6 +343,15 @@ impl ViewerUiLayout {
             action: ToolbarAction::FlipVertical,
             rect: RectF::new(flip_v_left, btn_top, flip_v_left + bw, btn_bottom),
             active: input.is_flipped_v,
+            emphasized_circle: false,
+            hint_dot: false,
+        });
+
+        let ocr_left = flip_v_left + bw + gap + group_gap;
+        layout.buttons.push(ToolbarButtonLayout {
+            action: ToolbarAction::OcrImage,
+            rect: RectF::new(ocr_left, btn_top, ocr_left + bw, btn_bottom),
+            active: false,
             emphasized_circle: false,
             hint_dot: false,
         });
@@ -494,6 +537,7 @@ impl ViewerUiLayout {
                     ToolbarAction::RotateCw => Some(s.tip_rotate_cw),
                     ToolbarAction::FlipHorizontal => Some(s.tip_flip_h),
                     ToolbarAction::FlipVertical => Some(s.tip_flip_v),
+                    ToolbarAction::OcrImage => Some(s.tip_ocr_image),
                     ToolbarAction::TogglePanorama => Some(if is_active {
                         s.tip_panorama_exit
                     } else {
@@ -767,5 +811,61 @@ mod tests {
         ss_input.is_slideshow = true;
         let ss_layout = ViewerUiLayout::compute(&ss_input);
         assert!(ss_layout.top_drag_handle_rect.is_none());
+    }
+
+    #[test]
+    fn ocr_toolbar_button_is_hit_testable_localized_and_fits_narrow_windows() {
+        for view_w in [480.0f32, 540.0, 640.0, 1280.0, 1920.0] {
+            let mut input = sample_input();
+            input.view_w = view_w;
+            input.view_h = 600.0;
+            let layout = ViewerUiLayout::compute(&input);
+
+            let flip_v = layout
+                .buttons
+                .iter()
+                .find(|b| b.action == ToolbarAction::FlipVertical)
+                .expect("应存在垂直翻转按钮");
+            let ocr = layout
+                .buttons
+                .iter()
+                .find(|b| b.action == ToolbarAction::OcrImage)
+                .expect("底部工具栏应包含 OCR 按钮");
+
+            assert!(
+                ocr.rect.left > flip_v.rect.right,
+                "view_w={view_w}: OCR 按钮应位于垂直翻转按钮右侧且零重叠"
+            );
+            assert!(
+                ocr.rect.right <= view_w - 6.0,
+                "view_w={view_w}: OCR 按钮不得溢出窗口右边界 (right={:.1})",
+                ocr.rect.right
+            );
+
+            let img_rc = RectF::new(100.0, 60.0, view_w - 100.0, 500.0);
+            assert_eq!(
+                layout.hit_test(ocr.rect.center_x(), ocr.rect.center_y(), img_rc, true),
+                HitTarget::ToolbarButton(ToolbarAction::OcrImage)
+            );
+
+            // 验证所有按钮水平边界都在视口内
+            for btn in &layout.buttons {
+                assert!(
+                    btn.rect.left >= 6.0 && btn.rect.right <= view_w - 6.0,
+                    "view_w={view_w}: 按钮 {:?} 越出安全边界 ({:.1}..{:.1})",
+                    btn.action,
+                    btn.rect.left,
+                    btn.rect.right
+                );
+            }
+        }
+
+        let layout = ViewerUiLayout::compute(&sample_input());
+        for lang in ViewerLanguage::ALL {
+            let tip = layout
+                .hovered_status_tip(HitTarget::ToolbarButton(ToolbarAction::OcrImage), lang)
+                .expect("全部 16 语种均应返回 OCR 按钮悬停提示");
+            assert!(!tip.trim().is_empty());
+        }
     }
 }

@@ -81,6 +81,7 @@ pub const HOTKEY_CATALOG: &[HotkeyCatalogEntry] = &[
     HotkeyCatalogEntry { raw_name: "OCR", label_zh: "截屏文字识别 (OCR)", label_en: "Screenshot OCR", domain: HotkeyDomainId::PinOcr, rank: 35, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Translate Selection", label_zh: "划词 / 剪贴板快速翻译", label_en: "Translate Selection", domain: HotkeyDomainId::PinOcr, rank: 36, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Translate In-Place", label_zh: "无弹窗原位翻译替换选中文本", label_en: "Silent In-Place Translate", domain: HotkeyDomainId::PinOcr, rank: 37, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Open Translator", label_zh: "打开独立翻译窗口", label_en: "Open Translator Window", domain: HotkeyDomainId::PinOcr, rank: 38, supports_app_exclusion: false },
     // Recording
     HotkeyCatalogEntry { raw_name: "Record", label_zh: "区域屏幕录制", label_en: "Screen Recording", domain: HotkeyDomainId::Recording, rank: 40, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Quick Fullscreen Record", label_zh: "一键全屏速录", label_en: "Quick Fullscreen Record", domain: HotkeyDomainId::Recording, rank: 41, supports_app_exclusion: true },
@@ -181,6 +182,7 @@ pub const CAPTURE_DEFAULT_HOTKEYS: &[(&str, &str)] = &[
     ("Pin Hide All", "Ctrl+Alt+Shift+H"),
     ("Pin Arrange", "Ctrl+Alt+Shift+G"),
     ("OCR", "Ctrl+Shift+O"),
+    ("Open Translator", "Alt+Shift+T"),
     ("Record", "Ctrl+Shift+R"),
     ("Quick Fullscreen Record", ""),
 ];
@@ -598,6 +600,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn open_translator_hotkey_is_registered_in_pin_ocr_domain_without_conflicts() {
+        assert_eq!(resolve_hotkey_display_name("Open Translator", true), "打开独立翻译窗口");
+        assert_eq!(resolve_hotkey_display_name("Open Translator", false), "Open Translator Window");
+        assert_eq!(classify_hotkey_domain_and_rank("Open Translator").0, HotkeyDomainId::PinOcr);
+        assert_eq!(default_capture_hotkey("Open Translator"), Some("Alt+Shift+T"));
     }
 
     #[test]

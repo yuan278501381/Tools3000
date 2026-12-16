@@ -2,6 +2,11 @@
 // test_core.inc — CORE 模块化单元测试集
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "core/translate/TranslationService.h"
+#include "core/translate/TranslateDictionaryAndTts.h"
+#include "core/translate/VlmVisionOcr.h"
+#include "ui/SelectionTranslateTrigger.h"
+
 TEST(WinUtilsTest, SpecialAndSystemWindows) {
     using tools3000::core::WinUtils;
     // 验证空句柄与伪句柄边界安全，无崩溃
@@ -13422,4 +13427,160 @@ TEST(HotkeySafetyGuardTest, ClassifySafetyLevelsRebindGuardAndHookHardening) {
         }
     }
     EXPECT_TRUE(foundQuickTranslate);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 战役 4：翻译多引擎 / Claude / 词典 / 生词本 / VLM OCR / 划词触发 回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(TranslateTier2Test, ClaudeUrlNormalizationAndResponseParsing) {
+    using namespace tools3000::core::translate;
+
+    std::string fullUrl;
+    ASSERT_TRUE(TranslationService::normalizeClaudeMessagesUrl("https://api.anthropic.com", fullUrl));
+    EXPECT_EQ(fullUrl, "https://api.anthropic.com/v1/messages");
+
+    ASSERT_TRUE(TranslationService::normalizeClaudeMessagesUrl("https://api.anthropic.com/v1/", fullUrl));
+    EXPECT_EQ(fullUrl, "https://api.anthropic.com/v1/messages");
+
+    ASSERT_TRUE(TranslationService::normalizeClaudeMessagesUrl("https://proxy.example.com/v1/messages", fullUrl));
+    EXPECT_EQ(fullUrl, "https://proxy.example.com/v1/messages");
+
+    const std::string body = R"({
+        "id": "msg_01",
+        "type": "message",
+        "content": [
+            {"type": "text", "text": "<think>reasoning</think>[\"你好世界\", \"测试通过\"]"}
+        ]
+    })";
+    std::vector<std::string> outs;
+    std::string err;
+    ASSERT_TRUE(TranslationService::parseClaudeTranslateResponse(body, 2, outs, err));
+    ASSERT_EQ(outs.size(), 2u);
+    EXPECT_EQ(outs[0], "你好世界");
+    EXPECT_EQ(outs[1], "测试通过");
+}
+
+TEST(TranslateTier2Test, GlossaryParsingAndAiSystemPromptPresets) {
+    using namespace tools3000::core::translate;
+
+    const std::string glossary =
+        "# comment line\n"
+        "Tools3000 = 工具三千\n"
+        "Pin Window -> 桌面贴图\n"
+        "QuickLook: 极速预览\n";
+    const auto entries = TranslationService::parseGlossaryEntries(glossary);
+    ASSERT_EQ(entries.size(), 3u);
+    EXPECT_EQ(entries[0].first, "Tools3000");
+    EXPECT_EQ(entries[0].second, "工具三千");
+    EXPECT_EQ(entries[1].first, "Pin Window");
+    EXPECT_EQ(entries[1].second, "桌面贴图");
+
+    TranslationSettings settings;
+    settings.promptPreset = "academic";
+    settings.glossaryText = glossary;
+    const std::string academicPrompt = TranslationService::buildAiSystemPrompt(settings, "Simplified Chinese");
+    EXPECT_NE(academicPrompt.find("Tools3000"), std::string::npos);
+    EXPECT_NE(academicPrompt.find("桌面贴图"), std::string::npos);
+
+    settings.promptPreset = "custom";
+    settings.customSystemPrompt = "Translate strictly as legal contract prose.";
+    const std::string customPrompt = TranslationService::buildAiSystemPrompt(settings, "English");
+    EXPECT_NE(customPrompt.find("legal contract prose"), std::string::npos);
+}
+
+TEST(TranslateTier2Test, DictionaryEligibilityJsonParseAndVaultPersistenceExport) {
+    using namespace tools3000::core::translate;
+
+    EXPECT_TRUE(TranslateDictionary::isLookupEligibleWord("serendipity"));
+    EXPECT_TRUE(TranslateDictionary::isLookupEligibleWord("well-known"));
+    EXPECT_FALSE(TranslateDictionary::isLookupEligibleWord("two words"));
+    EXPECT_FALSE(TranslateDictionary::isLookupEligibleWord("a"));
+    EXPECT_FALSE(TranslateDictionary::isLookupEligibleWord("中文词"));
+
+    const std::string sampleDictJson = R"([{
+        "word": "ephemeral",
+        "phonetics": [
+            {"text": "/ɪˈfɛm.ə.ɹəl/", "audio": "https://cdn.example.com/us.mp3"},
+            {"text": "/ɪˈfem.ər.əl/", "audio": "https://cdn.example.com/uk.mp3"}
+        ],
+        "meanings": [{
+            "partOfSpeech": "adjective",
+            "definitions": [
+                {"definition": "Lasting for a very short time.", "example": "Fashions are ephemeral."}
+            ]
+        }]
+    }])";
+    const auto parsed = TranslateDictionary::parseFreeDictionaryApiJson("ephemeral", sampleDictJson);
+    ASSERT_TRUE(parsed.success);
+    EXPECT_TRUE(parsed.isWord);
+    EXPECT_EQ(parsed.word, "ephemeral");
+    EXPECT_FALSE(parsed.phoneticUs.empty());
+    ASSERT_EQ(parsed.meanings.size(), 1u);
+    EXPECT_EQ(parsed.meanings[0].partOfSpeech, "adjective");
+    ASSERT_FALSE(parsed.meanings[0].definitions.empty());
+
+    const auto tmpVaultDir = std::filesystem::temp_directory_path() / L"Tools3000_TranslateVaultTest";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpVaultDir, ec);
+    {
+        TranslateVault vault(tmpVaultDir);
+        const uint64_t h1 = vault.addHistory("hello", "你好", "en", "zh-CN", "edge_free");
+        EXPECT_GT(h1, 0u);
+        const auto hist = vault.listHistory(10);
+        ASSERT_EQ(hist.size(), 1u);
+        EXPECT_EQ(hist[0].translatedText, "你好");
+
+        bool saved = false;
+        ASSERT_TRUE(vault.toggleVocab("ephemeral", "/ɪˈfɛm.ə.ɹəl/", "短暂的", "note, with \"quotes\"", &saved));
+        EXPECT_TRUE(saved);
+        EXPECT_TRUE(vault.isInVocab("ephemeral"));
+
+        const auto vocab = vault.listVocab();
+        ASSERT_EQ(vocab.size(), 1u);
+        const std::string csv = TranslateVault::formatVocabAsCsv(vocab, true);
+        EXPECT_EQ(csv.compare(0, 3, "\xEF\xBB\xBF"), 0);
+        EXPECT_NE(csv.find("\"note, with \"\"quotes\"\"\""), std::string::npos);
+
+        const std::string anki = TranslateVault::formatVocabAsAnkiTsv(vocab);
+        EXPECT_NE(anki.find("ephemeral\t"), std::string::npos);
+        EXPECT_NE(anki.find("短暂的"), std::string::npos);
+
+        // 再次 toggle 移除
+        ASSERT_TRUE(vault.toggleVocab("ephemeral", "", "", "", &saved));
+        EXPECT_FALSE(saved);
+        EXPECT_FALSE(vault.isInVocab("ephemeral"));
+    }
+    std::filesystem::remove_all(tmpVaultDir, ec);
+}
+
+TEST(TranslateTier2Test, VlmVisionOcrPayloadAndSelectionTriggerPolicies) {
+    using namespace tools3000::core::translate;
+    using namespace tools3000::ui;
+
+    const std::string formulaPrompt = VlmVisionOcr::buildPromptForMode(VlmOcrMode::Formula);
+    EXPECT_NE(formulaPrompt.find("LaTeX"), std::string::npos);
+    const std::string tablePrompt = VlmVisionOcr::buildPromptForMode(VlmOcrMode::Table);
+    EXPECT_NE(tablePrompt.find("Markdown"), std::string::npos);
+
+    const std::string oaiPayload = VlmVisionOcr::buildOpenAiVisionPayload("gpt-4o-mini", formulaPrompt, "AAAA");
+    EXPECT_NE(oaiPayload.find("data:image/png;base64,AAAA"), std::string::npos);
+    const std::string claudePayload = VlmVisionOcr::buildClaudeVisionPayload("claude-3-5-haiku-latest", tablePrompt, "BBBB");
+    EXPECT_NE(claudePayload.find("\"base64\""), std::string::npos);
+    EXPECT_NE(claudePayload.find("BBBB"), std::string::npos);
+
+    // 默认免费纯文本 Index-Translate 不支持识图，应安全返回 vlm_model_required 而非发垃圾网络请求
+    TranslationSettings keylessDefault;
+    const auto vlmGuard = VlmVisionOcr::recognizePngBase64("AAAA", keylessDefault, VlmOcrMode::General);
+    EXPECT_FALSE(vlmGuard.success);
+    EXPECT_EQ(vlmGuard.errorCode, "vlm_model_required");
+
+    // 划词进程黑名单 & 三连空格时序判定
+    EXPECT_TRUE(SelectionTranslateTrigger::isProcessBlacklisted("code.exe", "Code.exe,devenv.exe"));
+    EXPECT_TRUE(SelectionTranslateTrigger::isProcessBlacklisted("C:\\Tools\\DEVENV.EXE", "Code.exe, devenv"));
+    EXPECT_FALSE(SelectionTranslateTrigger::isProcessBlacklisted("chrome.exe", "Code.exe,devenv.exe"));
+
+    EXPECT_TRUE(SelectionTranslateTrigger::isTripleSpaceDetected({1000, 1200, 1500}, 650));
+    EXPECT_FALSE(SelectionTranslateTrigger::isTripleSpaceDetected({1000, 1400, 1900}, 650));
+    EXPECT_FALSE(SelectionTranslateTrigger::isTripleSpaceDetected({0, 100, 200}, 650));
 }
