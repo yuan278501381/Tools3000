@@ -1126,6 +1126,261 @@ SIZE ScrollCapture::stitchedDimensions() const {
     };
 }
 
+ScrollSpeedProfile ScrollCapture::speedProfileFor(ScrollSpeedPreset preset, int baseDelayMs) noexcept {
+    const int safeBase = (baseDelayMs > 0) ? baseDelayMs : 260;
+    switch (preset) {
+        case ScrollSpeedPreset::Slow:
+            // 慢速防懒加载白块：充裕加载缓冲 + 温和步长 + 深度沉降
+            return ScrollSpeedProfile{
+                (std::max)(480, safeBase),
+                55,
+                6,
+                0.28,
+                3
+            };
+        case ScrollSpeedPreset::Fast:
+            // 极速扫屏：短等待 + 敏捷步长 + 轻量沉降
+            return ScrollSpeedProfile{
+                (std::min)(140, safeBase),
+                22,
+                2,
+                0.46,
+                7
+            };
+        case ScrollSpeedPreset::Normal:
+        default:
+            return ScrollSpeedProfile{
+                safeBase,
+                38,
+                4,
+                0.38,
+                5
+            };
+    }
+}
+
+ScrollSpeedPreset ScrollCapture::cycleScrollSpeed() noexcept {
+    ScrollSpeedPreset cur = m_speedPreset.load(std::memory_order_acquire);
+    ScrollSpeedPreset next = ScrollSpeedPreset::Normal;
+    do {
+        switch (cur) {
+            case ScrollSpeedPreset::Normal: next = ScrollSpeedPreset::Fast; break;
+            case ScrollSpeedPreset::Fast:   next = ScrollSpeedPreset::Slow; break;
+            case ScrollSpeedPreset::Slow:
+            default:                        next = ScrollSpeedPreset::Normal; break;
+        }
+    } while (!m_speedPreset.compare_exchange_weak(
+        cur, next, std::memory_order_acq_rel, std::memory_order_acquire));
+    return next;
+}
+
+bool ScrollCapture::canUndoLastSegment() const noexcept {
+    std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
+    const std::size_t segCount = !m_spilledSegments.empty()
+        ? m_spilledSegments.size()
+        : m_segments.size();
+    return segCount >= 2;
+}
+
+bool ScrollCapture::undoLastSegment() {
+    ScrollProgressCallback progressCb;
+    cv::Mat recentPreview;
+    int newFrameCount = 0;
+
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
+        const bool isSpilled = !m_spilledSegments.empty();
+        const std::size_t segCount = isSpilled ? m_spilledSegments.size() : m_segments.size();
+        if (segCount < 2) {
+            return false;
+        }
+
+        const int oldTotalRows = (std::max)(1, m_totalRows.load(std::memory_order_acquire));
+        const int segWidth = m_segmentWidth.load(std::memory_order_acquire);
+        const std::size_t elemSize = (m_segmentType >= 0) ? CV_ELEM_SIZE(m_segmentType) : 3u;
+        const std::size_t rowBytes = static_cast<std::size_t>((std::max)(0, segWidth)) * elemSize;
+
+        int poppedRows = 0;
+        if (isSpilled) {
+            poppedRows = (std::max)(0, m_spilledSegments.back().rows);
+            m_spilledSegments.pop_back();
+            const std::size_t cutBytes = static_cast<std::size_t>(poppedRows) * rowBytes;
+            m_segmentBytes = (m_segmentBytes > cutBytes) ? (m_segmentBytes - cutBytes) : 0;
+        } else {
+            const cv::Mat& back = m_segments.back();
+            poppedRows = (std::max)(0, back.rows);
+            const std::size_t cutBytes = back.total() * back.elemSize();
+            m_segments.pop_back();
+            m_segmentBytes = (m_segmentBytes > cutBytes) ? (m_segmentBytes - cutBytes) : 0;
+            m_residentSegmentBytes = (m_residentSegmentBytes > cutBytes) ? (m_residentSegmentBytes - cutBytes) : 0;
+        }
+
+        const int newTotalRows = (std::max)(1, oldTotalRows - poppedRows);
+        m_totalRows.store(newTotalRows, std::memory_order_release);
+
+        int prevCount = m_frameCount.load(std::memory_order_acquire);
+        newFrameCount = (std::max)(1, prevCount - 1);
+        m_frameCount.store(newFrameCount, std::memory_order_release);
+
+        // 同步回退缩略胶片至上一段边界
+        if (!m_filmstripBgra.empty()) {
+            int targetThumbRows = 0;
+            if (m_filmstripSegEndRows.size() >= 2) {
+                m_filmstripSegEndRows.pop_back();
+                targetThumbRows = m_filmstripSegEndRows.back();
+            } else {
+                const double ratio = static_cast<double>(newTotalRows) / static_cast<double>(oldTotalRows);
+                targetThumbRows = static_cast<int>(std::lround(static_cast<double>(m_filmstripBgra.rows) * ratio));
+            }
+            targetThumbRows = std::clamp(targetThumbRows, 1, m_filmstripBgra.rows);
+            if (targetThumbRows < m_filmstripBgra.rows) {
+                m_filmstripBgra = m_filmstripBgra.rowRange(0, targetThumbRows).clone();
+            }
+            ++m_filmstripRevision;
+        } else if (!m_filmstripSegEndRows.empty()) {
+            m_filmstripSegEndRows.pop_back();
+        }
+
+        // 重建 m_lastFrame 为剩余末尾视口帧，保证撤回后用户继续手动滚轮补截可无缝匹配
+        const int capH = static_cast<int>(m_options.captureRect.bottom - m_options.captureRect.top);
+        const int refRows = (m_lastFrame.rows > 0) ? m_lastFrame.rows : ((capH > 0) ? capH : (std::min)(newTotalRows, 600));
+        m_lastFrame = buildRecentPreview((std::min)(newTotalRows, (std::max)(1, refRows)));
+
+        // 夹紧原位裁切边界防止越过新总高度
+        const int curTop = m_pendingCropTopRow.load(std::memory_order_acquire);
+        const int curBot = m_pendingCropBottomRow.load(std::memory_order_acquire);
+        if (curTop > 0 || curBot > 0) {
+            const int minKeep = (std::min)(24, newTotalRows);
+            int nextBot = (curBot > 0) ? std::clamp(curBot, minKeep, newTotalRows) : newTotalRows;
+            int nextTop = std::clamp(curTop, 0, (std::max)(0, nextBot - minKeep));
+            if (nextTop == 0 && nextBot >= newTotalRows) {
+                m_pendingCropTopRow.store(0, std::memory_order_release);
+                m_pendingCropBottomRow.store(0, std::memory_order_release);
+            } else {
+                m_pendingCropTopRow.store(nextTop, std::memory_order_release);
+                m_pendingCropBottomRow.store(nextBot, std::memory_order_release);
+            }
+        }
+
+        // 若正在自动滚动，撤回瞬间自动暂停并清除失配告警，把控制权平稳交还用户
+        if (m_running.load(std::memory_order_acquire) &&
+            m_runtimeState.load(std::memory_order_acquire) == ScrollRuntimeState::AutoScrolling) {
+            m_autoScrolling.store(false, std::memory_order_release);
+            m_pausedByUserWheel.store(false, std::memory_order_release);
+            m_runtimeState.store(ScrollRuntimeState::PausedManual, std::memory_order_release);
+        }
+        m_overlapLost.store(false, std::memory_order_release);
+        m_lastTooFastTickMs.store(0, std::memory_order_release);
+
+        progressCb = m_progressCb;
+        if (progressCb) {
+            recentPreview = buildRecentPreview((std::max)(refRows, refRows * 2));
+        }
+    }
+
+    if (progressCb && !recentPreview.empty()) {
+        progressCb(recentPreview, newFrameCount);
+    }
+    return true;
+}
+
+bool ScrollCapture::copySourceBandAroundRow(int centerRow,
+                                            int halfBandRows,
+                                            cv::Mat& outBgra,
+                                            int& outStartRow,
+                                            int* outFullWidth,
+                                            int* outFullHeight) const {
+    outBgra.release();
+    outStartRow = 0;
+    if (halfBandRows <= 0) {
+        return false;
+    }
+
+    std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
+    const int fullW = m_segmentWidth.load(std::memory_order_acquire);
+    const int fullH = m_totalRows.load(std::memory_order_acquire);
+    if (outFullWidth) *outFullWidth = fullW;
+    if (outFullHeight) *outFullHeight = fullH;
+
+    if (fullW <= 0 || fullH <= 0 || m_segmentType < 0 ||
+        (m_segments.empty() && m_spilledSegments.empty())) {
+        return false;
+    }
+
+    const int r0 = std::clamp(centerRow - halfBandRows, 0, fullH);
+    const int r1 = std::clamp(centerRow + halfBandRows, r0, fullH);
+    const int sliceRows = r1 - r0;
+    if (sliceRows <= 0) {
+        return false;
+    }
+
+    cv::Mat raw(sliceRows, fullW, m_segmentType);
+    int writtenRows = 0;
+
+    if (!m_spilledSegments.empty()) {
+        if (m_spillPath.empty()) return false;
+        std::ifstream input(m_spillPath, std::ios::binary);
+        if (!input) return false;
+        const std::size_t rowBytes = static_cast<std::size_t>(fullW) * raw.elemSize();
+        int segStart = 0;
+        for (const auto& seg : m_spilledSegments) {
+            if (seg.rows <= 0) continue;
+            const int segEnd = segStart + seg.rows;
+            if (segEnd > r0 && segStart < r1) {
+                const int copyStart = (std::max)(segStart, r0);
+                const int copyEnd = (std::min)(segEnd, r1);
+                const int localStart = copyStart - segStart;
+                const int count = copyEnd - copyStart;
+                const std::uint64_t byteOff = seg.offset + static_cast<std::uint64_t>(localStart) * rowBytes;
+                input.seekg(static_cast<std::streamoff>(byteOff), std::ios::beg);
+                for (int i = 0; i < count; ++i) {
+                    if (!scroll_storage::readExact(input, raw.ptr(writtenRows + i), rowBytes)) {
+                        return false;
+                    }
+                }
+                writtenRows += count;
+            }
+            segStart = segEnd;
+            if (segStart >= r1) break;
+        }
+    } else {
+        int segStart = 0;
+        for (const auto& seg : m_segments) {
+            if (seg.rows <= 0) continue;
+            const int segEnd = segStart + seg.rows;
+            if (segEnd > r0 && segStart < r1) {
+                const int copyStart = (std::max)(segStart, r0);
+                const int copyEnd = (std::min)(segEnd, r1);
+                const int localStart = copyStart - segStart;
+                const int count = copyEnd - copyStart;
+                seg.rowRange(localStart, localStart + count).copyTo(raw.rowRange(writtenRows, writtenRows + count));
+                writtenRows += count;
+            }
+            segStart = segEnd;
+            if (segStart >= r1) break;
+        }
+    }
+
+    if (writtenRows <= 0) {
+        return false;
+    }
+    if (writtenRows < sliceRows) {
+        raw = raw.rowRange(0, writtenRows);
+    }
+
+    if (raw.channels() == 4) {
+        outBgra = raw.isContinuous() ? raw : raw.clone();
+    } else if (raw.channels() == 3) {
+        cv::cvtColor(raw, outBgra, cv::COLOR_BGR2BGRA);
+    } else if (raw.channels() == 1) {
+        cv::cvtColor(raw, outBgra, cv::COLOR_GRAY2BGRA);
+    } else {
+        return false;
+    }
+    outStartRow = r0;
+    return !outBgra.empty();
+}
+
 bool ScrollCapture::copyFilmstripSnapshot(ScrollFilmstripSnapshot& outSnapshot, std::uint64_t knownRevision) const {
     std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
     if (m_filmstripBgra.empty() || m_filmstripRevision == 0) {
@@ -1167,6 +1422,9 @@ void ScrollCapture::appendFilmstripSegmentLocked(const cv::Mat& segment, int tri
         const int trimThumbRows = static_cast<int>(std::lround(static_cast<double>(trimPrevRows) * curYScale));
         if (trimThumbRows > 0 && trimThumbRows < m_filmstripBgra.rows) {
             m_filmstripBgra = m_filmstripBgra(cv::Rect(0, 0, m_filmstripBgra.cols, m_filmstripBgra.rows - trimThumbRows)).clone();
+            if (!m_filmstripSegEndRows.empty()) {
+                m_filmstripSegEndRows.back() = m_filmstripBgra.rows;
+            }
         }
     }
 
@@ -1198,13 +1456,24 @@ void ScrollCapture::appendFilmstripSegmentLocked(const cv::Mat& segment, int tri
         cv::vconcat(m_filmstripBgra, stripBgra, combined);
         m_filmstripBgra = std::move(combined);
     }
+    m_filmstripSegEndRows.push_back(m_filmstripBgra.rows);
 
-    // 严守单 D2D 位图高度与低内存上限：超出 4096 缩略行时无损纵向 2:1 压缩，保持 100% 全景且恒定 < 3.5 MiB
+    // 严守单 D2D 位图高度与低内存上限：超出 6144 缩略行时无损纵向 2:1 压缩，保持 100% 全景且高清锐利
     if (m_filmstripBgra.rows > kFilmstripMaxHeightPx) {
+        const int oldRows = m_filmstripBgra.rows;
         cv::Mat compacted;
-        const int halfH = (std::max)(1, m_filmstripBgra.rows / 2);
+        const int halfH = (std::max)(1, oldRows / 2);
         cv::resize(m_filmstripBgra, compacted, cv::Size(m_filmstripBgra.cols, halfH), 0.0, 0.0, cv::INTER_AREA);
         m_filmstripBgra = std::move(compacted);
+        const double scaleRatio = static_cast<double>(halfH) / static_cast<double>((std::max)(1, oldRows));
+        int prevEnd = 1;
+        for (int& endRow : m_filmstripSegEndRows) {
+            endRow = std::clamp(static_cast<int>(std::lround(static_cast<double>(endRow) * scaleRatio)), prevEnd, halfH);
+            prevEnd = endRow;
+        }
+        if (!m_filmstripSegEndRows.empty()) {
+            m_filmstripSegEndRows.back() = halfH;
+        }
     }
     ++m_filmstripRevision;
 }
@@ -1462,8 +1731,9 @@ void ScrollCapture::autoScrollLoop() {
             return f1;
         }
 
-        for (int settleStep = 0; settleStep < 4; ++settleStep) {
-            sleepInterruptible(38, true, expectedState);
+        const ScrollSpeedProfile sp = speedProfileFor(scrollSpeedPreset(), m_options.scrollDelayMs);
+        for (int settleStep = 0; settleStep < sp.maxSettleSteps; ++settleStep) {
+            sleepInterruptible(sp.settleStepMs, true, expectedState);
             if (!m_running.load(std::memory_order_acquire) ||
                 m_runtimeState.load(std::memory_order_acquire) != expectedState) {
                 return f1;
@@ -1693,7 +1963,8 @@ void ScrollCapture::autoScrollLoop() {
                     break;
                 }
 
-                sleepInterruptible(m_options.scrollDelayMs, true, ScrollRuntimeState::AutoScrolling);
+                const ScrollSpeedProfile sp = speedProfileFor(scrollSpeedPreset(), m_options.scrollDelayMs);
+                sleepInterruptible(sp.delayMs, true, ScrollRuntimeState::AutoScrolling);
                 if (!m_running.load(std::memory_order_acquire)) break;
                 if (m_runtimeState.load(std::memory_order_acquire) != ScrollRuntimeState::AutoScrolling) {
                     continue;
@@ -1720,7 +1991,8 @@ void ScrollCapture::autoScrollLoop() {
                 allowSubDetent = false;
                 wheelUnits = WHEEL_DELTA;
                 if (sendWheelUnits(-wheelUnits)) {
-                    sleepInterruptible(m_options.scrollDelayMs, true, ScrollRuntimeState::AutoScrolling);
+                    const ScrollSpeedProfile sp = speedProfileFor(scrollSpeedPreset(), m_options.scrollDelayMs);
+                    sleepInterruptible(sp.delayMs, true, ScrollRuntimeState::AutoScrolling);
                     frame = captureSettledFrame(ScrollRuntimeState::AutoScrolling);
                     lastRef = snapshotLastFrame();
                     if (!frame.empty() && !lastRef.empty()) {
@@ -1790,15 +2062,16 @@ void ScrollCapture::autoScrollLoop() {
             if (tr.matched && !tr.isUnchanged && !tr.isBackwardScroll && tr.scrollDelta >= 3) {
                 stagnantProbes = 0;
 
-                // 连续比例闭环控制：将每步滚动量精准锚定在动态可视高度的 38%（保持 62% 黄金重叠带）
+                // 连续比例闭环控制：结合用户实时选择的速度档位（慢/标准/快）动态锚定单步位移比例与最大步幅
+                const ScrollSpeedProfile sp = speedProfileFor(scrollSpeedPreset(), m_options.scrollDelayMs);
                 const int dynH = std::max(80, frame.rows - tr.stickyTopRows - tr.stickyBottomRows);
-                const double targetDelta = dynH * 0.38;
+                const double targetDelta = dynH * sp.targetDeltaFrac;
                 const double ratio = std::clamp(targetDelta / std::max(8.0, static_cast<double>(tr.scrollDelta)), 0.55, 1.55);
                 if (tr.scrollDelta > (dynH * 52) / 100 || tr.scrollDelta < (dynH * 24) / 100) {
                     const int minUnits = allowSubDetent ? 54 : WHEEL_DELTA;
                     wheelUnits = std::clamp(
                         static_cast<int>(std::lround(wheelUnits * (0.35 + 0.65 * ratio))),
-                        minUnits, WHEEL_DELTA * 5);
+                        minUnits, WHEEL_DELTA * sp.maxWheelNotches);
                     if (!allowSubDetent) {
                         wheelUnits = std::max(1, (wheelUnits + WHEEL_DELTA / 2) / WHEEL_DELTA) * WHEEL_DELTA;
                     }
@@ -2221,11 +2494,14 @@ bool ScrollCapture::appendSpilledSegment(const cv::Mat& segment) {
     const std::size_t bytes = segment.total() * segment.elemSize();
     std::ofstream output(m_spillPath, std::ios::binary | std::ios::app);
     if (!output) return false;
+    output.seekp(0, std::ios::end);
+    const std::streampos endPos = output.tellp();
+    const std::uint64_t segOffset = (endPos >= 0) ? static_cast<std::uint64_t>(endPos) : m_spillWriteOffset;
     if (!scroll_storage::writeMat(output, segment)) return false;
     output.close();
     if (!output) return false;
-    m_spilledSegments.push_back({m_spillWriteOffset, segment.rows});
-    m_spillWriteOffset += bytes;
+    m_spilledSegments.push_back({segOffset, segment.rows});
+    m_spillWriteOffset = segOffset + bytes;
     return true;
 }
 
@@ -2245,6 +2521,7 @@ void ScrollCapture::clearStorage() {
     m_knownStickyBottom = 0;
     m_knownStickyBottomHits = 0;
     m_filmstripBgra.release();
+    m_filmstripSegEndRows.clear();
     m_filmstripRevision = 0;
     m_pendingCropTopRow.store(0, std::memory_order_release);
     m_pendingCropBottomRow.store(0, std::memory_order_release);

@@ -14023,3 +14023,188 @@ TEST(FeedbackClipboardTest, WritesCfDropAndPreferredDropEffectCopy) {
     // 3. 边界守护：空路径 / 不存在文件安全返回 false
     EXPECT_FALSE(FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(tmpDir / L"nonexistent_bundle.zip"));
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 动作流热键持久化、内置预设覆盖单源对齐与无副作用 DryRun 试跑单测
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(ActionPipelineWorkflowTest, WorkflowHotkeyJsonRoundTripAndSceneTag) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::WorkflowDefinition;
+
+    WorkflowDefinition wf;
+    wf.id = "workflow.clean_and_copy";
+    wf.name = "净化复制";
+    wf.description = "合并硬换行后写入剪贴板";
+    wf.icon = "sparkles";
+    wf.enabled = true;
+    wf.builtinPreset = false;
+    wf.inputSource = "selected_text";
+    wf.steps = {"clean_newlines", "normalize_spaces", "trim_text"};
+    wf.outputAction = "copy_clipboard";
+    wf.targetLang = "auto";
+    wf.hotkey = "Ctrl+Alt+C";
+
+    const auto j = ActionPipelineEngine::workflowToJson(wf);
+    EXPECT_EQ(j.value("hotkey", ""), "Ctrl+Alt+C");
+    EXPECT_EQ(j.value("sceneTag", ""), "selected_text");
+
+    const auto roundTrip = ActionPipelineEngine::workflowFromJson(j);
+    EXPECT_EQ(roundTrip.id, wf.id);
+    EXPECT_EQ(roundTrip.hotkey, "Ctrl+Alt+C");
+    EXPECT_EQ(roundTrip.inputSource, "selected_text");
+    EXPECT_EQ(roundTrip.steps, wf.steps);
+    EXPECT_EQ(roundTrip.outputAction, wf.outputAction);
+
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("selected_text"), "selected_text");
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("selected_files"), "selected_files");
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("region_capture"), "region_capture");
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("clipboard"), "clipboard");
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("smart_auto"), "smart_auto");
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("unknown_input"), "smart_auto");
+}
+
+TEST(ActionPipelineWorkflowTest, PresetOverridesAndSingleSourceTranslateHotkeyPersistence) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::ConfigManager;
+    using tools3000::core::WorkflowDefinition;
+
+    const std::filesystem::path tempCfgDir =
+        std::filesystem::temp_directory_path() /
+        (L"tools3000_workflow_hotkey_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempCfgDir, ec) || std::filesystem::is_directory(tempCfgDir, ec));
+    struct TempCfgCleanup {
+        std::filesystem::path dir;
+        ~TempCfgCleanup() {
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    auto& engine = ActionPipelineEngine::instance();
+
+    // 1. 内置预设保存 enabled 与 hotkey 覆盖至 /workflows/presetOverrides/<id>
+    WorkflowDefinition cleanPreset;
+    ASSERT_TRUE(engine.findWorkflowById("preset.clean_copy", cleanPreset));
+    cleanPreset.enabled = false;
+    cleanPreset.hotkey = "Ctrl+Alt+J";
+    std::string err;
+    ASSERT_TRUE(engine.saveUserWorkflow(cleanPreset, err)) << err;
+
+    const auto storedOv = ConfigManager::instance().get<nlohmann::json>(
+        "/workflows/presetOverrides/preset.clean_copy", nlohmann::json::object());
+    ASSERT_TRUE(storedOv.is_object());
+    EXPECT_FALSE(storedOv.value("enabled", true));
+    EXPECT_EQ(storedOv.value("hotkey", ""), "Ctrl+Alt+J");
+
+    WorkflowDefinition reloadedClean;
+    ASSERT_TRUE(engine.findWorkflowById("preset.clean_copy", reloadedClean));
+    EXPECT_FALSE(reloadedClean.enabled);
+    EXPECT_EQ(reloadedClean.hotkey, "Ctrl+Alt+J");
+    EXPECT_TRUE(reloadedClean.builtinPreset);
+
+    // 通过 setWorkflowHotkey 修改并清空 preset.clean_copy 热键
+    ASSERT_TRUE(engine.setWorkflowHotkey("preset.clean_copy", "Alt+Shift+C", err)) << err;
+    ASSERT_TRUE(engine.findWorkflowById("preset.clean_copy", reloadedClean));
+    EXPECT_EQ(reloadedClean.hotkey, "Alt+Shift+C");
+    EXPECT_FALSE(reloadedClean.enabled);
+
+    ASSERT_TRUE(engine.setWorkflowHotkey("preset.clean_copy", "", err)) << err;
+    ASSERT_TRUE(engine.findWorkflowById("preset.clean_copy", reloadedClean));
+    EXPECT_TRUE(reloadedClean.hotkey.empty());
+
+    // 2. 原位翻译预设（preset.translate_replace 与别名 preset.translate_inplace）单源对齐 /hotkeys/Translate In-Place
+    ASSERT_TRUE(engine.setWorkflowHotkey("preset.translate_inplace", "Ctrl+Shift+T", err)) << err;
+    EXPECT_EQ(ConfigManager::instance().get<std::string>("/hotkeys/Translate In-Place", ""), "Ctrl+Shift+T");
+    WorkflowDefinition translatePreset;
+    ASSERT_TRUE(engine.findWorkflowById("preset.translate_replace", translatePreset));
+    EXPECT_EQ(translatePreset.hotkey, "Ctrl+Shift+T");
+
+    // 显式清空热键后保持空串，不会错误回退复活默认值
+    ASSERT_TRUE(engine.setWorkflowHotkey("preset.translate_replace", "", err)) << err;
+    EXPECT_EQ(ConfigManager::instance().get<std::string>("/hotkeys/Translate In-Place", "unexpected"), "");
+    ASSERT_TRUE(engine.findWorkflowById("preset.translate_replace", translatePreset));
+    EXPECT_TRUE(translatePreset.hotkey.empty());
+
+    // 3. 用户自定义动作流独立热键保存、更新与删除
+    WorkflowDefinition customWf;
+    customWf.id = "workflow.test_url_grabber";
+    customWf.name = "URL 抓取器";
+    customWf.inputSource = "selected_text";
+    customWf.steps = {"extract_urls"};
+    customWf.outputAction = "copy_clipboard";
+    customWf.hotkey = "Ctrl+Alt+U";
+    ASSERT_TRUE(engine.saveUserWorkflow(customWf, err)) << err;
+
+    WorkflowDefinition loadedCustom;
+    ASSERT_TRUE(engine.findWorkflowById("workflow.test_url_grabber", loadedCustom));
+    EXPECT_EQ(loadedCustom.hotkey, "Ctrl+Alt+U");
+    EXPECT_FALSE(loadedCustom.builtinPreset);
+
+    ASSERT_TRUE(engine.setWorkflowHotkey("workflow.test_url_grabber", "Alt+Shift+U", err)) << err;
+    ASSERT_TRUE(engine.findWorkflowById("workflow.test_url_grabber", loadedCustom));
+    EXPECT_EQ(loadedCustom.hotkey, "Alt+Shift+U");
+
+    EXPECT_TRUE(engine.deleteUserWorkflow("workflow.test_url_grabber"));
+    EXPECT_FALSE(engine.findWorkflowById("workflow.test_url_grabber", loadedCustom));
+    EXPECT_FALSE(engine.setWorkflowHotkey("workflow.nonexistent", "Alt+F9", err));
+    EXPECT_EQ(err, "workflow_not_found");
+}
+
+TEST(ActionPipelineWorkflowTest, DryRunTextStepsPdfNewlinesUrlExtractAndBase64) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::WorkflowDefinition;
+
+    auto& engine = ActionPipelineEngine::instance();
+
+    // 1. PDF 乱换行 + 连字符断词 + 多余空白归一化试跑
+    WorkflowDefinition pdfWf;
+    pdfWf.id = "preset.clean_copy";
+    pdfWf.name = "PDF 净化";
+    pdfWf.steps = {"clean_newlines", "normalize_spaces", "trim_text"};
+    const std::string pdfSample =
+        "  Modern desktop work-\r\nflows   demand\ninstant text\nprocessing.\n\n第二段中文\n无缝拼接。  ";
+    const auto pdfRes = engine.runTextSteps(pdfWf, pdfSample);
+    ASSERT_TRUE(pdfRes.success) << pdfRes.error;
+    EXPECT_EQ(pdfRes.output, "Modern desktop workflows demand instant text processing.\n\n第二段中文无缝拼接。");
+
+    // 2. URL 抽取试跑（命中多条 & 未命中报错）
+    WorkflowDefinition urlWf;
+    urlWf.id = "workflow.url_dry_run";
+    urlWf.name = "URL 抽取";
+    urlWf.steps = {"extract_urls"};
+    const std::string urlSample =
+        "Visit https://github.com/yuan278501381/tools3000, and check (http://example.com/docs/v2).";
+    const auto urlRes = engine.runTextSteps(urlWf, urlSample);
+    ASSERT_TRUE(urlRes.success) << urlRes.error;
+    EXPECT_EQ(urlRes.output, "https://github.com/yuan278501381/tools3000\nhttp://example.com/docs/v2");
+
+    const auto noUrlRes = engine.runTextSteps(urlWf, "plain text without any web links");
+    EXPECT_FALSE(noUrlRes.success);
+    EXPECT_EQ(noUrlRes.error, "no_urls_found");
+
+    // 3. Base64 编码 + 解码试跑及非法输入校验
+    WorkflowDefinition b64EncWf;
+    b64EncWf.id = "workflow.b64_enc";
+    b64EncWf.name = "Base64 编码";
+    b64EncWf.steps = {"trim_text", "base64_encode"};
+    const auto encRes = engine.runTextSteps(b64EncWf, "  Tools3000 Super Panel!  ");
+    ASSERT_TRUE(encRes.success) << encRes.error;
+    EXPECT_EQ(encRes.output, "VG9vbHMzMDAwIFN1cGVyIFBhbmVsIQ==");
+
+    WorkflowDefinition b64DecWf;
+    b64DecWf.id = "workflow.b64_dec";
+    b64DecWf.name = "Base64 解码";
+    b64DecWf.steps = {"base64_decode"};
+    const auto decRes = engine.runTextSteps(b64DecWf, encRes.output);
+    ASSERT_TRUE(decRes.success) << decRes.error;
+    EXPECT_EQ(decRes.output, "Tools3000 Super Panel!");
+
+    const auto badB64Res = engine.runTextSteps(b64DecWf, "%%%not_valid_base64%%%");
+    EXPECT_FALSE(badB64Res.success);
+    EXPECT_EQ(badB64Res.error, "invalid_base64");
+}

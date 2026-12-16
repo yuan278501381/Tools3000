@@ -592,6 +592,7 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                 const bool isActiveArrow = (state.activeElement && state.activeElement->tool == MarkupTool::Arrow);
                 const ArrowStyle effStyle = isActiveArrow ? state.activeElement->arrowStyle : state.currentArrowStyle;
                 const bool isArtRibbon = CaptureState::isArtRibbonArrow(effStyle);
+                const bool hideLineControls = isArtRibbon || (effStyle == ArrowStyle::HollowTapered);
                 const bool effArrowShadow = isActiveArrow ? state.activeElement->textShadow : state.currentArrowShadow;
                 const int dispArrowOutlineW = isActiveArrow
                     ? (state.activeElement->hasCustomOutline
@@ -600,12 +601,12 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                     : std::clamp(state.currentArrowOutlineWidth, 0, 12);
                 const bool hasAppearanceFx = effArrowShadow || (dispArrowOutlineW > 0);
 
-                // 1. 6 种箭头样式下拉（一等入口）
+                // 1. 7 种箭头样式下拉（一等入口，含 PixPin 同款空心锥形箭头）
                 specs.push_back({ToolbarCommand::ToggleArrowStyleDropdown, MarkupTool::Arrow, {}, L"", 38.0f, 0,
                                  LineStyle::Solid, effStyle, false, true, true, false});
 
-                // 2. 智能按需能力裁剪：渐隐弧箭/丝带曲线自带贝塞尔宽体轮廓，自动隐藏无效的曲线开关/线型/双端点
-                if (!isArtRibbon) {
+                // 2. 智能按需能力裁剪：渐隐弧箭/丝带曲线/空心锥形自带完整自定义轮廓，自动隐藏无效的曲线开关/线型/双端点
+                if (!hideLineControls) {
                     specs.push_back({ToolbarCommand::ToggleCurveMode, MarkupTool::Arrow, {}, L"", 30.0f, 0,
                                      LineStyle::Solid, ArrowStyle::Standard, state.currentSmoothCurve, false, true, false});
                     specs.push_back({ToolbarCommand::ToggleLineStyleDropdown, MarkupTool::Arrow, {}, L"", 38.0f, 0,
@@ -618,7 +619,7 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
 
                 // 3. 唯一箭身粗细 + [外观 ▾] 弹出微面板（柔和投影 + 箭头描边开关/粗细/颜色，默认双关，与文字样式面板同构）
                 specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Arrow, {}, std::format(L"{}", state.currentStrokeWidth), 46.0f,
-                                 state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, !isArtRibbon});
+                                 state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, !hideLineControls});
                 specs.push_back({ToolbarCommand::ToggleArrowAppearanceDropdown, MarkupTool::Arrow, {}, L"", 38.0f, 0,
                                  LineStyle::Solid, ArrowStyle::Standard,
                                  (state.dropdownMenu.type == DropdownType::ArrowAppearancePanel || hasAppearanceFx), true, true, false});
@@ -1063,18 +1064,19 @@ void rebuildSubmenuLayout(CaptureState& state, D2D1_SIZE_F surfaceSize, float sc
             state.submenuButtons.push_back(sbtn);
         }
     } else if (state.openSubmenu == SubmenuType::ArrowStyle) {
-        const float menuW = 142.0f * scale;
+        const float menuW = 152.0f * scale;
         const float itemH = 31.0f * scale;
         const float itemGap = 3.5f * scale;
         const float padX = 8.0f * scale;
         const float padY = 8.0f * scale;
         const ArrowStyle styles[] = {
             ArrowStyle::Standard, ArrowStyle::Thin, ArrowStyle::Tech,
-            ArrowStyle::DoubleEnded, ArrowStyle::SweepFade, ArrowStyle::CubicRibbon
+            ArrowStyle::DoubleEnded, ArrowStyle::SweepFade, ArrowStyle::CubicRibbon,
+            ArrowStyle::HollowTapered
         };
-        const float menuH = 6.0f * itemH + 5.0f * itemGap + 2.0f * padY;
+        const float menuH = 7.0f * itemH + 6.0f * itemGap + 2.0f * padY;
         state.openSubmenuRect = resolvePopupRect(ToolbarCommand::ToggleArrowStyleDropdown, menuW, menuH);
-        for (size_t i = 0; i < 6; ++i) {
+        for (size_t i = 0; i < 7; ++i) {
             const float iy = state.openSubmenuRect.top + padY + i * (itemH + itemGap);
             ToolbarButton sbtn;
             sbtn.command = ToolbarCommand::SelectArrowStyle;
@@ -2143,6 +2145,8 @@ std::wstring tooltipForButton(
                     return tools3000::core::trWCstrFor(chinese, L"渐隐弧箭 · 拖绿柄指哪弯哪，尾端自然渐隐", L"Sweep Fade · Drag green handle to bend, soft fading tail");
                 case ArrowStyle::CubicRibbon:
                     return tools3000::core::trWCstrFor(chinese, L"丝带曲线 · 双绿柄调 S 弯，按住 Shift 切线对齐", L"S-Curve Ribbon · Dual green handles, hold Shift to align");
+                case ArrowStyle::HollowTapered:
+                    return tools3000::core::trWCstrFor(chinese, L"空心锥形 · 尖尾渐宽倒钩轮廓，内部完全镂空", L"Hollow Tapered · Sharp tapered hollow outline");
                 default:
                     return tools3000::core::trWCstrFor(chinese, L"标准箭头 · 经典实心三角箭头", L"Standard Arrow · Classic solid triangle tip");
             }

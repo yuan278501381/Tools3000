@@ -1805,6 +1805,9 @@ void CaptureInput::finishMarkup(POINT point) {
                         cv::Point(static_cast<int>(std::lround(cpts[2].x)), static_cast<int>(std::lround(cpts[2].y))),
                         end
                     };
+                } else if (elem->arrowStyle == ArrowStyle::HollowTapered) {
+                    elem->smoothCurve = false;
+                    elem->penPoints.clear();
                 }
                 elem->hasCustomCaps = true;
                 elem->startCap = m_state->currentStartCap;

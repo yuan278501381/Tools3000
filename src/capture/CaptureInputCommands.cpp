@@ -1317,6 +1317,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                 case ArrowStyle::Tech:
                 case ArrowStyle::SweepFade:
                 case ArrowStyle::CubicRibbon:
+                case ArrowStyle::HollowTapered:
                     m_state->currentStartCap = LineCapStyle::None;
                     m_state->currentEndCap = LineCapStyle::StealthArrow;
                     break;
@@ -1360,6 +1361,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                             m_state->activeElement->endPt
                         };
                     }
+                } else if (m_state->currentArrowStyle == ArrowStyle::HollowTapered) {
+                    m_state->activeElement->smoothCurve = false;
+                    m_state->activeElement->penPoints.clear();
                 } else if (m_state->activeElement->penPoints.size() == 4) {
                     m_state->activeElement->penPoints.clear();
                 }

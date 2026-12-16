@@ -13,7 +13,9 @@
 //   4. Grid + Canvas 双范式全功能 + 60 步 Ctrl+Z 撤销栈 + 可拖动悬浮玻璃控制舱。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use crate::core::config::{parse_hex_color, WindowKitConfig, ZoneLayout, ZoneLayoutType};
+use crate::core::config::{
+    cycle_non_empty_layout, parse_hex_color, WindowKitConfig, ZoneLayout, ZoneLayoutType,
+};
 use crate::core::constants::{
     FILE_LAYOUT_EDITOR_RESULT, HOST_EDITOR_RESULT_MSG_NAME, HOST_MESSAGE_WINDOW_CLASS,
     LAYOUT_EDITOR_WINDOW_CLASS, WM_WK_INTERNAL_EDITOR_EVENT,
@@ -66,8 +68,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_VREDRAW, HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL, IDC_SIZENESW,
     IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_HIDE, SW_SHOW, ULW_ALPHA, WM_CAPTURECHANGED,
     WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_RBUTTONDOWN, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -97,6 +99,7 @@ const ED_EVT_KEYDOWN: usize = 6;
 const ED_EVT_KEYUP: usize = 7;
 const ED_EVT_CAPTURE_LOST: usize = 8;
 const ED_EVT_CLOSE: usize = 9;
+const ED_EVT_MOUSEWHEEL: usize = 10;
 
 const MAX_UNDO_STEPS: usize = 60;
 const MAX_GRID_DIM: usize = 8;
@@ -107,6 +110,17 @@ const SNAP_THRESHOLD_DIP: f32 = 10.0;
 const GRID_SLICER_SNAP_THRESHOLD_DIP: f32 = 5.0;
 /// Win32 WM_KEYDOWN/WM_SYSKEYDOWN lParam bit 30：1 表示按下前该键已处于按下态（键盘长按 30Hz 自动重复）
 const WM_KEYDOWN_PREV_DOWN_MASK: isize = 0x4000_0000;
+
+/// 纯函数：判断 1:1 全屏布局编辑器当前是否允许通过鼠标滚轮快速切换上下布局
+/// 避免在拖拽分割线/框选、光标位于悬浮控制舱（含间距滑块/按钮区）或已有未保存编辑时误切覆盖。
+#[inline]
+pub(crate) fn can_editor_wheel_switch_layout(
+    is_dragging: bool,
+    dirty: bool,
+    cursor_in_dock: bool,
+) -> bool {
+    !is_dragging && !dirty && !cursor_in_dock
+}
 
 /// 纯函数：识别并丢弃纯修饰键（Shift / Alt / Ctrl）的键盘长按自动重复洪水，
 /// 彻底根治按住 Shift 拖动水平切割线时每秒 30 次全屏重复重绘与消息队列饥饿卡顿！
@@ -2031,6 +2045,52 @@ impl LayoutEditorManager {
             }
             ED_EVT_CLOSE => {
                 finish_action = Some(false);
+            }
+            ED_EVT_MOUSEWHEEL => {
+                let wheel_delta = payload as i16;
+                let (lx, ly) = sess.cursor_local;
+                let in_dock = sess.dock_rect.contains_point(lx, ly);
+                if can_editor_wheel_switch_layout(sess.drag.is_some(), sess.dirty, in_dock) {
+                    if let Some(step) =
+                        crate::features::snap_zones::snap_wheel_step_from_delta(wheel_delta)
+                    {
+                        if let Some((next_idx, total, next_lay)) = cycle_non_empty_layout(
+                            &cfg.snap_zones.layouts,
+                            &sess.source_layout_id,
+                            step,
+                        ) {
+                            let chosen = next_lay.clone();
+                            let gap = chosen.effective_gap(cfg.snap_zones.zone_gap);
+                            let next_state = snapshot_from_layout(&chosen, gap);
+                            let next_display = sess.lang.layout_display_name(&chosen);
+                            sess.source_layout_id = chosen.id.clone();
+                            sess.source_layout_name = chosen.name.clone();
+                            sess.source_display_name = next_display.clone();
+                            sess.source_built_in = chosen.built_in;
+                            sess.source_show_spacing = chosen.show_spacing;
+                            sess.source_highlight_distance = chosen.highlight_distance;
+                            sess.source_hotkey_digit = chosen.hotkey_digit;
+                            sess.selected_zone = if next_state.mode == ZoneLayoutType::Canvas
+                                && !next_state.canvas_zones.is_empty()
+                            {
+                                Some(0)
+                            } else {
+                                None
+                            };
+                            sess.state = next_state;
+                            sess.undo_stack.clear();
+                            sess.hovered_zone = None;
+                            sess.hovered_divider = None;
+                            sess.active_guides.clear();
+                            sess.rebuild_dock_geometry(false);
+                            sess.status_toast = Some((
+                                format!("{} ({}/{})", next_display, next_idx + 1, total),
+                                Instant::now(),
+                            ));
+                            need_render = true;
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -4421,6 +4481,16 @@ unsafe extern "system" fn layout_editor_wnd_proc(
                 );
                 return LRESULT(0);
             }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as isize;
+                let _ = PostMessageW(
+                    ctrl_hwnd,
+                    WM_WK_INTERNAL_EDITOR_EVENT,
+                    WPARAM(ED_EVT_MOUSEWHEEL),
+                    LPARAM(delta),
+                );
+                return LRESULT(0);
+            }
             _ => {}
         }
     }
@@ -4770,5 +4840,13 @@ mod tests {
         assert!(!should_ignore_modifier_auto_repeat(VK_DOWN.0, repeat_down));
         assert!(!should_ignore_modifier_auto_repeat(VK_LEFT.0, repeat_down));
         assert!(!should_ignore_modifier_auto_repeat(VK_RIGHT.0, repeat_down));
+    }
+
+    #[test]
+    fn editor_wheel_layout_switch_guards_dragging_dirty_and_dock_area() {
+        assert!(can_editor_wheel_switch_layout(false, false, false));
+        assert!(!can_editor_wheel_switch_layout(true, false, false));
+        assert!(!can_editor_wheel_switch_layout(false, true, false));
+        assert!(!can_editor_wheel_switch_layout(false, false, true));
     }
 }

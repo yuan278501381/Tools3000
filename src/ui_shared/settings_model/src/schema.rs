@@ -1347,6 +1347,8 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         .with_dep("wm-snap-trig", DepCondition::Equals("edge"), DepUnmetBehavior::Hide, "仅在边缘自动唤醒模式下生效", "Only active in Screen Edge trigger mode"),
     def_toggle!("wm-snap-span", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Standard, "window_manager", "settings.snapZones.spanMultipleZones", "windowManager.updateSettings", "true", "允许单窗口跨多个相邻分区合并吸附", "Span Multiple Zones", "拖到分区交界处即可同时占据多个格子", "Allow spanning adjacent zones", "spanMultipleZones")
         .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
+    def_toggle!("wm-sz-wheel-layout", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Standard, "window_manager", "settings.snapZones.scrollWheelSwitchLayout", "windowManager.updateSettings", "true", "拖拽吸附时滚轮切换布局", "Scroll Wheel to Switch Layout While Dragging", "激活分屏浮层后滚动鼠标滚轮即时轮换当前显示器布局", "Scroll the mouse wheel while the snap overlay is active to cycle layouts on the current monitor", "scrollWheelSwitchLayout wheel layout switch")
+        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
     def_int!("wm-snap-gap", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Standard, "window_manager", "settings.snapZones.zoneGap", "windowManager.updateSettings", "16", 0, 48, 2, "px", "相邻分区窗口间距", "Zone Spacing Gap", "分屏窗口之间的美学呼吸留白", "Gap between snapped windows", "zoneGap")
         .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
     def_int!("wm-snap-opa", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Advanced, "window_manager", "settings.snapZones.overlayOpacity", "windowManager.updateSettings", "70", 15, 95, 5, "%", "分屏引导叠层透明度", "Overlay Opacity", "拖拽时半透明分区预览遮罩的不透明度", "Zone overlay opacity", "overlayOpacity")
@@ -2986,5 +2988,41 @@ mod tests {
         domains.insert("translate".to_string(), json!({ "provider": "claude" }));
         assert_eq!(count_modified_settings_for_page(&domains, "ocr", "recognize"), 0);
         assert!(count_modified_settings_for_page(&domains, "ocr", "translate") >= 1);
+    }
+
+    #[test]
+    fn snap_zones_scroll_wheel_switch_layout_schema_contract_and_i18n() {
+        let def = find_setting_by_id("wm-sz-wheel-layout")
+            .expect("wm-sz-wheel-layout must exist in schema");
+        assert_eq!(def.page_id, "window_manager");
+        assert_eq!(def.tab_id, "snap_zones");
+        assert_eq!(def.level, SettingLevel::Standard);
+        assert_eq!(def.kind, ControlKind::Toggle);
+        assert_eq!(def.domain, "window_manager");
+        assert_eq!(def.field_path, "settings.snapZones.scrollWheelSwitchLayout");
+        assert_eq!(def.rpc_method, "windowManager.updateSettings");
+        assert_eq!(default_value(def), json!(true));
+
+        let (method, payload) = build_domain_update_rpc(def, json!(false)).unwrap();
+        assert_eq!(method, "windowManager.updateSettings");
+        assert_eq!(
+            payload,
+            json!({ "settings": { "snapZones": { "scrollWheelSwitchLayout": false } } })
+        );
+
+        // 验证 16 语种词典精确反查（确保非中文语种绝不静默回退中文）
+        let en = SettingsI18n::from_tag("en");
+        assert_eq!(
+            en.translate_zh(def.fallback_zh),
+            "Scroll Wheel to Switch Layout While Dragging"
+        );
+        assert_eq!(
+            en.translate_zh(def.desc_fallback_zh),
+            "Scroll the mouse wheel while the snap overlay is active to cycle layouts on the current monitor"
+        );
+        let ja = SettingsI18n::from_tag("ja");
+        assert_ne!(ja.translate_zh(def.fallback_zh), def.fallback_zh);
+        let ar = SettingsI18n::from_tag("ar");
+        assert_ne!(ar.translate_zh(def.fallback_zh), def.fallback_zh);
     }
 }

@@ -38,17 +38,19 @@ use crate::features::opacity::OpacityManager;
 use crate::features::quick_switch::{
     QuickSwitchDelegatedAction, QuickSwitchManager, QUICK_SWITCH_HAS_QUERY, QUICK_SWITCH_IS_OPEN,
 };
-use crate::features::snap_zones::SnapZonesManager;
+use crate::features::snap_zones::{
+    snap_wheel_step_from_delta, SnapZonesManager, HOOK_SNAP_OVERLAY_VISIBLE,
+};
 use crate::features::workspace_capture::{StartCaptureRequest, WorkspaceCaptureManager};
 use crate::features::workspace_hub::{
     notify_host_open_workspace_manager, notify_host_workspace_dialog_jump,
     OpenWorkspaceHubRequest, WorkspaceHubManager, WorkspaceHubOutcome,
 };
 use crate::features::workspaces::{
-    capture_desktop_snapshot, capture_workspace_json, drain_workspace_runtime_events,
-    launch_single_workspace_item_async, launch_workspace_async,
-    materialize_workspace_snapshot_json, SingleLaunchMode, WorkspaceProgressOverlay,
-    WorkspaceRuntimeEvent,
+    capture_desktop_snapshot, capture_workspace_v2_json, drain_workspace_runtime_events,
+    is_hwnd_suppressed_by_workspace_launch, launch_single_workspace_item_async,
+    launch_workspace_async, materialize_workspace_snapshot_json, SingleLaunchMode,
+    WorkspaceProgressOverlay, WorkspaceRuntimeEvent,
 };
 use crate::render::d2d::SharedGraphics;
 use std::cell::RefCell;
@@ -125,6 +127,8 @@ static ALT_DRAG_MOVE_PENDING: AtomicBool = AtomicBool::new(false);
 static HOOK_OPACITY_WHEEL_ENABLED: AtomicBool = AtomicBool::new(false);
 static HOOK_SNAP_DRAGGING: AtomicBool = AtomicBool::new(false);
 static HOOK_SNAP_RCLICK_ENABLED: AtomicBool = AtomicBool::new(false);
+static HOOK_SNAP_WHEEL_SWITCH_ENABLED: AtomicBool = AtomicBool::new(false);
+static HOOK_SNAP_HAS_MULTIPLE_LAYOUTS: AtomicBool = AtomicBool::new(false);
 /// 右键触发分屏叠加层时吞掉紧随其后的 WM_RBUTTONUP，防止被拖窗口标题栏弹出系统菜单（复刻 FancyZones）
 static HOOK_SNAP_SWALLOW_RBUTTONUP: AtomicBool = AtomicBool::new(false);
 /// 吞掉与 Alt+Tab / 动态同应用热键 / QuickSwitch 直通按键配对的 KEYUP，彻底杜绝孤立按键泄漏或系统蜂鸣
@@ -1693,6 +1697,27 @@ unsafe extern "system" fn low_level_keyboard_proc(
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
 
+/// 纯函数：判定低级鼠标钩子是否应拦截当前 WM_MOUSEWHEEL 用于磁吸分屏滚轮切布局。
+/// 仅当吸附浮层当前可见、滚轮切布局开关开启、当前存在 >= 2 个非空布局且不与 Alt+滚轮透明度冲突时返回步进方向 (+1/-1)，
+/// 其余一切场景返回 None 以 100% 透传原生滚轮事件零干扰。
+#[inline]
+fn should_intercept_snap_wheel(
+    overlay_visible: bool,
+    wheel_switch_enabled: bool,
+    has_multiple_layouts: bool,
+    alt_down: bool,
+    opacity_wheel_enabled: bool,
+    wheel_delta: i16,
+) -> Option<i32> {
+    if !overlay_visible || !wheel_switch_enabled || !has_multiple_layouts {
+        return None;
+    }
+    if alt_down && opacity_wheel_enabled {
+        return None;
+    }
+    snap_wheel_step_from_delta(wheel_delta)
+}
+
 unsafe extern "system" fn low_level_mouse_proc(
     code: i32,
     wparam: WPARAM,
@@ -1798,8 +1823,8 @@ unsafe extern "system" fn low_level_mouse_proc(
             }
 
             // 3. Alt+滚轮 调节鼠标下方窗口透明度
-            if alt_down && msg == WM_MOUSEWHEEL && HOOK_OPACITY_WHEEL_ENABLED.load(Ordering::Acquire)
-            {
+            let opacity_wheel_enabled = HOOK_OPACITY_WHEEL_ENABLED.load(Ordering::Acquire);
+            if alt_down && msg == WM_MOUSEWHEEL && opacity_wheel_enabled {
                 crate::core::input_coherence::notify_alt_combo_consumed();
                 HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(true, Ordering::Release);
                 let delta = ((ms.mouseData >> 16) & 0xFFFF) as i16 as isize;
@@ -1810,6 +1835,27 @@ unsafe extern "system" fn low_level_mouse_proc(
                     LPARAM(delta),
                 );
                 return LRESULT(1);
+            }
+
+            // 3.5 SnapZones 拖拽吸附浮层激活时滚轮即时切换当前显示器分屏布局（未激活或可用非空布局 < 2 时 100% 透传原生滚轮）
+            if msg == WM_MOUSEWHEEL {
+                let wheel_delta = ((ms.mouseData >> 16) & 0xFFFF) as i16;
+                if let Some(step) = should_intercept_snap_wheel(
+                    HOOK_SNAP_OVERLAY_VISIBLE.load(Ordering::Acquire),
+                    HOOK_SNAP_WHEEL_SWITCH_ENABLED.load(Ordering::Acquire),
+                    HOOK_SNAP_HAS_MULTIPLE_LAYOUTS.load(Ordering::Acquire),
+                    alt_down,
+                    opacity_wheel_enabled,
+                    wheel_delta,
+                ) {
+                    let _ = PostMessageW(
+                        ctrl_hwnd,
+                        WM_WK_INTERNAL_SNAP_CYCLE_LAYOUT,
+                        WPARAM(0),
+                        LPARAM(step as isize),
+                    );
+                    return LRESULT(1);
+                }
             }
 
             // 4. SnapZones 拖拽中右键切换分屏叠加层（同步吞掉配对 WM_RBUTTONUP，防弹出系统标题栏菜单）
@@ -2247,11 +2293,18 @@ impl ManagedRuntime {
             f.snap_zones && self.config.snap_zones.trigger_mode == SnapTriggerMode::RightClick,
             Ordering::Release,
         );
+        let snap_wheel_switch = f.snap_zones && self.config.snap_zones.scroll_wheel_switch_layout;
+        HOOK_SNAP_WHEEL_SWITCH_ENABLED.store(snap_wheel_switch, Ordering::Release);
+        HOOK_SNAP_HAS_MULTIPLE_LAYOUTS.store(
+            self.config.snap_zones.has_multiple_cyclable_layouts(),
+            Ordering::Release,
+        );
 
         let need_kbd = qs_global || qs_same_app;
         let need_mouse = f.alt_drag
             || (f.opacity && self.config.opacity.alt_wheel_enabled)
-            || (f.snap_zones && self.config.snap_zones.trigger_mode == SnapTriggerMode::RightClick);
+            || (f.snap_zones && self.config.snap_zones.trigger_mode == SnapTriggerMode::RightClick)
+            || snap_wheel_switch;
         let need_movesize = f.snap_zones;
         let need_borders = f.always_on_top || f.focus_border;
         let need_focus_event = need_borders || f.quick_switch;
@@ -3352,6 +3405,9 @@ impl ManagedRuntime {
                 {
                     self.schedule_cold_path_trim();
                 }
+                if self.snap_zones.take_pending_layout_sync() {
+                    notify_host_hub_sync(&self.config, &self.config_dir, true, false, &trace_id);
+                }
                 let muted = self.is_muted();
                 let overlay_active = self.quick_switch.is_open()
                     || self.layout_editor.is_open()
@@ -3373,8 +3429,11 @@ impl ManagedRuntime {
             }
             EVENT_OBJECT_SHOW => {
                 // 入口层高速顶层门禁：立即短路全系统 WS_CHILD / 非 GA_ROOT 子控件（如 SHELLDLL_DefView），
-                // 既彻底杜绝文件对话框/资源管理器子视图被误居中或吸附，又避免对子控件做无效标题/进程查询。
-                if !self.layout_editor.is_open() && is_top_level_window(hwnd) {
+                // 并检查工作区启动抑制窗口（消除 rememberLastZone / centerNewWindows 对工作区窗口的抢跑移位缩放）。
+                if !self.layout_editor.is_open()
+                    && is_top_level_window(hwnd)
+                    && !is_hwnd_suppressed_by_workspace_launch(hwnd)
+                {
                     let trace_id = next_trace_id("show");
                     let snapped = self.snap_zones.on_window_shown(
                         hwnd,
@@ -3521,6 +3580,7 @@ impl ManagedRuntime {
         HOOK_CONTROL_HWND.store(0, Ordering::Release);
         HOOK_ALT_DRAG_ACTIVE.store(0, Ordering::Release);
         HOOK_SNAP_DRAGGING.store(false, Ordering::Release);
+        HOOK_SNAP_OVERLAY_VISIBLE.store(false, Ordering::Release);
 
         if HOOK_DIAG_SEQ.load(Ordering::Acquire) > 0 {
             wk_debug!(
@@ -4055,6 +4115,9 @@ unsafe extern "system" fn control_wnd_proc(
                                 if rt.snap_zones.on_move_size_end(moved_hwnd, &rt.config, &trace) {
                                     rt.schedule_cold_path_trim();
                                 }
+                                if rt.snap_zones.take_pending_layout_sync() {
+                                    notify_host_hub_sync(&rt.config, &rt.config_dir, true, false, &trace);
+                                }
                             }
                         }
                     }
@@ -4072,6 +4135,20 @@ unsafe extern "system" fn control_wnd_proc(
             }
             WM_WK_INTERNAL_SNAP_RIGHT_CLICK => {
                 rt.snap_zones.on_right_click_during_drag();
+                true
+            }
+            WM_WK_INTERNAL_SNAP_CYCLE_LAYOUT => {
+                let step = lparam.0 as i32;
+                let trace = next_trace_id("snap");
+                if rt
+                    .snap_zones
+                    .cycle_layout_during_drag(step, &mut rt.config, &trace)
+                    .is_some()
+                {
+                    rt.ensure_gfx();
+                    rt.snap_zones
+                        .on_drag_tick(&rt.config, rt.gfx.as_ref(), rt.is_muted());
+                }
                 true
             }
             WM_WK_INTERNAL_TRAY_CALLBACK => {
@@ -4185,6 +4262,10 @@ unsafe extern "system" fn control_wnd_proc(
                 ) {
                     EditorCloseOutcome::StillOpen => {}
                     EditorCloseOutcome::Closed { return_to_hub, .. } => {
+                        HOOK_SNAP_HAS_MULTIPLE_LAYOUTS.store(
+                            rt.config.snap_zones.has_multiple_cyclable_layouts(),
+                            Ordering::Release,
+                        );
                         if return_to_hub && rt.layout_hub.is_open() {
                             rt.ensure_gfx();
                             rt.layout_hub.resume_from_editor(&rt.config, rt.gfx.as_ref());
@@ -4481,6 +4562,7 @@ enum CliMode {
     },
     CaptureWorkspace {
         out_path: PathBuf,
+        config_path: Option<PathBuf>,
     },
     ImportPowerToys {
         out_path: PathBuf,
@@ -4566,7 +4648,10 @@ fn parse_cli_args() -> Result<CliMode, String> {
         return Ok(CliMode::DumpMonitors { out_path });
     }
     if let Some(out_path) = capture_workspace {
-        return Ok(CliMode::CaptureWorkspace { out_path });
+        return Ok(CliMode::CaptureWorkspace {
+            out_path,
+            config_path,
+        });
     }
     if let Some(out_path) = import_powertoys {
         return Ok(CliMode::ImportPowerToys {
@@ -4583,6 +4668,39 @@ fn parse_cli_args() -> Result<CliMode, String> {
         });
     }
     Err("missing mode flag (--managed | --dump-monitors | --capture-workspace | --import-powertoys | --self-test)".to_string())
+}
+
+fn load_config_for_one_shot_capture(
+    explicit_config: Option<&Path>,
+    out_path: &Path,
+) -> WindowKitConfig {
+    if let Some(p) = explicit_config {
+        if let Ok(cfg) = WindowKitConfig::load_from_file(p) {
+            return cfg;
+        }
+    }
+    if let Some(parent) = out_path.parent() {
+        for name in ["window_kit_runtime.json", "window_kit_config.json"] {
+            let candidate = parent.join(name);
+            if candidate.is_file() {
+                if let Ok(cfg) = WindowKitConfig::load_from_file(&candidate) {
+                    return cfg;
+                }
+            }
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let base = PathBuf::from(appdata).join("Tools3000");
+        for name in ["window_kit_runtime.json", "window_kit_config.json"] {
+            let candidate = base.join(name);
+            if candidate.is_file() {
+                if let Ok(cfg) = WindowKitConfig::load_from_file(&candidate) {
+                    return cfg;
+                }
+            }
+        }
+    }
+    WindowKitConfig::default()
 }
 
 fn resolve_log_dir(cfg: &WindowKitConfig, config_path: &Path) -> PathBuf {
@@ -4866,8 +4984,12 @@ fn main() {
                 Err(_) => 1,
             }
         }
-        Ok(CliMode::CaptureWorkspace { out_path }) => {
-            let json = capture_workspace_json(&[]);
+        Ok(CliMode::CaptureWorkspace {
+            out_path,
+            config_path,
+        }) => {
+            let cfg = load_config_for_one_shot_capture(config_path.as_deref(), &out_path);
+            let json = capture_workspace_v2_json(&cfg, None);
             match write_text_file_atomic(&out_path, &json.to_string_pretty()) {
                 Ok(()) => 0,
                 Err(_) => 1,
@@ -6072,5 +6194,61 @@ mod tests {
         // 真正带 LLKHF_ALTDOWN 时正确置 alt=true
         let eff_real_alt = resolve_effective_mods(0, LLKHF_ALTDOWN.0, WM_SYSKEYDOWN, false, false, false, false, false);
         assert!(eff_real_alt.alt);
+    }
+
+    #[test]
+    fn should_intercept_snap_wheel_enforces_all_safety_guards() {
+        // 常规 Shift 拖拽激活浮层 + 开启开关 + >=2 非空布局 -> 向下 +1 / 向上 -1
+        assert_eq!(should_intercept_snap_wheel(true, true, true, false, true, -120), Some(1));
+        assert_eq!(should_intercept_snap_wheel(true, true, true, false, true, 120), Some(-1));
+        assert_eq!(should_intercept_snap_wheel(true, true, true, false, true, 0), None);
+
+        // 浮层未显示 -> 100% 透传零干扰
+        assert_eq!(should_intercept_snap_wheel(false, true, true, false, false, -120), None);
+        // 开关关闭 -> 100% 透传
+        assert_eq!(should_intercept_snap_wheel(true, false, true, false, false, -120), None);
+        // 可用非空布局不足 2 个 -> 连拦截都不做，100% 放行原生滚轮
+        assert_eq!(should_intercept_snap_wheel(true, true, false, false, false, -120), None);
+        // Alt 调透明度冲突 -> 避让透明度调节
+        assert_eq!(should_intercept_snap_wheel(true, true, true, true, true, -120), None);
+        // Alt 按下但 Alt 调透明度关闭（如 Alt+Drag 吸附）-> 正常允许滚轮切布局
+        assert_eq!(should_intercept_snap_wheel(true, true, true, true, false, -120), Some(1));
+    }
+
+    #[test]
+    fn load_config_for_one_shot_capture_prefers_explicit_and_sibling_runtime_config() {
+        let base = std::env::temp_dir().join(format!(
+            "t3k_wk_capture_cfg_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let runtime_cfg_path = base.join("window_kit_runtime.json");
+        std::fs::write(
+            &runtime_cfg_path,
+            r#"{"enabled":true,"features":{"snapZones":true},"snapZones":{"activeLayoutId":"template_grid","scrollWheelSwitchLayout":false}}"#,
+        )
+        .unwrap();
+        let explicit_cfg_path = base.join("explicit.json");
+        std::fs::write(
+            &explicit_cfg_path,
+            r#"{"enabled":true,"features":{"snapZones":false},"snapZones":{"activeLayoutId":"template_columns"}}"#,
+        )
+        .unwrap();
+        let out_path = base.join("wk_capture_out.json");
+
+        // 1. 显式 --config 优先级最高
+        let c1 = load_config_for_one_shot_capture(Some(&explicit_cfg_path), &out_path);
+        assert!(!c1.features.snap_zones);
+        assert_eq!(c1.snap_zones.active_layout_id, "template_columns");
+
+        // 2. 未显式传 --config 时自动加载同级 window_kit_runtime.json
+        let c2 = load_config_for_one_shot_capture(None, &out_path);
+        assert!(c2.features.snap_zones);
+        assert_eq!(c2.snap_zones.active_layout_id, "template_grid");
+        assert!(!c2.snap_zones.scroll_wheel_switch_layout);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

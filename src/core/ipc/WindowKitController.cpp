@@ -820,6 +820,7 @@ nlohmann::json WindowKitController::buildDefaultSettingsJson() {
             {"restoreOriginalSize", true},
             {"perVirtualDesktop", false},
             {"showOnAllMonitors", false},
+            {"scrollWheelSwitchLayout", true},
             {"overrideWinArrows", false},
             {"moveByPosition", false},
             {"activeLayoutId", "template_priority_grid"},
@@ -1300,6 +1301,7 @@ nlohmann::json WindowKitController::buildRustRuntimePayloadLocked(const std::str
             {"restoreOriginalSize", sz.value("restoreOriginalSize", true)},
             {"perVirtualDesktop", sz.value("perVirtualDesktop", false)},
             {"showOnAllMonitors", sz.value("showOnAllMonitors", false)},
+            {"scrollWheelSwitchLayout", sz.value("scrollWheelSwitchLayout", true)},
             {"overrideWinArrows", sz.value("overrideWinArrows", false)},
             {"moveByPosition", sz.value("moveByPosition", false)},
             {"excludedApps", snapExcluded},
@@ -3448,7 +3450,22 @@ nlohmann::json WindowKitController::launchWorkspaceById(const std::string& works
 
 nlohmann::json WindowKitController::captureWorkspaceJson(const std::string& name) {
     const auto outFile = makeUniqueOneShotTempPath(L"wk_capture_");
-    const auto res = runBoundedOneShotCli(L"--capture-workspace \"" + outFile.wstring() + L"\"", outFile, 4500);
+    std::filesystem::path cfgPath;
+    {
+        std::lock_guard lock(m_mutex);
+        if (!m_initialized) {
+            loadFromConfigLocked();
+            m_initialized = true;
+        }
+        if (writeRuntimeConfigAtomicLocked(TraceId::generate())) {
+            cfgPath = resolveRuntimeConfigPath();
+        }
+    }
+    std::wstring cliArgs = L"--capture-workspace \"" + outFile.wstring() + L"\"";
+    if (!cfgPath.empty()) {
+        cliArgs += L" --config \"" + cfgPath.wstring() + L"\"";
+    }
+    const auto res = runBoundedOneShotCli(cliArgs, outFile, 4500);
     if (!res.value("success", false)) {
         return res;
     }

@@ -1209,6 +1209,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                     m_state->currentEndCap = LineCapStyle::OpenArrow;
                                     break;
                                 case ArrowStyle::Tech:
+                                case ArrowStyle::HollowTapered:
                                     m_state->currentStartCap = LineCapStyle::None;
                                     m_state->currentEndCap = LineCapStyle::StealthArrow;
                                     break;
@@ -2948,6 +2949,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                         m_state->currentEndCap = LineCapStyle::OpenArrow;
                                         break;
                                     case ArrowStyle::Tech:
+                                    case ArrowStyle::HollowTapered:
                                         m_state->currentStartCap = LineCapStyle::None;
                                         m_state->currentEndCap = LineCapStyle::StealthArrow;
                                         break;

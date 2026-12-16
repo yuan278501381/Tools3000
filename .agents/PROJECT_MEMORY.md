@@ -6,6 +6,21 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-17] v1.7.0 社区 5 大高优 Issue 闭环（#252/#254/#256/#257/#264）+ 世界级长截屏与超级面板动作流重构 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. PixPin 空心渐变锥形尖尾箭头 (`#252`) 与世界级长截屏胶片舱重塑 (`#257` 延伸) (`src/capture/*`, `tests/unit/test_capture.inc`, 14 套原生词典)**：
+  - 新增 `ArrowStyle::HollowTapered = 6` + `buildHollowTaperedArrowGeometry` 6 顶点闭合对称纯函数，Direct2D 120Hz 预览与 GDI+ 离屏导出 100% 一致镂空透明，支持投影/外描边/橡皮擦与 7 项下拉矢量预览；
+  - 胶片舱 `kFilmstripMaxWidthPx` 由 `220 -> 420`（上限 `6144`），视口上下留白 `16*s` 让顶/底外凸剪刀裁切柄 0 截断且 0 遮挡保留首尾行文字，全宽可拖，新增手机级手抓拖拉卷轴、`kTimerIdDockAutoScroll` 60fps 边缘阻尼自滚、越界吸顶/吸底一键回跳胶囊、拖拽瞬间侧边弹出 **1:1 原始清晰度高清裁切放大带 (`Tools3000_ScrollCutLoupe`)**（基于水平梯度能量锁定正文区 + `copySourceBandAroundRow` 零整图克隆切片）、运行期三档滚速 (`Slow`/`Normal`/`Fast`) 与一键撤回末帧 (`undoLastSegment` / `Ctrl+Z`，同步修正溢盘分段偏移)。
+- **2. 剪贴板简洁模式智能紧凑分组栏 + 多通道切分组 (`#256`) (`src/clipboard_ui/*`)**：
+  - `show-group-bar` 单一事实源：无分组 0 高度保持极简，有分组在简洁模式渲染 28px 超紧凑水平分组胶囊条；
+  - 焦点安全多通道切换：搜索框未聚焦或为空时 `←/→` 切组（有字时 100% 透传光标），全态支持 `Ctrl+←/→`、`Alt+←/→`、`Ctrl+Tab`/`Ctrl+Shift+Tab`（无缝联动鼠标摇杆预设）+ 分组栏滚轮切组（`GroupWheelAccumulator` 18px 阈值兼容触控板）+ 无焦点 Win32 单调序号防重兜底（43/43 PASS）。
+- **3. 磁吸分屏拖拽滚轮切布局 (`#254`) + 工作区精准复原 3 大真 Bug 根治 (`#264`) (`src/window_kit/*`, `WindowKitController.cpp`, `schema.rs`)**：
+  - 磁吸分屏新增 `scrollWheelSwitchLayout`（默认 `true`），低级钩子仅在吸附浮层可见且非空布局 >= 2 时零干扰拦截滚轮首尾循环切换（含自定义布局），顶部居中弹出 1.6s 淡出微晶布局名指示胶囊，1:1 布局编辑器同步支持滚轮速切；
+  - 工作区定位 3 大根因根治：① `WorkspaceLaunchSuppression` + 原子快路径截止时间在 `EVENT_OBJECT_SHOW` 阻断 `rememberLastZone`/`centerNewWindows` 抢跑；② `--capture-workspace` 透传实时 `--config` 并升级 `detect_strict_snapped_zone_indices`（IoU >= 0.94 且四边 <= 16px，仅开启磁吸分屏才生效），自由窗严格按 `rect`/`relRect` 还原、`place_window_visual_rect` 轮询等待 `SW_RESTORE` 退出离屏态；③ 新增 `+350ms` / `+850ms` Post-Placement 二次稳态复核补偿防 Chrome/VS Code/Explorer 冷启自复位（120/120 PASS）。
+- **4. 超级面板与动作流世界级 UX 重塑 (`ActionPipelineEngine.{h,cpp}`, `main.cpp`, `settings_pages_system.rs`, `settings_view.rs`, 全 16 语种)**：
+  - 顶部零黑话「超级面板与快捷动作」引导卡（显式呼出快捷键标签 + 鼠标呼出直达入口 + 3 步微引导）；消除重复的原位翻译特权大卡，开放每条预设与自定义动作流平等绑定独立全局热键（`preset.translate_replace` 单源复用 `/hotkeys/Translate In-Place`，其余通过 `syncWorkflowHotkeys()` 动态注册 `"Workflow: <id>"` 并接入全站高危热键安全护栏）；
+  - 新增 `workflow.dryRun` 零副作用试跑接口与前端「动作流实时试炼沙盒」（并排展示输入样本 → 处理结果对比 + 一键复制），内置预设支持一键「复制改写」；
+  - 同步修复 `scripts/test_gesture_suite_e2e.ps1` Phase 1.3 原地右击后未收起系统右键菜单导致 Phase 2.1 画圆起点偶被原生菜单遮挡的测试环境污染。
+
 ### [2026-12-17] 鼠标三摇杆预置体系 (`RButton+MClick` + 4 套经典场景方案) 与热键「避让应用」方案 B 极简降噪 (`fix/light-acrylic-and-capture-history-policy`)
 - **1. 第二黄金摇杆位 `RButton+MClick` 与默认 3 条克制预置 (`GestureInputPolicy.h`, `MouseHook.{h,cpp}`, `GestureEngine.{h,cpp}`, `GestureProfile.cpp`, 14 套原生词典)**：
   - *对称无锁实现*：与 `RButton+LClick` 100% 同构新增 `kRockerCodeRightMiddle = "RButton+MClick"` 与 `canTriggerRightMiddleRocker`、`m_rockerRightMiddleBound`/`m_rockerSwallowMiddleUp`、`handleRightHoldRockerDownLocked`，支持按住右键连点多下中键、成对吞掉 `WM_MBUTTONUP` 防止浏览器自动滚屏、逆序松手保护与屏幕直录；

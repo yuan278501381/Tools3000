@@ -1277,6 +1277,7 @@ bool doesEraserCircleHitObjectElement(const MarkupElement& elem, cv::Point2f pt,
             const bool isCurvedArrow =
                 (elem.arrowStyle == ArrowStyle::SweepFade ||
                  elem.arrowStyle == ArrowStyle::CubicRibbon ||
+                 elem.arrowStyle == ArrowStyle::HollowTapered ||
                  elem.smoothCurve ||
                  elem.penPoints.size() >= 3);
             const float hitTol = safeR + (std::max)(elem.thickness * 0.5f, 0.5f);

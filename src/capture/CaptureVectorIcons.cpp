@@ -262,6 +262,27 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
+        // ── 5.3 空心渐变锥形尖尾箭头 (HollowTapered：尖尾渐宽倒钩闭合描边，内部完全镂空) ─
+        case CaptureIconId::ToolArrowHollowTapered: {
+            auto hollowGeo = createPath({
+                p(2.6f, 12.0f),   // tail
+                p(14.2f, 9.6f),   // leftNeck
+                p(12.2f, 5.4f),   // leftWing (后掠倒钩)
+                p(21.4f, 12.0f),  // tip
+                p(12.2f, 18.6f),  // rightWing
+                p(14.2f, 14.4f)   // rightNeck
+            }, true);
+            if (hollowGeo) {
+                rt->DrawGeometry(hollowGeo.Get(), brush, stroke * 0.96f, roundStroke.Get());
+            } else {
+                drawPolyline({
+                    p(2.6f, 12.0f), p(14.2f, 9.6f), p(12.2f, 5.4f),
+                    p(21.4f, 12.0f), p(12.2f, 18.6f), p(14.2f, 14.4f)
+                }, true, stroke * 0.96f);
+            }
+            break;
+        }
+
         // ── 6. 现代绘图画笔 (流线型笔身 + 平滑 S 型贝塞尔墨迹) ─────────────────────
         case CaptureIconId::ToolPen: {
             drawPolyline({

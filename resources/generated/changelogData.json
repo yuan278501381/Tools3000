@@ -9,10 +9,10 @@
       "kind": "minor",
       "publishedAt": "2026-12-17T01:52:18+08:00",
       "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.7.0**（以已正式发布的 **v1.6.45** 为对比基线）。这是 Tools3000 的里程碑大版本：全套桌面界面彻底告别 WebView2 全面迈入**纯原生 C++20 + Rust GPUI 架构**，新增原生**待办清单（To Do）**与**独立多引擎翻译窗口**，全面跃升**全局搜索、截图/标注/贴图/动图播放、OCR 工作台与自定义多模态识图、鼠标手势与触发角、QuickLook、托盘菜单、双通道隐私脱敏反馈与 16 国语言（含阿拉伯语 RTL 镜像）**体验，并集中闭环解决了 21 项社区高优反馈：",
+        "summary": "欢迎升级至 **Tools3000 v1.7.0**（以已正式发布的 **v1.6.45** 为对比基线）。这是 Tools3000 的里程碑大版本：全套桌面界面彻底告别 WebView2 全面迈入**纯原生 C++20 + Rust GPUI 架构**，新增原生**待办清单（To Do）**与**独立多引擎翻译窗口**，全面跃升**全局搜索、截图/世界级滚动长截屏/标注/贴图/动图播放、OCR 工作台与自定义多模态识图、窗口管理（磁吸分屏与工作区）、超级面板与动作流、鼠标手势与触发角、剪贴板、QuickLook、托盘菜单、双通道隐私脱敏反馈与 16 国语言（含阿拉伯语 RTL 镜像）**体验，并集中闭环解决了 26 项社区高优反馈：",
         "counts": {
-          "feature": 3,
-          "improvement": 3,
+          "feature": 2,
+          "improvement": 4,
           "fix": 0,
           "total": 6
         },
@@ -51,14 +51,14 @@
             ]
           },
           {
-            "title": "截图、专业标注、贴图与动图播放、截图历史全维升级",
+            "title": "截图、世界级滚动长截屏、专业标注、贴图与动图播放全维升级",
             "category": "improvement",
             "attribution": {
-              "issueNumber": 248,
-              "label": "感谢 @wenfazheng #248、@sky9639 #221、@chenxulanyu #230、@fiveiiii #240、@USERBAIPENG #247"
+              "issueNumber": 257,
+              "label": "感谢 @Aikaxiya #257、@DarkDance007 #252、@wenfazheng #248、@sky9639 #221、@chenxulanyu #230、@fiveiiii #240、@USERBAIPENG #247"
             },
             "items": [
-              "**截图与专业标注升级**：新增锤子式实时**全景滚动长截图**卷轴控制台、不抢焦圆形倒计时**延时静态截图**、自定义自动保存**文件名模板**（支持 `{date}/{time}/{app}/{window}/{seq}` 与实时预览）及一键全屏/当前窗口直存热键；截图顶部尺寸胶囊支持双击原地精确输入 `W×H` 与常用像素预设；马赛克/高斯模糊/AI 智能消除（全新魔术棒三星矢量图标，与橡皮擦一眼区分）支持「矩形框 / 自由画笔涂抹」双模式；升级**全标注智能橡皮擦**（自由画笔局部无损擦断 + 矩形/箭头/文字/序号等标注擦到即移除 + 高对比黑白双环实时笔刷光标 + 50 步撤销/重做）；新增**截图工具栏自定义排序与显隐**（支持 20 项工具自由拖拽调序、开关显隐、实时仿真工具栏预览、3 套一键预设、锁定最右取消/完成防误锁死，以及工具栏右键直达定制）；重塑**曜石黑极简单行快捷键 HUD**（默认仅 36px 单行核心胶囊减少 80%+ 占屏，按 `?` 展开完整速查表，光标或选区靠近自动平滑淡隐零遮挡）。",
+              "**截图、世界级滚动长截屏与专业标注升级**：重塑对标锤子手机与 PixPin/Picsew 的**全景滚动长截屏胶片舱**——点击确定/复制/贴图/保存直接零切屏秒交付（仅主动点「标注」才进全屏精修）、420px 高分屏锐利预览并支持手机级手抓拖拉卷轴、**外凸不挡字全宽剪刀裁切线 + 60fps 边缘自动滚卷 + 越界吸顶/吸底一键回跳 + 拖动瞬间弹出 1:1 原始清晰度高清裁切放大带**、三档实时自动滚速（慢速防懒加载/标准/快速）与一键**撤回末帧（`Ctrl+Z`）**；新增不抢焦圆形倒计时**延时静态截图**、自定义自动保存**文件名模板**（支持 `{date}/{time}/{app}/{window}/{seq}` 与实时预览）及一键全屏/当前窗口直存热键；截图顶部尺寸胶囊支持双击原地精确输入 `W×H` 与常用像素预设；新增 PixPin 经典**「空心锥形箭头」**样式，马赛克/高斯模糊/AI 智能消除（全新魔术棒三星矢量图标，与橡皮擦一眼区分）支持「矩形框 / 自由画笔涂抹」双模式；升级**全标注智能橡皮擦**（自由画笔局部无损擦断 + 矩形/箭头/文字/序号等标注擦到即移除 + 高对比黑白双环实时笔刷光标 + 50 步撤销/重做）；新增**截图工具栏自定义排序与显隐**（支持 20 项工具自由拖拽调序、开关显隐、实时仿真工具栏预览、3 套一键预设、锁定最右取消/完成防误锁死，以及工具栏右键直达定制）；重塑**曜石黑极简单行快捷键 HUD**（默认仅 36px 单行核心胶囊减少 80%+ 占屏，按 `?` 展开完整速查表，光标或选区靠近自动平滑淡隐零遮挡）。",
               "**贴图与多帧 GIF 动图播放**：新增**贴图回收站**（`Shift+F3` 一键找回误关贴图）、贴图原生 **OLE 拖出 PNG/GIF 文件**（拖动手柄或 `Ctrl+左键` 直甩微信/浏览器）、`rgb()/rgba()` 与 `hsl()/hsla()` 剪贴板色卡贴图、贴图内按 `C` 取色与按 `K` 局部二次裁剪（可撤销），以及原生多帧 **GIF 动图循环贴图播放**（录屏与演播室导出 GIF 后可一键贴图播放）；修复多张贴图层级错乱，新增全局与单张贴图独立的**贴图阴影开关**。",
               "**稳态、HDR 与截图历史升级**：彻底修复 Excel / 表格软件按 `F1` 截图闪退；新增 **HDR 屏幕与 HDR 视频自动色调映射**；「重启后保留截图历史」（上限 120MB，与自动复制/自动保存策略联动、关闭即刻零残留清盘）新增**来源应用/窗口记录、星标收藏（免淘汰）、按应用筛选及历史一键再标注**。"
             ]
@@ -77,25 +77,27 @@
             ]
           },
           {
-            "title": "鼠标手势与触发角全面升维、剪贴板、QuickLook、WinRAR 同步与 16 国语言全球化",
-            "category": "feature",
+            "title": "窗口管理、超级面板与动作流、鼠标手势、剪贴板、QuickLook 与 16 国语言全球化",
+            "category": "improvement",
             "attribution": {
-              "issueNumber": 246,
-              "label": "感谢 @its-lis #246、@VioletPR3080 #244、@Toum1n #243、@Pneuma-X #236、@jasonz3157 #229、@Yafine #218"
+              "issueNumber": 264,
+              "label": "感谢 @GKN472 #264、@hezhangong #256、@LiangDongXing-cn #254、@its-lis #246、@VioletPR3080 #244、@Toum1n #243、@Pneuma-X #236、@jasonz3157 #229、@Yafine #218"
             },
             "items": [
+              "**窗口管理（磁吸分屏与工作区精准复原）**：磁吸分屏新增对标 FancyZones 的**拖拽吸附时鼠标滚轮切换布局**（仅在吸附浮层激活且可用布局 >= 2 时零干扰循环轮换，顶部微晶布局名指示胶囊 + 1:1 布局编辑器同步支持滚轮速切 + 独立可配置开关）；全面根治**工作区启动窗口被移位/缩放**问题（工作区启动期抑制自动吸附/居中钩子抢跑、捕获加载真实运行期配置且自由窗严格保真还原、新增 `+350ms`/`+850ms` 二次稳态复核补偿防现代应用冷启自复位）。",
+              "**超级面板与动作流全面重构**：告别晦涩工程术语，重构零门槛「超级面板与快捷动作」顶部引导卡（显式标出呼出快捷键 + 鼠标呼出直达入口 + 极薄 3 步指引）；消除重复特权大卡，开放**每条内置预设与自定义动作流独立绑定专属全局热键**；新增预设一键「复制改写」与 PopClip / Apple Shortcuts 级**「动作流实时试炼沙盒」**（零剪贴板污染，当场查看「输入样本 → 处理输出」前后对比）。",
               "**鼠标手势、触发角与 `t3k` Lua 脚本专业升级**：新增完整**三键位鼠标摇杆手势体系**（按住右键点左键 `RButton+LClick` / 按住左键点右键 `LButton+RClick` / 按住右键点中键 `RButton+MClick`，支持按住连续轻点、直观分步指引、鼠标微动画与屏幕直录，默认预置 3 条克制关闭态黄金摇杆规则一拨即用，规则表新增「摇杆」专属分类并内置 **4 套经典场景一键方案**〔经典导航流 / 多标签切换流 / 单手办公编辑流 / 零误触单边流〕，编辑器内支持高频推荐动作点选即填）；新增**修饰键临时放行**（游戏/设计软件按住 `Alt`/`Shift`/`Ctrl` 临时让出右键）、定时暂停倒计时与单次忽略、**窗口标题**通配/正则生效规则、`.t3kgesture.json` 配置独立导入导出、零剪贴板污染**直接键入固定文本（`SendText`）**、轨迹提示 HUD 三方位定位（底部/居中/跟随光标）、内置交互式**手势练习与命中试画沙盒**、特定应用屏蔽全局手势的「禁用 / 无动作」规则、原生屏幕准星抓窗器，以及触发角运行程序 / 命令行 / 高速 **`t3k.*` Lua 脚本扩展**（兼容旧版 `easy.*` / `tools3000.*` 脚本）。",
-              "**剪贴板、QuickLook 与对话框助手**：历史剪贴板默认保留上限提升至 5,000 条并新增**去重**与**粘贴后置顶**开关；**QuickLook 空格预览**纯原生 GPUI 重构，恢复 PPTX / Office 原生排版预览并全面兼容**酷呆桌面（Coodesker）**；新增 **WinRAR** 解压目录切窗自动同步；重塑 Bento 托盘右键菜单、3D 实体键帽、物理机械键盘热力图与工作区吸顶预览舞台。",
+              "**剪贴板、QuickLook 与对话框助手**：历史剪贴板默认保留上限提升至 5,000 条并新增**去重**与**粘贴后置顶**开关；**简洁模式智能呈现 28px 紧凑分组栏**（无分组保持 0 高度极简，有分组自动显示），并支持焦点安全 `←/→`、`Ctrl+←/→`、`Alt+←/→`、`Ctrl+Tab`/`Ctrl+Shift+Tab`（无缝联动鼠标摇杆预设）与分组栏滚轮切分组；**QuickLook 空格预览**纯原生 GPUI 重构，恢复 PPTX / Office 原生排版预览并全面兼容**酷呆桌面（Coodesker）**；新增 **WinRAR** 解压目录切窗自动同步；重塑 Bento 托盘右键菜单、3D 实体键帽、物理机械键盘热力图与工作区吸顶预览舞台。",
               "**在线更新与 16 语种生态**：修复安装痕迹与便携标记共存时的在线更新异常，升级便携版两阶段原子备份回滚；全套界面完成 16 国语言深度校对与阿拉伯语原生 RTL 逻辑镜像，支持导入/导出自定义语言包。"
             ]
           }
         ]
       },
       "en": {
-        "summary": "Welcome to **Tools3000 v1.7.0** (compared against **v1.6.45**). This milestone release transitions the entire Tools3000 desktop interface to a **100% pure-native C++20 + Rust GPUI architecture** with zero WebView2 runtime overhead, introduces a native **To Do** manager with Microsoft To Do sync and a standalone **Multi-Engine Translator Window**, brings comprehensive upgrades across **File Search**, **Screen Capture / Pin / GIF Playback**, **OCR Workbench & Custom Multimodal Vision OCR**, **Mouse Gestures & Hot Corners**, **QuickLook**, **Tray Menu**, **Dual-Channel Privacy-Redacted Feedback**, and **16-language localization (with full Arabic RTL layout)**, and resolves 21 high-priority community issues:",
+        "summary": "Welcome to **Tools3000 v1.7.0** (compared against **v1.6.45**). This milestone release transitions the entire Tools3000 desktop interface to a **100% pure-native C++20 + Rust GPUI architecture** with zero WebView2 runtime overhead, introduces a native **To Do** manager with Microsoft To Do sync and a standalone **Multi-Engine Translator Window**, brings comprehensive upgrades across **File Search**, **Screen Capture / Scrolling Capture / Pin / GIF Playback**, **OCR Workbench & Custom Multimodal Vision OCR**, **Window Manager (SnapZones & Workspaces)**, **Super Panel & Workflows**, **Mouse Gestures & Hot Corners**, **Clipboard**, **QuickLook**, **Tray Menu**, **Dual-Channel Privacy-Redacted Feedback**, and **16-language localization (with full Arabic RTL layout)**, and resolves 26 high-priority community issues:",
         "counts": {
-          "feature": 2,
-          "improvement": 4,
+          "feature": 1,
+          "improvement": 5,
           "fix": 0,
           "total": 6
         },
@@ -126,10 +128,10 @@
             ]
           },
           {
-            "title": "**Screen Capture, Markup, Pin Windows, GIF Playback & Capture History** *(Thanks to @wenfazheng in #248, @sky9639 in #221, @chenxulanyu in #230, @fiveiiii in #240, and @USERBAIPENG in #247)*",
+            "title": "**Screen Capture, World-Class Scrolling Capture, Markup, Pin Windows & GIF Playback** *(Thanks to @Aikaxiya in #257, @DarkDance007 in #252, @wenfazheng in #248, @sky9639 in #221, @chenxulanyu in #230, @fiveiiii in #240, and @USERBAIPENG in #247)*",
             "category": "improvement",
             "items": [
-              "**Capture & Precision Markup**: Introduced panoramic **Scrolling Capture** with live scroll-strip preview and in-place trimming, non-intrusive **Delayed Capture** countdown ring, customizable filename templates (`{date}`, `{time}`, `{app}`, `{window}`, `{seq}` with live preview), quick full-screen/window direct-save hotkeys, double-click exact `W×H` dimension editing & presets, **Freehand Brush** mode for Mosaic/Blur/AI Inpaint (with a distinct magic-wand & sparkles icon), a full-annotation **Smart Eraser** (local subpath erasing for freehand strokes + instant removal for shapes/arrows/text/numbers, paired with a real-time dual-ring brush cursor and 50-step Undo/Redo), **Customizable Capture Toolbar** (drag-to-reorder & show/hide 20 tools with live preview, 3 presets, locked Cancel/Confirm safety, and right-click quick access), and a sleek **Obsidian Black Single-Row Shortcut HUD** (80% smaller default footprint, press `?` for full cheatsheet, auto-fades smoothly when approached by the cursor or selection).",
+              "**Capture, Scrolling Capture & Precision Markup**: Introduced a world-class **Scrolling Capture** filmstrip dock with zero-switch instant delivery on Confirm/Copy/Pin/Save (enter full-screen annotation only on demand), crisp 420px HiDPI live filmstrip preview with drag-to-scroll, **Smartisan-style outer-ear full-width scissor crop handles** with 60fps edge auto-scrolling, top/bottom out-of-view jump pills, an instant **1:1 Original-Resolution Cut-Line Loupe** while trimming, 3-speed live auto-scroll switching (`Slow` / `Normal` / `Fast`), and one-click **Undo Last Segment (`Ctrl+Z`)**; added non-intrusive **Delayed Capture** countdown ring, customizable filename templates (`{date}`, `{time}`, `{app}`, `{window}`, `{seq}` with live preview), quick full-screen/window direct-save hotkeys, double-click exact `W×H` dimension editing & presets, the classic **Hollow Tapered Arrow** style, **Freehand Brush** mode for Mosaic/Blur/AI Inpaint (with a distinct magic-wand & sparkles icon), a full-annotation **Smart Eraser** (local subpath erasing for freehand strokes + instant removal for shapes/arrows/text/numbers, paired with a real-time dual-ring brush cursor and 50-step Undo/Redo), **Customizable Capture Toolbar** (drag-to-reorder & show/hide 20 tools with live preview, 3 presets, locked Cancel/Confirm safety, and right-click quick access), and a sleek **Obsidian Black Single-Row Shortcut HUD** (80% smaller default footprint, press `?` for full cheatsheet, auto-fades smoothly when approached by the cursor or selection).",
               "**Pin Windows & Animated GIF**: Added **Pin Recycle Bin** (`Shift+F3` to restore closed pins), standard OLE **Drag-Out File** (`Ctrl+Drag` or handle to drop PNG/GIF directly into chat/browser apps), `rgb()/rgba()` & `hsl()/hsla()` color swatch pins, in-pin pixel color picker (`C`) and local crop (`K` with `Ctrl+Z` undo), native multi-frame **Animated GIF Pin Playback** (with one-click pinning from recorder/studio export), fixed multi-pin Z-order stacking, and added an independent **Pin Shadow** toggle.",
               "**Reliability & History**: Fixed `F1` capture crash inside Excel/spreadsheets, added automatic **HDR-to-SDR tone mapping**, and upgraded **Capture History** with bounded persistence (up to 120 MB, coordinated with Auto-Copy/Auto-Save policies), source app/window metadata, starred favorites exempt from eviction, and one-click re-markup."
             ]
@@ -144,11 +146,13 @@
             ]
           },
           {
-            "title": "**Mouse Gestures, Hot Corners, Clipboard, QuickLook, Dialog Enhancer & 16-Language Localization** *(Thanks to @its-lis in #246, @VioletPR3080 in #244, @Toum1n in #243, @Pneuma-X in #236, @jasonz3157 in #229, and @Yafine in #218)*",
-            "category": "feature",
+            "title": "**Window Manager, Super Panel & Workflows, Mouse Gestures, Clipboard, QuickLook & 16-Language Localization** *(Thanks to @GKN472 in #264, @hezhangong in #256, @LiangDongXing-cn in #254, @its-lis in #246, @VioletPR3080 in #244, @Toum1n in #243, @Pneuma-X in #236, @jasonz3157 in #229, and @Yafine in #218)*",
+            "category": "improvement",
             "items": [
+              "**Window Manager (SnapZones & Workspaces)**: Added FancyZones-style **Mouse-Wheel Layout Switching** while dragging windows with the SnapZones overlay active (with a floating layout-name indicator, full-screen layout editor wheel cycling, and opt-out setting); fixed **Workspaces** window placement precision by suppressing competing `EVENT_OBJECT_SHOW` auto-snap/auto-center hooks during launch, loading live config without mis-snapping freeform windows, and adding post-placement verification (`+350ms` / `+850ms`) to defend against self-resizing apps.",
+              "**Super Panel & Workflows**: Redesigned the **Super Panel & Quick Actions** experience with plain-language 3-step onboarding, explicit trigger shortcut & mouse-trigger guidance, dedicated per-workflow global shortcuts (every preset & custom workflow can bind its own shortcut), one-click **Duplicate & Customize** for presets, and an interactive **Live Workflow Sandbox** (side-by-side sample input -> output preview with zero clipboard pollution).",
               "**Mouse Gestures, Hot Corners & `t3k` Lua Automation**: Added **Rocker Gestures** across all three classic mouse positions (`RButton+LClick`, `LButton+RClick`, and `RButton+MClick` — supporting repeated taps while held, step-by-step guides, live on-screen recording, automatic engine activation, 3 opt-in default presets, a dedicated **Rocker** filter tab with **4 one-click scenario presets** [Classic Navigation, Tab Switcher, One-Hand Editing, Zero-Conflict Right-Only], and quick-fill recommended actions inside the rule editor); modifier temporary bypass (`Alt`/`Shift`/`Ctrl`), timed pause countdown & ignore-next-gesture, **Window Title** wildcard/regex scoping, `.t3kgesture.json` profile import/export, direct Unicode text typing (`SendText`, zero clipboard pollution), 3-position trajectory HUD (`Bottom` / `Center` / `Cursor`), interactive **Gesture Practice & Hit-Test Sandbox**, a **Disabled / No Action** rule to mask global gestures in specific apps, a native **Screen Crosshair Window Picker**, and **Run / Shell / Lua** actions unified under the fast `t3k.*` namespace (fully compatible with legacy `easy.*` / `tools3000.*` scripts).",
-              "**Clipboard, QuickLook & Dialog Enhancer**: Raised Clipboard History retention to 5,000 items with optional **Deduplication** and **Promote on Paste**; rebuilt **QuickLook** in pure native GPUI with restored native Office/PPTX preview and **Coodesker** desktop support; added **WinRAR** extract path auto-sync; redesigned the **Bento Tray Menu** and **Mechanical Keyboard Heatmap**.",
+              "**Clipboard, QuickLook & Dialog Enhancer**: Raised Clipboard History retention to 5,000 items with optional **Deduplication** and **Promote on Paste**; upgraded **Minimal Mode** to show a compact 28px group bar whenever groups exist, with focus-safe `Left`/`Right`, `Ctrl+Left`/`Right`, `Alt+Left`/`Right`, `Ctrl+Tab`/`Ctrl+Shift+Tab` (seamlessly paired with Mouse Rocker presets), and group-bar mouse-wheel switching; rebuilt **QuickLook** in pure native GPUI with restored native Office/PPTX preview and **Coodesker** desktop support; added **WinRAR** extract path auto-sync; redesigned the **Bento Tray Menu** and **Mechanical Keyboard Heatmap**.",
               "**Updater & Localization**: Hardened portable vs. installer auto-update rollback safety, and delivered complete 16-language localization including native **Arabic (RTL)** layout mirroring and custom language pack support."
             ]
           }
