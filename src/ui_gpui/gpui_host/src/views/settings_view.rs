@@ -1096,6 +1096,9 @@ pub struct SettingsAppView {
     pub(super) gesture_add_scope_open: bool,
     pub(super) gesture_add_scope_effect: i64,
     pub(super) gesture_pro_apps_expanded: bool,
+    pub(super) gesture_sandbox: gesture_studio::GestureSandboxState,
+    pub(super) gesture_pause_ticker_seq: u64,
+    pub(super) gesture_state_synced_ms: u64,
     pub(super) selected_hotcorner: &'static str,
     pub(super) te_rules: Vec<Value>,
     pub(super) te_filter: String,
@@ -1446,6 +1449,9 @@ impl SettingsAppView {
             gesture_add_scope_open: false,
             gesture_add_scope_effect: 2,
             gesture_pro_apps_expanded: false,
+            gesture_sandbox: gesture_studio::GestureSandboxState::default(),
+            gesture_pause_ticker_seq: 0,
+            gesture_state_synced_ms: 0,
             selected_hotcorner: "topRight",
             te_rules: Vec::new(),
             te_filter: String::new(),
@@ -3043,6 +3049,11 @@ impl SettingsAppView {
                                 self.keycast_position = pos.to_string();
                             }
                         }
+                    } else if other == "gesture" {
+                        self.gesture_state_synced_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
                     }
                     self.domains.insert(other.to_string(), v);
                 }

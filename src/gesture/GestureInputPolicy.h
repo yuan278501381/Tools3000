@@ -1544,6 +1544,172 @@ inline LocalTrailViewportPlan planLocalTrailViewport(
     return plan;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 战役 2 纯策略：修饰键临时放行 (bypassModifier)、双键摇杆手势 (Rocker)、HUD 位置夹紧
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 按住指定修饰键临时放行鼠标手势（优先于修饰键手势前缀）
+enum class GestureBypassModifier : uint8_t {
+    None  = 0,
+    Alt   = 1,
+    Shift = 2,
+    Ctrl  = 3
+};
+
+inline GestureBypassModifier parseGestureBypassModifier(std::string_view value) noexcept {
+    if (value == "alt")   return GestureBypassModifier::Alt;
+    if (value == "shift") return GestureBypassModifier::Shift;
+    if (value == "ctrl")  return GestureBypassModifier::Ctrl;
+    return GestureBypassModifier::None;
+}
+
+inline const char* gestureBypassModifierToString(GestureBypassModifier mod) noexcept {
+    switch (mod) {
+        case GestureBypassModifier::Alt:   return "alt";
+        case GestureBypassModifier::Shift: return "shift";
+        case GestureBypassModifier::Ctrl:  return "ctrl";
+        case GestureBypassModifier::None:
+        default:                           return "none";
+    }
+}
+
+inline bool isValidBypassModifierString(std::string_view value) noexcept {
+    return value == "none" || value == "alt" || value == "shift" || value == "ctrl";
+}
+
+inline constexpr bool isBypassModifierActiveInMask(GestureBypassModifier mod, uint8_t modifiersMask) noexcept {
+    switch (mod) {
+        case GestureBypassModifier::Alt:   return (modifiersMask & MOUSE_MOD_ALT) != 0;
+        case GestureBypassModifier::Shift: return (modifiersMask & MOUSE_MOD_SHIFT) != 0;
+        case GestureBypassModifier::Ctrl:  return (modifiersMask & MOUSE_MOD_CTRL) != 0;
+        case GestureBypassModifier::None:
+        default:                           return false;
+    }
+}
+
+inline bool isBypassModifierPhysicallyPressed(GestureBypassModifier mod) noexcept {
+    switch (mod) {
+        case GestureBypassModifier::Alt:   return (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        case GestureBypassModifier::Shift: return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        case GestureBypassModifier::Ctrl:  return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        case GestureBypassModifier::None:
+        default:                           return false;
+    }
+}
+
+/// 规范双键摇杆手势编码与防误伤移动阈值 (< 6px)
+inline constexpr const char* kRockerCodeRightLeft = "RButton+LClick";
+inline constexpr const char* kRockerCodeLeftRight = "LButton+RClick";
+inline constexpr int kRockerLeftDragMaxDistancePx = 6;
+inline constexpr int kRockerLeftDragMaxDistanceSq = kRockerLeftDragMaxDistancePx * kRockerLeftDragMaxDistancePx;
+
+/// 判定光标位移是否严格在左键摇杆防误伤半径 (< 6px) 内（用于防止文字框选与文件拖拽误触）
+inline constexpr bool isWithinRockerLeftMoveLimit(POINT startPt, POINT curPt,
+                                                  int maxDistSq = kRockerLeftDragMaxDistanceSq) noexcept {
+    const int64_t dx = static_cast<int64_t>(curPt.x) - static_cast<int64_t>(startPt.x);
+    const int64_t dy = static_cast<int64_t>(curPt.y) - static_cast<int64_t>(startPt.y);
+    return (dx * dx + dy * dy) < static_cast<int64_t>(maxDistSq);
+}
+
+/// 纯策略判定：按住右键点左键摇杆 (RButton+LClick) 是否应当被拦截触发
+inline constexpr bool canTriggerRightLeftRocker(
+    bool rockerEnabled,
+    bool rightLeftBound,
+    bool rightTriggerTracking,
+    bool hasMovedBeyondStrokeThreshold,
+    bool bypassActive) noexcept {
+    return rockerEnabled && rightLeftBound && rightTriggerTracking &&
+           !hasMovedBeyondStrokeThreshold && !bypassActive;
+}
+
+/// 纯策略判定：按住左键点右键摇杆 (LButton+RClick) 是否应当被拦截触发
+inline constexpr bool canTriggerLeftRightRocker(
+    bool rockerEnabled,
+    bool leftRightBound,
+    bool leftButtonHeld,
+    bool withinMoveLimit,
+    bool bypassActive) noexcept {
+    return rockerEnabled && leftRightBound && leftButtonHeld &&
+           withinMoveLimit && !bypassActive;
+}
+
+/// 轨迹 HUD 提示胶囊显示位置策略
+enum class GestureHudPosition : uint8_t {
+    Bottom = 0,
+    Center = 1,
+    Cursor = 2
+};
+
+inline GestureHudPosition parseGestureHudPosition(std::string_view value) noexcept {
+    if (value == "center") return GestureHudPosition::Center;
+    if (value == "cursor") return GestureHudPosition::Cursor;
+    return GestureHudPosition::Bottom;
+}
+
+inline const char* gestureHudPositionToString(GestureHudPosition pos) noexcept {
+    switch (pos) {
+        case GestureHudPosition::Center: return "center";
+        case GestureHudPosition::Cursor: return "cursor";
+        case GestureHudPosition::Bottom:
+        default:                         return "bottom";
+    }
+}
+
+inline bool isValidHudPositionString(std::string_view value) noexcept {
+    return value == "bottom" || value == "center" || value == "cursor";
+}
+
+/// 纯几何计算：按 hudPosition 计算 HUD 提示胶囊中心坐标，并严格夹紧在显示器工作区安全边界内绝不出屏
+inline POINT computeGestureHudCenter(
+    GestureHudPosition position,
+    const RECT& workArea,
+    POINT cursorPt,
+    int boxW,
+    int boxH,
+    float dpiScale = 1.0f) noexcept {
+    const float safeScale = (std::isfinite(dpiScale) && dpiScale > 0.0f) ? dpiScale : 1.0f;
+    const int workH = (std::max)(1, static_cast<int>(workArea.bottom - workArea.top));
+    const int safeW = (std::max)(1, boxW);
+    const int safeH = (std::max)(1, boxH);
+    const int margin = (std::max)(8, static_cast<int>(std::lround(16.0f * safeScale)));
+
+    int cx = (workArea.left + workArea.right) / 2;
+    int cy = workArea.top + static_cast<int>(static_cast<float>(workH) * 0.82f);
+
+    if (position == GestureHudPosition::Center) {
+        cx = (workArea.left + workArea.right) / 2;
+        cy = (workArea.top + workArea.bottom) / 2;
+    } else if (position == GestureHudPosition::Cursor) {
+        const int offsetX = static_cast<int>(std::lround(24.0f * safeScale));
+        const int offsetY = static_cast<int>(std::lround(28.0f * safeScale));
+        cx = cursorPt.x + offsetX + safeW / 2;
+        cy = cursorPt.y + offsetY + safeH / 2;
+        if (cx + safeW / 2 > workArea.right - margin) {
+            cx = cursorPt.x - offsetX - safeW / 2;
+        }
+        if (cy + safeH / 2 > workArea.bottom - margin) {
+            cy = cursorPt.y - offsetY - safeH / 2;
+        }
+    }
+
+    const int minCx = workArea.left + margin + safeW / 2;
+    const int maxCx = workArea.right - margin - safeW / 2;
+    const int minCy = workArea.top + margin + safeH / 2;
+    const int maxCy = workArea.bottom - margin - safeH / 2;
+
+    if (minCx <= maxCx) {
+        cx = std::clamp(cx, minCx, maxCx);
+    } else {
+        cx = (workArea.left + workArea.right) / 2;
+    }
+    if (minCy <= maxCy) {
+        cy = std::clamp(cy, minCy, maxCy);
+    } else {
+        cy = (workArea.top + workArea.bottom) / 2;
+    }
+    return POINT{cx, cy};
+}
+
 }  // namespace tools3000::gesture
 
 #endif  // TOOLS3000_GESTURE_GESTUREINPUTPOLICY_H

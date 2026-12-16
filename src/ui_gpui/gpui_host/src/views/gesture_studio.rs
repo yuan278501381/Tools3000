@@ -12,6 +12,8 @@
 //   6. 禁用态规则自动降低色彩饱和度为静谧中性灰蓝，主次秩序一目了然。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::animation::ease_out_cubic;
@@ -47,7 +49,58 @@ pub enum GestureVisualKind {
     Stroke(Vec<(f32, f32)>),
     Wheel { up: bool },
     Click,
+    /// 双键摇杆手势：`hold_right == true` 为按住右键点左键 (`RButton+LClick`)，否则为按住左键点右键 (`LButton+RClick`)
+    Rocker { hold_right: bool },
     Empty,
+}
+
+/// 交互式手势试画沙盒的识别命中结果
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GestureSandboxResult {
+    pub code: String,
+    pub matched: bool,
+    pub action_name: String,
+    pub action_detail: String,
+    pub profile_name: String,
+    pub backend_verified: bool,
+}
+
+/// 外观页交互式手势试画沙盒运行态（轻量纯内存态，仅在当前视图中存活）
+#[derive(Debug, Clone)]
+pub struct GestureSandboxState {
+    pub drawing: bool,
+    pub points: Vec<(f32, f32)>,
+    pub live_code: String,
+    pub result: Option<GestureSandboxResult>,
+    pub profile_name: String,
+    pub dark_bg: bool,
+    pub canvas_origin: Rc<Cell<(f32, f32)>>,
+}
+
+impl Default for GestureSandboxState {
+    fn default() -> Self {
+        Self {
+            drawing: false,
+            points: Vec::new(),
+            live_code: String::new(),
+            result: None,
+            profile_name: "default".to_string(),
+            dark_bg: false,
+            canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
+        }
+    }
+}
+
+/// 交互式试画沙盒画笔样式（1:1 跟随用户当前轨迹配置）
+#[derive(Debug, Clone, Copy)]
+pub struct SandboxTrailStyle {
+    pub show_trail: bool,
+    pub stroke_color: Hsla,
+    pub outline_color: Hsla,
+    pub glow_color: Hsla,
+    pub stroke_width: f32,
+    pub outline_width: f32,
+    pub dark_bg: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -204,7 +257,7 @@ pub fn parse_gesture_visual_spec(raw_code: &str) -> GestureVisualSpec {
             "leftedge" => edge = GestureEdge::Left,
             "rightedge" => edge = GestureEdge::Right,
             "right" | "rbtn" | "rbutton" => trigger_button = GestureTriggerBtn::Right,
-            "left" | "lbtn" => trigger_button = GestureTriggerBtn::Left,
+            "left" | "lbtn" | "lbutton" => trigger_button = GestureTriggerBtn::Left,
             "middle" | "mbtn" => trigger_button = GestureTriggerBtn::Middle,
             "x1" | "xbutton1" | "side1" => trigger_button = GestureTriggerBtn::X1,
             "x2" | "xbutton2" | "side2" => trigger_button = GestureTriggerBtn::X2,
@@ -233,6 +286,8 @@ pub fn parse_gesture_visual_spec(raw_code: &str) -> GestureVisualSpec {
         "WHEELUP" => GestureVisualKind::Wheel { up: true },
         "WHEELDOWN" => GestureVisualKind::Wheel { up: false },
         "CLICK" => GestureVisualKind::Click,
+        "LCLICK" => GestureVisualKind::Rocker { hold_right: true },
+        "RCLICK" => GestureVisualKind::Rocker { hold_right: false },
         _ => {
             let mut dirs: Vec<(f32, f32)> = Vec::new();
             for seg in bare_upper.split('-').filter(|s| !s.is_empty()) {
@@ -1082,6 +1137,99 @@ fn paint_gesture_canvas_frame(
                         paint_circle_fill(window, cx_p, cy_p, 2.3 * scale, primary);
                     }
                 }
+                GestureVisualKind::Rocker { hold_right } => {
+                    let scale = if is_large { 1.85 } else { 1.0 };
+                    let mw = 14.8 * scale;
+                    let mh = 22.8 * scale;
+                    let ox = x0 + w * 0.34 - mw * 0.5;
+                    let oy = y0 + (h - mh) * 0.5;
+                    let hold_btn = if *hold_right {
+                        GestureTriggerBtn::Right
+                    } else {
+                        GestureTriggerBtn::Left
+                    };
+                    paint_sleek_mouse_glyph(
+                        window,
+                        ox,
+                        oy,
+                        scale,
+                        hold_btn,
+                        spec.edge,
+                        0.0,
+                        primary,
+                        pal,
+                    );
+
+                    // 在被轻点的另一侧按键上方叠加精致点击锚点与脉冲涟漪环
+                    let tap_x = if *hold_right {
+                        ox + mw * 0.25
+                    } else {
+                        ox + mw * 0.75
+                    };
+                    let tap_y = oy + mh * 0.26;
+                    let hold_x = if *hold_right {
+                        ox + mw * 0.75
+                    } else {
+                        ox + mw * 0.25
+                    };
+                    if !animate {
+                        paint_ring_smooth(
+                            window,
+                            tap_x,
+                            tap_y,
+                            3.6 * scale,
+                            (1.25 * scale).clamp(1.1, 2.0),
+                            with_alpha(primary, 0.78),
+                        );
+                        paint_circle_fill(window, tap_x, tap_y, 1.55 * scale, primary);
+                    } else {
+                        let p = delta % 1.0;
+                        let r = (1.8 + ease_out_cubic(p) * 4.8) * scale;
+                        let a = (p * std::f32::consts::PI).sin() * 0.86;
+                        paint_ring_smooth(
+                            window,
+                            tap_x,
+                            tap_y,
+                            r,
+                            (1.25 * scale).clamp(1.1, 2.0),
+                            with_alpha(primary, a),
+                        );
+                        paint_circle_fill(window, tap_x, tap_y, 1.75 * scale, primary);
+                    }
+
+                    // 右侧精致双向摇杆指向弧（清晰区分 R+L 与 L+R）
+                    let ax = x0 + w * 0.73;
+                    let ay = y0 + h * 0.5;
+                    let dir_sign = if *hold_right { -1.0f32 } else { 1.0f32 };
+                    let span = 6.2 * scale;
+                    let start_x = ax - dir_sign * span * 0.55;
+                    let end_x = ax + dir_sign * span * 0.55;
+                    let sw = (1.85 * scale).clamp(1.6, 2.6);
+                    let mut arc_pb = stroke_round(sw);
+                    arc_pb.move_to(point(px(start_x), px(ay + 2.2 * scale)));
+                    arc_pb.line_to(point(px(ax), px(ay - 2.6 * scale)));
+                    arc_pb.line_to(point(px(end_x), px(ay + 1.2 * scale)));
+                    if let Ok(path) = arc_pb.build() {
+                        window.paint_path(path, with_alpha(primary, 0.88));
+                    }
+                    paint_directional_arrowhead(
+                        window,
+                        end_x,
+                        ay + 1.2 * scale,
+                        (dir_sign * 0.82, 0.57),
+                        3.6 * scale,
+                        sw,
+                        with_alpha(primary, 0.96),
+                    );
+                    // 按住侧小实心标点
+                    paint_circle_fill(
+                        window,
+                        hold_x,
+                        oy + mh * 0.26,
+                        1.45 * scale,
+                        with_alpha(primary, 0.92),
+                    );
+                }
                 GestureVisualKind::Empty => {
                     let cx_p = x0 + w * 0.5;
                     let cy_p = y0 + h * 0.5;
@@ -1176,6 +1324,281 @@ pub fn render_gesture_stroke_preview(
     }
 }
 
+/// 将屏幕位移向量量化为 8 方向手势编码之一（支持 45° 对角与正交 8 方向）
+fn quantize_8dir(dx: f32, dy: f32) -> &'static str {
+    let deg = dy.atan2(dx).to_degrees();
+    if (-22.5..22.5).contains(&deg) {
+        "R"
+    } else if (22.5..67.5).contains(&deg) {
+        "DR"
+    } else if (67.5..112.5).contains(&deg) {
+        "D"
+    } else if (112.5..157.5).contains(&deg) {
+        "DL"
+    } else if !(-157.5..157.5).contains(&deg) {
+        "L"
+    } else if (-157.5..-112.5).contains(&deg) {
+        "UL"
+    } else if (-112.5..-67.5).contains(&deg) {
+        "U"
+    } else {
+        "UR"
+    }
+}
+
+/// 判断 `mid` 是否恰好是 `prev` 与 `next` 两个正交方向之间的对角过渡（如 D -> DR -> R）
+fn is_corner_diagonal_bridge(prev: &str, mid: &str, next: &str) -> bool {
+    matches!(
+        (prev, mid, next),
+        ("D", "DR", "R")
+            | ("R", "DR", "D")
+            | ("D", "DL", "L")
+            | ("L", "DL", "D")
+            | ("U", "UR", "R")
+            | ("R", "UR", "U")
+            | ("U", "UL", "L")
+            | ("L", "UL", "U")
+    )
+}
+
+/// 交互式沙盒自由手绘轨迹识别引擎：支持 8 方向与多段拐点（最多 8 段，自动滤除微抖动与圆角毛刺）
+pub fn recognize_sandbox_stroke(points: &[(f32, f32)], min_segment_px: f32) -> String {
+    if points.len() < 2 {
+        return String::new();
+    }
+    let min_seg = min_segment_px.clamp(14.0, 48.0);
+
+    // 1. 轻度空间去抖重采样（过滤 1~3px 鼠标微抖动）
+    let mut clean: Vec<(f32, f32)> = Vec::with_capacity(points.len());
+    clean.push(points[0]);
+    for &(x, y) in &points[1..] {
+        let last = *clean.last().unwrap();
+        let dx = x - last.0;
+        let dy = y - last.1;
+        if dx * dx + dy * dy >= 16.0 {
+            clean.push((x, y));
+        }
+    }
+    if let Some(&last_raw) = points.last() {
+        let last = *clean.last().unwrap();
+        if (last_raw.0 - last.0).hypot(last_raw.1 - last.1) > 0.5 {
+            clean.push(last_raw);
+        }
+    }
+    if clean.len() < 2 {
+        return String::new();
+    }
+
+    // 2. 总行程守卫（防止轻点被误识别）
+    let mut total_len = 0.0f32;
+    for w in clean.windows(2) {
+        total_len += (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+    }
+    if total_len < min_seg {
+        return String::new();
+    }
+
+    // 3. 沿路径切分为稳定方向步长（拐角明显转向时灵敏切段）
+    let mut raw_runs: Vec<(&'static str, f32)> = Vec::new();
+    let mut anchor = clean[0];
+    let mut prev_dir_vec: Option<(f32, f32)> = None;
+    for (idx, &(x, y)) in clean.iter().enumerate().skip(1) {
+        let dx = x - anchor.0;
+        let dy = y - anchor.1;
+        let dist = dx.hypot(dy);
+        let is_last = idx + 1 == clean.len();
+        let sharp_turn = if dist >= min_seg * 0.65 {
+            if let Some((px, py)) = prev_dir_vec {
+                let ux = dx / dist.max(1e-4);
+                let uy = dy / dist.max(1e-4);
+                (px * ux + py * uy) < 0.78
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if dist >= min_seg || sharp_turn || (is_last && dist >= min_seg * 0.55) {
+            let tok = quantize_8dir(dx, dy);
+            raw_runs.push((tok, dist));
+            prev_dir_vec = Some((dx / dist.max(1e-4), dy / dist.max(1e-4)));
+            anchor = (x, y);
+        }
+    }
+    if raw_runs.is_empty() {
+        let first = clean[0];
+        let last = *clean.last().unwrap();
+        let dx = last.0 - first.0;
+        let dy = last.1 - first.1;
+        if dx.hypot(dy) >= min_seg * 0.75 {
+            raw_runs.push((quantize_8dir(dx, dy), dx.hypot(dy)));
+        } else {
+            return String::new();
+        }
+    }
+
+    // 4. 合并相邻同向段
+    let merge_adjacent = |items: Vec<(&'static str, f32)>| -> Vec<(&'static str, f32)> {
+        let mut merged: Vec<(&'static str, f32)> = Vec::new();
+        for (tok, len) in items {
+            if let Some(last) = merged.last_mut() {
+                if last.0 == tok {
+                    last.1 += len;
+                    continue;
+                }
+            }
+            merged.push((tok, len));
+        }
+        merged
+    };
+
+    let mut runs = merge_adjacent(raw_runs);
+
+    // 5. 滤除拐角圆弧跨弦产生的短斜向毛刺段（例如 D -> 短 DR -> R 净化为 D-R，同时保留刻意拉长的真三段 D-DR-R）
+    if runs.len() >= 3 {
+        let bridge_cap = (min_seg * 1.65).max(36.0);
+        let glitch_floor = (min_seg * 1.15).max(24.0);
+        let mut filtered: Vec<(&'static str, f32)> = Vec::with_capacity(runs.len());
+        for i in 0..runs.len() {
+            let (tok, len) = runs[i];
+            let is_interior = i > 0 && i + 1 < runs.len();
+            if is_interior {
+                let (prev_tok, prev_len) = runs[i - 1];
+                let (next_tok, next_len) = runs[i + 1];
+                let is_corner_bridge = is_corner_diagonal_bridge(prev_tok, tok, next_tok)
+                    && len < bridge_cap
+                    && len < (prev_len + next_len) * 0.34;
+                let is_tiny_diag = tok.len() == 2
+                    && len < glitch_floor
+                    && prev_len >= len * 1.35
+                    && next_len >= len * 1.35;
+                if is_corner_bridge || is_tiny_diag {
+                    continue;
+                }
+            }
+            filtered.push((tok, len));
+        }
+        runs = merge_adjacent(filtered);
+    }
+
+    // 6. 滤除首尾极短起手/收尾抖动（仅当存在明确更长主段时）
+    if runs.len() >= 2 {
+        let max_len = runs.iter().map(|(_, l)| *l).fold(0.0f32, f32::max);
+        let tail_floor = (min_seg * 0.72).min(max_len * 0.25);
+        runs.retain(|(_, l)| *l >= tail_floor);
+        runs = merge_adjacent(runs);
+    }
+
+    runs.into_iter()
+        .take(8)
+        .map(|(tok, _)| tok)
+        .collect::<Vec<&'static str>>()
+        .join("-")
+}
+
+/// 渲染交互式手势练习沙盒 GPU 画布（支持自定义配色、线宽、描边、光晕与隐形轨迹预览）
+pub fn paint_sandbox_trail_canvas(
+    points: Vec<(f32, f32)>,
+    style: SandboxTrailStyle,
+    origin_cell: Rc<Cell<(f32, f32)>>,
+    pal: GpuiPalette,
+) -> impl IntoElement {
+    let dot_col = if style.dark_bg {
+        hsla(0.0, 0.0, 1.0, 0.085)
+    } else {
+        hsla(220.0 / 360.0, 0.24, 0.44, 0.13)
+    };
+    let anchor_core = if style.dark_bg {
+        Hsla::from(rgb(0x16171B))
+    } else {
+        Hsla::from(rgb(0xF8FAFC))
+    };
+
+    canvas(
+        |_bounds, _w, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window, _cx| {
+            let x0 = f32::from(bounds.origin.x);
+            let y0 = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width).max(32.0);
+            let h = f32::from(bounds.size.height).max(32.0);
+            origin_cell.set((x0, y0));
+
+            // 均匀工作室点阵背景
+            let step = 22.0f32;
+            let cols = ((w / step).floor() as usize).clamp(4, 48);
+            let rows = ((h / step).floor() as usize).clamp(3, 20);
+            for r in 0..rows {
+                let py = y0 + (r as f32 + 0.5) * (h / rows as f32);
+                for c in 0..cols {
+                    let px_c = x0 + (c as f32 + 0.5) * (w / cols as f32);
+                    paint_circle_fill(window, px_c, py, 1.0, dot_col);
+                }
+            }
+
+            if points.len() < 2 {
+                return;
+            }
+
+            let stroke_w = style.stroke_width.clamp(1.0, 12.0);
+            let outline_w = style.outline_width.clamp(0.0, 4.0);
+            let start = points[0];
+            let sx = x0 + start.0;
+            let sy = y0 + start.1;
+            let (_, end_pt, end_tan) = sample_polyline_progress_with_tangent(&points, 1.0);
+            let ex = x0 + end_pt.0;
+            let ey = y0 + end_pt.1;
+
+            if style.show_trail {
+                // 1. 柔和外光晕
+                paint_polyline_round(
+                    window,
+                    x0,
+                    y0,
+                    &points,
+                    (stroke_w * 2.4).max(stroke_w + 5.0),
+                    style.glow_color,
+                );
+                // 2. 可选高对比外描边
+                if outline_w > 0.1 {
+                    paint_polyline_round(
+                        window,
+                        x0,
+                        y0,
+                        &points,
+                        stroke_w + outline_w * 2.0,
+                        style.outline_color,
+                    );
+                }
+                // 3. 抗锯齿圆帽主轨迹
+                paint_polyline_round(window, x0, y0, &points, stroke_w, style.stroke_color);
+                // 4. 起点同心锚点
+                let sr = (stroke_w * 0.75 + 2.6).clamp(3.6, 7.5);
+                paint_circle_fill(window, sx, sy, sr, anchor_core);
+                paint_ring_smooth(window, sx, sy, sr, 1.7, style.stroke_color);
+                // 5. 终点方向箭头 + 柔光笔尖
+                let arrow_arm = (stroke_w * 1.55 + 4.2).clamp(6.0, 13.0);
+                paint_circle_fill(window, ex, ey, sr * 1.45, style.glow_color);
+                paint_directional_arrowhead(
+                    window,
+                    ex,
+                    ey,
+                    end_tan,
+                    arrow_arm,
+                    stroke_w.clamp(2.0, 5.5),
+                    style.stroke_color,
+                );
+            } else {
+                // 隐形手势模式：极轻柔参考淡线提示当前笔迹
+                let faint = with_alpha(pal.accent, if style.dark_bg { 0.24 } else { 0.18 });
+                paint_polyline_round(window, x0, y0, &points, 1.8, faint);
+                paint_circle_fill(window, sx, sy, 3.0, faint);
+                paint_circle_fill(window, ex, ey, 3.2, with_alpha(pal.accent, 0.42));
+            }
+        },
+    )
+    .size_full()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1199,6 +1622,59 @@ mod tests {
 
         let s4 = parse_gesture_visual_spec("  ");
         assert_eq!(s4.kind, GestureVisualKind::Empty);
+
+        let r1 = parse_gesture_visual_spec("RButton+LClick");
+        assert_eq!(r1.trigger_button, GestureTriggerBtn::Right);
+        assert_eq!(r1.kind, GestureVisualKind::Rocker { hold_right: true });
+
+        let r2 = parse_gesture_visual_spec("LButton+RClick");
+        assert_eq!(r2.trigger_button, GestureTriggerBtn::Left);
+        assert_eq!(r2.kind, GestureVisualKind::Rocker { hold_right: false });
+    }
+
+    #[test]
+    fn sandbox_stroke_recognizer_detects_8_directions_turns_and_rejects_jitter() {
+        // 微抖动不得触发识别
+        assert_eq!(recognize_sandbox_stroke(&[(10.0, 10.0), (14.0, 12.0)], 24.0), "");
+
+        // 直线与斜向 8 方向
+        let right: Vec<(f32, f32)> = (0..10).map(|i| (i as f32 * 12.0, 50.0)).collect();
+        assert_eq!(recognize_sandbox_stroke(&right, 24.0), "R");
+
+        let down_right: Vec<(f32, f32)> = (0..10)
+            .map(|i| (20.0 + i as f32 * 10.0, 20.0 + i as f32 * 10.0))
+            .collect();
+        assert_eq!(recognize_sandbox_stroke(&down_right, 24.0), "DR");
+
+        let up_left: Vec<(f32, f32)> = (0..10)
+            .map(|i| (150.0 - i as f32 * 10.0, 150.0 - i as f32 * 10.0))
+            .collect();
+        assert_eq!(recognize_sandbox_stroke(&up_left, 24.0), "UL");
+
+        // 多段拐点：下折右 (D-R)，即使拐角带圆弧过渡也不误报斜向毛刺
+        let mut dr_turn: Vec<(f32, f32)> = (0..8).map(|i| (40.0, 20.0 + i as f32 * 12.0)).collect();
+        dr_turn.push((46.0, 112.0));
+        for i in 1..=8 {
+            dr_turn.push((46.0 + i as f32 * 12.0, 114.0));
+        }
+        assert_eq!(recognize_sandbox_stroke(&dr_turn, 24.0), "D-R");
+
+        // 180° 折返：右折左 (R-L)
+        let mut rl_turn: Vec<(f32, f32)> = (0..7).map(|i| (20.0 + i as f32 * 14.0, 60.0)).collect();
+        for i in 1..=7 {
+            rl_turn.push((104.0 - i as f32 * 14.0, 68.0));
+        }
+        assert_eq!(recognize_sandbox_stroke(&rl_turn, 24.0), "R-L");
+
+        // 刻意拉长的真三段 D-DR-R 必须保留斜向中段
+        let mut long_3seg: Vec<(f32, f32)> = (0..6).map(|i| (20.0, 10.0 + i as f32 * 12.0)).collect();
+        for i in 1..=6 {
+            long_3seg.push((20.0 + i as f32 * 11.0, 70.0 + i as f32 * 11.0));
+        }
+        for i in 1..=6 {
+            long_3seg.push((86.0 + i as f32 * 12.0, 136.0));
+        }
+        assert_eq!(recognize_sandbox_stroke(&long_3seg, 24.0), "D-DR-R");
     }
 
     #[test]

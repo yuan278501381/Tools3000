@@ -460,7 +460,9 @@ void* windowFromPointSkippingGestureOverlay(int x, int y) noexcept {
 }
 
 bool gestureActionNeedsInputThread(ActionType type) noexcept {
-    return type == ActionType::SendKeys || type == ActionType::BuiltinCommand;
+    return type == ActionType::SendKeys ||
+           type == ActionType::SendText ||
+           type == ActionType::BuiltinCommand;
 }
 
 static std::atomic<uint8_t> s_lastInjectedModifiers{0};
@@ -772,6 +774,34 @@ void sendKeyStrokeWorkerImpl(const KeyStroke& ks, void* targetWindowPtr) {
     }
 }
 
+bool sendUnicodeTextWorkerImpl(const std::string& textUtf8, bool shiftEnter, void* targetWindowPtr) {
+    if (textUtf8.empty()) {
+        return false;
+    }
+
+    HWND targetHwnd = asLiveWindow(static_cast<HWND>(targetWindowPtr));
+    if (isGesturePassThroughWindow(targetHwnd)) {
+        targetHwnd = nullptr;
+    }
+    HWND fgBefore = GetForegroundWindow();
+    if (!targetHwnd) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        targetHwnd = static_cast<HWND>(resolveGestureKeyTarget(
+            fgBefore, windowFromPointSkippingGestureOverlay(pt.x, pt.y), nullptr));
+    }
+    if (targetHwnd && targetHwnd != fgBefore) {
+        if (!activateTargetWindow(targetHwnd, /*allowWait=*/true)) {
+            LOG_WARN("SendText failed to activate target window: target={}", describeWindow(targetHwnd));
+            return false;
+        }
+    }
+
+    waitForPhysicalModifiersReleaseBounded(0, 120);
+    ensureAllModifiersReleased(false);
+    return tools3000::core::WinUtils::typeUnicodeText(textUtf8, shiftEnter);
+}
+
 }  // namespace
 
 bool KeyStroke::isGlobalAction() const noexcept {
@@ -883,6 +913,10 @@ bool tryParseActionTypeString(std::string_view raw, ActionType& outType) {
         outType = ActionType::ShellCommand;
         return true;
     }
+    if (token == "sendtext" || token == "send_text" || token == "typetext" || token == "type_text" || token == "text") {
+        outType = ActionType::SendText;
+        return true;
+    }
     return false;
 }
 
@@ -906,6 +940,8 @@ bool gestureActionIsValid(const GestureAction& action) noexcept {
         case ActionType::ShellCommand:
             // shellCommand 留空时允许直接打开目标终端
             return true;
+        case ActionType::SendText:
+            return !action.text.empty();
         default:
             return false;
     }
@@ -929,6 +965,8 @@ std::string gestureActionDefaultName(ActionType type) {
             return localizeGestureActionText("运行程序", "執行程式", "Run Program");
         case ActionType::ShellCommand:
             return localizeGestureActionText("运行命令", "執行命令", "Run Command");
+        case ActionType::SendText:
+            return localizeGestureActionText("键入文本", "輸入文字", "Type Text");
         default:
             return {};
     }
@@ -1140,6 +1178,33 @@ bool GestureAction::execute(void* targetWindowPtr) const {
             }).detach();
             return true;
         }
+
+        case ActionType::SendText: {
+            if (text.empty()) {
+                LOG_WARN("GestureAction::execute SendText skipped: text is empty");
+                return false;
+            }
+            const auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+            if (dispatcher.isInitialized() && dispatcher.isOwnerThread()) {
+                const std::string textCopy = text;
+                const bool shiftEnterCopy = sendTextShiftEnter;
+                const std::string traceId = tools3000::core::TraceId::current();
+                std::thread([textCopy, shiftEnterCopy, targetWindowPtr, traceId]() {
+                    if (!traceId.empty()) {
+                        tools3000::core::TraceId::setCurrent(traceId);
+                    }
+                    try {
+                        (void)sendUnicodeTextWorkerImpl(textCopy, shiftEnterCopy, targetWindowPtr);
+                    } catch (const std::exception& e) {
+                        LOG_ERROR("Background SendText failed: error={}", e.what());
+                    } catch (...) {
+                        LOG_ERROR("Background SendText unknown exception");
+                    }
+                }).detach();
+                return true;
+            }
+            return sendUnicodeTextWorkerImpl(text, sendTextShiftEnter, targetWindowPtr);
+        }
     }
     return false;
 }
@@ -1192,6 +1257,12 @@ nlohmann::json GestureAction::toJson() const {
             break;
         case ActionType::None:
             // 无动作类型无需附加负载字段
+            break;
+        case ActionType::SendText:
+            j["text"] = text;
+            if (sendTextShiftEnter) {
+                j["shiftEnter"] = true;
+            }
             break;
     }
     return j;
@@ -1305,6 +1376,17 @@ GestureAction GestureAction::fromJson(const nlohmann::json& j) {
             }
             break;
         case ActionType::None:
+            break;
+        case ActionType::SendText:
+            if (j.contains("text") && j["text"].is_string()) {
+                action.text = j["text"].get<std::string>();
+            }
+            if (action.text.empty() && j.contains("params") && j["params"].is_string()) {
+                action.text = j["params"].get<std::string>();
+            }
+            if (j.contains("shiftEnter") && j["shiftEnter"].is_boolean()) {
+                action.sendTextShiftEnter = j["shiftEnter"].get<bool>();
+            }
             break;
     }
     return action;

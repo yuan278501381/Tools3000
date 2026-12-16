@@ -952,6 +952,10 @@ void LuaEngine::bindKeyboard(sol::table& easy) {
         in.ki.dwFlags = KEYEVENTF_KEYUP | (isExtendedVirtualKey(wvk) ? KEYEVENTF_EXTENDEDKEY : 0);
         SendInput(1, &in, sizeof(INPUT));
     });
+    t.set_function("typeText", [this](const std::string& text) -> bool {
+        requirePermission(m_lua->lua_state(), LuaPermission::Keyboard, "easy.keyboard");
+        return WinUtils::typeUnicodeText(text);
+    });
 }
 
 void LuaEngine::bindMouse(sol::table& easy) {

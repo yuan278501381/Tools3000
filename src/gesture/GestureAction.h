@@ -28,11 +28,12 @@ enum class ActionType {
     BuiltinCommand = 2, // 内置命令
     RunProgram = 3,     // 运行外部程序
     ShellCommand = 4,   // 执行 CMD / PowerShell 命令行（支持跟随窗口上下文工作路径）
-    None = 5            // 无动作 / 禁用此手势（显式屏蔽全局同编码手势并静默消费轨迹）
+    None = 5,           // 无动作 / 禁用此手势（显式屏蔽全局同编码手势并静默消费轨迹）
+    SendText = 6        // 直接通过 KEYEVENTF_UNICODE 键入任意文本（零剪贴板污染）
 };
 
 /// 动作类型枚举最大值（单一事实源，供边界校验与序列化复用）
-inline constexpr ActionType kMaxActionType = ActionType::None;
+inline constexpr ActionType kMaxActionType = ActionType::SendText;
 
 inline constexpr bool isValidActionTypeIndex(int rawType) noexcept {
     return rawType >= static_cast<int>(ActionType::SendKeys) &&
@@ -131,6 +132,8 @@ struct GestureAction {
     std::string shellWindowStyle = "keep_open";     // type == ShellCommand ("hidden" | "normal" | "keep_open")
     bool shellRunAsAdmin = false;                   // type == ShellCommand (默认降权执行，显式开启才提权)
     bool shellUseWindowsTerminal = false;           // type == ShellCommand (可见模式可选优先使用 Windows Terminal)
+    std::string text;                               // type == SendText (待键入的 UTF-8 文本，零剪贴板污染)
+    bool sendTextShiftEnter = false;                // type == SendText (换行是否使用 Shift+Enter，默认 false 发 VK_RETURN)
 
     /// 校验当前动作配置是否合法
     bool isValid() const noexcept;

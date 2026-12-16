@@ -15,12 +15,15 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
+#include <optional>
 #include <thread>
 #include <mutex>
 #include <string>
 #include <chrono>
 
 namespace tools3000::gesture {
+
+struct GestureAction;
 
 /// 屏幕触发角位置
 enum class HotCorner {
@@ -94,11 +97,19 @@ public:
     /// 实时检测当前是否存在抑制触发角的拖拽、手势追踪或交互式浮层
     static bool isInteractionBlockingHotCorner() noexcept;
 
-    /// 自定义快捷键触发角动作前缀（如 "keys:Win+Tab"、"keys:Ctrl+Shift+Esc"、"keys:Win"）
+    /// 触发角动作前缀常量协议（完全向后兼容内置索引/旧别名与 keys:）
+    static constexpr const char* kBuiltinActionPrefix = "builtin:";
     static constexpr const char* kHotkeyActionPrefix = "keys:";
+    static constexpr const char* kRunProgramActionPrefix = "run:";
+    static constexpr const char* kShellCommandActionPrefix = "shell:";
+    static constexpr const char* kLuaScriptActionPrefix = "lua:";
 
-    /// 解析并执行单个触发角动作（支持内置命令索引、旧别名、"keys:<shortcut>" 自定义快捷键及可选 commandParam）
-    /// @param executeSideEffect false 时仅做纯解析校验（供单元测试验证，不真实触发 SendInput）
+    /// 将触发角动作字符串解析为标准 GestureAction（支持 builtin: / keys: / run: / shell: / lua: 及历史格式）
+    static std::optional<GestureAction> parseActionString(const std::string& rawCmd,
+                                                          const std::string& commandParam = {});
+
+    /// 解析并执行单个触发角动作（复用 GestureAction 执行器，一步拉齐手势与触发角能力）
+    /// @param executeSideEffect false 时仅做纯解析校验（供单元测试验证，不真实触发副作用）
     static bool executeActionString(const std::string& rawCmd,
                                     void* foregroundWindow,
                                     bool executeSideEffect = true,
