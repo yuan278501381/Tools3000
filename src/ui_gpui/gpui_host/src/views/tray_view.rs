@@ -48,7 +48,7 @@ use crate::window_shell::{
 };
 
 pub const TRAY_WINDOW_TITLE: &str = "Tools3000 托盘菜单";
-pub const TRAY_DEFAULT_WIDTH_DIP: f32 = 332.0;
+pub const TRAY_DEFAULT_WIDTH_DIP: f32 = 356.0;
 pub const TRAY_DEFAULT_HEIGHT_DIP: f32 = 564.0;
 const WATCHDOG_INTERVAL_MS: u64 = 80;
 const AUTO_DISMISS_GRACE_MS: u64 = 300;
@@ -2226,11 +2226,11 @@ impl TrayMenuView {
                     .min_w_0()
                     .overflow_hidden()
                     .h(px(29.0))
-                    .px(px(7.0))
+                    .px(px(6.0))
                     .rounded(px(7.0))
                     .items_center()
                     .justify_between()
-                    .gap(px(4.0))
+                    .gap(px(3.5))
                     .cursor_pointer()
                     .tooltip(move |w, cx| Tooltip::new(tile_tip.clone()).build(w, cx))
                     .when(active || paused, |el| {
@@ -2264,7 +2264,7 @@ impl TrayMenuView {
                             .min_w_0()
                             .overflow_hidden()
                             .items_center()
-                            .gap(px(5.5))
+                            .gap(px(4.5))
                             .child(div().flex_shrink_0().child(lucide_svg(spec.icon, 13.5).text_color(if paused {
                                 pal.warning
                             } else if active {

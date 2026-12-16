@@ -1,0 +1,2 @@
+# 消除 GitHub Linguist 对 C++ 单测内嵌片段 (.inc) 误判为 NASL
+tests/unit/*.inc linguist-language=C++

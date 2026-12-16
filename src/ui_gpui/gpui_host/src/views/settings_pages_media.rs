@@ -9632,10 +9632,11 @@ impl SettingsAppView {
                                 )
                                 .when(draft_mode == "delimiter", |r| {
                                     r.child(
-                                        selectable_chip(
+                                        crate::ui_primitives::neutral_checkbox_tile(
                                             "te-opt-keep-delim",
-                                            i18n::tr_zh_str("保留触发边界键"),
+                                            i18n::tr_zh("保留触发边界键"),
                                             draft_keep_delim,
+                                            false,
                                             pal,
                                         )
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -9648,10 +9649,11 @@ impl SettingsAppView {
                                     )
                                 })
                                 .child(
-                                    selectable_chip(
+                                    crate::ui_primitives::neutral_checkbox_tile(
                                         "te-opt-case",
-                                        i18n::tr_zh_str("区分大小写 (Aa)"),
+                                        i18n::tr_zh("区分大小写 (Aa)"),
                                         draft_case_sens,
+                                        false,
                                         pal,
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -9663,10 +9665,11 @@ impl SettingsAppView {
                                     })),
                                 )
                                 .child(
-                                    selectable_chip(
+                                    crate::ui_primitives::neutral_checkbox_tile(
                                         "te-opt-fw",
-                                        i18n::tr_zh_str("区分全半角"),
+                                        i18n::tr_zh("区分全半角"),
                                         draft_fw_sens,
+                                        false,
                                         pal,
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {

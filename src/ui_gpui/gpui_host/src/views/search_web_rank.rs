@@ -21,8 +21,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use serde_json::{json, Value};
 
@@ -30,8 +31,9 @@ use crate::assets_icons::lucide_svg;
 use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    flat_divider, kbd_cap_compact, kbd_combo_compact, segmented_item, segmented_track,
-    truncated_text_with_tooltip, BTN_H_COMPACT, R_CARD, R_CHIP, R_CONTROL,
+    flat_divider, floating_shadows, kbd_cap_compact, kbd_combo_compact, pill_shadows,
+    segmented_item, segmented_track, truncated_text_with_tooltip, BTN_H_COMPACT, R_CARD, R_CHIP,
+    R_CONTROL,
 };
 
 use super::SearchAppView;
@@ -372,6 +374,65 @@ pub fn normalize_disabled_result_types(raw: &[String]) -> Vec<String> {
     out
 }
 
+/// 搜索结果 6 类排序表行高 (DIP) 与拖拽激活阈值 (DIP)
+pub(super) const RESULT_ORDER_ROW_H: f32 = 34.0;
+const RESULT_ORDER_DRAG_THRESHOLD_PX: f32 = 4.0;
+
+/// 搜索结果 6 类来源原生指针拖拽状态（支持 4px 死区、强调色插入线与悬浮跟随胶囊）
+#[derive(Debug, Clone)]
+pub(super) struct ResultOrderDrag {
+    pub type_id: String,
+    pub src_idx: usize,
+    pub start_y: f32,
+    pub cur_x: f32,
+    pub cur_y: f32,
+    pub active: bool,
+    pub drop_idx: usize,
+}
+
+/// 纯函数：根据起始行索引与垂直位移计算精确插入槽位 (`0..=len`)，与滚动容器偏移完全解耦零漂移
+pub(super) fn compute_result_order_drop_index(
+    src_idx: usize,
+    len: usize,
+    start_y: f32,
+    cur_y: f32,
+) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let rel_y = (src_idx as f32 + 0.5) * RESULT_ORDER_ROW_H + (cur_y - start_y);
+    let slot = (rel_y / RESULT_ORDER_ROW_H).round() as isize;
+    slot.clamp(0, len as isize) as usize
+}
+
+/// 纯函数：将 `src_idx` 移动到插入槽位 `drop_idx` (`0..=len`)；若顺序未实质变化返回 `None`
+pub(super) fn reorder_result_type_slice(
+    order: &[String],
+    src_idx: usize,
+    drop_idx: usize,
+) -> Option<Vec<String>> {
+    let len = order.len();
+    if src_idx >= len || drop_idx > len {
+        return None;
+    }
+    if drop_idx == src_idx || drop_idx == src_idx + 1 {
+        return None;
+    }
+    let mut next = order.to_vec();
+    let item = next.remove(src_idx);
+    let target = if drop_idx > src_idx {
+        drop_idx - 1
+    } else {
+        drop_idx
+    };
+    next.insert(target.min(next.len()), item);
+    if next == order {
+        None
+    } else {
+        Some(next)
+    }
+}
+
 /// 判断用户是否将「网页搜索」排在文件与文件夹之前（决定列表直达条置顶还是垫底）
 pub fn is_web_prioritized_before_files(order: &[String]) -> bool {
     let norm = normalize_result_type_order(order);
@@ -663,6 +724,173 @@ impl SearchAppView {
             ));
         }
         cx.notify();
+    }
+
+    pub(super) fn begin_result_order_drag(
+        &mut self,
+        type_id: String,
+        src_idx: usize,
+        cur_x: f32,
+        cur_y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.result_order_drag = Some(ResultOrderDrag {
+            type_id,
+            src_idx,
+            start_y: cur_y,
+            cur_x,
+            cur_y,
+            active: false,
+            drop_idx: src_idx,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn handle_result_order_drag_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut drag) = self.result_order_drag.clone() else {
+            return;
+        };
+        let cur_x = f32::from(ev.position.x);
+        let cur_y = f32::from(ev.position.y);
+        drag.cur_x = cur_x;
+        drag.cur_y = cur_y;
+        if !drag.active && (cur_y - drag.start_y).abs() >= RESULT_ORDER_DRAG_THRESHOLD_PX {
+            drag.active = true;
+        }
+        if drag.active {
+            let len = normalize_result_type_order(&self.settings.result_type_order).len();
+            drag.drop_idx = compute_result_order_drop_index(drag.src_idx, len, drag.start_y, cur_y);
+        }
+        self.result_order_drag = Some(drag);
+        cx.notify();
+    }
+
+    pub(super) fn finish_result_order_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.result_order_drag.take() else {
+            return;
+        };
+        if drag.active {
+            let order = normalize_result_type_order(&self.settings.result_type_order);
+            if let Some(next_order) = reorder_result_type_slice(&order, drag.src_idx, drag.drop_idx)
+            {
+                let final_rank = next_order
+                    .iter()
+                    .position(|x| x == &drag.type_id)
+                    .map(|i| i + 1)
+                    .unwrap_or(1);
+                self.settings.result_type_order = next_order;
+                self.persist_result_type_ranking(cx);
+                if let Some(spec) = result_type_spec(&drag.type_id) {
+                    let lbl = i18n::tr_zh_str(spec.label);
+                    self.action_notice = Some(i18n::tr_zh_fmt_str(
+                        "已将「{{label}}」调至第 {{rank}} 优先级",
+                        &[("label", &lbl), ("rank", &final_rank.to_string())],
+                    ));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_result_order_drag(&mut self, cx: &mut Context<Self>) {
+        if self.result_order_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 渲染结果排序拖拽时的全窗透明接管遮罩与跟随鼠标悬浮预览行（防拖出边界丢松手事件）
+    pub(super) fn render_result_order_drag_scrim(
+        &self,
+        window: &Window,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(drag) = self.result_order_drag.as_ref() else {
+            return div().into_any_element();
+        };
+        let spec = result_type_spec(&drag.type_id).unwrap_or(&RESULT_TYPE_SPECS[0]);
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width).max(320.0);
+        let vp_h = f32::from(vp.height).max(240.0);
+        let ghost_w = 248.0f32;
+        let ghost_h = 34.0f32;
+        let gx = (drag.cur_x - 36.0).clamp(8.0, (vp_w - ghost_w - 8.0).max(8.0));
+        let gy = (drag.cur_y - ghost_h * 0.5).clamp(8.0, (vp_h - ghost_h - 8.0).max(8.0));
+        let display_rank = if drag.drop_idx > drag.src_idx {
+            drag.drop_idx
+        } else {
+            drag.drop_idx + 1
+        };
+
+        div()
+            .id("result-order-drag-scrim")
+            .absolute()
+            .inset_0()
+            .cursor_grabbing()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                this.handle_result_order_drag_move(ev, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_result_order_drag(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_result_order_drag(cx);
+                }),
+            )
+            .child(
+                h_dir()
+                    .absolute()
+                    .left(px(gx))
+                    .top(px(gy))
+                    .w(px(ghost_w))
+                    .h(px(ghost_h))
+                    .px(px(10.0))
+                    .gap(px(7.0))
+                    .rounded(px(R_CONTROL + 2.0))
+                    .items_center()
+                    .bg(pal.surface_bg)
+                    .border_1()
+                    .border_color(pal.accent_border)
+                    .shadow(floating_shadows(pal.dark))
+                    .child(lucide_svg("grip-vertical", 12.5).text_color(pal.accent_text))
+                    .child(
+                        div()
+                            .size(px(19.0))
+                            .flex_shrink_0()
+                            .rounded(px(99.0))
+                            .bg(pal.accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(cached_mono_font_family())
+                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(gpui_kit::white())
+                            .child(ltr_isolate(&format!("{display_rank}"))),
+                    )
+                    .child(lucide_svg(spec.icon, 13.5).text_color(pal.accent_text))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_start_dir()
+                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_primary)
+                            .child(i18n::tr_zh(spec.label)),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(super) fn toggle_result_type_enabled(&mut self, type_id: &str, cx: &mut Context<Self>) {
@@ -1330,9 +1558,28 @@ impl SearchAppView {
                     .text_start_dir()
                     .text_size(px(crate::typography::TYPE_CAPTION))
                     .text_color(pal.text_muted)
-                    .child(i18n::tr_zh("上下微调各类结果的先后优先级（文件夹与文件同步驱动全盘排序），右侧开关可控制是否参与「全部」混排")),
+                    .child(i18n::tr_zh("按住拖拽即可调整先后优先级（文件夹与文件同步驱动全盘排序），右侧开关可控制是否参与「全部」混排")),
             )
-            .child(
+            .child({
+                let active_drag = self.result_order_drag.as_ref().filter(|d| d.active);
+                let drag_src_idx = active_drag.map(|d| d.src_idx);
+                let drag_drop_idx = active_drag.map(|d| d.drop_idx);
+                let total_rows = order.len();
+                let render_drop_line = || {
+                    h_dir()
+                        .w_full()
+                        .h(px(2.0))
+                        .items_center()
+                        .bg(pal.accent)
+                        .child(
+                            div()
+                                .size(px(6.0))
+                                .rounded(px(99.0))
+                                .bg(pal.accent)
+                                .flex_shrink_0(),
+                        )
+                };
+
                 v_flex()
                     .w_full()
                     .rounded(px(R_CARD))
@@ -1348,168 +1595,236 @@ impl SearchAppView {
                             .iter()
                             .any(|x| x == tid);
                         let is_first = idx == 0;
-                        let is_last = idx + 1 >= order.len();
+                        let is_last = idx + 1 >= total_rows;
+                        let is_dragging_self = drag_src_idx == Some(idx);
+                        let show_drop_before = drag_drop_idx == Some(idx)
+                            && drag_src_idx.is_some_and(|s| idx != s && idx != s + 1);
+                        let show_drop_after_last = is_last
+                            && drag_drop_idx == Some(total_rows)
+                            && drag_src_idx.is_some_and(|s| s + 1 != total_rows);
+                        let tid_drag = tid.clone();
                         let tid_up = tid.clone();
                         let tid_dn = tid.clone();
                         let tid_tg = tid.clone();
+                        let row_group: SharedString = format!("rord-grp-{tid}").into();
 
                         let spec_desc = i18n::tr_zh(spec.desc);
                         let spec_label = i18n::tr_zh(spec.label);
                         let spec_sample = i18n::tr_zh(spec.sample);
-                        h_dir()
-                            .id(SharedString::from(format!("rord-row-{tid}")))
+
+                        v_flex()
                             .w_full()
-                            .h(px(34.0))
-                            .px(px(9.0))
-                            .gap(px(8.0))
-                            .items_center()
-                            .justify_between()
-                            .when(idx > 0, |r| r.border_t_1().border_color(pal.border_hairline))
-                            .when(!enabled, |r| r.opacity(0.56))
-                            .hover(|s| s.bg(pal.wash))
-                            .tooltip(move |w, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(spec_desc.clone())
-                                    .build(w, cx)
-                            })
+                            .when(show_drop_before, |col| col.child(render_drop_line()))
                             .child(
                                 h_dir()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .gap(px(7.0))
+                                    .id(SharedString::from(format!("rord-row-{tid}")))
+                                    .group(row_group.clone())
+                                    .w_full()
+                                    .h(px(RESULT_ORDER_ROW_H))
+                                    .px(px(9.0))
+                                    .gap(px(8.0))
                                     .items_center()
-                                    .child(
-                                        div()
-                                            .size(px(19.0))
-                                            .flex_shrink_0()
-                                            .rounded(px(99.0))
-                                            .bg(if enabled && idx < 2 {
-                                                pal.accent_soft
-                                            } else {
-                                                pal.control_track
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .font_family(cached_mono_font_family())
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(if enabled && idx < 2 {
-                                                pal.accent_text
-                                            } else {
-                                                pal.text_secondary
-                                            })
-                                            .child(ltr_isolate(&format!("{}", idx + 1))),
+                                    .justify_between()
+                                    .cursor_grab()
+                                    .when(idx > 0 && !show_drop_before, |r| {
+                                        r.border_t_1().border_color(pal.border_hairline)
+                                    })
+                                    .when(!enabled && !is_dragging_self, |r| r.opacity(0.56))
+                                    .when(is_dragging_self, |r| r.opacity(0.32).bg(pal.control_track))
+                                    .when(active_drag.is_none(), |r| r.hover(|s| s.bg(pal.wash)))
+                                    .tooltip(move |w, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(spec_desc.clone())
+                                            .build(w, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.begin_result_order_drag(
+                                                tid_drag.clone(),
+                                                idx,
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                                cx,
+                                            );
+                                        }),
                                     )
                                     .child(
-                                        lucide_svg(spec.icon, 13.5)
-                                            .flex_shrink_0()
-                                            .text_color(if enabled {
-                                                pal.accent_text
-                                            } else {
-                                                pal.text_muted
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .max_w(px(160.0))
-                                            .truncate()
-                                            .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child(spec_label),
-                                    )
-                                    .child(
-                                        div()
+                                        h_dir()
                                             .flex_1()
                                             .min_w_0()
-                                            .truncate()
-                                            .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .text_color(pal.text_muted)
-                                            .child(spec_sample),
-                                    ),
-                            )
-                            .child(
-                                h_dir()
-                                    .flex_shrink_0()
-                                    .gap(px(4.0))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("rord-up-{tid}")))
-                                            .size(px(22.0))
-                                            .rounded(px(4.5))
-                                            .flex()
+                                            .overflow_hidden()
+                                            .gap(px(7.0))
                                             .items_center()
-                                            .justify_center()
-                                            .when(!is_first, |el| {
-                                                el.cursor_pointer().hover(|s| s.bg(pal.wash_strong))
-                                            })
-                                            .when(is_first, |el| el.opacity(0.32))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if !is_first {
-                                                    this.move_result_type_order(&tid_up, -1, cx);
-                                                }
-                                            }))
                                             .child(
-                                                lucide_svg("chevron-up", 13.0)
-                                                    .text_color(pal.text_secondary),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("rord-dn-{tid}")))
-                                            .size(px(22.0))
-                                            .rounded(px(4.5))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .when(!is_last, |el| {
-                                                el.cursor_pointer().hover(|s| s.bg(pal.wash_strong))
-                                            })
-                                            .when(is_last, |el| el.opacity(0.32))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if !is_last {
-                                                    this.move_result_type_order(&tid_dn, 1, cx);
-                                                }
-                                            }))
+                                                lucide_svg("grip-vertical", 12.5)
+                                                    .flex_shrink_0()
+                                                    .text_color(pal.text_muted),
+                                            )
                                             .child(
-                                                lucide_svg("chevron-down", 13.0)
-                                                    .text_color(pal.text_secondary),
+                                                div()
+                                                    .size(px(19.0))
+                                                    .flex_shrink_0()
+                                                    .rounded(px(99.0))
+                                                    .bg(if enabled && idx < 2 {
+                                                        pal.accent_soft
+                                                    } else {
+                                                        pal.control_track
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .font_family(cached_mono_font_family())
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(if enabled && idx < 2 {
+                                                        pal.accent_text
+                                                    } else {
+                                                        pal.text_secondary
+                                                    })
+                                                    .child(ltr_isolate(&format!("{}", idx + 1))),
+                                            )
+                                            .child(
+                                                lucide_svg(spec.icon, 13.5)
+                                                    .flex_shrink_0()
+                                                    .text_color(if enabled {
+                                                        pal.accent_text
+                                                    } else {
+                                                        pal.text_muted
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .max_w(px(155.0))
+                                                    .truncate()
+                                                    .text_start_dir()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child(spec_label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_start_dir()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_color(pal.text_muted)
+                                                    .child(spec_sample),
                                             ),
                                     )
                                     .child(
                                         h_dir()
-                                            .id(SharedString::from(format!("rord-tg-{tid}")))
-                                            .w(px(30.0))
-                                            .h(px(17.0))
-                                            .p(px(2.0))
-                                            .rounded(px(99.0))
+                                            .flex_shrink_0()
+                                            .gap(px(4.0))
                                             .items_center()
-                                            .justify_end()
-                                            .when(!enabled, |el| el.justify_start())
-                                            .cursor_pointer()
-                                            .bg(if enabled {
-                                                pal.accent
-                                            } else {
-                                                pal.control_track
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
                                             })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.toggle_result_type_enabled(&tid_tg, cx);
-                                            }))
+                                            // 悬停轻浮现微调箭头（常态隐身让右侧视觉 100% 干净）
                                             .child(
-                                                div()
-                                                    .size(px(13.0))
+                                                h_dir()
+                                                    .gap(px(2.0))
+                                                    .items_center()
+                                                    .invisible()
+                                                    .when(active_drag.is_none(), |el| {
+                                                        el.group_hover(row_group.clone(), |s| {
+                                                            s.visible()
+                                                        })
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "rord-up-{tid}"
+                                                            )))
+                                                            .size(px(20.0))
+                                                            .rounded(px(4.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .when(!is_first, |el| {
+                                                                el.cursor_pointer()
+                                                                    .hover(|s| s.bg(pal.wash_strong))
+                                                            })
+                                                            .when(is_first, |el| el.opacity(0.28))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    if !is_first {
+                                                                        this.move_result_type_order(
+                                                                            &tid_up, -1, cx,
+                                                                        );
+                                                                    }
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                lucide_svg("chevron-up", 12.5)
+                                                                    .text_color(pal.text_secondary),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "rord-dn-{tid}"
+                                                            )))
+                                                            .size(px(20.0))
+                                                            .rounded(px(4.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .when(!is_last, |el| {
+                                                                el.cursor_pointer()
+                                                                    .hover(|s| s.bg(pal.wash_strong))
+                                                            })
+                                                            .when(is_last, |el| el.opacity(0.28))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    if !is_last {
+                                                                        this.move_result_type_order(
+                                                                            &tid_dn, 1, cx,
+                                                                        );
+                                                                    }
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                lucide_svg("chevron-down", 12.5)
+                                                                    .text_color(pal.text_secondary),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                h_dir()
+                                                    .id(SharedString::from(format!("rord-tg-{tid}")))
+                                                    .w(px(30.0))
+                                                    .h(px(17.0))
+                                                    .p(px(2.0))
                                                     .rounded(px(99.0))
-                                                    .bg(gpui_kit::white()),
+                                                    .items_center()
+                                                    .justify_end()
+                                                    .when(!enabled, |el| el.justify_start())
+                                                    .cursor_pointer()
+                                                    .bg(if enabled {
+                                                        pal.accent
+                                                    } else {
+                                                        pal.control_track
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.toggle_result_type_enabled(&tid_tg, cx);
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .size(px(13.0))
+                                                            .rounded(px(99.0))
+                                                            .bg(gpui_kit::white())
+                                                            .shadow(pill_shadows(pal.dark)),
+                                                    ),
                                             ),
                                     ),
                             )
-                    })),
-            )
+                            .when(show_drop_after_last, |col| col.child(render_drop_line()))
+                    }))
+            })
     }
 
     /// 渲染搜索设置弹窗 -> 「网页搜索」独立页签（总开关 + 列表快捷条 + 内置/自定义引擎全量 CRUD）
@@ -2332,5 +2647,40 @@ mod tests {
         assert_eq!(custom[0], "web");
         assert_eq!(custom[1], "file");
         assert!(is_web_prioritized_before_files(&custom));
+    }
+
+    #[test]
+    fn result_type_drag_reorder_computes_slots_and_moves_cleanly() {
+        let base = default_result_type_order();
+        assert_eq!(reorder_result_type_slice(&base, 2, 2), None);
+        assert_eq!(reorder_result_type_slice(&base, 2, 3), None);
+        assert_eq!(
+            reorder_result_type_slice(&base, 5, 0),
+            Some(vec![
+                "web".into(),
+                "app".into(),
+                "command".into(),
+                "folder".into(),
+                "file".into(),
+                "bookmark".into(),
+            ])
+        );
+        assert_eq!(
+            reorder_result_type_slice(&base, 0, 6),
+            Some(vec![
+                "command".into(),
+                "folder".into(),
+                "file".into(),
+                "bookmark".into(),
+                "web".into(),
+                "app".into(),
+            ])
+        );
+        let slot_down =
+            compute_result_order_drop_index(0, 6, 100.0, 100.0 + RESULT_ORDER_ROW_H * 2.0);
+        assert_eq!(slot_down, 3);
+        let slot_up =
+            compute_result_order_drop_index(5, 6, 300.0, 300.0 - RESULT_ORDER_ROW_H * 6.0);
+        assert_eq!(slot_up, 0);
     }
 }

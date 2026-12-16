@@ -4779,15 +4779,15 @@ impl SettingsAppView {
                                                             .unwrap_or(true);
                                                         let k_str = (*k).to_string();
                                                         let lbl_str = lbl.clone();
-                                                        selectable_chip(
+                                                        crate::ui_primitives::neutral_checkbox_tile(
                                                             SharedString::from(format!("ql-ad-{k}")),
-                                                            lbl.clone(),
+                                                            SharedString::from(lbl.clone()),
                                                             row_enabled && on,
+                                                            !row_enabled,
                                                             pal,
                                                         )
                                                         .when(!row_enabled, |el| {
-                                                            el.opacity(0.50)
-                                                                .tooltip(|w, cx| {
+                                                            el.tooltip(|w, cx| {
                                                                     Tooltip::new(
                                                                         i18n::tr_zh_str("QuickLook 模块已停用，请先启用模块后再调整适配器"),
                                                                     )

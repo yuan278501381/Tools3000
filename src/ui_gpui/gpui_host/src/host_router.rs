@@ -236,7 +236,7 @@ fn handle_envelope(env: HostEnvelope) {
             push_host_command(HostUiCommand::HideSuperPanel);
         }
         (_, "setAppearance") | ("*", "themeChanged") | ("*", "appearance:changed") => {
-            let dark = env.payload.get("dark").and_then(Value::as_bool);
+            let dark = parse_effective_dark(&env.payload);
             let accent = env
                 .payload
                 .get("accentColor")
@@ -394,6 +394,24 @@ pub fn is_ipc_connected() -> bool {
         .unwrap_or(false)
 }
 
+/// 从外观事件或 `general.getSettings` 回包解析有效深浅色布尔值（兼容 `"dark"` 布尔与 `"theme"` 字符串双协议）
+pub fn parse_effective_dark(payload: &Value) -> Option<bool> {
+    if let Some(d) = payload.get("dark").and_then(Value::as_bool) {
+        return Some(d);
+    }
+    match payload
+        .get("theme")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("dark") => Some(true),
+        Some("light") => Some(false),
+        Some("system") | Some("auto") => Some(crate::theme_bridge::detect_system_dark_mode()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,5 +486,43 @@ mod tests {
             }
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn appearance_changed_resolves_dark_from_theme_string_without_dark_bool() {
+        let _guard = TEST_CHAN_LOCK.lock().unwrap();
+        let rx = init_command_channel();
+        while rx.try_recv().is_ok() {}
+        // C++ broadcastAppearanceChangedEvent 仅传 theme 字符串时也必须精准解析出深浅色，避免托盘等子窗失步
+        handle_envelope(HostEnvelope {
+            id: 0,
+            kind: "event".into(),
+            target: "*".into(),
+            method: "appearance:changed".into(),
+            payload: json!({
+                "theme": "dark",
+                "accentColor": "amber",
+                "surfaceMaterial": "acrylic"
+            }),
+        });
+        match rx.try_recv().expect("expected SetAppearance command") {
+            HostUiCommand::SetAppearance {
+                dark,
+                accent,
+                surface_material,
+                ..
+            } => {
+                assert_eq!(dark, Some(true));
+                assert_eq!(accent.as_deref(), Some("amber"));
+                assert_eq!(surface_material.as_deref(), Some("acrylic"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        // 消化顺带透传给 SettingsAppView 的 HostEvent
+        let _ = rx.try_recv();
+
+        assert_eq!(parse_effective_dark(&json!({ "theme": "light" })), Some(false));
+        assert_eq!(parse_effective_dark(&json!({ "dark": true, "theme": "light" })), Some(true));
+        assert_eq!(parse_effective_dark(&json!({})), None);
     }
 }
