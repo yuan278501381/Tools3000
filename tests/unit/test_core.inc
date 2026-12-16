@@ -13236,3 +13236,190 @@ TEST(WinCallbackGuardTest, CatchesExceptionsAndResetsScopedFlag) {
     });
     EXPECT_FALSE(busyFlag);
 }
+
+#include "core/commands/ActionPipelineEngine.h"
+
+// 回归守护（战役 1）：高危键分类策略、rebindHotkey 防内部双绑、静音键 recording 作用域、
+// WindowKit 默认键与冲突校验、RemoteMaster 急救键防纯 Shift+字母、KeyboardHook 三重安全加固与超级面板文案。
+TEST(HotkeySafetyGuardTest, ClassifySafetyLevelsRebindGuardAndHookHardening) {
+    using namespace tools3000::core;
+
+    // 1. HotkeySafetyLevel 三级分类矩阵
+    const auto expectLevel = [](const char* expr, HotkeySafetyLevel expected) {
+        const auto parsed = HotkeyDef::fromString(expr);
+        ASSERT_TRUE(parsed.has_value()) << "Failed to parse: " << expr;
+        EXPECT_EQ(HotkeyManager::classifySafety(*parsed), expected) << "Unexpected level for: " << expr;
+    };
+    // HardBlocked（绝对禁止全局绑定）
+    expectLevel("Win+L", HotkeySafetyLevel::HardBlocked);
+    expectLevel("Ctrl+Alt+Delete", HotkeySafetyLevel::HardBlocked);
+    expectLevel("Alt+Tab", HotkeySafetyLevel::HardBlocked);
+    expectLevel("Ctrl+Shift+Esc", HotkeySafetyLevel::HardBlocked);
+    expectLevel("Alt+F4", HotkeySafetyLevel::HardBlocked);
+
+    // DangerousCommon（高危通用基础编辑键，需二次确认）
+    for (const char* dangerous : {
+             "Ctrl+A", "Ctrl+C", "Ctrl+F", "Ctrl+N", "Ctrl+P", "Ctrl+R", "Ctrl+S",
+             "Ctrl+T", "Ctrl+V", "Ctrl+W", "Ctrl+X", "Ctrl+Y", "Ctrl+Z",
+             "Ctrl+Tab", "Ctrl+Enter", "Ctrl+Backspace",
+             "A", "Z", "0", "9", "Space", "Shift+A", "Shift+5", "Shift+Space"}) {
+        expectLevel(dangerous, HotkeySafetyLevel::DangerousCommon);
+    }
+
+    // Safe（常规安全组合与双击修饰键）
+    for (const char* safe : {
+             "Ctrl+Shift+R", "Alt+Space", "F1", "F3", "Ctrl+Alt+Win+Right",
+             "Double+Ctrl", "Ctrl+G", "Ctrl+Shift+P", "Alt+Shift+D"}) {
+        expectLevel(safe, HotkeySafetyLevel::Safe);
+    }
+
+    // 2. 静音系统声音 / 静音麦克风纳入 WhileRecording 作用域
+    EXPECT_EQ(hotkeyArmScopeForName("Mute System Audio"), HotkeyArmScope::WhileRecording);
+    EXPECT_EQ(hotkeyArmScopeForName("Mute Microphone"), HotkeyArmScope::WhileRecording);
+    EXPECT_FALSE(hotkeyShouldBeArmed(hotkeyArmScopeForName("Mute System Audio"), false));
+    EXPECT_TRUE(hotkeyShouldBeArmed(hotkeyArmScopeForName("Mute System Audio"), true));
+
+    // 3. HotkeyManager::registerHotkey 拦截 HardBlocked（含 Win+L）
+    auto& hm = HotkeyManager::instance();
+    const std::string hardTestName = "__Campaign1HardBlockedReg";
+    hm.unregisterHotkey(hardTestName);
+    EXPECT_FALSE(hm.registerHotkey(hardTestName, *HotkeyDef::fromString("Win+L"), []() {}));
+    EXPECT_FALSE(hm.registerHotkey(hardTestName, *HotkeyDef::fromString("Alt+F4"), []() {}));
+    EXPECT_FALSE(hm.registerHotkey(hardTestName, *HotkeyDef::fromString("Alt+Tab"), []() {}));
+    EXPECT_FALSE(hm.registerHotkey(hardTestName, *HotkeyDef::fromString("Ctrl+Shift+Esc"), []() {}));
+    EXPECT_FALSE(hm.registerHotkey(hardTestName, *HotkeyDef::fromString("Ctrl+Alt+Delete"), []() {}));
+
+    // 4. rebindHotkey 堵住 m_paused / armed=false / useHook 路径的内部静默双绑漏洞
+    const std::string nameA = "__Campaign1DupA";
+    const std::string nameB = "__Campaign1DupB";
+    hm.unregisterHotkey(nameA);
+    hm.unregisterHotkey(nameB);
+    ASSERT_TRUE(hm.registerHotkey(nameA, HotkeyDef{}, []() {}));
+    ASSERT_TRUE(hm.registerHotkey(nameB, HotkeyDef{}, []() {}));
+    hm.setHotkeyArmed(nameA, false);
+    hm.setHotkeyArmed(nameB, false);
+    const HotkeyDef key1 = *HotkeyDef::fromString("Ctrl+Alt+Shift+F13");
+    const HotkeyDef key2 = *HotkeyDef::fromString("Ctrl+Alt+Shift+F14");
+    EXPECT_TRUE(hm.rebindHotkey(nameA, key1));
+    EXPECT_TRUE(hm.rebindHotkey(nameB, key2));
+    // armed=false 下尝试把 B 重绑成 A 的热键：必须拦截并保留 B 原热键
+    EXPECT_FALSE(hm.rebindHotkey(nameB, key1));
+    ASSERT_TRUE(hm.getHotkeyDef(nameB).has_value());
+    EXPECT_EQ(*hm.getHotkeyDef(nameB), key2);
+    // m_paused=true 下尝试把 B 重绑成 A 的热键：同样必须拦截
+    hm.setHotkeyArmed(nameA, true);
+    hm.setHotkeyArmed(nameB, true);
+    hm.setPaused(true);
+    EXPECT_FALSE(hm.rebindHotkey(nameB, key1));
+    ASSERT_TRUE(hm.getHotkeyDef(nameB).has_value());
+    EXPECT_EQ(*hm.getHotkeyDef(nameB), key2);
+    hm.setPaused(false);
+
+    // 5. MessageBridge hotkey.rebind 安全拦截（HardBlocked / DangerousCommon 二次确认 / 内部冲突）
+    const auto tempCfgDir = std::filesystem::temp_directory_path() / L"tools3000_campaign1_hotkey_guard_cfg";
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+    struct TempCfgCleanup {
+        std::filesystem::path dir;
+        ~TempCfgCleanup() {
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } tempCfgGuard{tempCfgDir};
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+
+    auto& bridge = MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+    auto callRebind = [&](const nlohmann::json& p) {
+        const std::string req = nlohmann::json{{"id", 9810}, {"method", "hotkey.rebind"}, {"params", p}}.dump();
+        const auto resp = nlohmann::json::parse(bridge.handleMessage(req));
+        return resp.contains("result") ? resp["result"] : nlohmann::json::object();
+    };
+    hm.setHotkeyArmed(nameB, false);
+    const auto hardResp = callRebind({{"name", nameB}, {"hotkey", "Win+L"}});
+    EXPECT_FALSE(hardResp.value("success", true));
+    EXPECT_EQ(hardResp.value("error", ""), "system_reserved_hotkey");
+    EXPECT_EQ(hardResp.value("safetyLevel", ""), "hard_blocked");
+
+    const auto dangerResp = callRebind({{"name", nameB}, {"hotkey", "Ctrl+C"}});
+    EXPECT_FALSE(dangerResp.value("success", true));
+    EXPECT_EQ(dangerResp.value("error", ""), "dangerous_common_hotkey");
+    EXPECT_EQ(dangerResp.value("safetyLevel", ""), "dangerous_common");
+    EXPECT_EQ(dangerResp.value("hotkey", ""), "Ctrl+C");
+
+    const auto confirmedDangerResp = callRebind({{"name", nameB}, {"hotkey", "Ctrl+C"}, {"allowDangerousCommon", true}});
+    EXPECT_TRUE(confirmedDangerResp.value("success", false));
+    EXPECT_EQ(confirmedDangerResp.value("shortcut", ""), "Ctrl+C");
+
+    const auto dupResp = callRebind({{"name", nameB}, {"hotkey", key1.toString()}});
+    EXPECT_FALSE(dupResp.value("success", true));
+    EXPECT_EQ(dupResp.value("conflictType", ""), "internal");
+    hm.unregisterHotkey(nameA);
+    hm.unregisterHotkey(nameB);
+    ConfigManager::instance().set("/hotkeys/" + nameB, "");
+
+    // 6. WindowKitController 默认 moveNextMonitor 避让 Windows 虚拟桌面 Ctrl+Win+Right，且无默认热键互撞
+    const auto wkDefaults = WindowKitController::buildDefaultSettingsJson();
+    ASSERT_TRUE(wkDefaults.contains("hotkeys"));
+    const auto& wkHotkeys = wkDefaults["hotkeys"];
+    EXPECT_EQ(wkHotkeys.value("moveNextMonitor", ""), "Ctrl+Alt+Win+Right");
+    std::unordered_set<std::string> seenWkHotkeys;
+    for (const auto& [k, v] : wkHotkeys.items()) {
+        ASSERT_TRUE(v.is_string()) << k;
+        const std::string s = v.get<std::string>();
+        if (s.empty()) continue;
+        const auto parsed = HotkeyDef::fromString(s);
+        ASSERT_TRUE(parsed.has_value()) << k << "=" << s;
+        EXPECT_NE(HotkeyManager::classifySafety(*parsed), HotkeySafetyLevel::HardBlocked) << k << "=" << s;
+        EXPECT_TRUE(seenWkHotkeys.insert(parsed->toString()).second) << "Duplicate WindowKit default hotkey: " << s;
+    }
+    const auto wkHardReject = WindowKitController::instance().updateSettings({
+        {"hotkeys", {{"moveNextMonitor", "Win+L"}}}
+    });
+    EXPECT_FALSE(wkHardReject.value("success", true));
+    EXPECT_EQ(wkHardReject.value("error", ""), "system_reserved_hotkey");
+
+    // 7. RemoteMasterEngine::parseEmergencyShortcut 禁止纯 Shift+<单字母/数字/空格> 及 HardBlocked
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Shift+A").valid);
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Shift+Z").valid);
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Shift+5").valid);
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Shift+Space").valid);
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Win+L").valid);
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Alt+F4").valid);
+    EXPECT_TRUE(RemoteMasterEngine::parseEmergencyShortcut("Ctrl+Shift+F12").valid);
+
+    // 8. KeyboardHook 三重加固纯算法校验（自身录键进程识别、1500ms 上下文键 TTL、1500ms 软释放窗 + 150ms 物理位无条件自愈）
+    EXPECT_TRUE(KeyboardHook::isTools3000CaptureProcessName(L"C:\\Program Files\\Tools3000\\Tools3000.exe"));
+    EXPECT_TRUE(KeyboardHook::isTools3000CaptureProcessName(L"tools3000_gpuihost.exe"));
+    EXPECT_FALSE(KeyboardHook::isTools3000CaptureProcessName(L"C:\\Windows\\notepad.exe"));
+    EXPECT_FALSE(KeyboardHook::isTools3000CaptureProcessName(L""));
+
+    EXPECT_EQ(KeyboardHook::kConsumedContextVkTtlMs, 1500u);
+    EXPECT_TRUE(KeyboardHook::isConsumedContextVkAlive(1000, 2500));
+    EXPECT_FALSE(KeyboardHook::isConsumedContextVkAlive(1000, 2501));
+
+    EXPECT_EQ(KeyboardHook::kSoftReleaseWindowMs, 1500u);
+    EXPECT_EQ(KeyboardHook::kPhysicalModStaleHealMs, 150u);
+    // 软释放 80ms 内保护物理 Alt 位不误清
+    EXPECT_EQ(KeyboardHook::computeStalePhysicalModBitsToHeal(
+                  KeyboardHook::kPhysBitLAlt, 0, KeyboardHook::kModMaskAlt, 2080, 2000, 1950),
+              0u);
+    // 物理键已逻辑松开超过 150ms（即使尚在 1500ms 软释放窗内）必须无条件清零物理位自愈
+    EXPECT_EQ(KeyboardHook::computeStalePhysicalModBitsToHeal(
+                  KeyboardHook::kPhysBitLAlt, 0, KeyboardHook::kModMaskAlt, 2200, 2000, 1950),
+              KeyboardHook::kPhysBitLAlt);
+
+    // 9. ActionPipelineEngine 超级面板划词翻译文案准确性回归
+    DetectedContextSnapshot selCtx{};
+    selCtx.selectedText = "hello world";
+    const auto zhChips = ActionPipelineEngine::instance().buildRecommendedActions(selCtx, true);
+    bool foundQuickTranslate = false;
+    for (const auto& chip : zhChips) {
+        if (chip.actionId == "builtin.quick_translate") {
+            foundQuickTranslate = true;
+            EXPECT_EQ(chip.subtitle.find("多引擎对比"), std::string::npos);
+        }
+    }
+    EXPECT_TRUE(foundQuickTranslate);
+}

@@ -57,16 +57,35 @@ void HotCornerEngine::stop() {
     }
 }
 
-void HotCornerEngine::setCornerAction(HotCorner corner, const std::string& actionCmd) {
+void HotCornerEngine::setCornerAction(HotCorner corner, const std::string& actionCmd, const std::string& commandParam) {
     if (corner == HotCorner::None) return;
     std::lock_guard lock(m_mutex);
-    m_actions[cornerToIndex(corner)] = actionCmd;
+    const size_t idx = cornerToIndex(corner);
+    m_actions[idx] = actionCmd;
+    m_commandParams[idx] = commandParam;
 }
 
 std::string HotCornerEngine::getCornerAction(HotCorner corner) const {
     if (corner == HotCorner::None) return "";
     std::lock_guard lock(m_mutex);
     return m_actions[cornerToIndex(corner)];
+}
+
+std::string HotCornerEngine::getCornerCommandParam(HotCorner corner) const {
+    if (corner == HotCorner::None) return "";
+    std::lock_guard lock(m_mutex);
+    return m_commandParams[cornerToIndex(corner)];
+}
+
+void HotCornerEngine::setCornerConfig(HotCorner corner, const HotCornerConfig& config) {
+    setCornerAction(corner, config.action, config.commandParam);
+}
+
+HotCornerConfig HotCornerEngine::getCornerConfig(HotCorner corner) const {
+    if (corner == HotCorner::None) return {};
+    std::lock_guard lock(m_mutex);
+    const size_t idx = cornerToIndex(corner);
+    return HotCornerConfig{m_actions[idx], m_commandParams[idx]};
 }
 
 void HotCornerEngine::setEnabled(bool enabled) {
@@ -304,10 +323,10 @@ void HotCornerEngine::workerThread(std::stop_token stop) {
 
                 // 检查冷却
                 if (now - lastTriggerTime >= cooldownDuration) {
-                    std::string cmd = getCornerAction(currentCorner);
-                    if (!cmd.empty()) {
-                        LOG_INFO("HotCornerEngine: 触发角生效角={}, 执行命令='{}'", static_cast<int>(currentCorner), cmd);
-                        (void)executeActionString(cmd, GetForegroundWindow(), true);
+                    const HotCornerConfig cornerCfg = getCornerConfig(currentCorner);
+                    if (!cornerCfg.action.empty()) {
+                        LOG_INFO("HotCornerEngine: 触发角生效角={}, 执行命令='{}'", static_cast<int>(currentCorner), cornerCfg.action);
+                        (void)executeActionString(cornerCfg.action, GetForegroundWindow(), true, cornerCfg.commandParam);
                         triggered = true;
                         lastTriggerTime = std::chrono::steady_clock::now();
                     }
@@ -319,7 +338,8 @@ void HotCornerEngine::workerThread(std::stop_token stop) {
 
 bool HotCornerEngine::executeActionString(const std::string& rawCmd,
                                           void* foregroundWindow,
-                                          bool executeSideEffect) {
+                                          bool executeSideEffect,
+                                          const std::string& commandParam) {
     if (rawCmd.empty()) {
         return false;
     }
@@ -347,8 +367,16 @@ bool HotCornerEngine::executeActionString(const std::string& rawCmd,
         return true;
     }
 
-    // 2. 内置命令索引（同时兼容早期 capture / search / translate 别名）
+    // 2. 内置命令索引（兼容早期 capture / search / translate 别名以及 "<index>:<param>" 内联参数）
     std::string cmd = rawCmd;
+    std::string effectiveParam = commandParam;
+    if (const size_t colonPos = cmd.find(':'); colonPos != std::string::npos) {
+        const std::string inlineParam = cmd.substr(colonPos + 1);
+        cmd = cmd.substr(0, colonPos);
+        if (effectiveParam.empty()) {
+            effectiveParam = inlineParam;
+        }
+    }
     if (cmd == "capture") {
         cmd = std::to_string(static_cast<int>(BuiltinCommand::TakeScreenshot));
     } else if (cmd == "search") {
@@ -364,7 +392,8 @@ bool HotCornerEngine::executeActionString(const std::string& rawCmd,
             if (executeSideEffect) {
                 BuiltinCommandDispatcher::instance().execute(
                     static_cast<BuiltinCommand>(index),
-                    foregroundWindow);
+                    foregroundWindow,
+                    effectiveParam);
             }
             return true;
         }

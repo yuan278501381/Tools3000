@@ -155,6 +155,79 @@ private:
                 return {{"success", false}};
             }
             auto& mgr = PathMemoryManager::instance();
+            auto& hm = tools3000::core::HotkeyManager::instance();
+            const bool hasQuickJumpHk = params.contains("quickJumpHotkey") && params["quickJumpHotkey"].is_string();
+            const bool hasInlineSearchHk = params.contains("inlineSearchHotkey") && params["inlineSearchHotkey"].is_string();
+            std::optional<tools3000::core::HotkeyDef> parsedQuickJump;
+            std::optional<tools3000::core::HotkeyDef> parsedInlineSearch;
+
+            auto validateDialogHotkey = [&](const std::string& raw,
+                                            const std::string& hotkeyName,
+                                            const char* fieldName,
+                                            std::optional<tools3000::core::HotkeyDef>& outParsed) -> std::optional<json> {
+                if (raw.empty()) {
+                    outParsed = tools3000::core::HotkeyDef{};
+                    return std::nullopt;
+                }
+                const auto parsed = tools3000::core::HotkeyDef::fromString(raw);
+                if (!parsed || !parsed->isSafe()) {
+                    return json{
+                        {"success", false},
+                        {"error", "invalid hotkey"},
+                        {"conflictType", "unsafe"},
+                        {"field", fieldName},
+                        {"hotkey", raw}
+                    };
+                }
+                if (tools3000::core::HotkeyManager::classifySafety(*parsed) ==
+                    tools3000::core::HotkeySafetyLevel::HardBlocked) {
+                    return json{
+                        {"success", false},
+                        {"error", "system_reserved_hotkey"},
+                        {"safetyLevel", "hard_blocked"},
+                        {"conflictType", "unsafe"},
+                        {"field", fieldName},
+                        {"hotkey", raw}
+                    };
+                }
+                const auto conflict = hm.checkConflict(*parsed, hotkeyName);
+                if (conflict.hasConflict) {
+                    return json{
+                        {"success", false},
+                        {"error", conflict.conflictWith.empty() ? std::string("hotkey conflict") : conflict.conflictWith},
+                        {"conflictType", conflict.conflictType},
+                        {"conflictWith", conflict.conflictWith},
+                        {"field", fieldName},
+                        {"hotkey", parsed->toString()}
+                    };
+                }
+                outParsed = *parsed;
+                return std::nullopt;
+            };
+
+            if (hasQuickJumpHk) {
+                if (auto err = validateDialogHotkey(params["quickJumpHotkey"].get<std::string>(),
+                                                    "Dialog Quick Jump", "quickJumpHotkey", parsedQuickJump)) {
+                    return *err;
+                }
+            }
+            if (hasInlineSearchHk) {
+                if (auto err = validateDialogHotkey(params["inlineSearchHotkey"].get<std::string>(),
+                                                    "Dialog Inline Search", "inlineSearchHotkey", parsedInlineSearch)) {
+                    return *err;
+                }
+            }
+            if (hasQuickJumpHk && hasInlineSearchHk &&
+                parsedQuickJump.has_value() && parsedInlineSearch.has_value() &&
+                !parsedQuickJump->isEmpty() && *parsedQuickJump == *parsedInlineSearch) {
+                return {
+                    {"success", false},
+                    {"error", "hotkey conflict between Dialog Quick Jump and Dialog Inline Search"},
+                    {"conflictType", "internal"},
+                    {"conflictWith", "Dialog Quick Jump"}
+                };
+            }
+
             if (params.contains("enabled") && params["enabled"].is_boolean()) {
                 const bool enabled = params["enabled"].get<bool>();
                 mgr.setEnabled(enabled);
@@ -191,31 +264,50 @@ private:
             if (params.contains("ribbonPosition") && params["ribbonPosition"].is_string()) {
                 mgr.setRibbonPosition(params["ribbonPosition"].get<std::string>());
             }
-            auto mirrorDialogHotkeyToManager = [](const std::string& hotkeyName, const std::string& shortcut) {
-                auto& hm = tools3000::core::HotkeyManager::instance();
-                if (shortcut.empty()) {
-                    hm.clearHotkey(hotkeyName);
-                    tools3000::core::ConfigManager::instance().set("/hotkeys/" + hotkeyName, "");
-                    return;
+
+            if (hasQuickJumpHk) {
+                const std::string normalized = parsedQuickJump->isEmpty() ? std::string{} : parsedQuickJump->toString();
+                const bool ok = parsedQuickJump->isEmpty()
+                    ? hm.clearHotkey("Dialog Quick Jump")
+                    : hm.rebindHotkey("Dialog Quick Jump", *parsedQuickJump);
+                if (!ok) {
+                    const auto conflict = parsedQuickJump->isEmpty()
+                        ? tools3000::core::HotkeyConflictInfo{}
+                        : hm.checkConflict(*parsedQuickJump, "Dialog Quick Jump");
+                    return {
+                        {"success", false},
+                        {"error", conflict.conflictWith.empty() ? std::string("failed to rebind Dialog Quick Jump") : conflict.conflictWith},
+                        {"conflictType", conflict.conflictType},
+                        {"conflictWith", conflict.conflictWith},
+                        {"field", "quickJumpHotkey"}
+                    };
                 }
-                if (const auto parsed = tools3000::core::HotkeyDef::fromString(shortcut);
-                    parsed && parsed->isSafe()) {
-                    hm.rebindHotkey(hotkeyName, *parsed);
-                    tools3000::core::ConfigManager::instance().set("/hotkeys/" + hotkeyName, parsed->toString());
-                }
-            };
-            if (params.contains("quickJumpHotkey") && params["quickJumpHotkey"].is_string()) {
-                mgr.setQuickJumpHotkey(params["quickJumpHotkey"].get<std::string>());
-                mirrorDialogHotkeyToManager("Dialog Quick Jump", mgr.getQuickJumpHotkey());
+                mgr.setQuickJumpHotkey(normalized);
+                tools3000::core::ConfigManager::instance().set("/hotkeys/Dialog Quick Jump", normalized);
             }
-            if (params.contains("inlineSearchHotkey") && params["inlineSearchHotkey"].is_string()) {
-                mgr.setInlineSearchHotkey(params["inlineSearchHotkey"].get<std::string>());
-                mirrorDialogHotkeyToManager("Dialog Inline Search", mgr.getInlineSearchHotkey());
+            if (hasInlineSearchHk) {
+                const std::string normalized = parsedInlineSearch->isEmpty() ? std::string{} : parsedInlineSearch->toString();
+                const bool ok = parsedInlineSearch->isEmpty()
+                    ? hm.clearHotkey("Dialog Inline Search")
+                    : hm.rebindHotkey("Dialog Inline Search", *parsedInlineSearch);
+                if (!ok) {
+                    const auto conflict = parsedInlineSearch->isEmpty()
+                        ? tools3000::core::HotkeyConflictInfo{}
+                        : hm.checkConflict(*parsedInlineSearch, "Dialog Inline Search");
+                    return {
+                        {"success", false},
+                        {"error", conflict.conflictWith.empty() ? std::string("failed to rebind Dialog Inline Search") : conflict.conflictWith},
+                        {"conflictType", conflict.conflictType},
+                        {"conflictWith", conflict.conflictWith},
+                        {"field", "inlineSearchHotkey"}
+                    };
+                }
+                mgr.setInlineSearchHotkey(normalized);
+                tools3000::core::ConfigManager::instance().set("/hotkeys/Dialog Inline Search", normalized);
             }
             const bool reEnabledRibbon =
                 params.contains("ribbonEnabled") && params["ribbonEnabled"].is_boolean() &&
                 params["ribbonEnabled"].get<bool>();
-            auto& hm = tools3000::core::HotkeyManager::instance();
             const bool dialogOn = mgr.isEnabled();
             hm.setHotkeyFeatureEnabled("Dialog Quick Jump", dialogOn && mgr.isQuickSwitchEnabled());
             hm.setHotkeyFeatureEnabled("Dialog Inline Search", dialogOn && mgr.isInlineSearchEnabled());

@@ -2848,52 +2848,181 @@ public:
             std::string updatedEnabledDrives;
             std::vector<std::string> updatedPortableDirs;
 
-            if (params.contains("hotkey") && params["hotkey"].is_string()) {
-                const std::string newHotkey = params["hotkey"].get<std::string>();
-                auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
-                if (!patch.contains("hotkeys") || !patch["hotkeys"].is_object()) {
-                    patch["hotkeys"] = nlohmann::json::object();
+            auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
+            const bool hasHotkeyUpdate = params.contains("hotkey") && params["hotkey"].is_string();
+            const bool hasFolderHotkeyUpdate = params.contains("folderHotkey") && params["folderHotkey"].is_string();
+            const bool hasPreviewShortcutField = params.contains("previewShortcut");
+
+            // 1. 严格前置校验热键与预览快捷键（非法/系统保留/冲突时直接拒绝，绝不静默写盘持久化）
+            std::optional<tools3000::core::HotkeyDef> parsedSearchHk;
+            std::optional<tools3000::core::HotkeyDef> parsedFolderHk;
+            const std::string rawSearchHk = hasHotkeyUpdate ? params["hotkey"].get<std::string>() : std::string{};
+            const std::string rawFolderHk = hasFolderHotkeyUpdate ? params["folderHotkey"].get<std::string>() : std::string{};
+
+            auto validateSearchHotkey = [&](const std::string& raw,
+                                            const std::string& regName,
+                                            const char* fieldName,
+                                            std::optional<tools3000::core::HotkeyDef>& outParsed) -> std::optional<nlohmann::json> {
+                if (raw.empty()) {
+                    outParsed = tools3000::core::HotkeyDef{};
+                    return std::nullopt;
                 }
-                if (newHotkey.empty()) {
-                    hotkeyMgr.clearHotkey("Toggle Search");
-                    patch["hotkeys"]["Toggle Search"] = "";
-                } else if (const auto parsed = tools3000::core::HotkeyDef::fromString(newHotkey)) {
-                    if (hotkeyMgr.rebindHotkey("Toggle Search", *parsed)) {
-                        patch["hotkeys"]["Toggle Search"] = parsed->toString();
-                    } else {
-                        patch["hotkeys"]["Toggle Search"] = newHotkey;
-                    }
+                const auto parsed = tools3000::core::HotkeyDef::fromString(raw);
+                if (!parsed || !parsed->isSafe()) {
+                    return nlohmann::json{
+                        {"success", false},
+                        {"error", "invalid hotkey"},
+                        {"conflictType", "unsafe"},
+                        {"field", fieldName},
+                        {"hotkey", raw}
+                    };
+                }
+                if (tools3000::core::HotkeyManager::classifySafety(*parsed) ==
+                    tools3000::core::HotkeySafetyLevel::HardBlocked) {
+                    return nlohmann::json{
+                        {"success", false},
+                        {"error", "system_reserved_hotkey"},
+                        {"safetyLevel", "hard_blocked"},
+                        {"conflictType", "unsafe"},
+                        {"field", fieldName},
+                        {"hotkey", raw}
+                    };
+                }
+                const auto conflict = hotkeyMgr.checkConflict(*parsed, regName);
+                if (conflict.hasConflict) {
+                    return nlohmann::json{
+                        {"success", false},
+                        {"error", conflict.conflictWith.empty() ? std::string("hotkey conflict") : conflict.conflictWith},
+                        {"conflictType", conflict.conflictType},
+                        {"conflictWith", conflict.conflictWith},
+                        {"field", fieldName},
+                        {"hotkey", parsed->toString()}
+                    };
+                }
+                outParsed = *parsed;
+                return std::nullopt;
+            };
+
+            if (hasHotkeyUpdate) {
+                if (auto err = validateSearchHotkey(rawSearchHk, "Toggle Search", "hotkey", parsedSearchHk)) {
+                    return *err;
                 }
             }
-            if (params.contains("folderHotkey") && params["folderHotkey"].is_string()) {
-                const std::string newFolderHotkey = params["folderHotkey"].get<std::string>();
-                auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
-                if (!patch.contains("hotkeys") || !patch["hotkeys"].is_object()) {
-                    patch["hotkeys"] = nlohmann::json::object();
-                }
-                if (newFolderHotkey.empty()) {
-                    hotkeyMgr.clearHotkey("Search In Current Folder");
-                    patch["hotkeys"]["Search In Current Folder"] = "";
-                } else if (const auto parsed = tools3000::core::HotkeyDef::fromString(newFolderHotkey)) {
-                    if (hotkeyMgr.rebindHotkey("Search In Current Folder", *parsed)) {
-                        patch["hotkeys"]["Search In Current Folder"] = parsed->toString();
-                    } else {
-                        patch["hotkeys"]["Search In Current Folder"] = newFolderHotkey;
-                    }
+            if (hasFolderHotkeyUpdate) {
+                if (auto err = validateSearchHotkey(rawFolderHk, "Search In Current Folder", "folderHotkey", parsedFolderHk)) {
+                    return *err;
                 }
             }
-            if (params.contains("previewShortcut") && params["previewShortcut"].is_string()) {
+            if (hasHotkeyUpdate && hasFolderHotkeyUpdate &&
+                parsedSearchHk.has_value() && parsedFolderHk.has_value() &&
+                !parsedSearchHk->isEmpty() && *parsedSearchHk == *parsedFolderHk) {
+                return {
+                    {"success", false},
+                    {"error", "hotkey conflict between Toggle Search and Search In Current Folder"},
+                    {"conflictType", "internal"},
+                    {"conflictWith", "Toggle Search"}
+                };
+            }
+
+            if (hasPreviewShortcutField) {
+                if (!params["previewShortcut"].is_string()) {
+                    return {{"success", false}, {"error", "invalid_preview_shortcut"}};
+                }
                 updatedPreviewShortcut = params["previewShortcut"].get<std::string>();
-                // 裁剪首尾空白；允许空串以显式关闭自定义快捷预览键
-                while (!updatedPreviewShortcut.empty() && updatedPreviewShortcut.front() == ' ') {
+                while (!updatedPreviewShortcut.empty() &&
+                       std::isspace(static_cast<unsigned char>(updatedPreviewShortcut.front()))) {
                     updatedPreviewShortcut.erase(updatedPreviewShortcut.begin());
                 }
-                while (!updatedPreviewShortcut.empty() && updatedPreviewShortcut.back() == ' ') {
+                while (!updatedPreviewShortcut.empty() &&
+                       std::isspace(static_cast<unsigned char>(updatedPreviewShortcut.back()))) {
                     updatedPreviewShortcut.pop_back();
                 }
+                if (updatedPreviewShortcut.empty()) {
+                    return {{"success", false}, {"error", "invalid_preview_shortcut"}};
+                }
+                const auto parsedPreview = tools3000::core::HotkeyDef::fromString(updatedPreviewShortcut);
+                const bool isCtrlSpace = parsedPreview.has_value() &&
+                    parsedPreview->modifiers == tools3000::core::ModKey::Ctrl &&
+                    parsedPreview->virtualKey == VK_SPACE;
+                if (!parsedPreview || parsedPreview->isDoubleTap() || !parsedPreview->isSafe() ||
+                    isCtrlSpace ||
+                    tools3000::core::HotkeyManager::classifySafety(*parsedPreview) ==
+                        tools3000::core::HotkeySafetyLevel::HardBlocked) {
+                    return {
+                        {"success", false},
+                        {"error", "invalid_preview_shortcut"},
+                        {"hotkey", updatedPreviewShortcut}
+                    };
+                }
+                updatedPreviewShortcut = parsedPreview->toString();
                 searchPatch["previewShortcut"] = updatedPreviewShortcut;
                 searchPatch["previewShortcutCustomized"] = true;
                 hasPreviewShortcutUpdate = true;
+            }
+
+            // 2. 原子重绑热键：仅当 rebindHotkey 真实成功时才落盘持久化，失败回滚且直接返回错误
+            const auto prevSearchHk = hotkeyMgr.getHotkeyDef("Toggle Search");
+            bool searchHkChanged = false;
+            if (hasHotkeyUpdate) {
+                if (!patch.contains("hotkeys") || !patch["hotkeys"].is_object()) {
+                    patch["hotkeys"] = nlohmann::json::object();
+                }
+                if (parsedSearchHk->isEmpty()) {
+                    if (!hotkeyMgr.clearHotkey("Toggle Search")) {
+                        return {{"success", false}, {"error", "failed to clear Toggle Search hotkey"}};
+                    }
+                    patch["hotkeys"]["Toggle Search"] = "";
+                    searchHkChanged = true;
+                } else {
+                    if (!hotkeyMgr.rebindHotkey("Toggle Search", *parsedSearchHk)) {
+                        const auto conflict = hotkeyMgr.checkConflict(*parsedSearchHk, "Toggle Search");
+                        return {
+                            {"success", false},
+                            {"error", conflict.conflictWith.empty() ? std::string("failed to rebind Toggle Search hotkey") : conflict.conflictWith},
+                            {"conflictType", conflict.conflictType},
+                            {"conflictWith", conflict.conflictWith},
+                            {"field", "hotkey"}
+                        };
+                    }
+                    patch["hotkeys"]["Toggle Search"] = parsedSearchHk->toString();
+                    searchHkChanged = true;
+                }
+            }
+            if (hasFolderHotkeyUpdate) {
+                if (!patch.contains("hotkeys") || !patch["hotkeys"].is_object()) {
+                    patch["hotkeys"] = nlohmann::json::object();
+                }
+                bool folderOk = false;
+                if (parsedFolderHk->isEmpty()) {
+                    folderOk = hotkeyMgr.clearHotkey("Search In Current Folder");
+                    if (folderOk) {
+                        patch["hotkeys"]["Search In Current Folder"] = "";
+                    }
+                } else {
+                    folderOk = hotkeyMgr.rebindHotkey("Search In Current Folder", *parsedFolderHk);
+                    if (folderOk) {
+                        patch["hotkeys"]["Search In Current Folder"] = parsedFolderHk->toString();
+                    }
+                }
+                if (!folderOk) {
+                    if (searchHkChanged && prevSearchHk.has_value()) {
+                        if (prevSearchHk->isEmpty()) {
+                            (void)hotkeyMgr.clearHotkey("Toggle Search");
+                        } else {
+                            (void)hotkeyMgr.rebindHotkey("Toggle Search", *prevSearchHk);
+                        }
+                    }
+                    const auto conflict = parsedFolderHk->isEmpty()
+                        ? tools3000::core::HotkeyConflictInfo{}
+                        : hotkeyMgr.checkConflict(*parsedFolderHk, "Search In Current Folder");
+                    return {
+                        {"success", false},
+                        {"error", conflict.conflictWith.empty() ? std::string("failed to rebind Search In Current Folder hotkey") : conflict.conflictWith},
+                        {"conflictType", conflict.conflictType},
+                        {"conflictWith", conflict.conflictWith},
+                        {"field", "folderHotkey"}
+                    };
+                }
             }
             if (params.contains("maxResults") && params["maxResults"].is_number()) {
                 const int mr = params["maxResults"].get<int>();

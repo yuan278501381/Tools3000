@@ -31,6 +31,12 @@ enum class HotCorner {
     BottomRight
 };
 
+/// 单个触发角的完整绑定配置（动作命令 + 可选内置命令参数，如 #39 布局 ID / #40 工作区 ID / #55 动作流 ID）
+struct HotCornerConfig {
+    std::string action;
+    std::string commandParam;
+};
+
 class HotCornerEngine {
 public:
     static HotCornerEngine& instance();
@@ -41,11 +47,18 @@ public:
     /// 停止引擎后台线程
     void stop();
 
-    /// 设置某个角落的动作命令 (空字符串代表禁用)
-    void setCornerAction(HotCorner corner, const std::string& actionCmd);
+    /// 设置某个角落的动作命令及可选参数 (空字符串代表禁用)
+    void setCornerAction(HotCorner corner, const std::string& actionCmd, const std::string& commandParam = {});
 
     /// 获取角落动作
     std::string getCornerAction(HotCorner corner) const;
+
+    /// 获取角落动作的附加参数
+    std::string getCornerCommandParam(HotCorner corner) const;
+
+    /// 设置/获取角落完整配置（动作 + 参数原子更新）
+    void setCornerConfig(HotCorner corner, const HotCornerConfig& config);
+    HotCornerConfig getCornerConfig(HotCorner corner) const;
 
     /// 全局启用/禁用
     void setEnabled(bool enabled);
@@ -84,11 +97,12 @@ public:
     /// 自定义快捷键触发角动作前缀（如 "keys:Win+Tab"、"keys:Ctrl+Shift+Esc"、"keys:Win"）
     static constexpr const char* kHotkeyActionPrefix = "keys:";
 
-    /// 解析并执行单个触发角动作（支持内置命令索引、旧别名及 "keys:<shortcut>" 自定义快捷键）
+    /// 解析并执行单个触发角动作（支持内置命令索引、旧别名、"keys:<shortcut>" 自定义快捷键及可选 commandParam）
     /// @param executeSideEffect false 时仅做纯解析校验（供单元测试验证，不真实触发 SendInput）
     static bool executeActionString(const std::string& rawCmd,
                                     void* foregroundWindow,
-                                    bool executeSideEffect = true);
+                                    bool executeSideEffect = true,
+                                    const std::string& commandParam = {});
 
 private:
     HotCornerEngine() = default;
@@ -107,7 +121,8 @@ private:
     std::jthread m_thread;
 
     static constexpr size_t CORNER_COUNT = 4;
-    std::string m_actions[CORNER_COUNT]; // 对应 TopLeft, TopRight, BottomLeft, BottomRight
+    std::string m_actions[CORNER_COUNT];       // 对应 TopLeft, TopRight, BottomLeft, BottomRight
+    std::string m_commandParams[CORNER_COUNT]; // 对应四个角的内置命令参数 (commandParam)
     mutable std::mutex m_mutex;
     std::mutex m_waitMutex;
     std::condition_variable m_cv;

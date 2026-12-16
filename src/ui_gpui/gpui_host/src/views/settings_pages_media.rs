@@ -1929,6 +1929,7 @@ impl SettingsAppView {
                                 .flex_shrink_0()
                                 .icon(t3k_btn_icon("sparkles"))
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_hotkey_recording(cx);
                                     this.active_page = "ocr".to_string();
                                     this.active_sub_tab = "models".to_string();
                                     this.fetch_domain_for_page("ocr", cx);
@@ -5792,6 +5793,7 @@ impl SettingsAppView {
                                         .primary()
                                         .icon(t3k_btn_icon("download"))
                                         .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cancel_hotkey_recording(cx);
                                             this.active_sub_tab = "models".to_string();
                                             let already_dl = this
                                                 .ocr_status
@@ -5831,6 +5833,7 @@ impl SettingsAppView {
                                             .outline()
                                             .icon(t3k_btn_icon("sliders-horizontal"))
                                             .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel_hotkey_recording(cx);
                                                 this.active_sub_tab = "models".to_string();
                                                 cx.notify();
                                             }))

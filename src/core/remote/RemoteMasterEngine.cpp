@@ -2,6 +2,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/HotkeyPolicy.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/logger/Logger.h"
 #include "core/events/EventBus.h"
@@ -803,6 +804,30 @@ ParsedEmergencyShortcut RemoteMasterEngine::parseEmergencyShortcut(const std::st
     if (res.valid && !(res.ctrl || res.alt || res.shift || res.win)) {
         res.valid = false;
         res.vk = 0;
+    }
+
+    // 禁止纯 Shift + 字母/数字/空格（防止正常大写输入误触发远控急救清空）
+    if (res.valid && res.shift && !res.ctrl && !res.alt && !res.win) {
+        const bool isLetter = (res.vk >= 'A' && res.vk <= 'Z');
+        const bool isDigit = (res.vk >= '0' && res.vk <= '9');
+        const bool isSpace = (res.vk == VK_SPACE);
+        if (isLetter || isDigit || isSpace) {
+            res.valid = false;
+            res.vk = 0;
+        }
+    }
+
+    // 禁止系统级硬保留键（Win+L / Ctrl+Alt+Delete / Alt+Tab / Ctrl+Shift+Esc / Alt+F4）
+    if (res.valid) {
+        UINT mods = 0;
+        if (res.ctrl)  mods |= MOD_CONTROL;
+        if (res.alt)   mods |= MOD_ALT;
+        if (res.shift) mods |= MOD_SHIFT;
+        if (res.win)   mods |= MOD_WIN;
+        if (classifyHotkeySafety(mods, res.vk, false) == HotkeySafetyLevel::HardBlocked) {
+            res.valid = false;
+            res.vk = 0;
+        }
     }
 
     return res;

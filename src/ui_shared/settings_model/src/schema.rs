@@ -1016,6 +1016,8 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // Tab 1: screenshot
     def_hotkey!("cap-hk-shot", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Essential, "Screenshot", "区域截图快捷键", "Screenshot Shortcut", "按下立即冻结屏幕并进入智能窗口探测与标注模式", "Capture screen area with smart window detection", "screenshot hotkey f1 jietu"),
     def_hotkey!("cap-hk-repeat", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Repeat Last Capture", "重复上次选区截图", "Repeat Last Capture", "按上一次框选的精确像素区域瞬间复截", "Re-capture the exact last selection", "repeat capture region"),
+    def_hotkey!("cap-hk-quick-fullscreen", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Quick Fullscreen Capture", "静默全屏截图", "Quick Fullscreen Capture", "跳过框选界面，直接将当前屏幕画面静默写入剪贴板或保存目录", "Silently capture the full screen directly without selection overlay", "quick fullscreen capture screenshot quanping jietu"),
+    def_hotkey!("cap-hk-quick-window", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Quick Window Capture", "静默窗口截图", "Quick Window Capture", "跳过框选界面，直接静默截取当前活动窗口画面", "Silently capture the active window directly without selection overlay", "quick window capture screenshot chuangkou jietu"),
     def_action!("cap-act-try", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Essential, "立即体验截图", "", false, "快速测试截图与标注", "Try Screenshot Now", "即刻拉起原生 Direct2D 截图选区与标注工具栏", "Launch native screenshot overlay immediately", "try screenshot"),
     def_toggle!("cap-bypass-fs", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "capture", "autoBypassFullscreen", "capture.updateSettings", "true", "全屏独占应用自动避让截图热键", "Bypass in Fullscreen Apps", "防止全屏游戏内误触截图热键", "Avoid triggering inside fullscreen games", "capture fullscreen bypass"),
 
@@ -1514,7 +1516,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // ═══════════════════════════════════════════════════════════════════════════
     // 17. 待办清单 (todo) — 真实全局快捷键 SSOT
     // ═══════════════════════════════════════════════════════════════════════════
-    def_hotkey!("todo-hk-open", "todo", "", "待办快捷键", "To Do Shortcuts", SettingLevel::Essential, "Open To Do", "呼出待办清单主窗口快捷键", "Open To Do Shortcut", "随时一键唤醒独立待办任务清单并记录灵感（默认 Alt+T）", "Open standalone To Do window anywhere", "todo shortcut daiban alt+t"),
+    def_hotkey!("todo-hk-open", "todo", "", "待办快捷键", "To Do Shortcuts", SettingLevel::Essential, "Open To Do", "呼出待办清单主窗口快捷键", "Open To Do Shortcut", "随时一键唤醒独立待办任务清单并记录灵感（默认 Alt+Shift+D）", "Open standalone To Do window anywhere (default Alt+Shift+D)", "todo shortcut daiban alt+shift+d"),
     def_hotkey!("todo-hk-quick", "todo", "", "待办快捷键", "To Do Shortcuts", SettingLevel::Standard, "Quick Add Todo", "极速添加一条待办快捷键", "Quick Add To Do Shortcut", "不打断当前工作流，弹出轻量快速录入框记下待办", "Quickly capture a new task without switching context", "todo quick add shortcut daiban"),
 ];
 
@@ -2583,7 +2585,18 @@ mod tests {
         assert!(find_setting_by_id("tr-free-primary").is_none());
         assert!(find_setting_by_id("rec-act-start").is_none());
         assert_eq!(find_setting_by_id("srch-mem-mode").unwrap().tab_id, "service");
-        assert_eq!(find_setting_by_id("todo-hk-open").unwrap().hotkey_or_action, "Open To Do");
+        let todo_open = find_setting_by_id("todo-hk-open").unwrap();
+        assert_eq!(todo_open.hotkey_or_action, "Open To Do");
+        assert!(todo_open.desc_fallback_zh.contains("Alt+Shift+D"));
+        assert!(!todo_open.desc_fallback_zh.contains("Alt+T"));
+        assert_eq!(
+            find_setting_by_id("cap-hk-quick-fullscreen").unwrap().hotkey_or_action,
+            "Quick Fullscreen Capture"
+        );
+        assert_eq!(
+            find_setting_by_id("cap-hk-quick-window").unwrap().hotkey_or_action,
+            "Quick Window Capture"
+        );
 
         // General 语言 17 项 (auto + 16 语种) & 托盘 8 功能
         assert_eq!(find_setting_by_id("gen-language").unwrap().choices.len(), 17);

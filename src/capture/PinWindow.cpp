@@ -846,72 +846,101 @@ void PinWindow::toggleHideAll() {
     LOG_INFO("所有贴图已{}", show ? "显示" : "隐藏");
 }
 
-void PinWindow::arrangeAll() {
+void PinWindow::arrangeAll(int groupFilter) {
     if (s_instances.empty()) return;
     s_allHidden = false;
-    s_activeGroupFilter = PinGroupConstants::kFilterAllGroups;
 
-    HWND anchorHwnd = nullptr;
+    const int effectiveFilter = (groupFilter == kArrangeUseActiveFilter)
+        ? s_activeGroupFilter
+        : ((groupFilter == PinGroupConstants::kFilterAllGroups)
+               ? PinGroupConstants::kFilterAllGroups
+               : PinGroupPalette::normalizeGroupId(groupFilter));
+    s_activeGroupFilter = effectiveFilter;
+
+    std::vector<std::shared_ptr<PinWindow>> targets;
+    targets.reserve(s_instances.size());
     bool hasGroupedPins = false;
-    for (const auto& pin : s_instances) {
-        if (!pin || !pin->m_hwnd || !IsWindow(pin->m_hwnd)) continue;
-        anchorHwnd = pin->m_hwnd;
+    for (auto& pin : s_instances) {
+        if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindow(pin->m_hwnd)) continue;
         if (pin->m_groupId >= PinGroupConstants::kMinGroupId) {
             hasGroupedPins = true;
         }
+        const bool matchFilter = (effectiveFilter == PinGroupConstants::kFilterAllGroups) ||
+                                 (pin->m_groupId == effectiveFilter);
+        if (matchFilter) {
+            targets.push_back(pin);
+        } else {
+            ShowWindow(pin->m_hwnd, SW_HIDE);
+        }
+    }
+    if (targets.empty()) {
+        refreshGroupBar();
+        return;
     }
 
+    const HWND anchorHwnd = targets.back()->m_hwnd;
     const HMONITOR mon = anchorHwnd
         ? MonitorFromWindow(anchorHwnd, MONITOR_DEFAULTTOPRIMARY)
         : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     const RECT wa = tools3000::core::dpi::workArea(mon);
     const float monScale = std::clamp(tools3000::core::dpi::scaleForMonitor(mon), 1.0f, 4.0f);
 
-    const int cascadeStep = static_cast<int>(std::lround(32.0f * monScale));
-    const int noteGap = static_cast<int>(std::lround(10.0f * monScale));
-    const int marginX = static_cast<int>(std::lround(36.0f * monScale));
-    const int topStart = wa.top + static_cast<int>(std::lround((hasGroupedPins ? 58.0f : 36.0f) * monScale));
-    int curX = wa.left + marginX;
-    int curY = topStart;
-    int colMaxWidth = static_cast<int>(std::lround(220.0f * monScale));
-    int countInCol = 0;
-    int i = 0;
-
-    for (auto& pin : s_instances) {
-        if (!pin || !pin->m_hwnd) continue;
+    std::vector<PinGridItemInput> layoutInputs;
+    layoutInputs.reserve(targets.size());
+    for (const auto& pin : targets) {
         if (pin->m_zoomAnimating || pin->m_zoomStageActive) {
             pin->stopZoomAnimation(true);
         }
         RECT rc{};
         GetWindowRect(pin->m_hwnd, &rc);
-        const int winW = (std::max)(1, static_cast<int>(rc.right - rc.left));
-        const int winH = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
-
-        const bool isCompactNote = pin->isGeneratedCard() || pin->m_folded || winH <= static_cast<int>(110.0f * monScale);
-        if (countInCol > 0 && (curY + winH > wa.bottom - 24 || countInCol >= 12)) {
-            curX += colMaxWidth + static_cast<int>(std::lround(18.0f * monScale));
-            if (curX + winW > wa.right - 20) {
-                curX = wa.left + marginX + ((i / 12) % 4) * cascadeStep;
-            }
-            curY = topStart;
-            colMaxWidth = static_cast<int>(std::lround(220.0f * monScale));
-            countInCol = 0;
+        const int curW = (std::max)(1, static_cast<int>(rc.right - rc.left));
+        const int curH = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
+        if (pin->m_folded) {
+            layoutInputs.push_back(PinGridItemInput{curW, curH, /*preserveSize=*/true});
+        } else {
+            const int baseW = pin->m_origWidth > 0 ? pin->m_origWidth : curW;
+            const int baseH = pin->m_origHeight > 0 ? pin->m_origHeight : curH;
+            layoutInputs.push_back(PinGridItemInput{baseW, baseH, /*preserveSize=*/false});
         }
-
-        const int px = isCompactNote ? curX : (curX + countInCol * static_cast<int>(std::lround(16.0f * monScale)));
-        const int py = curY;
-
-        ShowWindow(pin->m_hwnd, SW_SHOWNOACTIVATE);
-        SetWindowPos(pin->m_hwnd, HWND_TOPMOST, px, py, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-
-        colMaxWidth = (std::max)(colMaxWidth, winW);
-        curY += isCompactNote ? (winH + noteGap) : cascadeStep;
-        ++countInCol;
-        ++i;
     }
+
+    const auto cells = computeAdaptiveGridTileLayout(wa, layoutInputs, monScale, hasGroupedPins);
+    for (size_t idx = 0; idx < targets.size() && idx < cells.size(); ++idx) {
+        auto& pin = targets[idx];
+        const auto& cell = cells[idx];
+        ShowWindow(pin->m_hwnd, SW_SHOWNOACTIVATE);
+        if (pin->m_folded) {
+            SetWindowPos(pin->m_hwnd, HWND_TOPMOST, cell.x, cell.y, cell.width, cell.height, SWP_NOACTIVATE);
+            pin->updateWindowCornerRegion();
+            if (pin->m_renderTarget) {
+                pin->m_renderTarget->Resize(D2D1::SizeU(
+                    static_cast<UINT>(cell.width), static_cast<UINT>(cell.height)));
+            }
+            pin->render();
+        } else {
+            const float newScale = (pin->m_origWidth > 0 && pin->m_origHeight > 0)
+                ? std::clamp(
+                      (std::min)(static_cast<float>(cell.width) / static_cast<float>(pin->m_origWidth),
+                                 static_cast<float>(cell.height) / static_cast<float>(pin->m_origHeight)),
+                      0.1f, 5.0f)
+                : pin->m_scale;
+            pin->m_scale = newScale;
+            pin->m_zoomCurScale = static_cast<double>(newScale);
+            pin->m_zoomTargetScale = static_cast<double>(newScale);
+            SetWindowPos(pin->m_hwnd, HWND_TOPMOST, cell.x, cell.y, cell.width, cell.height, SWP_NOACTIVATE);
+            pin->updateWindowCornerRegion();
+            if (pin->m_renderTarget) {
+                pin->m_renderTarget->Resize(D2D1::SizeU(
+                    static_cast<UINT>(cell.width), static_cast<UINT>(cell.height)));
+            }
+            pin->syncUploadedTextureResolutionIfNeeded(cell.width, cell.height);
+            pin->render();
+        }
+    }
+
     syncPinZOrderPool();
     refreshGroupBar();
-    LOG_INFO("已整理 {} 张贴图", i);
+    LOG_INFO("已整理 {} 张贴图", targets.size());
 }
 
 size_t PinWindow::countInGroup(int groupId) noexcept {
@@ -1243,55 +1272,10 @@ int PinWindow::groupAllUngrouped() {
 void PinWindow::arrangeGroup(int groupId) {
     const int norm = PinGroupPalette::normalizeGroupId(groupId);
     if (norm == PinGroupConstants::kUngroupedId) {
-        arrangeAll();
+        arrangeAll(PinGroupConstants::kFilterAllGroups);
         return;
     }
-
-    std::vector<std::shared_ptr<PinWindow>> members;
-    for (auto& pin : s_instances) {
-        if (pin && pin->isAlive() && pin->m_hwnd && pin->m_groupId == norm) {
-            members.push_back(pin);
-        }
-    }
-    if (members.empty()) return;
-
-    s_allHidden = false;
-    const HMONITOR mon = MonitorFromWindow(members.back()->m_hwnd, MONITOR_DEFAULTTOPRIMARY);
-    const RECT wa = tools3000::core::dpi::workArea(mon);
-    const float monScale = std::clamp(tools3000::core::dpi::scaleForMonitor(mon), 1.0f, 4.0f);
-
-    const int gap = static_cast<int>(std::lround(16.0f * monScale));
-    const int marginX = static_cast<int>(std::lround(36.0f * monScale));
-    const int topStart = wa.top + static_cast<int>(std::lround(58.0f * monScale)); // 留出顶部 PinGroupBarOverlay 空间
-    int curX = wa.left + marginX;
-    int curY = topStart;
-    int rowMaxH = 0;
-
-    for (auto& pin : members) {
-        if (pin->m_zoomAnimating || pin->m_zoomStageActive) {
-            pin->stopZoomAnimation(true);
-        }
-        RECT rc{};
-        GetWindowRect(pin->m_hwnd, &rc);
-        const int w = (std::max)(1, static_cast<int>(rc.right - rc.left));
-        const int h = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
-
-        if (curX > wa.left + marginX && curX + w > wa.right - static_cast<int>(std::lround(24.0f * monScale))) {
-            curX = wa.left + marginX;
-            curY += rowMaxH + gap;
-            rowMaxH = 0;
-        }
-        if (curY + h > wa.bottom - static_cast<int>(std::lround(20.0f * monScale)) && curY > topStart) {
-            curY = topStart + static_cast<int>(std::lround(24.0f * monScale));
-        }
-
-        ShowWindow(pin->m_hwnd, SW_SHOWNOACTIVATE);
-        SetWindowPos(pin->m_hwnd, HWND_TOPMOST, curX, curY, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-        curX += w + gap;
-        rowMaxH = (std::max)(rowMaxH, h);
-    }
-    syncPinZOrderPool();
-    refreshGroupBar();
+    arrangeAll(norm);
 }
 
 size_t PinWindow::dissolveGroup(int groupId) {

@@ -35,6 +35,7 @@
 #include "capture/OcrPresentationCoordinator.h"
 #include "capture/CaptureFeedbackSound.h"
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <array>
 #include <algorithm>
 #include "capture/ShortcutHintOverlay.h"
@@ -696,12 +697,32 @@ CaptureResult ScreenCapture::captureFullScreen(const CaptureOptions& options) {
 CaptureResult ScreenCapture::captureWindow(HWND hwnd, const CaptureOptions& options) {
     tools3000::core::TraceId::Scope scope;
 
+    if (!hwnd) {
+        hwnd = GetForegroundWindow();
+    }
     if (!hwnd || !IsWindow(hwnd)) {
         return { false, "", {}, 0, 0, useChineseCaptureToast() ? "无效的窗口句柄" : "Invalid window handle" };
     }
 
-    RECT rc;
-    GetWindowRect(hwnd, &rc);
+    RECT rc{};
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc))) ||
+        rc.right <= rc.left || rc.bottom <= rc.top) {
+        if (!GetWindowRect(hwnd, &rc)) {
+            return { false, "", {}, 0, 0, useChineseCaptureToast() ? "获取窗口区域失败" : "Failed to query window bounds" };
+        }
+    }
+
+    // 与虚拟桌面边界求交集，避免最大化/多屏溢出隐形边框导致截取越界
+    const int vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vRight = vLeft + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int vBottom = vTop + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (vRight > vLeft && vBottom > vTop) {
+        rc.left = (std::max)(rc.left, static_cast<LONG>(vLeft));
+        rc.top = (std::max)(rc.top, static_cast<LONG>(vTop));
+        rc.right = (std::min)(rc.right, static_cast<LONG>(vRight));
+        rc.bottom = (std::min)(rc.bottom, static_cast<LONG>(vBottom));
+    }
 
     CaptureRegion region;
     region.x = rc.left;
@@ -709,7 +730,7 @@ CaptureResult ScreenCapture::captureWindow(HWND hwnd, const CaptureOptions& opti
     region.width = rc.right - rc.left;
     region.height = rc.bottom - rc.top;
 
-    LOG_INFO("截取窗口: hwnd={}, region=({},{})x{}x{}", 
+    LOG_INFO("截取窗口: hwnd={}, region=({},{})x{}x{}",
              reinterpret_cast<uintptr_t>(hwnd), region.x, region.y, region.width, region.height);
 
     return captureRegion(region, options);
@@ -726,13 +747,14 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
     }
 
     m_activeOptions = options;
+    const bool isZh = useChineseCaptureToast();
 
     // 截取屏幕
     tools3000::core::PerfTimer captureTimer("screenshot");
     auto image = captureScreen(region);
     captureTimer.stop();
     if (!image || image->empty()) {
-        result.errorMessage = useChineseCaptureToast() ? "屏幕截图失败" : "Screen capture failed";
+        result.errorMessage = isZh ? "屏幕截图失败" : "Screen capture failed";
         LOG_ERROR("截图失败: {}", result.errorMessage);
         return result;
     }
@@ -741,10 +763,20 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
     result.imageWidth = image->cols;
     result.imageHeight = image->rows;
 
+    // 遵循全局导出水印策略（与区域截图交付链一致）
+    const bool needsExportWatermark = (options.copyToClipboard || options.saveToFile);
+    const cv::Mat deliverableImage = needsExportWatermark
+        ? WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(*image)
+        : *image;
+    const bool deliverableMatchesRaw =
+        (!deliverableImage.empty() && deliverableImage.data == image->data);
+
     std::vector<uint8_t> sharedPngBytes;
     if (options.copyToClipboard || (options.saveToFile && options.format == ImageFormat::PNG)) {
-        sharedPngBytes = encodeImage(*image, ImageFormat::PNG, options.quality);
+        sharedPngBytes = encodeImage(deliverableImage, ImageFormat::PNG, options.quality);
     }
+
+    bool deliverySoundPlayed = false;
 
     // 保存到文件（PNG 格式先写盘到 OS 页缓存再供剪贴板 CF_HDROP 复用，0 重复编码）
     if (options.saveToFile && options.format == ImageFormat::PNG && !sharedPngBytes.empty()) {
@@ -754,15 +786,21 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
         result.filePath = saveToFile(sharedPngBytes, path, options.format, /*flushToDisk=*/false);
         if (!result.filePath.empty()) {
             LOG_INFO("截图已保存: path={}, size={}KB", result.filePath, sharedPngBytes.size() / 1024);
+            deliverySoundPlayed = playCaptureFeedbackSound(CaptureFeedbackCue::QuickSave);
         }
     }
 
     // 复制到剪贴板
+    bool copiedOk = false;
     if (options.copyToClipboard) {
         const std::wstring widePath = tools3000::core::WinUtils::utf8ToWstring(result.filePath);
         const std::vector<uint8_t>* preEncoded = sharedPngBytes.empty() ? nullptr : &sharedPngBytes;
-        if (copyToClipboard(*image, widePath, &region, 0, 0, preEncoded)) {
+        copiedOk = copyToClipboard(deliverableImage, widePath, &region, 0, 0, preEncoded);
+        if (copiedOk) {
             LOG_DEBUG("截图已复制到剪贴板");
+            if (!deliverySoundPlayed) {
+                deliverySoundPlayed = playCaptureFeedbackSound(CaptureFeedbackCue::Copy);
+            }
         } else {
             LOG_WARN("复制到剪贴板失败");
         }
@@ -770,7 +808,7 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
 
     // 非 PNG 格式在复制到剪贴板后再编码落盘
     if (options.saveToFile && options.format != ImageFormat::PNG) {
-        auto encoded = encodeImage(*image, options.format, options.quality);
+        auto encoded = encodeImage(deliverableImage, options.format, options.quality);
         if (!encoded.empty()) {
             std::string path = options.savePath.empty()
                 ? generateSavePath(options.format)
@@ -778,13 +816,46 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
             result.filePath = saveToFile(encoded, path, options.format, /*flushToDisk=*/false);
             if (!result.filePath.empty()) {
                 LOG_INFO("截图已保存: path={}, size={}KB", result.filePath, encoded.size() / 1024);
+                if (!deliverySoundPlayed) {
+                    deliverySoundPlayed = playCaptureFeedbackSound(CaptureFeedbackCue::QuickSave);
+                }
             }
         }
+    }
+
+    // 写入截图历史记录
+    if (options.recordHistory) {
+        const std::vector<uint8_t>* historyPreEncoded =
+            (deliverableMatchesRaw && !sharedPngBytes.empty()) ? &sharedPngBytes : nullptr;
+        CaptureHistory::instance().push(*image, region, result.filePath, historyPreEncoded);
     }
 
     result.success = true;
     LOG_INFO("截图完成: {}x{}, format={}", result.imageWidth, result.imageHeight,
              formatExtension(options.format));
+
+    // 静默直抓完成轻盈反馈提示（内存回调模式如 OCR 不打扰用户）
+    if (!options.onImageCaptured) {
+        std::wstring toastMsg;
+        if (!result.filePath.empty() && copiedOk) {
+            toastMsg = tools3000::core::trWCstrFor(isZh, L"截图已保存并复制到剪贴板", L"Screenshot saved and copied to clipboard");
+        } else if (!result.filePath.empty()) {
+            toastMsg = tools3000::core::trWCstrFor(isZh, L"截图已保存", L"Screenshot saved");
+        } else if (copiedOk) {
+            toastMsg = tools3000::core::trWCstrFor(isZh, L"截图已复制到剪贴板", L"Screenshot copied to clipboard");
+        } else if (options.recordHistory) {
+            toastMsg = tools3000::core::trWCstrFor(isZh, L"截图已完成（已存入历史）", L"Screenshot completed (saved to history)");
+        } else {
+            toastMsg = tools3000::core::trWCstrFor(isZh, L"截图已完成", L"Screenshot completed");
+        }
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{std::move(toastMsg)});
+    } else {
+        options.onImageCaptured(*image, region);
+    }
+
+    if (m_callback) {
+        m_callback(result);
+    }
 
     return result;
 }

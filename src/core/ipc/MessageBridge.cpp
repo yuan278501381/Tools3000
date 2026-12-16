@@ -3340,9 +3340,11 @@ void MessageBridge::registerBuiltinHandlers() {
             });
         }
         auto hotkeyPriorityRank = [](std::string_view name) noexcept -> int {
-            static constexpr std::array<std::string_view, 24> kPriorityOrder = {
+            static constexpr std::array<std::string_view, 28> kPriorityOrder = {
                 "Screenshot",
                 "Repeat Last Capture",
+                "Quick Fullscreen Capture",
+                "Quick Window Capture",
                 "Toggle Clipboard",
                 "Toggle Search",
                 "Search In Current Folder",
@@ -3364,6 +3366,8 @@ void MessageBridge::registerBuiltinHandlers() {
                 "Dialog Inline Search",
                 "WindowKit: Open Workspace Hub",
                 "Toggle Spotlight",
+                "Toggle Keycast",
+                "Quick Add Todo",
                 "Pause Gestures",
             };
             for (size_t i = 0; i < kPriorityOrder.size(); ++i) {
@@ -3386,6 +3390,7 @@ void MessageBridge::registerBuiltinHandlers() {
     registerHandler("hotkey.rebind", [](const json& params) -> json {
         const std::string name = canonicalHotkeyName(params.value("name", ""));
         const std::string text = params.value("hotkey", "");
+        const bool allowDangerousCommon = params.value("allowDangerousCommon", false);
         if (name.empty()) {
             return {{"success", false}, {"error", "invalid hotkey"}};
         }
@@ -3465,14 +3470,41 @@ void MessageBridge::registerBuiltinHandlers() {
         }
         const auto parsed = HotkeyDef::fromString(text);
         if (!parsed) return {{"success", false}, {"error", "invalid hotkey"}};
-        if (name == "Dialog Quick Jump" || name == "Dialog Inline Search") {
-            const auto conflictInfo = manager.checkConflict(*parsed, name);
-            if (conflictInfo.hasConflict) {
-                return {{"success", false}, {"error", conflictInfo.conflictWith},
-                        {"conflictType", conflictInfo.conflictType},
-                        {"conflictWith", conflictInfo.conflictWith},
-                        {"name", name}, {"shortcut", previous->def.toString()}};
-            }
+
+        const HotkeySafetyLevel safety = HotkeyManager::classifySafety(*parsed);
+        if (safety == HotkeySafetyLevel::HardBlocked) {
+            return {
+                {"success", false},
+                {"error", "system_reserved_hotkey"},
+                {"safetyLevel", "hard_blocked"},
+                {"hotkey", text},
+                {"name", name},
+                {"shortcut", previous->def.toString()}
+            };
+        }
+        if (safety == HotkeySafetyLevel::DangerousCommon && !allowDangerousCommon) {
+            return {
+                {"success", false},
+                {"error", "dangerous_common_hotkey"},
+                {"safetyLevel", "dangerous_common"},
+                {"hotkey", text},
+                {"name", name},
+                {"shortcut", previous->def.toString()}
+            };
+        }
+
+        // 所有热键统一前置执行内部与外部冲突校验并返回结构化 conflictType / conflictWith
+        const auto preConflict = manager.checkConflict(*parsed, name);
+        if (preConflict.hasConflict) {
+            return {
+                {"success", false},
+                {"error", preConflict.conflictWith},
+                {"conflictType", preConflict.conflictType},
+                {"conflictWith", preConflict.conflictWith},
+                {"safetyLevel", hotkeySafetyLevelToString(safety)},
+                {"name", name},
+                {"shortcut", previous->def.toString()}
+            };
         }
         if (!manager.rebindHotkey(name, *parsed)) {
             auto conflictInfo = manager.checkConflict(*parsed, name);
@@ -3482,6 +3514,7 @@ void MessageBridge::registerBuiltinHandlers() {
             return {{"success", false}, {"error", errMsg},
                     {"conflictType", conflictInfo.conflictType},
                     {"conflictWith", conflictInfo.conflictWith},
+                    {"safetyLevel", hotkeySafetyLevelToString(safety)},
                     {"name", name}, {"shortcut", previous->def.toString()}};
         }
         if (!ConfigManager::instance().set("/hotkeys/" + name, parsed->toString())) {

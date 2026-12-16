@@ -2,7 +2,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // 覆盖 10 页全量零遗漏重铸：
 //   1. search             — 5态诊断 / 双内存 / MFT安装 / 驱动器勾选 / 排除48条 / 扩展名 / MCP标准JSON / 31条语法正则
-//   2. gesture            — Type 1/3/4 无损保真 / 8段防重轨迹 / 冲突检测 / 51命令+#39#40联动 / 轨迹实时预览画布
+//   2. gesture            — Type 1/3/4 无损保真 / 8段防重轨迹 / 冲突检测 / 57命令+#39#40#55联动 / 轨迹实时预览画布
 //   3. hotcorner          — 交互式显示器舞台 / 51内置命令搜索 / 录键器 / 切换清脏输入
 //   4. window_manager     — Workspaces完整CRUD / SnapZones多屏虚桌与布局CRUD / QuickSwitch重置与9键表 / 13+热键与边框预览
 //   5. keyboard_remapper  — 修复无id编辑重复 / 5项校验保护 / 全量录键器 / 51命令联动 / CapsLock快捷控制
@@ -125,20 +125,107 @@ pub(super) fn push_control_async(tag: impl Into<String>, val: Value, dirty: &sup
 
 const MAX_CUSTOM_EXCLUDED_PATHS: usize = 48;
 
-/// Lua 本地自动化默认 11 项完整权限数组（严禁保存时丢失）
+/// Lua 本地自动化默认 10 项真实权限键名（严格 1:1 对齐 src/core/lua/LuaEngine.cpp parseLuaPermissions）
 const DEFAULT_LUA_PERMISSIONS: &[&str] = &[
-    "window",
+    "keyboard",
+    "mouse",
     "clipboard",
-    "input",
+    "window",
     "shell",
-    "file",
-    "process",
-    "http",
-    "notify",
-    "system",
-    "media",
-    "tools3000",
+    "fs",
+    "ui",
+    "url",
+    "screen",
+    "log",
 ];
+
+/// Lua 权限勾选目录（键名 + 中英文标签，严格对齐 LuaEngine.cpp easy.* 模块）
+const LUA_PERMISSION_SPECS: &[(&str, &str, &str)] = &[
+    ("keyboard", "模拟键盘 (keyboard)", "Keyboard (keyboard)"),
+    ("mouse", "模拟鼠标 (mouse)", "Mouse (mouse)"),
+    ("clipboard", "剪贴板 (clipboard)", "Clipboard (clipboard)"),
+    ("window", "窗口控制 (window)", "Window (window)"),
+    ("shell", "外部程序 (shell)", "Shell (shell)"),
+    ("fs", "本地文件 (fs)", "File System (fs)"),
+    ("ui", "提示与弹窗 (ui)", "UI & Toast (ui)"),
+    ("url", "URL 编解码 (url)", "URL (url)"),
+    ("screen", "屏幕像素 (screen)", "Screen (screen)"),
+    ("log", "诊断日志 (log)", "Log (log)"),
+];
+
+/// 将后端或草稿中的 Lua 权限数组规范化为 LuaEngine.cpp 真实识别的键名集合
+fn extract_lua_permissions(raw: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = raw.and_then(Value::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let norm = s.trim().to_ascii_lowercase();
+                if LUA_PERMISSION_SPECS.iter().any(|(k, _, _)| *k == norm)
+                    && !out.iter().any(|x| x == &norm)
+                {
+                    out.push(norm);
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        return DEFAULT_LUA_PERMISSIONS.iter().map(|s| (*s).to_string()).collect();
+    }
+    out
+}
+
+/// 兼容解析 ScopeRule.matchMode（对齐 C++ ScopeRule::MatchMode: 0=Exact, 1=Wildcard, 2=Regex，兼容字符串回显）
+fn parse_scope_match_mode(val: Option<&Value>) -> u8 {
+    match val {
+        Some(Value::Number(n)) => match n.as_i64() {
+            Some(2) => 2,
+            Some(1) => 1,
+            _ => 0,
+        },
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "regex" => 2,
+            "wildcard" => 1,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// 根据「使用正则表达式匹配」开关与输入内容确定 ScopeRule.matchMode 枚举值
+fn resolve_scope_match_mode(use_regex: bool, proc_pattern: &str, class_pattern: &str) -> u8 {
+    if use_regex {
+        2
+    } else if proc_pattern.contains('*')
+        || proc_pattern.contains('?')
+        || class_pattern.contains('*')
+        || class_pattern.contains('?')
+    {
+        1
+    } else {
+        0
+    }
+}
+
+/// 生成安全的 ScopeRule ID 种子（剥离正则与路径元字符并合并连续下划线）
+fn sanitize_scope_rule_key_seed(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_us = false;
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            prev_us = false;
+        } else if !prev_us && !out.is_empty() {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    let trimmed = out.trim_end_matches('_');
+    if trimmed.is_empty() {
+        "rule".to_string()
+    } else {
+        trimmed.chars().take(32).collect()
+    }
+}
 
 /// 鼠标按键 5 枚紧凑触发药丸（默认首屏直接展示，零阅读噪音）
 const GESTURE_MOUSE_TRIGGER_PILLS: &[(&str, &str)] = &[
@@ -292,10 +379,10 @@ const SPOTLIGHT_TRAIL_GALLERY: &[(&str, &str, &str, &str)] = &[
 // 1. 通用工具函数（零 Emoji、路径归一化、时间格式化、对比度计算、命令反查）
 // ═════════════════════════════════════════════════════════════════════════════
 
-/// 内置命令编号合法上限（0..=50 为 SSOT 常用命令表，51..=56 为扩展命令）
+/// 内置命令编号合法上限（严格 1:1 对齐 BuiltinCommandBus.h 0..=56，共 57 项）
 const MAX_BUILTIN_COMMAND_ID: i64 = 56;
 
-/// 全量 BuiltinCommand 中文名称统一入口（优先查 SSOT 51 项，向下兼容 51..=56 扩展命令）
+/// 全量 BuiltinCommand 多语言名称统一入口（100% 查 catalog::BUILTIN_COMMANDS 单一事实源）
 fn builtin_command_label(idx: i64) -> String {
     if idx >= 0 && (idx as usize) < BUILTIN_COMMANDS.len() {
         return i18n::t_or_str(
@@ -304,16 +391,17 @@ fn builtin_command_label(idx: i64) -> String {
             catalog_builtin_command_label(idx as usize, false),
         );
     }
-    match idx {
-        51 => i18n::tr_zh_str("原位翻译替换选中文本"),
-        52 => i18n::tr_zh_str("唤起上下文超级面板"),
-        53 => i18n::tr_zh_str("框选区域离线 OCR"),
-        54 => i18n::tr_zh_str("框选区域原位译图"),
-        55 => i18n::tr_zh_str("执行指定动作流"),
-        56 => i18n::tr_zh_str("打开待办中心 (To Do)"),
-        _ => i18n::tr_zh_str("未知内置命令"),
-    }
+    i18n::tr_zh_str("未知内置命令")
 }
+
+/// 内置动作流预设兜底表（与 ActionPipelineEngine / workflows 页 preset.* ID 1:1 对齐）
+const FALLBACK_WORKFLOW_PRESETS: &[(&str, &str, &str)] = &[
+    ("preset.translate_replace", "无弹窗原位翻译替换", "Silent In-Place Translate"),
+    ("preset.clean_pdf_copy", "去除 PDF 换行并净化复制", "Clean PDF Linebreaks & Copy"),
+    ("preset.capture_ocr_copy", "框选一步识字并复制", "Region OCR & Copy"),
+    ("preset.capture_ocr_translate", "框选一步原位译图", "Region OCR & Translate"),
+    ("preset.selection_to_todo", "选中内容一键转待办", "Selection to To Do"),
+];
 
 /// 根据内置命令编号与参数反查真实分屏布局名 (#39) 或工作区名 (#40)
 fn resolve_builtin_param_display(
@@ -364,6 +452,10 @@ fn resolve_builtin_param_display(
                     }
                 }
             }
+        }
+    } else if cmd_idx == 55 {
+        if let Some((_, zh, en)) = FALLBACK_WORKFLOW_PRESETS.iter().find(|(id, _, _)| *id == trimmed) {
+            return i18n::t_or_str("", zh, en);
         }
     }
     trimmed.to_string()
@@ -2235,7 +2327,7 @@ impl SettingsAppView {
         );
     }
 
-    /// 通用 51 项内置命令选择器（5 分类 + 实时中英/拼音搜索 + #39 布局 / #40 工作区联动）
+    /// 通用 57 项内置命令选择器（5 分类 + 实时中英/拼音搜索 + #39 布局 / #40 工作区 / #55 动作流联动）
     #[allow(clippy::too_many_arguments)]
     /// 返回当前实际可用的非废弃内置命令总数（过滤已下线历史编号，永不虚标）
     fn active_builtin_command_count() -> usize {
@@ -2281,6 +2373,11 @@ impl SettingsAppView {
             48 => "arrow-up",
             49 => "arrow-down",
             50 => "shield",
+            51 | 54 => "globe",
+            52 => "sparkles",
+            53 => "scan-text",
+            55 => "play",
+            56 => "square-check",
             other => BUILTIN_COMMANDS
                 .get(other)
                 .map(|c| Self::builtin_command_group_icon(c.group))
@@ -2385,6 +2482,31 @@ impl SettingsAppView {
                     .collect()
             })
             .unwrap_or_default();
+
+        let workflows_list: Vec<(String, String)> = if !self.workflows_catalog.is_empty() {
+            self.workflows_catalog
+                .iter()
+                .filter_map(|wf| {
+                    let id = wf.get("id").and_then(Value::as_str)?.trim();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let name = wf
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(id)
+                        .to_string();
+                    Some((id.to_string(), name))
+                })
+                .collect()
+        } else {
+            FALLBACK_WORKFLOW_PRESETS
+                .iter()
+                .map(|(id, zh, en)| ((*id).to_string(), i18n::t_or_str("", zh, en)))
+                .collect()
+        };
 
         let cur_param_val = param_input
             .map(|p| p.read(cx).value().trim().to_string())
@@ -2831,6 +2953,50 @@ impl SettingsAppView {
                                 }))
                                 .into_any_element()
                         }),
+                )
+            })
+            // 选中「执行自定义动作流」(#55) 自动联动展示真实动作流清单（同时支持手动输入自定义 ID）
+            .when(selected_idx == 55 && param_input.is_some(), |col| {
+                let p_inp = param_input.cloned().unwrap();
+                col.child(
+                    v_flex()
+                        .p(px(10.0))
+                        .rounded(px(R_CONTROL))
+                        .bg(pal.surface_bg)
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_secondary)
+                                .child(i18n::t_or_str(
+                                    "",
+                                    "选择要执行的动作流（或直接在下方输入动作流 ID）",
+                                    "Select a workflow to execute (or enter a workflow ID below)",
+                                )),
+                        )
+                        .child(
+                            h_dir()
+                                .gap(px(5.0))
+                                .flex_wrap()
+                                .children(workflows_list.iter().enumerate().map(|(wi, (wid, wname))| {
+                                    let pi = p_inp.clone();
+                                    let wid_v = wid.clone();
+                                    let active = cur_param_val == *wid;
+                                    selectable_chip(
+                                        SharedString::from(format!("{prefix}-wf55-{wi}")),
+                                        wname.clone(),
+                                        active,
+                                        pal,
+                                    )
+                                    .on_click(cx.listener(move |_, _, window, cx| {
+                                        pi.update(cx, |s, cx| s.set_value(wid_v.clone(), window, cx));
+                                        cx.notify();
+                                    }))
+                                })),
+                        ),
                 )
             })
     }
@@ -5686,12 +5852,17 @@ impl SettingsAppView {
         );
         let gst_lua_area = self.get_or_create_textarea(
             "gst-edit-lua-area",
-            &i18n::tr_zh_str("-- Lua 本地自动化脚本示例\nt3k.toast('Hello from Tools3000!')"),
+            &i18n::t_or_str(
+                "",
+                "-- Lua 本地自动化脚本示例\neasy.ui.toast('Hello from Tools3000!')",
+                "-- Lua local automation script example\neasy.ui.toast('Hello from Tools3000!')",
+            ),
             4,
             12,
             window,
             cx,
         );
+        let cur_lua_perms = extract_lua_permissions(self.ui_values.get("gst_edit_lua_perms"));
 
         let is_screen_recording = self
             .ui_flags
@@ -5941,9 +6112,13 @@ impl SettingsAppView {
                         })
                         .shadow(floating_shadows(pal.dark))
                         .overflow_hidden()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.cancel_hotkey_recording_from_outside_mouse_down(cx);
+                            }),
+                        )
                         // ── 固定顶栏：身份标题 + 作用域与当前轨迹标签 + 关闭按钮 ──
                         .child(
                             h_dir()
@@ -6521,21 +6696,27 @@ impl SettingsAppView {
                                                             .items_center()
                                                             .child(div().flex_1().child(Input::new(&gst_ks_inp).cleanable(true)))
                                                             .child(
-                                                                std_button(
-                                                                    "gst-rec-hk",
-                                                                    if hk_recording_gst { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制按键") },
-                                                                    BTN_H_STANDARD,
-                                                                )
-                                                                .when(hk_recording_gst, |b| b.primary())
-                                                                .when(!hk_recording_gst, |b| b.outline())
-                                                                .icon(t3k_btn_icon("keyboard"))
-                                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                                    if this.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
-                                                                        this.cancel_hotkey_recording(cx);
-                                                                    } else {
-                                                                        this.begin_inline_hotkey_recording("gst-hotkey", true, cx);
-                                                                    }
-                                                                })),
+                                                                div()
+                                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                                        cx.stop_propagation();
+                                                                    })
+                                                                    .child(
+                                                                        std_button(
+                                                                            "gst-rec-hk",
+                                                                            if hk_recording_gst { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制按键") },
+                                                                            BTN_H_STANDARD,
+                                                                        )
+                                                                        .when(hk_recording_gst, |b| b.primary())
+                                                                        .when(!hk_recording_gst, |b| b.outline())
+                                                                        .icon(t3k_btn_icon("keyboard"))
+                                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                                            if this.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
+                                                                                this.cancel_hotkey_recording(cx);
+                                                                            } else {
+                                                                                this.begin_inline_hotkey_recording("gst-hotkey", true, cx);
+                                                                            }
+                                                                        })),
+                                                                    ),
                                                             ),
                                                     )
                                                     .child(
@@ -6573,7 +6754,7 @@ impl SettingsAppView {
                                             2 => v_flex()
                                                 .gap(px(8.0))
                                                 .when_some(gst_builtin_picker_el, |c, el| c.child(el))
-                                                .when(cur_bcmd_id == 39 || cur_bcmd_id == 40, |c| {
+                                                .when(cur_bcmd_id == 39 || cur_bcmd_id == 40 || cur_bcmd_id == 55, |c| {
                                                     c.child(div().w_full().child(Input::new(&gst_bparam_inp).cleanable(true)))
                                                 })
                                                 .into_any_element(),
@@ -6869,25 +7050,89 @@ impl SettingsAppView {
                                                         ),
                                                 )
                                                 .into_any_element(),
-                                            _ => v_flex()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    h_dir()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .flex_wrap()
-                                                        .gap(px(6.0))
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(pal.text_muted)
-                                                                .child(i18n::tr_zh_str("Lua 本地自动化脚本（可调用 t3k.* 全量宿主接口）")),
-                                                        )
-                                                        .child(micro_tag(i18n::tr_zh_str("保留完整 11 项宿主权限声明"), true, pal)),
-                                                )
-                                                .child(Textarea::new(&gst_lua_area))
-                                                .into_any_element(),
+                                            _ => {
+                                                let perm_cnt_s = cur_lua_perms.len().to_string();
+                                                let perm_total_s = LUA_PERMISSION_SPECS.len().to_string();
+                                                let perm_badge = fmt_bilingual(
+                                                    "已授权 {{count}} / {{total}} 项 easy.* 权限",
+                                                    "{{count}} / {{total}} easy.* permissions enabled",
+                                                    &[("count", perm_cnt_s.as_str()), ("total", perm_total_s.as_str())],
+                                                );
+                                                v_flex()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        h_dir()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .flex_wrap()
+                                                            .gap(px(6.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_muted)
+                                                                    .child(i18n::t_or_str(
+                                                                        "",
+                                                                        "Lua 本地自动化脚本（调用 easy.* 宿主接口，如 easy.ui.toast(...)）",
+                                                                        "Lua local automation script (calls easy.* host APIs, e.g. easy.ui.toast(...))",
+                                                                    )),
+                                                            )
+                                                            .child(
+                                                                h_dir()
+                                                                    .gap(px(6.0))
+                                                                    .items_center()
+                                                                    .child(micro_tag(perm_badge, true, pal))
+                                                                    .when(cur_lua_perms.len() < LUA_PERMISSION_SPECS.len(), |r| {
+                                                                        r.child(
+                                                                            std_button(
+                                                                                "gst-lua-perm-all",
+                                                                                i18n::t_or_str("", "全选默认", "Select All"),
+                                                                                BTN_H_COMPACT,
+                                                                            )
+                                                                            .ghost()
+                                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                                this.ui_values.insert(
+                                                                                    "gst_edit_lua_perms".into(),
+                                                                                    json!(DEFAULT_LUA_PERMISSIONS),
+                                                                                );
+                                                                                cx.notify();
+                                                                            })),
+                                                                        )
+                                                                    }),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        h_dir()
+                                                            .gap(px(5.0))
+                                                            .flex_wrap()
+                                                            .children(LUA_PERMISSION_SPECS.iter().enumerate().map(|(pi, (pkey, pzh, pen))| {
+                                                                let checked = cur_lua_perms.iter().any(|x| x == pkey);
+                                                                let pkey_owned = (*pkey).to_string();
+                                                                selectable_chip(
+                                                                    SharedString::from(format!("gst-lua-perm-{pi}")),
+                                                                    i18n::t_or_str("", pzh, pen),
+                                                                    checked,
+                                                                    pal,
+                                                                )
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    let mut next = extract_lua_permissions(
+                                                                        this.ui_values.get("gst_edit_lua_perms"),
+                                                                    );
+                                                                    if let Some(pos) = next.iter().position(|x| x == &pkey_owned) {
+                                                                        if next.len() > 1 {
+                                                                            next.remove(pos);
+                                                                        }
+                                                                    } else {
+                                                                        next.push(pkey_owned.clone());
+                                                                    }
+                                                                    this.ui_values.insert("gst_edit_lua_perms".into(), json!(next));
+                                                                    cx.notify();
+                                                                }))
+                                                            })),
+                                                    )
+                                                    .child(Textarea::new(&gst_lua_area))
+                                                    .into_any_element()
+                                            }
                                         }),
                                 )
                                 // ── 第 3 步：显示名称与备注（紧跟动作选择，随选定内置功能自动同步） ──
@@ -7187,14 +7432,9 @@ impl SettingsAppView {
                                                         } else {
                                                             raw_name
                                                         };
-                                                        let perms = this
-                                                            .ui_values
-                                                            .get("gst_edit_lua_perms")
-                                                            .and_then(Value::as_array)
-                                                            .filter(|a| !a.is_empty())
-                                                            .cloned()
-                                                            .map(Value::Array)
-                                                            .unwrap_or_else(|| json!(DEFAULT_LUA_PERMISSIONS));
+                                                        let perms = json!(extract_lua_permissions(
+                                                            this.ui_values.get("gst_edit_lua_perms")
+                                                        ));
                                                         json!({
                                                             "type": 1,
                                                             "name": nm,
@@ -7410,7 +7650,7 @@ impl SettingsAppView {
             ("gst-edit-desc", i18n::tr_zh_str("动作说明备注（可选）")),
             ("gst-edit-keystroke", i18n::tr_zh_str("组合键（如 Alt+Left / Ctrl+W / Win+Tab）")),
             ("gst-edit-builtin-cmd", i18n::tr_zh_str("请选择下方内置功能")),
-            ("gst-edit-builtin-param", i18n::tr_zh_str("可选参数（分屏布局名称或工作区 ID）")),
+            ("gst-edit-builtin-param", i18n::t_or_str("", "可选参数（分屏布局 / 工作区 / 动作流 ID）", "Optional param (layout / workspace / workflow ID)")),
             ("gst-edit-prog-path", i18n::tr_zh_str("程序路径或命令（如 notepad.exe / C:\\...）")),
             ("gst-edit-prog-args", i18n::tr_zh_str("启动参数（可选）")),
             ("gst-edit-match-cmdline", i18n::tr_zh_str("可选命令行 / Profile 匹配关键字（激活/切换模式按命令行精确区分多实例）")),
@@ -7430,7 +7670,11 @@ impl SettingsAppView {
         );
         let _ = self.get_or_create_textarea(
             "gst-edit-lua-area",
-            &i18n::tr_zh_str("-- Lua 本地自动化脚本示例\nt3k.toast('Hello from Tools3000!')"),
+            &i18n::t_or_str(
+                "",
+                "-- Lua 本地自动化脚本示例\neasy.ui.toast('Hello from Tools3000!')",
+                "-- Lua local automation script example\neasy.ui.toast('Hello from Tools3000!')",
+            ),
             4,
             12,
             window,
@@ -7523,11 +7767,7 @@ impl SettingsAppView {
         let swdmode = action_edit.get("shellWorkingDirMode").and_then(Value::as_str).unwrap_or("context_window").to_string();
         let swt = action_edit.get("shellUseWindowsTerminal").and_then(Value::as_bool).unwrap_or(false);
         let sadmin = action_edit.get("shellRunAsAdmin").and_then(Value::as_bool).unwrap_or(false);
-        let perms = action_edit
-            .get("permissions")
-            .filter(|v| v.is_array() && !v.as_array().unwrap().is_empty())
-            .cloned()
-            .unwrap_or_else(|| json!(DEFAULT_LUA_PERMISSIONS));
+        let perms = json!(extract_lua_permissions(action_edit.get("permissions")));
         self.ui_strings.insert("gst_edit_run_mode".into(), rmode);
         self.ui_strings.insert("gst_edit_shell_type".into(), stype);
         self.ui_strings.insert("gst_edit_shell_style".into(), sstyle);
@@ -7718,14 +7958,25 @@ impl SettingsAppView {
         let _ = self.get_or_create_input("gst-edit-desc", &i18n::tr_zh_str("动作说明备注（可选）"), window, cx);
         let _ = self.get_or_create_input("gst-edit-keystroke", &i18n::tr_zh_str("组合键（如 Alt+Left / Ctrl+W / Win+Tab）"), window, cx);
         let _ = self.get_or_create_input("gst-edit-builtin-cmd", &i18n::tr_zh_str("输入内置命令编号（0-56），或点击下方常用命令选择"), window, cx);
-        let _ = self.get_or_create_input("gst-edit-builtin-param", &i18n::tr_zh_str("可选命令参数（分屏布局 / 工作区 ID）"), window, cx);
+        let _ = self.get_or_create_input("gst-edit-builtin-param", &i18n::t_or_str("", "可选命令参数（分屏布局 / 工作区 / 动作流 ID）", "Optional param (layout / workspace / workflow ID)"), window, cx);
         let _ = self.get_or_create_input("gst-edit-prog-path", &i18n::tr_zh_str("程序路径或命令（如 notepad.exe / C:\\...）"), window, cx);
         let _ = self.get_or_create_input("gst-edit-prog-args", &i18n::tr_zh_str("启动参数（可选）"), window, cx);
         let _ = self.get_or_create_input("gst-edit-match-cmdline", &i18n::tr_zh_str("可选命令行 / Profile 匹配关键字"), window, cx);
         let _ = self.get_or_create_input("gst-edit-match-title", &i18n::tr_zh_str("可选窗口标题匹配关键字"), window, cx);
         let _ = self.get_or_create_input("gst-edit-shell-workdir", &i18n::tr_zh_str("自定义工作目录（如 D:\\Projects，支持 {{dir}}）"), window, cx);
         let _ = self.get_or_create_textarea("gst-edit-shell-cmd-area", &i18n::tr_zh_str("多行 Shell 命令（支持 {{dir}} / {{file}} / {{title}} / {{exe}} / {{clipboard}}）"), 3, 8, window, cx);
-        let _ = self.get_or_create_textarea("gst-edit-lua-area", &i18n::tr_zh_str("-- Lua 本地自动化脚本示例\nt3k.toast('Hello from Tools3000!')"), 4, 12, window, cx);
+        let _ = self.get_or_create_textarea(
+            "gst-edit-lua-area",
+            &i18n::t_or_str(
+                "",
+                "-- Lua 本地自动化脚本示例\neasy.ui.toast('Hello from Tools3000!')",
+                "-- Lua local automation script example\neasy.ui.toast('Hello from Tools3000!')",
+            ),
+            4,
+            12,
+            window,
+            cx,
+        );
 
         let gst_scope_proc_inp = self.get_or_create_input(
             "gst-scope-proc",
@@ -7806,8 +8057,9 @@ impl SettingsAppView {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(if !proc_n.is_empty() { proc_n } else { win_cls });
                 let eff = r.get("effect").and_then(Value::as_i64).unwrap_or(1);
+                let mmode = parse_scope_match_mode(r.get("matchMode"));
                 let prof_ref = r.get("profileName").and_then(Value::as_str).unwrap_or("");
-                let sub = if !proc_n.is_empty() && !win_cls.is_empty() {
+                let base_sub = if !proc_n.is_empty() && !win_cls.is_empty() {
                     i18n::tr_zh_fmt_str("{{proc_n}} · 窗口类 {{win_cls}}", &[("proc_n", &format!("{}", proc_n)), ("win_cls", &format!("{}", win_cls))])
                 } else if !proc_n.is_empty() {
                     proc_n.to_string()
@@ -7815,6 +8067,11 @@ impl SettingsAppView {
                     i18n::tr_zh_fmt_str("窗口类 {{win_cls}}", &[("win_cls", &format!("{}", win_cls))])
                 } else {
                     i18n::tr_zh_str("应用专属作用域规则")
+                };
+                let sub = match mmode {
+                    2 => format!("{} · {}", base_sub, i18n::t_or_str("", "正则 (Regex)", "Regex")),
+                    1 => format!("{} · {}", base_sub, i18n::t_or_str("", "通配符", "Wildcard")),
+                    _ => base_sub,
                 };
                 let icon = if eff == 1 { "shield" } else { gesture_target_icon(proc_n) };
                 let bound_prof = if !prof_ref.is_empty() {
@@ -8121,6 +8378,7 @@ impl SettingsAppView {
                                         this.gesture_add_scope_effect = 1;
                                         this.gesture_add_scope_open = true;
                                         this.ui_flags.insert("gst_scope_adv_open".into(), false);
+                                        this.ui_flags.insert("gst_scope_use_regex".into(), false);
                                         proc_in_open_dnd.update(cx, |s, cx| s.set_value("", window, cx));
                                         cls_in_open_dnd.update(cx, |s, cx| s.set_value("", window, cx));
                                         name_in_open_dnd.update(cx, |s, cx| s.set_value("", window, cx));
@@ -8132,12 +8390,20 @@ impl SettingsAppView {
                     .children(disabled_rules.iter().map(|(orig_i, r)| {
                         let rid = r.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                         let proc_n = r.get("processName").and_then(Value::as_str).unwrap_or("").to_string();
+                        let mmode = parse_scope_match_mode(r.get("matchMode"));
                         let rname = r
                             .get("name")
                             .and_then(Value::as_str)
                             .filter(|s| !s.trim().is_empty())
                             .unwrap_or(proc_n.as_str())
                             .to_string();
+                        let sub_label = if proc_n.is_empty() {
+                            if mmode == 2 { Some("Regex".to_string()) } else { None }
+                        } else if mmode == 2 {
+                            Some(format!("Regex · {proc_n}"))
+                        } else {
+                            Some(proc_n)
+                        };
                         let tid = format!("rule:{rid}");
                         let active = selected_target == tid;
                         let tid_clk = tid.clone();
@@ -8149,7 +8415,7 @@ impl SettingsAppView {
                             "shield",
                             pal.danger,
                             rname,
-                            if proc_n.is_empty() { None } else { Some(proc_n) },
+                            sub_label,
                             None,
                             active,
                         )
@@ -8207,6 +8473,7 @@ impl SettingsAppView {
                                     this.gesture_add_scope_effect = 1;
                                     this.gesture_add_scope_open = true;
                                     this.ui_flags.insert("gst_scope_adv_open".into(), false);
+                                    this.ui_flags.insert("gst_scope_use_regex".into(), false);
                                     proc_in_open_dnd2.update(cx, |s, cx| s.set_value("", window, cx));
                                     cls_in_open_dnd2.update(cx, |s, cx| s.set_value("", window, cx));
                                     name_in_open_dnd2.update(cx, |s, cx| s.set_value("", window, cx));
@@ -8251,6 +8518,7 @@ impl SettingsAppView {
                                         this.gesture_add_scope_effect = 2;
                                         this.gesture_add_scope_open = true;
                                         this.ui_flags.insert("gst_scope_adv_open".into(), false);
+                                        this.ui_flags.insert("gst_scope_use_regex".into(), false);
                                         proc_in_open_app.update(cx, |s, cx| s.set_value("", window, cx));
                                         cls_in_open_app.update(cx, |s, cx| s.set_value("", window, cx));
                                         name_in_open_app.update(cx, |s, cx| s.set_value("", window, cx));
@@ -8285,6 +8553,7 @@ impl SettingsAppView {
                     .children(custom_app_rules.iter().map(|(orig_i, r)| {
                         let rid = r.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                         let proc_n = r.get("processName").and_then(Value::as_str).unwrap_or("").to_string();
+                        let mmode = parse_scope_match_mode(r.get("matchMode"));
                         let prof_ref = r.get("profileName").and_then(Value::as_str).unwrap_or("").to_string();
                         let rname = r
                             .get("name")
@@ -8292,6 +8561,13 @@ impl SettingsAppView {
                             .filter(|s| !s.trim().is_empty())
                             .unwrap_or(proc_n.as_str())
                             .to_string();
+                        let sub_label = if proc_n.is_empty() {
+                            if mmode == 2 { Some("Regex".to_string()) } else { None }
+                        } else if mmode == 2 {
+                            Some(format!("Regex · {proc_n}"))
+                        } else {
+                            Some(proc_n.clone())
+                        };
                         let cnt = profile_count_of(&self.gesture_profiles, &prof_ref).unwrap_or(0);
                         let tid = format!("rule:{rid}");
                         let active = selected_target == tid;
@@ -8305,7 +8581,7 @@ impl SettingsAppView {
                             gesture_target_icon(&proc_n),
                             pal.text_secondary,
                             rname,
-                            if proc_n.is_empty() { None } else { Some(proc_n) },
+                            sub_label,
                             Some(cnt.to_string()),
                             active,
                         )
@@ -8433,10 +8709,12 @@ impl SettingsAppView {
         // ── 构建右侧「添加应用目标」内联折叠卡（原生屏幕准星抓窗 + 常见软件预设 + 清晰运行中窗口卡片） ──
         let live_proc = gst_scope_proc_inp.read(cx).value().to_string();
         let live_cls = gst_scope_cls_inp.read(cx).value().to_string();
-        let has_wildcard = live_proc.contains('*')
-            || live_proc.contains('?')
-            || live_cls.contains('*')
-            || live_cls.contains('?');
+        let use_regex_scope = *self.ui_flags.get("gst_scope_use_regex").unwrap_or(&false);
+        let has_wildcard = !use_regex_scope
+            && (live_proc.contains('*')
+                || live_proc.contains('?')
+                || live_cls.contains('*')
+                || live_cls.contains('?'));
         let scope_adv_open =
             *self.ui_flags.get("gst_scope_adv_open").unwrap_or(&false) || !live_cls.trim().is_empty();
         let is_screen_picking = self
@@ -8692,6 +8970,48 @@ impl SettingsAppView {
                                     .child(Input::new(&gst_scope_cls_inp).cleanable(true)),
                             )
                         })
+                        .child(
+                            h_dir()
+                                .gap(px(8.0))
+                                .items_center()
+                                .flex_wrap()
+                                .child(
+                                    Switch::new("gst-scope-regex-sw")
+                                        .checked(use_regex_scope)
+                                        .on_change(cx.listener(|this, v, _, cx| {
+                                            this.ui_flags.insert("gst_scope_use_regex".into(), *v);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_secondary)
+                                        .child(i18n::t_or_str(
+                                            "",
+                                            "使用正则表达式匹配",
+                                            "Use Regular Expression Matching",
+                                        )),
+                                )
+                                .when(use_regex_scope, |r| {
+                                    r.child(micro_tag(
+                                        i18n::t_or_str("", "正则模式 (Regex)", "Regex Mode"),
+                                        true,
+                                        pal,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::t_or_str(
+                                                "",
+                                                "示例：^(chrome|msedge)\\.exe$（忽略大小写）",
+                                                "Example: ^(chrome|msedge)\\.exe$ (case-insensitive)",
+                                            )),
+                                    )
+                                }),
+                        )
                         .when(has_wildcard, |box_col| {
                             box_col.child(
                                 h_dir()
@@ -8765,7 +9085,15 @@ impl SettingsAppView {
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             let raw_proc = proc_in_save.read(cx).value().trim().to_string();
                                             let raw_cls = cls_in_save.read(cx).value().trim().to_string();
-                                            let proc_norm = normalize_exe_name(&raw_proc);
+                                            let use_regex = *this
+                                                .ui_flags
+                                                .get("gst_scope_use_regex")
+                                                .unwrap_or(&false);
+                                            let proc_norm = if use_regex {
+                                                raw_proc.clone()
+                                            } else {
+                                                normalize_exe_name(&raw_proc)
+                                            };
                                             if proc_norm.is_empty() && raw_cls.is_empty() {
                                                 this.toast_text = Some((
                                                     i18n::tr_zh_str("请填写目标应用进程名（如 photoshop.exe）或窗口类名"),
@@ -8782,23 +9110,17 @@ impl SettingsAppView {
                                             } else {
                                                 raw_cls.clone()
                                             };
-                                            let match_mode = if proc_norm.contains('*')
-                                                || proc_norm.contains('?')
-                                                || raw_cls.contains('*')
-                                                || raw_cls.contains('?')
-                                            {
-                                                1
-                                            } else {
-                                                0
-                                            };
+                                            let match_mode = resolve_scope_match_mode(
+                                                use_regex,
+                                                &proc_norm,
+                                                &raw_cls,
+                                            );
                                             let eff = if this.gesture_add_scope_effect == 2 { 2 } else { 1 };
-                                            let key_seed = if !proc_norm.is_empty() {
-                                                proc_norm.replace(['.', '*', '?'], "_")
-                                            } else {
-                                                raw_cls.replace(['.', '*', '?'], "_")
-                                            };
+                                            let key_seed = sanitize_scope_rule_key_seed(
+                                                if !proc_norm.is_empty() { &proc_norm } else { &raw_cls },
+                                            );
                                             let prof_name = if eff == 2 {
-                                                format!("app_{}", if !proc_norm.is_empty() { &proc_norm } else { &raw_cls })
+                                                format!("app_{}", if use_regex { key_seed.as_str() } else if !proc_norm.is_empty() { &proc_norm } else { &raw_cls })
                                             } else {
                                                 String::new()
                                             };
@@ -8869,6 +9191,7 @@ impl SettingsAppView {
                                                 this.gesture_active_profile_name = prof_name.clone();
                                             }
                                             this.gesture_add_scope_open = false;
+                                            this.ui_flags.insert("gst_scope_use_regex".into(), false);
                                             proc_in_save.update(cx, |s, cx| s.set_value("", window, cx));
                                             cls_in_save.update(cx, |s, cx| s.set_value("", window, cx));
                                             name_in_save.update(cx, |s, cx| s.set_value("", window, cx));
@@ -8962,80 +9285,134 @@ impl SettingsAppView {
                             )
                             .child(if let Some((rule_idx, rule_val)) = rule_opt_for_header {
                                 let cur_eff = rule_val.get("effect").and_then(Value::as_i64).unwrap_or(1);
+                                let cur_mmode = parse_scope_match_mode(rule_val.get("matchMode"));
+                                let is_regex_rule = cur_mmode == 2;
                                 let proc_s = rule_val.get("processName").and_then(Value::as_str).unwrap_or("").to_string();
+                                let cls_s = rule_val.get("windowClass").and_then(Value::as_str).unwrap_or("").to_string();
                                 let prof_s = rule_val.get("profileName").and_then(Value::as_str).unwrap_or("").to_string();
                                 let rules_a = rules_for_strat.clone();
                                 let rules_b = rules_for_strat.clone();
+                                let rules_rx = rules_for_strat.clone();
                                 let proc_a = proc_s.clone();
                                 let prof_a = prof_s.clone();
 
-                                segmented_track(pal)
+                                h_dir()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .flex_wrap()
                                     .child(
-                                        segmented_item("gst-tgt-custom", i18n::tr_zh_str("自定义手势"), cur_eff != 1, 24.0, pal)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if cur_eff != 1 {
-                                                    return;
-                                                }
-                                                let next_prof = if !prof_a.is_empty() {
-                                                    prof_a.clone()
-                                                } else {
-                                                    format!("app_{}", normalize_exe_name(&proc_a))
-                                                };
-                                                if !next_prof.is_empty()
-                                                    && !this.gesture_profiles.iter().any(|p| {
-                                                        p.get("name").and_then(Value::as_str) == Some(next_prof.as_str())
-                                                    })
-                                                {
-                                                    let default_p = this.gesture_profiles.iter().find(|p| {
-                                                        p.get("name").and_then(Value::as_str) == Some("default")
-                                                    });
-                                                    let base_maps = default_p.and_then(|p| p.get("mappings")).cloned().unwrap_or_else(|| json!([]));
-                                                    let base_trigs = default_p.and_then(|p| p.get("triggerStates")).cloned().unwrap_or_else(|| json!({}));
-                                                    if is_ipc_connected() {
-                                                        call_rpc_fire_and_forget(
-                                                            "settings",
-                                                            "gesture.updateProfile",
-                                                            json!({
-                                                                "name": next_prof,
-                                                                "mappings": base_maps,
-                                                                "triggerStates": base_trigs,
-                                                            }),
+                                        h_dir()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .px(px(8.0))
+                                            .py(px(4.0))
+                                            .rounded(px(R_CONTROL))
+                                            .bg(if is_regex_rule { pal.accent_soft } else { pal.surface_bg })
+                                            .border_1()
+                                            .border_color(if is_regex_rule { pal.accent_border } else { pal.border_hairline })
+                                            .child(
+                                                Switch::new("gst-tgt-regex-sw")
+                                                    .checked(is_regex_rule)
+                                                    .on_change(cx.listener(move |this, checked, _, cx| {
+                                                        let next_mode = resolve_scope_match_mode(
+                                                            *checked,
+                                                            &proc_s,
+                                                            &cls_s,
                                                         );
-                                                    }
-                                                }
-                                                let mut next = rules_a.clone();
-                                                if let Some(obj) = next.get_mut(rule_idx).and_then(Value::as_object_mut) {
-                                                    obj.insert("effect".into(), json!(2));
-                                                    obj.insert("profileName".into(), json!(next_prof));
-                                                }
-                                                this.gesture_active_profile_name = next_prof;
-                                                this.invoke_host_action_and_refresh(
-                                                    "gesture.updateScopeRules",
-                                                    json!({ "rules": next }),
-                                                    i18n::tr_zh_str("已切换为应用专属手势模式"),
-                                                    "gesture",
-                                                    cx,
-                                                );
-                                            })),
+                                                        let mut next = rules_rx.clone();
+                                                        if let Some(obj) = next.get_mut(rule_idx).and_then(Value::as_object_mut) {
+                                                            obj.insert("matchMode".into(), json!(next_mode));
+                                                        }
+                                                        this.invoke_host_action_and_refresh(
+                                                            "gesture.updateScopeRules",
+                                                            json!({ "rules": next }),
+                                                            if *checked {
+                                                                i18n::t_or_str("", "已为该规则启用正则表达式匹配", "Enabled regex matching for this rule")
+                                                            } else {
+                                                                i18n::t_or_str("", "已关闭正则表达式匹配（自动按通配符/精确匹配）", "Disabled regex matching (auto wildcard/exact)")
+                                                            },
+                                                            "gesture",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(if is_regex_rule { pal.accent_text } else { pal.text_secondary })
+                                                    .child(i18n::t_or_str("", "正则匹配", "Regex")),
+                                            ),
                                     )
                                     .child(
-                                        segmented_item("gst-tgt-dnd", i18n::tr_zh_str("禁用免打扰"), cur_eff == 1, 24.0, pal)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if cur_eff == 1 {
-                                                    return;
-                                                }
-                                                let mut next = rules_b.clone();
-                                                if let Some(obj) = next.get_mut(rule_idx).and_then(Value::as_object_mut) {
-                                                    obj.insert("effect".into(), json!(1));
-                                                }
-                                                this.invoke_host_action_and_refresh(
-                                                    "gesture.updateScopeRules",
-                                                    json!({ "rules": next }),
-                                                    i18n::tr_zh_str("已将该应用设为手势免打扰"),
-                                                    "gesture",
-                                                    cx,
-                                                );
-                                            })),
+                                        segmented_track(pal)
+                                            .child(
+                                                segmented_item("gst-tgt-custom", i18n::tr_zh_str("自定义手势"), cur_eff != 1, 24.0, pal)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if cur_eff != 1 {
+                                                            return;
+                                                        }
+                                                        let next_prof = if !prof_a.is_empty() {
+                                                            prof_a.clone()
+                                                        } else {
+                                                            format!("app_{}", sanitize_scope_rule_key_seed(&proc_a))
+                                                        };
+                                                        if !next_prof.is_empty()
+                                                            && !this.gesture_profiles.iter().any(|p| {
+                                                                p.get("name").and_then(Value::as_str) == Some(next_prof.as_str())
+                                                            })
+                                                        {
+                                                            let default_p = this.gesture_profiles.iter().find(|p| {
+                                                                p.get("name").and_then(Value::as_str) == Some("default")
+                                                            });
+                                                            let base_maps = default_p.and_then(|p| p.get("mappings")).cloned().unwrap_or_else(|| json!([]));
+                                                            let base_trigs = default_p.and_then(|p| p.get("triggerStates")).cloned().unwrap_or_else(|| json!({}));
+                                                            if is_ipc_connected() {
+                                                                call_rpc_fire_and_forget(
+                                                                    "settings",
+                                                                    "gesture.updateProfile",
+                                                                    json!({
+                                                                        "name": next_prof,
+                                                                        "mappings": base_maps,
+                                                                        "triggerStates": base_trigs,
+                                                                    }),
+                                                                );
+                                                            }
+                                                        }
+                                                        let mut next = rules_a.clone();
+                                                        if let Some(obj) = next.get_mut(rule_idx).and_then(Value::as_object_mut) {
+                                                            obj.insert("effect".into(), json!(2));
+                                                            obj.insert("profileName".into(), json!(next_prof));
+                                                        }
+                                                        this.gesture_active_profile_name = next_prof;
+                                                        this.invoke_host_action_and_refresh(
+                                                            "gesture.updateScopeRules",
+                                                            json!({ "rules": next }),
+                                                            i18n::tr_zh_str("已切换为应用专属手势模式"),
+                                                            "gesture",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                            .child(
+                                                segmented_item("gst-tgt-dnd", i18n::tr_zh_str("禁用免打扰"), cur_eff == 1, 24.0, pal)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if cur_eff == 1 {
+                                                            return;
+                                                        }
+                                                        let mut next = rules_b.clone();
+                                                        if let Some(obj) = next.get_mut(rule_idx).and_then(Value::as_object_mut) {
+                                                            obj.insert("effect".into(), json!(1));
+                                                        }
+                                                        this.invoke_host_action_and_refresh(
+                                                            "gesture.updateScopeRules",
+                                                            json!({ "rules": next }),
+                                                            i18n::tr_zh_str("已将该应用设为手势免打扰"),
+                                                            "gesture",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
                                     )
                                     .into_any_element()
                             } else {
@@ -10491,7 +10868,7 @@ impl SettingsAppView {
             Some(Box::new(move |this, cid, clbl, window, cx| {
                 this.lazy_input(super::LazyInputSlot::HotcornerKeystroke)
                     .update(cx, |s, cx| s.set_value("", window, cx));
-                let cur_param = if cid == 39 || cid == 40 {
+                let cur_param = if cid == 39 || cid == 40 || cid == 55 {
                     hc_param_for_pick.read(cx).value().trim().to_string()
                 } else {
                     hc_param_for_pick.update(cx, |s, cx| s.set_value("", window, cx));
@@ -10512,7 +10889,7 @@ impl SettingsAppView {
                     .entry("hotcorner".to_string())
                     .or_insert_with(|| json!({}));
                 write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
-                let tip = if (cid == 39 || cid == 40) && cur_param.is_empty() {
+                let tip = if (cid == 39 || cid == 40 || cid == 55) && cur_param.is_empty() {
                     i18n::tr_zh_fmt_str("已选择「{{name}}」，请继续在下方点选或填写目标参数并保存", &[("name", &clbl)])
                 } else {
                     i18n::tr_zh_fmt_str("已将{{corner}}动作设为：{{action}}", &[("corner", &sel_title_pick), ("action", &clbl)])
@@ -10777,12 +11154,14 @@ impl SettingsAppView {
                     )
                     // 完整内置命令搜索与 5 分类筛选（支持布局 / 工作区联动）
                     .child(hc_builtin_picker)
-                    // 当选中「应用指定分屏布局 / 启动指定工作区」时，提供专用目标参数输入框与一键保存按钮
-                    .when(sel_builtin_idx == 39 || sel_builtin_idx == 40, |col| {
+                    // 当选中「应用指定分屏布局 / 启动指定工作区 / 执行自定义动作流」时，提供专用目标参数输入框与一键保存按钮
+                    .when(sel_builtin_idx == 39 || sel_builtin_idx == 40 || sel_builtin_idx == 55, |col| {
                         let target_kind = if sel_builtin_idx == 39 {
                             i18n::tr_zh_str("目标分屏布局参数")
-                        } else {
+                        } else if sel_builtin_idx == 40 {
                             i18n::tr_zh_str("目标工作区参数")
+                        } else {
+                            i18n::t_or_str("", "目标动作流 ID", "Target Workflow ID")
                         };
                         col.child(
                             v_flex()
@@ -10966,22 +11345,26 @@ impl SettingsAppView {
                                             .child(Input::new(self.lazy_input(super::LazyInputSlot::HotcornerKeystroke)).cleanable(true)),
                                     )
                                     .child(
-                                        std_button(
-                                            "hc-rec-hk",
-                                            if hk_recording_hc { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制按键") },
-                                            BTN_H_STANDARD,
-                                        )
-                                        .flex_shrink_0()
-                                        .when(hk_recording_hc, |b| b.primary())
-                                        .when(!hk_recording_hc, |b| b.outline())
-                                        .icon(t3k_btn_icon("keyboard"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.inline_hotkey_target.as_deref() == Some("hc-hotkey") {
-                                                this.cancel_hotkey_recording(cx);
-                                            } else {
-                                                this.begin_inline_hotkey_recording("hc-hotkey", true, cx);
-                                            }
-                                        })),
+                                        div()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                            .child(
+                                                std_button(
+                                                    "hc-rec-hk",
+                                                    if hk_recording_hc { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制按键") },
+                                                    BTN_H_STANDARD,
+                                                )
+                                                .flex_shrink_0()
+                                                .when(hk_recording_hc, |b| b.primary())
+                                                .when(!hk_recording_hc, |b| b.outline())
+                                                .icon(t3k_btn_icon("keyboard"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if this.inline_hotkey_target.as_deref() == Some("hc-hotkey") {
+                                                        this.cancel_hotkey_recording(cx);
+                                                    } else {
+                                                        this.begin_inline_hotkey_recording("hc-hotkey", true, cx);
+                                                    }
+                                                })),
+                                            ),
                                     )
                                     .child(
                                         std_button("hc-apply-ks", i18n::tr_zh_str("绑定自定义组合键"), BTN_H_STANDARD)
@@ -12878,26 +13261,30 @@ impl SettingsAppView {
                                         .gap(px(6.0))
                                         .items_center()
                                         .child(
-                                            std_button(
-                                                "rm-rec-pt",
-                                                if rec_pt {
-                                                    i18n::tr_zh_str("请按键... (Esc取消)")
-                                                } else {
-                                                    i18n::tr_zh_str("录制快捷键")
-                                                },
-                                                BTN_H_STANDARD,
-                                            )
-                                            .flex_shrink_0()
-                                            .when(rec_pt, |b| b.primary())
-                                            .when(!rec_pt, |b| b.outline())
-                                            .icon(t3k_btn_icon("keyboard"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if this.inline_hotkey_target.as_deref() == Some("rm-pt") {
-                                                    this.cancel_hotkey_recording(cx);
-                                                } else {
-                                                    this.begin_inline_hotkey_recording("rm-pt", true, cx);
-                                                }
-                                            })),
+                                            div()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                .child(
+                                                    std_button(
+                                                        "rm-rec-pt",
+                                                        if rec_pt {
+                                                            i18n::tr_zh_str("请按键... (Esc取消)")
+                                                        } else {
+                                                            i18n::tr_zh_str("录制快捷键")
+                                                        },
+                                                        BTN_H_STANDARD,
+                                                    )
+                                                    .flex_shrink_0()
+                                                    .when(rec_pt, |b| b.primary())
+                                                    .when(!rec_pt, |b| b.outline())
+                                                    .icon(t3k_btn_icon("keyboard"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if this.inline_hotkey_target.as_deref() == Some("rm-pt") {
+                                                            this.cancel_hotkey_recording(cx);
+                                                        } else {
+                                                            this.begin_inline_hotkey_recording("rm-pt", true, cx);
+                                                        }
+                                                    })),
+                                                ),
                                         )
                                         .child(
                                             std_button("rm-add-pt", i18n::tr_zh_str("添加透传"), BTN_H_STANDARD)
@@ -14089,22 +14476,26 @@ impl SettingsAppView {
                                                 .items_center()
                                                 .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::RmFromKey)).cleanable(true)))
                                                 .child(
-                                                    std_button(
-                                                        "rm-rec-from",
-                                                        if rec_from { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制触发键") },
-                                                        BTN_H_STANDARD,
-                                                    )
-                                                    .flex_shrink_0()
-                                                    .when(rec_from, |b| b.primary())
-                                                    .when(!rec_from, |b| b.outline())
-                                                    .icon(t3k_btn_icon("keyboard"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if this.inline_hotkey_target.as_deref() == Some("rm-from") {
-                                                            this.cancel_hotkey_recording(cx);
-                                                        } else {
-                                                            this.begin_inline_hotkey_recording("rm-from", tab_now != "shortcut", cx);
-                                                        }
-                                                    })),
+                                                    div()
+                                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                        .child(
+                                                            std_button(
+                                                                "rm-rec-from",
+                                                                if rec_from { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制触发键") },
+                                                                BTN_H_STANDARD,
+                                                            )
+                                                            .flex_shrink_0()
+                                                            .when(rec_from, |b| b.primary())
+                                                            .when(!rec_from, |b| b.outline())
+                                                            .icon(t3k_btn_icon("keyboard"))
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                if this.inline_hotkey_target.as_deref() == Some("rm-from") {
+                                                                    this.cancel_hotkey_recording(cx);
+                                                                } else {
+                                                                    this.begin_inline_hotkey_recording("rm-from", tab_now != "shortcut", cx);
+                                                                }
+                                                            })),
+                                                        ),
                                                 ),
                                         )
                                         .child(
@@ -14192,22 +14583,26 @@ impl SettingsAppView {
                                                 .items_center()
                                                 .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::RmToVal)).cleanable(true)))
                                                 .child(
-                                                    std_button(
-                                                        "rm-rec-to-key",
-                                                        if rec_to { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制目标单键") },
-                                                        BTN_H_STANDARD,
-                                                    )
-                                                    .flex_shrink_0()
-                                                    .when(rec_to, |b| b.primary())
-                                                    .when(!rec_to, |b| b.outline())
-                                                    .icon(t3k_btn_icon("keyboard"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        if this.inline_hotkey_target.as_deref() == Some("rm-to") {
-                                                            this.cancel_hotkey_recording(cx);
-                                                        } else {
-                                                            this.begin_inline_hotkey_recording("rm-to", true, cx);
-                                                        }
-                                                    })),
+                                                    div()
+                                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                        .child(
+                                                            std_button(
+                                                                "rm-rec-to-key",
+                                                                if rec_to { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制目标单键") },
+                                                                BTN_H_STANDARD,
+                                                            )
+                                                            .flex_shrink_0()
+                                                            .when(rec_to, |b| b.primary())
+                                                            .when(!rec_to, |b| b.outline())
+                                                            .icon(t3k_btn_icon("keyboard"))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                if this.inline_hotkey_target.as_deref() == Some("rm-to") {
+                                                                    this.cancel_hotkey_recording(cx);
+                                                                } else {
+                                                                    this.begin_inline_hotkey_recording("rm-to", true, cx);
+                                                                }
+                                                            })),
+                                                        ),
                                                 ),
                                         )
                                         .child(
@@ -14241,22 +14636,26 @@ impl SettingsAppView {
                                                 .items_center()
                                                 .child(div().flex_1().min_w_0().child(Input::new(self.lazy_input(super::LazyInputSlot::RmToVal)).cleanable(true)))
                                                 .child(
-                                                    std_button(
-                                                        "rm-rec-to-combo",
-                                                        if rec_to { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制组合键") },
-                                                        BTN_H_STANDARD,
-                                                    )
-                                                    .flex_shrink_0()
-                                                    .when(rec_to, |b| b.primary())
-                                                    .when(!rec_to, |b| b.outline())
-                                                    .icon(t3k_btn_icon("keyboard"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        if this.inline_hotkey_target.as_deref() == Some("rm-to") {
-                                                            this.cancel_hotkey_recording(cx);
-                                                        } else {
-                                                            this.begin_inline_hotkey_recording("rm-to", false, cx);
-                                                        }
-                                                    })),
+                                                    div()
+                                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                        .child(
+                                                            std_button(
+                                                                "rm-rec-to-combo",
+                                                                if rec_to { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制组合键") },
+                                                                BTN_H_STANDARD,
+                                                            )
+                                                            .flex_shrink_0()
+                                                            .when(rec_to, |b| b.primary())
+                                                            .when(!rec_to, |b| b.outline())
+                                                            .icon(t3k_btn_icon("keyboard"))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                if this.inline_hotkey_target.as_deref() == Some("rm-to") {
+                                                                    this.cancel_hotkey_recording(cx);
+                                                                } else {
+                                                                    this.begin_inline_hotkey_recording("rm-to", false, cx);
+                                                                }
+                                                            })),
+                                                        ),
                                                 ),
                                         )
                                         .child(
@@ -18408,12 +18807,18 @@ mod control_page_tests {
             active_cmds.len(),
             "active builtin command count must match non-deprecated filtered commands"
         );
-        assert_eq!(active_cmds.len(), 49);
+        assert_eq!(active_cmds.len(), 55);
 
-        // 锁定屏幕、区域截图、切换虚拟桌面等高频内置功能必须使用语义图标而非硬编码闪电 zap
+        // 锁定屏幕、区域截图、切换虚拟桌面及新增 #51~#56 扩展命令必须使用语义图标而非硬编码闪电 zap
         assert_eq!(SettingsAppView::builtin_command_icon(8), "lock");
         assert_eq!(SettingsAppView::builtin_command_icon(10), "camera");
         assert_eq!(SettingsAppView::builtin_command_icon(24), "volume-x");
+        assert_eq!(SettingsAppView::builtin_command_icon(51), "globe");
+        assert_eq!(SettingsAppView::builtin_command_icon(52), "sparkles");
+        assert_eq!(SettingsAppView::builtin_command_icon(53), "scan-text");
+        assert_eq!(SettingsAppView::builtin_command_icon(54), "globe");
+        assert_eq!(SettingsAppView::builtin_command_icon(55), "play");
+        assert_eq!(SettingsAppView::builtin_command_icon(56), "square-check");
 
         let mut distinct_icons = std::collections::HashSet::new();
         for cmd in &active_cmds {
@@ -18486,5 +18891,47 @@ mod control_page_tests {
     fn search_content_format_categories_align_with_shared_ssot() {
         assert_eq!(SEARCH_CONTENT_FORMAT_CATEGORIES.len(), 4);
         assert_eq!(builtin_content_format_count(), 155);
+    }
+
+    #[test]
+    fn default_lua_permissions_match_cpp_lua_engine_exactly() {
+        assert_eq!(
+            DEFAULT_LUA_PERMISSIONS,
+            &[
+                "keyboard",
+                "mouse",
+                "clipboard",
+                "window",
+                "shell",
+                "fs",
+                "ui",
+                "url",
+                "screen",
+                "log",
+            ]
+        );
+        // 旧版错拼权限名应被过滤并在全无效时安全回退默认 10 项
+        let legacy = json!(["input", "file", "process", "notify", "tools3000"]);
+        assert_eq!(extract_lua_permissions(Some(&legacy)), DEFAULT_LUA_PERMISSIONS);
+        // 合法子集应无损保留
+        let subset = json!(["ui", "clipboard"]);
+        assert_eq!(extract_lua_permissions(Some(&subset)), vec!["ui", "clipboard"]);
+    }
+
+    #[test]
+    fn scope_rule_match_mode_supports_regex_wildcard_exact_and_string_echo() {
+        assert_eq!(parse_scope_match_mode(Some(&json!(0))), 0);
+        assert_eq!(parse_scope_match_mode(Some(&json!(1))), 1);
+        assert_eq!(parse_scope_match_mode(Some(&json!(2))), 2);
+        assert_eq!(parse_scope_match_mode(Some(&json!("exact"))), 0);
+        assert_eq!(parse_scope_match_mode(Some(&json!("wildcard"))), 1);
+        assert_eq!(parse_scope_match_mode(Some(&json!("regex"))), 2);
+        assert_eq!(parse_scope_match_mode(Some(&json!("REGEX"))), 2);
+
+        assert_eq!(resolve_scope_match_mode(true, "^(chrome|msedge)\\.exe$", ""), 2);
+        assert_eq!(resolve_scope_match_mode(false, "*chrome*.exe", ""), 1);
+        assert_eq!(resolve_scope_match_mode(false, "chrome.exe", "Chrome_WidgetWin_?"), 1);
+        assert_eq!(resolve_scope_match_mode(false, "chrome.exe", ""), 0);
+        assert_eq!(sanitize_scope_rule_key_seed("^(chrome|msedge)\\.exe$"), "chrome_msedge_exe");
     }
 }

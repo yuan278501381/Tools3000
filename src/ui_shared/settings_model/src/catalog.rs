@@ -3,7 +3,7 @@
 //
 // 严格 1:1 对齐 C++ 后端与 WebView2 权威配置：
 //   1. HOTKEY_CATALOG           — 对齐 ui/src/config/hotkeyCatalog.ts (7 域 + 全部中文译名)
-//   2. BUILTIN_COMMANDS         — 对齐 ui/src/config/builtinCommands.ts & BuiltinCommandBus.h (51 项 + 5 组)
+//   2. BUILTIN_COMMANDS         — 对齐 ui/src/config/builtinCommands.ts & BuiltinCommandBus.h (57 项 + 5 组)
 //   3. COMMON_APP_PRESETS       — 对齐 RunningWindowPicker.tsx (22 款 4 分类应用预设)
 //   4. TEXT_EXPANDER_MACROS     — 对齐 src/text_expander/TextExpanderMatcher.h (15 枚真实宏)
 //   5. PICASA_FORMAT_GROUPS     — 对齐 src/viewer/src/constants.rs (41 种真实图片格式)
@@ -59,12 +59,14 @@ pub const HOTKEY_CATALOG: &[HotkeyCatalogEntry] = &[
     // Core
     HotkeyCatalogEntry { raw_name: "Screenshot", label_zh: "区域截图与标注", label_en: "Screenshot & Annotate", domain: HotkeyDomainId::Core, rank: 10, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Repeat Last Capture", label_zh: "重复上次选区截图", label_en: "Repeat Last Capture", domain: HotkeyDomainId::Core, rank: 11, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Toggle Clipboard", label_zh: "呼出历史剪贴板", label_en: "Toggle Clipboard History", domain: HotkeyDomainId::Core, rank: 12, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Toggle Search", label_zh: "全局快速搜索", label_en: "Toggle Instant Search", domain: HotkeyDomainId::Core, rank: 13, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Search In Current Folder", label_zh: "在当前文件夹中搜索", label_en: "Search In Current Folder", domain: HotkeyDomainId::Core, rank: 14, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Super Panel", label_zh: "呼出超级动作面板", label_en: "Open Super Panel", domain: HotkeyDomainId::Core, rank: 15, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Open To Do", label_zh: "打开待办清单 (To Do)", label_en: "Open To Do", domain: HotkeyDomainId::Core, rank: 16, supports_app_exclusion: true },
-    HotkeyCatalogEntry { raw_name: "Quick Add Todo", label_zh: "极速添加待办任务", label_en: "Quick Add To Do", domain: HotkeyDomainId::Core, rank: 17, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Quick Fullscreen Capture", label_zh: "静默全屏截图", label_en: "Quick Fullscreen Capture", domain: HotkeyDomainId::Core, rank: 12, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Quick Window Capture", label_zh: "静默窗口截图", label_en: "Quick Window Capture", domain: HotkeyDomainId::Core, rank: 13, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Toggle Clipboard", label_zh: "呼出历史剪贴板", label_en: "Toggle Clipboard History", domain: HotkeyDomainId::Core, rank: 14, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Toggle Search", label_zh: "全局快速搜索", label_en: "Toggle Instant Search", domain: HotkeyDomainId::Core, rank: 15, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Search In Current Folder", label_zh: "在当前文件夹中搜索", label_en: "Search In Current Folder", domain: HotkeyDomainId::Core, rank: 16, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Super Panel", label_zh: "呼出超级动作面板", label_en: "Open Super Panel", domain: HotkeyDomainId::Core, rank: 17, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Open To Do", label_zh: "打开待办清单 (To Do)", label_en: "Open To Do", domain: HotkeyDomainId::Core, rank: 18, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Quick Add Todo", label_zh: "极速添加待办任务", label_en: "Quick Add To Do", domain: HotkeyDomainId::Core, rank: 19, supports_app_exclusion: true },
     // Paste Queue
     HotkeyCatalogEntry { raw_name: "Paste Queue Next", label_zh: "粘贴队列下一条", label_en: "Paste Queue Next", domain: HotkeyDomainId::PasteQueue, rank: 20, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Toggle Paste Queue Recording", label_zh: "开关粘贴队列连续录制", label_en: "Toggle Queue Recording", domain: HotkeyDomainId::PasteQueue, rank: 21, supports_app_exclusion: false },
@@ -165,7 +167,7 @@ pub fn hotkey_supports_app_exclusion(raw_name: &str) -> bool {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 2. 全量 51 项内置命令目录 (严格 1:1 对齐 BuiltinCommandBus.h 索引 0..50)
+// 2. 全量 57 项内置命令目录 (严格 1:1 对齐 BuiltinCommandBus.h 索引 0..56)
 // ═════════════════════════════════════════════════════════════════════════════
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,6 +266,12 @@ pub const BUILTIN_COMMANDS: &[BuiltinCmdSpec] = &[
     BuiltinCmdSpec { index: 48, group: BuiltinCmdGroup::Window, label_zh: "滚动到页面顶部", label_en: "Scroll to Top", keywords: "scroll top home dingbu gunding", deprecated: false },
     BuiltinCmdSpec { index: 49, group: BuiltinCmdGroup::Window, label_zh: "滚动到页面底部", label_en: "Scroll to Bottom", keywords: "scroll bottom end dibu gundi", deprecated: false },
     BuiltinCmdSpec { index: 50, group: BuiltinCmdGroup::Tools, label_zh: "在当前应用中禁用手势", label_en: "Disable Gestures for Current App", keywords: "disable gesture blacklist miandarao heimingdan", deprecated: false },
+    BuiltinCmdSpec { index: 51, group: BuiltinCmdGroup::Tools, label_zh: "静默原位翻译替换", label_en: "Translate In-Place", keywords: "translate inplace replace fanyi yuanwei", deprecated: false },
+    BuiltinCmdSpec { index: 52, group: BuiltinCmdGroup::Tools, label_zh: "打开上下文超级面板", label_en: "Open Super Panel", keywords: "super panel menu chaojimianban mianban", deprecated: false },
+    BuiltinCmdSpec { index: 53, group: BuiltinCmdGroup::Tools, label_zh: "框选区域 OCR 识字", label_en: "Region OCR", keywords: "ocr region capture text shizi wenzishibie", deprecated: false },
+    BuiltinCmdSpec { index: 54, group: BuiltinCmdGroup::Tools, label_zh: "框选区域原位译图", label_en: "Region Translate", keywords: "translate region capture image yitu fanyi", deprecated: false },
+    BuiltinCmdSpec { index: 55, group: BuiltinCmdGroup::Tools, label_zh: "执行自定义动作流", label_en: "Execute Workflow", keywords: "workflow pipeline action dongzuoliu", deprecated: false },
+    BuiltinCmdSpec { index: 56, group: BuiltinCmdGroup::Tools, label_zh: "打开待办清单", label_en: "Open To Do", keywords: "todo task list daiban qingdan", deprecated: false },
 ];
 
 pub fn builtin_command_label(index: usize, is_zh: bool) -> &'static str {
@@ -495,12 +503,28 @@ mod tests {
     }
 
     #[test]
-    fn builtin_commands_cover_all_51_indices_in_order() {
-        assert_eq!(BUILTIN_COMMANDS.len(), 51);
+    fn builtin_commands_cover_all_57_indices_in_order() {
+        assert_eq!(BUILTIN_COMMANDS.len(), 57);
         for (i, c) in BUILTIN_COMMANDS.iter().enumerate() {
             assert_eq!(c.index, i);
         }
         assert!(filter_builtin_commands("tuopan", None).iter().any(|c| c.index == 36));
+        assert!(filter_builtin_commands("yuanwei", None).iter().any(|c| c.index == 51));
+        assert!(filter_builtin_commands("chaojimianban", None).iter().any(|c| c.index == 52));
+        assert!(filter_builtin_commands("ocr", None).iter().any(|c| c.index == 53));
+        assert!(filter_builtin_commands("yitu", None).iter().any(|c| c.index == 54));
+        assert!(filter_builtin_commands("dongzuoliu", None).iter().any(|c| c.index == 55));
+        assert!(filter_builtin_commands("daiban", None).iter().any(|c| c.index == 56));
+    }
+
+    #[test]
+    fn quick_capture_hotkeys_are_registered_in_catalog() {
+        assert_eq!(resolve_hotkey_display_name("Quick Fullscreen Capture", true), "静默全屏截图");
+        assert_eq!(resolve_hotkey_display_name("Quick Fullscreen Capture", false), "Quick Fullscreen Capture");
+        assert_eq!(resolve_hotkey_display_name("Quick Window Capture", true), "静默窗口截图");
+        assert_eq!(resolve_hotkey_display_name("Quick Window Capture", false), "Quick Window Capture");
+        assert_eq!(classify_hotkey_domain_and_rank("Quick Fullscreen Capture").0, HotkeyDomainId::Core);
+        assert_eq!(classify_hotkey_domain_and_rank("Quick Window Capture").0, HotkeyDomainId::Core);
     }
 
     #[test]
