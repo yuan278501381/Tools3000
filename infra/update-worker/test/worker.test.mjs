@@ -1336,17 +1336,43 @@ test('POST /v1/feedback validates image magic bytes, rejects forged payloads, an
   assert.equal(capturedGhBody.body.includes('mySecretTok99'), false);
   assert.equal(capturedGhBody.body.includes('ghp_1234567890'), false);
   assert.ok(capturedGhBody.body.includes('FINAL_HIGH_SIGNAL_TAIL_MARKER'));
-  assert.ok(capturedGhBody.body.includes('脱敏运行日志（自动裁剪高信噪比尾部）'));
+  assert.ok(capturedGhBody.body.includes('脱敏运行日志 · tools3000.log（自动裁剪高信噪比尾部）'));
+  assert.ok(capturedGhBody.body.includes('完整脱敏日志附件'));
   assert.equal(/\p{Extended_Pictographic}/u.test(capturedGhBody.body), false);
 
-  // Extract hosted asset URLs embedded in Issue body & verify GET /v1/feedback/asset/:id round-trip
+  // Extract hosted asset URLs embedded in Issue body (2 screenshots + 1 full diagnostic log asset linked twice: view + download)
   const assetMatches = [...capturedGhBody.body.matchAll(/https:\/\/api\.tools3000\.org\/v1\/feedback\/asset\/([a-f0-9]{32})/g)];
-  assert.equal(assetMatches.length, 2);
+  const uniqueAssetIds = [...new Set(assetMatches.map((m) => m[1]))];
+  assert.equal(uniqueAssetIds.length, 3);
 
-  const bigAssetId = assetMatches[0][1];
-  const webpAssetId = assetMatches[1][1];
+  const bigAssetId = uniqueAssetIds[0];
+  const webpAssetId = uniqueAssetIds[1];
+  const logAssetId = uniqueAssetIds[2];
   assert.equal(db.tables.assets.get(bigAssetId).chunk_count, 2);
   assert.equal(db.tables.assetChunks.get(bigAssetId).size, 2);
+
+  // Verify full diagnostic log asset round-trip (inline view + ?download=1 attachment header + untruncated head & tail)
+  const getLogResp = await worker.fetch(
+    new Request(`https://api.tools3000.org/v1/feedback/asset/${logAssetId}`),
+    { STATS_DB: db },
+    ctx
+  );
+  assert.equal(getLogResp.status, 200);
+  assert.equal(getLogResp.headers.get('content-type'), 'text/plain; charset=utf-8');
+  assert.equal(getLogResp.headers.get('content-disposition'), null);
+  const fullLogBody = await getLogResp.text();
+  assert.ok(fullLogBody.includes('=== tools3000.log ==='));
+  assert.ok(fullLogBody.includes('line_0'));
+  assert.ok(fullLogBody.includes('FINAL_HIGH_SIGNAL_TAIL_MARKER'));
+  assert.equal(fullLogBody.includes('ghp_1234567890'), false);
+
+  const getLogDlResp = await worker.fetch(
+    new Request(`https://api.tools3000.org/v1/feedback/asset/${logAssetId}?download=1`),
+    { STATS_DB: db },
+    ctx
+  );
+  assert.equal(getLogDlResp.status, 200);
+  assert.equal(getLogDlResp.headers.get('content-disposition'), 'attachment; filename="tools3000_diagnostics.log"');
 
   const getBigResp = await worker.fetch(
     new Request(`https://api.tools3000.org/v1/feedback/asset/${bigAssetId}`),
@@ -1389,4 +1415,68 @@ test('POST /v1/feedback validates image magic bytes, rejects forged payloads, an
   const jpgB64 = VALID_1X1_JPG_DATA_URI.split(',')[1];
   assert.equal(matchesImageMagicBytes('image/jpeg', new Uint8Array(Buffer.from(jpgB64, 'base64'))), true);
   assert.equal(matchesImageMagicBytes('image/png', new Uint8Array(Buffer.from(VALID_1X1_PNG_DATA_URI.split(',')[1], 'base64'))), true);
+});
+
+test('POST /v1/feedback preserves per-log quotas so oversized service logs never crowd out main tools3000.log', async () => {
+  const db = createFeedbackMockD1();
+  const pending = [];
+  const ctx = { waitUntil(p) { pending.push(p); } };
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const makeHeavyLog = (prefix, tailMarker) => {
+    const lines = [];
+    for (let i = 0; i < 1600; i++) {
+      lines.push(`[2026-12-17 00:59:00.${String(i % 1000).padStart(3, '0')}] [${prefix}] sample diagnostic event payload padding_0123456789_${i}`);
+    }
+    lines.push(`[2026-12-17 01:00:00.000] [${prefix}] ${tailMarker}`);
+    return lines.join('\n');
+  };
+
+  let capturedBody = '';
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body || '{}')).body || '';
+      return new Response(JSON.stringify({
+        number: 267,
+        html_url: 'https://github.com/yuan278501381/Tools3000/issues/267',
+      }), { status: 201, headers: { 'content-type': 'application/json' } });
+    };
+
+    const ch = `t3k-${nowSec}`;
+    const nc = await solvePow(ch, 4);
+    const resp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/feedback', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-tools3000-pow-challenge': ch,
+          'x-tools3000-pow-nonce': nc,
+        },
+        body: JSON.stringify({
+          type: 'bug',
+          title: 'Three oversized logs fairness regression',
+          redactedMainLog: makeHeavyLog('main', 'MAIN_LOG_TAIL_SURVIVED'),
+          redactedWindowKitLog: makeHeavyLog('wk', 'WINDOW_KIT_TAIL_SURVIVED'),
+          redactedServiceLog: makeHeavyLog('svc', 'SERVICE_LOG_TAIL_SURVIVED'),
+        }),
+      }),
+      { STATS_DB: db, FEEDBACK_GITHUB_TOKEN: 'ghp_real_test_token' },
+      ctx
+    );
+    assert.equal(resp.status, 201);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  await Promise.all(pending);
+
+  assert.ok(capturedBody.length <= FEEDBACK_MAX_ISSUE_BODY_CHARS);
+  assert.ok(capturedBody.includes('### Diagnostic Logs'));
+  assert.ok(capturedBody.includes('完整脱敏日志附件'));
+  assert.ok(capturedBody.includes('脱敏运行日志 · tools3000.log'), 'Main log section must be present');
+  assert.ok(capturedBody.includes('脱敏运行日志 · window_kit.log'), 'WindowKit log section must be present');
+  assert.ok(capturedBody.includes('脱敏运行日志 · Tools3000_Service.log'), 'Service log section must be present');
+  assert.ok(capturedBody.includes('MAIN_LOG_TAIL_SURVIVED'), 'Main log tail must NOT be crowded out by service log');
+  assert.ok(capturedBody.includes('WINDOW_KIT_TAIL_SURVIVED'), 'WindowKit log tail must be preserved');
+  assert.ok(capturedBody.includes('SERVICE_LOG_TAIL_SURVIVED'), 'Service log tail must be preserved');
 });
