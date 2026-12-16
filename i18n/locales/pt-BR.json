@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "Pula a tela de seleção e inicia ou para imediatamente a gravação em tela cheia no monitor do cursor (sem atalho por padrão)"
   },
   "ocr": {
+    "autoMergeParagraphs": "Mesclar parágrafos automaticamente",
+    "autoMergeParagraphsDesc": "Remove as quebras de linha dentro dos parágrafos ao copiar todo o texto reconhecido ou abrir a janela de resultados. Pressione Ctrl+M nessa janela para restaurar as quebras originais.",
     "title": "Configurações de OCR de Texto",
     "shortcut": "Atalho de OCR",
     "shortcutDesc": "Atalho global para iniciar a extração de texto na tela",

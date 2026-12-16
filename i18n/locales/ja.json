@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "範囲選択オーバーレイをスキップし、カーソルのあるモニターの全画面録画を即座に開始／停止します（既定は未割り当て）"
   },
   "ocr": {
+    "autoMergeParagraphs": "段落を自動で結合",
+    "autoMergeParagraphsDesc": "認識した全文をコピーするときや結果ウィンドウを開くときに、段落内の改行を削除します。ウィンドウで Ctrl+M を押すと元の改行に戻せます。",
     "title": "テキスト OCR 設定",
     "shortcut": "OCR ショートカット",
     "shortcutDesc": "画面テキスト抽出を起動するグローバルホットキー",

@@ -3566,7 +3566,46 @@ std::string OcrEngine::orderTextBlocksWithXYCut(
     return combined;
 }
 
-std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineText) {
+bool loadOcrAutoMergeParagraphs(const core::ConfigManager& config) {
+    return config.get<bool>(kOcrAutoMergeParagraphsConfigKey, false);
+}
+
+OcrPageText collectOcrPageText(const std::vector<OcrResult>& lines,
+                               const std::vector<OcrQrResult>& qrCodes,
+                               bool trailingCrlf) {
+    OcrPageText result;
+    auto append = [&](const auto& items) {
+        for (const auto& item : items) {
+            if (!trailingCrlf && !result.text.empty()) result.text += "\r\n";
+            result.text += item.text;
+            if (trailingCrlf) result.text += "\r\n";
+        }
+    };
+    append(lines);
+    if (isOcrBody(result.text, OcrTextSource::Body)) {
+        result.source = OcrTextSource::Body;
+    } else {
+        result.text.clear();
+        append(qrCodes);
+        if (!result.text.empty()) result.source = OcrTextSource::QrCode;
+    }
+    return result;
+}
+
+std::string formatOcrTextForClipboard(const std::string& raw, OcrTextSource source, bool autoMerge) {
+    if (!autoMerge || !isOcrBody(raw, source)) return raw;
+    return OcrEngine::smartMergeParagraphsUtf8(raw);
+}
+
+bool copyOcrTextToClipboard(const std::string& raw, OcrTextSource source) {
+    if (raw.empty()) return false;
+    return core::WinUtils::copyToClipboard(formatOcrTextForClipboard(
+        raw, source, loadOcrAutoMergeParagraphs(core::ConfigManager::instance())));
+}
+
+std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineText,
+                                              std::vector<int>* lineToParagraph) {
+    if (lineToParagraph) lineToParagraph->clear();
     if (rawMultiLineText.empty()) return {};
 
     std::vector<std::wstring> lines;
@@ -3583,7 +3622,12 @@ std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineTex
         if (nl == std::wstring::npos) break;
         pos = nl + 1;
     }
-    if (lines.size() <= 1) return rawMultiLineText;
+    if (lineToParagraph) lineToParagraph->assign(lines.size(), -1);
+    if (lines.size() <= 1) {
+        if (lineToParagraph && rawMultiLineText.find_first_not_of(L" \t\r") != std::wstring::npos)
+            lineToParagraph->front() = 0;
+        return rawMultiLineText;
+    }
 
     size_t maxLen = 0;
     for (const auto& ln : lines) {
@@ -3602,29 +3646,36 @@ std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineTex
 
     std::wstring out;
     out.reserve(rawMultiLineText.size());
-    bool prevWasEmpty = true;
+    bool pendingParagraphBreak = false;
+    int paragraph = -1;
     size_t prevRawLen = 0;
     bool prevHadTab = false;
+    bool prevWasHeading = false;
 
     for (size_t i = 0; i < lines.size(); ++i) {
         const std::wstring_view cur = trimView(lines[i]);
         if (cur.empty()) {
-            if (!out.empty() && !prevWasEmpty) {
-                out += L"\n\n";
-            }
-            prevWasEmpty = true;
+            pendingParagraphBreak = !out.empty();
             prevRawLen = 0;
             prevHadTab = false;
             continue;
         }
 
-        const bool curHasTab = (cur.find(L'\t') != std::wstring_view::npos);
+        const bool curHasTab = (lines[i].find(L'\t') != std::wstring::npos);
         const bool curIsList = looksLikeListOrHeadingLine(cur);
         const size_t leadingSpaces = lines[i].find_first_not_of(L' ');
-        const bool hasDeepIndent = (leadingSpaces != std::wstring::npos && leadingSpaces >= 4);
+        const bool indented = leadingSpaces > 0 || cur.front() == L'　';
+        // 保留表格两侧的空单元格及行首缩进，判断断词时仍使用去空白后的内容。
+        const std::wstring_view displayed = curHasTab || indented ? std::wstring_view(lines[i]) : cur;
 
-        if (out.empty() || prevWasEmpty) {
-            out.append(cur.data(), cur.size());
+        if (out.empty() || pendingParagraphBreak) {
+            if (pendingParagraphBreak) out += L"\n\n";
+            ++paragraph;
+            out.append(displayed);
+        } else if (prevHadTab || curHasTab || prevWasHeading) {
+            ++paragraph;
+            out += L'\n';
+            out.append(displayed);
         } else {
             const wchar_t prevLast = out.back();
             const wchar_t curFirst = cur.front();
@@ -3635,9 +3686,10 @@ std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineTex
             const std::string curUtf8 = tools3000::core::WinUtils::wstringToUtf8(std::wstring(cur));
             if (shouldSeamlessJoinSoftWrappedJsonLine(outUtf8, curUtf8)) {
                 out.append(cur.data(), cur.size());
-            } else if (prevHadTab || curHasTab || curIsList || hasDeepIndent || prevShortEnded) {
+            } else if (curIsList || indented || prevShortEnded) {
+                ++paragraph;
                 out += L'\n';
-                out.append(cur.data(), cur.size());
+                out.append(displayed);
             } else if (prevLast == L'-' && out.size() >= 2 &&
                        isAsciiAlpha(out[out.size() - 2]) &&
                        (curFirst >= L'a' && curFirst <= L'z')) {
@@ -3651,9 +3703,11 @@ std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineTex
             }
         }
 
-        prevWasEmpty = false;
+        if (lineToParagraph) (*lineToParagraph)[i] = paragraph;
+        pendingParagraphBreak = false;
         prevRawLen = cur.size();
         prevHadTab = curHasTab;
+        prevWasHeading = cur.front() == L'#';
     }
 
     return out;

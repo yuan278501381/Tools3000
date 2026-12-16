@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "Pomiń wybór obszaru i natychmiast rozpocznij lub zatrzymaj nagrywanie pełnego ekranu na monitorze z kursorem (domyślnie nieprzypisany)"
   },
   "ocr": {
+    "autoMergeParagraphs": "Automatycznie scalaj akapity",
+    "autoMergeParagraphsDesc": "Usuwa podziały wierszy wewnątrz akapitów podczas kopiowania całego rozpoznanego tekstu lub otwierania okna wyników. Naciśnij Ctrl+M w tym oknie, aby przywrócić pierwotne podziały wierszy.",
     "title": "Ustawienia OCR tekstu",
     "shortcut": "Skrót klawiszowy OCR",
     "shortcutDesc": "Globalny skrót klawiszowy do uruchamiania rozpoznawania tekstu z ekranu",

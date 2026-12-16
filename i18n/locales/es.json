@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "Omite la selección de área e inicia o detiene de inmediato la grabación en pantalla completa del monitor bajo el cursor (sin asignar por defecto)"
   },
   "ocr": {
+    "autoMergeParagraphs": "Unir párrafos automáticamente",
+    "autoMergeParagraphsDesc": "Elimina los saltos de línea dentro de cada párrafo al copiar todo el texto reconocido o abrir la ventana de resultados. Pulsa Ctrl+M en esa ventana para restaurar los saltos originales.",
     "title": "Configuración de OCR sin conexión",
     "shortcut": "Atajo de OCR",
     "shortcutDesc": "Atajo global para extraer texto de la pantalla",

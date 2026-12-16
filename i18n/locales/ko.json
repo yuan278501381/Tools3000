@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "영역 선택 화면을 건너뛰고 커서가 위치한 모니터의 전체 화면 녹화를 즉시 시작하거나 중지합니다 (기본값: 미지정)"
   },
   "ocr": {
+    "autoMergeParagraphs": "단락 자동 병합",
+    "autoMergeParagraphsDesc": "인식한 텍스트 전체를 복사하거나 결과 창을 열 때 단락 내 줄바꿈을 제거합니다. 결과 창에서 Ctrl+M을 누르면 원래 줄바꿈을 복원할 수 있습니다.",
     "title": "오프라인 OCR 설정",
     "shortcut": "OCR 단축키",
     "shortcutDesc": "화면 텍스트 추출을 시작하는 전역 단축키",

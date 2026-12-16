@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "跳过选区取景界面，直接开始或停止录制当前鼠标所在显示器的完整屏幕（默认未绑定）"
   },
   "ocr": {
+    "autoMergeParagraphs": "自动合并段落",
+    "autoMergeParagraphsDesc": "复制识别全文或打开结果窗口时，自动去除段内换行。按 Ctrl+M 可在窗口中恢复原始换行。",
     "title": "文本识别设置",
     "shortcut": "识别快捷键",
     "shortcutDesc": "用于触发全局文本提取的组合键",

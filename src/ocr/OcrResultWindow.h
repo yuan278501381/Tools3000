@@ -45,6 +45,7 @@ struct OcrWorkbenchPayload {
     std::vector<OcrEngineSource> engineSources;
     long long elapsedMs = 0;
     std::string fullText;
+    OcrTextSource textSource = OcrTextSource::Body;
     std::wstring statusBadge;
     std::wstring statusDetail;
     bool autoOpenTranslated = false;
@@ -115,7 +116,8 @@ public:
     /// 纯文本结果展示（向后兼容全部既有调用与单测，自动以 Text 视图呈现）
     void showResult(const std::string& text, const RECT* anchorRect = nullptr,
                     const std::wstring& statusBadge = {},
-                    const std::wstring& statusDetail = {});
+                    const std::wstring& statusDetail = {},
+                    OcrTextSource source = OcrTextSource::Body);
 
     /// 原位工作台加载态：展示原图缩略预览与非侵入加载动画
     void showWorkbenchLoading(const cv::Mat& previewImage, const RECT* anchorRect = nullptr,
@@ -155,6 +157,7 @@ public:
     void selectInPlaceLine(int index, bool append = false);
     const std::vector<int>& selectedInPlaceLines() const noexcept { return m_selectedCanvasLines; }
     std::string selectedInPlaceTextUtf8() const;
+    int textRowForInPlaceLine(int index) const noexcept;
 
     // 段落智能合并、双击选词与微调编辑接口
     void setMergeParagraphs(bool enabled);
@@ -221,6 +224,8 @@ private:
     void scrollTextLineIntoView(int lineIdx);
     void renderCanvasPane(const D2D1_RECT_F& canvasPane, bool chinese);
     void rebuildTextLayout();
+    void resetResultText(const std::string& text, OcrTextSource source);
+    void applyParagraphMode(bool enabled);
     void syncFullTextFromLines();
     void pushEditUndo();
     bool undoEdit();
@@ -259,6 +264,7 @@ private:
     std::wstring m_wideText;
     std::vector<std::wstring> m_editUndoStack;
     std::vector<LineItem> m_lines;
+    std::vector<int> m_canvasTextRows;
     bool m_mergeParagraphs = false;
     bool m_editedSinceModeSwitch = false;
 

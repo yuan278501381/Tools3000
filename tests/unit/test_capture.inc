@@ -10073,6 +10073,8 @@ TEST(RecordingIndicatorLayoutTest, DynamicUltraWideResolutionAndBilingualFrameUn
     EXPECT_GT(uhd8kLayout.totalLogicalWidth, fhdLayout.totalLogicalWidth);
 }
 
+#include "capture/OcrPresentationPolicy.h"
+
 TEST(CapturePluginIntegrationTest, HistoryCopySaveAsOcrSelectionAndDpiChangedPlacement) {
     using namespace tools3000::capture;
 
@@ -10264,6 +10266,52 @@ TEST(CapturePluginIntegrationTest, HistoryCopySaveAsOcrSelectionAndDpiChangedPla
         std::filesystem::remove(pinPng, ec);
     }
 
+    // #259：通过插件真实 IPC 校验布尔类型、独立持久化和结果窗初始化。
+    {
+        auto readSettings = [&]() {
+            return invokeRpc(730, "ocr.getSettings", nlohmann::json::object());
+        };
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        EXPECT_FALSE(loadOcrAutoMergeParagraphs(cfg));
+        EXPECT_FALSE(readSettings().value("autoMergeParagraphs", true));
+        for (const auto& invalid : nlohmann::json::array({"true", 1, nullptr})) {
+            const auto rejected = invokeRpc(731, "ocr.updateSettings", {
+                {"autoMergeParagraphs", invalid}, {"copyResult", false}
+            });
+            EXPECT_FALSE(rejected.value("success", true));
+            EXPECT_NE(rejected.value("error", "").find("autoMergeParagraphs"), std::string::npos);
+        }
+        EXPECT_TRUE(readSettings().value("copyResult", false));
+        EXPECT_FALSE(readSettings().value("autoMergeParagraphs", true));
+        ASSERT_TRUE(invokeRpc(732, "ocr.updateSettings", {
+            {"autoMergeParagraphs", true}, {"copyResult", false}
+        }).value("success", false));
+        EXPECT_TRUE(readSettings().value("autoMergeParagraphs", false));
+        EXPECT_FALSE(readSettings().value("copyResult", true));
+        EXPECT_TRUE(loadOcrAutoMergeParagraphs(cfg));
+        ASSERT_TRUE(cfg.flush());
+        std::ifstream saved(cfg.configFilePath(), std::ios::binary);
+        ASSERT_TRUE(saved.good());
+        const auto settings = nlohmann::json::parse(saved);
+        EXPECT_EQ(settings.at("ocr").at("autoMergeParagraphs"), true);
+        saved.close();
+
+        const std::string raw = "First line\r\ncontinues\r\n";
+        const auto opened = invokeRpc(733, "ocr.openResultWindow", {{"text", raw}});
+        EXPECT_EQ(opened.value("lineCount", 0), 1);
+        const auto merged = invokeRpc(734, "ocr.selectResultRange", nlohmann::json::object());
+        EXPECT_TRUE(merged.value("mergeParagraphs", false));
+        EXPECT_EQ(merged.value("currentText", ""), "First line continues");
+        const auto restored = invokeRpc(735, "ocr.selectResultRange", {{"setMergeParagraphs", false}});
+        EXPECT_EQ(restored.value("currentText", ""), raw);
+        EXPECT_TRUE(readSettings().value("autoMergeParagraphs", false));
+        invokeRpc(736, "ocr.closeResultWindow", nlohmann::json::object());
+        EXPECT_TRUE(invokeRpc(737, "ocr.updateSettings", {
+            {"autoMergeParagraphs", false}, {"copyResult", true}
+        }).value("success", false));
+        EXPECT_FALSE(readSettings().value("autoMergeParagraphs", true));
+    }
+
     // 5. D4: OcrResultWindow 字符级单行/跨行选字、单行底部提示零折行、以及 WM_DPICHANGED 跨屏定位不飞回中央
     {
         const std::string sampleText = "Alpha Beta Gamma\n第二行离线识别文本\nLine3 End";
@@ -10383,6 +10431,43 @@ TEST(CapturePluginIntegrationTest, HistoryCopySaveAsOcrSelectionAndDpiChangedPla
         EXPECT_EQ(afterEdit2.value("sampleB", 0), 180);
         EXPECT_EQ(afterEdit2.value("sampleG", 0), 95);
         EXPECT_EQ(afterEdit2.value("sampleR", 0), 45);
+
+        // #259：已缓存的贴图正文可整页合并，精准选区和二维码保持原始换行。
+        auto readCopiedText = [] {
+            // Windows 剪贴板历史服务可能在写入后短暂独占。只重读空值，绝不重复复制。
+            std::string text = tools3000::core::WinUtils::getClipboardText();
+            for (int i = 0; i < 5 && text.empty(); ++i) {
+                Sleep(15);
+                text = tools3000::core::WinUtils::getClipboardText();
+            }
+            return text;
+        };
+        ASSERT_TRUE(invokeRpc(820, "ocr.updateSettings", {{"autoMergeParagraphs", true}})
+                        .value("success", false));
+        const auto blocks = nlohmann::json::array({
+            {{"text", "first"}, {"x", 5}, {"y", 5}, {"alignedRowId", 0}},
+            {{"text", "second"}, {"x", 5}, {"y", 35}, {"alignedRowId", 1}}
+        });
+        const auto panel = invokeRpc(821, "capture.inspectPinOcrState", {
+            {"mockBlocks", blocks}, {"extractText", true}, {"openComparisonPanel", true}
+        });
+        EXPECT_EQ(panel.value("ocrPanelText", ""), "first second");
+        EXPECT_EQ(readCopiedText(), "first second");
+        const auto original = invokeRpc(822, "ocr.selectResultRange", {{"setMergeParagraphs", false}});
+        EXPECT_EQ(original.value("currentText", ""), "first\r\nsecond");
+        invokeRpc(823, "ocr.closeResultWindow", nlohmann::json::object());
+        invokeRpc(824, "capture.inspectPinOcrState", {{"selectAll", true}, {"copySelected", true}});
+        EXPECT_EQ(readCopiedText(), "first\r\nsecond");
+        invokeRpc(825, "capture.inspectPinOcrState", {{"copyAll", true}});
+        EXPECT_EQ(readCopiedText(), "first second");
+        invokeRpc(826, "capture.inspectPinOcrState", {
+            {"mockBlocks", nlohmann::json::array()},
+            {"mockQrCodes", nlohmann::json::array({{{"text", "qr\r\npayload"}}})},
+            {"extractText", true}
+        });
+        EXPECT_EQ(readCopiedText(), "qr\r\npayload");
+        EXPECT_TRUE(invokeRpc(827, "ocr.updateSettings", {{"autoMergeParagraphs", false}})
+                        .value("success", false));
 
         if (HWND pinHwnd = FindWindowW(L"Tools3000_PinWindow", nullptr)) {
             SendMessageW(pinHwnd, WM_KEYDOWN, VK_ESCAPE, 0);
@@ -24223,9 +24308,32 @@ TEST(CaptureQrToolbarTest, QrVectorIconA2HasDistinctFinderCoresAndXCheckerDataQu
     DeleteDC(memDc);
 }
 
-#include "capture/OcrPresentationPolicy.h"
 #include "capture/TransientResultOverlay.h"
 #include "ocr/OcrResultWindow.h"
+
+TEST(OcrPresentationPolicyTest, AutoMergeOnlyFormatsBodyCopiesAndPreservesSilentCopy) {
+    using namespace tools3000::capture;
+    using namespace tools3000::ocr;
+    EXPECT_TRUE(shouldCopyOcrResultToClipboard(OcrCapturePresentation::SilentCopy, false));
+    EXPECT_FALSE(shouldCopyOcrResultToClipboard(OcrCapturePresentation::Workbench, false));
+    EXPECT_TRUE(shouldCopyOcrResultToClipboard(OcrCapturePresentation::Workbench, true));
+
+    const std::vector<OcrQrResult> codes{{"one\ntwo"}, {"three"}};
+    const auto page = collectOcrPageText({{"alpha"}, {"beta"}}, codes, true);
+    ASSERT_EQ(page.source, OcrTextSource::Body);
+    EXPECT_EQ(formatOcrTextForClipboard(page.text, page.source, false), "alpha\r\nbeta\r\n");
+    EXPECT_EQ(formatOcrTextForClipboard(page.text, page.source, true), "alpha beta");
+    EXPECT_EQ(page.text, "alpha\r\nbeta\r\n");
+    const auto qr = collectOcrPageText({{" \t"}}, codes);
+    ASSERT_EQ(qr.source, OcrTextSource::QrCode);
+    EXPECT_EQ(formatOcrTextForClipboard(qr.text, qr.source, true), "one\ntwo\r\nthree");
+    EXPECT_EQ(collectOcrPageText({}, {}).source, OcrTextSource::Notice);
+    for (const auto source : {OcrTextSource::Selection, OcrTextSource::Translation,
+                              OcrTextSource::Loading, OcrTextSource::Notice}) {
+        EXPECT_EQ(formatOcrTextForClipboard(page.text, source, true), page.text);
+    }
+    EXPECT_FALSE(copyOcrTextToClipboard("", OcrTextSource::Body));
+}
 
 TEST(OcrPresentationPolicyTest, DefaultsDecoupleOcrAndTranslateFromPinAndSupportMigration) {
     using namespace tools3000::capture;

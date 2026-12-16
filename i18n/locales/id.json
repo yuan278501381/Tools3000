@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "Lewati tampilan pilih area dan langsung mulai atau hentikan perekaman layar penuh pada monitor tempat kursor berada (bawaan belum diatur)"
   },
   "ocr": {
+    "autoMergeParagraphs": "Gabungkan paragraf otomatis",
+    "autoMergeParagraphsDesc": "Sambungkan baris dalam tiap paragraf saat menyalin seluruh teks hasil pengenalan atau membuka jendela hasil. Tekan Ctrl+M di jendela tersebut untuk memulihkan pemisah baris asli.",
     "title": "Pengaturan OCR Teks",
     "shortcut": "Pintasan OCR",
     "shortcutDesc": "Pintasan global untuk memulai ekstraksi teks layar",

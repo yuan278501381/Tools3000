@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "Skip the selection overlay and immediately start or stop fullscreen recording on the cursor's monitor (unbound by default)"
   },
   "ocr": {
+    "autoMergeParagraphs": "Auto-Merge Paragraphs",
+    "autoMergeParagraphsDesc": "Join wrapped lines when copying the full OCR text or opening the results window. Press Ctrl+M in the window to restore the original line breaks.",
     "title": "Text OCR Settings",
     "shortcut": "OCR Shortcut",
     "shortcutDesc": "Global hotkey to start screen text extraction",

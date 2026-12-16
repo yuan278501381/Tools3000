@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "Alan seçimini atlayarak imlecin bulunduğu monitörde tam ekran kaydını hemen başlatır veya durdurur (varsayılan olarak atanmamış)"
   },
   "ocr": {
+    "autoMergeParagraphs": "Paragrafları otomatik birleştir",
+    "autoMergeParagraphsDesc": "Tanınan metnin tamamını kopyalarken veya sonuç penceresini açarken paragraf içindeki satır sonlarını kaldırır. Özgün satır sonlarını geri yüklemek için pencerede Ctrl+M tuşlarına basın.",
     "title": "Metin OCR Ayarları",
     "shortcut": "OCR Kısayolu",
     "shortcutDesc": "Ekrandan metin çıkarmayı başlatmak için genel kısayol",

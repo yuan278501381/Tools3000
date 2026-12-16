@@ -1079,6 +1079,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("ocr-inplace-style", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Advanced, "ocr", "inPlaceCanvasStyle", "ocr.updateSettings", "\"overlay\"", OCR_INPLACE_STYLE_CHOICES, "原位视图画布风格", "In-Place Canvas Style", "保留原图底色叠层或切换纯净白底清晰排版", "Overlay on original screenshot or clean canvas", "inPlaceCanvasStyle overlay clean")
         .with_dep("ocr-pres", DepCondition::NotEquals("silent_copy"), DepUnmetBehavior::Hide, "静默直写剪贴板模式不展示画布", "Silent copy mode does not display a canvas"),
     def_toggle!("ocr-copy", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Essential, "ocr", "copyResult", "ocr.updateSettings", "true", "识别完成后自动复制全文", "Auto-Copy OCR Result", "识别结果立刻写入系统剪贴板随时粘贴", "Automatically copy recognized text", "ocr copy result"),
+    def_toggle!("ocr-auto-merge-paragraphs", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Essential, "ocr", "autoMergeParagraphs", "ocr.updateSettings", "false", "自动合并段落", "Auto-Merge Paragraphs", "复制识别全文或打开结果窗口时，自动去除段内换行。按 Ctrl+M 可在窗口中恢复原始换行。", "Join wrapped lines when copying the full OCR text or opening the results window. Press Ctrl+M in the window to restore the original line breaks.", "ocr 合并段落 去除换行 静默复制 merge paragraph newline line break wrap copy hebing duanluo huanhang quhuanhang"),
     def_toggle!("ocr-livetext", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Standard, "ocr", "liveTextOnPin", "ocr.updateSettings", "true", "贴图支持原位划词选字", "Live Text on Pins", "贴图后无需二次操作即可直接划选图片内文字", "Select text directly on pinned images", "liveText pin"),
 
     def_hotkey!("tr-hk-quick", "ocr", "translate", "划词与截屏翻译", "Selection & Capture Translate", SettingLevel::Essential, "Translate Selection", "划词 / 剪贴板翻译快捷键", "Translate Selection Shortcut", "选中任意文字一键呼出译文或翻译剪贴板文本", "Translate selected text or clipboard", "translate selection shortcut fanyi"),
@@ -2390,6 +2391,39 @@ mod tests {
 
         let ocr_pres = find_setting_by_id("ocr-pres").expect("ocr-pres must exist");
         assert!(ocr_pres.desc_fallback_zh.contains("Shift"));
+    }
+
+    #[test]
+    fn ocr_auto_merge_is_independent_searchable_and_localized() {
+        let def = find_setting_by_id("ocr-auto-merge-paragraphs").unwrap();
+        assert_eq!((def.page_id, def.tab_id, def.domain), ("ocr", "recognize", "ocr"));
+        assert_eq!(def.kind, ControlKind::Toggle);
+        assert!(def.depends_on.is_none());
+        let domains = HashMap::from([("ocr".to_string(), json!({"copyResult": false}))]);
+        assert_eq!(resolve_domain_value(&domains, def), json!(false));
+        assert_eq!(
+            build_domain_update_rpc_with_context(&domains, def, json!(true)),
+            Some(("ocr.updateSettings".to_string(), json!({"autoMergeParagraphs": true})))
+        );
+        let i18n = SettingsI18n::from_tag("ja");
+        for (text, key) in [
+            (def.fallback_zh, "ocr.autoMergeParagraphs"),
+            (def.desc_fallback_zh, "ocr.autoMergeParagraphsDesc"),
+        ] {
+            assert_eq!(crate::i18n::lookup_key_by_zh(text), Some(key));
+            assert_eq!(i18n.translate_zh(text), crate::i18n::lookup_builtin("ja", key));
+        }
+        for search_query in ["", "去除换行", "merge paragraph", "hebing duanluo"] {
+            let result = query_settings(&domains, &i18n, &QueryFilter {
+                page_id: "ocr",
+                sub_tab: "recognize",
+                search_query,
+                modified_only: false,
+                view_mode: SettingsViewMode::Simple,
+                page_advanced_expanded: false,
+            });
+            assert!(result.primary_items.iter().any(|item| item.id == def.id));
+        }
     }
 
     #[test]

@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "跳過選區取景介面，直接開始或停止錄製目前滑鼠所在顯示器的完整螢幕（預設未綁定）"
   },
   "ocr": {
+    "autoMergeParagraphs": "自動合併段落",
+    "autoMergeParagraphsDesc": "複製辨識全文或開啟結果視窗時，自動移除段落內的換行。按 Ctrl+M 可在視窗中還原原始換行。",
     "title": "文字辨識設定",
     "shortcut": "辨識快速鍵",
     "shortcutDesc": "用於觸發全域文字擷取的組合鍵",

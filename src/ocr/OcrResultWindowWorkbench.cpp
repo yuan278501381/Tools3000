@@ -256,8 +256,9 @@ void OcrResultWindow::selectInPlaceLine(int index, bool append) {
         m_selectedCanvasLines.push_back(index);
         std::sort(m_selectedCanvasLines.begin(), m_selectedCanvasLines.end());
     }
-    if (effectiveViewMode() == OcrViewMode::Split && index < static_cast<int>(m_lines.size())) {
-        scrollTextLineIntoView(index);
+    if (effectiveViewMode() == OcrViewMode::Split) {
+        const int row = textRowForInPlaceLine(index);
+        if (row >= 0) scrollTextLineIntoView(row);
     }
     if (m_hwnd && IsWindowVisible(m_hwnd)) render();
 }
@@ -357,22 +358,14 @@ void OcrResultWindow::showWorkbenchLoading(const cv::Mat& previewImage,
 
     const bool isZh = tools3000::core::isUiLanguageChinese();
     const std::string loadingLabel = tools3000::core::trUtf8CstrFor(isZh, "正在识别...", "Recognizing...");
-    m_rawUnmergedText = loadingLabel;
-    m_rawUnmergedWide = tools3000::core::WinUtils::utf8ToWstring(loadingLabel);
-    m_text = m_rawUnmergedText;
-    m_wideText = m_rawUnmergedWide;
+    resetResultText(loadingLabel, OcrTextSource::Loading);
     m_statusBadge = statusBadge;
     m_statusDetail.clear();
-    m_isLoadingState = true;
-    m_loadingSpinAngle = 0.0f;
-    m_loadingStartTick = GetTickCount64();
     m_copiedTime = 0;
     m_transientNotice.clear();
     m_transientNoticeUntil = 0;
     resetColorBrushes();
-    clearSelection();
     uploadWorkbenchBitmaps();
-    SetTimer(m_hwnd, LoadingAnimTimerIdWb, LoadingAnimIntervalMsWb, nullptr);
 
     if (!alreadyVisible || hasAnchor) {
         updatePlacement();
@@ -463,39 +456,25 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
     m_hoverCanvasQr = -1;
     m_isMarqueeSelecting = false;
 
-    std::string textToShow = payload.fullText;
-    if (textToShow.empty()) {
-        for (const auto& r : m_ocrLines) {
-            if (!textToShow.empty()) textToShow += "\r\n";
-            textToShow += r.text;
-        }
-        if (textToShow.empty()) {
-            for (const auto& q : m_ocrQrCodes) {
-                if (!textToShow.empty()) textToShow += "\r\n";
-                textToShow += q.text;
-            }
-        }
+    auto result = payload.fullText.empty()
+        ? collectOcrPageText(m_ocrLines, m_ocrQrCodes)
+        : OcrPageText{payload.fullText, payload.textSource};
+    if (result.source == OcrTextSource::Body &&
+        std::none_of(m_ocrLines.begin(), m_ocrLines.end(), [](const OcrResult& line) {
+            return isOcrBody(line.text, OcrTextSource::Body);
+        })) {
+        result.source = m_ocrQrCodes.empty() ? OcrTextSource::Notice : OcrTextSource::QrCode;
     }
-    if (textToShow.empty()) {
+    if (result.text.empty()) {
         const bool zh = tools3000::core::isUiLanguageChinese();
-        textToShow = tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized");
+        result.text = tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized");
     }
 
-    m_rawUnmergedText = textToShow;
-    m_rawUnmergedWide = tools3000::core::WinUtils::utf8ToWstring(textToShow);
+    resetResultText(result.text, result.source);
     m_statusBadge = payload.statusBadge;
     m_statusDetail = payload.statusDetail;
     m_statusBadgeRect = {};
     m_hoverStatusBadge = false;
-    m_isLoadingState = false;
-    KillTimer(m_hwnd, LoadingAnimTimerIdWb);
-    m_loadingStartTick = 0;
-    m_mergeParagraphs = false;
-    m_editedSinceModeSwitch = false;
-    m_editUndoStack.clear();
-    m_text = m_rawUnmergedText;
-    m_wideText = m_rawUnmergedWide;
-    m_scrollY = 0.0f;
     m_maxScroll = 0.0f;
     m_totalContentHeight = 0.0f;
     m_copiedTime = 0;
@@ -512,7 +491,6 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
         SetTimer(m_hwnd, CopyStateTimerIdWb, 3200, nullptr);
     }
     resetColorBrushes();
-    clearSelection();
     if (m_transientNotice.empty()) {
         KillTimer(m_hwnd, CopyStateTimerIdWb);
     }
@@ -1015,7 +993,8 @@ void OcrResultWindow::renderCanvasPane(const D2D1_RECT_F& canvasPane, bool chine
                 const bool isSelected =
                     std::find(m_selectedCanvasLines.begin(), m_selectedCanvasLines.end(), i) != m_selectedCanvasLines.end();
                 const bool isHovered = (m_hoverCanvasLine == i) ||
-                                       (effectiveViewMode() == OcrViewMode::Split && m_hoverLineIndex == i);
+                                       (effectiveViewMode() == OcrViewMode::Split && m_hoverLineIndex >= 0 &&
+                                        m_hoverLineIndex == textRowForInPlaceLine(i));
 
                 const D2D1_RECT_F padRc = D2D1::RectF(
                     boxRc.left - 2.0f * scale, boxRc.top - 1.5f * scale,

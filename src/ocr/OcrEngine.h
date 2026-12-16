@@ -14,6 +14,8 @@
 #ifndef TOOLS3000_OCR_OCRENGINE_H
 #define TOOLS3000_OCR_OCRENGINE_H
 
+#include "ocr/OcrParagraphMergePolicy.h"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -65,6 +67,16 @@ struct OcrPageExtraction {
     std::vector<OcrEngineSource> engineSources; // 精确引擎来源谱系（支持单源/双阶精修/扩展包/超长图混合多源）
     long long elapsedMs = 0;
 };
+
+struct OcrPageText {
+    std::string text;
+    OcrTextSource source = OcrTextSource::Notice;
+};
+
+// 截图入口历史上保留末尾 CRLF，浮层和重新识别仅在行间加分隔符。
+OcrPageText collectOcrPageText(const std::vector<OcrResult>& lines,
+                               const std::vector<OcrQrResult>& qrCodes,
+                               bool trailingCrlf = false);
 
 struct OcrWordToken {
     std::wstring text;
@@ -186,7 +198,9 @@ public:
         const cv::Rect* nextBox = nullptr) noexcept;
 
     /// 智能合并段落内因版面宽度产生的硬换行，保留真实段落/列表/代码块换行
-    static std::wstring smartMergeParagraphs(const std::wstring& rawMultiLineText);
+    // 可选映射按输入物理行记录非空显示段落序号，空行对应 -1。
+    static std::wstring smartMergeParagraphs(const std::wstring& rawMultiLineText,
+                                             std::vector<int>* lineToParagraph = nullptr);
     static std::string smartMergeParagraphsUtf8(const std::string& rawMultiLineUtf8);
 
 private:

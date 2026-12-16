@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "Auswahl-Overlay überspringen und die Vollbildaufnahme auf dem Monitor unter dem Mauszeiger sofort starten oder stoppen (standardmäßig nicht belegt)"
   },
   "ocr": {
+    "autoMergeParagraphs": "Absätze automatisch zusammenführen",
+    "autoMergeParagraphsDesc": "Entfernt Zeilenumbrüche innerhalb von Absätzen beim Kopieren des gesamten erkannten Textes oder Öffnen des Ergebnisfensters. Mit Ctrl+M stellen Sie dort die ursprünglichen Umbrüche wieder her.",
     "title": "OCR-Texterkennung",
     "shortcut": "OCR-Tastenkürzel",
     "shortcutDesc": "Globales Tastenkürzel zum Starten der Bildschirmtexterkennung",

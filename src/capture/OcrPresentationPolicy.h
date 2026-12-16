@@ -16,12 +16,16 @@
 #define TOOLS3000_CAPTURE_OCRPRESENTATIONPOLICY_H
 
 #include "core/config/ConfigManager.h"
+#include "ocr/OcrParagraphMergePolicy.h"
 
 #include <cstdint>
 #include <string>
 #include <string_view>
 
 namespace tools3000::capture {
+
+using tools3000::ocr::kOcrAutoMergeParagraphsConfigKey;
+using tools3000::ocr::loadOcrAutoMergeParagraphs;
 
 enum class OcrCapturePresentation : uint8_t {
     Workbench  = 0,  // 独立原位工作台（默认：支持原位划字/版面还原/左右对照/窗内翻译/一键转贴图，不自动贴图）

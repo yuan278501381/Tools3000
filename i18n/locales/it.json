@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "Salta l'overlay di selezione e avvia o interrompi subito la registrazione a schermo intero sul monitor del cursore (non assegnato per impostazione predefinita)"
   },
   "ocr": {
+    "autoMergeParagraphs": "Unisci automaticamente i paragrafi",
+    "autoMergeParagraphsDesc": "Rimuove gli a capo all’interno dei paragrafi quando copi tutto il testo riconosciuto o apri la finestra dei risultati. Premi Ctrl+M nella finestra per ripristinare gli a capo originali.",
     "title": "Impostazioni OCR testo",
     "shortcut": "Scorciatoia OCR",
     "shortcutDesc": "Scorciatoia globale per avviare l'estrazione del testo su schermo",

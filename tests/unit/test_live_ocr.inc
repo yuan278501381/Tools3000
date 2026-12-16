@@ -1414,6 +1414,123 @@ TEST(LiveTextOcrTest, HandDrawnWavyAndStraightStrokesAreOrganicBoldAndDeterminis
     EXPECT_LT(maxDev, 3.8f);
 }
 
+TEST(LiveTextOcrTest, SmartMergeKeepsStructureWithoutTrailingParagraphBreaks) {
+    using tools3000::ocr::OcrEngine;
+    for (const auto* eol : {"\n", "\r\n", "\r\n\r\n", "\n \t\n"}) {
+        EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8(std::string("hello\r\nworld") + eol), "hello world");
+        EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8(std::string("单行") + eol), "单行");
+    }
+    EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8("\r\n \t\n"), "");
+    EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8("\n前半\n后半\n\n\nnext\nline\n"), "前半后半\n\nnext line");
+    EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8("# Heading\nbody\ntext\n- one\n- two\n"),
+              "# Heading\nbody text\n- one\n- two");
+    EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8("intro\n    indented\n\tB\t\nA\tB\nend\n"),
+              "intro\n    indented\n\tB\t\nA\tB\nend");
+    std::vector<int> rows;
+    EXPECT_EQ(OcrEngine::smartMergeParagraphs(L"inter-\nnational\n\nsecond\nline\n", &rows),
+              L"international\n\nsecond line");
+    EXPECT_EQ(rows, (std::vector<int>{0, 0, -1, 1, 1, -1}));
+}
+
+TEST(LiveTextOcrTest, AutoMergeRestoresRawTextAndMapsSplitRowsAcrossRefreshes) {
+    using namespace tools3000::ocr;
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    auto& win = OcrResultWindow::instance();
+    const auto dir = std::filesystem::temp_directory_path() /
+                     (L"tools3000_merge_ocr_" + std::to_wstring(GetCurrentProcessId()));
+    const auto previousConfig = cfg.configFilePath();
+    ASSERT_TRUE(cfg.initialize(dir));
+    struct Cleanup {
+        OcrResultWindow& win;
+        OcrViewMode mode;
+        tools3000::core::ConfigManager& cfg;
+        std::filesystem::path dir, previous;
+        ~Cleanup() {
+            win.setViewMode(mode, false);
+            if (win.hwnd()) SendMessageW(win.hwnd(), WM_CLOSE, 0, 0);
+            cfg.shutdown();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+            if (!previous.empty()) cfg.initialize(previous.parent_path(), previous.filename().string());
+        }
+    } cleanup{win, win.viewMode(), cfg, dir, previousConfig};
+
+    const std::string raw = "first\r\npart\r\n- second\r\n";
+    ASSERT_TRUE(cfg.set(kOcrAutoMergeParagraphsConfigKey, false));
+    win.showResult(raw);
+    ASSERT_NE(win.hwnd(), nullptr);
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.currentTextUtf8(), raw);
+    ASSERT_TRUE(cfg.set(kOcrAutoMergeParagraphsConfigKey, true));
+    win.showResult(raw);
+    EXPECT_TRUE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.currentTextUtf8(), "first part\n- second");
+    win.setMergeParagraphs(false);
+    EXPECT_EQ(win.currentTextUtf8(), raw);
+    for (const auto source : {OcrTextSource::Selection, OcrTextSource::QrCode, OcrTextSource::Notice}) {
+        win.showResult(raw, nullptr, {}, {}, source);
+        EXPECT_FALSE(win.isMergeParagraphsEnabled());
+        EXPECT_EQ(win.currentTextUtf8(), raw);
+    }
+    win.showResult(" \n");
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    win.showResult("Loading", nullptr, {}, {}, OcrTextSource::Loading);
+    win.setMergeParagraphs(true);
+    win.insertTextAtCaret(L"edited");
+    EXPECT_EQ(win.currentTextUtf8(), "Loading");
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    win.updateLoadingStatus("Still loading");
+    EXPECT_EQ(win.currentTextUtf8(), "Still loading");
+
+    OcrWorkbenchPayload payload{};
+    payload.sourceImage = cv::Mat(180, 360, CV_8UC4, cv::Scalar(255, 255, 255, 255));
+    payload.lines = {{"first", 1.f, cv::Rect(5, 10, 80, 20)},
+                     {"part", 1.f, cv::Rect(5, 40, 80, 20)},
+                     {"- second", 1.f, cv::Rect(5, 70, 80, 20)}};
+    payload.fullText = raw;
+    win.showWorkbenchResult(payload);
+    win.setViewMode(OcrViewMode::Split, false);
+    ASSERT_TRUE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.lineCount(), 2u);
+    EXPECT_EQ(win.workbenchLineCount(), 3u);
+    EXPECT_EQ(win.textRowForInPlaceLine(0), 0);
+    EXPECT_EQ(win.textRowForInPlaceLine(1), 0);
+    EXPECT_EQ(win.textRowForInPlaceLine(2), 1);
+    EXPECT_EQ(win.textRowForInPlaceLine(-1), -1);
+    EXPECT_EQ(win.textRowForInPlaceLine(3), -1);
+    win.selectInPlaceLine(2);
+    EXPECT_EQ(win.selectedInPlaceTextUtf8(), "- second");
+    win.setMergeParagraphs(false);
+    EXPECT_EQ(win.currentTextUtf8(), raw);
+    EXPECT_EQ(win.textRowForInPlaceLine(2), 2);
+    win.setMergeParagraphs(true);
+    win.selectAll();
+    win.insertTextAtCaret(L"edited");
+    EXPECT_EQ(win.textRowForInPlaceLine(0), -1);
+    win.showWorkbenchLoading(payload.sourceImage);
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    EXPECT_FALSE(win.hasSelection());
+    payload.fullText.clear();
+    win.showWorkbenchResult(payload);
+    EXPECT_TRUE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.currentTextUtf8(), "first part\n- second");
+    win.setMergeParagraphs(false);
+    EXPECT_EQ(win.currentTextUtf8(), "first\r\npart\r\n- second");
+    payload.fullText = "custom\ntext";
+    win.showWorkbenchResult(payload);
+    EXPECT_EQ(win.textRowForInPlaceLine(0), -1);
+    payload.fullText.clear();
+    payload.lines.clear();
+    payload.qrCodes = {{"line1\nline2", cv::Rect(5, 10, 80, 80)}};
+    win.showWorkbenchResult(payload);
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.currentTextUtf8(), "line1\nline2");
+    payload.qrCodes.clear();
+    win.showWorkbenchResult(payload);
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    EXPECT_FALSE(win.currentTextUtf8().empty());
+}
+
 TEST(OcrResultWindowCloseTest, TopCloseBottomCloseSingleEscWmCloseAndSecondRefreshAlphaSafe) {
     // 前序重型 ONNX 推理测试可能在无消息循环的主线程连续运行超过 Windows 5000ms HungAppTimeout，
     // 先排空消息队列刷新 win32k timeLastRead 心跳，避免窗口一经 ShowWindow 即被 DWM 判定为 Hung/Ghost
@@ -1424,7 +1541,7 @@ TEST(OcrResultWindowCloseTest, TopCloseBottomCloseSingleEscWmCloseAndSecondRefre
     }
 
     auto& win = tools3000::ocr::OcrResultWindow::instance();
-    win.showResult("正在识别...");
+    win.showResult("正在识别...", nullptr, {}, {}, tools3000::ocr::OcrTextSource::Loading);
     ASSERT_NE(win.hwnd(), nullptr);
     ASSERT_TRUE(IsWindowVisible(win.hwnd()));
 

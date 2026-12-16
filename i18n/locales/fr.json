@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "Ignorer la sélection de zone et démarrer ou arrêter immédiatement l'enregistrement plein écran sur l'écran du curseur (non assigné par défaut)"
   },
   "ocr": {
+    "autoMergeParagraphs": "Fusionner automatiquement les paragraphes",
+    "autoMergeParagraphsDesc": "Supprime les retours à la ligne au sein des paragraphes lors de la copie de tout le texte reconnu ou de l’ouverture des résultats. Appuyez sur Ctrl+M dans la fenêtre pour rétablir les retours à la ligne d’origine.",
     "title": "Paramètres OCR de texte",
     "shortcut": "Raccourci OCR",
     "shortcutDesc": "Raccourci global pour lancer l'extraction de texte à l'écran",

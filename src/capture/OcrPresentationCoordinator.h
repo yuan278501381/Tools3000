@@ -51,7 +51,7 @@ inline bool isEffectiveUiChinese() noexcept {
 inline tools3000::ocr::OcrWorkbenchPayload buildOcrWorkbenchPayload(
     const cv::Mat& sourceImage,
     tools3000::ocr::OcrPageExtraction page,
-    std::string fullText,
+    tools3000::ocr::OcrPageText fullText,
     std::wstring statusBadge,
     std::wstring statusDetail,
     tools3000::ocr::OcrWorkbenchTranslation initialTranslation = {},
@@ -62,7 +62,8 @@ inline tools3000::ocr::OcrWorkbenchPayload buildOcrWorkbenchPayload(
     payload.qrCodes = std::move(page.qrCodes);
     payload.engineSources = std::move(page.engineSources);
     payload.elapsedMs = page.elapsedMs;
-    payload.fullText = std::move(fullText);
+    payload.fullText = std::move(fullText.text);
+    payload.textSource = fullText.source;
     payload.statusBadge = std::move(statusBadge);
     payload.statusDetail = std::move(statusDetail);
     payload.initialTranslation = std::move(initialTranslation);
@@ -135,21 +136,9 @@ inline tools3000::ocr::OcrWorkbenchPayload buildOcrWorkbenchPayload(
         std::thread([sharedImg, deliver = std::move(deliver), traceId = std::move(traceId)]() mutable {
             tools3000::core::TraceId::setCurrent(traceId);
             auto newPage = tools3000::ocr::OcrEngine::instance().extractPage(*sharedImg);
-            std::string newFullText;
-            for (const auto& r : newPage.lines) {
-                if (!newFullText.empty()) newFullText += "\r\n";
-                newFullText += r.text;
-            }
-            if (newFullText.empty() && !newPage.qrCodes.empty()) {
-                for (const auto& q : newPage.qrCodes) {
-                    if (!newFullText.empty()) newFullText += "\r\n";
-                    newFullText += q.text;
-                }
-            }
+            auto newFullText = tools3000::ocr::collectOcrPageText(newPage.lines, newPage.qrCodes);
             const bool copy = tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true);
-            if (!newFullText.empty() && copy) {
-                tools3000::core::WinUtils::copyToClipboard(newFullText);
-            }
+            if (copy) tools3000::ocr::copyOcrTextToClipboard(newFullText.text, newFullText.source);
             const bool zhNow = isEffectiveUiChinese();
             std::wstring badge;
             std::wstring detail;
@@ -198,11 +187,7 @@ inline TransientResultOverlay::Callbacks buildTransientOverlayCallbacks() {
         page.engineSources = snap.engineSources;
         page.elapsedMs = snap.ocrElapsedMs;
 
-        std::string fullText;
-        for (const auto& l : page.lines) {
-            if (!fullText.empty()) fullText += "\r\n";
-            fullText += l.text;
-        }
+        auto fullText = tools3000::ocr::collectOcrPageText(page.lines, page.qrCodes);
         const bool zh = isEffectiveUiChinese();
         std::wstring badge;
         std::wstring detail;
@@ -266,11 +251,7 @@ inline void dispatchTranslatedCapture(const CaptureRegion& region, const cv::Mat
             tools3000::core::TraceId::setCurrent(traceId);
             auto page = tools3000::ocr::OcrEngine::instance().extractPage(img);
             auto transOut = executeInPlaceTranslationPipeline(img, page.lines, page.qrCodes);
-            std::string fullText;
-            for (const auto& r : page.lines) {
-                if (!fullText.empty()) fullText += "\r\n";
-                fullText += r.text;
-            }
+            auto fullText = tools3000::ocr::collectOcrPageText(page.lines, page.qrCodes);
             const bool zhNow = isEffectiveUiChinese();
             std::wstring badge;
             std::wstring detail;

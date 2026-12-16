@@ -1052,6 +1052,8 @@
     "quickFullscreenShortcutDesc": "Bỏ qua lớp chọn vùng và lập tức bắt đầu hoặc dừng quay toàn màn hình trên màn hình đang có con trỏ (mặc định chưa gán)"
   },
   "ocr": {
+    "autoMergeParagraphs": "Tự động gộp đoạn văn",
+    "autoMergeParagraphsDesc": "Nối các dòng trong từng đoạn khi sao chép toàn bộ văn bản đã nhận dạng hoặc mở cửa sổ kết quả. Nhấn Ctrl+M trong cửa sổ đó để khôi phục các dấu xuống dòng ban đầu.",
     "title": "Cài đặt nhận dạng văn bản OCR",
     "shortcut": "Phím tắt OCR",
     "shortcutDesc": "Phím tắt toàn cục để bắt đầu trích xuất chữ trên màn hình",
