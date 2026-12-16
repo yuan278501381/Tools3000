@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import worker, {
   ALLOWED_LANG,
   ALLOWED_OS_LANG,
+  FEEDBACK_ASSET_CHUNK_CHARS,
+  FEEDBACK_MAX_ISSUE_BODY_CHARS,
   getUtcCalendarBuckets,
   extractStatMutations,
   extractStatIncrements,
@@ -19,6 +21,10 @@ import worker, {
   timingSafeEqualStr,
   aggregateStatsRows,
   renderDashboardHtml,
+  sha256HexUtf8,
+  verifyFeedbackPow,
+  matchesImageMagicBytes,
+  redactFeedbackTextServerFallback,
 } from '../src/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -890,4 +896,497 @@ test('aggregateStatsRows and renderDashboardHtml expose 16 UI languages, breakdo
   assert.ok(emptyHtml.includes('可选采样 0/10 台'));
   assert.equal(emptyHtml.includes('NaN'), false);
   assert.equal(/\p{Extended_Pictographic}/u.test(emptyHtml), false);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Zero-IP Feedback Relay (/v1/feedback & /v1/feedback/asset/:id) Tests
+// ─────────────────────────────────────────────────────────────────────────────
+
+function createFeedbackMockD1() {
+  const nonces = new Map();       // nonce_hash -> expires_at
+  const rateBuckets = new Map();  // bucket_key -> { count, updated_at }
+  const assets = new Map();       // asset_id -> { asset_id, mime_type, byte_size, chunk_count, created_at, expires_at }
+  const assetChunks = new Map();  // asset_id -> Map<seq, data_b64>
+
+  function execStmt(sql, params) {
+    const normalized = sql.replace(/\s+/g, ' ').trim();
+
+    if (normalized.startsWith('DELETE FROM feedback_pow_nonces WHERE expires_at <= ?1')) {
+      const nowSec = Number(params[0]);
+      let removed = 0;
+      for (const [k, exp] of nonces.entries()) {
+        if (exp <= nowSec) {
+          nonces.delete(k);
+          removed++;
+        }
+      }
+      return { meta: { changes: removed } };
+    }
+
+    if (normalized.startsWith('SELECT nonce_hash FROM feedback_pow_nonces WHERE nonce_hash = ?1')) {
+      const hash = String(params[0]);
+      return nonces.has(hash) ? { nonce_hash: hash } : null;
+    }
+
+    if (normalized.startsWith('INSERT OR IGNORE INTO feedback_pow_nonces')) {
+      const hash = String(params[0]);
+      const exp = Number(params[1]);
+      if (nonces.has(hash)) {
+        return { meta: { changes: 0 } };
+      }
+      nonces.set(hash, exp);
+      return { meta: { changes: 1 } };
+    }
+
+    if (normalized.startsWith('SELECT bucket_key, count FROM feedback_rate_buckets WHERE bucket_key IN (?1, ?2)')) {
+      const keys = [String(params[0]), String(params[1])];
+      const results = [];
+      for (const k of keys) {
+        if (rateBuckets.has(k)) {
+          results.push({ bucket_key: k, count: rateBuckets.get(k).count });
+        }
+      }
+      return { results };
+    }
+
+    if (normalized.startsWith('INSERT INTO feedback_rate_buckets')) {
+      const key = String(params[0]);
+      const updatedAt = Number(params[1]);
+      const cur = rateBuckets.get(key)?.count || 0;
+      rateBuckets.set(key, { count: cur + 1, updated_at: updatedAt });
+      return { meta: { changes: 1 } };
+    }
+
+    if (normalized.startsWith('INSERT INTO feedback_assets ')) {
+      const [asset_id, mime_type, byte_size, chunk_count, created_at, expires_at] = params;
+      assets.set(String(asset_id), {
+        asset_id: String(asset_id),
+        mime_type: String(mime_type),
+        byte_size: Number(byte_size),
+        chunk_count: Number(chunk_count),
+        created_at: Number(created_at),
+        expires_at: Number(expires_at),
+      });
+      return { meta: { changes: 1 } };
+    }
+
+    if (normalized.startsWith('INSERT INTO feedback_asset_chunks ')) {
+      const [asset_id, seq, data_b64] = params;
+      const id = String(asset_id);
+      if (!assetChunks.has(id)) assetChunks.set(id, new Map());
+      assetChunks.get(id).set(Number(seq), String(data_b64));
+      return { meta: { changes: 1 } };
+    }
+
+    if (normalized.startsWith('SELECT asset_id, mime_type, byte_size, chunk_count, expires_at FROM feedback_assets WHERE asset_id = ?1')) {
+      return assets.get(String(params[0])) || null;
+    }
+
+    if (normalized.startsWith('SELECT seq, data_b64 FROM feedback_asset_chunks WHERE asset_id = ?1 ORDER BY seq ASC')) {
+      const map = assetChunks.get(String(params[0]));
+      if (!map) return { results: [] };
+      const results = [...map.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([seq, data_b64]) => ({ seq, data_b64 }));
+      return { results };
+    }
+
+    if (normalized.startsWith('DELETE FROM feedback_asset_chunks WHERE asset_id IN (SELECT asset_id FROM feedback_assets WHERE expires_at <= ?1)')) {
+      const nowSec = Number(params[0]);
+      let removed = 0;
+      for (const [id, meta] of assets.entries()) {
+        if (meta.expires_at <= nowSec) {
+          if (assetChunks.delete(id)) removed++;
+        }
+      }
+      return { meta: { changes: removed } };
+    }
+
+    if (normalized.startsWith('DELETE FROM feedback_assets WHERE expires_at <= ?1')) {
+      const nowSec = Number(params[0]);
+      let removed = 0;
+      for (const [id, meta] of assets.entries()) {
+        if (meta.expires_at <= nowSec) {
+          assets.delete(id);
+          removed++;
+        }
+      }
+      return { meta: { changes: removed } };
+    }
+
+    if (normalized.startsWith('DELETE FROM feedback_asset_chunks WHERE asset_id = ?1')) {
+      const existed = assetChunks.delete(String(params[0]));
+      return { meta: { changes: existed ? 1 : 0 } };
+    }
+
+    if (normalized.startsWith('DELETE FROM feedback_assets WHERE asset_id = ?1')) {
+      const existed = assets.delete(String(params[0]));
+      return { meta: { changes: existed ? 1 : 0 } };
+    }
+
+    throw new Error(`Unhandled mock D1 SQL: ${normalized}`);
+  }
+
+  return {
+    tables: { nonces, rateBuckets, assets, assetChunks },
+    prepare(sql) {
+      return {
+        bind(...params) {
+          return {
+            _sql: sql,
+            _params: params,
+            async run() {
+              return execStmt(sql, params);
+            },
+            async first() {
+              return execStmt(sql, params);
+            },
+            async all() {
+              return execStmt(sql, params);
+            },
+          };
+        },
+      };
+    },
+    async batch(stmts) {
+      const out = [];
+      for (const s of stmts) {
+        out.push(execStmt(s._sql, s._params));
+      }
+      return out;
+    },
+  };
+}
+
+async function solvePow(challenge, leadingZeros = 4) {
+  const prefix = '0'.repeat(leadingZeros);
+  for (let i = 0; i < 500000; i++) {
+    const nonce = String(i);
+    const hex = await sha256HexUtf8(`${challenge}:${nonce}`);
+    if (hex.startsWith(prefix)) {
+      return nonce;
+    }
+  }
+  throw new Error('Failed to solve PoW in test');
+}
+
+const VALID_1X1_PNG_DATA_URI =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+8r8AAAAASUVORK5CYII=';
+const VALID_1X1_JPG_DATA_URI =
+  'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
+const VALID_1X1_WEBP_DATA_URI =
+  'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+
+test('0002_feedback_relay.sql migration strictly forbids IP, device-id, and user-agent columns', () => {
+  const sql = fs.readFileSync(
+    path.join(__dirname, '..', 'migrations', '0002_feedback_relay.sql'),
+    'utf8'
+  );
+  assert.ok(sql.includes('feedback_pow_nonces'));
+  assert.ok(sql.includes('feedback_rate_buckets'));
+  assert.ok(sql.includes('feedback_assets'));
+  assert.ok(sql.includes('feedback_asset_chunks'));
+  assert.equal(/\bip_addr|\bclient_ip\b|\bremote_ip\b|\bdevice_id\b|\buser_agent\b/i.test(sql), false);
+});
+
+test('POST /v1/feedback enforces token preflight, PoW difficulty/skew/replay, and global zero-IP rate limits', async () => {
+  const db = createFeedbackMockD1();
+  const pending = [];
+  const ctx = { waitUntil(p) { pending.push(p); } };
+
+  // 1. Missing token -> 503 relay_not_configured
+  const noTokenResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/feedback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'bug', title: 'test' }),
+    }),
+    { STATS_DB: db },
+    ctx
+  );
+  assert.equal(noTokenResp.status, 503);
+  assert.deepEqual(await noTokenResp.json(), { ok: false, error: 'relay_not_configured' });
+
+  // 2. Invalid PoW (wrong nonce / expired challenge beyond +-900s) -> 400 invalid_pow
+  const nowSec = Math.floor(Date.now() / 1000);
+  const badPowResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/feedback', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-tools3000-pow-challenge': `t3k-${nowSec}`,
+        'x-tools3000-pow-nonce': 'badnonce',
+      },
+      body: JSON.stringify({ type: 'bug', title: 'test' }),
+    }),
+    { STATS_DB: db, FEEDBACK_GITHUB_TOKEN: 'ghp_test_token_value' },
+    ctx
+  );
+  assert.equal(badPowResp.status, 400);
+  assert.deepEqual(await badPowResp.json(), { ok: false, error: 'invalid_pow' });
+
+  const staleCheck = await verifyFeedbackPow(`t3k-${nowSec - 1200}`, '0', nowSec);
+  assert.equal(staleCheck.ok, false);
+
+  // 3. Replay guard & expired nonce cleanup
+  db.tables.nonces.set('expired_dummy_hash', nowSec - 60);
+  const challenge1 = `t3k-${nowSec}`;
+  const nonce1 = await solvePow(challenge1, 4);
+
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      number: 101,
+      html_url: 'https://github.com/yuan278501381/Tools3000/issues/101',
+    }), { status: 201, headers: { 'content-type': 'application/json' } });
+
+    const okResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/feedback', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-tools3000-pow-challenge': challenge1,
+          'x-tools3000-pow-nonce': nonce1,
+        },
+        body: JSON.stringify({ type: 'feature', title: 'Add dark mode toggle', description: 'Please add it.' }),
+      }),
+      { STATS_DB: db, FEEDBACK_GITHUB_TOKEN: 'ghp_test_token_value' },
+      ctx
+    );
+    assert.equal(okResp.status, 201);
+    assert.equal(db.tables.nonces.has('expired_dummy_hash'), false);
+
+    // Replaying exact same challenge + nonce -> 400 pow_replayed
+    const replayResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/feedback', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-tools3000-pow-challenge': challenge1,
+          'x-tools3000-pow-nonce': nonce1,
+        },
+        body: JSON.stringify({ type: 'feature', title: 'Add dark mode toggle', description: 'Please add it.' }),
+      }),
+      { STATS_DB: db, FEEDBACK_GITHUB_TOKEN: 'ghp_test_token_value' },
+      ctx
+    );
+    assert.equal(replayResp.status, 400);
+    assert.deepEqual(await replayResp.json(), { ok: false, error: 'pow_replayed' });
+
+    // 4. Global hourly rate limit (30/hour) -> 429 rate_limited
+    const nowUtc = new Date();
+    const y = nowUtc.getUTCFullYear();
+    const m = String(nowUtc.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(nowUtc.getUTCDate()).padStart(2, '0');
+    const h = String(nowUtc.getUTCHours()).padStart(2, '0');
+    db.tables.rateBuckets.set(`hour:${y}-${m}-${d}-${h}`, { count: 30, updated_at: nowSec });
+
+    const challenge2 = `t3k-${nowSec + 1}`;
+    const nonce2 = await solvePow(challenge2, 4);
+    const limitedResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/feedback', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-tools3000-pow-challenge': challenge2,
+          'x-tools3000-pow-nonce': nonce2,
+        },
+        body: JSON.stringify({ type: 'bug', title: 'Should be rate limited' }),
+      }),
+      { STATS_DB: db, FEEDBACK_GITHUB_TOKEN: 'ghp_test_token_value' },
+      ctx
+    );
+    assert.equal(limitedResp.status, 429);
+    assert.deepEqual(await limitedResp.json(), { ok: false, error: 'rate_limited' });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  await Promise.all(pending);
+});
+
+test('POST /v1/feedback validates image magic bytes, rejects forged payloads, and supports 512 KiB D1 chunked multi-screenshot asset round-trip to GitHub #265', async () => {
+  // 1. Magic byte unit checks
+  assert.equal(matchesImageMagicBytes('image/png', new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])), true);
+  assert.equal(matchesImageMagicBytes('image/jpeg', new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0])), true);
+  assert.equal(matchesImageMagicBytes('image/webp', new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])), true);
+  assert.equal(matchesImageMagicBytes('image/png', new TextEncoder().encode('<script>alert(1)</script>')), false);
+  assert.equal(matchesImageMagicBytes('image/png', new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0])), false);
+
+  // 2. Server-side fallback redaction
+  const redacted = redactFeedbackTextServerFallback(
+    'dir=C:\\Users\\Alice\\Desktop tok=Bearer secretTok123 gh=ghp_1234567890abcdefghij123456 key=sk-abcdefghijklmnopqrstuvwxyz1234'
+  );
+  assert.equal(redacted.includes('Alice'), false);
+  assert.equal(redacted.includes('secretTok123'), false);
+  assert.equal(redacted.includes('ghp_1234567890'), false);
+  assert.equal(redacted.includes('sk-abcdefgh'), false);
+
+  const db = createFeedbackMockD1();
+  const pending = [];
+  const ctx = { waitUntil(p) { pending.push(p); } };
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  // 3. Reject forged non-image disguised as data:image/png;base64,...
+  const fakePngB64 = Buffer.from('<html>not a png</html>').toString('base64');
+  const chBad = `t3k-${nowSec - 2}`;
+  const ncBad = await solvePow(chBad, 4);
+  const forgedResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/feedback', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-tools3000-pow-challenge': chBad,
+        'x-tools3000-pow-nonce': ncBad,
+      },
+      body: JSON.stringify({
+        type: 'bug',
+        title: 'Forged screenshot test',
+        screenshots: [{ name: 'evil.png', dataUri: `data:image/png;base64,${fakePngB64}` }],
+      }),
+    }),
+    { STATS_DB: db, FEEDBACK_GITHUB_TOKEN: 'ghp_real_test_token' },
+    ctx
+  );
+  assert.equal(forgedResp.status, 400);
+  assert.deepEqual(await forgedResp.json(), { ok: false, error: 'invalid_screenshot_magic' });
+
+  // 4. Full multi-screenshot submission including a large (> 512 KiB base64) PNG split across 2 D1 chunks + GitHub #265
+  const bigPngBytes = new Uint8Array(450 * 1024); // ~600 KiB base64 -> splits into 2 chunks at 512 KiB boundary
+  bigPngBytes.set([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], 0);
+  for (let i = 8; i < bigPngBytes.length; i++) {
+    bigPngBytes[i] = (i * 31) & 0xFF;
+  }
+  const bigPngB64 = Buffer.from(bigPngBytes).toString('base64');
+  assert.ok(bigPngB64.length > FEEDBACK_ASSET_CHUNK_CHARS);
+
+  // Oversized log to verify tail-preserving 62,000-char safe cap
+  const longLogLines = [];
+  for (let i = 0; i < 1500; i++) {
+    longLogLines.push(`[2026-12-16 12:00:00.${String(i % 1000).padStart(3, '0')}] [info] line_${i} path=C:\\Users\\Bob\\work token=ghp_1234567890123456789012345`);
+  }
+  longLogLines.push('[2026-12-16 12:01:00.000] [error] FINAL_HIGH_SIGNAL_TAIL_MARKER');
+
+  let capturedGhUrl = '';
+  let capturedGhHeaders = null;
+  let capturedGhBody = null;
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, init) => {
+      capturedGhUrl = String(url);
+      capturedGhHeaders = init?.headers || {};
+      capturedGhBody = JSON.parse(String(init?.body || '{}'));
+      return new Response(JSON.stringify({
+        number: 265,
+        html_url: 'https://github.com/yuan278501381/Tools3000/issues/265',
+      }), { status: 201, headers: { 'content-type': 'application/json' } });
+    };
+
+    const chOk = `t3k-${nowSec}`;
+    const ncOk = await solvePow(chOk, 4);
+    const submitResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/feedback', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-tools3000-pow-challenge': chOk,
+          'x-tools3000-pow-nonce': ncOk,
+        },
+        body: JSON.stringify({
+          type: 'bug',
+          title: 'Multi-monitor screenshot glitch',
+          description: 'Occurs on 150% DPI with C:\\Users\\SecretUser\\demo.png and Bearer mySecretTok99',
+          stepsToReproduce: '1. Press F1\n2. Drag across screens',
+          contact: 'user-handle-optional',
+          environment: { appVersion: '1.7.0', arch: 'x64' },
+          redactedMainLog: longLogLines.join('\n'),
+          screenshots: [
+            { name: 'big_capture.png', dataUri: `data:image/png;base64,${bigPngB64}` },
+            { name: 'small_webp.webp', dataUri: VALID_1X1_WEBP_DATA_URI },
+          ],
+        }),
+      }),
+      { STATS_DB: db, FEEDBACK_GITHUB_TOKEN: 'ghp_real_test_token' },
+      ctx
+    );
+
+    assert.equal(submitResp.status, 201);
+    const submitJson = await submitResp.json();
+    assert.deepEqual(submitJson, {
+      ok: true,
+      trackingId: '#265',
+      issueNumber: 265,
+      issueUrl: 'https://github.com/yuan278501381/Tools3000/issues/265',
+      attachedScreenshots: 2,
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  await Promise.all(pending);
+
+  // Verify GitHub Issues API request
+  assert.equal(capturedGhUrl, 'https://api.github.com/repos/yuan278501381/Tools3000/issues');
+  assert.equal(capturedGhHeaders['User-Agent'], 'Tools3000-Feedback-Relay/1.0');
+  assert.equal(capturedGhHeaders['Authorization'], 'Bearer ghp_real_test_token');
+  assert.equal(capturedGhHeaders['Accept'], 'application/vnd.github+json');
+  assert.deepEqual(capturedGhBody.labels, ['via-in-app', 'bug']);
+  assert.equal(capturedGhBody.title, '[Bug Report] Multi-monitor screenshot glitch');
+  assert.ok(capturedGhBody.body.length <= FEEDBACK_MAX_ISSUE_BODY_CHARS);
+  assert.equal(capturedGhBody.body.includes('SecretUser'), false);
+  assert.equal(capturedGhBody.body.includes('mySecretTok99'), false);
+  assert.equal(capturedGhBody.body.includes('ghp_1234567890'), false);
+  assert.ok(capturedGhBody.body.includes('FINAL_HIGH_SIGNAL_TAIL_MARKER'));
+  assert.ok(capturedGhBody.body.includes('脱敏运行日志（自动裁剪高信噪比尾部）'));
+  assert.equal(/\p{Extended_Pictographic}/u.test(capturedGhBody.body), false);
+
+  // Extract hosted asset URLs embedded in Issue body & verify GET /v1/feedback/asset/:id round-trip
+  const assetMatches = [...capturedGhBody.body.matchAll(/https:\/\/api\.tools3000\.org\/v1\/feedback\/asset\/([a-f0-9]{32})/g)];
+  assert.equal(assetMatches.length, 2);
+
+  const bigAssetId = assetMatches[0][1];
+  const webpAssetId = assetMatches[1][1];
+  assert.equal(db.tables.assets.get(bigAssetId).chunk_count, 2);
+  assert.equal(db.tables.assetChunks.get(bigAssetId).size, 2);
+
+  const getBigResp = await worker.fetch(
+    new Request(`https://api.tools3000.org/v1/feedback/asset/${bigAssetId}`),
+    { STATS_DB: db },
+    ctx
+  );
+  assert.equal(getBigResp.status, 200);
+  assert.equal(getBigResp.headers.get('content-type'), 'image/png');
+  assert.equal(getBigResp.headers.get('cache-control'), 'public, max-age=86400, immutable');
+  assert.equal(getBigResp.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(getBigResp.headers.get('content-security-policy'), "default-src 'none'");
+  const restoredBig = new Uint8Array(await getBigResp.arrayBuffer());
+  assert.deepEqual(restoredBig, bigPngBytes);
+
+  const getWebpResp = await worker.fetch(
+    new Request(`https://api.tools3000.org/v1/feedback/asset/${webpAssetId}`),
+    { STATS_DB: db },
+    ctx
+  );
+  assert.equal(getWebpResp.status, 200);
+  assert.equal(getWebpResp.headers.get('content-type'), 'image/webp');
+
+  // Invalid asset id format & expired asset -> 404
+  const badIdResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/feedback/asset/not-a-valid-hex-id'),
+    { STATS_DB: db },
+    ctx
+  );
+  assert.equal(badIdResp.status, 404);
+
+  db.tables.assets.get(webpAssetId).expires_at = nowSec - 10;
+  const expiredResp = await worker.fetch(
+    new Request(`https://api.tools3000.org/v1/feedback/asset/${webpAssetId}`),
+    { STATS_DB: db },
+    ctx
+  );
+  assert.equal(expiredResp.status, 404);
+
+  // Also ensure 1x1 JPEG constant passes magic validation in helper sanity check
+  const jpgB64 = VALID_1X1_JPG_DATA_URI.split(',')[1];
+  assert.equal(matchesImageMagicBytes('image/jpeg', new Uint8Array(Buffer.from(jpgB64, 'base64'))), true);
+  assert.equal(matchesImageMagicBytes('image/png', new Uint8Array(Buffer.from(VALID_1X1_PNG_DATA_URI.split(',')[1], 'base64'))), true);
 });

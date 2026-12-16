@@ -2329,6 +2329,26 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 屏幕手势录制已取消: reason={}",
             "[{}] Screen gesture recording cancelled: reason={}"
         }},
+        {"Lua 脚本引擎初始化成功 (t3k.* API 已注入并启用细粒度沙箱权限防御)", {
+            "[{}] Lua 脚本引擎初始化成功 (t3k.* API 已注入并启用细粒度沙箱权限防御)",
+            "[{}] Lua script engine initialized (t3k.* API injected with fine-grained sandbox permission guard)"
+        }},
+        {"[RemoteMaster] 检测到前台远控窗口处于非当前虚拟桌面或 DWM 隐藏态 (hwnd=0x{:X}, proc={})，已阻断焦点穿透并释放本机热键", {
+            "[{}] [RemoteMaster] 检测到前台远控窗口处于非当前虚拟桌面或 DWM 隐藏态 (hwnd=0x{:X}, proc={})，已阻断焦点穿透并释放本机热键",
+            "[{}] [RemoteMaster] Foreground remote window is off current virtual desktop or DWM-cloaked (hwnd=0x{:X}, proc={}), blocked focus leak and released local hotkeys"
+        }},
+        {"[RemoteMaster] 忽略非当前虚拟桌面或 DWM 隐藏态远控窗口的前台事件 (hwnd=0x{:X}, proc={})，保持本机热键与输入法不受影响", {
+            "[{}] [RemoteMaster] 忽略非当前虚拟桌面或 DWM 隐藏态远控窗口的前台事件 (hwnd=0x{:X}, proc={})，保持本机热键与输入法不受影响",
+            "[{}] [RemoteMaster] Ignored foreground event from off-desktop or DWM-cloaked remote window (hwnd=0x{:X}, proc={}), keeping local hotkeys and IME intact"
+        }},
+        {"OcrEngine: 自定义多模态 OCR 配置不完整 (reason={}, fallbackLocal={})", {
+            "[{}] OcrEngine: 自定义多模态 OCR 配置不完整 (reason={}, fallbackLocal={})",
+            "[{}] OcrEngine: Custom VLM OCR config incomplete (reason={}, fallbackLocal={})"
+        }},
+        {"OcrEngine: 自定义多模态 OCR 识别失败 (model={}, error={}, fallbackLocal={})", {
+            "[{}] OcrEngine: 自定义多模态 OCR 识别失败 (model={}, error={}, fallbackLocal={})",
+            "[{}] OcrEngine: Custom VLM OCR recognition failed (model={}, error={}, fallbackLocal={})"
+        }},
     };
     return catalog;
 }

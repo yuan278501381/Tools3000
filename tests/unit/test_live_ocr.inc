@@ -4719,3 +4719,172 @@ TEST(OcrModelGuidePolicyTest, OffersUpgradeOnWindowsFallbackAndAutoRerunsWhenRea
     EXPECT_EQ(OcrModelGuidePolicy::clampDownloadProgressPercent(47), 47);
     EXPECT_EQ(OcrModelGuidePolicy::clampDownloadProgressPercent(180), 100);
 }
+
+TEST(CustomVlmOcrIssue261Test, ParsesStructuredBboxesStripsMarkdownFencesAndGracefullyDegradesPlainText) {
+    using namespace tools3000::core::translate;
+    using namespace tools3000::ocr;
+
+    // 1. 标准 JSON + Markdown 围栏 + <think> 推理块剥离 + 0..1000 归一化坐标精确映射至原图像素 (1000x500)
+    const std::string fencedResponse =
+        "<think>analyzing layout...</think>\n"
+        "```json\n"
+        "{\n"
+        "  \"lines\": [\n"
+        "    {\"text\": \"Hello World\", \"bbox\": [100, 200, 600, 300]},\n"
+        "    {\"text\": \"测试第二行\", \"bbox\": [50, 400, 950, 500]},\n"
+        "    {\"text\": \"越界坐标仍保文本\", \"bbox\": [-20, 10, 1500, 200]}\n"
+        "  ]\n"
+        "}\n"
+        "```";
+    const auto parsed = VlmVisionOcr::parseStructuredRegionsResponse(fencedResponse, 1000, 500);
+    ASSERT_TRUE(parsed.success);
+    EXPECT_TRUE(parsed.hasBboxes);
+    ASSERT_EQ(parsed.lines.size(), 3u);
+
+    EXPECT_EQ(parsed.lines[0].text, "Hello World");
+    EXPECT_TRUE(parsed.lines[0].hasBbox);
+    EXPECT_EQ(parsed.lines[0].x1, 100);
+    EXPECT_EQ(parsed.lines[0].y1, 100);
+    EXPECT_EQ(parsed.lines[0].x2, 600);
+    EXPECT_EQ(parsed.lines[0].y2, 150);
+
+    EXPECT_EQ(parsed.lines[1].text, "测试第二行");
+    EXPECT_TRUE(parsed.lines[1].hasBbox);
+    EXPECT_EQ(parsed.lines[1].x1, 50);
+    EXPECT_EQ(parsed.lines[1].y1, 200);
+    EXPECT_EQ(parsed.lines[1].x2, 950);
+    EXPECT_EQ(parsed.lines[1].y2, 250);
+
+    // 越界坐标自动忽略无效 bbox 但保留文本内容不丢失
+    EXPECT_EQ(parsed.lines[2].text, "越界坐标仍保文本");
+    EXPECT_FALSE(parsed.lines[2].hasBbox);
+
+    const auto ocrLines = OcrEngine::buildOcrResultsFromVlmRegions(parsed, 1000, 500);
+    ASSERT_EQ(ocrLines.size(), 3u);
+    EXPECT_EQ(ocrLines[0].box, cv::Rect(100, 100, 500, 50));
+    EXPECT_EQ(ocrLines[0].charBoxes.size(), OcrEngine::countUtf8Codepoints("Hello World"));
+    EXPECT_EQ(ocrLines[1].box, cv::Rect(50, 200, 900, 50));
+    EXPECT_GT(ocrLines[2].box.width, 0);
+    EXPECT_GT(ocrLines[2].box.height, 0);
+
+    // 2. 无坐标纯文本优雅降级（模型未按 JSON 返回坐标时不报错不丢内容）
+    const std::string plainTextResponse = "Line One Plain Text\n第二行无坐标文本\n\nThird Line";
+    const auto degraded = VlmVisionOcr::parseStructuredRegionsResponse(plainTextResponse, 800, 400);
+    ASSERT_TRUE(degraded.success);
+    EXPECT_FALSE(degraded.hasBboxes);
+    ASSERT_EQ(degraded.lines.size(), 3u);
+    EXPECT_EQ(degraded.lines[0].text, "Line One Plain Text");
+    EXPECT_EQ(degraded.lines[1].text, "第二行无坐标文本");
+    EXPECT_EQ(degraded.lines[2].text, "Third Line");
+
+    const auto degradedOcr = OcrEngine::buildOcrResultsFromVlmRegions(degraded, 800, 400);
+    ASSERT_EQ(degradedOcr.size(), 3u);
+    EXPECT_LT(degradedOcr[0].box.y, degradedOcr[1].box.y);
+    EXPECT_LT(degradedOcr[1].box.y, degradedOcr[2].box.y);
+    EXPECT_EQ(degradedOcr[1].charBoxes.size(), OcrEngine::countUtf8Codepoints("第二行无坐标文本"));
+
+    // 3. 空结果合法 JSON 正常解析不报错
+    const auto emptyJson = VlmVisionOcr::parseStructuredRegionsResponse("{\"lines\":[]}", 640, 480);
+    EXPECT_TRUE(emptyJson.success);
+    EXPECT_TRUE(emptyJson.lines.empty());
+}
+
+TEST(CustomVlmOcrIssue261Test, PriorityRoutingDpapiPersistenceAndFallbackToLocalOcr) {
+    using namespace tools3000::core::translate;
+    using namespace tools3000::ocr;
+
+    auto& engine = OcrEngine::instance();
+    const auto tmpCfgDir = std::filesystem::temp_directory_path() / L"tools3000_custom_vlm_ocr_issue261_cfg";
+    std::error_code cfgEc;
+    std::filesystem::remove_all(tmpCfgDir, cfgEc);
+    std::filesystem::create_directories(tmpCfgDir, cfgEc);
+    ASSERT_TRUE(tools3000::core::ConfigManager::instance().initialize(tmpCfgDir));
+
+    const auto prevCfg = OcrEngine::loadCustomVlmConfig(/*resolveSharedCreds=*/false);
+    struct ScopedRestoreCustomVlm {
+        OcrEngine& eng;
+        CustomVlmConfig saved;
+        std::filesystem::path dir;
+        ~ScopedRestoreCustomVlm() {
+            eng.setCustomVlmInvokerForTesting(nullptr);
+            (void)OcrEngine::saveCustomVlmConfig(saved, /*updateApiKey=*/true, /*clearApiKey=*/saved.apiKey.empty());
+            eng.clearCache();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } restoreGuard{engine, prevCfg, tmpCfgDir};
+
+    // 1. DPAPI 加密持久化校验：明文 /ocr/customVlmApiKey 为空，密文 /ocr/customVlmApiKeyEnc 非空且无明文泄漏
+    CustomVlmConfig cfg{};
+    cfg.enabled = true;
+    cfg.baseUrl = "https://api.example-vlm.test/v1";
+    cfg.apiKey = "sk-custom-vlm-secret-261";
+    cfg.model = "my-arbitrary-vision-model-v2";
+    cfg.fallbackLocal = true;
+    cfg.reuseTranslateCreds = false;
+    ASSERT_TRUE(OcrEngine::saveCustomVlmConfig(cfg, /*updateApiKey=*/true));
+
+    auto& cm = tools3000::core::ConfigManager::instance();
+    EXPECT_TRUE(cm.get<std::string>("/ocr/customVlmApiKey", "").empty());
+    const std::string encStored = cm.get<std::string>("/ocr/customVlmApiKeyEnc", "");
+    EXPECT_FALSE(encStored.empty());
+    EXPECT_EQ(encStored.find("sk-custom-vlm-secret-261"), std::string::npos);
+
+    const auto reloaded = OcrEngine::loadCustomVlmConfig(/*resolveSharedCreds=*/false);
+    EXPECT_TRUE(reloaded.enabled);
+    EXPECT_EQ(reloaded.baseUrl, cfg.baseUrl);
+    EXPECT_EQ(reloaded.apiKey, cfg.apiKey);
+    EXPECT_EQ(reloaded.model, cfg.model);
+    EXPECT_TRUE(reloaded.fallbackLocal);
+
+    // 构造清晰测试图（供本地回退 OCR 也能真实识别）
+    cv::Mat sampleImg(180, 560, CV_8UC3, cv::Scalar(255, 255, 255));
+    cv::putText(sampleImg, "Hello OCR 261", cv::Point(36, 112),
+                cv::FONT_HERSHEY_SIMPLEX, 1.8, cv::Scalar(15, 15, 15), 3, cv::LINE_AA);
+
+    // 2. 自定义多模态成功路径：优先走 custom_vlm 且精确还原原图包围盒
+    engine.setCustomVlmInvokerForTesting([](const cv::Mat& img, const CustomVlmConfig& c) {
+        const std::string mockJson =
+            "```json\n{\"lines\":[{\"text\":\"Custom VLM Line 261\",\"bbox\":[100,250,800,750]}]}\n```";
+        auto r = VlmVisionOcr::parseStructuredRegionsResponse(mockJson, img.cols, img.rows);
+        r.modelUsed = c.model;
+        r.elapsedMs = 42;
+        return r;
+    });
+    const auto vlmPage = engine.extractPage(sampleImg);
+    EXPECT_TRUE(vlmPage.usedCustomVlm);
+    EXPECT_TRUE(vlmPage.customVlmAttempted);
+    EXPECT_TRUE(vlmPage.customVlmHasBboxes);
+    EXPECT_EQ(vlmPage.activeEngine, "custom_vlm");
+    EXPECT_TRUE(vlmPage.fallbackReason.empty());
+    ASSERT_EQ(vlmPage.lines.size(), 1u);
+    EXPECT_EQ(vlmPage.lines[0].text, "Custom VLM Line 261");
+    EXPECT_EQ(vlmPage.lines[0].box.x, 56);
+    EXPECT_EQ(vlmPage.lines[0].box.y, 45);
+
+    // 3. 自定义多模态通道失败且启用 fallbackLocal=true：自动回退本地 OCR 并返回清晰 fallbackReason
+    engine.setCustomVlmInvokerForTesting([](const cv::Mat&, const CustomVlmConfig& c) {
+        VlmStructuredOcrResult fail{};
+        fail.success = false;
+        fail.modelUsed = c.model;
+        fail.errorCode = "network";
+        fail.errorDetail = "simulated_timeout";
+        return fail;
+    });
+    engine.clearCache();
+    const auto fallbackPage = engine.extractPage(sampleImg);
+    EXPECT_TRUE(fallbackPage.customVlmAttempted);
+    EXPECT_FALSE(fallbackPage.usedCustomVlm);
+    EXPECT_NE(fallbackPage.activeEngine, "custom_vlm");
+    EXPECT_NE(fallbackPage.fallbackReason.find("network"), std::string::npos);
+
+    // 4. 关闭本地回退 (fallbackLocal=false) 时，自定义失败保持 custom_vlm 状态并返回明确错误原因不卡死
+    cfg.fallbackLocal = false;
+    ASSERT_TRUE(OcrEngine::saveCustomVlmConfig(cfg, /*updateApiKey=*/false));
+    const auto noFallbackPage = engine.extractPage(sampleImg);
+    EXPECT_TRUE(noFallbackPage.customVlmAttempted);
+    EXPECT_FALSE(noFallbackPage.usedCustomVlm);
+    EXPECT_EQ(noFallbackPage.activeEngine, "custom_vlm");
+    EXPECT_TRUE(noFallbackPage.lines.empty());
+    EXPECT_NE(noFallbackPage.fallbackReason.find("network"), std::string::npos);
+}

@@ -904,7 +904,7 @@ void MarkupEngine::removeElement(uint32_t id) {
 
     pushUndoSnapshot();
     m_elements.erase(std::remove_if(m_elements.begin(), m_elements.end(),
-        [id](const std::unique_ptr<MarkupElement>& e) { return e && e->id == id; }),
+        [id](const std::unique_ptr<MarkupElement>& e) { return !e || e->id == id; }),
         m_elements.end());
     m_filterRoiCache.erase(id);
     m_underlayCache.release();
@@ -916,6 +916,7 @@ void MarkupEngine::removeElement(uint32_t id) {
 HitResult MarkupEngine::getElementAtEx(cv::Point pt, int padding, float handleScale) const {
     // 倒序查找，优先命中上层元素
     for (auto it = m_elements.rbegin(); it != m_elements.rend(); ++it) {
+        if (!*it) continue;
         HitArea area = (*it)->hitTestEx(pt, padding, handleScale);
         if (area != HitArea::None) {
             return { it->get(), area };
@@ -926,6 +927,7 @@ HitResult MarkupEngine::getElementAtEx(cv::Point pt, int padding, float handleSc
 
 MarkupElement* MarkupEngine::getElementById(uint32_t id) const {
     for (const auto& elem : m_elements) {
+        if (!elem) continue;
         if (elem->id == id) return elem.get();
     }
     return nullptr;
@@ -1201,7 +1203,9 @@ MarkupElement* MarkupEngine::drawNumberMark(cv::Point position, MarkupColor colo
     elem->numberShape = shape;
     elem->numberFormat = format;
     MarkupElement* added = addElement(std::move(elem));
-    m_nextNumbers[slot] = assigned + 1;
+    if (added) {
+        m_nextNumbers[slot] = assigned + 1;
+    }
     return added;
 }
 
@@ -1299,23 +1303,20 @@ bool MarkupEngine::eraseAtPoint(cv::Point2f pt, float radius, bool recordUndo) {
         return false;
     };
 
-    bool anyChanged = false;
-    MarkupSnapshot beforeSnap;
-    const bool capturedBefore = recordUndo;
-    if (recordUndo) {
-        // 必须在任何 std::move(elemPtr) 掏空 m_elements 之前捕获完整事前快照，
-        // 否则局部擦除命中靠后图元时 Undo 会丢失前序所有图元！
-        beforeSnap = captureSnapshot();
-    }
+    // 阶段 1（强异常安全只读探测）：绝不提前 std::move(m_elements[i])，
+    // 仅收集发生实质擦除/劈断的索引与替换分片。若全程未命中任何图元，
+    // m_elements 保持 100% 原样且零堆分配、零快照拷贝，根治提前 return 留空壳 nullptr 崩溃。
+    struct EraseReplacement {
+        size_t index = 0;
+        std::vector<std::unique_ptr<MarkupElement>> pieces;
+    };
+    std::vector<EraseReplacement> replacements;
 
-    std::vector<std::unique_ptr<MarkupElement>> rebuilt;
-    rebuilt.reserve(m_elements.size() + 4);
-
-    for (auto& elemPtr : m_elements) {
+    for (size_t idx = 0; idx < m_elements.size(); ++idx) {
+        const auto& elemPtr = m_elements[idx];
         if (!elemPtr) continue;
         const MarkupElement& src = *elemPtr;
         if (!isErasableFreehand(src)) {
-            rebuilt.push_back(std::move(elemPtr));
             continue;
         }
 
@@ -1338,7 +1339,6 @@ bool MarkupEngine::eraseAtPoint(cv::Point2f pt, float radius, bool recordUndo) {
             pt.x > static_cast<float>(maxX) + margin ||
             pt.y < static_cast<float>(minY) - margin ||
             pt.y > static_cast<float>(maxY) + margin) {
-            rebuilt.push_back(std::move(elemPtr));
             continue;
         }
 
@@ -1347,10 +1347,8 @@ bool MarkupEngine::eraseAtPoint(cv::Point2f pt, float radius, bool recordUndo) {
             const float dx = static_cast<float>(src.penPoints[0].x) - pt.x;
             const float dy = static_cast<float>(src.penPoints[0].y) - pt.y;
             if (dx * dx + dy * dy <= effRadiusSq) {
-                anyChanged = true;
-                // 擦除整点，不加入 rebuilt
-            } else {
-                rebuilt.push_back(std::move(elemPtr));
+                // 擦除整点：替换为空分片集合
+                replacements.push_back({idx, {}});
             }
             continue;
         }
@@ -1389,7 +1387,6 @@ bool MarkupEngine::eraseAtPoint(cv::Point2f pt, float radius, bool recordUndo) {
         }
 
         if (!anySegmentNear) {
-            rebuilt.push_back(std::move(elemPtr));
             continue;
         }
 
@@ -1415,12 +1412,12 @@ bool MarkupEngine::eraseAtPoint(cv::Point2f pt, float radius, bool recordUndo) {
         }
 
         if (!erasedAnyPoint) {
-            rebuilt.push_back(std::move(elemPtr));
             continue;
         }
 
-        anyChanged = true;
-
+        EraseReplacement rep;
+        rep.index = idx;
+        rep.pieces.reserve(segments.size());
         bool reusedOriginalId = false;
         for (auto& seg : segments) {
             auto piece = std::make_unique<MarkupElement>(src);
@@ -1438,12 +1435,42 @@ bool MarkupEngine::eraseAtPoint(cv::Point2f pt, float radius, bool recordUndo) {
                 piece->startPt = piece->penPoints.front();
                 piece->endPt = piece->penPoints.back();
             }
-            rebuilt.push_back(std::move(piece));
+            rep.pieces.push_back(std::move(piece));
         }
+        replacements.push_back(std::move(rep));
     }
 
-    if (!anyChanged) {
+    if (replacements.empty()) {
         return false;
+    }
+
+    // 阶段 2（原子提交）：先在 m_elements 仍 100% 完整时捕获事前快照，
+    // 再预留完整容量并按原顺序无损归并，杜绝任何 nullptr 残留在 m_elements 中。
+    MarkupSnapshot beforeSnap;
+    if (recordUndo) {
+        beforeSnap = captureSnapshot();
+    }
+
+    size_t finalSize = m_elements.size();
+    for (const auto& rep : replacements) {
+        finalSize = finalSize - 1 + rep.pieces.size();
+    }
+
+    std::vector<std::unique_ptr<MarkupElement>> rebuilt;
+    rebuilt.reserve(finalSize);
+
+    size_t repCursor = 0;
+    for (size_t idx = 0; idx < m_elements.size(); ++idx) {
+        if (repCursor < replacements.size() && replacements[repCursor].index == idx) {
+            for (auto& piece : replacements[repCursor].pieces) {
+                if (piece) {
+                    rebuilt.push_back(std::move(piece));
+                }
+            }
+            ++repCursor;
+        } else if (m_elements[idx]) {
+            rebuilt.push_back(std::move(m_elements[idx]));
+        }
     }
 
     m_elements = std::move(rebuilt);
@@ -1452,7 +1479,7 @@ bool MarkupEngine::eraseAtPoint(cv::Point2f pt, float radius, bool recordUndo) {
     m_underlayElements.clear();
     m_underlayBaseRev = 0;
 
-    if (recordUndo && capturedBefore) {
+    if (recordUndo) {
         commitUndoSnapshot(std::move(beforeSnap));
     }
     return true;
@@ -2141,6 +2168,7 @@ void MarkupEngine::renderAll(cv::Mat& canvas, bool includeActiveHandles) const {
 }
 
 void MarkupEngine::renderElement(cv::Mat& canvas, const MarkupElement& element, bool includeActiveHandles) const {
+    if (canvas.empty()) return;
     if (const auto* handler = MarkupToolRegistry::instance().getHandler(element.tool)) {
         if (element.tool == MarkupTool::Text && !element.hasCustomTextWidth && canvas.cols > 0) {
             const float maxW = CaptureTextEditor::computeAvailableBoxWidth(

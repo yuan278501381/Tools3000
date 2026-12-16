@@ -2222,21 +2222,8 @@ impl TrayMenuView {
         let wide_items: Vec<TrayModuleSpec> =
             TRAY_MODULES.iter().copied().filter(|m| m.wide).collect();
 
-        // 精致下凹 Bento 托盘槽 + 随 5 档材质呼吸的微晶瓷片胶囊（半透态柔化底槽释放 DWM 玻璃层次，实体/暖纸态温润利落）
-        let well_bg = if pal.translucent_active {
-            if pal.dark {
-                hsla(0.0, 0.0, 0.0, 0.22)
-            } else {
-                hex_alpha(0x18181B, 0x07)
-            }
-        } else if pal.dark {
-            hsla(0.0, 0.0, 0.0, 0.34)
-        } else {
-            match pal.material {
-                SurfaceMaterial::Warm => hex_alpha(0x292524, 0x0C),
-                _ => hex_alpha(0x18181B, 0x0A),
-            }
-        };
+        // 精致下凹 Bento 托盘槽 + 随材质呼吸的微晶瓷片胶囊（直接消费 GpuiPalette 语义令牌，零材质枚举硬编码）
+        let well_bg = pal.tray_well_bg;
         let well_border = if pal.dark {
             hsla(0.0, 0.0, 1.0, 0.065)
         } else {
@@ -2320,13 +2307,7 @@ impl TrayMenuView {
                         el.bg(gpui_kit::transparent_black())
                             .border_1()
                             .border_color(gpui_kit::transparent_black())
-                            .hover(move |s| {
-                                s.bg(if pal.dark {
-                                    hsla(0.0, 0.0, 1.0, 0.05)
-                                } else {
-                                    hex_alpha(0xFFFFFF, 0xA6)
-                                })
-                            })
+                            .hover(move |s| s.bg(pal.tray_row_hover_bg))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_module(spec_copy, cx);
@@ -2420,13 +2401,7 @@ impl TrayMenuView {
                             el.bg(gpui_kit::transparent_black())
                                 .border_1()
                                 .border_color(gpui_kit::transparent_black())
-                                .hover(move |s| {
-                                    s.bg(if pal.dark {
-                                        hsla(0.0, 0.0, 1.0, 0.05)
-                                    } else {
-                                        hex_alpha(0xFFFFFF, 0xA6)
-                                    })
-                                })
+                                .hover(move |s| s.bg(pal.tray_row_hover_bg))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if spec_copy.id == "remote_boost" {
@@ -2568,30 +2543,13 @@ impl TrayMenuView {
             editable_catalog.iter().take(4).map(|g| g.color_hex).collect()
         };
 
-        let well_bg = if pal.dark {
-            hsla(0.0, 0.0, 0.0, 0.34)
-        } else {
-            match pal.material {
-                SurfaceMaterial::Warm => hex_alpha(0x292524, 0x0C),
-                _ => hex_alpha(0x18181B, 0x0A),
-            }
-        };
+        let well_bg = pal.tray_pill_bg;
         let well_bd = if pal.dark {
             hsla(0.0, 0.0, 1.0, 0.065)
         } else {
             hex_alpha(0x18181B, 0x10)
         };
-        let tile_bg = if pal.dark {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0x282420)),
-                _ => Hsla::from(rgb(0x1E222D)),
-            }
-        } else {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0xFFFDF9)),
-                _ => Hsla::from(rgb(0xFFFFFF)),
-            }
-        };
+        let tile_bg = pal.tray_pill_surface;
         let tile_bd = if pal.dark {
             hsla(0.0, 0.0, 1.0, 0.095)
         } else {

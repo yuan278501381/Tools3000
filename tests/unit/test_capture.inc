@@ -10684,7 +10684,8 @@ TEST(CaptureHudPaletteTest, CleanPorcelainStudioAndGraphiteSlatePaletteContract)
         EXPECT_GE(bg.a, 0.95f);
     }
 
-    // 2. 强断言：外围只读穿透 HUD（ShortcutHintOverlay 与像素放大镜信息舱）采用高对比曜石纯黑底舱 + 100% 纯白高亮实心键帽
+    // 2. 强断言：外围只读穿透 HUD（ShortcutHintOverlay 与像素放大镜信息舱）采用 Obsidian Ink 高级曜石纯黑底舱
+    //    ShortcutHintOverlay：#0B0D11 深黑底 + #1E222A 深炭黑微凸键帽 + #FFFFFF 亮白键字 + #F8FAFC 高级纯白说明字
     for (const auto& obsBg : {
              CaptureHudPalette::kShortcutPanelBg,
              CaptureHudPalette::kLoupeInfoBg }) {
@@ -10693,11 +10694,17 @@ TEST(CaptureHudPaletteTest, CleanPorcelainStudioAndGraphiteSlatePaletteContract)
         EXPECT_LE(obsBg.b, 0.10f);
         EXPECT_GE(obsBg.a, 0.85f);
     }
-    EXPECT_GE(CaptureHudPalette::kShortcutKeyBg.r, 0.98f);
-    EXPECT_GE(CaptureHudPalette::kShortcutKeyBg.g, 0.98f);
-    EXPECT_GE(CaptureHudPalette::kShortcutKeyBg.b, 0.98f);
-    EXPECT_GE(CaptureHudPalette::kShortcutKeyBg.a, 0.95f);
-    EXPECT_LE(CaptureHudPalette::kShortcutKeyText.r, 0.12f);
+    EXPECT_LE(CaptureHudPalette::kShortcutKeyBg.r, 0.16f);
+    EXPECT_LE(CaptureHudPalette::kShortcutKeyBg.g, 0.18f);
+    EXPECT_LE(CaptureHudPalette::kShortcutKeyBg.b, 0.22f);
+    EXPECT_GE(CaptureHudPalette::kShortcutKeyBg.a, 0.94f);
+    EXPECT_GE(CaptureHudPalette::kShortcutKeyText.r, 0.98f);
+    EXPECT_GE(CaptureHudPalette::kShortcutKeyText.g, 0.98f);
+    EXPECT_GE(CaptureHudPalette::kShortcutKeyText.b, 0.98f);
+    EXPECT_GE(CaptureHudPalette::kShortcutKeyBorder.r, 0.98f);
+    EXPECT_GE(CaptureHudPalette::kShortcutKeyBorder.a, 0.18f);
+    EXPECT_GE(CaptureHudPalette::kShortcutPanelBorder.r, 0.98f);
+    EXPECT_GE(CaptureHudPalette::kShortcutPanelBorder.a, 0.12f);
     EXPECT_GE(CaptureHudPalette::kShortcutLabelText.r, 0.95f);
     EXPECT_GE(CaptureHudPalette::kLoupeKeycapBg.r, 0.98f);
     EXPECT_LE(CaptureHudPalette::kLoupeKeycapText.r, 0.12f);
@@ -10713,8 +10720,8 @@ TEST(CaptureHudPaletteTest, CleanPorcelainStudioAndGraphiteSlatePaletteContract)
 
     // 4. WCAG AAA 光学对比度校验：
     //    - 雪瓷白底板上的深曜石黑主文字 >= 14.0:1，徽章文字 >= 10.0:1
-    //    - 纯白实心键帽上的深曜石黑键帽字 >= 14.0:1
-    //    - 曜石纯黑底舱上的纯白说明文字与色值文字 >= 14.0:1
+    //    - 深炭黑实体键帽上的亮白粗体键字 >= 14.0:1
+    //    - 曜石纯黑底舱上的高级纯白说明文字与色值文字 >= 14.0:1
     const double lumPorcelainBg = calcLum(CaptureHudPalette::kSizeHudBg);
     const double lumPrimary = calcLum(primary);
     const double lumChip = calcLum(chip);
@@ -10723,7 +10730,7 @@ TEST(CaptureHudPaletteTest, CleanPorcelainStudioAndGraphiteSlatePaletteContract)
 
     const double lumKeycapBg = calcLum(CaptureHudPalette::kShortcutKeyBg);
     const double lumKeycapText = calcLum(CaptureHudPalette::kShortcutKeyText);
-    EXPECT_GE((lumKeycapBg + 0.05) / (lumKeycapText + 0.05), 14.0);
+    EXPECT_GE((lumKeycapText + 0.05) / (lumKeycapBg + 0.05), 14.0);
 
     const double lumHintObsidianBg = calcLum(CaptureHudPalette::kShortcutPanelBg);
     const double lumHintLabelText = calcLum(CaptureHudPalette::kShortcutLabelText);
@@ -10733,20 +10740,32 @@ TEST(CaptureHudPaletteTest, CleanPorcelainStudioAndGraphiteSlatePaletteContract)
     const double lumLoupeText = calcLum(CaptureHudPalette::kLoupePrimaryText);
     EXPECT_GE((lumLoupeText + 0.05) / (lumLoupeBg + 0.05), 14.0);
 
-    // 5. 验证 HUD 实机渲染与 60fps 指数阻尼平滑避让动画收敛
+    // 5. 验证 HUD 实机渲染（默认极简黑曜石单行胶囊 + '?' 展开完整速查卡片）与 60fps 指数阻尼平滑避让动画收敛
     EXPECT_FLOAT_EQ(ShortcutHintStyle::BaseKeyFont, 15.0f);
     EXPECT_FLOAT_EQ(ShortcutHintStyle::BaseLabelFont, 15.5f);
     auto& hint = ShortcutHintOverlay::instance();
+    hint.hide();
     hint.setOwnerActiveChecker([](ShortcutHintContext) { return true; });
     hint.show(ShortcutHintContext::CaptureSelecting, POINT{960, 200});
     EXPECT_TRUE(hint.isVisible());
+    EXPECT_FALSE(hint.isExpanded());
     const RECT initialBounds = hint.getBounds();
     EXPECT_GT(initialBounds.right - initialBounds.left, 200);
-    EXPECT_GT(initialBounds.bottom - initialBounds.top, 100);
+    EXPECT_GT(initialBounds.bottom - initialBounds.top, 30);
 
-    // 当选区/工具栏遮挡左下角卡片热区时触发自动避让，执行平滑过渡而非生硬瞬移
-    const RECT collideRect{initialBounds.left - 8, initialBounds.top - 8,
-                           initialBounds.right + 8, initialBounds.bottom + 8};
+    // 展开完整速查表后高度显著增大 (> 100px)，收起后回归单行轻薄胶囊
+    hint.toggleExpanded();
+    EXPECT_TRUE(hint.isExpanded());
+    const RECT expandedBounds = hint.getBounds();
+    EXPECT_GT(expandedBounds.bottom - expandedBounds.top, 100);
+    hint.toggleExpanded();
+    EXPECT_FALSE(hint.isExpanded());
+    const RECT compactRestored = hint.getBounds();
+    EXPECT_EQ(compactRestored.bottom - compactRestored.top, initialBounds.bottom - initialBounds.top);
+
+    // 当选区/工具栏遮挡左下角胶囊热区时触发自动避让，执行平滑过渡而非生硬瞬移
+    const RECT collideRect{compactRestored.left - 8, compactRestored.top - 8,
+                           compactRestored.right + 8, compactRestored.bottom + 8};
     hint.updateAvoidance({collideRect});
     const RECT targetBounds = hint.getBounds();
     if (targetBounds.left != initialBounds.left || targetBounds.top != initialBounds.top) {
@@ -25220,4 +25239,301 @@ TEST(OcrTier2Test, InPlaceTranslateSingleBlockRerenderPreservesOutsidePixels) {
     cv::Mat diff;
     cv::absdiff(updated(cv::Rect(80, 30, 160, 50)), currentTranslated(cv::Rect(80, 30, 160, 50)), diff);
     EXPECT_GT(cv::countNonZero(diff.reshape(1)), 20);
+}
+
+// -----------------------------------------------------------------------------
+// 轨道 A 防回退单测：
+//   1. MarkupEngine::eraseAtPoint 未命中提前返回零 nullptr / 零崩溃守护
+//   2. ShortcutHintOverlay 默认极简黑曜石单行胶囊 + '?' 展开切换 + 近场/重叠自动淡隐
+//   3. CaptureOverlay 跨虚拟桌面 Cloaked 窗口还焦防穿透决策矩阵
+// -----------------------------------------------------------------------------
+
+TEST(CaptureTier2Test, MarkupEngineEraseNoChangePreservesAllElementsZeroNullptr) {
+    using namespace tools3000::capture;
+
+    cv::Mat base(240, 320, CV_8UC3, cv::Scalar(240, 240, 240));
+    MarkupEngine engine;
+    engine.setBaseImage(base);
+
+    MarkupElement* rectEl = engine.drawRectangle(cv::Point(20, 20), cv::Point(100, 80), MarkupColor::Red(), 3.0f);
+    MarkupElement* textEl = engine.addText(cv::Point(30, 120), "Hello Tools3000", MarkupColor::Blue(), 18.0f);
+    MarkupElement* ellipseEl = engine.drawEllipse(cv::Point(180, 20), cv::Point(280, 90), MarkupColor::Green(), 2.0f);
+    std::vector<cv::Point> penStroke;
+    for (int x = 40; x <= 240; x += 10) {
+        penStroke.emplace_back(x, 190);
+    }
+    MarkupElement* penEl = engine.drawPenStroke(penStroke, MarkupColor::Orange(), 4.0f);
+
+    ASSERT_NE(rectEl, nullptr);
+    ASSERT_NE(textEl, nullptr);
+    ASSERT_NE(ellipseEl, nullptr);
+    ASSERT_NE(penEl, nullptr);
+    const uint32_t rectId = rectEl->id;
+    const uint32_t textId = textEl->id;
+    const uint32_t ellipseId = ellipseEl->id;
+    const uint32_t penId = penEl->id;
+    ASSERT_EQ(engine.elementCount(), 4u);
+
+    auto assertAllElementsIntact = [&]() {
+        ASSERT_EQ(engine.elementCount(), 4u);
+        for (const auto& ptr : engine.elements()) {
+            ASSERT_NE(ptr, nullptr);
+        }
+        EXPECT_EQ(engine.getElementById(rectId), rectEl);
+        EXPECT_EQ(engine.getElementById(textId), textEl);
+        EXPECT_EQ(engine.getElementById(ellipseId), ellipseEl);
+        EXPECT_EQ(engine.getElementById(penId), penEl);
+    };
+
+    // 1. 点击空白处：必须返回 false 且保留全部元素，绝不可留下 nullptr
+    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(300.0f, 220.0f), 14.0f, /*recordUndo=*/true));
+    assertAllElementsIntact();
+
+    // 2. 点击不可擦除的矩形、文字与椭圆：必须返回 false 且保留全部元素
+    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(60.0f, 50.0f), 16.0f, /*recordUndo=*/true));
+    assertAllElementsIntact();
+    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(45.0f, 128.0f), 16.0f, /*recordUndo=*/false));
+    assertAllElementsIntact();
+    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(230.0f, 55.0f), 16.0f, /*recordUndo=*/true));
+    assertAllElementsIntact();
+
+    // 3. 在画笔 AABB 边沿外侧轻微擦过但未命中折线：必须返回 false 且保留全部元素
+    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(140.0f, 165.0f), 10.0f, /*recordUndo=*/true));
+    assertAllElementsIntact();
+
+    // 4. 随后调用 getElementAtEx / getElementById / getCompositeImage / renderAll 必须零崩溃且命中正确
+    const HitResult rectHit = engine.getElementAtEx(cv::Point(20, 50), 6);
+    EXPECT_EQ(rectHit.element, rectEl);
+    const HitResult penHit = engine.getElementAtEx(cv::Point(140, 190), 6);
+    EXPECT_EQ(penHit.element, penEl);
+    const HitResult emptyHit = engine.getElementAtEx(cv::Point(310, 230), 2);
+    EXPECT_EQ(emptyHit.element, nullptr);
+
+    cv::Mat composite = engine.getCompositeImage(/*includeActiveHandles=*/true);
+    ASSERT_FALSE(composite.empty());
+    cv::Mat renderCanvas = base.clone();
+    engine.renderAll(renderCanvas, /*includeActiveHandles=*/true);
+    EXPECT_GT(cv::norm(renderCanvas, base, cv::NORM_L1), 0.0);
+
+    // 5. 真正命中画笔中央执行局部劈断，验证零 nullptr 与 Undo/Redo 完整闭环
+    EXPECT_TRUE(engine.eraseAtPoint(cv::Point2f(140.0f, 190.0f), 14.0f, /*recordUndo=*/true));
+    EXPECT_EQ(engine.elementCount(), 5u);
+    for (const auto& ptr : engine.elements()) {
+        ASSERT_NE(ptr, nullptr);
+    }
+    EXPECT_TRUE(engine.undo());
+    EXPECT_EQ(engine.elementCount(), 4u);
+    for (const auto& ptr : engine.elements()) {
+        ASSERT_NE(ptr, nullptr);
+    }
+    EXPECT_TRUE(engine.redo());
+    EXPECT_EQ(engine.elementCount(), 5u);
+}
+
+TEST(ShortcutHintOverlayTest, CompactDefaultToggleExpandedAndGhostFadeContract) {
+    using namespace tools3000::capture;
+
+    auto& hint = ShortcutHintOverlay::instance();
+    hint.hide();
+    struct CleanupGuard {
+        ~CleanupGuard() {
+            ShortcutHintOverlay::instance().setOwnerActiveChecker(nullptr);
+            ShortcutHintOverlay::instance().hide();
+        }
+    } guard;
+
+    // 1. 离线条目数契约：默认 Compact 态仅 4~5 条核心提示，完整集合保留全部快捷键不破坏既有断言
+    const auto fullSelected = hint.getItemsForContext(ShortcutHintContext::CaptureSelected);
+    const auto compactSelected = hint.getVisibleItemsForContext(ShortcutHintContext::CaptureSelected, false);
+    const auto expandedSelected = hint.getVisibleItemsForContext(ShortcutHintContext::CaptureSelected, true);
+    EXPECT_GE(fullSelected.size(), 10u);
+    EXPECT_GE(compactSelected.size(), 3u);
+    EXPECT_LE(compactSelected.size(), 5u);
+    EXPECT_EQ(expandedSelected.size(), fullSelected.size());
+
+    const auto compactSelecting = hint.getVisibleItemsForContext(ShortcutHintContext::CaptureSelecting, false);
+    EXPECT_EQ(compactSelecting.size(), 4u);
+    const auto compactMarking = hint.getVisibleItemsForContext(ShortcutHintContext::CaptureMarking, false);
+    EXPECT_EQ(compactMarking.size(), 4u);
+    const auto compactRecord = hint.getVisibleItemsForContext(ShortcutHintContext::RecordSelecting, false);
+    EXPECT_EQ(compactRecord.size(), 4u);
+
+    // 2. 纯逻辑近场/重叠淡隐判定：光标侵入 24px 缓冲或避让区重叠均降至 kGhostLayeredAlpha (42)
+    const RECT hudRc{24, 960, 480, 1012};
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {}, POINT{800, 400}, true, 1.0f),
+              ShortcutHintOverlay::kOpaqueLayeredAlpha);
+    // 光标在 24px 缓冲带内
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {}, POINT{200, 940}, true, 1.0f),
+              ShortcutHintOverlay::kGhostLayeredAlpha);
+    // 光标移出 24px 缓冲带外 (960 - 25 = 935)
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {}, POINT{200, 935}, true, 1.0f),
+              ShortcutHintOverlay::kOpaqueLayeredAlpha);
+    // 全屏选区覆盖全部避让角导致仍与 HUD 重叠 -> 轻幽灵态
+    const RECT fullScreenAvoid{0, 0, 1920, 1040};
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {fullScreenAvoid}, POINT{900, 200}, true, 1.0f),
+              ShortcutHintOverlay::kGhostLayeredAlpha);
+    // 局部不重叠选区 -> 保持正常清晰度
+    const RECT nonOverlapAvoid{600, 100, 1200, 600};
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {nonOverlapAvoid}, POINT{900, 200}, true, 1.0f),
+              ShortcutHintOverlay::kOpaqueLayeredAlpha);
+
+    // 3. 实机窗口验证：默认极简胶囊面积远小于展开完整速查表，toggleExpanded() 双向切换且 hide() 自动复位
+    hint.setOwnerActiveChecker([](ShortcutHintContext) { return true; });
+    POINT anchor{200, 200};
+    HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    ASSERT_TRUE(GetMonitorInfoW(mon, &mi));
+
+    hint.show(ShortcutHintContext::CaptureSelected, anchor, {});
+    ASSERT_TRUE(hint.isVisible());
+    EXPECT_FALSE(hint.isExpanded());
+    EXPECT_EQ(hint.targetLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
+    EXPECT_EQ(hint.currentLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
+
+    const RECT compactBounds = hint.getBounds();
+    const long long compactW = compactBounds.right - compactBounds.left;
+    const long long compactH = compactBounds.bottom - compactBounds.top;
+    const long long compactArea = compactW * compactH;
+    EXPECT_GT(compactW, 200);
+    EXPECT_GT(compactH, 30);
+
+    hint.toggleExpanded();
+    EXPECT_TRUE(hint.isExpanded());
+    const RECT expandedBounds = hint.getBounds();
+    const long long expandedW = expandedBounds.right - expandedBounds.left;
+    const long long expandedH = expandedBounds.bottom - expandedBounds.top;
+    const long long expandedArea = expandedW * expandedH;
+    EXPECT_GT(expandedH, compactH * 3);
+    // 默认单行胶囊面积显著缩小（相较 15 项展开态至少缩小 75%+）
+    EXPECT_LT(compactArea * 4LL, expandedArea);
+
+    hint.toggleExpanded();
+    EXPECT_FALSE(hint.isExpanded());
+    const RECT collapsedBounds = hint.getBounds();
+    EXPECT_EQ(collapsedBounds.bottom - collapsedBounds.top, compactH);
+
+    // 4. 实机窗口选区全屏覆盖重叠加淡隐平滑动画验证
+    hint.updateAvoidance({mi.rcWork});
+    EXPECT_EQ(hint.targetLayeredAlpha(), ShortcutHintOverlay::kGhostLayeredAlpha);
+    for (int step = 0; step < 60 && hint.isAnimating(); ++step) {
+        hint.stepAnimationForTest(0.016f);
+    }
+    EXPECT_FALSE(hint.isAnimating());
+    EXPECT_EQ(hint.currentLayeredAlpha(), ShortcutHintOverlay::kGhostLayeredAlpha);
+
+    // 移除全屏选区重叠后平滑恢复满清晰度
+    hint.updateAvoidance({});
+    EXPECT_EQ(hint.targetLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
+    for (int step = 0; step < 60 && hint.isAnimating(); ++step) {
+        hint.stepAnimationForTest(0.016f);
+    }
+    EXPECT_FALSE(hint.isAnimating());
+    EXPECT_EQ(hint.currentLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
+
+    // 展开后 hide() 必须自动复位为默认极简态
+    hint.setExpanded(true);
+    EXPECT_TRUE(hint.isExpanded());
+    hint.hide();
+    EXPECT_FALSE(hint.isVisible());
+    EXPECT_FALSE(hint.isExpanded());
+}
+
+TEST(CaptureLifecycleAndGhostWindowTest, CrossDesktopCloakedForegroundRestoreGuardContract) {
+    using namespace tools3000::core;
+
+    std::wstring executablePath(MAX_PATH, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    executablePath.resize(length);
+    const auto exeDir = std::filesystem::path(executablePath).parent_path();
+    const auto pluginDllPath = exeDir.parent_path() / L"plugins" / exeDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+    struct DllGuard {
+        HMODULE mod = nullptr;
+        ~DllGuard() { if (mod) FreeLibrary(mod); }
+    } dllGuard{hMod};
+
+    using EvalRestoreFn = int (*)(
+        bool hasValidPrevFg,
+        bool prevFgIsSelfProcess,
+        bool prevFgVisibleOnCurrentDesktop,
+        bool prevWasFullscreen,
+        bool curFgIsNull,
+        bool curFgIsSelfOverlay,
+        bool curFgIsSelfOtherWindow,
+        bool curFgVisibleOnCurrentDesktop,
+        bool switchingToSelfDialog);
+    const auto evalRestore = reinterpret_cast<EvalRestoreFn>(
+        GetProcAddress(hMod, "Tools3000CaptureEvalForegroundRestoreDecision"));
+    ASSERT_NE(evalRestore, nullptr);
+
+    constexpr int kKeepCurrent = 0;
+    constexpr int kRestorePrevTarget = 1;
+    constexpr int kFallbackCurrentDesktop = 2;
+
+    // 1. 普通非全屏窗口截图退场前（前景仍为覆盖层自身）：必须精准交还给当前桌面原窗口，阻断跨桌面 ToDesk 抢焦
+    EXPECT_EQ(evalRestore(
+        /*hasValidPrevFg=*/true, /*prevSelf=*/false, /*prevVisibleCurDesk=*/true, /*prevFullscreen=*/false,
+        /*curNull=*/false, /*curSelfOverlay=*/true, /*curSelfOther=*/false, /*curVisibleCurDesk=*/true,
+        /*switchingToSelfDialog=*/false), kRestorePrevTarget);
+
+    // 2. 隐藏后 Windows Z-Order 已将焦点漂移给另一虚拟桌面被 DWM Cloak 隐藏的 ToDesk 窗口 -> 立即拉回原窗
+    EXPECT_EQ(evalRestore(
+        /*hasValidPrevFg=*/true, /*prevSelf=*/false, /*prevVisibleCurDesk=*/true, /*prevFullscreen=*/false,
+        /*curNull=*/false, /*curSelfOverlay=*/false, /*curSelfOther=*/false, /*curVisibleCurDesk=*/false,
+        /*switchingToSelfDialog=*/false), kRestorePrevTarget);
+
+    // 3. 隐藏后前景悬空 (GetForegroundWindow == nullptr) -> 立即恢复原窗
+    EXPECT_EQ(evalRestore(
+        /*hasValidPrevFg=*/true, /*prevSelf=*/false, /*prevVisibleCurDesk=*/true, /*prevFullscreen=*/false,
+        /*curNull=*/true, /*curSelfOverlay=*/false, /*curSelfOther=*/false, /*curVisibleCurDesk=*/false,
+        /*switchingToSelfDialog=*/false), kRestorePrevTarget);
+
+    // 4. 全屏应用截图退场 -> 恢复原全屏窗
+    EXPECT_EQ(evalRestore(
+        /*hasValidPrevFg=*/true, /*prevSelf=*/false, /*prevVisibleCurDesk=*/true, /*prevFullscreen=*/true,
+        /*curNull=*/false, /*curSelfOverlay=*/false, /*curSelfOther=*/false, /*curVisibleCurDesk=*/true,
+        /*switchingToSelfDialog=*/false), kRestorePrevTarget);
+
+    // 5. 原窗口失效/为本进程/已被 Cloak，且当前焦点已漂移至跨桌面 Cloaked 远控窗 -> 拒绝还原脏句柄并触发当前桌面安全兜底
+    EXPECT_EQ(evalRestore(
+        /*hasValidPrevFg=*/true, /*prevSelf=*/true, /*prevVisibleCurDesk=*/true, /*prevFullscreen=*/false,
+        /*curNull=*/false, /*curSelfOverlay=*/false, /*curSelfOther=*/false, /*curVisibleCurDesk=*/false,
+        /*switchingToSelfDialog=*/false), kFallbackCurrentDesktop);
+    EXPECT_EQ(evalRestore(
+        /*hasValidPrevFg=*/true, /*prevSelf=*/false, /*prevVisibleCurDesk=*/false, /*prevFullscreen=*/false,
+        /*curNull=*/false, /*curSelfOverlay=*/false, /*curSelfOther=*/false, /*curVisibleCurDesk=*/false,
+        /*switchingToSelfDialog=*/false), kFallbackCurrentDesktop);
+    EXPECT_EQ(evalRestore(
+        /*hasValidPrevFg=*/false, /*prevSelf=*/false, /*prevVisibleCurDesk=*/false, /*prevFullscreen=*/false,
+        /*curNull=*/true, /*curSelfOverlay=*/false, /*curSelfOther=*/false, /*curVisibleCurDesk=*/false,
+        /*switchingToSelfDialog=*/false), kFallbackCurrentDesktop);
+
+    // 6. 切入本进程弹出窗（OCR/贴图/演播室/另存为）或当前前景已是本进程其他可见窗口 -> 保持当前绝不抢焦
+    EXPECT_EQ(evalRestore(
+        /*hasValidPrevFg=*/true, /*prevSelf=*/false, /*prevVisibleCurDesk=*/true, /*prevFullscreen=*/true,
+        /*curNull=*/false, /*curSelfOverlay=*/true, /*curSelfOther=*/false, /*curVisibleCurDesk=*/true,
+        /*switchingToSelfDialog=*/true), kKeepCurrent);
+    EXPECT_EQ(evalRestore(
+        /*hasValidPrevFg=*/true, /*prevSelf=*/false, /*prevVisibleCurDesk=*/true, /*prevFullscreen=*/false,
+        /*curNull=*/false, /*curSelfOverlay=*/false, /*curSelfOther=*/true, /*curVisibleCurDesk=*/true,
+        /*switchingToSelfDialog=*/false), kKeepCurrent);
+
+    // 7. 隐藏后已自然回到当前虚拟桌面正常非 Cloak 外部窗口且非全屏 -> 保持不动，零多余 SetForegroundWindow
+    EXPECT_EQ(evalRestore(
+        /*hasValidPrevFg=*/true, /*prevSelf=*/false, /*prevVisibleCurDesk=*/true, /*prevFullscreen=*/false,
+        /*curNull=*/false, /*curSelfOverlay=*/false, /*curSelfOther=*/false, /*curVisibleCurDesk=*/true,
+        /*switchingToSelfDialog=*/false), kKeepCurrent);
+    EXPECT_EQ(evalRestore(
+        /*hasValidPrevFg=*/false, /*prevSelf=*/false, /*prevVisibleCurDesk=*/false, /*prevFullscreen=*/false,
+        /*curNull=*/false, /*curSelfOverlay=*/false, /*curSelfOther=*/false, /*curVisibleCurDesk=*/true,
+        /*switchingToSelfDialog=*/false), kKeepCurrent);
+
+    // 8. 补充核验底层当前虚拟桌面可见性判定（空句柄安全返回 false）
+    EXPECT_FALSE(WinUtils::isWindowVisibleOnCurrentDesktop(nullptr));
 }

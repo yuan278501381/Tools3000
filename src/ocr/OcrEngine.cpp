@@ -2401,6 +2401,10 @@ bool OcrEngine::hasWindowsOcrChineseLanguagePack() const noexcept {
 }
 
 bool OcrEngine::isAvailable() const {
+    const auto customVlm = loadCustomVlmConfig(true);
+    if (customVlm.enabled && isCustomVlmConfigReady(customVlm)) {
+        return true;
+    }
     if (DeepOcrEngine::instance().isModelInstalled()) {
         return true;
     }
@@ -2569,6 +2573,16 @@ std::vector<OcrEngineSource> buildDeepOcrEngineSources(const DeepOcrRunStats& st
 }
 
 std::wstring formatSingleOcrSourceShortName(std::string_view id, bool isChineseUi) {
+    if (id == "custom_vlm") {
+        return isChineseUi ? L"自定义多模态" : L"Custom VLM";
+    }
+    if (id.rfind("custom_vlm:", 0) == 0) {
+        const std::string_view modelPart = id.substr(11u);
+        if (!modelPart.empty()) {
+            return tools3000::core::WinUtils::utf8ToWstring(std::string(modelPart));
+        }
+        return isChineseUi ? L"自定义多模态" : L"Custom VLM";
+    }
     if (id == "windows_ocr" || id == "windows") {
         return tools3000::core::trWCstrFor(isChineseUi, L"系统 OCR", L"Windows OCR");
     }
@@ -2617,6 +2631,9 @@ std::wstring formatOcrBackendLabel(std::string_view backend, bool isChineseUi) {
     }
     if (backend == "system") {
         return tools3000::core::trWCstrFor(isChineseUi, L"Windows 系统引擎", L"Windows System");
+    }
+    if (backend == "remote_vlm") {
+        return isChineseUi ? L"自定义多模态模型" : L"Custom Vision LLM";
     }
     return {};
 }
@@ -2741,6 +2758,250 @@ void OcrEngine::shutdown() {
     LOG_INFO("OCR 引擎已关闭");
 }
 
+void OcrEngine::clearCache() {
+    clearRecentOcrCache();
+}
+
+tools3000::core::translate::CustomVlmConfig OcrEngine::loadCustomVlmConfig(bool resolveSharedCreds) {
+    using tools3000::core::ConfigManager;
+    using tools3000::core::translate::CustomVlmConfig;
+    using tools3000::core::translate::TranslationService;
+
+    CustomVlmConfig cfg{};
+    try {
+        auto& cm = ConfigManager::instance();
+        cfg.enabled = cm.get<bool>("/ocr/customVlmEnabled", false);
+        cfg.baseUrl = cm.get<std::string>("/ocr/customVlmBaseUrl", "");
+        cfg.model = cm.get<std::string>("/ocr/customVlmModel", "");
+        cfg.fallbackLocal = cm.get<bool>("/ocr/customVlmFallbackLocal", true);
+        cfg.reuseTranslateCreds = cm.get<bool>("/ocr/customVlmReuseTranslateCreds", false);
+        cfg.timeoutMs = std::clamp(cm.get<int>("/ocr/customVlmTimeoutMs", 30000), 3000, 60000);
+
+        const std::string encKey = cm.get<std::string>("/ocr/customVlmApiKeyEnc", "");
+        if (!encKey.empty()) {
+            cfg.apiKey = TranslationService::unprotectSecretFromStorage(encKey);
+        }
+        if (cfg.apiKey.empty()) {
+            // 向后兼容可能存在的手写明文配置项
+            const std::string legacyPlain = cm.get<std::string>("/ocr/customVlmApiKey", "");
+            if (!legacyPlain.empty()) {
+                cfg.apiKey = legacyPlain;
+            }
+        }
+
+        if (resolveSharedCreds && (cfg.reuseTranslateCreds || (cfg.apiKey.empty() && cfg.baseUrl.empty()))) {
+            const auto tr = TranslationService::instance().loadSettings();
+            if (cfg.baseUrl.empty() && !tr.openaiBaseUrl.empty() &&
+                !TranslationService::isKeylessPublicOpenAiUrl(tr.openaiBaseUrl)) {
+                cfg.baseUrl = tr.openaiBaseUrl;
+            }
+            if (cfg.apiKey.empty() && !tr.openaiApiKey.empty()) {
+                cfg.apiKey = tr.openaiApiKey;
+            }
+            if (cfg.model.empty() && !tr.vlmOcrModel.empty()) {
+                cfg.model = tr.vlmOcrModel;
+            }
+        }
+    } catch (...) {
+    }
+    return cfg;
+}
+
+bool OcrEngine::saveCustomVlmConfig(
+    const tools3000::core::translate::CustomVlmConfig& cfg,
+    bool updateApiKey,
+    bool clearApiKey) {
+    using tools3000::core::ConfigManager;
+    using tools3000::core::translate::TranslationService;
+
+    nlohmann::json ocrPatch = {
+        {"customVlmEnabled", cfg.enabled},
+        {"customVlmBaseUrl", cfg.baseUrl},
+        {"customVlmModel", cfg.model},
+        {"customVlmFallbackLocal", cfg.fallbackLocal},
+        {"customVlmReuseTranslateCreds", cfg.reuseTranslateCreds},
+        {"customVlmTimeoutMs", std::clamp(cfg.timeoutMs > 0 ? cfg.timeoutMs : 30000, 3000, 60000)},
+    };
+    if (clearApiKey) {
+        ocrPatch["customVlmApiKeyEnc"] = "";
+        ocrPatch["customVlmApiKey"] = "";
+    } else if (updateApiKey) {
+        ocrPatch["customVlmApiKeyEnc"] = cfg.apiKey.empty()
+            ? std::string{}
+            : TranslationService::protectSecretForStorage(cfg.apiKey);
+        // 清理任何历史明文残留，确保仅保存 DPAPI 密文
+        ocrPatch["customVlmApiKey"] = "";
+    }
+    const bool ok = ConfigManager::instance().mergePatch({{"ocr", ocrPatch}}, "/ocr");
+    if (ok) {
+        clearRecentOcrCache();
+    }
+    return ok;
+}
+
+bool OcrEngine::isCustomVlmConfigReady(
+    const tools3000::core::translate::CustomVlmConfig& cfg,
+    std::string* outReasonCode) {
+    using tools3000::core::translate::TranslationService;
+    auto trimCopy = [](std::string_view sv) -> std::string {
+        size_t s = 0;
+        while (s < sv.size() && std::isspace(static_cast<unsigned char>(sv[s]))) ++s;
+        size_t e = sv.size();
+        while (e > s && std::isspace(static_cast<unsigned char>(sv[e - 1]))) --e;
+        return std::string(sv.substr(s, e - s));
+    };
+
+    const std::string baseUrl = trimCopy(cfg.baseUrl);
+    const std::string model = trimCopy(cfg.model);
+    const std::string apiKey = trimCopy(cfg.apiKey);
+
+    if (baseUrl.empty()) {
+        if (outReasonCode) *outReasonCode = "missing_base_url";
+        return false;
+    }
+    if (model.empty()) {
+        if (outReasonCode) *outReasonCode = "missing_model";
+        return false;
+    }
+    if (TranslationService::isKeylessPublicOpenAiUrl(baseUrl)) {
+        if (outReasonCode) *outReasonCode = "vlm_model_required";
+        return false;
+    }
+    std::string fullUrl;
+    if (!TranslationService::normalizeOpenAiChatUrl(baseUrl, fullUrl)) {
+        if (outReasonCode) *outReasonCode = "invalid_base_url";
+        return false;
+    }
+    if (apiKey.empty() && !TranslationService::isLoopbackHttpUrl(fullUrl)) {
+        if (outReasonCode) *outReasonCode = "missing_api_key";
+        return false;
+    }
+    if (outReasonCode) outReasonCode->clear();
+    return true;
+}
+
+tools3000::core::translate::VlmStructuredOcrResult OcrEngine::recognizeWithCustomVlm(
+    const cv::Mat& image,
+    const tools3000::core::translate::CustomVlmConfig& cfg,
+    const std::atomic<bool>* cancelFlag) {
+    using tools3000::core::translate::VlmStructuredOcrResult;
+    using tools3000::core::translate::VlmVisionOcr;
+
+    if (image.empty() || image.cols <= 0 || image.rows <= 0) {
+        VlmStructuredOcrResult out{};
+        out.errorCode = "empty_input";
+        out.errorDetail = "Input image is empty";
+        return out;
+    }
+
+    // 超大截图等比控边至 <= 2048px 再编码上传（降低带宽与推理耗时，0..1000 归一化坐标仍精确还原至原图像素）
+    cv::Mat uploadMat = image;
+    constexpr int kMaxUploadEdge = 2048;
+    const int longEdge = (std::max)(image.cols, image.rows);
+    if (longEdge > kMaxUploadEdge) {
+        const double ratio = static_cast<double>(kMaxUploadEdge) / static_cast<double>(longEdge);
+        const int scaledW = (std::max)(1, static_cast<int>(std::lround(image.cols * ratio)));
+        const int scaledH = (std::max)(1, static_cast<int>(std::lround(image.rows * ratio)));
+        cv::resize(image, uploadMat, cv::Size(scaledW, scaledH), 0.0, 0.0, cv::INTER_AREA);
+    }
+
+    std::vector<uint8_t> pngBuf;
+    if (!cv::imencode(".png", uploadMat, pngBuf) || pngBuf.empty()) {
+        VlmStructuredOcrResult out{};
+        out.errorCode = "encode_failed";
+        out.errorDetail = "Failed to encode image as PNG";
+        return out;
+    }
+    const std::string b64 = tools3000::core::WinUtils::base64Encode(pngBuf);
+    return VlmVisionOcr::recognizeWithRegionsPngBase64(b64, image.cols, image.rows, cfg, cancelFlag);
+}
+
+std::vector<OcrResult> OcrEngine::buildOcrResultsFromVlmRegions(
+    const tools3000::core::translate::VlmStructuredOcrResult& vlmRes,
+    int imageWidth,
+    int imageHeight) {
+    std::vector<OcrResult> out;
+    if (!vlmRes.success || vlmRes.lines.empty()) {
+        return out;
+    }
+
+    const int safeW = (std::max)(1, imageWidth);
+    const int safeH = (std::max)(1, imageHeight);
+
+    size_t noBboxCount = 0;
+    for (const auto& l : vlmRes.lines) {
+        if (!l.text.empty() && !l.hasBbox) {
+            ++noBboxCount;
+        }
+    }
+
+    const int marginX = std::clamp(safeW / 25, 4, 32);
+    const int marginY = std::clamp(safeH / 25, 4, 28);
+    const int usableW = (std::max)(1, safeW - marginX * 2);
+    const int usableH = (std::max)(1, safeH - marginY * 2);
+    const int fallbackSlotH = (noBboxCount > 0)
+        ? (std::max)(12, usableH / static_cast<int>(noBboxCount))
+        : 24;
+    const int fallbackBoxH = std::clamp(fallbackSlotH - 2, 12, 48);
+
+    out.reserve(vlmRes.lines.size());
+    size_t noBboxIdx = 0;
+    int alignedRowSeq = 0;
+
+    for (const auto& line : vlmRes.lines) {
+        if (line.text.empty()) continue;
+
+        OcrResult item{};
+        item.text = line.text;
+        item.confidence = line.hasBbox ? 0.96f : 0.88f;
+        item.layoutRegionId = 0;
+        item.alignedRowId = alignedRowSeq++;
+
+        if (line.hasBbox) {
+            const int x1 = std::clamp(line.x1, 0, (std::max)(0, safeW - 1));
+            const int y1 = std::clamp(line.y1, 0, (std::max)(0, safeH - 1));
+            const int x2 = std::clamp(line.x2, x1 + 1, safeW);
+            const int y2 = std::clamp(line.y2, y1 + 1, safeH);
+            item.box = cv::Rect(x1, y1, (std::max)(1, x2 - x1), (std::max)(1, y2 - y1));
+        } else {
+            const int yTop = std::clamp(
+                marginY + static_cast<int>(noBboxIdx) * fallbackSlotH,
+                0,
+                (std::max)(0, safeH - 1));
+            const int h = (std::min)(fallbackBoxH, (std::max)(1, safeH - yTop));
+            item.box = cv::Rect(
+                std::clamp(marginX, 0, (std::max)(0, safeW - 1)),
+                yTop,
+                (std::min)(usableW, (std::max)(1, safeW - marginX)),
+                (std::max)(1, h));
+            ++noBboxIdx;
+        }
+        item.charBoxes = buildProportionalCharBoxes(item.text, item.box);
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+void OcrEngine::setCustomVlmInvokerForTesting(CustomVlmInvoker invoker) {
+    std::lock_guard<std::mutex> lock(m_customVlmInvokerMutex);
+    m_customVlmInvokerForTesting = std::move(invoker);
+    clearRecentOcrCache();
+}
+
+tools3000::core::translate::VlmStructuredOcrResult OcrEngine::invokeCustomVlm(
+    const cv::Mat& image,
+    const tools3000::core::translate::CustomVlmConfig& cfg) const {
+    CustomVlmInvoker customFn;
+    {
+        std::lock_guard<std::mutex> lock(m_customVlmInvokerMutex);
+        customFn = m_customVlmInvokerForTesting;
+    }
+    if (customFn) {
+        return customFn(image, cfg);
+    }
+    return recognizeWithCustomVlm(image, cfg, nullptr);
+}
+
 std::vector<OcrResult> OcrEngine::extractWithWindowsOcr(const cv::Mat& image) {
     if (isCurrentThreadSta()) {
         return runInMtaSafe([this, &image]() -> std::vector<OcrResult> {
@@ -2840,6 +3101,7 @@ std::vector<OcrResult> OcrEngine::extractText(const cv::Mat& image, const std::s
         return {};
     }
 
+    const auto customVlm = loadCustomVlmConfig(true);
     std::string enginePref = "auto";
     try {
         enginePref = toLowerAsciiCopy(
@@ -2860,7 +3122,10 @@ std::vector<OcrResult> OcrEngine::extractText(const cv::Mat& image, const std::s
         ? ((scriptModeOverride.empty() ? DeepOcrEngine::instance().configuredScriptMode() : scriptModeOverride) + "@" +
            DeepOcrEngine::instance().installedScriptPacksSignature())
         : "none";
-    const std::string routeTag = ((allowDeepOcr && deepInstalled) ? ("deep:" + tierTag + ":" + scriptTag + ":") : "win:") + enginePref + ":" + langPref;
+    const std::string vlmTag = customVlm.enabled
+        ? ("vlm:" + customVlm.baseUrl + ":" + customVlm.model + ":" + (customVlm.fallbackLocal ? "fb1:" : "fb0:"))
+        : "";
+    const std::string routeTag = vlmTag + ((allowDeepOcr && deepInstalled) ? ("deep:" + tierTag + ":" + scriptTag + ":") : "win:") + enginePref + ":" + langPref;
     const uint64_t cacheKey = computeImageOcrCacheKey(image, routeTag);
 
     const auto tStart = std::chrono::steady_clock::now();
@@ -2868,6 +3133,54 @@ std::vector<OcrResult> OcrEngine::extractText(const cv::Mat& image, const std::s
     if (lookupRecentOcrCache(cacheKey, image.cols, image.rows, /*requireQr=*/false, cached)) {
         recordLastProvenance(cached.engineSources, cached.elapsedMs);
         return cached.lines;
+    }
+
+    bool customVlmFailedFallback = false;
+    if (customVlm.enabled) {
+        std::string configErr;
+        if (!isCustomVlmConfigReady(customVlm, &configErr)) {
+            LOG_WARN("OcrEngine: 自定义多模态 OCR 配置不完整 (reason={}, fallbackLocal={})",
+                     configErr,
+                     customVlm.fallbackLocal);
+            if (!customVlm.fallbackLocal) {
+                recordLastProvenance({}, 0);
+                return {};
+            }
+            customVlmFailedFallback = true;
+        } else {
+            const auto vlmRes = invokeCustomVlm(image, customVlm);
+            if (vlmRes.success) {
+                auto vlmLines = buildOcrResultsFromVlmRegions(vlmRes, image.cols, image.rows);
+                const long long wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - tStart).count();
+                OcrPageExtraction entry{};
+                entry.lines = vlmLines;
+                entry.activeEngine = "custom_vlm";
+                entry.usedCustomVlm = true;
+                entry.customVlmAttempted = true;
+                entry.customVlmHasBboxes = vlmRes.hasBboxes;
+                entry.engineSources = {OcrEngineSource{
+                    "custom_vlm:" + (vlmRes.modelUsed.empty() ? customVlm.model : vlmRes.modelUsed),
+                    "remote_vlm", 0u, false}};
+                entry.elapsedMs = (vlmRes.elapsedMs > 0) ? static_cast<long long>(vlmRes.elapsedMs) : wallMs;
+                recordLastProvenance(entry.engineSources, entry.elapsedMs);
+                storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/false, entry);
+                return vlmLines;
+            }
+            const std::string errSummary = vlmRes.errorDetail.empty()
+                ? vlmRes.errorCode
+                : (vlmRes.errorCode + ": " + vlmRes.errorDetail);
+            LOG_WARN("OcrEngine: 自定义多模态 OCR 识别失败 (model={}, error={}, fallbackLocal={})",
+                     customVlm.model,
+                     errSummary,
+                     customVlm.fallbackLocal);
+            if (!customVlm.fallbackLocal) {
+                recordLastProvenance({}, std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - tStart).count());
+                return {};
+            }
+            customVlmFailedFallback = true;
+        }
     }
 
     if (allowDeepOcr && deepInstalled) {
@@ -2911,7 +3224,9 @@ std::vector<OcrResult> OcrEngine::extractText(const cv::Mat& image, const std::s
             entry.engineSources = buildDeepOcrEngineSources(runStats);
             entry.elapsedMs = (runStats.totalMs > 0) ? runStats.totalMs : wallMs;
             recordLastProvenance(entry.engineSources, entry.elapsedMs);
-            storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/false, entry);
+            if (!customVlmFailedFallback) {
+                storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/false, entry);
+            }
             return deepResults;
         }
     } else if (allowDeepOcr && !deepInstalled) {
@@ -2930,7 +3245,9 @@ std::vector<OcrResult> OcrEngine::extractText(const cv::Mat& image, const std::s
         entry.engineSources = {OcrEngineSource{"windows_ocr", "system", 0u, false}};
         entry.elapsedMs = wallMs;
         recordLastProvenance(entry.engineSources, entry.elapsedMs);
-        storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/false, entry);
+        if (!customVlmFailedFallback) {
+            storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/false, entry);
+        }
     }
     return winResults;
 }
@@ -2942,6 +3259,7 @@ OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string
         return page;
     }
 
+    const auto customVlm = loadCustomVlmConfig(true);
     std::string enginePref = "auto";
     try {
         enginePref = toLowerAsciiCopy(
@@ -2963,7 +3281,10 @@ OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string
         ? ((scriptModeOverride.empty() ? DeepOcrEngine::instance().configuredScriptMode() : scriptModeOverride) + "@" +
            DeepOcrEngine::instance().installedScriptPacksSignature())
         : "none";
-    const std::string routeTag = (preferDeep ? ("deep:" + tierTag + ":" + scriptTag + ":") : "win:") + enginePref + ":" + langPref;
+    const std::string vlmTag = customVlm.enabled
+        ? ("vlm:" + customVlm.baseUrl + ":" + customVlm.model + ":" + (customVlm.fallbackLocal ? "fb1:" : "fb0:"))
+        : "";
+    const std::string routeTag = vlmTag + (preferDeep ? ("deep:" + tierTag + ":" + scriptTag + ":") : "win:") + enginePref + ":" + langPref;
     const uint64_t cacheKey = computeImageOcrCacheKey(image, routeTag);
 
     if (lookupRecentOcrCache(cacheKey, image.cols, image.rows, /*requireQr=*/true, page)) {
@@ -2995,6 +3316,58 @@ OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string
             return {};
         }
     };
+
+    if (customVlm.enabled) {
+        page.customVlmAttempted = true;
+        std::string configErr;
+        if (!isCustomVlmConfigReady(customVlm, &configErr)) {
+            page.fallbackReason = configErr;
+            LOG_WARN("OcrEngine: 自定义多模态 OCR 配置不完整 (reason={}, fallbackLocal={})",
+                     configErr,
+                     customVlm.fallbackLocal);
+            if (!customVlm.fallbackLocal) {
+                page.qrCodes = consumeQrSafe();
+                page.activeEngine = "custom_vlm";
+                page.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - tStart).count();
+                recordLastProvenance({}, page.elapsedMs);
+                return page;
+            }
+        } else {
+            const auto vlmRes = invokeCustomVlm(image, customVlm);
+            if (vlmRes.success) {
+                page.lines = buildOcrResultsFromVlmRegions(vlmRes, image.cols, image.rows);
+                page.qrCodes = consumeQrSafe();
+                page.activeEngine = "custom_vlm";
+                page.usedCustomVlm = true;
+                page.customVlmHasBboxes = vlmRes.hasBboxes;
+                page.engineSources = {OcrEngineSource{
+                    "custom_vlm:" + (vlmRes.modelUsed.empty() ? customVlm.model : vlmRes.modelUsed),
+                    "remote_vlm", 0u, false}};
+                const long long wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - tStart).count();
+                page.elapsedMs = (vlmRes.elapsedMs > 0) ? static_cast<long long>(vlmRes.elapsedMs) : wallMs;
+                recordLastProvenance(page.engineSources, page.elapsedMs);
+                storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/true, page);
+                return page;
+            }
+            page.fallbackReason = vlmRes.errorDetail.empty()
+                ? vlmRes.errorCode
+                : (vlmRes.errorCode + ": " + vlmRes.errorDetail);
+            LOG_WARN("OcrEngine: 自定义多模态 OCR 识别失败 (model={}, error={}, fallbackLocal={})",
+                     customVlm.model,
+                     page.fallbackReason,
+                     customVlm.fallbackLocal);
+            if (!customVlm.fallbackLocal) {
+                page.qrCodes = consumeQrSafe();
+                page.activeEngine = "custom_vlm";
+                page.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - tStart).count();
+                recordLastProvenance({}, page.elapsedMs);
+                return page;
+            }
+        }
+    }
 
     if (preferDeep) {
         bool deepFailed = false;
@@ -3035,7 +3408,9 @@ OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string
             page.engineSources = buildDeepOcrEngineSources(runStats);
             page.elapsedMs = (runStats.totalMs > 0) ? runStats.totalMs : wallMs;
             recordLastProvenance(page.engineSources, page.elapsedMs);
-            storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/true, page);
+            if (!page.customVlmAttempted) {
+                storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/true, page);
+            }
             return page;
         }
     } else if ((enginePref == "auto" || enginePref == "ppocr" || enginePref == "ppocr_v4" || enginePref == "deep") && !deepInstalled) {
@@ -3051,7 +3426,9 @@ OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string
     page.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - tStart).count();
     recordLastProvenance(page.engineSources, page.elapsedMs);
-    storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/true, page);
+    if (!page.customVlmAttempted) {
+        storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/true, page);
+    }
     return page;
 }
 

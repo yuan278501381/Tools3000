@@ -358,13 +358,21 @@ public:
             m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
         }
     }
+    void setRockerDragThreshold(int dragThresholdPx) noexcept {
+        m_rockerDragThresholdPx.store(dragThresholdPx > 0 ? dragThresholdPx : 24, std::memory_order_relaxed);
+    }
     bool isRockerEnabled() const noexcept { return m_rockerEnabled.load(std::memory_order_acquire); }
     bool isRockerRightLeftBound() const noexcept { return m_rockerRightLeftBound.load(std::memory_order_acquire); }
     bool isRockerLeftRightBound() const noexcept { return m_rockerLeftRightBound.load(std::memory_order_acquire); }
 
-    /// 屏幕录制模式同步（录制态屏蔽 bypassModifier / ignoreNext / rocker 干扰）
+    /// 屏幕录制模式同步（录制态屏蔽 bypassModifier / ignoreNext 干扰，并开放双键摇杆实时录制）
     void setScreenRecordActive(bool active) noexcept {
         m_screenRecordMode.store(active, std::memory_order_release);
+        if (active) {
+            m_leftHoldActive.store(false, std::memory_order_release);
+            m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
+            m_rightMovedBeyondStroke.store(false, std::memory_order_release);
+        }
     }
 
     /// 测试专用：完整复位摇杆配对抑制与左键锚点态

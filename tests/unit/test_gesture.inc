@@ -8274,3 +8274,461 @@ TEST(GestureTier2Test, HotCornerRunShellLuaAndBuiltinProtocolParsing) {
 
     EXPECT_FALSE(HotCornerEngine::parseActionString("").has_value());
 }
+
+TEST(GestureTier2Test, ScreenRecordRockerEndToEndCaptureAndGuards) {
+    using namespace tools3000::gesture;
+
+    // 1. buildScreenRecordResult 对双键摇杆规范编码与本地化标签校验（严禁叠加边缘/修饰键/Left+ 前缀）
+    const auto rlRes = GestureEngine::buildScreenRecordResult(
+        ScreenEdgeZone::Top, MOUSE_MOD_CTRL, MouseEventType::RightDown, kRockerCodeRightLeft);
+    EXPECT_EQ(rlRes.code, kRockerCodeRightLeft);
+    EXPECT_EQ(rlRes.bareCode, kRockerCodeRightLeft);
+    EXPECT_EQ(rlRes.edge, "none");
+    EXPECT_EQ(rlRes.triggerButton, "right");
+    EXPECT_FALSE(rlRes.hasCtrl);
+    EXPECT_TRUE(rlRes.isClick);
+    EXPECT_FALSE(rlRes.label.empty());
+
+    const auto lrRes = GestureEngine::buildScreenRecordResult(
+        ScreenEdgeZone::Left, MOUSE_MOD_ALT, MouseEventType::LeftDown, kRockerCodeLeftRight);
+    EXPECT_EQ(lrRes.code, kRockerCodeLeftRight);
+    EXPECT_EQ(lrRes.bareCode, kRockerCodeLeftRight);
+    EXPECT_EQ(lrRes.edge, "none");
+    EXPECT_EQ(lrRes.triggerButton, "left");
+    EXPECT_FALSE(lrRes.hasAlt);
+    EXPECT_TRUE(lrRes.isClick);
+    EXPECT_FALSE(lrRes.label.empty());
+
+    auto& engine = GestureEngine::instance();
+    auto& hook = tools3000::gesture::MouseHook::instance();
+
+    const auto prevDefault = engine.getProfile("default");
+    const std::string prevTrigger = engine.triggerButton();
+    const bool prevEnabled = engine.isEnabled();
+    const bool prevPaused = engine.isPaused();
+    const bool prevTrail = engine.trailVisible();
+    const bool prevHint = engine.showActionHint();
+    const bool prevBypass = engine.autoBypassFullscreen();
+    const bool prevRocker = engine.enableRockerGestures();
+    const int prevMinSeg = engine.minSegmentDistance();
+
+    engine.cancelScreenRecord("cancelled");
+    engine.cancelActiveGesture();
+    hook.setEventCallback(nullptr);
+    hook.drainEvents(512);
+    hook.resetTriggerState();
+    hook.resetRockerStateForTesting();
+
+    engine.setEnabled(true, false);
+    engine.setPaused(false);
+    engine.setTrailVisible(false);
+    engine.setShowActionHint(false);
+    engine.setAutoBypassFullscreen(false);
+    engine.setMinSegmentDistance(24);
+    engine.setDpiScaleForTesting(1.0);
+    engine.setSuppressReinjectForTesting(true);
+    engine.setTriggerButton("right");
+
+    // 刻意在 enableRockerGestures == false 且 Profile 无任何摇杆绑定的冷启动条件下验证屏幕录制
+    GestureProfile plainProf("default");
+    plainProf.setTriggerState("right", TriggerModeState::Enabled);
+    engine.setProfile("default", plainProf);
+    engine.setEnableRockerGestures(false);
+    engine.syncTriggerMask();
+    ASSERT_FALSE(engine.enableRockerGestures());
+    ASSERT_FALSE(hook.isRockerEnabled());
+
+    // 模拟真实生产管线：MouseHook::handleRawMouseEvent -> rawRingBuffer -> GestureEngine::handleMouseEventForTesting
+    auto sendRawAndDispatch = [&](WPARAM wParam, POINT pt, bool* outEngineIntercepted = nullptr) -> bool {
+        MSLLHOOKSTRUCT raw{};
+        raw.pt = pt;
+        const bool hookCaptured = hook.handleRawMouseEvent(HC_ACTION, wParam, raw);
+        auto events = hook.drainEvents(64);
+        bool lastEngineRes = false;
+        for (const auto& ev : events) {
+            lastEngineRes = engine.handleMouseEventForTesting(ev);
+        }
+        if (outEngineIntercepted) {
+            *outEngineIntercepted = lastEngineRes;
+        }
+        return hookCaptured;
+    };
+
+    ScreenRecordOptions opts{};
+    opts.timeoutMs = 0;
+    opts.watchEscapeKey = false;
+
+    // 2. 屏幕录制模式录得 RButton+LClick（RightDown -> LeftDown -> LeftUp -> RightUp，全部成对吞掉）
+    {
+        std::optional<ScreenRecordResult> captured;
+        int captureCount = 0;
+        ASSERT_TRUE(engine.startScreenRecord(
+            [&](const ScreenRecordResult& res) {
+                captured = res;
+                ++captureCount;
+            },
+            nullptr,
+            opts));
+        ASSERT_TRUE(engine.isScreenRecording());
+
+        bool engRes = false;
+        EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONDOWN, {400, 400}, &engRes));
+        EXPECT_TRUE(engRes);
+        EXPECT_TRUE(sendRawAndDispatch(WM_LBUTTONDOWN, {402, 401}, &engRes));
+        EXPECT_TRUE(engRes);
+        ASSERT_EQ(captureCount, 1);
+        ASSERT_TRUE(captured.has_value());
+        EXPECT_EQ(captured->code, kRockerCodeRightLeft);
+        EXPECT_FALSE(engine.isScreenRecording());
+
+        // 松手抑制期成对吞掉 LeftUp 与 RightUp，绝不弹出右键菜单
+        EXPECT_TRUE(sendRawAndDispatch(WM_LBUTTONUP, {402, 401}, &engRes));
+        EXPECT_TRUE(engRes);
+        EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONUP, {402, 401}, &engRes));
+        EXPECT_TRUE(engRes);
+        EXPECT_EQ(engine.state(), GestureState::Idle);
+    }
+
+    // 2b. RButton+LClick 逆序松手（RightDown -> LeftDown -> RightUp -> LeftUp）同样成对吞掉不泄漏
+    {
+        std::optional<ScreenRecordResult> captured;
+        ASSERT_TRUE(engine.startScreenRecord(
+            [&](const ScreenRecordResult& res) { captured = res; },
+            nullptr,
+            opts));
+
+        bool engRes = false;
+        EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONDOWN, {420, 420}, &engRes));
+        EXPECT_TRUE(sendRawAndDispatch(WM_LBUTTONDOWN, {421, 420}, &engRes));
+        ASSERT_TRUE(captured.has_value());
+        EXPECT_EQ(captured->code, kRockerCodeRightLeft);
+        EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONUP, {421, 420}, &engRes));
+        EXPECT_TRUE(engRes);
+        EXPECT_TRUE(sendRawAndDispatch(WM_LBUTTONUP, {421, 420}, &engRes));
+        EXPECT_TRUE(engRes);
+        EXPECT_EQ(engine.state(), GestureState::Idle);
+    }
+
+    // 3. 屏幕录制模式录得 LButton+RClick（LeftDown -> 微移 < 6px -> RightDown -> RightUp -> LeftUp）
+    //    同时验证单独左键单击（如点击取消按钮）100% 透传不受影响
+    {
+        std::optional<ScreenRecordResult> captured;
+        int captureCount = 0;
+        ASSERT_TRUE(engine.startScreenRecord(
+            [&](const ScreenRecordResult& res) {
+                captured = res;
+                ++captureCount;
+            },
+            nullptr,
+            opts));
+
+        // 3a. 单独左键单击必须 100% 原样透传，不误录且不中止录制
+        bool engRes = false;
+        EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONDOWN, {480, 480}, &engRes));
+        EXPECT_FALSE(engRes);
+        EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONUP, {480, 480}, &engRes));
+        EXPECT_FALSE(engRes);
+        EXPECT_EQ(captureCount, 0);
+        EXPECT_TRUE(engine.isScreenRecording());
+
+        // 3b. 按住左键且位移 < 6px 时点击右键 -> 立刻录得 LButton+RClick，成对吞掉 RightDown/RightUp，左键保持透传
+        EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONDOWN, {500, 500}, &engRes));
+        EXPECT_FALSE(engRes);
+        EXPECT_FALSE(sendRawAndDispatch(WM_MOUSEMOVE, {503, 502})); // dist^2 = 13 < 36
+        EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONDOWN, {503, 502}, &engRes));
+        EXPECT_TRUE(engRes);
+        ASSERT_EQ(captureCount, 1);
+        ASSERT_TRUE(captured.has_value());
+        EXPECT_EQ(captured->code, kRockerCodeLeftRight);
+        EXPECT_FALSE(engine.isScreenRecording());
+
+        EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONUP, {503, 502}, &engRes));
+        EXPECT_TRUE(engRes);
+        EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONUP, {503, 502}, &engRes));
+        EXPECT_FALSE(engRes);
+        EXPECT_EQ(engine.state(), GestureState::Idle);
+    }
+
+    // 3c. LButton+RClick 逆序松手（LeftDown -> RightDown -> LeftUp -> RightUp）同样吞掉 RightUp 且放行 LeftUp
+    {
+        std::optional<ScreenRecordResult> captured;
+        ASSERT_TRUE(engine.startScreenRecord(
+            [&](const ScreenRecordResult& res) { captured = res; },
+            nullptr,
+            opts));
+
+        bool engRes = false;
+        EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONDOWN, {510, 510}, &engRes));
+        EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONDOWN, {511, 510}, &engRes));
+        ASSERT_TRUE(captured.has_value());
+        EXPECT_EQ(captured->code, kRockerCodeLeftRight);
+        EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONUP, {511, 510}, &engRes));
+        EXPECT_FALSE(engRes);
+        EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONUP, {511, 510}, &engRes));
+        EXPECT_TRUE(engRes);
+        EXPECT_EQ(engine.state(), GestureState::Idle);
+    }
+
+    // 4. 防误录护栏：左键拖拽 >= 6px 再按右键绝不误录；右键划出有效轨迹 (>= 24px) 正常录为折线手势
+    {
+        std::optional<ScreenRecordResult> captured;
+        int captureCount = 0;
+        ASSERT_TRUE(engine.startScreenRecord(
+            [&](const ScreenRecordResult& res) {
+                captured = res;
+                ++captureCount;
+            },
+            nullptr,
+            opts));
+
+        // 4a. 左键拖动 20px (>= 6px) 后再点右键：绝不误录 LButton+RClick，也不误启右键手势
+        bool engRes = false;
+        EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONDOWN, {500, 500}, &engRes));
+        EXPECT_FALSE(sendRawAndDispatch(WM_MOUSEMOVE, {520, 500}));
+        EXPECT_FALSE(sendRawAndDispatch(WM_RBUTTONDOWN, {520, 500}, &engRes));
+        EXPECT_FALSE(engRes);
+        EXPECT_FALSE(sendRawAndDispatch(WM_RBUTTONUP, {520, 500}, &engRes));
+        EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONUP, {520, 500}, &engRes));
+        EXPECT_EQ(captureCount, 0);
+        EXPECT_TRUE(engine.isScreenRecording());
+        EXPECT_EQ(engine.state(), GestureState::Idle);
+
+        // 4b. 右键拖动 >= 24px 后再点左键：取消当前笔，绝不误录 RButton+LClick
+        EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONDOWN, {400, 400}, &engRes));
+        EXPECT_FALSE(sendRawAndDispatch(WM_MOUSEMOVE, {460, 400}));
+        EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONDOWN, {460, 400}, &engRes));
+        EXPECT_FALSE(engRes);
+        EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONUP, {460, 400}));
+        EXPECT_FALSE(sendRawAndDispatch(WM_RBUTTONUP, {460, 400}));
+        EXPECT_EQ(captureCount, 0);
+        EXPECT_TRUE(engine.isScreenRecording());
+
+        // 4c. 紧接着正常按住右键向右划出轨迹并松手 -> 正常录得 "R"
+        EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONDOWN, {400, 400}, &engRes));
+        for (int x = 410; x <= 500; x += 10) {
+            EXPECT_FALSE(sendRawAndDispatch(WM_MOUSEMOVE, {x, 400}));
+        }
+        EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONUP, {500, 400}, &engRes));
+        ASSERT_EQ(captureCount, 1);
+        ASSERT_TRUE(captured.has_value());
+        EXPECT_EQ(captured->code, "R");
+        EXPECT_FALSE(engine.isScreenRecording());
+        EXPECT_EQ(engine.state(), GestureState::Idle);
+    }
+
+    // 清理恢复
+    engine.cancelScreenRecord("cancelled");
+    engine.cancelActiveGesture();
+    hook.drainEvents(512);
+    hook.resetTriggerState();
+    hook.resetRockerStateForTesting();
+    engine.setEnableRockerGestures(prevRocker);
+    engine.setSuppressReinjectForTesting(false);
+    engine.setDpiScaleForTesting(0.0);
+    engine.setMinSegmentDistance(prevMinSeg);
+    engine.setAutoBypassFullscreen(prevBypass);
+    engine.setTrailVisible(prevTrail);
+    engine.setShowActionHint(prevHint);
+    engine.setPaused(prevPaused);
+    engine.setEnabled(prevEnabled, false);
+    engine.setTriggerButton(prevTrigger);
+    if (prevDefault.has_value()) engine.setProfile("default", *prevDefault);
+    engine.syncTriggerMask();
+}
+
+TEST(GestureTier2Test, AutoEnableRockerOnRuleAdditionAndManualDisableRespect) {
+    using namespace tools3000::gesture;
+    using namespace tools3000::core;
+
+    auto& engine = GestureEngine::instance();
+    auto& hook = tools3000::gesture::MouseHook::instance();
+    auto& dispatcher = MainThreadDispatcher::instance();
+    auto& cmdDisp = BuiltinCommandDispatcher::instance();
+
+    const auto prevProfiles = engine.getProfiles();
+    const auto prevRules = engine.scopeRules().getRules();
+    const std::string prevTrigger = engine.triggerButton();
+    const bool prevEnabled = engine.isEnabled();
+    const bool prevPaused = engine.isPaused();
+    const bool prevTrail = engine.trailVisible();
+    const bool prevHint = engine.showActionHint();
+    const bool prevBypass = engine.autoBypassFullscreen();
+    const bool prevRocker = engine.enableRockerGestures();
+    const int prevMinSeg = engine.minSegmentDistance();
+
+    engine.cancelScreenRecord("cancelled");
+    engine.cancelActiveGesture();
+    hook.setEventCallback(nullptr);
+    hook.drainEvents(512);
+    hook.resetTriggerState();
+    hook.resetRockerStateForTesting();
+
+    engine.setEnabled(true, false);
+    engine.setPaused(false);
+    engine.setTrailVisible(false);
+    engine.setShowActionHint(false);
+    engine.setAutoBypassFullscreen(false);
+    engine.setMinSegmentDistance(24);
+    engine.setDpiScaleForTesting(1.0);
+    engine.setSuppressReinjectForTesting(true);
+    engine.setTriggerButton("right");
+
+    std::atomic<int> rlHits{0};
+    std::atomic<int> lrHits{0};
+    std::atomic<int> strokeHits{0};
+    cmdDisp.registerHandler(BuiltinCommand::VolumeUp, [&]() { rlHits.fetch_add(1); });
+    cmdDisp.registerHandler(BuiltinCommand::VolumeDown, [&]() { lrHits.fetch_add(1); });
+    cmdDisp.registerHandler(BuiltinCommand::VolumeMute, [&]() { strokeHits.fetch_add(1); });
+
+    // 从无摇杆、enableRockerGestures == false 的干净基线开始
+    GestureProfile prof("default");
+    prof.setTriggerState("right", TriggerModeState::Enabled);
+    engine.setProfile("default", prof);
+    engine.setEnableRockerGestures(false);
+    engine.syncTriggerMask();
+    ASSERT_FALSE(engine.enableRockerGestures());
+    ASSERT_FALSE(hook.isRockerEnabled());
+
+    auto sendRawAndDispatch = [&](WPARAM wParam, POINT pt) -> bool {
+        MSLLHOOKSTRUCT raw{};
+        raw.pt = pt;
+        const bool captured = hook.handleRawMouseEvent(HC_ACTION, wParam, raw);
+        auto events = hook.drainEvents(64);
+        for (const auto& ev : events) {
+            engine.handleMouseEventForTesting(ev);
+        }
+        return captured;
+    };
+
+    // 1. 新增启用的 RButton+LClick 映射后自动开启 enableRockerGestures 并即时同步 MouseHook 掩码
+    GestureMapping rl{};
+    rl.gestureCode = kRockerCodeRightLeft;
+    rl.enabled = true;
+    rl.silentToast = true;
+    rl.action.type = ActionType::BuiltinCommand;
+    rl.action.builtinCmd = BuiltinCommand::VolumeUp;
+    rl.action.name = "Auto Rocker RL";
+    prof.addMapping(rl);
+    engine.setProfile("default", prof);
+
+    EXPECT_TRUE(engine.enableRockerGestures());
+    EXPECT_TRUE(hook.isRockerEnabled());
+    EXPECT_TRUE(hook.isRockerRightLeftBound());
+
+    // 在真实事件流中无需额外手动开开关，100% 立即触发目标动作并成对吞掉抬起
+    hook.setPaused(false);
+    hook.setBypassHook(false);
+    hook.setTaskbarBypassState(false, false, false);
+    hook.setScreenRecordActive(false);
+    EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONDOWN, {400, 400}));
+    EXPECT_TRUE(sendRawAndDispatch(WM_LBUTTONDOWN, {401, 400}));
+    dispatcher.drain();
+    EXPECT_EQ(rlHits.load(), 1);
+    EXPECT_TRUE(sendRawAndDispatch(WM_LBUTTONUP, {401, 400}));
+    EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONUP, {401, 400}));
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+
+    // 2. 手动显式关闭总开关后，修改同 Profile 下的其他普通手势绝不自动重开总开关
+    engine.setEnableRockerGestures(false);
+    ASSERT_FALSE(engine.enableRockerGestures());
+    GestureMapping drStroke{};
+    drStroke.gestureCode = "D-R";
+    drStroke.enabled = true;
+    drStroke.silentToast = true;
+    drStroke.action.type = ActionType::BuiltinCommand;
+    drStroke.action.builtinCmd = BuiltinCommand::VolumeMute;
+    drStroke.action.name = "Normal DR";
+    prof.addMapping(drStroke);
+    engine.setProfile("default", prof);
+    EXPECT_FALSE(engine.enableRockerGestures());
+    EXPECT_FALSE(hook.isRockerEnabled());
+
+    // 此时按住右键点左键维持关闭态取消放行，绝不触发摇杆动作
+    EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONDOWN, {400, 400}));
+    EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONDOWN, {401, 400}));
+    dispatcher.drain();
+    EXPECT_EQ(rlHits.load(), 1);
+    EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONUP, {401, 400}));
+    EXPECT_FALSE(sendRawAndDispatch(WM_RBUTTONUP, {401, 400}));
+
+    // 3. 添加一条禁用态的 LButton+RClick 不自动开启；将其改为启用态后立即自动开启并生效
+    GestureMapping lr{};
+    lr.gestureCode = kRockerCodeLeftRight;
+    lr.enabled = false;
+    lr.silentToast = true;
+    lr.action.type = ActionType::BuiltinCommand;
+    lr.action.builtinCmd = BuiltinCommand::VolumeDown;
+    lr.action.name = "Auto Rocker LR";
+    prof.addMapping(lr);
+    engine.setProfile("default", prof);
+    EXPECT_FALSE(engine.enableRockerGestures());
+
+    lr.enabled = true;
+    prof.addMapping(lr);
+    engine.setProfile("default", prof);
+    EXPECT_TRUE(engine.enableRockerGestures());
+    EXPECT_TRUE(hook.isRockerEnabled());
+    EXPECT_TRUE(hook.isRockerLeftRightBound());
+
+    EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONDOWN, {500, 500}));
+    EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONDOWN, {502, 501}));
+    dispatcher.drain();
+    EXPECT_EQ(lrHits.load(), 1);
+    EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONUP, {502, 501}));
+    EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONUP, {502, 501}));
+
+    // 4. 开启摇杆时对普通右键划动手势 ("D-R") 与普通左键框选零副作用
+    EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONDOWN, {300, 300}));
+    for (int y = 310; y <= 380; y += 10) {
+        EXPECT_FALSE(sendRawAndDispatch(WM_MOUSEMOVE, {300, y}));
+    }
+    for (int x = 310; x <= 380; x += 10) {
+        EXPECT_FALSE(sendRawAndDispatch(WM_MOUSEMOVE, {x, 380}));
+    }
+    EXPECT_TRUE(sendRawAndDispatch(WM_RBUTTONUP, {380, 380}));
+    dispatcher.drain();
+    EXPECT_EQ(strokeHits.load(), 1);
+
+    EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONDOWN, {200, 200}));
+    EXPECT_FALSE(sendRawAndDispatch(WM_MOUSEMOVE, {260, 220}));
+    EXPECT_FALSE(sendRawAndDispatch(WM_LBUTTONUP, {260, 220}));
+    EXPECT_EQ(lrHits.load(), 1);
+
+    // 5. importProfilePackageJson 导入含启用摇杆规则的包时自动激活 enableRockerGestures
+    GestureProfile emptyProf("default");
+    emptyProf.setTriggerState("right", TriggerModeState::Enabled);
+    engine.setProfile("default", emptyProf);
+    engine.setEnableRockerGestures(false);
+    ASSERT_FALSE(engine.enableRockerGestures());
+
+    GestureProfile importProf("default");
+    importProf.addMapping(rl);
+    const nlohmann::json pkg = GestureEngine::buildProfileExportPackage({importProf});
+    const auto importRes = engine.importProfilePackageJson(pkg, "merge", false);
+    ASSERT_TRUE(importRes.success);
+    EXPECT_TRUE(engine.enableRockerGestures());
+    EXPECT_TRUE(hook.isRockerEnabled());
+    EXPECT_TRUE(hook.isRockerRightLeftBound());
+
+    // 清理恢复
+    cmdDisp.unregisterHandler(BuiltinCommand::VolumeUp);
+    cmdDisp.unregisterHandler(BuiltinCommand::VolumeDown);
+    cmdDisp.unregisterHandler(BuiltinCommand::VolumeMute);
+    engine.cancelActiveGesture();
+    hook.drainEvents(512);
+    hook.resetTriggerState();
+    hook.resetRockerStateForTesting();
+    const auto restorePkg = GestureEngine::buildProfileExportPackage(prevProfiles, prevRules);
+    (void)engine.importProfilePackageJson(restorePkg, "replace", false);
+    engine.setEnableRockerGestures(prevRocker);
+    engine.setSuppressReinjectForTesting(false);
+    engine.setDpiScaleForTesting(0.0);
+    engine.setMinSegmentDistance(prevMinSeg);
+    engine.setAutoBypassFullscreen(prevBypass);
+    engine.setTrailVisible(prevTrail);
+    engine.setShowActionHint(prevHint);
+    engine.setPaused(prevPaused);
+    engine.setEnabled(prevEnabled, false);
+    engine.setTriggerButton(prevTrigger);
+    engine.syncTriggerMask();
+}

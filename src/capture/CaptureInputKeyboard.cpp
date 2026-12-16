@@ -1151,6 +1151,22 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     return 0;
                 }
             }
+            // '?' (Shift+/) 一键在「极简核心提示条 / 完整快捷键速查表」之间平滑切换，
+            // 优先于 '/' 历史回放，且忽略长按自动连发以防闪烁抖动。
+            if (!ctrl && !alt && !win && shift && wParam == VK_OEM_2 &&
+                keyCtx.overlayState != OverlayState::Idle &&
+                !keyCtx.editingText &&
+                !m_state->historyMode) {
+                if (!isAutoRepeat && m_state->options.showShortcutHints) {
+                    if (!ShortcutHintOverlay::instance().isVisible()) {
+                        syncShortcutHintContext();
+                    }
+                    ShortcutHintOverlay::instance().toggleExpanded();
+                    m_state->toolbarLayoutValid = false;
+                    m_renderer->invalidate();
+                }
+                return 0;
+            }
             const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
             const bool matchesSelectedCoreAction =
                 hasSelection && (keyCtx.mode == OverlayMode::Screenshot) &&

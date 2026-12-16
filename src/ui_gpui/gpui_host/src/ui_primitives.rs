@@ -10,7 +10,11 @@
 //   4. 零裸英文错误泄漏：统一将后端错误码翻译为清晰自然的中文指引。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gpui_kit::component::animation::ease_out_cubic;
@@ -19,15 +23,19 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, hsla, linear_color_stop, linear_gradient, point, pulsating_between, px, rgb,
-    Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, Div, ElementId, FontWeight,
-    Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, hsla, img, linear_color_stop, linear_gradient, point, pulsating_between, px, rgb,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent, Div, ElementId,
+    FontWeight, Hsla, Image, ImageFormat, ImageSource, InteractiveElement, IntoElement,
+    MouseButton, ObjectFit, ParentElement as _, PathBuilder, Pixels, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
 };
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
 use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
-use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette, SurfaceMaterial};
+use crate::theme_bridge::{
+    cached_mono_font_family, calibrated_rgb, hex_alpha, GpuiPalette, MaterialSpec,
+    MaterialSwatchKind,
+};
 #[allow(unused_imports)]
 pub use crate::typography::{
     quantize_type_size, tabular_num_features, TypographyExt, LH_CAPTION, TYPE_BODY, TYPE_CAPTION,
@@ -76,6 +84,176 @@ pub fn card_shadows(dark: bool) -> Vec<BoxShadow> {
             },
         ]
     }
+}
+
+/// 材质色板感知的正文卡片轻盈空气阴影（读取 `GpuiPalette::card_shadow_warm_tint`，护眼暖纸自动带微暖茶影）
+pub fn card_shadows_for_palette(pal: GpuiPalette) -> Vec<BoxShadow> {
+    if pal.dark {
+        vec![BoxShadow {
+            color: pal.card_shadow_warm_tint,
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(3.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    } else {
+        vec![
+            BoxShadow {
+                color: pal.card_shadow_warm_tint,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(
+                    pal.card_shadow_warm_tint.h,
+                    pal.card_shadow_warm_tint.s,
+                    pal.card_shadow_warm_tint.l,
+                    (pal.card_shadow_warm_tint.a * 0.85).min(0.06),
+                ),
+                offset: point(px(0.0), px(3.0)),
+                blur_radius: px(10.0),
+                spread_radius: px(-3.0),
+                inset: false,
+            },
+        ]
+    }
+}
+
+/// 数据驱动材质缩略预览条（标准尺寸 26px，零材质枚举硬编码；新增材质仅需在 `theme_bridge::MATERIAL_PRESETS` 注册）
+pub fn material_preview_swatch(spec: &MaterialSpec, is_dark: bool, pal: GpuiPalette) -> Div {
+    material_preview_swatch_sized(spec, is_dark, 26.0, 5.0, pal)
+}
+
+/// 自定义尺寸的材质缩略预览条（顶栏紧凑浮卡 18px / 系统设置页标准卡 26px 单一事实源复用）
+pub fn material_preview_swatch_sized(
+    spec: &MaterialSpec,
+    is_dark: bool,
+    height_px: f32,
+    radius_px: f32,
+    pal: GpuiPalette,
+) -> Div {
+    let sw = spec.preview_swatch_spec;
+    let sp = if is_dark { sw.dark } else { sw.light };
+    let compact = height_px <= 20.0;
+    let pad = if compact { 2.5 } else { 3.0 };
+    let inner_r = if compact { 2.0 } else { 3.0 };
+    let sidebar_w = if compact { 12.0 } else { 17.0 };
+
+    let border_col = if sp.border_alpha == 0 {
+        pal.border_hairline
+    } else {
+        hex_alpha(sp.border_hex, sp.border_alpha)
+    };
+    let sidebar_bg = hex_alpha(sp.sidebar_hex, sp.sidebar_alpha);
+    let card_bg = hex_alpha(sp.card_hex, sp.card_alpha);
+
+    let mut shell = h_flex()
+        .relative()
+        .h(px(height_px))
+        .w_full()
+        .rounded(px(radius_px))
+        .overflow_hidden()
+        .border_1()
+        .border_color(border_col);
+
+    if sp.bg_start_hex != sp.bg_end_hex {
+        shell = shell.bg(linear_gradient(
+            sp.gradient_angle_deg as f32,
+            linear_color_stop(calibrated_rgb(sp.bg_start_hex), 0.0),
+            linear_color_stop(calibrated_rgb(sp.bg_end_hex), 1.0),
+        ));
+    } else {
+        shell = shell.bg(calibrated_rgb(sp.bg_start_hex));
+    }
+
+    if sw.has_frosted_grain || matches!(sw.kind, MaterialSwatchKind::FrostedGlass) {
+        if sp.glow_a_alpha > 0 {
+            shell = shell.child(
+                div()
+                    .absolute()
+                    .left(px(if compact { 5.0 } else { 8.0 }))
+                    .top(px(-2.0))
+                    .size(px(if compact { 16.0 } else { 22.0 }))
+                    .rounded(px(99.0))
+                    .bg(hex_alpha(sp.glow_a_hex, sp.glow_a_alpha)),
+            );
+        }
+        if sp.glow_b_alpha > 0 {
+            shell = shell.child(
+                div()
+                    .absolute()
+                    .right(px(if compact { 6.0 } else { 10.0 }))
+                    .bottom(px(-3.0))
+                    .size(px(if compact { 15.0 } else { 20.0 }))
+                    .rounded(px(99.0))
+                    .bg(hex_alpha(sp.glow_b_hex, sp.glow_b_alpha)),
+            );
+        }
+        if sw.has_frosted_grain {
+            // 极轻微晶磨砂点阵高光（零材质枚举分支，表达毛玻璃折射层次）
+            let grain_col = if is_dark {
+                hsla(0.0, 0.0, 1.0, 0.16)
+            } else {
+                hsla(0.0, 0.0, 1.0, 0.55)
+            };
+            for &(gx, gy) in &[(10.0_f32, 4.0_f32), (26.0, 10.0), (44.0, 5.0)] {
+                shell = shell.child(
+                    div()
+                        .absolute()
+                        .left(px(gx))
+                        .top(px(gy))
+                        .size(px(1.5))
+                        .rounded(px(99.0))
+                        .bg(grain_col),
+                );
+            }
+        }
+    }
+
+    let inner = match sw.kind {
+        MaterialSwatchKind::AmbientGradient if !compact => h_flex()
+            .relative()
+            .size_full()
+            .p(px(pad + 0.5))
+            .gap(px(pad))
+            .child(
+                div()
+                    .w(px(sidebar_w - 2.0))
+                    .h_full()
+                    .rounded(px(inner_r))
+                    .bg(sidebar_bg),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .rounded(px(inner_r))
+                    .bg(card_bg),
+            ),
+        _ => h_flex()
+            .relative()
+            .size_full()
+            .p(px(pad))
+            .gap(px(pad))
+            .child(
+                div()
+                    .w(px(sidebar_w))
+                    .h_full()
+                    .rounded(px(inner_r))
+                    .bg(sidebar_bg),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .rounded(px(inner_r))
+                    .bg(card_bg),
+            ),
+    };
+
+    shell.child(inner)
 }
 
 /// 分段激活块极轻 1px 贴地轮廓影（浅色下令白色分段块自然立起，零脏灰晕染）
@@ -259,31 +437,30 @@ struct PbtKeycapTokens {
 }
 
 fn pbt_keycap_tokens(pal: GpuiPalette) -> PbtKeycapTokens {
-    let warm = pal.material == SurfaceMaterial::Warm;
     if pal.dark {
         PbtKeycapTokens {
-            face_bg: Hsla::from(rgb(if warm { 0x2F2A24 } else { 0x272D3C })),
-            border_top_side: Hsla::from(rgb(if warm { 0x4C443B } else { 0x3E475D })),
-            wall_bottom: Hsla::from(rgb(if warm { 0x15120F } else { 0x0F121A })),
-            text_col: Hsla::from(rgb(if warm { 0xF4EEE6 } else { 0xEAF0FA })),
+            face_bg: pal.keycap_face_bg,
+            border_top_side: pal.keycap_border,
+            wall_bottom: pal.keycap_wall_bottom,
+            text_col: pal.keycap_text,
             top_highlight: hsla(0.0, 0.0, 1.0, 0.11),
             contact_shadow: hsla(0.0, 0.0, 0.0, 0.48),
             ambient_shadow: hsla(0.0, 0.0, 0.0, 0.34),
-            slot_well_bg: Hsla::from(rgb(if warm { 0x171411 } else { 0x12151E })),
-            slot_well_hover_bg: Hsla::from(rgb(if warm { 0x1D1A16 } else { 0x171B26 })),
+            slot_well_bg: pal.keycap_slot_bg,
+            slot_well_hover_bg: pal.keycap_slot_hover_bg,
             slot_inset_shadow: hsla(0.0, 0.0, 0.0, 0.38),
         }
     } else {
         PbtKeycapTokens {
-            face_bg: Hsla::from(rgb(if warm { 0xFDFBF7 } else { 0xFCFDFE })),
-            border_top_side: Hsla::from(rgb(if warm { 0xDDD5C8 } else { 0xD5DCE7 })),
-            wall_bottom: Hsla::from(rgb(if warm { 0xC6BCAC } else { 0xBDC6D7 })),
-            text_col: Hsla::from(rgb(if warm { 0x2F281F } else { 0x262E3D })),
+            face_bg: pal.keycap_face_bg,
+            border_top_side: pal.keycap_border,
+            wall_bottom: pal.keycap_wall_bottom,
+            text_col: pal.keycap_text,
             top_highlight: hsla(0.0, 0.0, 1.0, 0.96),
             contact_shadow: hsla(0.0, 0.0, 0.0, 0.08),
             ambient_shadow: hsla(0.0, 0.0, 0.0, 0.06),
-            slot_well_bg: Hsla::from(rgb(if warm { 0xEFECE4 } else { 0xEDF1F7 })),
-            slot_well_hover_bg: Hsla::from(rgb(if warm { 0xF5F2EB } else { 0xF3F6FB })),
+            slot_well_bg: pal.keycap_slot_bg,
+            slot_well_hover_bg: pal.keycap_slot_hover_bg,
             slot_inset_shadow: hsla(0.0, 0.0, 0.0, 0.065),
         }
     }
@@ -963,7 +1140,7 @@ pub fn elevated_card(pal: GpuiPalette) -> Div {
         .bg(pal.surface_bg)
         .border_1()
         .border_color(pal.border_subtle)
-        .shadow(card_shadows(pal.dark))
+        .shadow(card_shadows_for_palette(pal))
 }
 
 /// 嵌入式纸张画布（嵌于云母 / 亚克力 / 白瓷 / 曜石外框内的 r_10 浮起主画布）
@@ -977,7 +1154,7 @@ pub fn paper_surface(pal: GpuiPalette) -> Div {
         .bg(pal.paper_bg)
         .border_1()
         .border_color(pal.border_subtle)
-        .shadow(card_shadows(pal.dark))
+        .shadow(card_shadows_for_palette(pal))
         .overflow_hidden()
 }
 
@@ -2459,6 +2636,259 @@ pub fn neutral_checkbox_tile(
         )
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 纯净通用层原始软件图标缓存与渲染原语（零业务耦合、零反向依赖、128 项有界 LRU）
+// ─────────────────────────────────────────────────────────────────────────────
+
+const APP_ICON_CACHE_MAX_ENTRIES: usize = 128;
+const APP_ICON_MAX_DECODED_BYTES: usize = 2 * 1024 * 1024;
+const PROCESS_ICON_KEY_PREFIX: &str = "proc:";
+
+struct LruAppIconEntry {
+    uri_hash: u64,
+    image: Option<Arc<Image>>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct AppIconCacheState {
+    clock: u64,
+    entries: HashMap<String, LruAppIconEntry>,
+}
+
+impl AppIconCacheState {
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn evict_lru_if_needed(&mut self) {
+        while self.entries.len() >= APP_ICON_CACHE_MAX_ENTRIES {
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = victim {
+                self.entries.remove(&k);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+fn app_icon_cache() -> &'static Mutex<AppIconCacheState> {
+    static CACHE: OnceLock<Mutex<AppIconCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(AppIconCacheState::default()))
+}
+
+fn hash_str_64(s: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn normalize_process_icon_key(process_name: &str) -> String {
+    let trimmed = process_name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn decode_base64_icon_bytes(input: &str) -> Option<Vec<u8>> {
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.is_empty() || clean.len() % 4 != 0 {
+        return None;
+    }
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
+fn detect_icon_image_format(mime_hint: &str, bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some(ImageFormat::Png);
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some(ImageFormat::Jpeg);
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(ImageFormat::Webp);
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some(ImageFormat::Gif);
+    }
+    if bytes.len() >= 2 && &bytes[..2] == b"BM" {
+        return Some(ImageFormat::Bmp);
+    }
+    if bytes.len() >= 4 && &bytes[..4] == b"\x00\x00\x01\x00" {
+        return Some(ImageFormat::Ico);
+    }
+    let lower = mime_hint.to_ascii_lowercase();
+    if lower.contains("png") {
+        Some(ImageFormat::Png)
+    } else if lower.contains("jpeg") || lower.contains("jpg") {
+        Some(ImageFormat::Jpeg)
+    } else if lower.contains("webp") {
+        Some(ImageFormat::Webp)
+    } else if lower.contains("gif") {
+        Some(ImageFormat::Gif)
+    } else if lower.contains("bmp") {
+        Some(ImageFormat::Bmp)
+    } else if lower.contains("icon") || lower.contains("ico") {
+        Some(ImageFormat::Ico)
+    } else {
+        None
+    }
+}
+
+fn decode_icon_data_uri_raw(data_uri: &str) -> Option<Arc<Image>> {
+    let trimmed = data_uri.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (mime_hint, b64_part) = if let Some(comma) = trimmed.find(',') {
+        (&trimmed[..comma], &trimmed[comma + 1..])
+    } else {
+        ("", trimmed)
+    };
+    let bytes = decode_base64_icon_bytes(b64_part)?;
+    if bytes.is_empty() || bytes.len() > APP_ICON_MAX_DECODED_BYTES {
+        return None;
+    }
+    let fmt = detect_icon_image_format(mime_hint, &bytes)?;
+    Some(Arc::new(Image::from_bytes(fmt, bytes)))
+}
+
+/// 解码或从有界 128 项 LRU 缓存中 O(1) 读取软件图标（相同键且内容哈希一致时直接复用）
+pub fn decode_or_get_cached_app_icon(cache_key: &str, data_uri: &str) -> Option<Arc<Image>> {
+    let key = cache_key.trim();
+    let uri = data_uri.trim();
+    if key.is_empty() || uri.is_empty() {
+        return None;
+    }
+    let uri_hash = hash_str_64(uri);
+    if let Ok(mut guard) = app_icon_cache().lock() {
+        let tick = guard.next_tick();
+        if let Some(entry) = guard.entries.get_mut(key) {
+            if entry.uri_hash == uri_hash {
+                entry.last_used = tick;
+                return entry.image.clone();
+            }
+        }
+    }
+
+    let decoded = decode_icon_data_uri_raw(uri);
+    if let Ok(mut guard) = app_icon_cache().lock() {
+        let tick = guard.next_tick();
+        if !guard.entries.contains_key(key) {
+            guard.evict_lru_if_needed();
+        }
+        guard.entries.insert(
+            key.to_string(),
+            LruAppIconEntry {
+                uri_hash,
+                image: decoded.clone(),
+                last_used: tick,
+            },
+        );
+    }
+    decoded
+}
+
+/// 清空全局软件图标 LRU 缓存（供关窗或冷路径内存修剪调用，立即归还位图堆内存）
+#[allow(dead_code)]
+pub fn clear_app_icon_cache() {
+    if let Ok(mut guard) = app_icon_cache().lock() {
+        guard.entries.clear();
+        guard.clock = 0;
+    }
+}
+
+/// 将进程名与真实软件图标 Data URI 规范化写入全局 LRU 缓存（统一小写 exe 名，全站进程芯片 O(1) 共享）
+pub fn cache_process_icon_uri(process_name: &str, data_uri: &str) {
+    let norm = normalize_process_icon_key(process_name);
+    if norm.is_empty() || data_uri.trim().is_empty() {
+        return;
+    }
+    let key = format!("{PROCESS_ICON_KEY_PREFIX}{norm}");
+    let _ = decode_or_get_cached_app_icon(&key, data_uri);
+}
+
+/// 按进程名 O(1) 查询全局软件图标缓存（自动归一化大小写与路径前缀）
+pub fn get_cached_process_icon(process_name: &str) -> Option<Arc<Image>> {
+    let norm = normalize_process_icon_key(process_name);
+    if norm.is_empty() {
+        return None;
+    }
+    let prefixed = format!("{PROCESS_ICON_KEY_PREFIX}{norm}");
+    let mut guard = app_icon_cache().lock().ok()?;
+    let tick = guard.next_tick();
+    if let Some(entry) = guard.entries.get_mut(&prefixed) {
+        entry.last_used = tick;
+        return entry.image.clone();
+    }
+    if let Some(entry) = guard.entries.get_mut(&norm) {
+        entry.last_used = tick;
+        return entry.image.clone();
+    }
+    None
+}
+
+/// 纯净通用软件图标渲染原语：命中真实彩色图标时以高分屏 `ObjectFit::Contain` 锐利渲染，
+/// 否则优雅降级为指定 Lucide 矢量图标。
+pub fn app_icon_badge(
+    icon_img: Option<Arc<Image>>,
+    fallback_lucide: &'static str,
+    size_px: f32,
+    fallback_color: Hsla,
+) -> AnyElement {
+    if let Some(image) = icon_img {
+        img(ImageSource::Image(image))
+            .size(px(size_px))
+            .flex_shrink_0()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element()
+    } else {
+        lucide_svg(fallback_lucide, size_px)
+            .flex_shrink_0()
+            .text_color(fallback_color)
+            .into_any_element()
+    }
+}
+
 /// 紧凑实体标签右侧清除小叉按钮原语（搭配 `removable_entity_chip` 复用，全站统一进程/路径/快捷键标签流）
 pub fn entity_chip_remove_btn(id: impl Into<ElementId>, pal: GpuiPalette) -> Stateful<Div> {
     div()
@@ -2475,9 +2905,9 @@ pub fn entity_chip_remove_btn(id: impl Into<ElementId>, pal: GpuiPalette) -> Sta
         .child(lucide_svg("x", 11.0))
 }
 
-/// 世界级紧凑可移除实体标签胶囊（彻底取代 700~1070px 稀疏空洞列表行与原始逗号/分号拼接长输入框）
-pub fn removable_entity_chip(
-    icon_name: &str,
+/// 可定制图标元素的紧凑可移除实体标签胶囊底层封装
+pub fn removable_entity_chip_custom_icon(
+    icon_el: AnyElement,
     label: impl Into<String>,
     is_mono: bool,
     max_width_px: f32,
@@ -2511,13 +2941,44 @@ pub fn removable_entity_chip(
         .bg(pal.surface_elevated)
         .border_1()
         .border_color(pal.border_subtle)
-        .child(
-            lucide_svg(icon_name, 12.5)
-                .flex_shrink_0()
-                .text_color(pal.text_muted),
-        )
+        .child(icon_el)
         .child(text_el)
         .child(remove_btn)
+}
+
+/// 世界级紧凑可移除实体标签胶囊（彻底取代 700~1070px 稀疏空洞列表行与原始逗号/分号拼接长输入框）
+pub fn removable_entity_chip(
+    icon_name: &str,
+    label: impl Into<String>,
+    is_mono: bool,
+    max_width_px: f32,
+    pal: GpuiPalette,
+    remove_btn: Stateful<Div>,
+) -> Div {
+    let icon_el = lucide_svg(icon_name, 12.5)
+        .flex_shrink_0()
+        .text_color(pal.text_muted)
+        .into_any_element();
+    removable_entity_chip_custom_icon(icon_el, label, is_mono, max_width_px, pal, remove_btn)
+}
+
+/// 世界级紧凑可移除实体标签胶囊（兄弟原语：支持传入真实软件图标 `AnyElement` + 内置 Tooltip 移除小叉回调）
+pub fn removable_entity_chip_with_icon(
+    id: impl Into<ElementId>,
+    icon_el: AnyElement,
+    label: impl Into<String>,
+    remove_tip: impl Into<SharedString>,
+    pal: GpuiPalette,
+    on_remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let tip: SharedString = remove_tip.into();
+    let rm_btn = entity_chip_remove_btn(id, pal)
+        .when(!tip.is_empty(), move |btn| {
+            let tip_c = tip.clone();
+            btn.tooltip(move |w, cx| Tooltip::new(tip_c.clone()).build(w, cx))
+        })
+        .on_click(on_remove);
+    removable_entity_chip_custom_icon(icon_el, label, true, 220.0, pal, rm_btn)
 }
 
 /// Apple / Linear 风格 Inset Grouped 标准导航行（左图标 + 主副标题 + 右侧轻量徽章与方向箭头）
@@ -2705,8 +3166,9 @@ mod tests {
     fn studio_alabaster_and_obsidian_palette_have_airy_card_shadows_and_layered_surfaces() {
         assert!(!card_shadows(false).is_empty());
         assert!(!card_shadows(true).is_empty());
-        let light = GpuiPalette::build_palette(false, "blue", crate::theme_bridge::SurfaceMaterial::Solid, false);
-        let dark = GpuiPalette::build_palette(true, "blue", crate::theme_bridge::SurfaceMaterial::Solid, false);
+        let solid_mat = crate::theme_bridge::find_material_spec_by_id("solid").material;
+        let light = GpuiPalette::build_palette(false, "blue", solid_mat, false);
+        let dark = GpuiPalette::build_palette(true, "blue", solid_mat, false);
         assert!(!light.dark && dark.dark);
         assert_ne!(light.window_bg, light.paper_bg);
         assert_ne!(dark.window_bg, dark.paper_bg);
@@ -2725,14 +3187,10 @@ mod tests {
 
     #[test]
     fn closing_motto_rule_gradient_has_visible_peak_and_consistent_hue() {
+        let mica_mat = crate::theme_bridge::find_material_spec_by_id("mica").material;
         for accent in ["blue", "amber", "emerald", "violet", "rose"] {
             for dark in [false, true] {
-                let pal = GpuiPalette::build_palette(
-                    dark,
-                    accent,
-                    crate::theme_bridge::SurfaceMaterial::Mica,
-                    true,
-                );
+                let pal = GpuiPalette::build_palette(dark, accent, mica_mat, true);
                 let peak = closing_motto_rule_peak_color(pal);
                 // 严禁退回低对比度 accent_soft (alpha ~0.08 隐形线)，确保 1px 细线在深浅色下均温润清晰
                 assert!(
@@ -2743,6 +3201,59 @@ mod tests {
                 assert!(peak.s >= 0.14 && peak.s <= 0.52);
             }
         }
+    }
+
+    #[test]
+    fn material_preview_swatch_renders_all_registered_presets_without_panic() {
+        for spec in crate::theme_bridge::MATERIAL_PRESETS {
+            for dark in [false, true] {
+                let pal = GpuiPalette::build_palette(dark, "blue", spec.material, true);
+                let _std_swatch = material_preview_swatch(spec, dark, pal);
+                let _mini_swatch = material_preview_swatch_sized(spec, dark, 18.0, 4.5, pal);
+                let _shadows = card_shadows_for_palette(pal);
+            }
+        }
+    }
+
+    #[test]
+    fn app_icon_lru_cache_normalizes_process_names_and_enforces_128_bound() {
+        // 最小合法 1x1 透明 PNG
+        const PNG_1X1_URI: &str =
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        clear_app_icon_cache();
+
+        // 非法或空输入安全返回 None
+        assert!(decode_or_get_cached_app_icon("", PNG_1X1_URI).is_none());
+        assert!(decode_or_get_cached_app_icon("k1", "").is_none());
+        assert!(decode_or_get_cached_app_icon("k1", "data:image/png;base64,!!!").is_none());
+
+        // 进程名大小写与路径规范化共享缓存
+        cache_process_icon_uri("C:\\Program Files\\VSCode\\Code.EXE", PNG_1X1_URI);
+        let hit_a = get_cached_process_icon("code.exe").expect("cached lowercase match");
+        let hit_b = get_cached_process_icon("  CODE.exe ").expect("cached trimmed uppercase match");
+        assert!(Arc::ptr_eq(&hit_a, &hit_b));
+
+        // 填满 128 项并验证真正 LRU 淘汰最冷条目、保留近期热点条目
+        clear_app_icon_cache();
+        for idx in 0..APP_ICON_CACHE_MAX_ENTRIES {
+            let k = format!("slot-{idx}");
+            assert!(decode_or_get_cached_app_icon(&k, PNG_1X1_URI).is_some());
+        }
+        // 刷新 slot-0 使其成为最新热点，此时 slot-1 成为最冷项
+        assert!(decode_or_get_cached_app_icon("slot-0", PNG_1X1_URI).is_some());
+        // 插入第 129 项：应淘汰 slot-1，保留 slot-0
+        assert!(decode_or_get_cached_app_icon("slot-overflow", PNG_1X1_URI).is_some());
+        {
+            let guard = app_icon_cache().lock().unwrap();
+            assert_eq!(guard.entries.len(), APP_ICON_CACHE_MAX_ENTRIES);
+            assert!(guard.entries.contains_key("slot-0"));
+            assert!(guard.entries.contains_key("slot-overflow"));
+            assert!(!guard.entries.contains_key("slot-1"));
+        }
+
+        // 清空释放
+        clear_app_icon_cache();
+        assert!(get_cached_process_icon("code.exe").is_none());
     }
 
     #[test]

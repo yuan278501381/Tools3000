@@ -1308,6 +1308,729 @@ function jsonResponse(obj, status = 200, extraHeaders = {}) {
   });
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Zero-IP In-App Feedback Relay (/v1/feedback & /v1/feedback/asset/:id)
+// - Strictly zero IP access, zero cookies, zero client identity headers.
+// - Anti-spam via SHA-256 PoW + D1 nonce replay guard + global hour/day caps.
+// - Multi-screenshot hosting via D1 512 KiB base64 chunking (90-day TTL, $0/mo).
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const ALLOWED_FEEDBACK_TYPES = new Set(['bug', 'feature', 'performance', 'other']);
+export const FEEDBACK_POW_LEADING_ZEROS = 4;
+export const FEEDBACK_POW_MAX_SKEW_SEC = 900;
+export const FEEDBACK_POW_NONCE_TTL_SEC = 1800;
+export const FEEDBACK_RATE_LIMIT_HOUR_DEFAULT = 30;
+export const FEEDBACK_RATE_LIMIT_DAY_DEFAULT = 150;
+export const FEEDBACK_MAX_BODY_BYTES = 9 * 1024 * 1024;
+export const FEEDBACK_MAX_TITLE_CHARS = 200;
+export const FEEDBACK_MAX_DESC_CHARS = 5000;
+export const FEEDBACK_MAX_STEPS_CHARS = 2500;
+export const FEEDBACK_MAX_CONTACT_CHARS = 200;
+export const FEEDBACK_MAX_SCREENSHOTS = 5;
+export const FEEDBACK_MAX_SINGLE_IMAGE_BYTES = Math.floor(2.5 * 1024 * 1024);
+export const FEEDBACK_MAX_TOTAL_IMAGE_BYTES = 6 * 1024 * 1024;
+export const FEEDBACK_ASSET_CHUNK_CHARS = 512 * 1024;
+export const FEEDBACK_ASSET_TTL_SEC = 90 * 24 * 3600;
+export const FEEDBACK_MAX_ISSUE_BODY_CHARS = 62000;
+
+const FEEDBACK_CHALLENGE_RE = /^t3k-(\d{10,12})$/;
+const FEEDBACK_NONCE_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const FEEDBACK_ASSET_ID_RE = /^[a-f0-9]{32}$/;
+const FEEDBACK_DATA_URI_RE = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/i;
+
+const FEEDBACK_TYPE_META = Object.freeze({
+  bug: { tag: 'Bug Report', label: 'bug' },
+  feature: { tag: 'Feature Request', label: 'enhancement' },
+  performance: { tag: 'Performance / Memory', label: 'performance' },
+  other: { tag: 'General Feedback', label: 'feedback' },
+});
+
+export async function sha256HexUtf8(text) {
+  const data = new TextEncoder().encode(String(text));
+  const digestBuf = await crypto.subtle.digest('SHA-256', data);
+  const bytes = new Uint8Array(digestBuf);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+export async function verifyFeedbackPow(challenge, nonce, nowSec = Math.floor(Date.now() / 1000)) {
+  const ch = typeof challenge === 'string' ? challenge.trim() : '';
+  const nc = typeof nonce === 'string' ? nonce.trim() : '';
+  const m = FEEDBACK_CHALLENGE_RE.exec(ch);
+  if (!m || !FEEDBACK_NONCE_RE.test(nc)) {
+    return { ok: false, digestHex: '' };
+  }
+  const challengeSec = Number.parseInt(m[1], 10);
+  if (!Number.isFinite(challengeSec) || Math.abs(nowSec - challengeSec) > FEEDBACK_POW_MAX_SKEW_SEC) {
+    return { ok: false, digestHex: '' };
+  }
+  const digestHex = await sha256HexUtf8(`${ch}:${nc}`);
+  const prefix = '0'.repeat(FEEDBACK_POW_LEADING_ZEROS);
+  if (!digestHex.startsWith(prefix)) {
+    return { ok: false, digestHex };
+  }
+  return { ok: true, digestHex };
+}
+
+export function decodeBase64Strict(rawB64) {
+  if (typeof rawB64 !== 'string') return null;
+  const cleanB64 = rawB64.replace(/\s+/g, '');
+  if (!cleanB64 || cleanB64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleanB64)) {
+    return null;
+  }
+  try {
+    const bin = atob(cleanB64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return { cleanB64, bytes };
+  } catch {
+    return null;
+  }
+}
+
+export function matchesImageMagicBytes(mimeType, bytes) {
+  if (!(bytes instanceof Uint8Array)) return false;
+  if (mimeType === 'image/png') {
+    return bytes.length >= 8 &&
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47 &&
+      bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A;
+  }
+  if (mimeType === 'image/jpeg') {
+    return bytes.length >= 3 &&
+      bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF;
+  }
+  if (mimeType === 'image/webp') {
+    return bytes.length >= 12 &&
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+  }
+  return false;
+}
+
+/**
+ * 服务端兜底隐私脱敏（防止旧客户端或异常路径漏掉本地密钥/令牌/用户名路径）。
+ */
+export function redactFeedbackTextServerFallback(input) {
+  if (typeof input !== 'string' || !input) return '';
+  return input
+    .replace(/([A-Za-z]:[/\\]Users[/\\])([^/\\\r\n\t"':*?<>|]+)/gi, '$1<USER>')
+    .replace(/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[REDACTED_CRED]@')
+    .replace(/(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi, '$1[REDACTED_TOKEN]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_TOKEN]')
+    .replace(
+      /\b(?:ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9\-_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{16,})\b/g,
+      '[REDACTED_KEY]'
+    )
+    .replace(
+      /((?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization)\s*[:=]\s*["']?)([^"'\s,;}\r\n]{4,})/gi,
+      '$1[REDACTED_SECRET]'
+    );
+}
+
+function generateAssetIdHex() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function getFeedbackRateKeys(now = new Date()) {
+  const y = now.getUTCFullYear();
+  const m = pad2(now.getUTCMonth() + 1);
+  const d = pad2(now.getUTCDate());
+  const h = pad2(now.getUTCHours());
+  return {
+    hourKey: `hour:${y}-${m}-${d}-${h}`,
+    dayKey: `day:${y}-${m}-${d}`,
+  };
+}
+
+function sanitizeFeedbackLabelName(raw, fallback) {
+  const cleaned = String(raw || '')
+    .replace(/[\r\n`[\]()<>]/g, '')
+    .trim()
+    .slice(0, 80);
+  return cleaned || fallback;
+}
+
+function formatAssetByteSize(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function escapeMarkdownCodeFence(text) {
+  return String(text || '').replace(/```/g, '`\u200b``');
+}
+
+function validateAndNormalizeFeedbackPayload(rawBodyObj) {
+  if (!rawBodyObj || typeof rawBodyObj !== 'object' || Array.isArray(rawBodyObj)) {
+    return { ok: false, status: 400, error: 'invalid_json' };
+  }
+
+  const rawType = typeof rawBodyObj.type === 'string' ? rawBodyObj.type.trim().toLowerCase() : '';
+  if (!ALLOWED_FEEDBACK_TYPES.has(rawType)) {
+    return { ok: false, status: 400, error: 'invalid_type' };
+  }
+
+  const rawTitle = typeof rawBodyObj.title === 'string' ? rawBodyObj.title.trim() : '';
+  if (!rawTitle || rawTitle.length > FEEDBACK_MAX_TITLE_CHARS) {
+    return { ok: false, status: 400, error: 'invalid_title' };
+  }
+
+  const rawDescription = rawBodyObj.description == null ? '' : rawBodyObj.description;
+  if (typeof rawDescription !== 'string' || rawDescription.length > FEEDBACK_MAX_DESC_CHARS) {
+    return { ok: false, status: 400, error: 'invalid_description' };
+  }
+
+  const rawSteps = rawBodyObj.stepsToReproduce == null ? '' : rawBodyObj.stepsToReproduce;
+  if (typeof rawSteps !== 'string' || rawSteps.length > FEEDBACK_MAX_STEPS_CHARS) {
+    return { ok: false, status: 400, error: 'invalid_steps' };
+  }
+
+  const rawContact = rawBodyObj.contact == null ? '' : rawBodyObj.contact;
+  if (typeof rawContact !== 'string' || rawContact.length > FEEDBACK_MAX_CONTACT_CHARS) {
+    return { ok: false, status: 400, error: 'invalid_contact' };
+  }
+
+  let screenshotInputs = [];
+  if (rawBodyObj.screenshots !== undefined && rawBodyObj.screenshots !== null) {
+    if (!Array.isArray(rawBodyObj.screenshots)) {
+      return { ok: false, status: 400, error: 'invalid_screenshots' };
+    }
+    screenshotInputs = rawBodyObj.screenshots;
+  }
+  if (
+    screenshotInputs.length === 0 &&
+    typeof rawBodyObj.screenshotDataUri === 'string' &&
+    rawBodyObj.screenshotDataUri.trim().length > 0
+  ) {
+    screenshotInputs = [{ name: 'screenshot', dataUri: rawBodyObj.screenshotDataUri.trim() }];
+  }
+
+  if (screenshotInputs.length > FEEDBACK_MAX_SCREENSHOTS) {
+    return { ok: false, status: 400, error: 'too_many_screenshots' };
+  }
+
+  const validatedScreenshots = [];
+  let totalImageBytes = 0;
+  for (let i = 0; i < screenshotInputs.length; i++) {
+    const item = screenshotInputs[i];
+    const dataUri = typeof item === 'string'
+      ? item.trim()
+      : (item && typeof item === 'object' && typeof item.dataUri === 'string' ? item.dataUri.trim() : '');
+    const m = FEEDBACK_DATA_URI_RE.exec(dataUri);
+    if (!m) {
+      return { ok: false, status: 400, error: 'invalid_screenshot_format' };
+    }
+    const mimeType = m[1].toLowerCase();
+    const decoded = decodeBase64Strict(m[2]);
+    if (!decoded || decoded.bytes.length === 0) {
+      return { ok: false, status: 400, error: 'invalid_screenshot_base64' };
+    }
+    if (decoded.bytes.length > FEEDBACK_MAX_SINGLE_IMAGE_BYTES) {
+      return { ok: false, status: 400, error: 'screenshot_too_large' };
+    }
+    totalImageBytes += decoded.bytes.length;
+    if (totalImageBytes > FEEDBACK_MAX_TOTAL_IMAGE_BYTES) {
+      return { ok: false, status: 400, error: 'screenshots_total_too_large' };
+    }
+    if (!matchesImageMagicBytes(mimeType, decoded.bytes)) {
+      return { ok: false, status: 400, error: 'invalid_screenshot_magic' };
+    }
+    const fallbackName = `screenshot_${i + 1}`;
+    const rawName = (item && typeof item === 'object') ? (item.name || item.originalName || fallbackName) : fallbackName;
+    validatedScreenshots.push({
+      name: sanitizeFeedbackLabelName(redactFeedbackTextServerFallback(String(rawName)), fallbackName),
+      mimeType,
+      byteSize: decoded.bytes.length,
+      cleanB64: decoded.cleanB64,
+    });
+  }
+
+  const envObj = (rawBodyObj.environment && typeof rawBodyObj.environment === 'object' && !Array.isArray(rawBodyObj.environment))
+    ? rawBodyObj.environment
+    : null;
+
+  return {
+    ok: true,
+    data: {
+      type: rawType,
+      title: redactFeedbackTextServerFallback(rawTitle).replace(/[\r\n]+/g, ' ').trim(),
+      description: redactFeedbackTextServerFallback(rawDescription).trim(),
+      stepsToReproduce: redactFeedbackTextServerFallback(rawSteps).trim(),
+      contact: redactFeedbackTextServerFallback(rawContact).replace(/[\r\n]+/g, ' ').trim(),
+      environmentJson: envObj ? redactFeedbackTextServerFallback(JSON.stringify(envObj, null, 2)).slice(0, 4000) : '',
+      redactedMainLog: typeof rawBodyObj.redactedMainLog === 'string'
+        ? redactFeedbackTextServerFallback(rawBodyObj.redactedMainLog)
+        : '',
+      redactedServiceLog: typeof rawBodyObj.redactedServiceLog === 'string'
+        ? redactFeedbackTextServerFallback(rawBodyObj.redactedServiceLog)
+        : '',
+      redactedWindowKitLog: typeof rawBodyObj.redactedWindowKitLog === 'string'
+        ? redactFeedbackTextServerFallback(rawBodyObj.redactedWindowKitLog)
+        : '',
+      redactedLatestCrash: typeof rawBodyObj.redactedLatestCrash === 'string'
+        ? redactFeedbackTextServerFallback(rawBodyObj.redactedLatestCrash)
+        : '',
+      screenshots: validatedScreenshots,
+    },
+  };
+}
+
+export function buildFeedbackIssueMarkdown(normalized, hostedAssets = []) {
+  const parts = [];
+  parts.push('> [INFO] Submitted via Tools3000 in-app feedback relay (Zero-IP edge gateway).');
+  parts.push('');
+  parts.push('### Description');
+  parts.push(normalized.description || '(No description provided)');
+  parts.push('');
+
+  if (normalized.stepsToReproduce) {
+    parts.push('### Steps to Reproduce');
+    parts.push(normalized.stepsToReproduce);
+    parts.push('');
+  }
+
+  if (normalized.contact) {
+    parts.push('### Contact (Optional)');
+    parts.push(normalized.contact);
+    parts.push('');
+  }
+
+  if (hostedAssets.length > 0) {
+    parts.push(`### Screenshots (${hostedAssets.length})`);
+    for (let i = 0; i < hostedAssets.length; i++) {
+      const asset = hostedAssets[i];
+      const alt = `screenshot_${i + 1}`;
+      parts.push(`![${alt}](${asset.url})`);
+      parts.push(`<sub>${asset.name} (${formatAssetByteSize(asset.byteSize)})</sub>`);
+      parts.push('');
+    }
+  }
+
+  if (normalized.environmentJson) {
+    parts.push('### Environment Snapshot');
+    parts.push('```json');
+    parts.push(escapeMarkdownCodeFence(normalized.environmentJson));
+    parts.push('```');
+    parts.push('');
+  }
+
+  if (normalized.redactedLatestCrash) {
+    const crashText = escapeMarkdownCodeFence(normalized.redactedLatestCrash.slice(0, 2000));
+    parts.push('<details>');
+    parts.push('<summary>Latest Crash / Terminate Summary</summary>');
+    parts.push('');
+    parts.push('```text');
+    parts.push(crashText);
+    parts.push('```');
+    parts.push('</details>');
+    parts.push('');
+  }
+
+  let body = parts.join('\n');
+
+  const logSections = [];
+  if (normalized.redactedMainLog.trim()) {
+    logSections.push(`=== tools3000.log ===\n${normalized.redactedMainLog.trim()}`);
+  }
+  if (normalized.redactedWindowKitLog.trim()) {
+    logSections.push(`=== window_kit.log ===\n${normalized.redactedWindowKitLog.trim()}`);
+  }
+  if (normalized.redactedServiceLog.trim()) {
+    logSections.push(`=== Tools3000_Service.log ===\n${normalized.redactedServiceLog.trim()}`);
+  }
+
+  if (logSections.length > 0) {
+    const combinedLogs = escapeMarkdownCodeFence(logSections.join('\n\n'));
+    const logOpen = '<details>\n<summary>脱敏运行日志（自动裁剪高信噪比尾部）</summary>\n\n```text\n';
+    const logClose = '\n```\n</details>\n';
+    const remaining = FEEDBACK_MAX_ISSUE_BODY_CHARS - body.length - logOpen.length - logClose.length;
+    if (remaining > 128) {
+      let excerpt = combinedLogs;
+      if (excerpt.length > remaining) {
+        const prefixNotice = '... [truncated head; showing latest high-signal tail] ...\n';
+        const keep = Math.max(64, remaining - prefixNotice.length);
+        let tail = excerpt.slice(excerpt.length - keep);
+        const firstNl = tail.indexOf('\n');
+        if (firstNl > 0 && firstNl < 256) {
+          tail = tail.slice(firstNl + 1);
+        }
+        excerpt = prefixNotice + tail;
+      }
+      body += logOpen + excerpt + logClose;
+    }
+  }
+
+  if (body.length > FEEDBACK_MAX_ISSUE_BODY_CHARS) {
+    body = body.slice(0, FEEDBACK_MAX_ISSUE_BODY_CHARS);
+  }
+  return body;
+}
+
+async function storeFeedbackAssetsInD1(db, screenshots, nowSec, publicOrigin) {
+  const hosted = [];
+  if (!screenshots || screenshots.length === 0) return hosted;
+
+  const expiresAt = nowSec + FEEDBACK_ASSET_TTL_SEC;
+  const statements = [];
+  const metaStmt = db.prepare(
+    'INSERT INTO feedback_assets (asset_id, mime_type, byte_size, chunk_count, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
+  );
+  const chunkStmt = db.prepare(
+    'INSERT INTO feedback_asset_chunks (asset_id, seq, data_b64) VALUES (?1, ?2, ?3)'
+  );
+
+  for (const shot of screenshots) {
+    const assetId = generateAssetIdHex();
+    const chunks = [];
+    for (let offset = 0; offset < shot.cleanB64.length; offset += FEEDBACK_ASSET_CHUNK_CHARS) {
+      chunks.push(shot.cleanB64.slice(offset, offset + FEEDBACK_ASSET_CHUNK_CHARS));
+    }
+    statements.push(metaStmt.bind(assetId, shot.mimeType, shot.byteSize, chunks.length, nowSec, expiresAt));
+    for (let seq = 0; seq < chunks.length; seq++) {
+      statements.push(chunkStmt.bind(assetId, seq, chunks[seq]));
+    }
+    hosted.push({
+      assetId,
+      name: shot.name,
+      mimeType: shot.mimeType,
+      byteSize: shot.byteSize,
+      chunkCount: chunks.length,
+      url: `${publicOrigin}/v1/feedback/asset/${assetId}`,
+    });
+  }
+
+  await db.batch(statements);
+  return hosted;
+}
+
+async function cleanupFeedbackAssetsByIds(db, assetIds) {
+  if (!db || !assetIds || assetIds.length === 0) return;
+  const stmts = [];
+  const delChunks = db.prepare('DELETE FROM feedback_asset_chunks WHERE asset_id = ?1');
+  const delMeta = db.prepare('DELETE FROM feedback_assets WHERE asset_id = ?1');
+  for (const id of assetIds) {
+    stmts.push(delChunks.bind(id), delMeta.bind(id));
+  }
+  await db.batch(stmts);
+}
+
+async function cleanupExpiredFeedbackAssets(db, nowSec) {
+  if (!db) return;
+  await db.batch([
+    db.prepare(
+      'DELETE FROM feedback_asset_chunks WHERE asset_id IN (SELECT asset_id FROM feedback_assets WHERE expires_at <= ?1)'
+    ).bind(nowSec),
+    db.prepare('DELETE FROM feedback_assets WHERE expires_at <= ?1').bind(nowSec),
+  ]);
+}
+
+async function handleFeedbackSubmit(request, env, ctx) {
+  const githubToken = String(env.FEEDBACK_GITHUB_TOKEN || env.GITHUB_TOKEN || '').trim();
+  const isDryRun = env.FEEDBACK_DRY_RUN === '1' || env.FEEDBACK_DRY_RUN === 'true' || env.FEEDBACK_DRY_RUN === true;
+
+  // 1. Token / dry-run preflight
+  if (!githubToken && !isDryRun) {
+    return jsonResponse({ ok: false, error: 'relay_not_configured' }, 503);
+  }
+
+  const now = new Date();
+  const nowSec = Math.floor(now.getTime() / 1000);
+
+  // 2. Lightweight SHA-256 PoW verification
+  const powChallenge = request.headers.get('x-tools3000-pow-challenge') || '';
+  const powNonce = request.headers.get('x-tools3000-pow-nonce') || '';
+  const powCheck = await verifyFeedbackPow(powChallenge, powNonce, nowSec);
+  if (!powCheck.ok) {
+    return jsonResponse({ ok: false, error: 'invalid_pow' }, 400);
+  }
+
+  // 3. D1 replay guard & global zero-IP rate limits
+  if (!env.STATS_DB) {
+    return jsonResponse({ ok: false, error: 'storage_unavailable' }, 503);
+  }
+
+  const hourLimit = Math.max(
+    1,
+    Number.parseInt(String(env.FEEDBACK_RATE_LIMIT_HOUR || FEEDBACK_RATE_LIMIT_HOUR_DEFAULT), 10) ||
+      FEEDBACK_RATE_LIMIT_HOUR_DEFAULT
+  );
+  const dayLimit = Math.max(
+    1,
+    Number.parseInt(String(env.FEEDBACK_RATE_LIMIT_DAY || FEEDBACK_RATE_LIMIT_DAY_DEFAULT), 10) ||
+      FEEDBACK_RATE_LIMIT_DAY_DEFAULT
+  );
+  const { hourKey, dayKey } = getFeedbackRateKeys(now);
+
+  try {
+    // 顺带清理过期 nonce
+    await env.STATS_DB
+      .prepare('DELETE FROM feedback_pow_nonces WHERE expires_at <= ?1')
+      .bind(nowSec)
+      .run();
+
+    // 防重放：同一 challenge:nonce 仅允许消费一次
+    const existingNonce = await env.STATS_DB
+      .prepare('SELECT nonce_hash FROM feedback_pow_nonces WHERE nonce_hash = ?1')
+      .bind(powCheck.digestHex)
+      .first();
+    if (existingNonce) {
+      return jsonResponse({ ok: false, error: 'pow_replayed' }, 400);
+    }
+
+    // 全局限流检查（不记录任何 IP）
+    const rateRows = await env.STATS_DB
+      .prepare('SELECT bucket_key, count FROM feedback_rate_buckets WHERE bucket_key IN (?1, ?2)')
+      .bind(hourKey, dayKey)
+      .all();
+    const rateMap = new Map();
+    for (const row of rateRows?.results || []) {
+      rateMap.set(row.bucket_key, Number(row.count) || 0);
+    }
+    if ((rateMap.get(hourKey) || 0) >= hourLimit || (rateMap.get(dayKey) || 0) >= dayLimit) {
+      return jsonResponse({ ok: false, error: 'rate_limited' }, 429);
+    }
+
+    // 原子占位 PoW nonce（并发重放竞争兜底）
+    const insertRes = await env.STATS_DB
+      .prepare('INSERT OR IGNORE INTO feedback_pow_nonces (nonce_hash, expires_at) VALUES (?1, ?2)')
+      .bind(powCheck.digestHex, nowSec + FEEDBACK_POW_NONCE_TTL_SEC)
+      .run();
+    if (insertRes && insertRes.meta && insertRes.meta.changes === 0) {
+      return jsonResponse({ ok: false, error: 'pow_replayed' }, 400);
+    }
+  } catch {
+    return jsonResponse({ ok: false, error: 'storage_error' }, 503);
+  }
+
+  // 4. Payload size check & strict JSON + image magic byte validation
+  const contentLenHeader = request.headers.get('content-length');
+  if (contentLenHeader) {
+    const declaredLen = Number.parseInt(contentLenHeader, 10);
+    if (Number.isFinite(declaredLen) && declaredLen > FEEDBACK_MAX_BODY_BYTES) {
+      return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
+    }
+  }
+
+  let rawText = '';
+  try {
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength > FEEDBACK_MAX_BODY_BYTES) {
+      return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
+    }
+    rawText = new TextDecoder('utf-8').decode(buf);
+  } catch {
+    return jsonResponse({ ok: false, error: 'invalid_body' }, 400);
+  }
+
+  let parsedBody = null;
+  try {
+    parsedBody = JSON.parse(rawText);
+  } catch {
+    return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
+  }
+
+  const validated = validateAndNormalizeFeedbackPayload(parsedBody);
+  if (!validated.ok) {
+    return jsonResponse({ ok: false, error: validated.error }, validated.status);
+  }
+  const normalized = validated.data;
+
+  // 5. Increment global hour/day rate buckets after payload passes validation
+  try {
+    const incRateStmt = env.STATS_DB.prepare(
+      'INSERT INTO feedback_rate_buckets (bucket_key, count, updated_at) VALUES (?1, 1, ?2) ON CONFLICT(bucket_key) DO UPDATE SET count = count + 1, updated_at = excluded.updated_at'
+    );
+    await env.STATS_DB.batch([
+      incRateStmt.bind(hourKey, nowSec),
+      incRateStmt.bind(dayKey, nowSec),
+    ]);
+  } catch {
+    return jsonResponse({ ok: false, error: 'storage_error' }, 503);
+  }
+
+  // 6. Store validated screenshots in D1 with 512 KiB base64 chunks + lazy expired cleanup
+  const publicOrigin = String(env.FEEDBACK_PUBLIC_ORIGIN || 'https://api.tools3000.org').replace(/\/+$/, '');
+  let hostedAssets = [];
+  if (normalized.screenshots.length > 0) {
+    try {
+      hostedAssets = await storeFeedbackAssetsInD1(env.STATS_DB, normalized.screenshots, nowSec, publicOrigin);
+    } catch {
+      return jsonResponse({ ok: false, error: 'asset_storage_failed' }, 503);
+    }
+  }
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(cleanupExpiredFeedbackAssets(env.STATS_DB, nowSec).catch(() => undefined));
+  }
+
+  // 7. Build structured GitHub Issue body & submit to GitHub Issues API
+  const typeMeta = FEEDBACK_TYPE_META[normalized.type] || FEEDBACK_TYPE_META.bug;
+  const issueTitle = (normalized.title.startsWith('[')
+    ? normalized.title
+    : `[${typeMeta.tag}] ${normalized.title}`
+  ).slice(0, 240);
+  const issueBody = buildFeedbackIssueMarkdown(normalized, hostedAssets);
+  const labels = ['via-in-app', typeMeta.label];
+
+  const owner = env.GITHUB_OWNER || DEFAULT_OWNER;
+  const repo = env.GITHUB_REPO || DEFAULT_REPO;
+
+  if (isDryRun && !githubToken) {
+    const simulatedNumber = 99999;
+    return jsonResponse({
+      ok: true,
+      dryRun: true,
+      trackingId: `#${simulatedNumber}`,
+      issueNumber: simulatedNumber,
+      issueUrl: `https://github.com/${owner}/${repo}/issues/${simulatedNumber}`,
+      attachedScreenshots: hostedAssets.length,
+    }, 201);
+  }
+
+  let ghResp = null;
+  try {
+    ghResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/issues`, {
+      method: 'POST',
+      headers: {
+        'User-Agent': 'Tools3000-Feedback-Relay/1.0',
+        'Authorization': `Bearer ${githubToken}`,
+        'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+      body: JSON.stringify({
+        title: issueTitle,
+        body: issueBody,
+        labels,
+      }),
+    });
+  } catch {
+    if (hostedAssets.length > 0 && ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(
+        cleanupFeedbackAssetsByIds(env.STATS_DB, hostedAssets.map((a) => a.assetId)).catch(() => undefined)
+      );
+    }
+    return jsonResponse({ ok: false, error: 'github_upstream_unreachable' }, 502);
+  }
+
+  if (!ghResp.ok) {
+    if (hostedAssets.length > 0 && ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(
+        cleanupFeedbackAssetsByIds(env.STATS_DB, hostedAssets.map((a) => a.assetId)).catch(() => undefined)
+      );
+    }
+    const errCode = (ghResp.status === 403 || ghResp.status === 429)
+      ? 'github_upstream_rate_limited'
+      : `github_upstream_http_${ghResp.status}`;
+    return jsonResponse({ ok: false, error: errCode }, 503);
+  }
+
+  let created = null;
+  try {
+    created = await ghResp.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'github_invalid_response' }, 502);
+  }
+
+  const issueNumber = Number(created?.number || 0);
+  const issueUrl = (typeof created?.html_url === 'string' && created.html_url.startsWith('https://github.com/'))
+    ? created.html_url
+    : `https://github.com/${owner}/${repo}/issues/${issueNumber}`;
+
+  return jsonResponse({
+    ok: true,
+    trackingId: `#${issueNumber}`,
+    issueNumber,
+    issueUrl,
+    attachedScreenshots: hostedAssets.length,
+  }, 201);
+}
+
+async function handleFeedbackAssetGet(request, pathname, env, ctx) {
+  const assetId = pathname.slice('/v1/feedback/asset/'.length);
+  if (!FEEDBACK_ASSET_ID_RE.test(assetId)) {
+    return jsonResponse({ ok: false, error: 'asset_not_found' }, 404);
+  }
+  if (!env.STATS_DB) {
+    return jsonResponse({ ok: false, error: 'storage_unavailable' }, 503);
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  let meta = null;
+  try {
+    meta = await env.STATS_DB
+      .prepare('SELECT asset_id, mime_type, byte_size, chunk_count, expires_at FROM feedback_assets WHERE asset_id = ?1')
+      .bind(assetId)
+      .first();
+  } catch {
+    return jsonResponse({ ok: false, error: 'storage_error' }, 503);
+  }
+
+  if (!meta) {
+    return jsonResponse({ ok: false, error: 'asset_not_found' }, 404);
+  }
+
+  if (Number(meta.expires_at || 0) <= nowSec) {
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(cleanupFeedbackAssetsByIds(env.STATS_DB, [assetId]).catch(() => undefined));
+    }
+    return jsonResponse({ ok: false, error: 'asset_not_found' }, 404);
+  }
+
+  let chunkRows = null;
+  try {
+    chunkRows = await env.STATS_DB
+      .prepare('SELECT seq, data_b64 FROM feedback_asset_chunks WHERE asset_id = ?1 ORDER BY seq ASC')
+      .bind(assetId)
+      .all();
+  } catch {
+    return jsonResponse({ ok: false, error: 'storage_error' }, 503);
+  }
+
+  const rows = chunkRows?.results || [];
+  const expectedChunks = Number(meta.chunk_count || 0);
+  if (expectedChunks <= 0 || rows.length !== expectedChunks) {
+    return jsonResponse({ ok: false, error: 'asset_corrupted' }, 404);
+  }
+
+  let joinedB64 = '';
+  for (let i = 0; i < rows.length; i++) {
+    if (Number(rows[i].seq) !== i || typeof rows[i].data_b64 !== 'string') {
+      return jsonResponse({ ok: false, error: 'asset_corrupted' }, 404);
+    }
+    joinedB64 += rows[i].data_b64;
+  }
+
+  const decoded = decodeBase64Strict(joinedB64);
+  if (!decoded) {
+    return jsonResponse({ ok: false, error: 'asset_corrupted' }, 404);
+  }
+
+  const headers = {
+    'content-type': meta.mime_type || 'application/octet-stream',
+    'content-length': String(decoded.bytes.byteLength),
+    'cache-control': 'public, max-age=86400, immutable',
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': "default-src 'none'",
+    'x-tools3000-zero-pii': 'true',
+  };
+
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: 200, headers });
+  }
+  return new Response(decoded.bytes, { status: 200, headers });
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') {
@@ -1315,18 +2038,33 @@ export default {
         status: 204,
         headers: {
           'access-control-allow-origin': '*',
-          'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+          'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
+          'access-control-allow-headers': 'Content-Type, X-Tools3000-Pow-Challenge, X-Tools3000-Pow-Nonce, Authorization',
           'access-control-max-age': '86400',
         },
       });
     }
 
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+
+    if (pathname === '/v1/feedback') {
+      if (request.method !== 'POST') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
+      }
+      return await handleFeedbackSubmit(request, env, ctx);
+    }
+
+    if (pathname.startsWith('/v1/feedback/asset/')) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
+      }
+      return await handleFeedbackAssetGet(request, pathname, env, ctx);
+    }
+
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return jsonResponse({ error: 'Method Not Allowed' }, 405);
     }
-
-    const url = new URL(request.url);
-    const pathname = url.pathname;
 
     if (pathname === '/' || pathname === '/v1/health') {
       return jsonResponse({

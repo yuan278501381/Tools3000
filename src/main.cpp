@@ -621,6 +621,211 @@ bool launchUnelevatedSuccessor(bool includeWindowPos) {
     return SUCCEEDED(launchResult);
 }
 
+// ── 短命隔离子进程多图选择器 (--worker=multi-image-dialog)，彻底杜绝主进程加载 Shell 扩展 / CLR ──
+int runMultiImageDialogWorkerFromJobFile(const std::filesystem::path& jobFilePath) {
+    std::ifstream ifs(jobFilePath, std::ios::binary);
+    if (!ifs) return 1;
+    const std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    ifs.close();
+
+    const nlohmann::json req = nlohmann::json::parse(raw, nullptr, false);
+    if (!req.is_object()) return 1;
+
+    const std::filesystem::path resultPath =
+        tools3000::core::WinUtils::utf8ToPath(req.value("resultPath", std::string{}));
+    if (resultPath.empty()) return 1;
+
+    const std::wstring title =
+        tools3000::core::WinUtils::utf8ToWstring(req.value("title", std::string{}));
+    const std::wstring filterLabel =
+        tools3000::core::WinUtils::utf8ToWstring(req.value("filterLabel", std::string{"Images (*.png;*.jpg;*.jpeg;*.webp)"}));
+    const std::wstring filterPattern =
+        tools3000::core::WinUtils::utf8ToWstring(req.value("filterPattern", std::string{"*.png;*.jpg;*.jpeg;*.webp"}));
+    const size_t maxCount = std::clamp<size_t>(req.value("maxCount", static_cast<size_t>(5)), 1u, 10u);
+
+    nlohmann::json out = {
+        {"accepted", false},
+        {"cancelled", false},
+        {"paths", nlohmann::json::array()}
+    };
+
+    // 隐形锚点窗定位在当前光标所在显示器中心，保证对话框前置不藏背
+    POINT cursorPt{};
+    GetCursorPos(&cursorPt);
+    int anchorX = CW_USEDEFAULT;
+    int anchorY = CW_USEDEFAULT;
+    if (HMONITOR hMon = MonitorFromPoint(cursorPt, MONITOR_DEFAULTTONEAREST)) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hMon, &mi)) {
+            anchorX = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left) / 2;
+            anchorY = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 2;
+        }
+    }
+    AllowSetForegroundWindow(GetCurrentProcessId());
+    HWND anchorHwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP,
+        anchorX, anchorY, 1, 1,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+
+    IFileOpenDialog* dialog = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))) && dialog) {
+        DWORD fos = 0;
+        if (SUCCEEDED(dialog->GetOptions(&fos))) {
+            fos |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT |
+                   FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT;
+            dialog->SetOptions(fos);
+        }
+        if (!title.empty()) {
+            dialog->SetTitle(title.c_str());
+        }
+        const COMDLG_FILTERSPEC filters[] = {
+            {filterLabel.c_str(), filterPattern.c_str()},
+        };
+        dialog->SetFileTypes(1u, filters);
+        dialog->SetFileTypeIndex(1u);
+
+        const HRESULT showHr = dialog->Show(anchorHwnd);
+        if (showHr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+            out["cancelled"] = true;
+        } else if (SUCCEEDED(showHr)) {
+            IShellItemArray* items = nullptr;
+            if (SUCCEEDED(dialog->GetResults(&items)) && items) {
+                DWORD count = 0;
+                if (SUCCEEDED(items->GetCount(&count))) {
+                    const DWORD limit = (std::min)(count, static_cast<DWORD>(maxCount));
+                    for (DWORD i = 0; i < limit; ++i) {
+                        IShellItem* item = nullptr;
+                        if (SUCCEEDED(items->GetItemAt(i, &item)) && item) {
+                            PWSTR rawPath = nullptr;
+                            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &rawPath)) && rawPath) {
+                                out["paths"].push_back(tools3000::core::WinUtils::wstringToUtf8(rawPath));
+                                CoTaskMemFree(rawPath);
+                            }
+                            item->Release();
+                        }
+                    }
+                }
+                items->Release();
+            }
+            out["accepted"] = !out["paths"].empty();
+        }
+        dialog->Release();
+    }
+
+    if (anchorHwnd && IsWindow(anchorHwnd)) {
+        DestroyWindow(anchorHwnd);
+    }
+
+    (void)tools3000::core::WinUtils::atomicWriteFileWithFlush(
+        resultPath.wstring(),
+        out.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    return 0;
+}
+
+struct MultiImagePickOutcome {
+    bool accepted = false;
+    bool cancelled = false;
+    std::vector<std::filesystem::path> paths;
+};
+
+MultiImagePickOutcome pickFeedbackImageFilesOutOfProcess(size_t maxCount) {
+    MultiImagePickOutcome outcome{};
+    const bool isZh = tools3000::core::isUiLanguageChinese();
+    const std::wstring title = isZh
+        ? L"选择要附加的截图文件（最多 5 张）"
+        : L"Select Screenshot Images (Up to 5)";
+    const std::wstring filterLabel = isZh
+        ? L"图片文件 (*.png;*.jpg;*.jpeg;*.webp)"
+        : L"Image Files (*.png;*.jpg;*.jpeg;*.webp)";
+
+    const std::filesystem::path exePath = tools3000::core::WinUtils::getExePath();
+    const std::wstring exeNameLower = tools3000::core::WinUtils::toLower(exePath.filename().wstring());
+    if (exeNameLower == L"tools3000.exe") {
+        static std::atomic<uint64_t> s_multiImgJobSeq{1};
+        std::error_code ec;
+        const std::filesystem::path tempDir = tools3000::core::WinUtils::getAppDataDirectory() / L"temp";
+        std::filesystem::create_directories(tempDir, ec);
+        const std::wstring stem = L"t3k_multi_img_" + std::to_wstring(GetCurrentProcessId()) +
+                                  L"_" + std::to_wstring(s_multiImgJobSeq.fetch_add(1, std::memory_order_relaxed));
+        const std::filesystem::path jobPath = tempDir / (stem + L".job.json");
+        const std::filesystem::path resPath = tempDir / (stem + L".res.json");
+
+        struct TempFileCleanup {
+            std::filesystem::path p1;
+            std::filesystem::path p2;
+            ~TempFileCleanup() noexcept {
+                std::error_code e;
+                std::filesystem::remove(p1, e);
+                std::filesystem::remove(p2, e);
+            }
+        } cleanup{jobPath, resPath};
+
+        const nlohmann::json jobJson = {
+            {"title", tools3000::core::WinUtils::wstringToUtf8(title)},
+            {"filterLabel", tools3000::core::WinUtils::wstringToUtf8(filterLabel)},
+            {"filterPattern", "*.png;*.jpg;*.jpeg;*.webp"},
+            {"maxCount", maxCount},
+            {"resultPath", tools3000::core::WinUtils::pathToUtf8(resPath)}
+        };
+        if (tools3000::core::WinUtils::atomicWriteFileWithFlush(
+                jobPath.wstring(),
+                jobJson.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace))) {
+            std::wstring cmdLine = L"\"" + exePath.wstring() +
+                                   L"\" --worker=multi-image-dialog --job=\"" + jobPath.wstring() + L"\"";
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            PROCESS_INFORMATION pi{};
+            std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+            cmdBuf.push_back(L'\0');
+            if (CreateProcessW(exePath.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE,
+                               0, nullptr, nullptr, &si, &pi)) {
+                (void)tools3000::core::WinUtils::assignProcessToCurrentJob(pi.hProcess);
+                AllowSetForegroundWindow(pi.dwProcessId);
+                constexpr DWORD kDialogTimeoutMs = 10u * 60u * 1000u;
+                const DWORD waitRes = WaitForSingleObject(pi.hProcess, kDialogTimeoutMs);
+                if (waitRes == WAIT_TIMEOUT) {
+                    TerminateProcess(pi.hProcess, ERROR_TIMEOUT);
+                }
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+
+                std::ifstream rfs(resPath, std::ios::binary);
+                if (rfs) {
+                    const std::string resRaw((std::istreambuf_iterator<char>(rfs)), std::istreambuf_iterator<char>());
+                    const nlohmann::json parsed = nlohmann::json::parse(resRaw, nullptr, false);
+                    if (parsed.is_object()) {
+                        outcome.accepted = parsed.value("accepted", false);
+                        outcome.cancelled = parsed.value("cancelled", false);
+                        if (parsed.contains("paths") && parsed["paths"].is_array()) {
+                            for (const auto& el : parsed["paths"]) {
+                                if (el.is_string() && !el.get_ref<const std::string&>().empty()) {
+                                    outcome.paths.push_back(
+                                        tools3000::core::WinUtils::utf8ToPath(el.get<std::string>()));
+                                }
+                            }
+                        }
+                        return outcome;
+                    }
+                }
+            }
+        }
+    }
+
+    // 极端兜底：仍严格走 OutOfProcessFileDialog 单选隔离通道，绝不在常驻主进程触发 CLR 污染
+    tools3000::core::FileDialogRequest fallbackReq{};
+    fallbackReq.mode = tools3000::core::FileDialogMode::OpenFile;
+    fallbackReq.title = title;
+    fallbackReq.filters = {{filterLabel, L"*.png;*.jpg;*.jpeg;*.webp"}};
+    const auto fallbackRes = tools3000::core::OutOfProcessFileDialog::show(fallbackReq);
+    outcome.accepted = fallbackRes.accepted && !fallbackRes.selectedPath.empty();
+    outcome.cancelled = fallbackRes.cancelled || !outcome.accepted;
+    if (outcome.accepted) {
+        outcome.paths.push_back(fallbackRes.selectedPath);
+    }
+    return outcome;
+}
+
 }  // namespace
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -642,6 +847,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             int dlgExitCode = 1;
             if (const auto jobPath = commandLinePathValue(L"--job="); jobPath.has_value()) {
                 dlgExitCode = tools3000::core::OutOfProcessFileDialog::runWorkerFromJobFile(*jobPath);
+            }
+            if (SUCCEEDED(staHr)) {
+                CoUninitialize();
+            }
+            return dlgExitCode;
+        }
+
+        if (*workerMode == L"multi-image-dialog") {
+            // 反馈多图文件多选短命隔离 STA 子进程，退出即 100% 清理 Shell 外壳扩展与 CLR
+            const HRESULT staHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            int dlgExitCode = 1;
+            if (const auto jobPath = commandLinePathValue(L"--job="); jobPath.has_value()) {
+                dlgExitCode = runMultiImageDialogWorkerFromJobFile(*jobPath);
             }
             if (SUCCEEDED(staHr)) {
                 CoUninitialize();
@@ -2803,8 +3021,31 @@ void initializeSubsystems(HWND hwnd) {
     });
 
     // 方案 C 双轨应用内问题反馈与 10 维隐私脱敏诊断通道（全异步执行，绝不阻塞 UI 消息泵）
+    auto populateFeedbackScreenshots = [](const nlohmann::json& params,
+                                          tools3000::core::FeedbackSubmissionInput& in) {
+        if (!params.is_object() || !params.contains("screenshots") || !params["screenshots"].is_array()) {
+            return;
+        }
+        for (const auto& item : params["screenshots"]) {
+            if (in.screenshots.size() >= tools3000::core::FeedbackDiagnosticService::kMaxScreenshotAttachments) {
+                break;
+            }
+            if (!item.is_object()) continue;
+            tools3000::core::FeedbackScreenshotAttachment att{};
+            att.name = jsonStringOr(item, "name");
+            if (att.name.empty()) att.name = jsonStringOr(item, "fileName");
+            att.dataUri = jsonStringOr(item, "dataUri");
+            if (item.contains("size") && item["size"].is_number_unsigned()) {
+                att.byteSize = item["size"].get<size_t>();
+            }
+            if (!att.dataUri.empty()) {
+                in.screenshots.push_back(std::move(att));
+            }
+        }
+    };
+
     tools3000::core::MessageBridge::instance().markMethodAsync("feedback.preview");
-    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.preview", [](const nlohmann::json& params) -> nlohmann::json {
+    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.preview", [populateFeedbackScreenshots](const nlohmann::json& params) -> nlohmann::json {
         tools3000::core::FeedbackSubmissionInput in;
         in.feedbackType = jsonStringOr(params, "feedbackType", "bug");
         in.title = jsonStringOr(params, "title");
@@ -2812,8 +3053,10 @@ void initializeSubsystems(HWND hwnd) {
         in.stepsToReproduce = jsonStringOr(params, "stepsToReproduce");
         in.contact = jsonStringOr(params, "contact");
         in.includeLogs = params.value("includeLogs", true);
+        in.submitChannel = jsonStringOr(params, "submitChannel", "github");
         in.screenshotPath = jsonStringOr(params, "screenshotPath");
         in.screenshotDataUri = jsonStringOr(params, "screenshotDataUri");
+        populateFeedbackScreenshots(params, in);
         const auto preview = tools3000::core::FeedbackDiagnosticService::buildDiagnosticPreview(
             in, tools3000::core::FeedbackDiagnosticService::kDefaultLogLines);
         return {
@@ -2826,7 +3069,9 @@ void initializeSubsystems(HWND hwnd) {
             {"markdownReport", preview.markdownReport},
             {"githubIssueUrl", preview.githubIssueUrl},
             {"totalRedactions", preview.totalRedactions},
-            {"relayConfigured", preview.relayConfigured}
+            {"relayConfigured", preview.relayConfigured},
+            {"relayEndpoint", preview.relayEndpoint},
+            {"bundleRequired", preview.bundleRequired}
         };
     });
     tools3000::core::MessageBridge::instance().markMethodAsync("feedback.readClipboardImage");
@@ -2840,8 +3085,49 @@ void initializeSubsystems(HWND hwnd) {
             {"byteSize", att.byteSize}
         };
     });
+    tools3000::core::MessageBridge::instance().markMethodAsync("feedback.pickImageFiles");
+    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.pickImageFiles", [](const nlohmann::json& params) -> nlohmann::json {
+        const size_t maxCount = std::clamp<size_t>(
+            params.is_object() ? params.value("maxCount", tools3000::core::FeedbackDiagnosticService::kMaxScreenshotAttachments)
+                               : tools3000::core::FeedbackDiagnosticService::kMaxScreenshotAttachments,
+            1u,
+            tools3000::core::FeedbackDiagnosticService::kMaxScreenshotAttachments);
+        const auto pickRes = pickFeedbackImageFilesOutOfProcess(maxCount);
+        if (!pickRes.accepted || pickRes.paths.empty()) {
+            return {
+                {"ok", true},
+                {"cancelled", true},
+                {"files", nlohmann::json::array()},
+                {"skippedOversized", 0},
+                {"skippedUnsupported", 0}
+            };
+        }
+        size_t skippedOversized = 0;
+        size_t skippedUnsupported = 0;
+        const auto attachments = tools3000::core::FeedbackDiagnosticService::loadImageFilesAsAttachments(
+            pickRes.paths,
+            maxCount,
+            tools3000::core::FeedbackDiagnosticService::kMaxScreenshotAttachmentBytes,
+            &skippedOversized,
+            &skippedUnsupported);
+        nlohmann::json filesArr = nlohmann::json::array();
+        for (const auto& att : attachments) {
+            filesArr.push_back({
+                {"name", att.name},
+                {"size", att.byteSize},
+                {"dataUri", att.dataUri}
+            });
+        }
+        return {
+            {"ok", true},
+            {"cancelled", false},
+            {"files", std::move(filesArr)},
+            {"skippedOversized", skippedOversized},
+            {"skippedUnsupported", skippedUnsupported}
+        };
+    });
     tools3000::core::MessageBridge::instance().markMethodAsync("feedback.submit");
-    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.submit", [](const nlohmann::json& params) -> nlohmann::json {
+    tools3000::core::MessageBridge::instance().registerHostHandler("feedback.submit", [populateFeedbackScreenshots](const nlohmann::json& params) -> nlohmann::json {
         if (tools3000::core::Logger::instance()) {
             tools3000::core::Logger::instance()->flush();
         }
@@ -2852,16 +3138,22 @@ void initializeSubsystems(HWND hwnd) {
         in.stepsToReproduce = jsonStringOr(params, "stepsToReproduce");
         in.contact = jsonStringOr(params, "contact");
         in.includeLogs = params.value("includeLogs", true);
+        in.submitChannel = jsonStringOr(params, "submitChannel", "github");
         in.screenshotPath = jsonStringOr(params, "screenshotPath");
         in.screenshotDataUri = jsonStringOr(params, "screenshotDataUri");
+        populateFeedbackScreenshots(params, in);
         const auto res = tools3000::core::FeedbackDiagnosticService::submitFeedback(in);
         return {
             {"ok", res.ok},
             {"mode", res.mode},
+            {"requestedChannel", res.requestedChannel},
+            {"relayFallbackReason", res.relayFallbackReason},
+            {"bundleRequired", res.bundleRequired},
             {"trackingId", res.trackingId},
             {"issueUrl", res.issueUrl},
             {"exportedBundlePath", res.exportedBundlePath},
             {"exportedScreenshotPath", res.exportedScreenshotPath},
+            {"exportedScreenshotPaths", res.exportedScreenshotPaths},
             {"copiedToClipboard", res.copiedToClipboard},
             {"markdownReport", res.markdownReport},
             {"errorMessage", res.errorMessage},

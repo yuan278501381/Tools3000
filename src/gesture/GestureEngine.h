@@ -186,7 +186,7 @@ public:
     void setShapeMatchThreshold(int percent);
     int shapeMatchThreshold() const { return m_shapeMatchThreshold.load(); }
 
-    /// 双键摇杆手势开关 (RButton+LClick / LButton+RClick，默认 false 零破坏老用户习惯)
+    /// 双键摇杆手势开关 (RButton+LClick / LButton+RClick；默认 false，新增或启用摇杆规则时自动激活，手动关闭后尊重用户选择)
     void setEnableRockerGestures(bool enable);
     bool enableRockerGestures() const { return m_enableRockerGestures.load(std::memory_order_acquire); }
 

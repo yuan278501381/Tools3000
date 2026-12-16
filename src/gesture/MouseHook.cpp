@@ -414,10 +414,16 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             break;
         }
         case WM_RBUTTONDOWN: {
-            // 双键摇杆路径 B (LButton+RClick)：按住左键且位移 < 6px 时按下右键
-            if (!inScreenRecord && gestureEnabled &&
+            const uint32_t mask = m_activeTriggerMask.load(std::memory_order_relaxed);
+            // 双键摇杆路径 B (LButton+RClick)：按住左键且位移 < 6px 时按下右键；
+            // 屏幕录制模式下无论全局开关是否已开启或是否已绑定，只要允许右键触发即支持实时录得 LButton+RClick
+            const bool rockerReadyForLeftRight =
+                inScreenRecord
+                    ? ((mask & GestureTriggerMask::Right) != 0)
+                    : m_rockerEnabled.load(std::memory_order_acquire);
+            if (gestureEnabled &&
                 !m_triggerButtonDown.load(std::memory_order_relaxed) &&
-                m_rockerEnabled.load(std::memory_order_acquire) &&
+                rockerReadyForLeftRight &&
                 m_leftHoldActive.load(std::memory_order_acquire)) {
                 const POINT leftStart{
                     m_leftHoldStartX.load(std::memory_order_relaxed),
@@ -425,26 +431,28 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
                 };
                 const bool withinLimit = !m_leftHoldMovedBeyondLimit.load(std::memory_order_acquire) &&
                                          isWithinRockerLeftMoveLimit(leftStart, data.pt);
+                const bool leftRightAllowed =
+                    inScreenRecord || m_rockerLeftRightBound.load(std::memory_order_acquire);
                 if (canTriggerLeftRightRocker(
                         true,
-                        m_rockerLeftRightBound.load(std::memory_order_acquire),
+                        leftRightAllowed,
                         true,
                         withinLimit,
                         false)) {
-                    if (consumeIgnoreNext()) {
+                    if (!inScreenRecord && consumeIgnoreNext()) {
                         return false;
                     }
                     m_rockerSwallowRightUp.store(true, std::memory_order_release);
                     shouldCapture = true;
                     break;
                 }
-                // 左键按住但未绑定 LButton+RClick 或移动已 >= 6px：100% 透传原右键行为
+                // 左键按住但未绑定 LButton+RClick 或移动已 >= 6px：100% 透传原右键行为，绝不误启普通右键手势
                 shouldCapture = false;
                 break;
             }
 
+            m_rockerSwallowRightUp.store(false, std::memory_order_release);
             const auto mode = m_configuredTriggerMode.load(std::memory_order_relaxed);
-            const uint32_t mask = m_activeTriggerMask.load(std::memory_order_relaxed);
             const bool rightAllowed =
                 ((mask & GestureTriggerMask::Right) != 0) ||
                 (((mask & GestureTriggerMask::AnyEdge) != 0) &&
@@ -549,12 +557,30 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             wasTriggerDown = m_triggerButtonDown.load(std::memory_order_relaxed);
             const bool rightTracking =
                 wasTriggerDown && (m_activeTriggerDown.load(std::memory_order_relaxed) == MouseEventType::RightDown);
-            // 双键摇杆路径 A (RButton+LClick)：按住右键且尚未划成有效拖拽手势前按下左键
-            if (!inScreenRecord && canTriggerRightLeftRocker(
-                    gestureEnabled && m_rockerEnabled.load(std::memory_order_acquire),
-                    m_rockerRightLeftBound.load(std::memory_order_acquire),
+            bool rightMovedBeyond = m_rightMovedBeyondStroke.load(std::memory_order_acquire);
+            if (rightTracking && !rightMovedBeyond) {
+                const int64_t rdx = static_cast<int64_t>(data.pt.x) -
+                                    static_cast<int64_t>(m_rightDownStartX.load(std::memory_order_relaxed));
+                const int64_t rdy = static_cast<int64_t>(data.pt.y) -
+                                    static_cast<int64_t>(m_rightDownStartY.load(std::memory_order_relaxed));
+                const int64_t thresh = static_cast<int64_t>(
+                    (std::max)(8, m_rockerDragThresholdPx.load(std::memory_order_relaxed)));
+                if (rdx * rdx + rdy * rdy >= thresh * thresh) {
+                    rightMovedBeyond = true;
+                    m_rightMovedBeyondStroke.store(true, std::memory_order_release);
+                }
+            }
+            // 双键摇杆路径 A (RButton+LClick)：按住右键且尚未划成有效拖拽手势前按下左键；
+            // 屏幕录制模式下无论全局开关是否已开启或规则是否已绑定，均允许即时录得 RButton+LClick
+            const bool rockerEnabledNow =
+                gestureEnabled && (inScreenRecord || m_rockerEnabled.load(std::memory_order_acquire));
+            const bool rightLeftAllowed =
+                inScreenRecord || m_rockerRightLeftBound.load(std::memory_order_acquire);
+            if (canTriggerRightLeftRocker(
+                    rockerEnabledNow,
+                    rightLeftAllowed,
                     rightTracking,
-                    m_rightMovedBeyondStroke.load(std::memory_order_acquire),
+                    rightMovedBeyond,
                     false)) {
                 m_rockerSwallowLeftUp.store(true, std::memory_order_release);
                 shouldCapture = true;
@@ -563,13 +589,14 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
                 break;
             }
 
+            m_rockerSwallowLeftUp.store(false, std::memory_order_release);
             m_triggerButtonDown.store(false, std::memory_order_release);
             m_activeTriggerDown.store(MouseEventType::Move, std::memory_order_release);
             m_rightMovedBeyondStroke.store(false, std::memory_order_release);
-            // 左键按下绝对 100% 穿透放行，保障人类日常点击与框选
+            // 左键按下绝对 100% 穿透放行，保障人类日常点击、取消录制按钮与框选
             shouldCapture = false;
-            if (!inScreenRecord && gestureEnabled && !wasTriggerDown &&
-                m_rockerEnabled.load(std::memory_order_acquire)) {
+            if (gestureEnabled && !wasTriggerDown &&
+                (inScreenRecord || m_rockerEnabled.load(std::memory_order_acquire))) {
                 m_leftHoldStartX.store(static_cast<int32_t>(data.pt.x), std::memory_order_relaxed);
                 m_leftHoldStartY.store(static_cast<int32_t>(data.pt.y), std::memory_order_relaxed);
                 m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);

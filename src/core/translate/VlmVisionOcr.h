@@ -27,9 +27,11 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace tools3000::core::translate {
 
@@ -44,6 +46,39 @@ struct VlmOcrResult {
     bool success = false;
     std::string text;
     std::string providerName;
+    uint32_t elapsedMs = 0;
+    std::string errorCode;
+    std::string errorDetail;
+};
+
+/// OCR 可选自定义 OpenAI 兼容多模态识图模型配置 (Issue #261，完全自由模型名，绝不写死厂商/型号)
+struct CustomVlmConfig {
+    bool enabled = false;
+    std::string baseUrl;
+    std::string apiKey;               ///< 内存态明文；落盘一律经 Windows DPAPI 加密存 /ocr/customVlmApiKeyEnc
+    std::string model;                ///< 自由填写任意 OpenAI 兼容多模态模型 ID
+    bool fallbackLocal = true;        ///< 网络/鉴权/解析失败时自动回退本地 OCR
+    bool reuseTranslateCreds = false; ///< 独立凭据为空或显式开启时一键复用 AI 翻译凭据
+    int timeoutMs = 30000;
+};
+
+/// 多模态结构化识别单行文本及原图像素包围盒
+struct VlmRegionLine {
+    std::string text;
+    int x1 = 0;
+    int y1 = 0;
+    int x2 = 0;
+    int y2 = 0;
+    bool hasBbox = false;
+};
+
+/// 多模态结构化带坐标识别结果
+struct VlmStructuredOcrResult {
+    bool success = false;
+    std::vector<VlmRegionLine> lines;
+    std::string rawText;
+    bool hasBboxes = false;
+    std::string modelUsed;
     uint32_t elapsedMs = 0;
     std::string errorCode;
     std::string errorDetail;
@@ -243,6 +278,275 @@ public:
 
         return stamp(executeOpenAiVision(openAiUrl, trimmedOpenAiKey, model, prompt, base64Png, timeoutMs, cancelFlag));
     }
+
+    /// 构建结构化带区域坐标识别提示词（要求返回 0..1000 归一化 JSON 坐标，供原位划词与贴回翻译复用）
+    static inline std::string buildStructuredRegionPrompt() {
+        return "Perform high-accuracy OCR on this image and extract all visible text lines in natural reading order. "
+               "Return ONLY a single valid JSON object with no markdown code fences and no extra explanation, "
+               "matching this exact schema:\n"
+               "{\"lines\":[{\"text\":\"exact recognized text\",\"bbox\":[x1,y1,x2,y2]}]}\n"
+               "Rules:\n"
+               "1. bbox coordinates [x1,y1,x2,y2] are integers normalized to 0..1000 relative to image width and height "
+               "(0=left/top, 1000=right/bottom, x1<x2, y1<y2).\n"
+               "2. Preserve exact punctuation, symbols, numbers, CJK and Latin scripts verbatim.\n"
+               "3. If no text is visible, return {\"lines\":[]}.";
+    }
+
+    /// 宽容解析多模态模型返回的结构化 JSON（自动剥离 <think> 与 Markdown 代码围栏，0..1000 映射原图像素；
+    /// 若模型未返回 JSON 或坐标越界/无效，优雅降级为逐行纯文本且绝不丢内容）
+    static inline VlmStructuredOcrResult parseStructuredRegionsResponse(
+        std::string_view rawResponse,
+        int imageWidth,
+        int imageHeight) {
+        VlmStructuredOcrResult out{};
+        const std::string cleaned = cleanVlmOutputText(rawResponse);
+        if (cleaned.empty()) {
+            out.errorCode = "empty_response";
+            out.errorDetail = "Vision model returned empty content";
+            return out;
+        }
+
+        const int safeW = (std::max)(1, imageWidth);
+        const int safeH = (std::max)(1, imageHeight);
+
+        auto tryParseJsonSlice = [](const std::string& s) -> nlohmann::json {
+            auto parsed = nlohmann::json::parse(s, nullptr, false);
+            if (!parsed.is_discarded() && (parsed.is_object() || parsed.is_array())) {
+                return parsed;
+            }
+            // 容错提取被前后说明文字包裹的首个完整 JSON 对象或数组
+            const size_t objStart = s.find('{');
+            const size_t objEnd = s.rfind('}');
+            if (objStart != std::string::npos && objEnd != std::string::npos && objEnd > objStart) {
+                parsed = nlohmann::json::parse(s.substr(objStart, objEnd - objStart + 1u), nullptr, false);
+                if (!parsed.is_discarded() && parsed.is_object()) {
+                    return parsed;
+                }
+            }
+            const size_t arrStart = s.find('[');
+            const size_t arrEnd = s.rfind(']');
+            if (arrStart != std::string::npos && arrEnd != std::string::npos && arrEnd > arrStart) {
+                parsed = nlohmann::json::parse(s.substr(arrStart, arrEnd - arrStart + 1u), nullptr, false);
+                if (!parsed.is_discarded() && parsed.is_array()) {
+                    return parsed;
+                }
+            }
+            return nlohmann::json();
+        };
+
+        auto parseLineArray = [&](const nlohmann::json& arr) -> bool {
+            if (!arr.is_array()) return false;
+            out.lines.reserve(arr.size());
+            for (const auto& item : arr) {
+                if (item.is_string()) {
+                    const std::string txt = trimAscii(item.get<std::string>());
+                    if (!txt.empty()) {
+                        VlmRegionLine line{};
+                        line.text = txt;
+                        line.hasBbox = false;
+                        out.lines.push_back(std::move(line));
+                    }
+                    continue;
+                }
+                if (!item.is_object()) continue;
+                std::string txt;
+                if (item.contains("text") && item["text"].is_string()) {
+                    txt = trimAscii(item["text"].get<std::string>());
+                } else if (item.contains("content") && item["content"].is_string()) {
+                    txt = trimAscii(item["content"].get<std::string>());
+                }
+                if (txt.empty()) continue;
+
+                VlmRegionLine line{};
+                line.text = std::move(txt);
+
+                const nlohmann::json* bboxNode = nullptr;
+                if (item.contains("bbox") && item["bbox"].is_array() && item["bbox"].size() == 4u) {
+                    bboxNode = &item["bbox"];
+                } else if (item.contains("box") && item["box"].is_array() && item["box"].size() == 4u) {
+                    bboxNode = &item["box"];
+                } else if (item.contains("box_2d") && item["box_2d"].is_array() && item["box_2d"].size() == 4u) {
+                    bboxNode = &item["box_2d"];
+                }
+
+                if (bboxNode) {
+                    bool allNum = true;
+                    double coords[4]{};
+                    for (size_t k = 0; k < 4u; ++k) {
+                        if (!(*bboxNode)[k].is_number()) {
+                            allNum = false;
+                            break;
+                        }
+                        coords[k] = (*bboxNode)[k].get<double>();
+                        if (!std::isfinite(coords[k])) {
+                            allNum = false;
+                            break;
+                        }
+                    }
+                    // 校验 0..1000 归一化坐标区间有效性（严禁越界或倒置坐标污染原位选区）
+                    if (allNum &&
+                        coords[0] >= 0.0 && coords[1] >= 0.0 &&
+                        coords[2] <= 1000.0 && coords[3] <= 1000.0 &&
+                        coords[2] > coords[0] && coords[3] > coords[1]) {
+                        int px1 = static_cast<int>(std::lround((coords[0] / 1000.0) * static_cast<double>(safeW)));
+                        int py1 = static_cast<int>(std::lround((coords[1] / 1000.0) * static_cast<double>(safeH)));
+                        int px2 = static_cast<int>(std::lround((coords[2] / 1000.0) * static_cast<double>(safeW)));
+                        int py2 = static_cast<int>(std::lround((coords[3] / 1000.0) * static_cast<double>(safeH)));
+                        px1 = std::clamp(px1, 0, (std::max)(0, safeW - 1));
+                        py1 = std::clamp(py1, 0, (std::max)(0, safeH - 1));
+                        px2 = std::clamp(px2, px1 + 1, safeW);
+                        py2 = std::clamp(py2, py1 + 1, safeH);
+                        line.x1 = px1;
+                        line.y1 = py1;
+                        line.x2 = px2;
+                        line.y2 = py2;
+                        line.hasBbox = true;
+                        out.hasBboxes = true;
+                    }
+                }
+                out.lines.push_back(std::move(line));
+            }
+            return true;
+        };
+
+        bool structuredMatched = false;
+        const nlohmann::json doc = tryParseJsonSlice(cleaned);
+        if (doc.is_object() && doc.contains("lines") && doc["lines"].is_array()) {
+            structuredMatched = parseLineArray(doc["lines"]);
+        } else if (doc.is_array()) {
+            structuredMatched = parseLineArray(doc);
+        }
+
+        if (!structuredMatched) {
+            // 优雅降级：模型返回了无坐标纯文本，按换行拆分为行，确保识别与译文内容零丢失
+            size_t pos = 0;
+            while (pos < cleaned.size()) {
+                size_t nl = cleaned.find('\n', pos);
+                if (nl == std::string::npos) nl = cleaned.size();
+                std::string piece = cleaned.substr(pos, nl - pos);
+                if (!piece.empty() && piece.back() == '\r') piece.pop_back();
+                piece = trimAscii(piece);
+                if (!piece.empty()) {
+                    VlmRegionLine line{};
+                    line.text = std::move(piece);
+                    line.hasBbox = false;
+                    out.lines.push_back(std::move(line));
+                }
+                pos = (nl < cleaned.size()) ? (nl + 1u) : cleaned.size();
+            }
+            out.hasBboxes = false;
+        }
+
+        for (size_t i = 0; i < out.lines.size(); ++i) {
+            if (i > 0) out.rawText.push_back('\n');
+            out.rawText += out.lines[i].text;
+        }
+        out.success = true;
+        return out;
+    }
+
+    /// 通过自定义 OpenAI 兼容多模态模型发起结构化带坐标识别（Base64 PNG 入口，跨模块零 OpenCV 耦合）
+    static inline VlmStructuredOcrResult recognizeWithRegionsPngBase64(
+        const std::string& base64Png,
+        int imageWidth,
+        int imageHeight,
+        const CustomVlmConfig& cfg,
+        const std::atomic<bool>* cancelFlag = nullptr) {
+        const auto startedAt = std::chrono::steady_clock::now();
+        auto stamp = [&](VlmStructuredOcrResult r) {
+            r.elapsedMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - startedAt).count());
+            return r;
+        };
+
+        VlmStructuredOcrResult out{};
+        if (trimAscii(base64Png).empty() || imageWidth <= 0 || imageHeight <= 0) {
+            out.errorCode = "empty_input";
+            out.errorDetail = "Image payload is empty";
+            return stamp(std::move(out));
+        }
+        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+            out.errorCode = "cancelled";
+            out.errorDetail = "OCR request cancelled";
+            return stamp(std::move(out));
+        }
+
+        const std::string baseUrl = trimAscii(cfg.baseUrl);
+        const std::string model = trimAscii(cfg.model);
+        const std::string apiKey = trimAscii(cfg.apiKey);
+
+        if (baseUrl.empty()) {
+            out.errorCode = "missing_base_url";
+            out.errorDetail = "Custom VLM base URL is required";
+            return stamp(std::move(out));
+        }
+        if (model.empty()) {
+            out.errorCode = "missing_model";
+            out.errorDetail = "Custom VLM model name is required";
+            return stamp(std::move(out));
+        }
+        if (TranslationService::isKeylessPublicOpenAiUrl(baseUrl)) {
+            out.errorCode = "vlm_model_required";
+            out.errorDetail = "Index-Translate is text-only and does not support vision OCR";
+            return stamp(std::move(out));
+        }
+
+        std::string fullUrl;
+        if (!TranslationService::normalizeOpenAiChatUrl(baseUrl, fullUrl)) {
+            out.errorCode = "invalid_base_url";
+            out.errorDetail = "Invalid OpenAI-compatible base URL";
+            return stamp(std::move(out));
+        }
+
+        if (apiKey.empty() && !TranslationService::isLoopbackHttpUrl(fullUrl)) {
+            out.errorCode = "missing_api_key";
+            out.errorDetail = "API key is required for non-local endpoints";
+            return stamp(std::move(out));
+        }
+
+        const int timeoutMs = std::clamp(
+            cfg.timeoutMs > 0 ? cfg.timeoutMs : 30000,
+            TranslationConstants::kMinTimeoutMs,
+            TranslationConstants::kMaxTimeoutMs);
+
+        const std::string prompt = buildStructuredRegionPrompt();
+        const VlmOcrResult rawRes = executeOpenAiVision(
+            fullUrl, apiKey, model, prompt, base64Png, timeoutMs, cancelFlag);
+        if (!rawRes.success) {
+            out.errorCode = rawRes.errorCode;
+            out.errorDetail = rawRes.errorDetail;
+            out.modelUsed = model;
+            return stamp(std::move(out));
+        }
+
+        VlmStructuredOcrResult parsed = parseStructuredRegionsResponse(rawRes.text, imageWidth, imageHeight);
+        parsed.modelUsed = model;
+        return stamp(std::move(parsed));
+    }
+
+#ifdef OPENCV_IMGCODECS_HPP
+    /// OpenCV cv::Mat 便捷结构化带坐标识别入口（自动编码 PNG 并在超大分辨率下无损等比控边上传，坐标精确映射回原图像素）
+    static inline VlmStructuredOcrResult recognizeWithRegions(
+        const cv::Mat& image,
+        const CustomVlmConfig& cfg,
+        const std::atomic<bool>* cancelFlag = nullptr) {
+        if (image.empty() || image.cols <= 0 || image.rows <= 0) {
+            VlmStructuredOcrResult out{};
+            out.errorCode = "empty_input";
+            out.errorDetail = "Input cv::Mat image is empty";
+            return out;
+        }
+        std::vector<uint8_t> pngBuf;
+        if (!cv::imencode(".png", image, pngBuf) || pngBuf.empty()) {
+            VlmStructuredOcrResult out{};
+            out.errorCode = "encode_failed";
+            out.errorDetail = "Failed to encode image as PNG";
+            return out;
+        }
+        const std::string b64 = WinUtils::base64Encode(pngBuf);
+        return recognizeWithRegionsPngBase64(b64, image.cols, image.rows, cfg, cancelFlag);
+    }
+#endif
 
 private:
     static inline std::string trimAscii(std::string_view sv) {
