@@ -75,6 +75,8 @@ struct SearchExcludeOptions {
     std::vector<std::wstring> patterns;
     bool excludeHidden = false;
     bool excludeSystem = false;
+    bool excludeFolders = false;
+    bool excludeFiles = false;
 };
 
 struct ContentCandidate {
@@ -373,6 +375,8 @@ private:
     uint64_t m_CachedGeneration = 0;
     bool m_CachedExcludeHidden = false;
     bool m_CachedExcludeSystem = false;
+    bool m_CachedExcludeFolders = false;
+    bool m_CachedExcludeFiles = false;
     std::vector<std::wstring> m_CachedExcludePatterns;
     SearchParseOptions m_CachedParseOptions{};
 

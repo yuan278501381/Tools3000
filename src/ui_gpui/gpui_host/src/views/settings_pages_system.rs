@@ -11,10 +11,10 @@
 //                    7 项功能内上下文快捷键独立卡片；
 //   4. workflows   — 上下文超级面板直达、5 内置预设 + 自定义动作流新建/启停/运行/删除；
 //   5. stats       — 已抽离至独立高内聚模块 views/stats_studio.rs（CNC 3D 机械键盘热力图与趋势工作台）；
-//   6. performance — 实时双进程遥测、4 维全中文硬件自适应画像、3 大内存支柱、
-//                    6 态机制筛选 + 6 架构层 22 项透明治理策略与设置直达；
-//   7. about       — 旗舰品牌名片、完整中文化更新通道状态机、产品缘起 3 支柱与作者自述、
-//                    官网透明双卡 (compare/stats)、可折叠 4 梯队技术栈矩阵、SignPath 致谢。
+//   6. performance — 紧凑实时三列遥测 + 单行硬件画像、主题色自适应双模策略与 4 格阈值微条、
+//                    默认折叠的 22 项 6 大层级透明内存治理矩阵；
+//   7. about       — 一体化极简品牌与更新主卡（内联完整状态机）、Apple Settings 风格 Inset Grouped
+//                    导航清单、默认折叠的 2 列结构化技术栈网格、终章微光落款与本地化版权致谢。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::collections::{HashMap, HashSet};
@@ -41,8 +41,7 @@ use tools3000_settings_model::{
 };
 
 use super::{
-    format_bytes_human, metric_tile, selectable_chip, std_button, ActiveModal,
-    SettingsAppView,
+    fmt_bilingual, format_bytes_human, selectable_chip, std_button, ActiveModal, SettingsAppView,
 };
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
@@ -54,9 +53,10 @@ use crate::theme_bridge::{
 use tools3000_win32_shell::probe_backdrop_capabilities;
 use crate::ui_primitives::{
     closing_motto_banner, elevated_card, flat_divider, gradient_hero_card, hotkey_recorder_slot,
-    kbd_cap, kbd_combo, notice_banner, section_heading, segmented_item, segmented_track,
-    status_pill, t3k_btn_icon, tools3000_brand_logo_framed, truncated_text_with_tooltip,
-    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    inset_nav_row, kbd_cap, kbd_combo, notice_banner, section_heading, segmented_item,
+    segmented_track, status_pill, t3k_btn_icon, tools3000_brand_logo_framed,
+    truncated_text_with_tooltip, TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
+    R_CHIP, R_CONTROL,
 };
 use crate::window_shell::current_working_set_mb;
 
@@ -6952,7 +6952,7 @@ impl SettingsAppView {
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
-    // 6. 性能与内存治理工作台 (performance) — 4 维全中文画像 + 3 支柱 + 6 态筛选 + 22 项 6 层策略矩阵
+    // 6. 性能与内存治理工作台 (performance) — 紧凑遥测与单行画像 + 双模策略与阈值 + 折叠 22 项矩阵
     // ═══════════════════════════════════════════════════════════════════════════
     pub(super) fn render_performance_page(
         &mut self,
@@ -6977,13 +6977,10 @@ impl SettingsAppView {
         let hist_budget_mb = budgets.and_then(|b| b.get("captureHistoryMaxMemoryMB")).and_then(Value::as_u64).unwrap_or(64);
         let ocr_idle_sec = budgets.and_then(|b| b.get("ocrWorkerIdleExitSec")).and_then(Value::as_u64).unwrap_or(180);
         let clip_idle_min = budgets.and_then(|b| b.get("clipboardIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(15);
-        let _set_idle_min = budgets.and_then(|b| b.get("settingsIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(5);
-        let _srch_idle_min = budgets.and_then(|b| b.get("searchIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(10);
         let idle_ws_mb = budgets.and_then(|b| b.get("idlePrivateWsWatermarkMB")).and_then(Value::as_u64).unwrap_or(64);
         let hdd_guard = budgets.and_then(|b| b.get("hddPagefileGuardActive")).and_then(Value::as_bool).unwrap_or(false);
         let inpaint_dml = budgets.and_then(|b| b.get("inpaintUseDirectMlGpu")).and_then(Value::as_bool).unwrap_or(true);
         let inpaint_side = budgets.and_then(|b| b.get("inpaintMaxInferSide")).and_then(Value::as_u64).unwrap_or(1024);
-        // 优先从 hardware 子对象读取 reducedGpuEffects（向后兼容旧字段 reducedWebViewGpuEffects）
         let reduced_gpu = hw
             .and_then(|h| {
                 h.get("reducedGpuEffects")
@@ -7057,23 +7054,37 @@ impl SettingsAppView {
             .and_then(|w| w.get("enabled").or_else(|| w.pointer("/settings/enabled")))
             .and_then(Value::as_bool)
             .unwrap_or(self.wm_enabled);
-        let _auto_release_settings = self
-            .domains
-            .get("general")
-            .and_then(|g| g.get("autoReleaseSettingsMemory"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
 
-        // 4 维全中文硬件画像翻译（0 裸英文枚举！）
-        let mem_tier_zh = match mem_tier_raw.to_ascii_lowercase().as_str() {
-            "low" | "constrained" | "compact" => i18n::tr_zh_str("低内存保守档"),
-            "high" | "high_capacity" | "highcapacity" | "abundant" => i18n::tr_zh_str("高容量充裕档"),
-            _ => i18n::tr_zh_str("均衡自适应档"),
+        // 单行极简 4 维跨硬件自适应画像文案
+        let mem_tier_short = match mem_tier_raw.to_ascii_lowercase().as_str() {
+            "low" | "constrained" | "compact" => i18n::t_or_str("", "紧凑档", "Compact"),
+            "high" | "high_capacity" | "highcapacity" | "abundant" => {
+                i18n::t_or_str("", "充裕档", "High")
+            }
+            _ => i18n::t_or_str("", "均衡档", "Balanced"),
         };
-        let storage_zh = match storage_raw.to_ascii_lowercase().as_str() {
-            "hdd" | "mechanical" => i18n::tr_zh_str("机械硬盘 (HDD)"),
-            "nvme" => i18n::tr_zh_str("高速固态盘 (NVMe)"),
-            _ => i18n::tr_zh_str("高速固态盘 (SSD)"),
+        let mem_hw_label = if total_gb > 0.0 {
+            fmt_bilingual(
+                "{{gb}} GB RAM · {{tier}}",
+                "{{gb}} GB RAM · {{tier}}",
+                &[
+                    ("gb", &format!("{total_gb:.0}")),
+                    ("tier", &mem_tier_short),
+                ],
+            )
+        } else {
+            match mem_tier_raw.to_ascii_lowercase().as_str() {
+                "low" | "constrained" | "compact" => i18n::tr_zh_str("低内存保守档"),
+                "high" | "high_capacity" | "highcapacity" | "abundant" => i18n::tr_zh_str("高容量充裕档"),
+                _ => i18n::tr_zh_str("均衡自适应档"),
+            }
+        };
+        let storage_hw_label = match storage_raw.to_ascii_lowercase().as_str() {
+            "hdd" | "mechanical" => i18n::t_or_str("", "机械盘 HDD · 防抖护栏", "HDD · Guard Active"),
+            "nvme" if app_data_hdd => i18n::t_or_str("", "固态盘 NVMe · 数据盘 HDD 护栏", "NVMe · Data on HDD"),
+            "nvme" => i18n::t_or_str("", "固态盘 NVMe", "NVMe SSD"),
+            _ if app_data_hdd || hdd_guard => i18n::t_or_str("", "机械盘防抖护栏已激活", "HDD Guard Active"),
+            _ => i18n::t_or_str("", "固态盘 SSD", "SSD"),
         };
         let os_zh = match os_raw.to_ascii_lowercase().as_str() {
             "win10" => "Windows 10".to_string(),
@@ -7081,10 +7092,64 @@ impl SettingsAppView {
             "server" => "Windows Server".to_string(),
             _ => i18n::tr_zh_str("Windows 桌面环境"),
         };
-        let gpu_cls_zh = match gpu_cls_raw.to_ascii_lowercase().as_str() {
-            "discrete" | "dedicated" => i18n::tr_zh_str("独立显卡加速"),
-            "software" | "warp" | "cpu" => i18n::tr_zh_str("软件兼容渲染"),
-            _ => i18n::tr_zh_str("集成核显加速"),
+        let os_hw_label = if is_remote {
+            fmt_bilingual("{{os}} · 远程降效", "{{os}} · RDP Lite", &[("os", &os_zh)])
+        } else if reduced_gpu {
+            fmt_bilingual("{{os}} · 轻量合成", "{{os}} · Lite GPU", &[("os", &os_zh)])
+        } else if os_raw.eq_ignore_ascii_case("win11") {
+            fmt_bilingual("{{os}} 原生圆角", "{{os}} Native DWM", &[("os", &os_zh)])
+        } else {
+            os_zh
+        };
+        let gpu_hw_label = match gpu_cls_raw.to_ascii_lowercase().as_str() {
+            "discrete" | "dedicated" => {
+                if inpaint_dml {
+                    if vram_mb > 0 {
+                        fmt_bilingual(
+                            "独显 DirectML 加速 ({{gb}} GB)",
+                            "Discrete DirectML ({{gb}} GB)",
+                            &[("gb", &format!("{:.0}", vram_mb as f64 / 1024.0))],
+                        )
+                    } else {
+                        i18n::t_or_str("", "独显 DirectML 加速", "Discrete DirectML")
+                    }
+                } else {
+                    fmt_bilingual(
+                        "独显 · CPU 推理 ≤{{side}}px",
+                        "Discrete · CPU ≤{{side}}px",
+                        &[("side", &inpaint_side.to_string())],
+                    )
+                }
+            }
+            "software" | "warp" | "cpu" => fmt_bilingual(
+                "软件渲染 · CPU ≤{{side}}px",
+                "Software · CPU ≤{{side}}px",
+                &[("side", &inpaint_side.to_string())],
+            ),
+            _ => {
+                if inpaint_dml {
+                    i18n::t_or_str("", "核显 DirectML 加速", "iGPU DirectML")
+                } else {
+                    fmt_bilingual(
+                        "核显 · CPU 推理 ≤{{side}}px",
+                        "iGPU · CPU ≤{{side}}px",
+                        &[("side", &inpaint_side.to_string())],
+                    )
+                }
+            }
+        };
+        let gpu_hw_tip = {
+            let adapter = self.diag.gpu.primary_adapter_name.trim();
+            let path = if inpaint_dml {
+                format!("DirectML ≤{inpaint_side}px")
+            } else {
+                format!("CPU ≤{inpaint_side}px")
+            };
+            if adapter.is_empty() {
+                path
+            } else {
+                format!("{adapter} · {path}")
+            }
         };
 
         let host_ws = self
@@ -7161,7 +7226,6 @@ impl SettingsAppView {
         struct PerfPolicyItem {
             layer: &'static str,
             mech: &'static str, // "on_demand" | "budget_cap" | "release_on_close" | "idle_reclaim" | "kernel_guard"
-            core: bool,
             title: String,
             desc: String,
             param_badge: String,
@@ -7173,7 +7237,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "core",
                 mech: "idle_reclaim",
-                core: true,
                 title: i18n::tr_zh_str("GPUI 0.3 全窗归零自动退场 / 极速热待命"),
                 desc: if is_warm_standby {
                     i18n::tr_zh_str("当前为「极速热待命」模式：所有窗口关闭后销毁显存帧缓冲并修剪工作集，仅留空壳宿主换取 <35ms 瞬开")
@@ -7190,7 +7253,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "core",
                 mech: "release_on_close",
-                core: false,
                 title: i18n::tr_zh_str("浮窗 SwapChain 精准销毁与重图瞬释"),
                 desc: i18n::tr_zh_fmt_str("托盘与超级面板隐藏 {{popup_destroy_hint}} 后自动销毁 D3D11 SwapChain；离开截图历史或隐藏搜索后分层温瘦身并按需释放纹理（当前宿主：{{gpui_ws}} MB）", &[("popup_destroy_hint", &format!("{}", popup_destroy_hint)), ("gpui_ws", &format!("{:.1}", gpui_ws))]),
                 param_badge: i18n::tr_zh_fmt_str("浮窗 {{popup_destroy_hint}} 销毁", &[("popup_destroy_hint", &format!("{}", popup_destroy_hint))]),
@@ -7199,7 +7261,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "core",
                 mech: "idle_reclaim",
-                core: false,
                 title: i18n::tr_zh_str("主引擎空闲物理工作集冷路径修剪"),
                 desc: i18n::tr_zh_fmt_str("当核心后台私有工作集高于 {{idle_ws_mb}} MB 且处于完全闲置窗口期时，柔和归还冗余页帧给操作系统", &[("idle_ws_mb", &format!("{}", idle_ws_mb))]),
                 param_badge: i18n::tr_zh_fmt_str("水位 {{idle_ws_mb}} MB", &[("idle_ws_mb", &format!("{}", idle_ws_mb))]),
@@ -7208,7 +7269,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "core",
                 mech: "kernel_guard",
-                core: false,
                 title: i18n::tr_zh_str("机械硬盘与远程桌面防抖护栏"),
                 desc: if hdd_guard || app_data_hdd {
                     i18n::tr_zh_str("检测到机械硬盘介质：自动抑制高频页面文件换入换出与非必要特效，防止磁盘 I/O 卡顿")
@@ -7230,7 +7290,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "search_files",
                 mech: "on_demand",
-                core: true,
                 title: i18n::tr_zh_str("搜索服务 DEMAND_START 按需冷启"),
                 desc: i18n::tr_zh_fmt_str("开机与常规驻留绝不自启搜索服务，仅在显式呼出搜索时按需启动；当前索引内存治理策略：{{search_mem_zh}}", &[("search_mem_zh", &format!("{}", search_mem_zh))]),
                 param_badge: i18n::tr_zh_fmt_str("按需启动 · {{search_mem_zh}}", &[("search_mem_zh", &format!("{}", search_mem_zh))]),
@@ -7239,7 +7298,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "search_files",
                 mech: "idle_reclaim",
-                core: false,
                 title: i18n::tr_zh_str("搜索窗口驻留与闲置释放策略"),
                 desc: if search_resident {
                     i18n::tr_zh_str("已开启窗口热驻留：毫秒级瞬时弹出，隐藏时仅释放图标与结果缓存，保留窗口壳体")
@@ -7256,7 +7314,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "search_files",
                 mech: "release_on_close",
-                core: false,
                 title: i18n::tr_zh_str("QuickLook 空格快速预览即用即释"),
                 desc: i18n::tr_zh_fmt_str("按空格瞬间按需解码预览目标，关闭悬浮预览窗后立即释放解码缓冲，静置 {{ql_gpui_destroy_hint}} 销毁 GPU 渲染实例", &[("ql_gpui_destroy_hint", &format!("{}", ql_gpui_destroy_hint))]),
                 param_badge: i18n::tr_zh_fmt_str("静置 {{ql_gpui_destroy_hint}} 销毁", &[("ql_gpui_destroy_hint", &format!("{}", ql_gpui_destroy_hint))]),
@@ -7265,7 +7322,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "search_files",
                 mech: "on_demand",
-                core: false,
                 title: i18n::tr_zh_str("文件对话框助手惰性挂载"),
                 desc: i18n::tr_zh_str("仅在检测到标准 Windows 打开/保存文件对话框时按需挂载收藏导航栏，平时零 UI 负载"),
                 param_badge: i18n::tr_zh_str("事件按需触发"),
@@ -7275,7 +7331,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "capture_media",
                 mech: "budget_cap",
-                core: true,
                 title: i18n::tr_zh_str("桌面贴图热像素内存硬上限"),
                 desc: i18n::tr_zh_fmt_str("超过 {{pin_budget_mb}} MB 像素预算的冷贴图自动分级降载压缩，避免多张 4K 贴图撑爆内存", &[("pin_budget_mb", &format!("{}", pin_budget_mb))]),
                 param_badge: i18n::tr_zh_fmt_str("上限 {{pin_budget_mb}} MB", &[("pin_budget_mb", &format!("{}", pin_budget_mb))]),
@@ -7284,7 +7339,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "capture_media",
                 mech: "budget_cap",
-                core: false,
                 title: i18n::tr_zh_str("截图历史缓存与缩略图封顶"),
                 desc: i18n::tr_zh_fmt_str("内存热缓存严格限制在 {{hist_budget_mb}} MB 以内，历史大图按需从本地磁盘流式读取", &[("hist_budget_mb", &format!("{}", hist_budget_mb))]),
                 param_badge: i18n::tr_zh_fmt_str("上限 {{hist_budget_mb}} MB", &[("hist_budget_mb", &format!("{}", hist_budget_mb))]),
@@ -7293,7 +7347,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "capture_media",
                 mech: "release_on_close",
-                core: false,
                 title: i18n::tr_zh_str("截图标注画布与 DIB 退场即释"),
                 desc: i18n::tr_zh_str("每次截图完成或取消后立即销毁 Direct2D 渲染目标、屏幕快照位图与标注撤销栈"),
                 param_badge: i18n::tr_zh_str("退场冷修剪"),
@@ -7302,7 +7355,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "capture_media",
                 mech: "release_on_close",
-                core: false,
                 title: i18n::tr_zh_str("演播室录屏编码缓冲区回收"),
                 desc: i18n::tr_zh_str("仅在录屏期间分配 WGC 帧队列与硬件编码缓冲，停止录制写盘完成后全额回收显存与内存"),
                 param_badge: i18n::tr_zh_str("停录全量回收"),
@@ -7311,7 +7363,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "capture_media",
                 mech: "budget_cap",
-                core: false,
                 title: i18n::tr_zh_str("Picasa 看图器按需解码与预取限额"),
                 desc: i18n::tr_zh_str("独立轻量进程运行，仅缓存当前及邻近少量图片帧，退出看图器瞬间归还全部内存"),
                 param_badge: i18n::tr_zh_str("独立即退进程"),
@@ -7321,7 +7372,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "ai_ocr",
                 mech: "on_demand",
-                core: true,
                 title: i18n::tr_zh_str("离线 PP-OCR 独立推理进程按需启停"),
                 desc: i18n::tr_zh_fmt_str("首次识字时才加载 ONNX 推理子进程；连续 {{ocr_idle_sec}} 秒无识字请求自动优雅退出，释放数百 MB 模型内存", &[("ocr_idle_sec", &format!("{}", ocr_idle_sec))]),
                 param_badge: i18n::tr_zh_fmt_str("{{ocr_idle_sec}} 秒自动退出", &[("ocr_idle_sec", &format!("{}", ocr_idle_sec))]),
@@ -7330,7 +7380,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "ai_ocr",
                 mech: "budget_cap",
-                core: false,
                 title: i18n::tr_zh_str("MI-GAN 智能消除推理分辨率与 DirectML 预算"),
                 desc: i18n::tr_zh_fmt_str("根据本机显卡显存自动决策推理通道：{{path}}，最大推理边长封顶 {{inpaint_side}} px 防显存溢出", &[("path", &format!("{}", if inpaint_dml { i18n::tr_zh_str("DirectML GPU 硬件加速") } else { i18n::tr_zh_str("CPU 稳态回退模式") })), ("inpaint_side", &format!("{}", inpaint_side))]),
                 param_badge: format!("{} · ≤{inpaint_side}px", if inpaint_dml { "DirectML" } else { "CPU" }),
@@ -7339,7 +7388,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "ai_ocr",
                 mech: "idle_reclaim",
-                core: false,
                 title: i18n::tr_zh_str("划词翻译与语言会话冷释放"),
                 desc: i18n::tr_zh_str("仅在翻译动作触发时建立上下文连接与悬浮窗，无交互一段时间后自动释放会话资源"),
                 param_badge: i18n::tr_zh_str("按需冷释放"),
@@ -7349,7 +7397,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "productivity",
                 mech: "idle_reclaim",
-                core: true,
                 title: i18n::tr_zh_str("历史剪贴板浮窗闲置销毁"),
                 desc: i18n::tr_zh_fmt_str("主列表按需分页读取 SQLite；弹窗关闭并静置 {{clip_idle_min}} 分钟后自动销毁视图渲染实例", &[("clip_idle_min", &format!("{}", clip_idle_min))]),
                 param_badge: i18n::tr_zh_fmt_str("{{clip_idle_min}} 分钟销毁", &[("clip_idle_min", &format!("{}", clip_idle_min))]),
@@ -7358,7 +7405,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "productivity",
                 mech: "budget_cap",
-                core: false,
                 title: i18n::tr_zh_str("待办清单纯原生本地引擎与已完成虚拟折叠"),
                 desc: i18n::tr_zh_str("GPUI 0.3 原生窗口直连零依赖本地持久化存储，千条已完成任务默认折叠并按需分段渲染，关窗即释显存"),
                 param_badge: i18n::tr_zh_str("原生 + 折叠渲染"),
@@ -7367,7 +7413,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "productivity",
                 mech: "release_on_close",
-                core: false,
                 title: i18n::tr_zh_str("动作流与超级面板瞬时唤醒即释"),
                 desc: i18n::tr_zh_str("动作流管道与上下文超级面板执行完成后立即回收临时文本与图像上下文缓冲区"),
                 param_badge: i18n::tr_zh_str("执行完即释"),
@@ -7377,7 +7422,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "input_overlay",
                 mech: "on_demand",
-                core: false,
                 title: i18n::tr_zh_str("窗口管理 WindowKit 子进程按需托管"),
                 desc: if wm_enabled {
                     if self.wm_running && self.wm_pid > 0 {
@@ -7402,7 +7446,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "input_overlay",
                 mech: "kernel_guard",
-                core: true,
                 title: i18n::tr_zh_str("热路径零修剪防微卡顿铁律"),
                 desc: i18n::tr_zh_str("1000Hz 鼠标钩子、手势追踪、打字连击与 60FPS 动画期间严禁调用工作集修剪，彻底杜绝软缺页掉帧"),
                 param_badge: i18n::tr_zh_str("热路径零中断"),
@@ -7411,7 +7454,6 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "input_overlay",
                 mech: "kernel_guard",
-                core: false,
                 title: i18n::tr_zh_str("演示特效局部最小包围盒渲染"),
                 desc: i18n::tr_zh_str("水波纹、流光轨迹与划线仅按活跃元素动态分配 100–300px 微型浮层，减少 99% GPU 合成并避让专注助手"),
                 param_badge: i18n::tr_zh_str("微视口合成"),
@@ -7461,22 +7503,220 @@ impl SettingsAppView {
             ("input_overlay", i18n::tr_zh_str("层级 6 · 输入钩子、窗口管理与演示浮层"), "shield"),
         ];
 
+        // 实时 3 列遥测数据
+        let core_val = if host_ws > 0.0 {
+            format!("{host_ws:.1} MB")
+        } else {
+            i18n::tr_zh_str("待联机采样")
+        };
+        let core_sub = fmt_bilingual(
+            "CPU {{cpu}}%",
+            "CPU {{cpu}}%",
+            &[("cpu", &format!("{cpu_pct:.1}"))],
+        );
+        let gpui_sub = if is_warm_standby {
+            i18n::t_or_str("", "极速热待命 · <35ms", "Warm Standby · <35ms")
+        } else {
+            fmt_bilingual(
+                "自动归零 · {{time}}",
+                "Auto-exit · {{time}}",
+                &[("time", &format_duration_zh(eff_idle_exit_sec))],
+            )
+        };
+        let (wm_val, wm_sub, wm_muted) = if !wm_enabled {
+            (
+                "0.0 MB".to_string(),
+                i18n::t_or_str("", "已停用 · 零开销", "Disabled · 0 MB"),
+                true,
+            )
+        } else if self.wm_running && self.wm_ram_mb > 0.0 {
+            let sub = if self.wm_pid > 0 {
+                fmt_bilingual(
+                    "运行中 · PID {{pid}}",
+                    "Running · PID {{pid}}",
+                    &[("pid", &self.wm_pid.to_string())],
+                )
+            } else {
+                i18n::tr_zh_str("独立轻代理运行")
+            };
+            (format!("{:.1} MB", self.wm_ram_mb), sub, false)
+        } else if self.wm_running {
+            (
+                i18n::t_or_str("", "运行中", "Running"),
+                i18n::tr_zh_str("独立轻代理运行"),
+                false,
+            )
+        } else {
+            (
+                "0.0 MB".to_string(),
+                i18n::t_or_str("", "按需待命", "On-demand standby"),
+                true,
+            )
+        };
+
+        let render_telemetry_col = |label: String, value: String, sub: String, val_color: Hsla, idx: usize| -> Div {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .px(px(14.0))
+                .py(px(10.0))
+                .items_start_dir()
+                .gap(px(2.5))
+                .when(idx > 0 && !is_narrow, |d| d.border_start_1().border_color(pal.divider))
+                .when(idx > 0 && is_narrow, |d| d.border_t_1().border_color(pal.divider))
+                .child(
+                    div()
+                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_muted)
+                        .text_start_dir()
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(crate::typography::TYPE_TITLE))
+                        .font_weight(FontWeight::BOLD)
+                        .tabular_nums()
+                        .text_color(val_color)
+                        .text_start_dir()
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .tabular_nums()
+                        .text_color(pal.text_muted)
+                        .text_start_dir()
+                        .child(sub),
+                )
+        };
+
+        // 4 格关键自动回收阈值键值微条数据（完整展示双档，绝不截断）
+        let threshold_items: [(String, String, String, bool); 4] = [
+            (
+                i18n::t_or_str("", "全窗归零", "Full Exit"),
+                format_duration_zh(eff_idle_exit_sec),
+                format!(
+                    "SSD {} / HDD {}",
+                    format_duration_zh(gpui_idle_exit_ssd_sec),
+                    format_duration_zh(gpui_idle_exit_hdd_sec),
+                ),
+                !is_warm_standby,
+            ),
+            (
+                i18n::t_or_str("", "浮窗销毁", "Popup SwapChain"),
+                format_duration_zh(eff_popup_destroy_sec),
+                format!(
+                    "SSD {} / HDD {}",
+                    format_duration_zh(gpui_popup_destroy_ssd_sec),
+                    format_duration_zh(gpui_popup_destroy_hdd_sec),
+                ),
+                false,
+            ),
+            (
+                i18n::t_or_str("", "搜索销毁", "Search Window"),
+                format_duration_zh(eff_search_destroy_sec),
+                format!(
+                    "SSD {} / HDD {}",
+                    format_duration_zh(gpui_search_destroy_ssd_sec),
+                    format_duration_zh(gpui_search_destroy_hdd_sec),
+                ),
+                false,
+            ),
+            (
+                i18n::t_or_str("", "QuickLook 销毁", "QuickLook"),
+                format_duration_zh(eff_ql_destroy_sec),
+                format!(
+                    "SSD {} / HDD {}",
+                    format_duration_zh(gpui_ql_destroy_ssd_sec),
+                    format_duration_zh(gpui_ql_destroy_hdd_sec),
+                ),
+                false,
+            ),
+        ];
+
+        let render_threshold_cell = |(title, active_val, detail, accented): (String, String, String, bool), show_start_div: bool| -> Div {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .px(px(12.0))
+                .py(px(8.5))
+                .items_start_dir()
+                .gap(px(2.0))
+                .when(show_start_div, |d| d.border_start_1().border_color(pal.divider))
+                .child(
+                    div()
+                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_muted)
+                        .text_start_dir()
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(crate::typography::TYPE_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(if accented { pal.accent_text } else { pal.text_primary })
+                        .text_start_dir()
+                        .child(active_val),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .tabular_nums()
+                        .text_color(pal.text_muted)
+                        .text_start_dir()
+                        .child(detail),
+                )
+        };
+
+        let render_radio_indicator = |selected: bool| -> Div {
+            div()
+                .size(px(17.0))
+                .flex_shrink_0()
+                .rounded(px(99.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(if selected { pal.accent } else { pal.surface_bg })
+                .border_1()
+                .border_color(if selected { pal.accent } else { pal.border_strong })
+                .when(selected, |c| {
+                    c.child(lucide_svg("check", 10.5).text_color(pal.on_accent))
+                })
+        };
+
+        let matrix_open = self
+            .ui_flags
+            .get("perf_matrix_open")
+            .copied()
+            .unwrap_or(false);
+
         let mut root = v_flex()
             .gap(px(14.0))
-            // 1. 实时双进程遥测 + 一键释放闲置内存控制条
+            // ── 顶层 1：紧凑实时三列遥测 + 单行硬件自适应画像（1 张卡收束全量状态） ──
             .child(
                 elevated_card(pal)
-                    .p(px(16.0))
-                    .gap(px(12.0))
                     .child(
-                        h_dir()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
+                        v_flex()
+                            .px(px(16.0))
+                            .pt(px(14.0))
+                            .pb(px(14.0))
                             .gap(px(12.0))
                             .child(
-                                v_flex()
-                                    .gap(px(2.5))
+                                h_dir()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(10.0))
                                     .child(
                                         h_dir()
                                             .gap(px(8.0))
@@ -7486,101 +7726,184 @@ impl SettingsAppView {
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(i18n::tr_zh_str("实时双进程遥测 & 冷路径物理内存修剪")),
+                                                    .text_color(pal.text_primary)
+                                                    .child(i18n::t_or("", "实时运行占用", "Live Resource Footprint")),
                                             ),
                                     )
                                     .child(
+                                        h_dir()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .flex_wrap()
+                                            .child(
+                                                std_button("perf-refresh", i18n::tr_zh_str("重新采样"), BTN_H_COMPACT)
+                                                    .outline()
+                                                    .icon(t3k_btn_icon("refresh-cw"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.fetch_domain_for_page("performance", cx);
+                                                        this.toast_text = Some((i18n::tr_zh_str("已刷新硬件画像与实时双进程内存遥测"), false));
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                std_button("perf-trim-now", i18n::tr_zh_str("立即释放闲置内存"), BTN_H_COMPACT)
+                                                    .primary()
+                                                    .icon(t3k_btn_icon("zap"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.invoke_host_action_and_refresh(
+                                                            "perf.trimMemory",
+                                                            json!({}),
+                                                            i18n::tr_zh_str("已完成主引擎与闲置组件物理内存工作集修剪"),
+                                                            "performance",
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            // 3 列等宽精致指标区
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.surface_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .overflow_hidden()
+                                    .flex()
+                                    .when(is_narrow, |d| d.flex_col())
+                                    .when(!is_narrow, |d| d.flex_row_dir())
+                                    .child(render_telemetry_col(
+                                        i18n::t_or_str("", "主引擎核心", "Core Engine"),
+                                        core_val,
+                                        core_sub,
+                                        pal.accent_text,
+                                        0,
+                                    ))
+                                    .child(render_telemetry_col(
+                                        i18n::t_or_str("", "界面宿主 GPUI", "UI Host (GPUI)"),
+                                        format!("{gpui_ws:.1} MB"),
+                                        gpui_sub,
+                                        pal.text_primary,
+                                        1,
+                                    ))
+                                    .child(render_telemetry_col(
+                                        i18n::t_or_str("", "窗口管理代理", "WindowKit Agent"),
+                                        wm_val,
+                                        wm_sub,
+                                        if wm_muted { pal.text_secondary } else { pal.text_primary },
+                                        2,
+                                    )),
+                            ),
+                    )
+                    // 单行极简 4 维硬件自适应画像条
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(16.0))
+                            .py(px(9.5))
+                            .border_t_1()
+                            .border_color(pal.divider)
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x(px(16.0))
+                            .gap_y(px(6.0))
+                            .child(
+                                h_dir()
+                                    .gap(px(5.5))
+                                    .items_center()
+                                    .child(lucide_svg("memory-stick", 13.0).text_color(pal.text_muted))
+                                    .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .text_color(pal.text_muted)
-                                            .child(i18n::tr_zh_str("遵循「冷路径退场修剪、热操作期间绝不修剪」铁律，支持一键主动归还冗余物理工作集")),
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .tabular_nums()
+                                            .text_color(pal.text_secondary)
+                                            .child(mem_hw_label),
                                     ),
                             )
                             .child(
                                 h_dir()
-                                    .gap(px(6.0))
+                                    .gap(px(5.5))
                                     .items_center()
-                                    .flex_wrap()
+                                    .child(lucide_svg("hard-drive", 13.0).text_color(pal.text_muted))
                                     .child(
-                                        std_button("perf-refresh", i18n::tr_zh_str("重新采样"), BTN_H_STANDARD)
-                                            .outline()
-                                            .icon(t3k_btn_icon("refresh-cw"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.fetch_domain_for_page("performance", cx);
-                                                this.toast_text = Some((i18n::tr_zh_str("已刷新硬件画像与实时双进程内存遥测"), false));
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        std_button("perf-trim-now", i18n::tr_zh_str("立即释放闲置内存"), BTN_H_STANDARD)
-                                            .primary()
-                                            .icon(t3k_btn_icon("zap"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.invoke_host_action_and_refresh(
-                                                    "perf.trimMemory",
-                                                    json!({}),
-                                                    i18n::tr_zh_str("已完成主引擎与闲置组件物理内存工作集修剪"),
-                                                    "performance",
-                                                    cx,
-                                                );
-                                            })),
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(storage_hw_label),
                                     ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .when(is_narrow, |d| d.flex_col())
-                            .when(!is_narrow, |d| d.flex_row_dir())
-                            .gap(px(10.0))
-                            .child(metric_tile(
-                                i18n::tr_zh_str("主引擎物理工作集"),
-                                if host_ws > 0.0 {
-                                    format!("{host_ws:.1} MB")
-                                } else {
-                                    i18n::tr_zh_str("待联机采样")
-                                },
-                                Some(i18n::tr_zh_fmt_str("主进程 CPU 瞬时占用 {{cpu_pct}}%", &[("cpu_pct", &format!("{:.1}", cpu_pct))])),
-                                true,
-                                pal,
-                            ))
-                            .child(metric_tile(
-                                i18n::tr_zh_str("GPUI 原生界面宿主"),
-                                format!("{gpui_ws:.1} MB"),
-                                Some(if is_warm_standby {
-                                    i18n::tr_zh_str("极速热待命（关窗销毁帧缓冲，保留空壳 <35ms 瞬开）")
-                                } else {
-                                    i18n::tr_zh_fmt_str("智能退场归零（全窗关闭后 {{gpui_exit_hint}} 至 0 MB）", &[("gpui_exit_hint", &format!("{}", gpui_exit_hint))])
-                                }),
-                                false,
-                                pal,
-                            )),
-                    )
-                    .child(flat_divider(pal))
-                    // GPUI 0.3 双模内存策略切换器（策略 1 与策略 2 共存，由用户自由选择）
-                    .child(
-                        v_flex()
-                            .gap(px(8.0))
+                            )
                             .child(
                                 h_dir()
+                                    .gap(px(5.5))
+                                    .items_center()
+                                    .child(lucide_svg("monitor", 13.0).text_color(pal.text_muted))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(os_hw_label),
+                                    ),
+                            )
+                            .child({
+                                let tip = gpu_hw_tip;
+                                h_dir()
+                                    .id("perf-hw-gpu-pill")
+                                    .gap(px(5.5))
+                                    .items_center()
+                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                    .child(lucide_svg("cpu", 13.0).text_color(pal.text_muted))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .tabular_nums()
+                                            .text_color(pal.text_secondary)
+                                            .child(gpu_hw_label),
+                                    )
+                            }),
+                    ),
+            )
+            // ── 顶层 2：核心可操作区「界面空闲回收策略」+ 4 格关键阈值键值微条 ──
+            .child(
+                elevated_card(pal)
+                    .child(
+                        v_flex()
+                            .p(px(16.0))
+                            .gap(px(12.0))
+                            .child(
+                                h_dir()
+                                    .w_full()
+                                    .min_w_0()
                                     .items_center()
                                     .justify_between()
                                     .flex_wrap()
                                     .gap(px(8.0))
                                     .child(
                                         v_flex()
-                                            .gap(px(2.0))
+                                            .flex_1()
+                                            .min_w(px(220.0))
+                                            .items_start_dir()
+                                            .gap(px(2.5))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
-                                                    .child(i18n::tr_zh_str("GPUI 界面空闲回收策略（双模自由切换）")),
+                                                    .text_start_dir()
+                                                    .child(i18n::t_or("", "界面空闲回收策略", "UI Idle Memory Policy")),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
+                                                    .text_start_dir()
                                                     .child(tier_recommend_summary),
                                             ),
                                     )
@@ -7594,8 +7917,11 @@ impl SettingsAppView {
                                         pal,
                                     )),
                             )
+                            // 2 选 1 精致双模卡片（100% 跟随当前动态主题色，零硬编码色值）
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .flex()
                                     .when(is_narrow, |d| d.flex_col())
                                     .when(!is_narrow, |d| d.flex_row_dir())
@@ -7605,12 +7931,13 @@ impl SettingsAppView {
                                             .id("perf-gpui-policy-standby")
                                             .flex_1()
                                             .min_w_0()
-                                            .p(px(11.0))
+                                            .p(px(12.0))
                                             .rounded(px(R_CONTROL))
-                                            .gap(px(4.0))
+                                            .items_start_dir()
+                                            .gap(px(6.0))
                                             .cursor_pointer()
                                             .bg(if is_warm_standby {
-                                                hex_alpha(0x2563EB, if pal.dark { 0x22 } else { 0x0E })
+                                                pal.accent_soft
                                             } else {
                                                 pal.surface_elevated
                                             })
@@ -7620,7 +7947,13 @@ impl SettingsAppView {
                                             } else {
                                                 pal.border_hairline
                                             })
-                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .hover(move |s| {
+                                                if is_warm_standby {
+                                                    s.bg(pal.accent_soft).border_color(pal.accent)
+                                                } else {
+                                                    s.bg(pal.wash).border_color(pal.border_strong)
+                                                }
+                                            })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 if let Some(obj) = this.domains.entry("general".into()).or_insert_with(|| json!({})).as_object_mut() {
                                                     obj.insert("gpuiMemoryPolicy".into(), json!("warm_standby"));
@@ -7635,34 +7968,58 @@ impl SettingsAppView {
                                             }))
                                             .child(
                                                 h_dir()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .items_center()
                                                     .justify_between()
-                                                    .gap(px(6.0))
+                                                    .gap(px(8.0))
                                                     .child(
-                                                        div()
-                                                            .text_size(px(crate::typography::TYPE_BODY))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(if is_warm_standby {
-                                                                pal.accent_text
-                                                            } else {
-                                                                pal.text_primary
-                                                            })
-                                                            .child(if recommend_warm_standby {
-                                                                i18n::tr_zh_str("极速热待命（本机档位推荐）")
-                                                            } else {
-                                                                i18n::tr_zh_str("极速热待命（永久驻留）")
+                                                        h_dir()
+                                                            .min_w_0()
+                                                            .gap(px(8.0))
+                                                            .items_center()
+                                                            .child(render_radio_indicator(is_warm_standby))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(if is_warm_standby {
+                                                                        pal.accent_text
+                                                                    } else {
+                                                                        pal.text_primary
+                                                                    })
+                                                                    .child(i18n::t_or("", "极速热待命", "Warm Standby")),
+                                                            )
+                                                            .when(recommend_warm_standby, |r| {
+                                                                r.child(
+                                                                    div()
+                                                                        .px(px(6.0))
+                                                                        .py(px(1.5))
+                                                                        .rounded(px(R_CHIP))
+                                                                        .bg(pal.surface_bg)
+                                                                        .border_1()
+                                                                        .border_color(pal.accent_border)
+                                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .text_color(pal.accent_text)
+                                                                        .child(i18n::t_or("", "推荐", "Recommended")),
+                                                                )
                                                             }),
                                                     )
                                                     .child(status_pill(
-                                                        if is_warm_standby { pal.success } else { pal.text_muted },
+                                                        if is_warm_standby { pal.accent } else { pal.text_muted },
                                                         i18n::tr_zh_str("永久 15ms"),
                                                         pal,
                                                     )),
                                             )
                                             .child(
                                                 div()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
+                                                    .text_start_dir()
                                                     .child(i18n::tr_zh_str("关闭窗口后自动销毁空闲 SwapChain 帧缓冲并执行工作集软修剪，永久保留轻量化图形宿主换取右键托盘与 Alt+Space 随时毫秒级瞬弹")),
                                             ),
                                     )
@@ -7671,12 +8028,13 @@ impl SettingsAppView {
                                             .id("perf-gpui-policy-auto")
                                             .flex_1()
                                             .min_w_0()
-                                            .p(px(11.0))
+                                            .p(px(12.0))
                                             .rounded(px(R_CONTROL))
-                                            .gap(px(4.0))
+                                            .items_start_dir()
+                                            .gap(px(6.0))
                                             .cursor_pointer()
                                             .bg(if !is_warm_standby {
-                                                hex_alpha(0x2563EB, if pal.dark { 0x22 } else { 0x0E })
+                                                pal.accent_soft
                                             } else {
                                                 pal.surface_elevated
                                             })
@@ -7686,7 +8044,13 @@ impl SettingsAppView {
                                             } else {
                                                 pal.border_hairline
                                             })
-                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .hover(move |s| {
+                                                if !is_warm_standby {
+                                                    s.bg(pal.accent_soft).border_color(pal.accent)
+                                                } else {
+                                                    s.bg(pal.wash).border_color(pal.border_strong)
+                                                }
+                                            })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 if let Some(obj) = this.domains.entry("general".into()).or_insert_with(|| json!({})).as_object_mut() {
                                                     obj.insert("gpuiMemoryPolicy".into(), json!("auto_exit"));
@@ -7701,22 +8065,42 @@ impl SettingsAppView {
                                             }))
                                             .child(
                                                 h_dir()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .items_center()
                                                     .justify_between()
-                                                    .gap(px(6.0))
+                                                    .gap(px(8.0))
                                                     .child(
-                                                        div()
-                                                            .text_size(px(crate::typography::TYPE_BODY))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(if !is_warm_standby {
-                                                                pal.accent_text
-                                                            } else {
-                                                                pal.text_primary
-                                                            })
-                                                            .child(if !recommend_warm_standby {
-                                                                i18n::tr_zh_str("智能退场归零（本机档位推荐）")
-                                                            } else {
-                                                                i18n::tr_zh_str("智能退场归零（极省内存）")
+                                                        h_dir()
+                                                            .min_w_0()
+                                                            .gap(px(8.0))
+                                                            .items_center()
+                                                            .child(render_radio_indicator(!is_warm_standby))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(if !is_warm_standby {
+                                                                        pal.accent_text
+                                                                    } else {
+                                                                        pal.text_primary
+                                                                    })
+                                                                    .child(i18n::t_or("", "智能退场归零", "Smart Auto-Exit")),
+                                                            )
+                                                            .when(!recommend_warm_standby, |r| {
+                                                                r.child(
+                                                                    div()
+                                                                        .px(px(6.0))
+                                                                        .py(px(1.5))
+                                                                        .rounded(px(R_CHIP))
+                                                                        .bg(pal.surface_bg)
+                                                                        .border_1()
+                                                                        .border_color(pal.accent_border)
+                                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .text_color(pal.accent_text)
+                                                                        .child(i18n::t_or("", "推荐", "Recommended")),
+                                                                )
                                                             }),
                                                     )
                                                     .child(status_pill(
@@ -7727,353 +8111,245 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
+                                                    .text_start_dir()
                                                     .child(i18n::tr_zh_fmt_str("自动适配硬件画像（SSD {{time}} / HDD {{time_2}}）：短时间内连续呼出保持 15ms 热复用，全部界面关闭并静置超期后优雅退出，连同显卡驱动堆一并归 0.0 MB", &[("time", &format!("{}", format_duration_zh(gpui_idle_exit_ssd_sec))), ("time_2", &format!("{}", format_duration_zh(gpui_idle_exit_hdd_sec)))])),
                                             ),
                                     ),
                             ),
-                    ),
-            )
-            // 2. 4 维全中文跨硬件自适应画像卡（彻底消灭裸英文枚举）
-            .child(section_heading(i18n::tr_zh_str("本机 4 维跨硬件自适应画像"), pal))
-            .child(
-                div()
-                    .flex()
-                    .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row_dir())
-                    .gap(px(10.0))
-                    .child(metric_tile(
-                        i18n::tr_zh_str("内存档位"),
-                        mem_tier_zh,
-                        Some(if total_gb > 0.0 {
-                            i18n::tr_zh_fmt_str("系统物理内存 {{total_gb}} GB", &[("total_gb", &format!("{:.0}", total_gb))])
-                        } else {
-                            i18n::tr_zh_str("自动按本机内存缩放预算")
-                        }),
-                        false,
-                        pal,
-                    ))
-                    .child(metric_tile(
-                        i18n::tr_zh_str("存储介质"),
-                        storage_zh,
-                        Some(if app_data_hdd {
-                            i18n::tr_zh_str("数据目录位于机械盘 · 防抖护栏已就绪")
-                        } else if hdd_guard {
-                            i18n::tr_zh_str("页面文件防抖护栏已激活")
-                        } else {
-                            i18n::tr_zh_str("固态盘高速直通模式")
-                        }),
-                        false,
-                        pal,
-                    ))
-                    .child(metric_tile(
-                        i18n::tr_zh_str("系统环境"),
-                        os_zh,
-                        Some(if is_remote {
-                            i18n::tr_zh_str("远程桌面会话 · 已启用轻量降效")
-                        } else if reduced_gpu {
-                            i18n::tr_zh_str("GPU 轻量化合成护栏已启用")
-                        } else {
-                            i18n::tr_zh_str("本地桌面会话 · 原生硬件圆角")
-                        }),
-                        false,
-                        pal,
-                    ))
-                    .child(metric_tile(
-                        i18n::tr_zh_str("图形与 AI 加速"),
-                        gpu_cls_zh,
-                        Some(format!(
-                            "{} · {}",
-                            if vram_mb > 0 {
-                                i18n::tr_zh_fmt_str("显存 {{size}} GB", &[("size", &format!("{:.1}", vram_mb as f64 / 1024.0))])
-                            } else {
-                                self.diag.gpu.primary_adapter_name.clone()
-                            },
-                            if inpaint_dml {
-                                format!("DirectML ≤{inpaint_side}px")
-                            } else {
-                                i18n::tr_zh_fmt_str("CPU 推理 ≤{{inpaint_side}}px", &[("inpaint_side", &format!("{}", inpaint_side))])
-                            }
-                        )),
-                        false,
-                        pal,
-                    )),
-            )
-            // 2.5 四级 GPUI 内存治理实时下发阈值（直接同步 perf_profile["budgets"]）
-            .child(section_heading(
-                i18n::tr_zh_fmt_str("GPUI 四级内存治理阈值（当前按 {{v1}} 档位生效）", &[("v1", &format!("{}", if use_hdd_tier { i18n::tr_zh_str("HDD 防抖") } else { i18n::tr_zh_str("SSD 敏捷") }))]),
-                pal,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row_dir())
-                    .gap(px(10.0))
-                    .child(metric_tile(
-                        i18n::tr_zh_str("全窗归零退场阈值"),
-                        format_duration_zh(eff_idle_exit_sec),
-                        Some(format!(
-                            "SSD {} · HDD {}",
-                            format_duration_zh(gpui_idle_exit_ssd_sec),
-                            format_duration_zh(gpui_idle_exit_hdd_sec)
-                        )),
-                        !is_warm_standby,
-                        pal,
-                    ))
-                    .child(metric_tile(
-                        i18n::tr_zh_str("浮窗帧缓冲销毁阈值"),
-                        format_duration_zh(eff_popup_destroy_sec),
-                        Some(i18n::tr_zh_fmt_str("托盘/超级面板 · SSD {{time}} / HDD {{time_2}}", &[("time", &format!("{}", format_duration_zh(gpui_popup_destroy_ssd_sec))), ("time_2", &format!("{}", format_duration_zh(gpui_popup_destroy_hdd_sec)))])),
-                        false,
-                        pal,
-                    ))
-                    .child(metric_tile(
-                        i18n::tr_zh_str("搜索窗口销毁阈值"),
-                        format_duration_zh(eff_search_destroy_sec),
-                        Some(format!(
-                            "SSD {} · HDD {}",
-                            format_duration_zh(gpui_search_destroy_ssd_sec),
-                            format_duration_zh(gpui_search_destroy_hdd_sec)
-                        )),
-                        false,
-                        pal,
-                    ))
-                    .child(metric_tile(
-                        i18n::tr_zh_str("QuickLook 销毁阈值"),
-                        format_duration_zh(eff_ql_destroy_sec),
-                        Some(format!(
-                            "SSD {} · HDD {}",
-                            format_duration_zh(gpui_ql_destroy_ssd_sec),
-                            format_duration_zh(gpui_ql_destroy_hdd_sec)
-                        )),
-                        false,
-                        pal,
-                    )),
-            )
-            // 3. 3 大核心内存预期支柱卡（动态绑定真实参数）
-            .child(
-                div()
-                    .flex()
-                    .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row_dir())
-                    .gap(px(10.0))
-                    .children(
-                        [
-                            (
-                                "zap",
-                                i18n::tr_zh_str("按需冷启 · 零闲置驻留"),
-                                i18n::tr_zh_fmt_str("搜索按需冷启、OCR 闲置 {{ocr_idle_sec}} 秒自动退场，未开启模块 0 MB 占用", &[("ocr_idle_sec", &format!("{}", ocr_idle_sec))]),
-                            ),
-                            (
-                                "gauge",
-                                i18n::tr_zh_str("动态预算 · 峰值硬上限"),
-                                i18n::tr_zh_fmt_str("贴图热像素封顶 {{pin_budget_mb}} MB、历史缓存封顶 {{hist_budget_mb}} MB，拒绝内存泄漏", &[("pin_budget_mb", &format!("{}", pin_budget_mb)), ("hist_budget_mb", &format!("{}", hist_budget_mb))]),
-                            ),
-                            (
-                                "shield",
-                                i18n::tr_zh_str("冷路径修剪 · 热操作零卡顿"),
-                                i18n::tr_zh_fmt_str("空闲水位 {{idle_ws_mb}} MB 静默归还页帧，键鼠/手势热路径绝不触发修剪", &[("idle_ws_mb", &format!("{}", idle_ws_mb))]),
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(ic, title, desc)| {
-                            v_flex()
-                                .flex_1()
-                                .min_w(px(190.0))
-                                .p(px(13.0))
-                                .rounded(px(R_CARD))
-                                .bg(pal.surface_bg)
-                                .border_1()
-                                .border_color(pal.border_subtle)
-                                .gap(px(5.0))
-                                .child(
-                                    h_dir()
-                                        .gap(px(7.0))
-                                        .items_center()
-                                        .child(lucide_svg(ic, 14.5).text_color(pal.accent_text))
-                                        .child(
-                                            div()
-                                                .text_size(px(crate::typography::TYPE_BODY))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_primary)
-                                                .child(title),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION)).text_start_dir()
-                                        .text_color(pal.text_muted)
-                                        .child(desc),
-                                )
-                        }),
-                    ),
-            );
-
-        // 4. 22 项底层策略矩阵接入 self.view_mode 三档渐进式披露
-        let is_simple_vm = matches!(self.view_mode, SettingsViewMode::Simple);
-        let is_standard_vm = matches!(self.view_mode, SettingsViewMode::Standard);
-        let simple_matrix_open = self
-            .ui_flags
-            .get("perf_matrix_simple_open")
-            .copied()
-            .unwrap_or(false);
-        let std_matrix_all = self
-            .ui_flags
-            .get("perf_matrix_std_all")
-            .copied()
-            .unwrap_or(false)
-            || mech_filter != "all";
-
-        if is_simple_vm && !simple_matrix_open {
-            root = root.child(
-                elevated_card(pal)
-                    .id("perf-matrix-simple-summary")
-                    .p(px(14.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(pal.wash).border_color(pal.border_strong))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.ui_flags.insert("perf_matrix_simple_open".into(), true);
-                        cx.notify();
-                    }))
+                    )
+                    // 紧贴底部的 4 格关键自动回收阈值键值微条（绝不截断双档文案）
                     .child(
-                        h_dir()
+                        v_flex()
                             .w_full()
                             .min_w_0()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(10.0))
+                            .border_t_1()
+                            .border_color(pal.divider)
+                            .bg(pal.surface_elevated)
                             .child(
                                 h_dir()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(10.0))
+                                    .w_full()
+                                    .px(px(14.0))
+                                    .pt(px(8.0))
+                                    .pb(px(4.0))
                                     .items_center()
-                                    .child(lucide_svg("layers", 15.0).text_color(pal.accent_text))
+                                    .justify_between()
+                                    .gap(px(8.0))
                                     .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(2.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_primary)
-                                                    .child(i18n::tr_zh_fmt_str("6 大架构层级 · {{count}} 项底层透明内存治理策略", &[("count", &format!("{}", policies.len()))])),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                                    .text_color(pal.text_muted)
-                                                    .child(i18n::tr_zh_str("简洁视图已默认折叠底层策略清单，点击此摘要卡可展开查看每项实时预算与直达设置")),
-                                            ),
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::t_or("", "当前生效自动回收阈值", "Active Auto-Reclaim Thresholds")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(if use_hdd_tier {
+                                                i18n::t_or("", "当前按 HDD 防抖档生效", "Active: HDD Guard Tier")
+                                            } else {
+                                                i18n::t_or("", "当前按 SSD 敏捷档生效", "Active: SSD Agile Tier")
+                                            }),
                                     ),
                             )
-                            .child(
-                                h_dir()
-                                    .flex_shrink_0()
-                                    .gap(px(6.0))
-                                    .items_center()
-                                    .child(status_pill(pal.accent, i18n::tr_zh_fmt_str("{{count}} 项生效", &[("count", &format!("{}", policies.len()))]), pal))
-                                    .child(lucide_svg(icon_chevron_forward(), 14.5).text_color(pal.text_muted)),
-                            ),
+                            .child({
+                                let [t0, t1, t2, t3] = threshold_items;
+                                if is_narrow {
+                                    v_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .child(
+                                            h_dir()
+                                                .w_full()
+                                                .min_w_0()
+                                                .child(render_threshold_cell(t0, false))
+                                                .child(render_threshold_cell(t1, true)),
+                                        )
+                                        .child(
+                                            h_dir()
+                                                .w_full()
+                                                .min_w_0()
+                                                .border_t_1()
+                                                .border_color(pal.divider)
+                                                .child(render_threshold_cell(t2, false))
+                                                .child(render_threshold_cell(t3, true)),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .child(render_threshold_cell(t0, false))
+                                        .child(render_threshold_cell(t1, true))
+                                        .child(render_threshold_cell(t2, true))
+                                        .child(render_threshold_cell(t3, true))
+                                        .into_any_element()
+                                }
+                            }),
                     ),
+            )
+            // ── 顶层 3：「全链路自动内存治理策略（22 项）」默认优雅折叠披露栏 ──
+            .child(
+                elevated_card(pal).child(
+                    h_dir()
+                        .id("perf-matrix-toggle")
+                        .w_full()
+                        .min_w_0()
+                        .min_h(px(48.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .gap(px(12.0))
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(pal.wash))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let cur = this.ui_flags.get("perf_matrix_open").copied().unwrap_or(false);
+                            this.ui_flags.insert("perf_matrix_open".into(), !cur);
+                            cx.notify();
+                        }))
+                        .child(
+                            h_dir()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(10.0))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .size(px(28.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(7.0))
+                                        .bg(pal.surface_elevated)
+                                        .border_1()
+                                        .border_color(pal.border_hairline)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(lucide_svg("layers", 14.0).text_color(pal.text_secondary)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_start_dir()
+                                        .gap(px(2.0))
+                                        .child(
+                                            h_dir()
+                                                .gap(px(8.0))
+                                                .items_center()
+                                                .flex_wrap()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::typography::TYPE_BODY))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.text_primary)
+                                                        .child(i18n::t_or("", "全链路自动内存治理策略", "Full-Stack Memory Governance Policies")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(px(7.0))
+                                                        .py(px(1.5))
+                                                        .rounded(px(R_CHIP))
+                                                        .bg(pal.control_track)
+                                                        .border_1()
+                                                        .border_color(pal.border_hairline)
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .tabular_nums()
+                                                        .whitespace_nowrap()
+                                                        .text_color(pal.text_secondary)
+                                                        .child(fmt_bilingual(
+                                                            "{{count}} 项 · 6 大层级",
+                                                            "{{count}} items · 6 layers",
+                                                            &[("count", &policies.len().to_string())],
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_start_dir()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(i18n::t_or(
+                                                    "",
+                                                    "按需冷启、峰值预算封顶与冷路径自动回收明细，支持按机制筛选并直达设置",
+                                                    "On-demand cold start, peak caps & idle reclaim details with direct setting links",
+                                                )),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_dir()
+                                .flex_shrink_0()
+                                .gap(px(4.5))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .whitespace_nowrap()
+                                        .text_color(pal.text_secondary)
+                                        .child(if matrix_open {
+                                            i18n::t_or("", "收起详情", "Collapse")
+                                        } else {
+                                            i18n::t_or("", "展开详情", "Expand")
+                                        }),
+                                )
+                                .child(
+                                    lucide_svg(
+                                        if matrix_open { "chevron-up" } else { "chevron-down" },
+                                        14.0,
+                                    )
+                                    .text_color(pal.text_muted),
+                                ),
+                        ),
+                ),
             );
+
+        if !matrix_open {
             return root;
         }
 
-        // 标题与 6 态治理机制筛选药丸条
-        let core_only = is_standard_vm && !std_matrix_all;
+        // 展开后的 6 态机制筛选芯片条
         root = root.child(
             h_dir()
-                .items_center()
-                .justify_between()
+                .w_full()
+                .min_w_0()
+                .gap(px(5.0))
                 .flex_wrap()
-                .gap(px(8.0))
-                .child(
-                    h_dir()
-                        .gap(px(8.0))
-                        .items_center()
-                        .flex_wrap()
-                        .child(section_heading(
-                            if core_only {
-                                i18n::tr_zh_fmt_str("核心透明治理策略（精选 6 项 / 共 {{count}} 项）", &[("count", &format!("{}", policies.len()))])
-                            } else {
-                                i18n::tr_zh_fmt_str("6 大架构层级 · 透明治理矩阵 ({{count}} 项)", &[("count", &format!("{}", policies.len()))])
-                            },
-                            pal,
-                        ))
-                        .when(is_simple_vm && simple_matrix_open, |r| {
-                            r.child(
-                                std_button("perf-matrix-simple-collapse", i18n::tr_zh_str("收起矩阵"), BTN_H_COMPACT)
-                                    .ghost()
-                                    .icon(t3k_btn_icon("chevron-up").text_start_dir())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ui_flags.insert("perf_matrix_simple_open".into(), false);
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .when(is_standard_vm, |r| {
-                            r.child(
-                                std_button(
-                                    "perf-matrix-std-toggle",
-                                    if std_matrix_all {
-                                        i18n::tr_zh_str("仅看核心 6 项")
-                                    } else {
-                                        i18n::tr_zh_str("展开全部 22 项")
-                                    },
-                                    BTN_H_COMPACT,
-                                )
-                                .outline()
-                                .icon(t3k_btn_icon(if std_matrix_all {
-                                    "chevron-up"
-                                } else {
-                                    "chevron-down"
-                                }))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if std_matrix_all {
-                                        this.ui_flags.insert("perf_matrix_std_all".into(), false);
-                                        this.ui_strings.insert("perf_mech_filter".into(), "all".into());
-                                    } else {
-                                        this.ui_flags.insert("perf_matrix_std_all".into(), true);
-                                    }
-                                    cx.notify();
-                                })),
-                            )
-                        }),
-                )
-                .child(
-                    h_dir()
-                        .gap(px(5.0))
-                        .flex_wrap()
-                        .children(mech_pills.into_iter().map(|(mid, lbl)| {
-                            let cnt = count_mech(mid);
-                            let active = mech_filter == mid;
-                            let next_m = mid.to_string();
-                            selectable_chip(
-                                SharedString::from(format!("perf-mech-{mid}")),
-                                format!("{lbl} ({cnt})"),
-                                active,
-                                pal,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ui_strings.insert("perf_mech_filter".into(), next_m.clone());
-                                cx.notify();
-                            }))
-                        })),
-                ),
+                .items_center()
+                .children(mech_pills.into_iter().map(|(mid, lbl)| {
+                    let cnt = count_mech(mid);
+                    let active = mech_filter == mid;
+                    let next_m = mid.to_string();
+                    selectable_chip(
+                        SharedString::from(format!("perf-mech-{mid}")),
+                        format!("{lbl} ({cnt})"),
+                        active,
+                        pal,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ui_strings.insert("perf_mech_filter".into(), next_m.clone());
+                        cx.notify();
+                    }))
+                })),
         );
 
-        // 5. 6 大架构层级完整 22 项策略清单（带防截断 Tooltip 与精准设置子页直达按钮）
+        // 6 大架构层级完整 22 项策略清单（右对齐统一指标胶囊 + 带细边框跳转小胶囊）
         for (layer_id, layer_title, layer_icon) in layers {
             let matched: Vec<&PerfPolicyItem> = policies
                 .iter()
                 .filter(|p| p.layer == layer_id)
-                .filter(|p| !core_only || p.core)
                 .filter(|p| mech_filter == "all" || p.mech == mech_filter)
                 .collect();
             if matched.is_empty() {
@@ -8085,7 +8361,7 @@ impl SettingsAppView {
                     .child(
                         h_dir()
                             .px(px(16.0))
-                            .py(px(10.0))
+                            .py(px(9.5))
                             .bg(pal.surface_elevated)
                             .border_b_1()
                             .border_color(pal.divider)
@@ -8107,6 +8383,8 @@ impl SettingsAppView {
                             .child(
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .tabular_nums()
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh_fmt_str("{{count}} 项策略", &[("count", &format!("{}", matched.len()))])),
                             ),
@@ -8127,6 +8405,7 @@ impl SettingsAppView {
                                 v_flex()
                                     .flex_1()
                                     .min_w(px(240.0))
+                                    .items_start_dir()
                                     .gap(px(3.0))
                                     .child(
                                         h_dir()
@@ -8137,8 +8416,8 @@ impl SettingsAppView {
                                             .child(truncated_text_with_tooltip(
                                                 SharedString::from(format!("perf-pol-title-{layer_id}-{idx}")),
                                                 item.title.clone(),
-                                                13.0,
-                                                FontWeight::MEDIUM,
+                                                crate::typography::TYPE_BODY,
+                                                FontWeight::SEMIBOLD,
                                                 pal.text_primary,
                                             ))
                                             .child(status_pill(m_col, m_lbl, pal)),
@@ -8147,7 +8426,7 @@ impl SettingsAppView {
                                         truncated_text_with_tooltip(
                                             SharedString::from(format!("perf-pol-desc-{layer_id}-{idx}")),
                                             item.desc.clone(),
-                                            12.0,
+                                            crate::typography::TYPE_CAPTION,
                                             FontWeight::MEDIUM,
                                             pal.text_muted,
                                         )
@@ -8157,36 +8436,62 @@ impl SettingsAppView {
                             .child(
                                 h_dir()
                                     .flex_shrink_0()
-                                    .gap(px(7.0))
+                                    .gap(px(6.0))
                                     .items_center()
                                     .child(
                                         div()
                                             .flex_shrink_0()
+                                            .h(px(24.0))
                                             .px(px(8.0))
-                                            .py(px(3.0))
+                                            .flex()
+                                            .items_center()
                                             .rounded(px(R_CHIP))
-                                            .bg(pal.surface_elevated)
+                                            .bg(pal.control_track)
                                             .border_1()
                                             .border_color(pal.border_hairline)
+                                            .font_family(cached_mono_font_family())
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
+                                            .tabular_nums()
+                                            .whitespace_nowrap()
                                             .text_color(pal.text_secondary)
                                             .child(item.param_badge.clone()),
                                     )
                                     .when_some(item.nav_target.clone(), |r, (target_page, sub_tab, btn_lbl)| {
                                         r.child(
-                                            std_button(
-                                                SharedString::from(format!("perf-nav-{layer_id}-{idx}")),
-                                                btn_lbl,
-                                                BTN_H_COMPACT,
-                                            )
-                                            .ghost()
-                                            .flex_shrink_0()
-                                            .icon(t3k_btn_icon(icon_chevron_forward()))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let tab_opt = (!sub_tab.is_empty()).then(|| sub_tab.to_string());
-                                                this.navigate(target_page, tab_opt, cx);
-                                            })),
+                                            h_dir()
+                                                .id(SharedString::from(format!("perf-nav-{layer_id}-{idx}")))
+                                                .flex_shrink_0()
+                                                .h(px(24.0))
+                                                .px(px(8.0))
+                                                .gap(px(3.5))
+                                                .items_center()
+                                                .rounded(px(R_CHIP))
+                                                .bg(pal.surface_elevated)
+                                                .border_1()
+                                                .border_color(pal.border_hairline)
+                                                .cursor_pointer()
+                                                .text_color(pal.text_secondary)
+                                                .hover(move |s| {
+                                                    s.bg(pal.wash)
+                                                        .border_color(pal.border_strong)
+                                                        .text_color(pal.accent_text)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let tab_opt = (!sub_tab.is_empty()).then(|| sub_tab.to_string());
+                                                    this.navigate(target_page, tab_opt, cx);
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .whitespace_nowrap()
+                                                        .child(btn_lbl),
+                                                )
+                                                .child(
+                                                    lucide_svg(icon_chevron_forward(), 12.0)
+                                                        .text_color(pal.text_muted),
+                                                ),
                                         )
                                     }),
                             )
@@ -8194,33 +8499,11 @@ impl SettingsAppView {
             );
         }
 
-        if core_only {
-            root = root.child(
-                h_dir()
-                    .w_full()
-                    .justify_center()
-                    .pt(px(2.0))
-                    .child(
-                        std_button(
-                            "perf-matrix-std-expand-bottom",
-                            i18n::tr_zh_fmt_str("展开全部 {{count}} 项底层治理策略", &[("count", &format!("{}", policies.len()))]),
-                            BTN_H_STANDARD,
-                        )
-                        .outline()
-                        .icon(t3k_btn_icon("chevron-down"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ui_flags.insert("perf_matrix_std_all".into(), true);
-                            cx.notify();
-                        })),
-                    ),
-            );
-        }
-
         root
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
-    // 7. 关于与开源信息工作台 (about) — 彻底重铸（0 原始 JSON！完整中文更新状态机 + SignPath 致谢）
+    // 7. 关于与开源信息工作台 (about) — 一体化极简品牌更新主卡 + Inset Grouped 清单 + 折叠技术栈
     // ═══════════════════════════════════════════════════════════════════════════
     pub(super) fn render_about_page(
         &mut self,
@@ -8272,6 +8555,7 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let latest_ver_clean = latest_ver.trim_start_matches(['v', 'V']).to_string();
         let release_url = self
             .update_state
             .get("releaseUrl")
@@ -8318,7 +8602,7 @@ impl SettingsAppView {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.trim_start_matches(['v', 'V']).to_string())
-            .unwrap_or_else(|| latest_ver.trim_start_matches(['v', 'V']).to_string());
+            .unwrap_or_else(|| latest_ver_clean.clone());
 
         let is_ready = upd_status_raw.eq_ignore_ascii_case("readyToInstall") || ready_flag;
         let is_downloading = upd_status_raw.eq_ignore_ascii_case("downloading");
@@ -8335,26 +8619,6 @@ impl SettingsAppView {
         let is_up_to_date = upd_status_raw.eq_ignore_ascii_case("upToDate") && !is_dismissed;
         let is_unavailable = upd_status_raw.eq_ignore_ascii_case("unavailable");
 
-        let (upd_badge_zh, upd_badge_col) = if is_ready {
-            (i18n::tr_zh_str("安装包已校验就绪"), pal.success)
-        } else if is_downloading {
-            (i18n::tr_zh_str("正在下载新版本"), pal.accent)
-        } else if is_checking {
-            (i18n::tr_zh_str("正在检查更新"), pal.accent)
-        } else if is_error {
-            (i18n::tr_zh_str("更新遇到异常"), pal.danger)
-        } else if is_dismissed {
-            (i18n::tr_zh_str("已忽略此版本"), pal.warning)
-        } else if is_available {
-            (i18n::tr_zh_str("发现新版本"), pal.accent)
-        } else if is_up_to_date {
-            (i18n::tr_zh_str("已是最新版本"), pal.success)
-        } else if is_unavailable {
-            (i18n::tr_zh_str("当前环境不可自动更新"), pal.text_muted)
-        } else {
-            (i18n::tr_zh_str("更新通道就绪"), pal.text_muted)
-        };
-
         let upd_error_zh = match upd_error_raw {
             "checksumMismatch" => i18n::tr_zh_str("安装包 SHA-256 完整性校验未通过，出于安全已自动丢弃临时文件，请点击重试下载或前往 GitHub 手动获取。"),
             "downloadFailed" => i18n::tr_zh_str("安装包下载中断或网络超时，请检查网络连接后点击「重试下载」。"),
@@ -8363,92 +8627,497 @@ impl SettingsAppView {
             _ => String::new(),
         };
 
+        let show_upd_strip = is_ready
+            || is_downloading
+            || is_checking
+            || is_error
+            || is_dismissed
+            || is_available
+            || is_up_to_date
+            || is_unavailable;
+
+        let edition_label = if is_portable {
+            i18n::tr_zh_str("便携版")
+        } else {
+            i18n::tr_zh_str("标准安装版")
+        };
+        let meta_subtitle = fmt_bilingual(
+            "v{{ver}} · {{edition}} · 构建 {{date}}",
+            "v{{ver}} · {{edition}} · Build {{date}}",
+            &[
+                ("ver", &app_ver),
+                ("edition", &edition_label),
+                ("date", &build_date),
+            ],
+        );
+
         let stack_open = self.ui_flags.get("about_stack_open").copied().unwrap_or(false);
-        let rel_url_open = release_url.clone();
-        let rel_url_ready = release_url.clone();
-        let rel_url_dismissed = release_url.clone();
+        let rel_url_top = release_url.clone();
+        let rel_url_strip = release_url.clone();
+
+        // 主卡右侧垂直居中智能主动作按钮（完整承接更新状态机）
+        let primary_update_cta = if is_ready {
+            std_button(
+                "about-install-upd",
+                i18n::t_or("", "立即重启安装", "Restart & Install"),
+                BTN_H_STANDARD,
+            )
+            .primary()
+            .icon(t3k_btn_icon("power"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.invoke_host_action(
+                    "app.installUpdate",
+                    json!({}),
+                    i18n::tr_zh_str("正在启动已校验的安装包并重启 Tools3000..."),
+                    cx,
+                );
+            }))
+        } else if is_downloading {
+            std_button(
+                "about-dl-progress",
+                fmt_bilingual(
+                    "正在下载 {{pct}}%",
+                    "Downloading {{pct}}%",
+                    &[("pct", &format!("{progress_pct:.0}"))],
+                ),
+                BTN_H_STANDARD,
+            )
+            .primary()
+            .disabled(true)
+            .loading(true)
+            .loading_icon(t3k_btn_icon("loader-circle"))
+        } else if is_checking {
+            std_button("about-check-upd", i18n::tr_zh_str("正在检查..."), BTN_H_STANDARD)
+                .outline()
+                .disabled(true)
+                .loading(true)
+                .loading_icon(t3k_btn_icon("loader-circle"))
+        } else if is_available {
+            std_button(
+                "about-dl-upd",
+                if is_portable {
+                    i18n::tr_zh_str("下载便携包")
+                } else {
+                    i18n::t_or_str("", "立即更新", "Update Now")
+                },
+                BTN_H_STANDARD,
+            )
+            .primary()
+            .icon(t3k_btn_icon("download"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.invoke_host_action_and_refresh(
+                    "app.downloadUpdate",
+                    json!({}),
+                    i18n::tr_zh_str("已开始后台下载并校验新版本安装包"),
+                    "about",
+                    cx,
+                );
+            }))
+        } else if is_error && (has_update || !latest_ver_clean.is_empty()) {
+            std_button("about-dl-upd", i18n::tr_zh_str("重试下载"), BTN_H_STANDARD)
+                .primary()
+                .icon(t3k_btn_icon("download"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.invoke_host_action_and_refresh(
+                        "app.downloadUpdate",
+                        json!({}),
+                        i18n::tr_zh_str("已开始后台下载并校验新版本安装包"),
+                        "about",
+                        cx,
+                    );
+                }))
+        } else if is_unavailable {
+            std_button(
+                "about-open-rel-top",
+                i18n::t_or("", "打开下载页", "Open Downloads"),
+                BTN_H_STANDARD,
+            )
+            .outline()
+            .icon(t3k_btn_icon("external-link"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.invoke_host_action(
+                    "system.openUrl",
+                    json!({ "url": rel_url_top }),
+                    i18n::tr_zh_str("已在浏览器打开 GitHub Release 发布页"),
+                    cx,
+                );
+            }))
+        } else {
+            std_button("about-check-upd", i18n::tr_zh_str("检查更新"), BTN_H_STANDARD)
+                .outline()
+                .icon(t3k_btn_icon("refresh-cw"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(obj) = this.update_state.as_object_mut() {
+                        obj.insert("dismissed".into(), json!(false));
+                        obj.insert("status".into(), json!("checking"));
+                        obj.remove("error");
+                    } else {
+                        this.update_state = json!({ "status": "checking", "dismissed": false });
+                    }
+                    this.invoke_host_action_and_refresh(
+                        "app.checkForUpdates",
+                        json!({}),
+                        i18n::tr_zh_str("已向发布通道发起最新版本检查"),
+                        "about",
+                        cx,
+                    );
+                    cx.notify();
+                }))
+        };
 
         v_flex()
             .gap(px(14.0))
-            // 1. 旗舰品牌名片卡 + 作者/仓库/协议三元外链
+            // ── 1. 一体化极简品牌与更新主卡 ──
             .child(
                 elevated_card(pal)
-                    .p(px(18.0))
-                    .gap(px(14.0))
+                    // 上半区：48×48 官方图标 + 品牌标题与精炼副标 + 右侧垂直居中主动作按钮
                     .child(
                         h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(18.0))
+                            .py(px(16.0))
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(14.0))
                             .child(
                                 h_dir()
+                                    .flex_1()
+                                    .min_w(px(220.0))
                                     .gap(px(14.0))
                                     .items_center()
-                                    .child(tools3000_brand_logo_framed(pal, 54.0, 36.0))
+                                    .child(tools3000_brand_logo_framed(pal, 48.0, 32.0))
                                     .child(
                                         v_flex()
-                                            .gap(px(3.0))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_start_dir()
+                                            .gap(px(2.5))
                                             .child(
-                                                h_dir()
-                                                    .gap(px(8.0))
-                                                    .items_center()
-                                                    .flex_wrap()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(crate::typography::TYPE_TITLE))
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .text_color(pal.text_primary)
-                                                            .child("Tools3000"),
-                                                    )
-                                                    .child(status_pill(pal.accent, format!("v{app_ver}"), pal))
-                                                    .child(status_pill(
-                                                        if is_portable { pal.accent } else { pal.success },
-                                                        if is_portable { i18n::tr_zh_str("便携版") } else { i18n::tr_zh_str("标准安装版") },
-                                                        pal,
-                                                    )),
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_DISPLAY))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .text_start_dir()
+                                                    .child("Tools3000"),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .tabular_nums()
+                                                    .text_color(pal.text_secondary)
+                                                    .text_start_dir()
+                                                    .child(meta_subtitle),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
-                                                    .child(i18n::tr_zh_fmt_str("构建日期 {{build_date}} · 面向 Windows 效率用户的零侵入原生桌面效率套件", &[("build_date", &format!("{}", build_date))])),
+                                                    .text_start_dir()
+                                                    .child(i18n::t_or(
+                                                        "",
+                                                        "面向 Windows 效率用户的零侵入原生桌面效率套件",
+                                                        "Zero-intrusion native desktop productivity suite for Windows",
+                                                    )),
                                             ),
                                     ),
                             )
-                            .child(
-                                h_dir()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
-                                    .child(
-                                        std_button(
-                                            "about-check-upd",
-                                            if is_checking { i18n::tr_zh_str("正在检查...") } else { i18n::tr_zh_str("检查更新") },
-                                            BTN_H_STANDARD,
-                                        )
-                                        .primary()
-                                        .disabled(is_checking || is_downloading)
-                                        .icon(t3k_btn_icon("refresh-cw"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(obj) = this.update_state.as_object_mut() {
-                                                obj.insert("status".into(), json!("checking"));
-                                                obj.remove("error");
-                                            } else {
-                                                this.update_state = json!({ "status": "checking" });
-                                            }
-                                            this.invoke_host_action_and_refresh(
-                                                "app.checkForUpdates",
-                                                json!({}),
-                                                i18n::tr_zh_str("已向发布通道发起最新版本检查"),
-                                                "about",
-                                                cx,
-                                            );
-                                            cx.notify();
-                                        })),
+                            .child(h_dir().flex_shrink_0().items_center().child(primary_update_cta)),
+                    )
+                    // 中段：内联更新状态微条（仅在非空闲态呈现，完整承载下载进度、发现新版、失败重试、忽略恢复与已是最新）
+                    .when(show_upd_strip, |card| {
+                        let strip_bg = if is_error {
+                            hex_alpha(0xEF4444, if pal.dark { 0x1A } else { 0x0C })
+                        } else {
+                            pal.surface_elevated
+                        };
+                        let open_rel_url = rel_url_strip.clone();
+                        card.child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .px(px(18.0))
+                                .py(px(10.0))
+                                .bg(strip_bg)
+                                .border_t_1()
+                                .border_color(pal.divider)
+                                .gap(px(7.0))
+                                .when(is_downloading, |col| {
+                                    let dl_mb = downloaded_bytes as f64 / (1024.0 * 1024.0);
+                                    let tot_mb = asset_size as f64 / (1024.0 * 1024.0);
+                                    let ratio = (progress_pct / 100.0).clamp(0.02, 1.0) as f32;
+                                    col.child(
+                                        h_dir()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(10.0))
+                                            .child(
+                                                h_dir()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(7.0))
+                                                    .items_center()
+                                                    .child(lucide_svg("download", 14.0).text_color(pal.accent_text))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .tabular_nums()
+                                                            .text_color(pal.text_secondary)
+                                                            .text_start_dir()
+                                                            .child(if asset_size > 0 {
+                                                                i18n::tr_zh_fmt_str("正在后台下载并校验 SHA-256：{{dl_mb}} MB / {{tot_mb}} MB", &[("dl_mb", &format!("{:.1}", dl_mb)), ("tot_mb", &format!("{:.1}", tot_mb))])
+                                                            } else {
+                                                                i18n::tr_zh_str("正在从发布节点拉取新版本安装包...")
+                                                            }),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .tabular_nums()
+                                                    .text_color(pal.accent_text)
+                                                    .child(format!("{progress_pct:.0}%")),
+                                            ),
                                     )
                                     .child(
-                                        std_button("about-whats-new", i18n::tr_zh_str("查看更新日志"), BTN_H_STANDARD)
-                                            .outline()
+                                        div()
+                                            .w_full()
+                                            .h(px(5.0))
+                                            .rounded(px(99.0))
+                                            .bg(pal.control_track)
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .w(gpui_kit::relative(ratio))
+                                                    .h_full()
+                                                    .rounded(px(99.0))
+                                                    .bg(pal.accent),
+                                            ),
+                                    )
+                                })
+                                .when(!is_downloading, |col| {
+                                    let (ic_name, ic_col, msg_col, msg_text) = if is_error {
+                                        let err = if upd_error_zh.is_empty() {
+                                            i18n::t_or_str(
+                                                "",
+                                                "更新检查或下载失败，请检查网络连接后重试。",
+                                                "Update check or download failed. Check network and retry.",
+                                            )
+                                        } else {
+                                            upd_error_zh.clone()
+                                        };
+                                        ("circle-alert", pal.danger, pal.danger, err)
+                                    } else if is_ready {
+                                        (
+                                            "check-circle-2",
+                                            pal.success,
+                                            pal.text_secondary,
+                                            i18n::tr_zh_fmt_str("新版本 v{{latest_ver}} 已下载并通过 SHA-256 哈希验真，点击「立即安装并重启」无缝就地升级。", &[("latest_ver", &latest_ver_clean)]),
+                                        )
+                                    } else if is_dismissed {
+                                        let txt = if dismissed_ver.is_empty() {
+                                            i18n::tr_zh_str("已忽略当前新版本更新提醒")
+                                        } else {
+                                            i18n::tr_zh_fmt_str("已忽略版本 v{{dismissed_ver}} 更新提醒", &[("dismissed_ver", &dismissed_ver)])
+                                        };
+                                        ("bell", pal.warning, pal.text_secondary, txt)
+                                    } else if is_available {
+                                        (
+                                            "sparkles",
+                                            pal.accent_text,
+                                            pal.text_secondary,
+                                            i18n::tr_zh_fmt_str("检测到官方新版本 v{{latest_ver}}，安装包支持自动校验与零数据丢失就地升级。", &[("latest_ver", &latest_ver_clean)]),
+                                        )
+                                    } else if is_checking {
+                                        (
+                                            "loader-circle",
+                                            pal.accent_text,
+                                            pal.text_muted,
+                                            i18n::tr_zh_str("正在连接 GitHub Releases 核对最新发行版本..."),
+                                        )
+                                    } else if is_up_to_date {
+                                        (
+                                            "check-circle-2",
+                                            pal.success,
+                                            pal.text_secondary,
+                                            i18n::tr_zh_fmt_str("当前运行的 v{{app_ver}} 已是最新正式版本。", &[("app_ver", &app_ver)]),
+                                        )
+                                    } else {
+                                        (
+                                            "info",
+                                            pal.text_muted,
+                                            pal.text_muted,
+                                            i18n::tr_zh_str("当前构建或离线环境未启用自动更新，可随时前往 GitHub Releases 获取最新版。"),
+                                        )
+                                    };
+
+                                    col.child(
+                                        h_dir()
+                                            .w_full()
+                                            .min_w_0()
+                                            .items_center()
+                                            .justify_between()
+                                            .flex_wrap()
+                                            .gap(px(10.0))
+                                            .child(
+                                                h_dir()
+                                                    .flex_1()
+                                                    .min_w(px(200.0))
+                                                    .gap(px(7.5))
+                                                    .items_center()
+                                                    .child(lucide_svg(ic_name, 14.0).text_color(ic_col))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .whitespace_normal()
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .tabular_nums()
+                                                            .text_color(msg_col)
+                                                            .text_start_dir()
+                                                            .child(msg_text),
+                                                    ),
+                                            )
+                                            .child(
+                                                h_dir()
+                                                    .flex_shrink_0()
+                                                    .gap(px(4.0))
+                                                    .items_center()
+                                                    .flex_wrap()
+                                                    .when(is_dismissed, |r| {
+                                                        r.child(
+                                                            std_button(
+                                                                "about-restore-upd",
+                                                                i18n::t_or("", "恢复提醒", "Restore Reminder"),
+                                                                BTN_H_COMPACT,
+                                                            )
+                                                            .outline()
+                                                            .icon(t3k_btn_icon("refresh-cw"))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                if let Some(obj) = this.update_state.as_object_mut() {
+                                                                    obj.insert("dismissed".into(), json!(false));
+                                                                    obj.insert("status".into(), json!("checking"));
+                                                                    obj.remove("error");
+                                                                } else {
+                                                                    this.update_state = json!({
+                                                                        "status": "checking",
+                                                                        "dismissed": false
+                                                                    });
+                                                                }
+                                                                this.invoke_host_action_and_refresh(
+                                                                    "app.checkForUpdates",
+                                                                    json!({}),
+                                                                    i18n::tr_zh_str("已恢复更新提醒并正在重新检查最新版本"),
+                                                                    "about",
+                                                                    cx,
+                                                                );
+                                                                cx.notify();
+                                                            })),
+                                                        )
+                                                        .when(has_update, |r2| {
+                                                            r2.child(
+                                                                std_button(
+                                                                    "about-dl-dismissed",
+                                                                    if is_portable { i18n::tr_zh_str("下载便携包") } else { i18n::tr_zh_str("直接下载") },
+                                                                    BTN_H_COMPACT,
+                                                                )
+                                                                .ghost()
+                                                                .icon(t3k_btn_icon("download"))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.invoke_host_action_and_refresh(
+                                                                        "app.downloadUpdate",
+                                                                        json!({}),
+                                                                        i18n::tr_zh_str("已恢复并开始后台下载新版本安装包"),
+                                                                        "about",
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                            )
+                                                        })
+                                                    })
+                                                    .when(is_available, |r| {
+                                                        r.child(
+                                                            std_button("about-dismiss-upd", i18n::tr_zh_str("忽略此版本"), BTN_H_COMPACT)
+                                                                .ghost()
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.invoke_host_action_and_refresh(
+                                                                        "app.dismissUpdate",
+                                                                        json!({}),
+                                                                        i18n::tr_zh_str("已暂时忽略此版本更新提醒"),
+                                                                        "about",
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                        )
+                                                    })
+                                                    .when(is_error && !has_update && latest_ver_clean.is_empty(), |r| {
+                                                        r.child(
+                                                            std_button("about-retry-dl-err", i18n::tr_zh_str("重试下载"), BTN_H_COMPACT)
+                                                                .outline()
+                                                                .icon(t3k_btn_icon("download"))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.invoke_host_action_and_refresh(
+                                                                        "app.downloadUpdate",
+                                                                        json!({}),
+                                                                        i18n::tr_zh_str("已开始后台下载并校验新版本安装包"),
+                                                                        "about",
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                        )
+                                                    })
+                                                    .when(is_ready || is_available || is_dismissed || is_error || is_unavailable, |r| {
+                                                        let u = open_rel_url.clone();
+                                                        r.child(
+                                                            std_button("about-open-rel", i18n::tr_zh_str("打开发布页"), BTN_H_COMPACT)
+                                                                .ghost()
+                                                                .icon(t3k_btn_icon("external-link"))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.invoke_host_action(
+                                                                        "system.openUrl",
+                                                                        json!({ "url": u }),
+                                                                        i18n::tr_zh_str("已在浏览器打开 GitHub Release 发布页"),
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                }),
+                        )
+                    })
+                    // 底栏轻操作条：4 枚清爽幽灵按钮 + 右侧低调极简双架构胶囊
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(14.0))
+                            .py(px(9.0))
+                            .border_t_1()
+                            .border_color(pal.divider)
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(
+                                h_dir()
+                                    .gap(px(4.0))
+                                    .flex_wrap()
+                                    .items_center()
+                                    .child(
+                                        std_button("about-whats-new", i18n::tr_zh_str("查看更新日志"), BTN_H_COMPACT)
+                                            .ghost()
                                             .icon(t3k_btn_icon("sparkles"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.active_modal = Some(ActiveModal::WhatsNew);
@@ -8456,528 +9125,162 @@ impl SettingsAppView {
                                             })),
                                     )
                                     .child(
-                                        std_button("about-goto-perf", i18n::tr_zh_str("性能与内存治理"), BTN_H_STANDARD)
-                                            .outline()
-                                            .icon(t3k_btn_icon("memory-stick"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.navigate("performance", None, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        std_button("about-feedback", i18n::tr_zh_str("提交问题反馈"), BTN_H_STANDARD)
-                                            .outline()
+                                        std_button("about-feedback", i18n::tr_zh_str("提交问题反馈"), BTN_H_COMPACT)
+                                            .ghost()
                                             .icon(t3k_btn_icon("message-square-plus"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.active_modal = Some(ActiveModal::Feedback);
                                                 cx.notify();
                                             })),
-                                    ),
-                            ),
-                    )
-                    .child(flat_divider(pal))
-                    // 作者与开源三元外链栏
-                    .child(
-                        h_dir()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .child(
-                                h_dir()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
-                                    .children(
-                                        [
-                                            (
-                                                "about-lnk-author",
-                                                "code",
-                                                i18n::tr_zh_str("作者：Yy1 (@yuan278501381)"),
-                                                "https://github.com/yuan278501381",
-                                            ),
-                                            (
-                                                "about-lnk-repo",
-                                                "globe",
-                                                i18n::tr_zh_str("GitHub 开源仓库"),
-                                                "https://github.com/yuan278501381/tools3000",
-                                            ),
-                                            (
-                                                "about-lnk-license",
-                                                "shield",
-                                                i18n::tr_zh_str("GPL-3.0 开源协议 (LICENSE)"),
-                                                "https://github.com/yuan278501381/tools3000/blob/main/LICENSE",
-                                            ),
-                                        ]
-                                        .into_iter()
-                                        .map(|(bid, ic, lbl, url)| {
-                                            let u = url.to_string();
-                                            let lbl_click = lbl.clone();
-                                            std_button(bid, lbl, BTN_H_COMPACT)
-                                                .ghost()
-                                                .icon(t3k_btn_icon(ic))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.invoke_host_action(
-                                                        "system.openUrl",
-                                                        json!({ "url": u }),
-                                                        i18n::tr_zh_fmt_str("已在浏览器打开：{{lbl}}", &[("lbl", &lbl_click)]),
-                                                        cx,
-                                                    );
-                                                }))
-                                        }),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "about-lnk-repo",
+                                            i18n::t_or("", "GitHub 仓库", "GitHub Repo"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .ghost()
+                                        .icon(t3k_btn_icon("globe"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.invoke_host_action(
+                                                "system.openUrl",
+                                                json!({ "url": "https://github.com/yuan278501381/tools3000" }),
+                                                i18n::tr_zh_fmt_str("已在浏览器打开：{{lbl}}", &[("lbl", &i18n::tr_zh_str("GitHub 开源仓库"))]),
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "about-lnk-license",
+                                            i18n::t_or("", "GPL-3.0 协议", "GPL-3.0 License"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .ghost()
+                                        .icon(t3k_btn_icon("shield"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.invoke_host_action(
+                                                "system.openUrl",
+                                                json!({ "url": "https://github.com/yuan278501381/tools3000/blob/main/LICENSE" }),
+                                                i18n::tr_zh_str("已在浏览器打开 GPL-3.0 开源协议"),
+                                                cx,
+                                            );
+                                        })),
                                     ),
                             )
                             .child(
                                 div()
+                                    .px(px(8.0))
+                                    .py(px(2.5))
+                                    .flex_shrink_0()
+                                    .rounded(px(R_CHIP))
+                                    .bg(pal.control_track)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
                                     .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .whitespace_nowrap()
                                     .text_color(pal.text_muted)
-                                    .child(i18n::tr_zh_str("原生支持 Windows x64 / ARM64 双架构")),
+                                    .child(ltr_isolate("Windows x64 / ARM64")),
                             ),
                     ),
             )
-            // 2. 完整中文化更新通道状态机卡
+            // ── 2. 极简 Apple Settings 风格 Inset Grouped 导航清单卡 + 原位折叠技术栈网格 ──
             .child(
                 elevated_card(pal)
-                    .p(px(16.0))
-                    .gap(px(10.0))
                     .child(
-                        h_dir()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(10.0))
-                            .child(
-                                h_dir()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .flex_wrap()
-                                    .child(lucide_svg("download", 15.0).text_color(upd_badge_col))
-                                    .child(
-                                        div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_str("版本更新通道")),
-                                    )
-                                    .child(status_pill(upd_badge_col, upd_badge_zh, pal))
-                                    .when(
-                                        !latest_ver.is_empty()
-                                            && (is_available || is_ready || is_downloading || is_dismissed),
-                                        |r| {
-                                            r.child(
-                                                div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(if is_dismissed {
-                                                        pal.text_muted
-                                                    } else {
-                                                        pal.accent_text
-                                                    })
-                                                    .child(i18n::tr_zh_fmt_str("目标版本 v{{v1}}", &[("v1", &format!("{}", latest_ver.trim_start_matches(['v', 'V'])))])),
-                                            )
-                                        },
-                                    ),
-                            )
-                            .child(
-                                h_dir()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
-                                    .when(is_ready, |row| {
-                                        let u = rel_url_ready.clone();
-                                        row.child(
-                                            std_button("about-install-upd", i18n::tr_zh_str("立即安装并重启"), BTN_H_STANDARD)
-                                                .primary()
-                                                .icon(t3k_btn_icon("power"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.invoke_host_action(
-                                                        "app.installUpdate",
-                                                        json!({}),
-                                                        i18n::tr_zh_str("正在启动已校验的安装包并重启 Tools3000..."),
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                        .child(
-                                            std_button("about-open-rel-rdy", i18n::tr_zh_str("打开发布页"), BTN_H_STANDARD)
-                                                .outline()
-                                                .icon(t3k_btn_icon("external-link"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.invoke_host_action(
-                                                        "system.openUrl",
-                                                        json!({ "url": u }),
-                                                        i18n::tr_zh_str("已在浏览器打开 GitHub Release 发布页"),
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                    })
-                                    .when(is_dismissed, |row| {
-                                        let u = rel_url_dismissed.clone();
-                                        row.child(
-                                            std_button("about-restore-upd", i18n::tr_zh_str("恢复提醒 / 重新检查更新"), BTN_H_STANDARD)
-                                                .primary()
-                                                .icon(t3k_btn_icon("refresh-cw"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if let Some(obj) = this.update_state.as_object_mut() {
-                                                        obj.insert("dismissed".into(), json!(false));
-                                                        obj.insert("status".into(), json!("checking"));
-                                                        obj.remove("error");
-                                                    } else {
-                                                        this.update_state = json!({
-                                                            "status": "checking",
-                                                            "dismissed": false
-                                                        });
-                                                    }
-                                                    this.invoke_host_action_and_refresh(
-                                                        "app.checkForUpdates",
-                                                        json!({}),
-                                                        i18n::tr_zh_str("已恢复更新提醒并正在重新检查最新版本"),
-                                                        "about",
-                                                        cx,
-                                                    );
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .when(has_update, |r2| {
-                                            r2.child(
-                                                std_button(
-                                                    "about-dl-dismissed",
-                                                    if is_portable { i18n::tr_zh_str("下载便携包") } else { i18n::tr_zh_str("直接下载") },
-                                                    BTN_H_STANDARD,
-                                                )
-                                                .outline()
-                                                .icon(t3k_btn_icon("download"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.invoke_host_action_and_refresh(
-                                                        "app.downloadUpdate",
-                                                        json!({}),
-                                                        i18n::tr_zh_str("已恢复并开始后台下载新版本安装包"),
-                                                        "about",
-                                                        cx,
-                                                    );
-                                                })),
-                                            )
-                                        })
-                                        .child(
-                                            std_button("about-open-rel-dis", i18n::tr_zh_str("打开发布页"), BTN_H_STANDARD)
-                                                .ghost()
-                                                .icon(t3k_btn_icon("external-link"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.invoke_host_action(
-                                                        "system.openUrl",
-                                                        json!({ "url": u }),
-                                                        i18n::tr_zh_str("已在浏览器打开 GitHub Release 发布页"),
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                    })
-                                    .when(is_available || is_error, |row| {
-                                        let u = rel_url_open.clone();
-                                        let dl_label = if is_error {
-                                            i18n::tr_zh_str("重试下载")
-                                        } else if is_portable {
-                                            i18n::tr_zh_str("下载便携包")
-                                        } else {
-                                            i18n::tr_zh_str("立即下载")
-                                        };
-                                        row.child(
-                                            std_button("about-dl-upd", dl_label, BTN_H_STANDARD)
-                                                .primary()
-                                                .icon(t3k_btn_icon("download"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.invoke_host_action_and_refresh(
-                                                        "app.downloadUpdate",
-                                                        json!({}),
-                                                        i18n::tr_zh_str("已开始后台下载并校验新版本安装包"),
-                                                        "about",
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                        .child(
-                                            std_button("about-open-rel", i18n::tr_zh_str("打开发布页"), BTN_H_STANDARD)
-                                                .outline()
-                                                .icon(t3k_btn_icon("external-link"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.invoke_host_action(
-                                                        "system.openUrl",
-                                                        json!({ "url": u }),
-                                                        i18n::tr_zh_str("已在浏览器打开 GitHub Release 发布页"),
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                        .when(is_available, |r2| {
-                                            r2.child(
-                                                std_button("about-dismiss-upd", i18n::tr_zh_str("忽略此版本"), BTN_H_STANDARD)
-                                                    .ghost()
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.invoke_host_action_and_refresh(
-                                                            "app.dismissUpdate",
-                                                            json!({}),
-                                                            i18n::tr_zh_str("已暂时忽略此版本更新提醒"),
-                                                            "about",
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                        })
-                                    }),
+                        inset_nav_row(
+                            "about-nav-compare",
+                            "gauge",
+                            i18n::tr_zh_str("功能边界与实机内存对比"),
+                            i18n::t_or(
+                                "",
+                                "客观对比同类工具定位与真实实机内存基准",
+                                "Objective positioning & real-machine memory benchmarks",
                             ),
-                    )
-                    // 实时下载进度条
-                    .when(is_downloading, |col| {
-                        let dl_mb = downloaded_bytes as f64 / (1024.0 * 1024.0);
-                        let tot_mb = asset_size as f64 / (1024.0 * 1024.0);
-                        let ratio = (progress_pct / 100.0).clamp(0.02, 1.0) as f32;
-                        col.child(
-                            v_flex()
-                                .gap(px(6.0))
-                                .child(
-                                    h_dir()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .text_color(pal.text_secondary)
-                                                .child(if asset_size > 0 {
-                                                    i18n::tr_zh_fmt_str("正在后台下载并校验 SHA-256：{{dl_mb}} MB / {{tot_mb}} MB", &[("dl_mb", &format!("{:.1}", dl_mb)), ("tot_mb", &format!("{:.1}", tot_mb))])
-                                                } else {
-                                                    i18n::tr_zh_str("正在从发布节点拉取新版本安装包...")
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.accent_text)
-                                                .child(format!("{progress_pct:.0}%")),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .h(px(7.0))
-                                        .rounded(px(99.0))
-                                        .bg(pal.control_track)
-                                        .overflow_hidden()
-                                        .child(
-                                            div()
-                                                .w(gpui_kit::relative(ratio))
-                                                .h_full()
-                                                .rounded(px(99.0))
-                                                .bg(pal.accent),
-                                        ),
-                                ),
-                        )
-                    })
-                    // 语义红错误告警条
-                    .when(!upd_error_zh.is_empty(), |col| {
-                        col.child(
-                            h_dir()
-                                .px(px(12.0))
-                                .py(px(8.0))
-                                .rounded(px(R_CONTROL))
-                                .bg(hex_alpha(0xEF4444, if pal.dark { 0x22 } else { 0x12 }))
-                                .border_1()
-                                .border_color(hex_alpha(0xEF4444, 0x70))
-                                .gap(px(8.0))
-                                .items_center()
-                                .child(lucide_svg("circle-alert", 14.5).text_color(pal.danger))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
-                                        .text_color(pal.danger)
-                                        .child(upd_error_zh.clone()),
-                                ),
-                        )
-                    })
-                    // 已忽略此版本专属提醒横幅
-                    .when(is_dismissed && upd_error_zh.is_empty(), |col| {
-                        let dismissed_title = if dismissed_ver.is_empty() {
-                            i18n::tr_zh_str("已忽略当前新版本更新提醒")
-                        } else {
-                            i18n::tr_zh_fmt_str("已忽略版本 v{{dismissed_ver}} 更新提醒", &[("dismissed_ver", &format!("{}", dismissed_ver))])
-                        };
-                        col.child(notice_banner(
-                            "bell",
-                            pal.warning,
-                            dismissed_title,
-                            i18n::tr_zh_str("该版本的托盘红点与自动后台下载已暂缓；点击上方「恢复提醒 / 重新检查更新」可立即恢复并核对最新版本。"),
+                            None,
+                            false,
+                            true,
                             pal,
-                        ))
-                    })
-                    // 平稳态中文说明
-                    .when(!is_downloading && !is_dismissed && upd_error_zh.is_empty(), |col| {
-                        let note = if is_ready {
-                            i18n::tr_zh_fmt_str("新版本 v{{latest_ver}} 已下载并通过 SHA-256 哈希验真，点击「立即安装并重启」无缝就地升级。", &[("latest_ver", &format!("{}", latest_ver))])
-                        } else if is_available {
-                            i18n::tr_zh_fmt_str("检测到官方新版本 v{{latest_ver}}，安装包支持自动校验与零数据丢失就地升级。", &[("latest_ver", &format!("{}", latest_ver))])
-                        } else if is_up_to_date {
-                            i18n::tr_zh_fmt_str("当前运行的 v{{app_ver}} 已是最新正式版本。", &[("app_ver", &format!("{}", app_ver))])
-                        } else if is_checking {
-                            i18n::tr_zh_str("正在连接 GitHub Releases 核对最新发行版本...")
-                        } else if is_unavailable {
-                            i18n::tr_zh_str("当前构建或离线环境未启用自动更新，可随时前往 GitHub Releases 获取最新版。")
-                        } else {
-                            i18n::tr_zh_str("所有官方发行包均经 SHA-256 校验与代码签名保护；点击上方「检查更新」即可获取最新版本。")
-                        };
-                        col.child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(note))
-                    }),
-            )
-            // 3. 官网透明双卡 (compare.html & stats.html)
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row_dir())
-                    .gap(px(12.0))
-                    .child(
-                        elevated_card(pal)
-                            .id("about-card-compare")
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .p(px(15.0))
-                            .gap(px(10.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.border_color(pal.accent))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.invoke_host_action(
-                                    "system.openUrl",
-                                    json!({ "url": "https://tools3000.org/compare.html" }),
-                                    i18n::tr_zh_str("已在浏览器打开功能边界与实机对比页"),
-                                    cx,
-                                );
-                            }))
-                            .child(
-                                h_dir()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        h_dir()
-                                            .gap(px(7.0))
-                                            .items_center()
-                                            .child(lucide_svg("gauge", 15.0).text_color(pal.accent_text))
-                                            .child(
-                                                div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(i18n::tr_zh_str("功能边界与实机内存对比")),
-                                            ),
-                                    )
-                                    .child(lucide_svg("external-link", 13.5).text_color(pal.text_muted)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                    .text_color(pal.text_muted)
-                                    .child(i18n::tr_zh_str("客观对比各单项经典工具的定位差异、冷启耗时与真实任务管理器内存占用 (tools3000.org/compare.html)")),
-                            )
-                            .child(
-                                h_dir()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
-                                    .child(status_pill(pal.success, i18n::tr_zh_str("待机低至 ~20 MB"), pal))
-                                    .child(status_pill(pal.accent, i18n::tr_zh_str("模块按需冷启"), pal))
-                                    .child(status_pill(pal.text_muted, i18n::tr_zh_str("实机公开基准"), pal)),
-                            ),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.invoke_host_action(
+                                "system.openUrl",
+                                json!({ "url": "https://tools3000.org/compare.html" }),
+                                i18n::tr_zh_str("已在浏览器打开功能边界与实机对比页"),
+                                cx,
+                            );
+                        })),
                     )
                     .child(
-                        elevated_card(pal)
-                            .id("about-card-stats")
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .p(px(15.0))
-                            .gap(px(10.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.border_color(pal.accent))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.invoke_host_action(
-                                    "system.openUrl",
-                                    json!({ "url": "https://tools3000.org/stats.html" }),
-                                    i18n::tr_zh_str("已在浏览器打开公开实时统计与零隐私声明页"),
-                                    cx,
-                                );
-                            }))
-                            .child(
-                                h_dir()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        h_dir()
-                                            .gap(px(7.0))
-                                            .items_center()
-                                            .child(lucide_svg("chart-column", 15.0).text_color(pal.success))
-                                            .child(
-                                                div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(i18n::tr_zh_str("公开实时统计与零隐私声明")),
-                                            ),
-                                    )
-                                    .child(lucide_svg("external-link", 13.5).text_color(pal.text_muted)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                    .text_color(pal.text_muted)
-                                    .child(i18n::tr_zh_str("所有匿名聚合分布完全对外公开，可在常规设置中随时查看 3 槽脱钩心跳载荷 (tools3000.org/stats.html)")),
-                            )
-                            .child(
-                                h_dir()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
-                                    .child(status_pill(pal.success, i18n::tr_zh_str("零设备 ID"), pal))
-                                    .child(status_pill(pal.accent, i18n::tr_zh_str("3 槽物理脱钩"), pal))
-                                    .child(status_pill(pal.text_muted, i18n::tr_zh_str("全开源可审计"), pal)),
+                        inset_nav_row(
+                            "about-nav-stats",
+                            "chart-column",
+                            i18n::tr_zh_str("公开实时统计与零隐私声明"),
+                            i18n::t_or(
+                                "",
+                                "所有匿名聚合分布完全公开，零设备 ID 可审计",
+                                "Public aggregate stats with zero device IDs, fully auditable",
                             ),
-                    ),
-            )
-            // 5. 可折叠「技术栈与开源组件矩阵」（默认折叠，4 梯队）
-            .child(
-                elevated_card(pal)
-                    .p(px(16.0))
-                    .gap(px(12.0))
-                    .child(
-                        h_dir()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                h_dir()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(lucide_svg("layers", 15.0).text_color(pal.text_secondary))
-                                    .child(
-                                        div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_str("技术栈与开源组件矩阵")),
-                                    )
-                                    .child(status_pill(pal.text_muted, i18n::tr_zh_str("4 梯队 · 16 核心组件"), pal)),
-                            )
-                            .child(
-                                std_button(
-                                    "about-toggle-stack",
-                                    if stack_open { i18n::tr_zh_str("收起矩阵") } else { i18n::tr_zh_str("展开查看") },
-                                    BTN_H_COMPACT,
-                                )
-                                .ghost()
-                                .icon(t3k_btn_icon(if stack_open {
-                                    "chevron-down"
-                                } else {
-                                    icon_chevron_forward()
-                                }))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let cur = this.ui_flags.get("about_stack_open").copied().unwrap_or(false);
-                                    this.ui_flags.insert("about_stack_open".into(), !cur);
-                                    cx.notify();
-                                })),
-                            ),
+                            None,
+                            true,
+                            true,
+                            pal,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.invoke_host_action(
+                                "system.openUrl",
+                                json!({ "url": "https://tools3000.org/stats.html" }),
+                                i18n::tr_zh_str("已在浏览器打开公开实时统计与零隐私声明页"),
+                                cx,
+                            );
+                        })),
                     )
+                    .child(
+                        inset_nav_row(
+                            "about-nav-perf",
+                            "memory-stick",
+                            i18n::t_or("", "内存治理与性能策略", "Memory Governance & Performance"),
+                            i18n::t_or(
+                                "",
+                                "查看实时工作集占用与跨硬件自动回收阈值",
+                                "Inspect live working set & hardware-adaptive reclaim thresholds",
+                            ),
+                            None,
+                            true,
+                            false,
+                            pal,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.navigate("performance", None, cx);
+                        })),
+                    )
+                    .child(
+                        inset_nav_row(
+                            "about-toggle-stack",
+                            "layers",
+                            i18n::t_or("", "技术栈与开源组件", "Tech Stack & Open Source"),
+                            i18n::t_or(
+                                "",
+                                "C++20 · Rust · GPUI 0.3 · ONNX Runtime 等核心架构",
+                                "C++20 · Rust · GPUI 0.3 · ONNX Runtime & core architecture",
+                            ),
+                            Some(if stack_open {
+                                i18n::t_or("", "收起 · 16 项", "Collapse · 16")
+                            } else {
+                                i18n::t_or("", "16 项", "16 items")
+                            }),
+                            true,
+                            false,
+                            pal,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let cur = this.ui_flags.get("about_stack_open").copied().unwrap_or(false);
+                            this.ui_flags.insert("about_stack_open".into(), !cur);
+                            cx.notify();
+                        })),
+                    )
+                    // 3. 技术栈与开源组件矩阵（默认折叠，展开为 4 梯队 2 列工整结构化网格）
                     .when(stack_open, |card| {
                         let tiers: Vec<(String, Vec<(String, String)>)> = vec![
                             (
@@ -9017,11 +9320,21 @@ impl SettingsAppView {
                                 ],
                             ),
                         ];
-                        card.child(flat_divider(pal)).child(
+                        card.child(
                             v_flex()
-                                .gap(px(10.0))
+                                .w_full()
+                                .min_w_0()
+                                .px(px(16.0))
+                                .py(px(14.0))
+                                .border_t_1()
+                                .border_color(pal.divider)
+                                .gap(px(12.0))
                                 .children(tiers.into_iter().map(|(tier_name, items)| {
+                                    let rows: Vec<Vec<(String, String)>> =
+                                        items.chunks(2).map(|c| c.to_vec()).collect();
                                     v_flex()
+                                        .w_full()
+                                        .min_w_0()
                                         .gap(px(6.0))
                                         .items_start_dir()
                                         .child(
@@ -9029,41 +9342,65 @@ impl SettingsAppView {
                                                 .text_start_dir()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_secondary)
+                                                .text_color(pal.text_muted)
                                                 .child(tier_name),
                                         )
-                                        .child(h_dir().gap(px(6.0)).flex_wrap().children(items.into_iter().map(
-                                            |(name, role)| {
-                                                h_dir()
-                                                    .px(px(9.0))
-                                                    .py(px(4.5))
-                                                    .rounded(px(R_CHIP))
-                                                    .bg(pal.surface_elevated)
-                                                    .border_1()
-                                                    .border_color(pal.border_hairline)
-                                                    .gap(px(6.0))
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(pal.text_primary)
-                                                            .child(if name.is_ascii() { ltr_isolate(&name) } else { SharedString::from(name) }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                                            .text_color(pal.text_muted)
-                                                            .child(role),
-                                                    )
-                                            },
-                                        )))
+                                        .children(rows.into_iter().map(|pair| {
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .flex()
+                                                .when(is_narrow, |d| d.flex_col())
+                                                .when(!is_narrow, |d| d.flex_row_dir())
+                                                .gap(px(8.0))
+                                                .children(pair.into_iter().map(|(name, role)| {
+                                                    let is_ascii = name.is_ascii();
+                                                    let title_el = if is_ascii {
+                                                        ltr_isolate(&name)
+                                                    } else {
+                                                        SharedString::from(name)
+                                                    };
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .px(px(12.0))
+                                                        .py(px(9.0))
+                                                        .rounded(px(R_CONTROL))
+                                                        .bg(pal.surface_elevated)
+                                                        .border_1()
+                                                        .border_color(pal.border_hairline)
+                                                        .items_start_dir()
+                                                        .gap(px(2.5))
+                                                        .child(
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .text_start_dir()
+                                                                .when(is_ascii, |d| {
+                                                                    d.font_family(cached_mono_font_family())
+                                                                })
+                                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(pal.text_primary)
+                                                                .child(title_el),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .text_start_dir()
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_muted)
+                                                                .child(role),
+                                                        )
+                                                }))
+                                        }))
                                 })),
                         )
                     }),
             )
-            // 5. 底部终章微光落款「世事纷繁，托盘清净。」与居中版权/签名致谢页脚（严格复刻正式版质感）
+            // ── 4. 底部终章微光落款「世事纷繁，托盘清净。」与居中本地化版权/签名致谢页脚 ──
             .child(
                 v_flex()
                     .w_full()
@@ -9071,9 +9408,7 @@ impl SettingsAppView {
                     .pb(px(10.0))
                     .gap(px(14.0))
                     .items_center()
-                    // 终章微光落款：左右对称渐隐发丝微光线 + 居中「世事纷繁，托盘清净。」
                     .child(closing_motto_banner(i18n::tr_zh_str("世事纷繁，托盘清净。"), pal))
-                    // 居中极简顶线版权与 SignPath.io / SignPath Foundation 开源签名致谢
                     .child(
                         v_flex()
                             .w_full()
@@ -9089,8 +9424,9 @@ impl SettingsAppView {
                                     .flex_wrap()
                                     .gap(px(4.0))
                                     .text_size(px(crate::typography::TYPE_BODY))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
-                                    .child("Copyright © 2026")
+                                    .child(ltr_isolate("Copyright © 2026"))
                                     .child(
                                         div()
                                             .id("about-footer-author")
@@ -9106,9 +9442,13 @@ impl SettingsAppView {
                                                     cx,
                                                 );
                                             }))
-                                            .child("Yy1 (GitHub yuan278501381)"),
+                                            .child(ltr_isolate("Yy1 (GitHub yuan278501381)")),
                                     )
-                                    .child("& Tools3000 Contributors."),
+                                    .child(i18n::t_or(
+                                        "",
+                                        "及 Tools3000 贡献者。",
+                                        "& Tools3000 Contributors.",
+                                    )),
                             )
                             .child(
                                 h_dir()
@@ -9117,32 +9457,31 @@ impl SettingsAppView {
                                     .flex_wrap()
                                     .gap(px(4.0))
                                     .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child("Licensed under the")
+                                    .child(i18n::t_or("", "基于", "Licensed under the"))
                                     .child(
-                                        h_dir()
-                                            .items_center()
-                                            .gap_0()
-                                            .child(
-                                                div()
-                                                    .id("about-footer-license")
-                                                    .cursor_pointer()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_secondary)
-                                                    .hover(move |s| s.text_color(pal.accent_text))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.invoke_host_action(
-                                                            "system.openUrl",
-                                                            json!({ "url": "https://github.com/yuan278501381/Tools3000/blob/main/LICENSE" }),
-                                                            i18n::tr_zh_str("已在浏览器打开 GPL-3.0 开源协议"),
-                                                            cx,
-                                                        );
-                                                    }))
-                                                    .child("GPL-3.0 License"),
-                                            )
-                                            .child("."),
+                                        div()
+                                            .id("about-footer-license")
+                                            .cursor_pointer()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .hover(move |s| s.text_color(pal.accent_text))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "system.openUrl",
+                                                    json!({ "url": "https://github.com/yuan278501381/Tools3000/blob/main/LICENSE" }),
+                                                    i18n::tr_zh_str("已在浏览器打开 GPL-3.0 开源协议"),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(ltr_isolate("GPL-3.0")),
                                     )
-                                    .child("Designed with passion for extreme productivity."),
+                                    .child(i18n::t_or(
+                                        "",
+                                        "开源协议发布 · 为极致效率匠心打造。",
+                                        "License. Designed with passion for extreme productivity.",
+                                    )),
                             )
                             .child(
                                 h_dir()
@@ -9151,55 +9490,45 @@ impl SettingsAppView {
                                     .flex_wrap()
                                     .gap(px(4.0))
                                     .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child("Free code signing provided by")
+                                    .child(i18n::t_or("", "免费代码签名由", "Free code signing provided by"))
                                     .child(
-                                        h_dir()
-                                            .items_center()
-                                            .gap_0()
-                                            .child(
-                                                div()
-                                                    .id("about-signpath-io")
-                                                    .cursor_pointer()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_secondary)
-                                                    .hover(move |s| s.text_color(pal.accent_text))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.invoke_host_action(
-                                                            "system.openUrl",
-                                                            json!({ "url": "https://signpath.io/" }),
-                                                            i18n::tr_zh_str("已在浏览器打开 SignPath.io"),
-                                                            cx,
-                                                        );
-                                                    }))
-                                                    .child("SignPath.io"),
-                                            )
-                                            .child(","),
+                                        div()
+                                            .id("about-signpath-io")
+                                            .cursor_pointer()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .hover(move |s| s.text_color(pal.accent_text))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "system.openUrl",
+                                                    json!({ "url": "https://signpath.io/" }),
+                                                    i18n::tr_zh_str("已在浏览器打开 SignPath.io"),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(ltr_isolate("SignPath.io")),
                                     )
-                                    .child("certificate by")
+                                    .child(i18n::t_or("", "提供，证书由", ", certificate by"))
                                     .child(
-                                        h_dir()
-                                            .items_center()
-                                            .gap_0()
-                                            .child(
-                                                div()
-                                                    .id("about-signpath-org")
-                                                    .cursor_pointer()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_secondary)
-                                                    .hover(move |s| s.text_color(pal.accent_text))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.invoke_host_action(
-                                                            "system.openUrl",
-                                                            json!({ "url": "https://signpath.org/" }),
-                                                            i18n::tr_zh_str("已在浏览器打开 SignPath Foundation"),
-                                                            cx,
-                                                        );
-                                                    }))
-                                                    .child("SignPath Foundation"),
-                                            )
-                                            .child("."),
-                                    ),
+                                        div()
+                                            .id("about-signpath-org")
+                                            .cursor_pointer()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .hover(move |s| s.text_color(pal.accent_text))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "system.openUrl",
+                                                    json!({ "url": "https://signpath.org/" }),
+                                                    i18n::tr_zh_str("已在浏览器打开 SignPath Foundation"),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(ltr_isolate("SignPath Foundation")),
+                                    )
+                                    .child(i18n::t_or("", "签发。", ".")),
                             ),
                     ),
             )

@@ -113,23 +113,95 @@ pub const RESULT_TYPE_SPECS: &[ResultTypeSpec] = &[
     },
 ];
 
-pub const RESULT_ORDER_PRESETS: &[(&str, &str, &[&str])] = &[
-    (
-        "launcher",
-        "启动器优先 (默认)",
-        &["app", "command", "folder", "file", "bookmark", "web"],
-    ),
-    (
-        "files",
-        "文件优先",
-        &["folder", "file", "app", "command", "bookmark", "web"],
-    ),
-    (
-        "knowledge",
-        "书签与开发",
-        &["app", "command", "bookmark", "file", "folder", "web"],
-    ),
+#[derive(Debug, Clone, Copy)]
+pub struct ResultOrderPreset {
+    pub id: &'static str,
+    pub ranking_profile: &'static str,
+    pub label_zh: &'static str,
+    pub label_en: &'static str,
+    pub order: &'static [&'static str],
+}
+
+/// 3 套场景排序预设（1:1 严格对齐 `settings_model::schema::SEARCH_RANKING_CHOICES`）
+pub const RESULT_ORDER_PRESETS: &[ResultOrderPreset] = &[
+    ResultOrderPreset {
+        id: "launcher",
+        ranking_profile: "balanced_frecency",
+        label_zh: "启动器优先",
+        label_en: "Launcher First",
+        order: &["app", "command", "folder", "file", "bookmark", "web"],
+    },
+    ResultOrderPreset {
+        id: "files",
+        ranking_profile: "files_first",
+        label_zh: "文件优先",
+        label_en: "Files First",
+        order: &["folder", "file", "app", "command", "bookmark", "web"],
+    },
+    ResultOrderPreset {
+        id: "knowledge",
+        ranking_profile: "launcher_first",
+        label_zh: "书签与开发",
+        label_en: "Bookmarks & Dev",
+        order: &["app", "command", "bookmark", "file", "folder", "web"],
+    },
 ];
+
+/// 以规范化后的 `result_type_order` 精确匹配当前激活的排序预设
+pub fn active_result_order_preset(order: &[String]) -> Option<&'static str> {
+    let norm = normalize_result_type_order(order);
+    RESULT_ORDER_PRESETS.iter().find_map(|p| {
+        if norm.len() == p.order.len() && norm.iter().zip(p.order.iter()).all(|(a, b)| a == b) {
+            Some(p.id)
+        } else {
+            None
+        }
+    })
+}
+
+/// 将搜索窗预设 ID 映射为底层 `rankingProfile` 枚举值
+pub fn ranking_profile_for_preset(preset_id: &str) -> &'static str {
+    RESULT_ORDER_PRESETS
+        .iter()
+        .find(|p| p.id == preset_id)
+        .map(|p| p.ranking_profile)
+        .unwrap_or("balanced_frecency")
+}
+
+/// 双端 SSOT 同步：根据 `WebSearchConfig` 状态同步维护 `disabled_result_types` 中的 `"web"`
+pub fn sync_web_disabled_from_web_search(web: &WebSearchConfig, disabled: &mut Vec<String>) {
+    let web_visible_in_results = web.enabled && web.show_in_results;
+    if web_visible_in_results {
+        disabled.retain(|x| x != "web");
+    } else if !disabled.iter().any(|x| x == "web") {
+        disabled.push("web".to_string());
+    }
+}
+
+/// 双端 SSOT 同步：在「视图与排序」切换 `"web"` 开关时同步更新 `web_search`
+pub fn sync_web_search_from_result_type_toggle(
+    type_id: &str,
+    now_enabled: bool,
+    web: &mut WebSearchConfig,
+) {
+    if type_id != "web" {
+        return;
+    }
+    if now_enabled {
+        web.enabled = true;
+        web.show_in_results = true;
+    } else {
+        web.show_in_results = false;
+    }
+}
+
+fn localized_preset_label(preset: &ResultOrderPreset) -> String {
+    if preset.id == "launcher" {
+        i18n::t_or_str("", preset.label_zh, preset.label_en)
+    } else {
+        i18n::tr_zh_str(preset.label_zh)
+    }
+}
 
 /// 内置 13 款精选搜索引擎（默认 Bing）
 pub fn default_web_search_engines() -> Vec<WebSearchEngine> {
@@ -694,6 +766,7 @@ impl SearchAppView {
             "disabledResultTypes": self.settings.disabled_result_types,
             "enableAppsAndCommands": self.settings.enable_apps_and_commands,
             "includeBookmarks": self.settings.include_bookmarks,
+            "webSearch": self.settings.web_search.to_json(),
         }));
         self.trigger_search(cx);
     }
@@ -906,6 +979,7 @@ impl SearchAppView {
             self.settings
                 .disabled_result_types
                 .retain(|x| x != type_id);
+            sync_web_search_from_result_type_toggle(type_id, true, &mut self.settings.web_search);
         } else {
             // 保护至少保留 1 类参与「全部」综合检索，防止列表永久空白
             let active_count = RESULT_TYPE_SPECS
@@ -917,6 +991,7 @@ impl SearchAppView {
                 return;
             }
             self.settings.disabled_result_types.push(type_id.to_string());
+            sync_web_search_from_result_type_toggle(type_id, false, &mut self.settings.web_search);
         }
         self.persist_result_type_ranking(cx);
         cx.notify();
@@ -927,31 +1002,27 @@ impl SearchAppView {
         preset_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(&(_, label, order)) = RESULT_ORDER_PRESETS
-            .iter()
-            .find(|&&(id, _, _)| id == preset_id)
-        else {
+        let Some(preset) = RESULT_ORDER_PRESETS.iter().find(|p| p.id == preset_id) else {
             return;
         };
-        self.settings.result_type_order = order.iter().map(|s| (*s).to_string()).collect();
+        self.settings.result_type_order = preset.order.iter().map(|s| (*s).to_string()).collect();
         self.settings.disabled_result_types.clear();
-        // 同步对应底层 rankingProfile，确保两层协同
-        let next_profile = match preset_id {
-            "files" => "files_first",
-            "knowledge" => "launcher_first",
-            _ => "balanced_frecency",
-        };
+        // 同步对应底层 rankingProfile 与 webSearch 可见性，确保全链路协同
+        let next_profile = ranking_profile_for_preset(preset.id);
         self.settings.ranking_profile = next_profile.into();
         self.settings.enable_apps_and_commands = true;
         self.settings.include_bookmarks = true;
+        self.settings.web_search.enabled = true;
+        self.settings.web_search.show_in_results = true;
         self.save_settings_patch(json!({
             "rankingProfile": next_profile,
             "resultTypeOrder": self.settings.result_type_order,
             "disabledResultTypes": [],
             "enableAppsAndCommands": true,
             "includeBookmarks": true,
+            "webSearch": self.settings.web_search.to_json(),
         }));
-        let preset_lbl = i18n::tr_zh_str(label);
+        let preset_lbl = localized_preset_label(preset);
         self.action_notice = Some(i18n::tr_zh_fmt_str(
             "已套用排序预设：{{label}}",
             &[("label", &preset_lbl)],
@@ -959,10 +1030,15 @@ impl SearchAppView {
         self.trigger_search(cx);
     }
 
-    /// 持久化整个 `webSearch` 配置到后端
+    /// 持久化整个 `webSearch` 配置到后端，并同步维护 `disabledResultTypes` 中的 `"web"`
     pub(super) fn persist_web_search_config(&mut self, cx: &mut Context<Self>) {
+        sync_web_disabled_from_web_search(
+            &self.settings.web_search,
+            &mut self.settings.disabled_result_types,
+        );
         self.save_settings_patch(json!({
-            "webSearch": self.settings.web_search.to_json()
+            "webSearch": self.settings.web_search.to_json(),
+            "disabledResultTypes": self.settings.disabled_result_types,
         }));
         cx.notify();
     }
@@ -1506,16 +1582,7 @@ impl SearchAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let order = normalize_result_type_order(&self.settings.result_type_order);
-        let active_preset = RESULT_ORDER_PRESETS.iter().find_map(|&(pid, _, p_ord)| {
-            if self.settings.disabled_result_types.is_empty()
-                && order.len() == p_ord.len()
-                && order.iter().zip(p_ord.iter()).all(|(a, b)| a == b)
-            {
-                Some(pid)
-            } else {
-                None
-            }
-        });
+        let active_preset = active_result_order_preset(&order);
 
         v_flex()
             .w_full()
@@ -1537,10 +1604,11 @@ impl SearchAppView {
                     )
                     .child(
                         segmented_track(pal).flex_wrap().children(RESULT_ORDER_PRESETS.iter().map(
-                            |&(pid, plbl, _)| {
+                            |preset| {
+                                let pid = preset.id;
                                 segmented_item(
                                     SharedString::from(format!("prefs-rord-pre-{pid}")),
-                                    i18n::tr_zh_str(plbl),
+                                    localized_preset_label(preset),
                                     active_preset == Some(pid),
                                     22.0,
                                     pal,
@@ -2682,5 +2750,77 @@ mod tests {
         let slot_up =
             compute_result_order_drop_index(5, 6, 300.0, 300.0 - RESULT_ORDER_ROW_H * 6.0);
         assert_eq!(slot_up, 0);
+    }
+
+    #[test]
+    fn result_order_presets_align_one_to_one_with_settings_schema() {
+        assert_eq!(RESULT_ORDER_PRESETS.len(), 3);
+        assert_eq!(ranking_profile_for_preset("launcher"), "balanced_frecency");
+        assert_eq!(ranking_profile_for_preset("files"), "files_first");
+        assert_eq!(ranking_profile_for_preset("knowledge"), "launcher_first");
+
+        assert_eq!(
+            active_result_order_preset(&default_result_type_order()),
+            Some("launcher")
+        );
+        let files_ord: Vec<String> = ["folder", "file", "app", "command", "bookmark", "web"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(active_result_order_preset(&files_ord), Some("files"));
+        let know_ord: Vec<String> = ["app", "command", "bookmark", "file", "folder", "web"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(active_result_order_preset(&know_ord), Some("knowledge"));
+
+        let custom_ord: Vec<String> = ["web", "file", "folder", "app", "command", "bookmark"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(active_result_order_preset(&custom_ord), None);
+
+        // 与 settings_model 的 SEARCH_RANKING_CHOICES 1:1 对齐校验
+        let srch_rank = tools3000_settings_model::find_setting_by_id("srch-ranking")
+            .expect("srch-ranking must exist");
+        assert_eq!(srch_rank.choices.len(), RESULT_ORDER_PRESETS.len());
+        for (choice, preset) in srch_rank.choices.iter().zip(RESULT_ORDER_PRESETS.iter()) {
+            assert_eq!(choice.value, preset.ranking_profile);
+            assert_eq!(choice.fallback_zh, preset.label_zh);
+            assert_eq!(choice.fallback_en, preset.label_en);
+        }
+    }
+
+    #[test]
+    fn web_search_and_disabled_result_types_stay_bidirectionally_synchronized() {
+        let mut cfg = WebSearchConfig::default();
+        let mut disabled: Vec<String> = Vec::new();
+
+        // 关闭网页搜索总开关 -> 自动写入 disabled_result_types["web"]
+        cfg.enabled = false;
+        sync_web_disabled_from_web_search(&cfg, &mut disabled);
+        assert!(disabled.iter().any(|x| x == "web"));
+
+        // 仅重新打开总开关（show_in_results 仍为 true）-> 自动移除 "web"
+        cfg.enabled = true;
+        sync_web_disabled_from_web_search(&cfg, &mut disabled);
+        assert!(!disabled.iter().any(|x| x == "web"));
+
+        // 关闭列表直达条 -> 写入 "web"
+        cfg.show_in_results = false;
+        sync_web_disabled_from_web_search(&cfg, &mut disabled);
+        assert!(disabled.iter().any(|x| x == "web"));
+
+        // 反向：在「视图与排序」重新打开 "web" -> 同时激活 enabled 与 show_in_results
+        cfg.enabled = false;
+        cfg.show_in_results = false;
+        sync_web_search_from_result_type_toggle("web", true, &mut cfg);
+        assert!(cfg.enabled);
+        assert!(cfg.show_in_results);
+
+        // 反向：在「视图与排序」关闭 "web" -> 关闭列表直达条（保留显式引擎触发能力）
+        sync_web_search_from_result_type_toggle("web", false, &mut cfg);
+        assert!(cfg.enabled);
+        assert!(!cfg.show_in_results);
     }
 }

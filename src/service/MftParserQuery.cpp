@@ -472,6 +472,12 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
         if (excludeOpts.excludeSystem && (record.fileAttributes & FILE_ATTRIBUTE_SYSTEM)) {
             return CandidateEvalResult::Rejected;
         }
+        if (excludeOpts.excludeFolders && record.isDirectory) {
+            return CandidateEvalResult::Rejected;
+        }
+        if (excludeOpts.excludeFiles && !record.isDirectory) {
+            return CandidateEvalResult::Rejected;
+        }
 
         // 1. Prune directories and unsupported extensions early for content queries.
         if (expr.hasContentFilter()) {
@@ -576,6 +582,8 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
             !expr.requiresFullPath() &&
             excludeOpts.excludeHidden == m_CachedExcludeHidden &&
             excludeOpts.excludeSystem == m_CachedExcludeSystem &&
+            excludeOpts.excludeFolders == m_CachedExcludeFolders &&
+            excludeOpts.excludeFiles == m_CachedExcludeFiles &&
             excludeOpts.patterns == m_CachedExcludePatterns &&
             parseOpts == m_CachedParseOptions &&
             cacheQueryKey.rfind(m_CachedQuery, 0) == 0 &&
@@ -893,6 +901,8 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
                 m_CachedGeneration = generation;
                 m_CachedExcludeHidden = excludeOpts.excludeHidden;
                 m_CachedExcludeSystem = excludeOpts.excludeSystem;
+                m_CachedExcludeFolders = excludeOpts.excludeFolders;
+                m_CachedExcludeFiles = excludeOpts.excludeFiles;
                 m_CachedExcludePatterns = excludeOpts.patterns;
                 m_CachedParseOptions = parseOpts;
             } else {
@@ -2065,6 +2075,7 @@ bool MftParser::BuildDirectChunkTable(const SearchExcludeOptions& excludeOpts,
     outTable.totalLive = 0;
     outTable.chunkPrefixSums.clear();
     if (isCancelled && isCancelled()) return false;
+    if (excludeOpts.excludeFolders && excludeOpts.excludeFiles) return true;
 
     flushPendingUsnChanges();
 
@@ -2169,6 +2180,9 @@ bool MftParser::BuildDirectChunkTable(const SearchExcludeOptions& excludeOpts,
                 const uint32_t attrs = stored->unpackAttributes();
                 if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
                 if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+                const bool isDir = stored->isDirectory();
+                if (excludeOpts.excludeFolders && isDir) continue;
+                if (excludeOpts.excludeFiles && !isDir) continue;
                 if (stored->isTierComputed()) {
                     if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
                         (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
@@ -2302,6 +2316,9 @@ void MftParser::ResolveDirectChunkRange(const DirectVolumeChunkTable& table,
         const uint32_t attrs = stored->unpackAttributes();
         if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
         if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+        const bool isDir = stored->isDirectory();
+        if (excludeOpts.excludeFolders && isDir) continue;
+        if (excludeOpts.excludeFiles && !isDir) continue;
         if (stored->isTierComputed()) {
             if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
                 (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
@@ -2337,6 +2354,7 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
                                      const SearchParseOptions& parseOpts,
                                      std::vector<ViewportSlotHit>& outHits) {
     if (isCancelled && isCancelled()) return;
+    if (excludeOpts.excludeFolders && excludeOpts.excludeFiles) return;
 
     flushPendingUsnChanges();
 
@@ -2479,6 +2497,9 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
                 const uint32_t attrs = stored->unpackAttributes();
                 if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
                 if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+                const bool isDir = stored->isDirectory();
+                if (excludeOpts.excludeFolders && isDir) continue;
+                if (excludeOpts.excludeFiles && !isDir) continue;
                 if (stored->isTierComputed()) {
                     if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
                         (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
@@ -2711,6 +2732,9 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
             const uint32_t attrs = stored->unpackAttributes();
             if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
             if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+            const bool isDir = stored->isDirectory();
+            if (excludeOpts.excludeFolders && isDir) continue;
+            if (excludeOpts.excludeFiles && !isDir) continue;
 
             const FileRecord record = m_Store.view(*stored, candScratch);
             if (useOptimisticDirPreFilter) {

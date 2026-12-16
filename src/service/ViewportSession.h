@@ -284,7 +284,8 @@ public:
                                        uint64_t indexGeneration,
                                        std::vector<std::shared_ptr<MftParser>> volumes,
                                        SearchExcludeOptions excludeOpts,
-                                       std::vector<MftParser::DirectVolumeChunkTable>&& tables) {
+                                       std::vector<MftParser::DirectVolumeChunkTable>&& tables,
+                                       size_t maxResults = 0) {
         auto sess = std::make_shared<ViewportSession>();
         sess->sessionId = m_nextSessionId.fetch_add(1, std::memory_order_relaxed);
         sess->indexGeneration = indexGeneration;
@@ -303,7 +304,11 @@ public:
             total += t.totalLive;
             sess->directVolumePrefixSums.push_back(total);
         }
-        sess->totalMatched = static_cast<size_t>(total);
+        size_t effectiveTotal = static_cast<size_t>(total);
+        if (maxResults > 0 && effectiveTotal > maxResults) {
+            effectiveTotal = maxResults;
+        }
+        sess->totalMatched = effectiveTotal;
         sess->touchAccessTick();
         return installSession(std::move(sess));
     }
@@ -316,7 +321,11 @@ public:
                                         ViewportSortField sortField,
                                         bool ascending,
                                         std::vector<std::shared_ptr<MftParser>> volumes,
-                                        std::vector<ViewportSortKeyEntry>& keys) {
+                                        std::vector<ViewportSortKeyEntry>& keys,
+                                        size_t maxResults = 0) {
+        if (maxResults > 0 && keys.size() > maxResults) {
+            keys.resize(maxResults);
+        }
         auto sess = std::make_shared<ViewportSession>();
         sess->sessionId = m_nextSessionId.fetch_add(1, std::memory_order_relaxed);
         sess->indexGeneration = indexGeneration;

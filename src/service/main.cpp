@@ -2286,6 +2286,22 @@ nlohmann::json ProcessSearchQuery(
                     }
                     vpExcludeOpts.excludeHidden = reqJson.value("excludeHidden", false);
                     vpExcludeOpts.excludeSystem = reqJson.value("excludeSystem", false);
+                    vpExcludeOpts.excludeFolders = reqJson.value("excludeFolders", false);
+                    vpExcludeOpts.excludeFiles = reqJson.value("excludeFiles", false);
+
+                    size_t vpMaxResults = 0;
+                    if (const auto mrIt = reqJson.find("maxResults"); mrIt != reqJson.end() && !mrIt->is_null()) {
+                        if (mrIt->is_number_unsigned()) {
+                            const auto rawMr = mrIt->get<uint64_t>();
+                            vpMaxResults = static_cast<size_t>((std::min<uint64_t>)(
+                                rawMr, static_cast<uint64_t>((std::numeric_limits<size_t>::max)())));
+                        } else if (mrIt->is_number_integer()) {
+                            const auto rawMr = mrIt->get<int64_t>();
+                            if (rawMr > 0) {
+                                vpMaxResults = static_cast<size_t>(rawMr);
+                            }
+                        }
+                    }
 
                     SearchParseOptions vpParseOpts;
                     if (reqJson.contains("pinyinEnabled") && reqJson["pinyinEnabled"].is_boolean()) {
@@ -2363,6 +2379,30 @@ nlohmann::json ProcessSearchQuery(
                         }
                     }
 
+                    if (vpExcludeOpts.excludeFolders && vpExcludeOpts.excludeFiles) {
+                        tools3000::service::viewport::ViewportSessionStore::instance().closeSession(
+                            0, effectiveClientSid);
+                        const auto vpElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - vpT0).count();
+                        return {
+                            {"success", true},
+                            {"available", true},
+                            {"status", "ready"},
+                            {"sessionId", uint64_t{0}},
+                            {"sessionMode", "filtered_empty"},
+                            {"totalMatched", size_t{0}},
+                            {"totalIndexedFiles", totalIndexed},
+                            {"indexGeneration", combinedGen},
+                            {"offset", 0},
+                            {"pageSize", pageSize},
+                            {"sortField", tools3000::service::viewport::sortFieldToString(sortField)},
+                            {"sortDirection", sortAsc ? "asc" : "desc"},
+                            {"elapsedMs", vpElapsedMs},
+                            {"cancelled", false},
+                            {"results", nlohmann::json::array()}
+                        };
+                    }
+
                     const bool isEmptyBrowse = vpQuery.empty();
                     const bool useDirectZeroCopy = isEmptyBrowse && (sortField == ViewportSortField::Relevance);
                     uint64_t newSessionId = 0;
@@ -2381,6 +2421,9 @@ nlohmann::json ProcessSearchQuery(
                             }
                             totalMatched += static_cast<size_t>(tables[vi].totalLive);
                         }
+                        if (vpMaxResults > 0 && totalMatched > vpMaxResults) {
+                            totalMatched = vpMaxResults;
+                        }
                         newSessionId = tools3000::service::viewport::ViewportSessionStore::instance()
                             .storeDirectChunkedSession(
                                 effectiveClientSid,
@@ -2389,7 +2432,8 @@ nlohmann::json ProcessSearchQuery(
                                 combinedGen,
                                 activeVolumes,
                                 vpExcludeOpts,
-                                std::move(tables));
+                                std::move(tables),
+                                vpMaxResults);
                         sessionModeStr = "direct_chunked";
                     } else {
                         // 模式 B（有词检索或全盘显式列排序：4 字节紧凑编码 + 多核并行原地排序）
@@ -2455,6 +2499,11 @@ nlohmann::json ProcessSearchQuery(
                             return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
                         }
 
+                        if (vpMaxResults > 0 && sortKeys.size() > vpMaxResults) {
+                            sortKeys.resize(vpMaxResults);
+                        }
+                        totalMatched = sortKeys.size();
+
                         newSessionId = tools3000::service::viewport::ViewportSessionStore::instance()
                             .storeSortedSessionFromKeys(
                                 effectiveClientSid,
@@ -2464,7 +2513,8 @@ nlohmann::json ProcessSearchQuery(
                                 sortField,
                                 sortAsc,
                                 activeVolumes,
-                                sortKeys);
+                                sortKeys,
+                                vpMaxResults);
                         sessionModeStr = "sorted_4b";
                     }
 

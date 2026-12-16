@@ -2459,6 +2459,176 @@ pub fn neutral_checkbox_tile(
         )
 }
 
+/// 紧凑实体标签右侧清除小叉按钮原语（搭配 `removable_entity_chip` 复用，全站统一进程/路径/快捷键标签流）
+pub fn entity_chip_remove_btn(id: impl Into<ElementId>, pal: GpuiPalette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(18.0))
+        .flex_shrink_0()
+        .rounded(px(99.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(pal.text_muted)
+        .hover(move |s| s.bg(pal.wash).text_color(pal.danger))
+        .child(lucide_svg("x", 11.0))
+}
+
+/// 世界级紧凑可移除实体标签胶囊（彻底取代 700~1070px 稀疏空洞列表行与原始逗号/分号拼接长输入框）
+pub fn removable_entity_chip(
+    icon_name: &str,
+    label: impl Into<String>,
+    is_mono: bool,
+    max_width_px: f32,
+    pal: GpuiPalette,
+    remove_btn: Stateful<Div>,
+) -> Div {
+    let text = label.into();
+    let display = if is_mono {
+        ltr_isolate(&text).to_string()
+    } else {
+        text.clone()
+    };
+    let text_el = div()
+        .min_w_0()
+        .max_w(px(max_width_px))
+        .truncate()
+        .text_size(px(TYPE_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(pal.text_primary)
+        .when(is_mono, |el| el.font_family(cached_mono_font_family()))
+        .child(display);
+
+    h_dir()
+        .h(px(28.0))
+        .max_w_full()
+        .pl(px(9.0))
+        .pr(px(5.0))
+        .gap(px(6.0))
+        .items_center()
+        .rounded(px(R_CONTROL))
+        .bg(pal.surface_elevated)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .child(
+            lucide_svg(icon_name, 12.5)
+                .flex_shrink_0()
+                .text_color(pal.text_muted),
+        )
+        .child(text_el)
+        .child(remove_btn)
+}
+
+/// Apple / Linear 风格 Inset Grouped 标准导航行（左图标 + 主副标题 + 右侧轻量徽章与方向箭头）
+pub fn inset_nav_row(
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    trailing_badge: Option<SharedString>,
+    show_top_divider: bool,
+    external_link: bool,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let sub: SharedString = subtitle.into();
+    let arrow_icon = if external_link {
+        "external-link"
+    } else if i18n::is_rtl() {
+        "chevron-left"
+    } else {
+        "chevron-right"
+    };
+    h_dir()
+        .id(id)
+        .w_full()
+        .min_h(px(46.0))
+        .px(px(14.0))
+        .py(px(9.0))
+        .gap(px(12.0))
+        .items_center()
+        .justify_between()
+        .cursor_pointer()
+        .when(show_top_divider, |r| {
+            r.border_t_1().border_color(pal.border_hairline)
+        })
+        .hover(move |s| s.bg(pal.wash))
+        .child(
+            h_dir()
+                .flex_1()
+                .min_w_0()
+                .gap(px(10.0))
+                .items_center()
+                .child(
+                    div()
+                        .size(px(28.0))
+                        .flex_shrink_0()
+                        .rounded(px(7.0))
+                        .bg(pal.surface_elevated)
+                        .border_1()
+                        .border_color(pal.border_hairline)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(lucide_svg(icon_name, 14.0).text_color(pal.text_secondary)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_start_dir()
+                        .gap(px(1.5))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .text_start_dir()
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_primary)
+                                .child(title.into()),
+                        )
+                        .when(!sub.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_start_dir()
+                                    .text_size(px(TYPE_CAPTION))
+                                    .text_color(pal.text_muted)
+                                    .child(sub),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            h_dir()
+                .flex_shrink_0()
+                .gap(px(8.0))
+                .items_center()
+                .when_some(trailing_badge, |row, badge| {
+                    row.child(
+                        div()
+                            .px(px(7.5))
+                            .py(px(2.0))
+                            .rounded(px(R_CHIP))
+                            .bg(pal.control_track)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .text_size(px(TYPE_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .tabular_nums()
+                            .text_color(pal.text_secondary)
+                            .child(badge),
+                    )
+                })
+                .child(lucide_svg(arrow_icon, 13.5).text_color(pal.text_muted)),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

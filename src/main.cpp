@@ -2667,7 +2667,6 @@ void initializeSubsystems(HWND hwnd) {
         auto& cfg = tools3000::core::ConfigManager::instance();
         cfg.set<bool>("/general/shellMenuLocksmithEnabled", enabled);
         cfg.set<bool>("/general/shellMenuShiftOnly", shiftOnly);
-        cfg.set<bool>("/plugins/file_locksmith/enabled", enabled);
         const std::wstring verbLabel = tools3000::core::trW(
             L"使用 Tools3000 查看文件占用/解锁",
             L"Inspect File Locks with Tools3000");
@@ -2677,10 +2676,6 @@ void initializeSubsystems(HWND hwnd) {
             tools3000::core::MessageBridge::instance().pushEvent("fileLocksmith:stateChanged", {
                 {"enabled", enabled},
                 {"shiftOnly", shiftOnly}
-            });
-            tools3000::core::MessageBridge::instance().pushEvent("plugins:changed", {
-                {"id", "file_locksmith"},
-                {"enabled", enabled}
             });
         }
         return {{"success", ok}, {"enabled", enabled}, {"shiftOnly", shiftOnly}};

@@ -4590,12 +4590,14 @@ impl SettingsAppView {
                     .sum::<usize>()
             })
             .sum();
-        let choice_use_segmented = def.kind == ControlKind::Choice
+        // 统一单选控件美学：2~4 项常规短/中选项一律居右精致分段器，彻底废除占满整行的笨重宽框圆点卡片；
+        // 仅在多语种超长文案或 >=5 项时平滑退化为轻盈分段换行或中性微晶胶囊，确保全站高度一致。
+        let choice_use_inline_segmented = def.kind == ControlKind::Choice
             && def.choices.len() <= 4
-            && max_choice_visual_units <= 14
-            && total_choice_visual_units <= 36;
+            && max_choice_visual_units <= 20
+            && total_choice_visual_units <= 54;
         let stacked_control = is_narrow
-            || (def.kind == ControlKind::Choice && !choice_use_segmented)
+            || (def.kind == ControlKind::Choice && !choice_use_inline_segmented)
             || matches!(def.kind, ControlKind::PathPicker | ControlKind::ColorPicker)
             || (def.kind == ControlKind::TextInput && !is_inline_hk);
 
@@ -4742,17 +4744,19 @@ impl SettingsAppView {
                     .into_any_element()
             }
             ControlKind::Choice => {
-                // 短选项：中性灰白分段器 (segmented_track + flex_wrap + segmented_item)
-                // 多项或长选项：现代微晶单选卡片网格或可折行芯片，防长语种重叠裁切
+                // 全站统一单选视觉语言：
+                // - 2~4 项：统一使用精致滑轨分段器（常规与标题同行居右；超长多语种自动折行且不撑成巨型圆点方框）
+                // - >=5 项：使用统一克制中性微晶胶囊流（selectable_chip），彻底消灭同页 3 种单选形态割裂
                 let cur_s = val
                     .as_str()
                     .map(|s| s.to_string())
                     .or_else(|| val.as_i64().map(|n| n.to_string()))
                     .or_else(|| val.as_f64().map(|f| format!("{f}")))
                     .unwrap_or_default();
-                if choice_use_segmented {
+                if def.choices.len() <= 4 {
                     segmented_track(pal)
                         .flex_wrap()
+                        .when(!choice_use_inline_segmented, |el| el.max_w_full())
                         .children(def.choices.iter().enumerate().map(|(idx, opt)| {
                             let active = cur_s.eq_ignore_ascii_case(opt.value)
                                 || (cur_s.parse::<f64>().ok().zip(opt.value.parse::<f64>().ok()))
@@ -4775,102 +4779,6 @@ impl SettingsAppView {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.commit_setting(def, json!(next_val), cx);
                             }))
-                        }))
-                        .into_any_element()
-                } else if def.choices.len() >= 2 && def.choices.len() <= 4 {
-                    // 2~4 项长选项：等宽现代微晶单选卡片网格（逻辑首端圆标 + 自动折行清晰标题 + 柔光选中态）
-                    h_dir()
-                        .w_full()
-                        .gap(px(8.0))
-                        .flex_wrap()
-                        .items_stretch()
-                        .children(def.choices.iter().enumerate().map(|(idx, opt)| {
-                            let active = cur_s.eq_ignore_ascii_case(opt.value)
-                                || (cur_s.parse::<f64>().ok().zip(opt.value.parse::<f64>().ok()))
-                                    .map(|(a, b)| (a - b).abs() < 1e-6)
-                                    .unwrap_or(false);
-                            let next_val = opt.value;
-                            let opt_label = choice_labels
-                                .get(idx)
-                                .cloned()
-                                .unwrap_or_else(|| {
-                                    i18n::t_or(opt.label_key, opt.fallback_zh, opt.fallback_en)
-                                });
-                            h_dir()
-                                .id(SharedString::from(format!("ch-{}-{idx}", def.id)))
-                                .flex_1()
-                                .min_w(px(176.0))
-                                .min_h(px(40.0))
-                                .px(px(12.0))
-                                .py(px(8.0))
-                                .gap(px(8.5))
-                                .items_center()
-                                .rounded(px(9.0))
-                                .cursor_pointer()
-                                .bg(if active {
-                                    pal.accent_soft
-                                } else {
-                                    pal.surface_elevated
-                                })
-                                .when(active, |el| {
-                                    el.border(px(1.5))
-                                        .border_color(pal.accent)
-                                        .shadow(pill_shadows(pal.dark))
-                                })
-                                .when(!active, |el| {
-                                    el.border_1()
-                                        .border_color(pal.border_subtle)
-                                        .hover(move |s| {
-                                            s.bg(pal.wash).border_color(pal.border_strong)
-                                        })
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.commit_setting(def, json!(next_val), cx);
-                                }))
-                                .child(
-                                    div()
-                                        .size(px(15.0))
-                                        .flex_shrink_0()
-                                        .rounded(px(99.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(if active {
-                                            pal.accent
-                                        } else {
-                                            gpui_kit::transparent_black()
-                                        })
-                                        .border_1()
-                                        .border_color(if active {
-                                            pal.accent
-                                        } else {
-                                            pal.border_strong
-                                        })
-                                        .when(active, |dot| {
-                                            dot.child(
-                                                lucide_svg("check", 9.5).text_color(pal.on_accent),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .whitespace_normal()
-                                        .text_start_dir()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
-                                        .font_weight(if active {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(if active {
-                                            pal.accent_text
-                                        } else {
-                                            pal.text_primary
-                                        })
-                                        .child(opt_label),
-                                )
                         }))
                         .into_any_element()
                 } else {
@@ -6032,7 +5940,15 @@ impl SettingsAppView {
             "window_manager" => Some(self.render_window_manager_stage(pal, is_narrow, window, cx).into_any_element()),
             "keyboard_remapper" => Some(self.render_keyboard_remapper_workbench(pal, is_narrow, window, cx).into_any_element()),
             "search" => Some(self.render_search_workbench(pal, is_narrow, window, cx).into_any_element()),
-            "dialog_enhancer" => Some(self.render_dialog_enhancer_workbench(pal, is_narrow, window, cx).into_any_element()),
+            "dialog_enhancer" => {
+                if self.active_sub_tab == "lists"
+                    || self.domains.get("dialog").and_then(|d| d.get("hotkeyConflict")).and_then(Value::as_bool).unwrap_or(false)
+                {
+                    Some(self.render_dialog_enhancer_workbench(pal, is_narrow, window, cx).into_any_element())
+                } else {
+                    None
+                }
+            }
             "file_locksmith" => Some(self.render_file_locksmith_workbench(pal, is_narrow, window, cx).into_any_element()),
             "picasa_viewer" => Some(self.render_picasa_viewer_workbench(pal, is_narrow, window, cx).into_any_element()),
             "keycast" => Some(self.render_keycast_stage(pal, is_narrow, window, cx).into_any_element()),
@@ -6399,17 +6315,17 @@ impl Render for SettingsAppView {
                     h_dir()
                         .id("expand-advanced")
                         .w_full()
+                        .h(px(38.0))
                         .px(px(14.0))
-                        .py(px(11.0))
                         .rounded(px(R_CARD))
-                        .bg(pal.surface_bg)
+                        .bg(pal.surface_elevated)
                         .border_1()
-                        .border_color(pal.border_subtle)
-                        .gap(px(12.0))
+                        .border_color(pal.border_hairline)
+                        .gap(px(10.0))
                         .items_center()
                         .justify_between()
                         .cursor_pointer()
-                        .hover(move |s| s.bg(pal.wash).border_color(pal.border_strong))
+                        .hover(move |s| s.bg(pal.wash).border_color(pal.border_subtle))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.advanced_expanded = true;
                             cx.notify();
@@ -6418,81 +6334,54 @@ impl Render for SettingsAppView {
                             h_dir()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(10.0))
+                                .gap(px(8.0))
                                 .items_center()
                                 .child(
-                                    div()
-                                        .size(px(30.0))
+                                    lucide_svg("sliders-horizontal", 13.0)
                                         .flex_shrink_0()
-                                        .rounded(px(8.0))
-                                        .bg(pal.surface_elevated)
-                                        .border_1()
-                                        .border_color(pal.border_hairline)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            lucide_svg("sliders-horizontal", 14.0)
-                                                .text_color(pal.text_secondary),
-                                        ),
+                                        .text_color(pal.text_muted),
                                 )
                                 .child(
-                                    v_flex()
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .whitespace_nowrap()
+                                        .text_color(pal.text_secondary)
+                                        .child(i18n::t_or(
+                                            "",
+                                            "展开更多可调选项",
+                                            "Show More Options",
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(99.0))
+                                        .bg(pal.control_track)
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .whitespace_nowrap()
+                                        .tabular_nums()
+                                        .text_color(pal.text_secondary)
+                                        .child(count_badge),
+                                )
+                                .child(
+                                    div()
                                         .flex_1()
                                         .min_w_0()
-                                        .items_start_dir()
-                                        .gap(px(2.0))
-                                        .child(
-                                            h_dir()
-                                                .gap(px(7.0))
-                                                .items_center()
-                                                .flex_wrap()
-                                                .child(
-                                                    div()
-                                                        .text_size(px(crate::typography::TYPE_BODY))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(pal.text_primary)
-                                                        .child(i18n::t_or(
-                                                            "",
-                                                            "展开更多可调选项",
-                                                            "Show More Options",
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .px(px(6.5))
-                                                        .py(px(1.0))
-                                                        .flex_shrink_0()
-                                                        .rounded(px(99.0))
-                                                        .bg(pal.accent_soft)
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .whitespace_nowrap()
-                                                        .text_color(pal.accent_text)
-                                                        .child(count_badge),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .min_w_0()
-                                                .text_start_dir()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .text_color(pal.text_muted)
-                                                .truncate()
-                                                .child(preview_summary),
-                                        ),
+                                        .text_start_dir()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_color(pal.text_muted)
+                                        .truncate()
+                                        .child(preview_summary),
                                 ),
                         )
                         .child(
                             h_dir()
                                 .flex_shrink_0()
-                                .h(px(26.0))
-                                .px(px(10.0))
-                                .rounded(px(99.0))
-                                .bg(pal.surface_elevated)
-                                .border_1()
-                                .border_color(pal.border_subtle)
                                 .gap(px(4.0))
                                 .items_center()
                                 .child(
