@@ -4175,6 +4175,8 @@ impl SettingsAppView {
                     .child(
                         div()
                             .flex()
+                            .w_full()
+                            .min_w_0()
                             .when(is_narrow, |d| d.flex_col())
                             .when(!is_narrow, |d| d.flex_row_dir())
                             .gap(px(10.0))
@@ -4299,6 +4301,8 @@ impl SettingsAppView {
                                         )
                                         .child(
                                             div()
+                                                .w_full()
+                                                .min_w_0()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .child(desc),
@@ -4333,6 +4337,8 @@ impl SettingsAppView {
                     .child(
                         div()
                             .flex()
+                            .w_full()
+                            .min_w_0()
                             .when(is_narrow, |d| d.flex_col())
                             .when(!is_narrow, |d| d.flex_row_dir())
                             .gap(px(10.0))
@@ -4732,6 +4738,8 @@ impl SettingsAppView {
                     .child(
                         div()
                             .flex()
+                            .w_full()
+                            .min_w_0()
                             .when(is_narrow, |d| d.flex_col())
                             .when(!is_narrow, |d| d.flex_row_dir())
                             .gap(px(10.0))
@@ -7371,6 +7379,8 @@ impl SettingsAppView {
                     .child(
                         div()
                             .flex()
+                            .w_full()
+                            .min_w_0()
                             .when(is_narrow, |d| d.flex_col())
                             .when(!is_narrow, |d| d.flex_row_dir())
                             .gap(px(10.0))
@@ -7408,6 +7418,8 @@ impl SettingsAppView {
                                     v_flex()
                                         .id(SharedString::from(format!("tr-scene-{mid}")))
                                         .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
                                         .p(px(12.0))
                                         .rounded(px(R_CARD))
                                         .bg(if active {
@@ -7580,6 +7592,8 @@ impl SettingsAppView {
                                         )
                                         .child(
                                             div()
+                                                .w_full()
+                                                .min_w_0()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .child(desc),
@@ -7607,6 +7621,8 @@ impl SettingsAppView {
                                 .child(
                                     div()
                                         .flex()
+                                        .w_full()
+                                        .min_w_0()
                                         .when(is_narrow, |d| d.flex_col())
                                         .when(!is_narrow, |d| d.flex_row_dir())
                                         .gap(px(8.0))
@@ -7619,6 +7635,8 @@ impl SettingsAppView {
                                                 v_flex()
                                                     .id(SharedString::from(format!("tr-idx-{mid}")))
                                                     .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
                                                     .p(px(10.0))
                                                     .rounded(px(R_CONTROL))
                                                     .bg(pal.surface_bg)
