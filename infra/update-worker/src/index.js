@@ -1586,7 +1586,59 @@ function validateAndNormalizeFeedbackPayload(rawBodyObj) {
   };
 }
 
-export function buildFeedbackIssueMarkdown(normalized, hostedAssets = []) {
+function encodeBytesToBase64(bytes) {
+  let bin = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    bin += String.fromCharCode(...sub);
+  }
+  return btoa(bin);
+}
+
+function buildFullDiagnosticLogText(normalized) {
+  const sections = [];
+  if (normalized.redactedLatestCrash && normalized.redactedLatestCrash.trim()) {
+    sections.push(`=== latest_crash_redacted.txt ===\n${normalized.redactedLatestCrash.trim()}`);
+  }
+  if (normalized.redactedMainLog && normalized.redactedMainLog.trim()) {
+    sections.push(`=== tools3000.log ===\n${normalized.redactedMainLog.trim()}`);
+  }
+  if (normalized.redactedWindowKitLog && normalized.redactedWindowKitLog.trim()) {
+    sections.push(`=== window_kit.log ===\n${normalized.redactedWindowKitLog.trim()}`);
+  }
+  if (normalized.redactedServiceLog && normalized.redactedServiceLog.trim()) {
+    sections.push(`=== Tools3000_Service.log ===\n${normalized.redactedServiceLog.trim()}`);
+  }
+  if (sections.length === 0) return '';
+  const header = [
+    '# Tools3000 Sanitized Diagnostic Log Bundle',
+    `# Title: ${normalized.title || ''}`,
+    `# Type: ${normalized.type || 'bug'}`,
+    '',
+  ].join('\n');
+  let fullText = header + sections.join('\n\n') + '\n';
+  const maxLogChars = 2 * 1024 * 1024;
+  if (fullText.length > maxLogChars) {
+    fullText = fullText.slice(fullText.length - maxLogChars);
+  }
+  return fullText;
+}
+
+function clipLogTailToBudget(rawText, budgetChars) {
+  const escaped = escapeMarkdownCodeFence(rawText.trim());
+  if (escaped.length <= budgetChars) return escaped;
+  const prefixNotice = '... [truncated head; showing latest high-signal tail] ...\n';
+  const keep = Math.max(64, budgetChars - prefixNotice.length);
+  let tail = escaped.slice(escaped.length - keep);
+  const firstNl = tail.indexOf('\n');
+  if (firstNl > 0 && firstNl < 256) {
+    tail = tail.slice(firstNl + 1);
+  }
+  return prefixNotice + tail;
+}
+
+export function buildFeedbackIssueMarkdown(normalized, hostedAssets = [], hostedLogAsset = null) {
   const parts = [];
   parts.push('> [INFO] Submitted via Tools3000 in-app feedback relay (Zero-IP edge gateway).');
   parts.push('');
@@ -1637,37 +1689,85 @@ export function buildFeedbackIssueMarkdown(normalized, hostedAssets = []) {
     parts.push('');
   }
 
+  const logEntries = [];
+  if (normalized.redactedMainLog && normalized.redactedMainLog.trim()) {
+    logEntries.push({
+      fileName: 'tools3000.log',
+      weight: 0.60,
+      text: normalized.redactedMainLog.trim(),
+    });
+  }
+  if (normalized.redactedWindowKitLog && normalized.redactedWindowKitLog.trim()) {
+    logEntries.push({
+      fileName: 'window_kit.log',
+      weight: 0.22,
+      text: normalized.redactedWindowKitLog.trim(),
+    });
+  }
+  if (normalized.redactedServiceLog && normalized.redactedServiceLog.trim()) {
+    logEntries.push({
+      fileName: 'Tools3000_Service.log',
+      weight: 0.18,
+      text: normalized.redactedServiceLog.trim(),
+    });
+  }
+
+  if (hostedLogAsset || logEntries.length > 0) {
+    parts.push('### Diagnostic Logs');
+    if (hostedLogAsset && hostedLogAsset.url) {
+      parts.push(
+        `- **完整脱敏日志附件** (${formatAssetByteSize(hostedLogAsset.byteSize)} · 90 天有效): ` +
+        `[在线查看完整日志](${hostedLogAsset.url}) | [下载完整日志 (.log)](${hostedLogAsset.url}?download=1)`
+      );
+      parts.push('');
+    }
+  }
+
   let body = parts.join('\n');
 
-  const logSections = [];
-  if (normalized.redactedMainLog.trim()) {
-    logSections.push(`=== tools3000.log ===\n${normalized.redactedMainLog.trim()}`);
-  }
-  if (normalized.redactedWindowKitLog.trim()) {
-    logSections.push(`=== window_kit.log ===\n${normalized.redactedWindowKitLog.trim()}`);
-  }
-  if (normalized.redactedServiceLog.trim()) {
-    logSections.push(`=== Tools3000_Service.log ===\n${normalized.redactedServiceLog.trim()}`);
-  }
+  if (logEntries.length > 0) {
+    const wrappers = logEntries.map((entry) => {
+      const open = `<details>\n<summary>脱敏运行日志 · ${entry.fileName}（自动裁剪高信噪比尾部）</summary>\n\n\`\`\`text\n`;
+      const close = '\n```\n</details>\n\n';
+      return { entry, open, close };
+    });
+    const wrapperOverhead = wrappers.reduce((acc, w) => acc + w.open.length + w.close.length, 0);
+    let totalBudget = FEEDBACK_MAX_ISSUE_BODY_CHARS - body.length - wrapperOverhead;
 
-  if (logSections.length > 0) {
-    const combinedLogs = escapeMarkdownCodeFence(logSections.join('\n\n'));
-    const logOpen = '<details>\n<summary>脱敏运行日志（自动裁剪高信噪比尾部）</summary>\n\n```text\n';
-    const logClose = '\n```\n</details>\n';
-    const remaining = FEEDBACK_MAX_ISSUE_BODY_CHARS - body.length - logOpen.length - logClose.length;
-    if (remaining > 128) {
-      let excerpt = combinedLogs;
-      if (excerpt.length > remaining) {
-        const prefixNotice = '... [truncated head; showing latest high-signal tail] ...\n';
-        const keep = Math.max(64, remaining - prefixNotice.length);
-        let tail = excerpt.slice(excerpt.length - keep);
-        const firstNl = tail.indexOf('\n');
-        if (firstNl > 0 && firstNl < 256) {
-          tail = tail.slice(firstNl + 1);
+    if (totalBudget > 256) {
+      // 按主次权重独立分配配额，并把短日志未用完的预算结转给其余日志，确保主程序 tools3000.log 绝不被后台服务日志挤光
+      const escapedLens = wrappers.map((w) => escapeMarkdownCodeFence(w.entry.text).length);
+      const quotas = new Array(wrappers.length).fill(0);
+      let remainingPool = totalBudget;
+      let activeIndices = wrappers.map((_, i) => i);
+
+      for (let round = 0; round < 3 && remainingPool > 0 && activeIndices.length > 0; round++) {
+        const weightSum = activeIndices.reduce((acc, i) => acc + wrappers[i].entry.weight, 0);
+        if (weightSum <= 0) break;
+        const nextActive = [];
+        let spentThisRound = 0;
+        for (const i of activeIndices) {
+          const share = Math.floor((remainingPool * wrappers[i].entry.weight) / weightSum);
+          const need = escapedLens[i] - quotas[i];
+          if (need <= share) {
+            quotas[i] += need;
+            spentThisRound += need;
+          } else {
+            quotas[i] += share;
+            spentThisRound += share;
+            nextActive.push(i);
+          }
         }
-        excerpt = prefixNotice + tail;
+        remainingPool -= spentThisRound;
+        if (spentThisRound === 0) break;
+        activeIndices = nextActive;
       }
-      body += logOpen + excerpt + logClose;
+
+      for (let i = 0; i < wrappers.length; i++) {
+        if (quotas[i] < 128) continue;
+        const excerpt = clipLogTailToBudget(wrappers[i].entry.text, quotas[i]);
+        body += wrappers[i].open + excerpt + wrappers[i].close;
+      }
     }
   }
 
@@ -1675,6 +1775,40 @@ export function buildFeedbackIssueMarkdown(normalized, hostedAssets = []) {
     body = body.slice(0, FEEDBACK_MAX_ISSUE_BODY_CHARS);
   }
   return body;
+}
+
+async function storeFeedbackTextAssetInD1(db, fullLogText, nowSec, publicOrigin) {
+  if (!db || !fullLogText || !fullLogText.trim()) return null;
+  const bytes = new TextEncoder().encode(fullLogText);
+  if (bytes.byteLength === 0) return null;
+  const cleanB64 = encodeBytesToBase64(bytes);
+  const assetId = generateAssetIdHex();
+  const expiresAt = nowSec + FEEDBACK_ASSET_TTL_SEC;
+  const mimeType = 'text/plain; charset=utf-8';
+  const chunks = [];
+  for (let offset = 0; offset < cleanB64.length; offset += FEEDBACK_ASSET_CHUNK_CHARS) {
+    chunks.push(cleanB64.slice(offset, offset + FEEDBACK_ASSET_CHUNK_CHARS));
+  }
+  const statements = [
+    db.prepare(
+      'INSERT INTO feedback_assets (asset_id, mime_type, byte_size, chunk_count, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
+    ).bind(assetId, mimeType, bytes.byteLength, chunks.length, nowSec, expiresAt),
+  ];
+  const chunkStmt = db.prepare(
+    'INSERT INTO feedback_asset_chunks (asset_id, seq, data_b64) VALUES (?1, ?2, ?3)'
+  );
+  for (let seq = 0; seq < chunks.length; seq++) {
+    statements.push(chunkStmt.bind(assetId, seq, chunks[seq]));
+  }
+  await db.batch(statements);
+  return {
+    assetId,
+    name: 'tools3000_diagnostics.log',
+    mimeType,
+    byteSize: bytes.byteLength,
+    chunkCount: chunks.length,
+    url: `${publicOrigin}/v1/feedback/asset/${assetId}`,
+  };
 }
 
 async function storeFeedbackAssetsInD1(db, screenshots, nowSec, publicOrigin) {
@@ -1859,9 +1993,10 @@ async function handleFeedbackSubmit(request, env, ctx) {
     return jsonResponse({ ok: false, error: 'storage_error' }, 503);
   }
 
-  // 6. Store validated screenshots in D1 with 512 KiB base64 chunks + lazy expired cleanup
+  // 6. Store validated screenshots + full sanitized diagnostic log in D1 with 512 KiB chunks
   const publicOrigin = String(env.FEEDBACK_PUBLIC_ORIGIN || 'https://api.tools3000.org').replace(/\/+$/, '');
   let hostedAssets = [];
+  let hostedLogAsset = null;
   if (normalized.screenshots.length > 0) {
     try {
       hostedAssets = await storeFeedbackAssetsInD1(env.STATS_DB, normalized.screenshots, nowSec, publicOrigin);
@@ -1869,6 +2004,19 @@ async function handleFeedbackSubmit(request, env, ctx) {
       return jsonResponse({ ok: false, error: 'asset_storage_failed' }, 503);
     }
   }
+  const fullDiagnosticLogText = buildFullDiagnosticLogText(normalized);
+  if (fullDiagnosticLogText) {
+    try {
+      hostedLogAsset = await storeFeedbackTextAssetInD1(env.STATS_DB, fullDiagnosticLogText, nowSec, publicOrigin);
+    } catch {
+      // 日志附件落库失败不阻断提交，正文独立配额折叠块仍完整保留尾部日志
+      hostedLogAsset = null;
+    }
+  }
+  const allHostedAssetIds = [
+    ...hostedAssets.map((a) => a.assetId),
+    ...(hostedLogAsset ? [hostedLogAsset.assetId] : []),
+  ];
   if (ctx && typeof ctx.waitUntil === 'function') {
     ctx.waitUntil(cleanupExpiredFeedbackAssets(env.STATS_DB, nowSec).catch(() => undefined));
   }
@@ -1879,7 +2027,7 @@ async function handleFeedbackSubmit(request, env, ctx) {
     ? normalized.title
     : `[${typeMeta.tag}] ${normalized.title}`
   ).slice(0, 240);
-  const issueBody = buildFeedbackIssueMarkdown(normalized, hostedAssets);
+  const issueBody = buildFeedbackIssueMarkdown(normalized, hostedAssets, hostedLogAsset);
   const labels = ['via-in-app', typeMeta.label];
 
   const owner = env.GITHUB_OWNER || DEFAULT_OWNER;
@@ -1915,19 +2063,15 @@ async function handleFeedbackSubmit(request, env, ctx) {
       }),
     });
   } catch {
-    if (hostedAssets.length > 0 && ctx && typeof ctx.waitUntil === 'function') {
-      ctx.waitUntil(
-        cleanupFeedbackAssetsByIds(env.STATS_DB, hostedAssets.map((a) => a.assetId)).catch(() => undefined)
-      );
+    if (allHostedAssetIds.length > 0 && ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(cleanupFeedbackAssetsByIds(env.STATS_DB, allHostedAssetIds).catch(() => undefined));
     }
     return jsonResponse({ ok: false, error: 'github_upstream_unreachable' }, 502);
   }
 
   if (!ghResp.ok) {
-    if (hostedAssets.length > 0 && ctx && typeof ctx.waitUntil === 'function') {
-      ctx.waitUntil(
-        cleanupFeedbackAssetsByIds(env.STATS_DB, hostedAssets.map((a) => a.assetId)).catch(() => undefined)
-      );
+    if (allHostedAssetIds.length > 0 && ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(cleanupFeedbackAssetsByIds(env.STATS_DB, allHostedAssetIds).catch(() => undefined));
     }
     const errCode = (ghResp.status === 403 || ghResp.status === 429)
       ? 'github_upstream_rate_limited'
@@ -2016,14 +2160,19 @@ async function handleFeedbackAssetGet(request, pathname, env, ctx) {
     return jsonResponse({ ok: false, error: 'asset_corrupted' }, 404);
   }
 
+  const url = new URL(request.url);
+  const mimeType = meta.mime_type || 'application/octet-stream';
   const headers = {
-    'content-type': meta.mime_type || 'application/octet-stream',
+    'content-type': mimeType,
     'content-length': String(decoded.bytes.byteLength),
     'cache-control': 'public, max-age=86400, immutable',
     'x-content-type-options': 'nosniff',
     'content-security-policy': "default-src 'none'",
     'x-tools3000-zero-pii': 'true',
   };
+  if (mimeType.startsWith('text/plain') && url.searchParams.get('download') === '1') {
+    headers['content-disposition'] = 'attachment; filename="tools3000_diagnostics.log"';
+  }
 
   if (request.method === 'HEAD') {
     return new Response(null, { status: 200, headers });
