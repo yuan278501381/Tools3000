@@ -945,12 +945,12 @@ impl SettingsAppView {
                                                     cx,
                                                 );
                                             }))
-                                            .child(ltr_isolate("Yy1 (GitHub yuan278501381)")),
+                                            .child(ltr_isolate("Yy1")),
                                     )
                                     .child(i18n::t_or(
                                         "",
-                                        "及 Tools3000 贡献者。",
-                                        "& Tools3000 Contributors.",
+                                        "及开源贡献者",
+                                        "& Contributors",
                                     )),
                             )
                             .child(
@@ -982,8 +982,8 @@ impl SettingsAppView {
                                     )
                                     .child(i18n::t_or(
                                         "",
-                                        "开源协议发布 · 为极致效率匠心打造。",
-                                        "License. Designed with passion for extreme productivity.",
+                                        "开源协议发布",
+                                        "License.",
                                     )),
                             )
                             .child(

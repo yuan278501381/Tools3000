@@ -374,10 +374,40 @@ fn render_status_human(res: &JsonValue) {
     let total_vols = res.get("totalVolumes").and_then(|v| v.as_i64()).unwrap_or(0);
     let phase = res.get("phase").and_then(|v| v.as_str()).unwrap_or("idle");
     let pct = res.get("progressPercent").and_then(|v| v.as_i64()).unwrap_or(100);
+    let excluded_drives: Vec<&str> = res
+        .get("excludedDrives")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
+    let excl_suffix = if excluded_drives.is_empty() {
+        String::new()
+    } else {
+        format!(" | excluded={}", excluded_drives.join(","))
+    };
     println!(
-        "[OK] Tools3000_SearchService: RUNNING | phase={} ({}%) | volumes={}/{} | records={}",
-        phase, pct, vols, total_vols, total
+        "[OK] Tools3000_SearchService: RUNNING | phase={} ({}%) | volumes={}/{} | records={}{}",
+        phase, pct, vols, total_vols, total, excl_suffix
     );
+    if let Some(volumes) = res.get("volumes").and_then(|v| v.as_array()) {
+        for vol in volumes {
+            let drive = vol.get("drive").and_then(|v| v.as_str()).unwrap_or("?");
+            let v_excl = vol.get("excluded").and_then(|v| v.as_bool()).unwrap_or(false);
+            let v_done = vol.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
+            let v_phase = vol.get("phase").and_then(|v| v.as_str()).unwrap_or("idle");
+            let v_records = vol.get("records").and_then(|v| v.as_i64()).unwrap_or(0);
+            let v_rate = vol.get("recordsPerSec").and_then(|v| v.as_i64()).unwrap_or(0);
+            let v_eta = vol.get("etaSeconds").and_then(|v| v.as_i64()).unwrap_or(0);
+            if v_excl {
+                println!("  [EXCL] {}: excluded from indexing", drive);
+            } else if !v_done {
+                let eta_str = if v_eta > 0 { format!("{}s", v_eta) } else { "-".to_string() };
+                println!(
+                    "  [SCAN] {}: phase={} records={} rate={}/s eta={}",
+                    drive, v_phase, v_records, v_rate, eta_str
+                );
+            }
+        }
+    }
 }
 
 fn render_results_human(res: &JsonValue, show_snippets: bool) {
@@ -396,6 +426,16 @@ fn render_results_human(res: &JsonValue, show_snippets: bool) {
             String::new()
         }
     );
+    if res.get("partialIndex").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let scanning: Vec<&str> = res
+            .get("indexingDrives")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect())
+            .unwrap_or_default();
+        if !scanning.is_empty() {
+            println!("[INFO] Partial index active; still scanning drives: {}", scanning.join(", "));
+        }
+    }
 
     if let Some(items) = res.get("results").and_then(|v| v.as_array()) {
         for item in items {

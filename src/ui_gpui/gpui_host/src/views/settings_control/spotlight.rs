@@ -33,6 +33,32 @@ pub(super) const SPOTLIGHT_TRAIL_GALLERY: &[(&str, &str, &str, &str)] = &[
     ("classic_comet", "经典彗星流光", "锐利流畅彗星光束拖拽", "arrow-up-right"),
 ];
 
+/// 屏幕实时画图默认工具元数据（与 C++ ScreenAnnotatorTypes.h 严格同源）
+const ANNOTATOR_DEFAULT_TOOLS: &[(&str, &str, &str)] = &[
+    ("pen", "自由画笔", "pencil"),
+    ("highlighter", "荧光笔", "sparkles"),
+    ("line", "直线", "crosshair"),
+    ("arrow", "矢量箭头", "arrow-up-right"),
+    ("rect", "矩形", "layers"),
+    ("ellipse", "椭圆", "circle"),
+];
+
+/// 屏幕实时画图 6 款高对比演示色预设（快捷键 R/B/Y/G/O/W）
+const ANNOTATOR_COLOR_PRESETS: &[(&str, &str, &str)] = &[
+    ("#EF4444", "醒目红", "R"),
+    ("#3B82F6", "电光蓝", "B"),
+    ("#FACC15", "荧光黄", "Y"),
+    ("#10B981", "翡翠绿", "G"),
+    ("#F97316", "亮橙", "O"),
+    ("#FFFFFF", "纯白", "W"),
+];
+
+/// 屏幕实时画图常用默认线宽档位 (px)
+const ANNOTATOR_STROKE_WIDTHS: &[f64] = &[2.0, 4.0, 6.0, 10.0, 16.0];
+
+/// 控制 screenAnnotator.getSettings 的页面级单次惰性拉取，避免重复发包
+static SCREEN_ANNOTATOR_INITIAL_FETCHED: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
+
 
 impl SettingsAppView {
     // ═════════════════════════════════════════════════════════════════════════
@@ -46,6 +72,19 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.drain_control_async_queue(window, cx);
+
+        if !self.domains.contains_key("screenAnnotator") && is_ipc_connected() {
+            let fetched = SCREEN_ANNOTATOR_INITIAL_FETCHED
+                .get_or_init(|| std::sync::atomic::AtomicBool::new(false));
+            if !fetched.swap(true, Ordering::AcqRel) {
+                self.fetch_rpc_into(
+                    "screenAnnotator",
+                    "screenAnnotator.getSettings",
+                    json!({}),
+                    cx,
+                );
+            }
+        }
 
         let sdom = self.domains.get("spotlight");
         let cur_mode = sdom
@@ -208,6 +247,8 @@ impl SettingsAppView {
                             ),
                     ),
             )
+            // 1.5 屏幕画图与实时标注高定控制台（对标 ZoomIt + Epic Pen）
+            .child(self.render_screen_annotator_card(pal, cx))
             // 2. 视觉精选画廊 A：3 呼出形态 + 3 聚焦动效（点击即保存并自动桌面预览）
             .child(
                 elevated_card(pal)
@@ -747,6 +788,608 @@ impl SettingsAppView {
                         )
                     }),
             )
+    }
+
+    /// 屏幕画图与实时标注高定卡片（支持画笔/荧光笔/箭头/几何/数位板压感与鼠标穿透演示）
+    fn render_screen_annotator_card(
+        &self,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let adom = self.domains.get("screenAnnotator");
+        let enabled = adom
+            .and_then(|v| v.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let cur_tool = adom
+            .and_then(|v| v.get("defaultTool"))
+            .and_then(Value::as_str)
+            .unwrap_or("pen")
+            .to_string();
+        let cur_color = adom
+            .and_then(|v| v.get("defaultColor"))
+            .and_then(Value::as_str)
+            .unwrap_or("#EF4444")
+            .to_uppercase();
+        let cur_width = adom
+            .and_then(|v| v.get("defaultStrokeWidth"))
+            .and_then(Value::as_f64)
+            .unwrap_or(4.0);
+        let cur_exit = adom
+            .and_then(|v| v.get("exitBehavior"))
+            .and_then(Value::as_str)
+            .unwrap_or("clear")
+            .to_string();
+        let pen_pressure = adom
+            .and_then(|v| v.get("enablePenPressure"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let show_toolbar = adom
+            .and_then(|v| v.get("showToolbar"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        elevated_card(pal)
+            .p(px(16.0))
+            .gap(px(12.0))
+            .child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        h_dir()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .size(px(34.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(9.0))
+                                    .bg(pal.accent_soft)
+                                    .border_1()
+                                    .border_color(pal.accent_border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(lucide_svg("presentation", 17.0).text_color(pal.accent_text)),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.0))
+                                    .child(
+                                        h_dir()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .flex_wrap()
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(i18n::tr_zh_str("屏幕画图与实时标注")),
+                                            )
+                                            .child(status_pill(
+                                                if enabled { pal.success } else { pal.text_muted },
+                                                if enabled {
+                                                    i18n::tr_zh_str("画板已就绪")
+                                                } else {
+                                                    i18n::tr_zh_str("画板已停用")
+                                                },
+                                                pal,
+                                            )),
+                                    )
+                                    .child(
+                                        truncated_text_with_tooltip(
+                                            "annotator-card-sub",
+                                            i18n::tr_zh_str("多显示器硬件抗锯齿矢量画板，支持荧光笔、箭头、数位板压感与 Tab 一键鼠标穿透演示，100% 兼容截图与录屏"),
+                                            12.0,
+                                            FontWeight::MEDIUM,
+                                            pal.text_muted,
+                                        )
+                                        .w_full(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_dir()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(8.0))
+                            .flex_wrap()
+                            .child(
+                                std_button("annotator-toggle-now", i18n::tr_zh_str("立即开始画图"), BTN_H_COMPACT)
+                                    .flex_shrink_0()
+                                    .primary()
+                                    .disabled(!enabled)
+                                    .icon(t3k_btn_icon("pencil"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.invoke_host_action(
+                                            "screenAnnotator.toggle",
+                                            json!({}),
+                                            i18n::tr_zh_str("已呼出屏幕实时画图画板"),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                std_button("annotator-clear-now", i18n::tr_zh_str("清空屏幕笔迹"), BTN_H_COMPACT)
+                                    .flex_shrink_0()
+                                    .outline()
+                                    .disabled(!enabled)
+                                    .icon(t3k_btn_icon("trash-2"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.invoke_host_action(
+                                            "screenAnnotator.clear",
+                                            json!({}),
+                                            i18n::tr_zh_str("已清空屏幕标注笔迹"),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                Switch::new("annotator-enabled-sw")
+                                    .checked(enabled)
+                                    .on_click(cx.listener(move |this, next: &bool, _, cx| {
+                                        let dom = this
+                                            .domains
+                                            .entry("screenAnnotator".into())
+                                            .or_insert_with(|| json!({}));
+                                        write_dotted_value(dom, "enabled", json!(*next));
+                                        this.invoke_host_action(
+                                            "screenAnnotator.updateSettings",
+                                            json!({ "enabled": *next }),
+                                            if *next {
+                                                i18n::tr_zh_str("已启用屏幕实时画图与标注")
+                                            } else {
+                                                i18n::tr_zh_str("已停用屏幕实时画图与标注")
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    ),
+            )
+            .when(enabled, |card| {
+                card.child(flat_divider(pal))
+                    // 1. 默认画笔工具选择行
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(7.0))
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_secondary)
+                                    .child(i18n::tr_zh_str("默认起手绘图工具")),
+                            )
+                            .child(
+                                h_dir()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
+                                    .children(ANNOTATOR_DEFAULT_TOOLS.iter().map(|(tid, label, icon)| {
+                                        let tid = *tid;
+                                        let active = cur_tool == tid;
+                                        let label_i = i18n::tr_zh_str(label);
+                                        let label_toast = label_i.clone();
+                                        div()
+                                            .id(SharedString::from(format!("annotator-tool-{tid}")))
+                                            .px(px(10.0))
+                                            .py(px(6.0))
+                                            .rounded(px(R_CONTROL))
+                                            .cursor_pointer()
+                                            .bg(if active { pal.accent_soft } else { pal.surface_elevated })
+                                            .border(px(if active { 1.5 } else { 1.0 }))
+                                            .border_color(if active { pal.accent } else { pal.border_hairline })
+                                            .hover(move |s| s.border_color(pal.accent_border))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let dom = this
+                                                    .domains
+                                                    .entry("screenAnnotator".into())
+                                                    .or_insert_with(|| json!({}));
+                                                write_dotted_value(dom, "defaultTool", json!(tid));
+                                                this.invoke_host_action(
+                                                    "screenAnnotator.updateSettings",
+                                                    json!({ "defaultTool": tid }),
+                                                    i18n::tr_zh_fmt_str(
+                                                        "已设置屏幕画图默认工具为「{{name}}」",
+                                                        &[("name", &label_toast)],
+                                                    ),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                h_dir()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .child(lucide_svg(icon, 13.5).text_color(if active {
+                                                        pal.accent_text
+                                                    } else {
+                                                        pal.text_secondary
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(if active {
+                                                                pal.accent_text
+                                                            } else {
+                                                                pal.text_primary
+                                                            })
+                                                            .child(label_i),
+                                                    ),
+                                            )
+                                    })),
+                            ),
+                    )
+                    // 2. 6 款高对比演示色 + 默认线宽档位
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(12.0))
+                            .child(
+                                v_flex()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child(i18n::tr_zh_str("默认演示配色 (画板内按 R/B/Y/G/O/W 秒切)")),
+                                    )
+                                    .child(
+                                        h_dir()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .flex_wrap()
+                                            .children(ANNOTATOR_COLOR_PRESETS.iter().map(|(hex, cname, key)| {
+                                                let hex = *hex;
+                                                let active = cur_color == hex;
+                                                let cname_i = i18n::tr_zh_str(cname);
+                                                let cname_toast = cname_i.clone();
+                                                let rgb_val = parse_hex_color(hex).unwrap_or(0xEF4444);
+                                                div()
+                                                    .id(SharedString::from(format!("annotator-color-{key}")))
+                                                    .px(px(8.0))
+                                                    .py(px(4.5))
+                                                    .rounded(px(999.0))
+                                                    .cursor_pointer()
+                                                    .bg(if active { pal.accent_soft } else { pal.surface_elevated })
+                                                    .border(px(if active { 1.5 } else { 1.0 }))
+                                                    .border_color(if active { pal.accent } else { pal.border_hairline })
+                                                    .hover(move |s| s.border_color(pal.accent_border))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let dom = this
+                                                            .domains
+                                                            .entry("screenAnnotator".into())
+                                                            .or_insert_with(|| json!({}));
+                                                        write_dotted_value(dom, "defaultColor", json!(hex));
+                                                        this.invoke_host_action(
+                                                            "screenAnnotator.updateSettings",
+                                                            json!({ "defaultColor": hex }),
+                                                            i18n::tr_zh_fmt_str(
+                                                                "已切换屏幕画图默认配色为「{{name}}」",
+                                                                &[("name", &cname_toast)],
+                                                            ),
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child(
+                                                        h_dir()
+                                                            .items_center()
+                                                            .gap(px(6.0))
+                                                            .child(
+                                                                div()
+                                                                    .size(px(12.0))
+                                                                    .rounded(px(999.0))
+                                                                    .bg(rgb(rgb_val))
+                                                                    .border_1()
+                                                                    .border_color(pal.border_strong),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(if active {
+                                                                        pal.accent_text
+                                                                    } else {
+                                                                        pal.text_primary
+                                                                    })
+                                                                    .child(cname_i),
+                                                            ),
+                                                    )
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child(i18n::tr_zh_str("默认笔刷线宽")),
+                                    )
+                                    .child(segmented_track(pal).children(ANNOTATOR_STROKE_WIDTHS.iter().map(|&w| {
+                                        let active = (cur_width - w).abs() < 0.6;
+                                        let label = format!("{}px", w as i32);
+                                        segmented_item(
+                                            SharedString::from(format!("annotator-width-{}", w as i32)),
+                                            label,
+                                            active,
+                                            26.0,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let dom = this
+                                                .domains
+                                                .entry("screenAnnotator".into())
+                                                .or_insert_with(|| json!({}));
+                                            write_dotted_value(dom, "defaultStrokeWidth", json!(w));
+                                            this.invoke_host_action(
+                                                "screenAnnotator.updateSettings",
+                                                json!({ "defaultStrokeWidth": w }),
+                                                i18n::tr_zh_fmt_str(
+                                                    "已设置默认线宽为 {{px}}px",
+                                                    &[("px", &format!("{}", w as i32))],
+                                                ),
+                                                cx,
+                                            );
+                                        }))
+                                    }))),
+                            ),
+                    )
+                    // 3. 退出保留策略 + 数位板压感 + 浮动工具栏开关
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(12.0))
+                            .child(
+                                h_dir()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child(i18n::tr_zh_str("再次按热键收起行为")),
+                                    )
+                                    .child(
+                                        segmented_track(pal)
+                                            .child(
+                                                segmented_item(
+                                                    "annotator-exit-clear",
+                                                    i18n::tr_zh_str("清空并退出"),
+                                                    cur_exit != "keep",
+                                                    26.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let dom = this
+                                                        .domains
+                                                        .entry("screenAnnotator".into())
+                                                        .or_insert_with(|| json!({}));
+                                                    write_dotted_value(dom, "exitBehavior", json!("clear"));
+                                                    this.invoke_host_action(
+                                                        "screenAnnotator.updateSettings",
+                                                        json!({ "exitBehavior": "clear" }),
+                                                        i18n::tr_zh_str("收起画板时将自动清空笔迹并释放资源"),
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                segmented_item(
+                                                    "annotator-exit-keep",
+                                                    i18n::tr_zh_str("保留穿透显示"),
+                                                    cur_exit == "keep",
+                                                    26.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let dom = this
+                                                        .domains
+                                                        .entry("screenAnnotator".into())
+                                                        .or_insert_with(|| json!({}));
+                                                    write_dotted_value(dom, "exitBehavior", json!("keep"));
+                                                    this.invoke_host_action(
+                                                        "screenAnnotator.updateSettings",
+                                                        json!({ "exitBehavior": "keep" }),
+                                                        i18n::tr_zh_str("收起画板时将保留标注并进入鼠标穿透态"),
+                                                        cx,
+                                                    );
+                                                })),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                h_dir()
+                                    .items_center()
+                                    .gap(px(14.0))
+                                    .flex_wrap()
+                                    .child(
+                                        h_dir()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_primary)
+                                                    .child(i18n::tr_zh_str("数位板压感笔锋")),
+                                            )
+                                            .child(
+                                                Switch::new("annotator-pressure-sw")
+                                                    .checked(pen_pressure)
+                                                    .on_click(cx.listener(move |this, next: &bool, _, cx| {
+                                                        let dom = this
+                                                            .domains
+                                                            .entry("screenAnnotator".into())
+                                                            .or_insert_with(|| json!({}));
+                                                        write_dotted_value(dom, "enablePenPressure", json!(*next));
+                                                        this.invoke_host_action(
+                                                            "screenAnnotator.updateSettings",
+                                                            json!({ "enablePenPressure": *next }),
+                                                            if *next {
+                                                                i18n::tr_zh_str("已开启数位板压感笔锋支持")
+                                                            } else {
+                                                                i18n::tr_zh_str("已关闭数位板压感笔锋支持")
+                                                            },
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    )
+                                    .child(
+                                        h_dir()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_primary)
+                                                    .child(i18n::tr_zh_str("显示磨砂黑浮动工具栏")),
+                                            )
+                                            .child(
+                                                Switch::new("annotator-toolbar-sw")
+                                                    .checked(show_toolbar)
+                                                    .on_click(cx.listener(move |this, next: &bool, _, cx| {
+                                                        let dom = this
+                                                            .domains
+                                                            .entry("screenAnnotator".into())
+                                                            .or_insert_with(|| json!({}));
+                                                        write_dotted_value(dom, "showToolbar", json!(*next));
+                                                        this.invoke_host_action(
+                                                            "screenAnnotator.updateSettings",
+                                                            json!({ "showToolbar": *next }),
+                                                            if *next {
+                                                                i18n::tr_zh_str("已开启画板浮动工具栏")
+                                                            } else {
+                                                                i18n::tr_zh_str("已隐藏画板浮动工具栏")
+                                                            },
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    // 4. 极客快捷键微晶提示条
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(10.0))
+                            .child(
+                                h_dir()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(kbd_combo_compact("Ctrl+Alt+D", pal))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh_str("呼出/收起")),
+                                    ),
+                            )
+                            .child(
+                                h_dir()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(kbd_cap("1-7", pal))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh_str("切工具")),
+                                    ),
+                            )
+                            .child(
+                                h_dir()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(kbd_cap("Tab", pal))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh_str("穿透/画图")),
+                                    ),
+                            )
+                            .child(
+                                h_dir()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(kbd_cap("Shift", pal))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh_str("45度/等比锁定")),
+                                    ),
+                            )
+                            .child(
+                                h_dir()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(kbd_cap("E", pal))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh_str("清屏")),
+                                    ),
+                            )
+                            .child(
+                                h_dir()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(kbd_cap("Esc", pal))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh_str("强制退出")),
+                                    ),
+                            ),
+                    )
+            })
     }
 
 }

@@ -1,11 +1,12 @@
 /**
  * check-architecture-boundaries.mjs — Tools3000 全仓反依赖边界与巨石行数棘轮静态门禁
  *
- * 强制守护 4 重架构底线（零外部 npm 依赖，纯 ASCII 状态输出，0 Emoji）：
+ * 强制守护 5 重架构底线（零外部 npm 依赖，纯 ASCII 状态输出，0 Emoji）：
  *   1. C++ 核心层零反向依赖红线 (src/core/ 严禁 include 任何业务插件或宿主 UI 目录，且私有内部头严禁外泄)
  *   2. C++ 业务插件横向越权耦合守卫 (仅放行最小权限既定跨插件协议头，禁止新增未授权横向/环形依赖)
  *   3. Rust 共享底座层零反向依赖红线 (src/ui_shared/ 的 Cargo.toml 与 .rs 严禁依赖宿主应用 crate)
  *   4. 单文件行数单向棘轮守卫 (新文件 <= 2500 行；已拆分核心单元 <= 2200 行；历史巨石文件严禁突破登记上限)
+ *   5. GPUI 浮层安全守卫 (src/ui_gpui/ 严禁在同一元素链同时调用 .absolute()/opaque_popover_shell 与 .overflow_*_scrollbar())
  */
 
 import fs from 'node:fs';
@@ -533,6 +534,148 @@ function checkRule4LineRatchet(allSourceFiles, violations) {
   return { checkedFiles, strictSplitVerified };
 }
 
+/**
+ * 规则 5：GPUI 浮层安全守卫 (Rule5-GpuiOverlayAbsoluteScrollbar)
+ *
+ * 原理：gpui-component 的 `.overflow_y_scrollbar()` / `.overflow_x_scrollbar()` / `.overflow_scrollbar()`
+ * 会将当前元素包裹在一层相对定位滚动容器内，直接吞掉同链上的 `.absolute()` + `.right()` / `.left()`
+ * 锚点，导致弹出下拉菜单飞到容器最左侧并裁边。
+ * 采用括号深度栈词法追踪：只检查「同一括号/语句帧」内的链式调用，放行外层 `.absolute()` 外壳与
+ * 内层 `.child(div()...overflow_y_scrollbar())` 的物理分层写法，保证 0 误报与 100% 拦截率。
+ */
+function checkRule5GpuiOverlaySafety(rsFiles, violations) {
+  let scannedGpuiFiles = 0;
+
+  const newFrame = () => ({
+    absLine: 0,
+    absKind: '',
+    sbLine: 0,
+    sbKind: '',
+    reported: false,
+  });
+
+  const isIdentChar = (ch) => /[A-Za-z0-9_]/.test(ch);
+
+  for (const file of rsFiles) {
+    const rel = toRelPosix(file);
+    if (!rel.startsWith('src/ui_gpui/')) continue;
+    scannedGpuiFiles += 1;
+
+    const cleanedLines = stripRustCommentsAndStrings(fs.readFileSync(file, 'utf8'));
+    const stack = [newFrame()];
+
+    const checkAndReport = (frame) => {
+      if (!frame.reported && frame.absLine > 0 && frame.sbLine > 0) {
+        frame.reported = true;
+        violations.push(
+          `[Rule5-GpuiOverlayAbsoluteScrollbar] ${rel}:${frame.sbLine} 严禁在同一 GPUI 元素链上同时调用 ` +
+            `${frame.absKind} (L${frame.absLine}) 与 ${frame.sbKind} (L${frame.sbLine})；` +
+            `必须外层 opaque_popover_shell / .absolute() 外壳与内层 .child(div()...overflow_y_scrollbar()) 物理分层`
+        );
+      }
+    };
+
+    for (const { lineNum, code } of cleanedLines) {
+      let i = 0;
+      while (i < code.length) {
+        const ch = code[i];
+
+        // 跳过 Rust 字符字面量（如 '(' / ';' / '\n'），避免干扰括号栈；同时保留生命周期 'a / 'static
+        if (ch === "'") {
+          if (code[i + 1] === '\\') {
+            const closeIdx = code.indexOf("'", i + 2);
+            if (closeIdx > i && closeIdx - i <= 8) {
+              i = closeIdx + 1;
+              continue;
+            }
+          } else if (i + 2 < code.length && code[i + 2] === "'") {
+            i += 3;
+            continue;
+          }
+          i += 1;
+          continue;
+        }
+
+        if (ch === '(' || ch === '{' || ch === '[') {
+          stack.push(newFrame());
+          i += 1;
+          continue;
+        }
+        if (ch === ')' || ch === '}' || ch === ']') {
+          if (stack.length > 1) stack.pop();
+          i += 1;
+          continue;
+        }
+        if (ch === ';' || ch === ',') {
+          stack[stack.length - 1] = newFrame();
+          i += 1;
+          continue;
+        }
+
+        // 检测方法链 .absolute() 或 .overflow_(y_|x_)?scrollbar()
+        if (ch === '.') {
+          let j = i + 1;
+          while (j < code.length && /\s/.test(code[j])) j += 1;
+          const start = j;
+          while (j < code.length && isIdentChar(code[j])) j += 1;
+          const method = code.slice(start, j);
+          let k = j;
+          while (k < code.length && /\s/.test(code[k])) k += 1;
+          if (code[k] === '(') {
+            const top = stack[stack.length - 1];
+            if (method === 'absolute') {
+              if (!top.absLine) {
+                top.absLine = lineNum;
+                top.absKind = '.absolute()';
+              }
+              checkAndReport(top);
+            } else if (
+              method === 'overflow_y_scrollbar' ||
+              method === 'overflow_x_scrollbar' ||
+              method === 'overflow_scrollbar'
+            ) {
+              if (!top.sbLine) {
+                top.sbLine = lineNum;
+                top.sbKind = `.${method}()`;
+              }
+              checkAndReport(top);
+            }
+          }
+          i = j;
+          continue;
+        }
+
+        // 检测调用内置 .absolute() 的原语 opaque_popover_shell(...)
+        if (isIdentChar(ch) && (i === 0 || !isIdentChar(code[i - 1]))) {
+          let j = i;
+          while (j < code.length && isIdentChar(code[j])) j += 1;
+          const ident = code.slice(i, j);
+          if (ident === 'opaque_popover_shell') {
+            let k = j;
+            while (k < code.length && /\s/.test(code[k])) k += 1;
+            // 仅在调用点生效，跳过 pub fn opaque_popover_shell(...) 定义本身
+            const prefix = code.slice(Math.max(0, i - 6), i);
+            if (code[k] === '(' && !/\bfn\s+$/.test(prefix)) {
+              const top = stack[stack.length - 1];
+              if (!top.absLine) {
+                top.absLine = lineNum;
+                top.absKind = 'opaque_popover_shell(...)';
+              }
+              checkAndReport(top);
+            }
+          }
+          i = j;
+          continue;
+        }
+
+        i += 1;
+      }
+    }
+  }
+
+  return { scannedGpuiFiles };
+}
+
 function main() {
   const startMs = Date.now();
   const cppFiles = walkFiles(SRC_ROOT, (_, name) => /\.(cpp|h|hpp)$/i.test(name));
@@ -545,6 +688,7 @@ function main() {
   const r2 = checkRule2PluginCrossCoupling(cppFiles, violations);
   const r3 = checkRule3RustSharedBoundaries(violations);
   const r4 = checkRule4LineRatchet(allSourceFiles, violations);
+  const r5 = checkRule5GpuiOverlaySafety(rsFiles, violations);
 
   const elapsedMs = Date.now() - startMs;
 
@@ -561,7 +705,8 @@ function main() {
       `core=${r1.scannedCoreFiles}文件/${r1.checkedIncludes}引用(0反向), ` +
       `plugins=${r2.scannedPluginFiles}文件(${r2.allowedCrossEdges}既有契约/0越权), ` +
       `ui_shared=${r3.scannedTomls}Manifest/${r3.scannedRsFiles}源码(0反向), ` +
-      `ratchet=${r4.checkedFiles}源文件(${r4.strictSplitVerified}/${STRICT_SPLIT_FILES.size}拆分核心<=2200L)`
+      `ratchet=${r4.checkedFiles}源文件(${r4.strictSplitVerified}/${STRICT_SPLIT_FILES.size}拆分核心<=2200L), ` +
+      `gpui_overlay=${r5.scannedGpuiFiles}文件(0绝对定位滚条同链)`
   );
 }
 

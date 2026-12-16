@@ -1336,7 +1336,7 @@ impl SettingsAppView {
         let tile_settings = render_scope_tile(
             "bak-scope-settings",
             "settings",
-            i18n::tr_zh_str("基础设置、快捷键与手势规则"),
+            i18n::tr_zh_str("基础设置（通用偏好、快捷键、手势、动作流、超级面板、文本扩展短语、翻译生词本与 WindowKit）"),
             self.backup_scope_settings,
             cx,
             |this, cx| {
@@ -1904,6 +1904,24 @@ impl SettingsAppView {
             .and_then(|s| s.get("hasSettings"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let workflow_count = summary
+            .and_then(|s| s.get("workflowCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let te_rule_count = summary
+            .and_then(|s| s.get("textExpanderRuleCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let translate_total_count = summary
+            .and_then(|s| s.get("translateHistoryCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .saturating_add(
+                summary
+                    .and_then(|s| s.get("translateVocabCount"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            );
         let gesture_scripts = summary
             .and_then(|s| s.get("gestureScriptCount"))
             .and_then(Value::as_u64)
@@ -1946,7 +1964,13 @@ impl SettingsAppView {
             .and_then(Value::as_u64)
             .unwrap_or(0);
 
-        let has_any_content = has_settings || gesture_scripts > 0 || has_todo || has_clipboard;
+        let has_any_content = has_settings
+            || workflow_count > 0
+            || te_rule_count > 0
+            || translate_total_count > 0
+            || gesture_scripts > 0
+            || has_todo
+            || has_clipboard;
         let can_confirm_import = !self.backup_local_busy
             && !self.backup_local_requires_passphrase
             && self.has_any_backup_scope_selected()
@@ -2153,6 +2177,30 @@ impl SettingsAppView {
                                 r.child(status_pill(
                                     pal.accent,
                                     i18n::tr_zh_str("配置设置与快捷键"),
+                                    pal,
+                                ))
+                            })
+                            .when(workflow_count > 0, |r| {
+                                r.child(status_pill(
+                                    pal.accent,
+                                    i18n::tr_zh_fmt_str("动作流 {{count}} 条", &[("count", &workflow_count.to_string())]),
+                                    pal,
+                                ))
+                            })
+                            .when(te_rule_count > 0, |r| {
+                                r.child(status_pill(
+                                    pal.accent,
+                                    i18n::tr_zh_fmt_str("文本短语 {{count}} 条", &[("count", &te_rule_count.to_string())]),
+                                    pal,
+                                ))
+                            })
+                            .when(translate_total_count > 0, |r| {
+                                r.child(status_pill(
+                                    pal.accent,
+                                    i18n::tr_zh_fmt_str(
+                                        "翻译历史/生词 {{count}} 条",
+                                        &[("count", &translate_total_count.to_string())],
+                                    ),
                                     pal,
                                 ))
                             })

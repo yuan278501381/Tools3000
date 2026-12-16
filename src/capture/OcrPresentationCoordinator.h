@@ -245,9 +245,11 @@ inline tools3000::ocr::OcrWorkbenchPayload buildOcrWorkbenchPayload(
                     newFullText += q.text;
                 }
             }
-            const bool copy = tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true);
+            const auto& cfg = tools3000::core::ConfigManager::instance();
+            const bool copy = cfg.get<bool>("/ocr/copyResult", true);
             if (!newFullText.empty() && copy) {
-                tools3000::core::WinUtils::copyToClipboard(newFullText);
+                tools3000::core::WinUtils::copyToClipboard(
+                    formatOcrTextForClipboard(newFullText, cfg));
             }
             const bool zhNow = isEffectiveUiChinese();
             std::wstring badge;

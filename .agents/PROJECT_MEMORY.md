@@ -6,6 +6,24 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-17] v1.7.0 社区收官大闭环（PR #238 / #260 / #217 / #259 / #153 / Discussion #226 / 浮层实体治理 / 备份热重载 / 统计方案 1）
+- **1. 翻译工作台下拉框飞边透字根治 + 全仓 GPUI 浮层实体化 + 静态防回退门禁 Rule 5 (`ui_primitives.rs`, `translator_view.rs`, `settings_view.rs`, `search_web_rank.rs`, `check-architecture-boundaries.mjs`)**：
+  - *根因*：GPUI `Scrollable` 包装器内部会把 `.absolute().left(...).top(...)` 重挂在包装层外或丢失定高坐标，叠加半透 `surface_bg` 导致目标语言下拉框飞向最左侧且透出底层正文；
+  - *根治*：抽象 SSOT `opaque_popover_shell` + `compute_popover_list_height` 严格执行「外层实底定位壳 (`pal.popover_bg` + `.occlude()`) + 内层定高 `overflow_y_scrollbar`」物理分离（右侧留 `12px` 防滚动条压 `✓`），同步升格设置页右下角 Toast 与搜索拖拽条，并在 `check-architecture-boundaries.mjs` 落地 **Rule 5 (`checkRule5GpuiOverlaySafety`)** 词法栈扫描永久禁绝绝对定位与滚动条同链；
+  - *关于页极简落脚（选型 B）*：`about.rs` 精简为「`Copyright © 2026 Yy1 及开源贡献者`」+「`基于 GPL-3.0 开源协议发布`」+ SignPath 合规行。
+- **2. 搜索服务移动硬盘/U 盘 0 句柄安全弹出 (`#260`) + 卷级独立就绪 / 按盘排除索引 / 速率与 ETA (`#217` 前半) (`VolumeIndexPolicy.h`, `ServiceLifecyclePolicy.h`, `MftParser.{h,cpp}`, `src/service/main.cpp`, `SearchPlugin.cpp`, `cli`, `settings_control/search.rs`)**：
+  - `Tools3000_Service` 通过 `RegisterServiceCtrlHandlerExW` 接入 `SERVICE_CONTROL_DEVICEEVENT`，为每个活跃卷注册 `RegisterDeviceNotificationW(DBT_DEVTYP_HANDLE)`，收到 `DBT_DEVICEQUERYREMOVE` 即刻释放该卷 USN/MFT 句柄并暂停监控，移除取消 (`DBT_DEVICEQUERYREMOVEFAILED`) 自动无感恢复，彻底消除「设备正在使用中」无法安全弹出痛点；
+  - 抽象 `VolumeIndexPolicy.h`：支持 `/search/indexExcludeDrives` 按盘符排除底层索引并释放句柄、Partial-Ready 单卷独立就绪（坏盘/慢盘不再连坐已就绪卷），并实时暴露每卷 `recordsPerSec` 与 `etaSeconds`。
+- **3. 屏幕实时画图 / 标注子系统 (`#217` 后半) (`ScreenAnnotatorTypes.h`, `ScreenAnnotatorOverlay.{h,cpp}`, `BuiltinCommandBus.{h,cpp}`, `main.cpp`, `settings_control/spotlight.rs`, `catalog.rs`, `schema.rs`)**：
+  - 双窗物理分离：`ScreenAnnotatorCanvas` (`vw - 1, vh - 1` 严格遵守 FocusAssistAvoidance，首选 D3D11 + Direct2D1 + DXGI Composition + DirectComposition，自动回退 Layered DIB，严禁 `WDA_EXCLUDEFROMCAPTURE` 确保兼容截图与录屏) + 独立磨砂黑矢量工具栏 `ScreenAnnotatorToolbar` (`WS_EX_NOACTIVATE`)；
+  - 支持 7 大工具（自由画笔 / 均匀荧光笔 / 直线 / 矢量箭头 / 矩形 / 椭圆 / 对象级橡皮擦）、6 演示色快捷键 (`R/B/Y/G/O/W`)、`WM_POINTER` 数位板压感、`Shift` 45°/等比锁定、`Tab` 一键鼠标穿透保留标注、128 步撤销重做，新增 `BuiltinCommand::ToggleScreenAnnotator = 57` 与全局热键 `Toggle Screen Annotator`（默认 `Ctrl+Alt+D`），并在退场/锁屏/休眠时彻底释显存并执行冷路径 `trimWorkingSet`。
+- **4. OCR 默认换行处理 3 档 (`#259`) (`OcrEngine.{h,cpp}`, `OcrPresentationPolicy.h`, `PluginEntry.cpp`, `ScreenCapture.cpp`, `TransientResultOverlay.cpp`, `OcrResultWindow*`, `PinWindowOcr.cpp`, `schema.rs`)**：
+  - 新增 `/ocr/lineBreakMode`（`preserve` / `smart_merge` / `single_line`），严守「只作用于剪贴板文本格式化、绝不篡改原位 `OcrResult` 坐标框」原则，全链路覆盖静默复制、自动复制、无痕浮层、贴图提取全文与独立原位工作台。
+- **5. WindowKit `Alt+拖拽` 边缘吸附 (`PR #238` · `@fenraoA`) + `.t3kpack` v2 动作流/短语/翻译补全 + 公开统计方案 1 (`c=4` 追加 `use_draw`/`use_wf`)**：
+  - 保留 `@fenraoA` 可视边磁吸算法并补齐 10 DIP 高分屏缩放自适应 `snap_distance_for_dpi` 与 `settings.altDrag.snapToEdges` 开关；
+  - `.t3kpack` v2 补齐 `config/text_expander_rules.json`、`translate/history.json`、`translate/vocab.json` 打包与原子还原，并通过 `PostConfigSyncCallback` 实现超级面板/动作流/屏幕画图热键与短语库零重启热重载；
+  - 公开匿名统计依产品拍板（方案 1）在 `c=4` 仅追加 2 项粗粒度布尔月活 `use_draw`（屏幕实时画图）与 `use_wf`（动作流与超级面板），5 处单一事实源（C++ `StatsManager` + `UpdateChecker` + 触发埋点、`infra/update-worker` + 单测、`PRIVACY.md`、`stats.html`）100% 同步，零细分偏好与盘符泄露。
+
 ### [2026-12-17] v1.7.0 终局架构与体验大升级：深色亚克力与零跳动重开根治、R2 双源竞速、统一 `.t3kpack` v2 全量备份、`MODULE_CATALOG v4`、搜服退出联动、巨石拆分 + 反依赖门禁与全仓文档瘦身 FAQ (`fix/light-acrylic-and-capture-history-policy`)
 - **1. 深色磨砂亚克力灰白惨雾与设置窗关闭重开「跳一下」彻底根治 (`win32_shell/src/chrome.rs`, `theme_bridge.rs`, `window_shell.rs`, `main.rs`)**：
   - *深色亚克力双重根因与修复*：① Windows 句柄池复用旧 HWND + GPUI `open_window` 初始化收尾按浅色系统覆写 DWM，而 `DWM_BACKDROP_CACHE` 未在关窗时清理导致 `diff.is_noop()` 跳过写入 `DWMWA_USE_IMMERSIVE_DARK_MODE=1`；② 深色 `Acrylic` 的 `window_bg` 原仅 `0x0A` (3.9%)，遇到纯白网页即冲白。新增 `apply_dwm_surface_backdrop_force` 并在全 7 窗 `on_window_should_close` 清理 DWM 缓存、建窗/重开时强制重写 DWM + 从 `theme_bridge` 进程级 SSOT (`ACTIVE_DARK_MODE`/`ACTIVE_ACCENT_ID`) 读取实时主题；深色 `Acrylic` 对齐 WinUI 3 Fluent 2 曜石压暗配方（`window_bg = 0x12151E @ 0x9E` ~62%，`floating_glass_bg = 0x141822 @ 0xB8` ~72%，`text_secondary/muted` 提亮至 WCAG AA > 7:1），新增防回退单测锁定；

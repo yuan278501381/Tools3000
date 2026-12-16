@@ -30,13 +30,15 @@ use crate::selection::{
     apply_toggle_active_selection, prune_selection_state, ClickModifiers, SelectionState,
 };
 use crate::win32_host::{
-    self, activate_window_for_typing, apply_popup_chrome, apply_window_rect_two_stage,
-    begin_window_drag_move, begin_window_drag_resize, cleanup_thread_local_resources,
-    current_create_hints, ensure_window_subclass, extract_win32_hwnd, force_full_window_repaint,
-    force_hide_hwnd, is_ime_composing, is_window_maximized, is_window_visible,
-    notify_grab_hover_state, request_begin_native_drag, schedule_pointer_grab_reset,
-    set_active_hwnd, set_no_activate_flag, set_no_activate_mode, set_window_maximized,
-    set_window_topmost, LocalWin32Event, WindowCreateHintsGuard,
+    self, activate_window_for_typing, allow_foreground_handoff_if_active, apply_popup_chrome,
+    apply_window_rect_two_stage, begin_window_drag_move, begin_window_drag_resize,
+    cleanup_thread_local_resources, current_create_hints, ensure_window_subclass,
+    extract_win32_hwnd, force_full_window_repaint, force_hide_hwnd,
+    hide_hwnd_fast_release_foreground, is_hwnd_foreground, is_ime_composing, is_window_maximized,
+    is_window_visible, notify_grab_hover_state, request_begin_native_drag,
+    schedule_pointer_grab_reset, set_active_hwnd, set_no_activate_flag, set_no_activate_mode,
+    set_window_maximized, set_window_topmost, LocalWin32Event, ScopedLocalHideGuard,
+    WindowCreateHintsGuard,
 };
 
 use generated::{
@@ -1411,17 +1413,47 @@ fn trigger_host_query() {
     }
 }
 
-fn prepare_window_before_host_paste(hide_after: bool, auto_paste: bool) {
+fn attach_was_focused_flag(action: &mut serde_json::Value, was_focused: bool) {
+    if let Some(obj) = action.as_object_mut() {
+        obj.insert("wasFocused".to_string(), json!(was_focused));
+    }
+}
+
+/// 两阶段零竞态粘贴派发（Issue #153 & 获焦态 Enter 延迟/抢跑根治）：
+/// 1. hide_after=true 时，先持 ScopedLocalHideGuard 屏蔽 ShowWindow(SW_HIDE) 触发的伪 windowDeactivated，
+///    再以 0.1ms hide_hwnd_fast_release_foreground 解除 Windows 前景锁并瞬间归还前台；
+/// 2. 携带真实 wasFocused 标记立即 emit_host_action 投递 pasteItem/pasteItemsBatch（不等重型 win.hide/SWP_FRAMECHANGED）；
+/// 3. 在同一 ScopedLocalHideGuard 保护下补齐 Slint 状态复位、win.hide() 与 force_hide_hwnd 收尾清理。
+fn dispatch_host_paste_action(hide_after: bool, auto_paste: bool, mut action: serde_json::Value) {
     if let Some(w) = clone_window() {
         if hide_after {
-            // 同步 0.1ms 隐藏并归还前台焦点给用户目标窗，彻底消除 C++ 异步 hide() 与 Ctrl+V 之间的前台竞态！
-            perform_local_hide(&w, false);
-        } else if auto_paste {
-            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
-                set_no_activate_mode(hwnd, true);
-            }
+            let _hide_guard = ScopedLocalHideGuard::enter();
+            RUNTIME_VISIBLE.store(false, Ordering::Release);
+            let was_focused = extract_win32_hwnd(w.window())
+                .map(hide_hwnd_fast_release_foreground)
+                .unwrap_or(false);
+            attach_was_focused_flag(&mut action, was_focused);
+            emit_host_action(action);
+            finish_local_hide_cleanup(&w);
+            return;
         }
+        let was_focused = if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+            if auto_paste {
+                let fg = allow_foreground_handoff_if_active(hwnd);
+                set_no_activate_mode(hwnd, true);
+                fg
+            } else {
+                is_hwnd_foreground(hwnd)
+            }
+        } else {
+            false
+        };
+        attach_was_focused_flag(&mut action, was_focused);
+        emit_host_action(action);
+        return;
     }
+    attach_was_focused_flag(&mut action, false);
+    emit_host_action(action);
 }
 
 fn resolve_effective_plain_text(item_kind: &str, plain_override: Option<bool>, plain_text_by_default: bool) -> bool {
@@ -1458,8 +1490,7 @@ fn activate_item_index(idx: usize, plain_override: Option<bool>, auto_paste_over
     })
     .flatten();
     if let Some((hide_after, auto_paste, a)) = plan {
-        prepare_window_before_host_paste(hide_after, auto_paste);
-        emit_host_action(a);
+        dispatch_host_paste_action(hide_after, auto_paste, a);
     }
 }
 
@@ -1539,8 +1570,7 @@ fn copy_item_only_keep_open(idx: usize) {
     }
 }
 
-fn perform_local_hide(win: &ClipboardPopupWindow, notify_host: bool) {
-    RUNTIME_VISIBLE.store(false, Ordering::Release);
+fn finish_local_hide_cleanup(win: &ClipboardPopupWindow) {
     win.set_ctx_menu_open(false);
     win.set_group_picker_mode(0);
     win.set_clear_history_confirm(false);
@@ -1564,6 +1594,15 @@ fn perform_local_hide(win: &ClipboardPopupWindow, notify_host: bool) {
         st.group_wheel_acc.reset();
         st.list_model.inner.borrow_mut().dragging_item_id = 0;
     });
+}
+
+fn perform_local_hide(win: &ClipboardPopupWindow, notify_host: bool) {
+    let _hide_guard = ScopedLocalHideGuard::enter();
+    RUNTIME_VISIBLE.store(false, Ordering::Release);
+    if let Some(hwnd) = extract_win32_hwnd(win.window()) {
+        let _ = hide_hwnd_fast_release_foreground(hwnd);
+    }
+    finish_local_hide_cleanup(win);
     if notify_host {
         let epoch = CURRENT_SHOW_EPOCH.load(Ordering::Acquire);
         emit_host_action(json!({"action": "hideWindow", "showEpoch": epoch}));
@@ -1678,8 +1717,7 @@ fn activate_selected_or_batch(plain_override: Option<bool>) {
                 clear_multi_selection_state(&w);
             }
         }
-        prepare_window_before_host_paste(hide_after, auto_paste);
-        emit_host_action(a);
+        dispatch_host_paste_action(hide_after, auto_paste, a);
     }
 }
 
@@ -2039,19 +2077,24 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     // 4. 粘贴队列完整控制（含上一步 + 队列项移动）
     win.on_queue_paste_next(|| {
         let hide_after = with_state(|st| !st.window_state.pinned).unwrap_or(true);
-        prepare_window_before_host_paste(hide_after, true);
-        emit_host_action(json!({"action": "queuePasteNext", "hideAfter": hide_after}));
+        dispatch_host_paste_action(
+            hide_after,
+            true,
+            json!({"action": "queuePasteNext", "hideAfter": hide_after}),
+        );
     });
     win.on_queue_toggle_autofill(|| {
         let stopping = with_state(|st| st.queue_state.auto_filling).unwrap_or(false);
         let hide_after = with_state(|st| !st.window_state.pinned).unwrap_or(true);
-        if !stopping {
-            prepare_window_before_host_paste(hide_after, true);
-        }
-        emit_host_action(json!({
+        let payload = json!({
             "action": if stopping { "queueStopAutoFill" } else { "queueAutoFillTab" },
             "hideAfter": hide_after
-        }));
+        });
+        if !stopping {
+            dispatch_host_paste_action(hide_after, true, payload);
+        } else {
+            emit_host_action(payload);
+        }
     });
     win.on_queue_step_back(|| {
         emit_host_action(json!({"action": "queueStepBack"}));
@@ -4552,5 +4595,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn paste_action_two_phase_fast_hide_emits_paste_before_heavy_cleanup_and_attaches_was_focused() {
+        // 1. 校验 wasFocused 字段准确附加，供 C++ 宿主区分「纯无焦点 15ms 快车道」与「失焦恢复 65ms Chromium 回稳」
+        let mut payload = json!({"action": "pasteItem", "id": 42, "autoPaste": true, "hideAfter": true});
+        attach_was_focused_flag(&mut payload, true);
+        assert_eq!(payload["wasFocused"], json!(true));
+        attach_was_focused_flag(&mut payload, false);
+        assert_eq!(payload["wasFocused"], json!(false));
+
+        // 2. 源码级时序不变量防回退：dispatch_host_paste_action 在 hide_after=true 分支中，
+        //    必须先持 ScopedLocalHideGuard -> 0.1ms hide_hwnd_fast_release_foreground -> 立刻 emit_host_action，
+        //    最后才执行重型 finish_local_hide_cleanup（win.hide + force_hide_hwnd），绝不可先跑重型隐藏拖延 pasteItem 或抢发 windowDeactivated！
+        let src = include_str!("ui_runtime.rs");
+        let prod_src = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let fn_start = prod_src
+            .find("fn dispatch_host_paste_action(")
+            .expect("dispatch_host_paste_action missing");
+        let fn_body = &prod_src[fn_start..fn_start + 1200.min(prod_src.len() - fn_start)];
+        let guard_pos = fn_body
+            .find("ScopedLocalHideGuard::enter()")
+            .expect("ScopedLocalHideGuard::enter missing in dispatch_host_paste_action");
+        let fast_hide_pos = fn_body
+            .find("hide_hwnd_fast_release_foreground")
+            .expect("hide_hwnd_fast_release_foreground missing in dispatch_host_paste_action");
+        let emit_pos = fn_body
+            .find("emit_host_action(action);")
+            .expect("emit_host_action missing in dispatch_host_paste_action");
+        let cleanup_pos = fn_body
+            .find("finish_local_hide_cleanup(&w);")
+            .expect("finish_local_hide_cleanup missing in dispatch_host_paste_action");
+        assert!(
+            guard_pos < fast_hide_pos && fast_hide_pos < emit_pos && emit_pos < cleanup_pos,
+            "two-phase paste hide order broken: guard={}, fast_hide={}, emit={}, cleanup={}",
+            guard_pos,
+            fast_hide_pos,
+            emit_pos,
+            cleanup_pos
+        );
     }
 }

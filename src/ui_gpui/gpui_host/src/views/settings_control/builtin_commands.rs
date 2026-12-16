@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// settings_control/builtin_commands.rs — 57 项内置命令目录映射与交互式命令选择器
+// settings_control/builtin_commands.rs — 58 项内置命令目录映射与交互式命令选择器
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
@@ -8,8 +8,8 @@ use super::*;
 // 1. 通用工具函数（零 Emoji、路径归一化、时间格式化、对比度计算、命令反查）
 // ═════════════════════════════════════════════════════════════════════════════
 
-/// 内置命令编号合法上限（严格 1:1 对齐 BuiltinCommandBus.h 0..=56，共 57 项）
-pub(super) const MAX_BUILTIN_COMMAND_ID: i64 = 56;
+/// 内置命令编号合法上限（严格 1:1 对齐 BuiltinCommandBus.h 0..=57，共 58 项）
+pub(super) const MAX_BUILTIN_COMMAND_ID: i64 = 57;
 
 /// 全量 BuiltinCommand 多语言名称统一入口（100% 查 catalog::BUILTIN_COMMANDS 单一事实源）
 pub(super) fn builtin_command_label(idx: i64) -> String {
@@ -143,6 +143,7 @@ impl SettingsAppView {
             53 => "scan-text",
             55 => "play",
             56 => "square-check",
+            57 => "pencil",
             other => BUILTIN_COMMANDS
                 .get(other)
                 .map(|c| Self::builtin_command_group_icon(c.group))

@@ -714,11 +714,13 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                 }
                 if (!fullText.empty()) {
                     recognizedNonEmpty = true;
+                    const auto& ocrCfg = tools3000::core::ConfigManager::instance();
                     const bool shouldCopy = shouldCopyOcrResultToClipboard(
                         presentation,
-                        tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true));
+                        ocrCfg.get<bool>("/ocr/copyResult", true));
                     if (m_ocrGeneration.load(std::memory_order_acquire) == myGen && shouldCopy) {
-                        tools3000::core::WinUtils::copyToClipboard(fullText);
+                        tools3000::core::WinUtils::copyToClipboard(
+                            formatOcrTextForClipboard(fullText, ocrCfg));
                         copiedToClipboard = true;
                     }
                     LOG_INFO("OCR 提取完成, 行数={}", page.lines.size());

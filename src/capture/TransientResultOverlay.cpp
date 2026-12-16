@@ -6,6 +6,7 @@
 
 #include "capture/TransientResultOverlay.h"
 #include "capture/ClipboardUtils.h"
+#include "capture/OcrPresentationPolicy.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/PinContextMenuModel.h"
 #include "core/config/ConfigManager.h"
@@ -796,7 +797,11 @@ void TransientResultOverlay::startOcrAndOptionalTranslate(bool runTranslateAfter
                             }
                         }
                         if (!all.empty()) {
-                            tools3000::core::WinUtils::copyToClipboard(all);
+                            const std::string formatted = formatOcrTextForClipboard(
+                                all, tools3000::core::ConfigManager::instance());
+                            if (!formatted.empty()) {
+                                tools3000::core::WinUtils::copyToClipboard(formatted);
+                            }
                         }
                     }
                 }
@@ -941,7 +946,8 @@ std::string TransientResultOverlay::selectedLinesTextUtf8() const {
 bool TransientResultOverlay::copyActiveText() {
     const bool zh = isZhUi();
     std::string payload;
-    if (isShowingTranslation() && !m_translatedText.empty()) {
+    const bool copyingTranslation = isShowingTranslation() && !m_translatedText.empty();
+    if (copyingTranslation) {
         payload = m_translatedText;
     } else if (!m_selectedLines.empty()) {
         payload = selectedLinesTextUtf8();
@@ -958,6 +964,10 @@ bool TransientResultOverlay::copyActiveText() {
         }
     }
     if (payload.empty()) return false;
+    if (!copyingTranslation) {
+        payload = formatOcrTextForClipboard(payload, tools3000::core::ConfigManager::instance());
+        if (payload.empty()) return false;
+    }
     const bool ok = tools3000::core::WinUtils::copyToClipboard(payload);
     m_noticeText = ok
         ? (isShowingTranslation()

@@ -864,6 +864,7 @@ nlohmann::json WindowKitController::buildDefaultSettingsJson() {
         {"altDrag", {
             {"modifier", "alt"},
             {"snapToZones", true},
+            {"snapToEdges", true},
             {"excludedApps", nlohmann::json::array({
                 "blender.exe", "photoshop.exe", "acad.exe", "revit.exe", "maya.exe",
                 "3dsmax.exe", "houdini.exe", "mstsc.exe", "vmware.exe", "cs2.exe", "dota2.exe"
@@ -1323,6 +1324,7 @@ nlohmann::json WindowKitController::buildRustRuntimePayloadLocked(const std::str
             {"bringToFront", true},
             {"modifier", ad.value("modifier", std::string("alt"))},
             {"snapToZones", ad.value("snapToZones", true)},
+            {"snapToEdges", ad.value("snapToEdges", true)},
             {"excludedApps", altDragExcluded}
         }},
         {"focusBorder", {

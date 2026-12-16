@@ -11271,10 +11271,11 @@ TEST(BuiltinCommandBusAndRemapperTest, KeyboardRemapperBuiltinCommandRuleNormali
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("54"), BuiltinCommand::CaptureRegionTranslate);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("55"), BuiltinCommand::ExecuteWorkflow);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("56"), BuiltinCommand::OpenTodo);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("57"), BuiltinCommand::ToggleScreenAnnotator);
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("03").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("-1").has_value());
-    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("57").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("58").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("abc").has_value());
 
     // 2. 规则持久化归一化（builtin 与 command 别名兼容 + commandParam 保留）
@@ -13175,6 +13176,109 @@ TEST(ClipboardManagerTest, AutoFocusSearchOnShowDefaultsFalseAndPersists) {
     EXPECT_FALSE(cfg.get<bool>("/clipboard/autoFocusSearchOnShow", true));
 }
 
+// #153 防回退：按目标进程家族与是否同进程分流失焦恢复后的焦点回稳缓冲期
+TEST(ClipboardManagerTest, ResolvePostFocusSettleDelayMsRoutesChromiumAndNativeTargets) {
+    using tools3000::clipboard::ClipboardManager;
+
+    // 1. 同进程（Tools3000 自身窗口）固定 35ms，优先级高于进程名匹配
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("Tools3000.exe", true), 35u);
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("chrome.exe", true), 35u);
+
+    // 2. Chromium / Electron / Firefox 等多进程渲染宿主大小写无关且兼容完整路径 -> 65ms
+    const char* kMultiProcessTargets[] = {
+        "chrome.exe",
+        "MSEDGE.EXE",
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+        "brave.exe",
+        "vivaldi.exe",
+        "opera.exe",
+        "arc.exe",
+        "firefox.exe",
+        "zen.exe",
+        "Code.exe",
+        "electron.exe",
+        "WeChat.exe",
+        "QQ.exe",
+        "Feishu.exe",
+        "DingTalk.exe",
+        "  msedge.exe  ",
+    };
+    for (const char* target : kMultiProcessTargets) {
+        EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs(target, false), 65u) << "target=" << target;
+    }
+
+    // 3. 原生 Win32 应用与空进程名保持 25ms 零额外延迟
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("notepad.exe", false), 25u);
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("explorer.exe", false), 25u);
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("WindowsTerminal.exe", false), 25u);
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("", false), 25u);
+}
+
+// #153 防回退：软释放残留 VK_MENU 前必须前置 0xFC (VK_NONAME) Down+Up 中和脉冲，杜绝激活 Chrome/Edge 菜单栏
+TEST(ClipboardManagerTest, BuildCtrlVPasteInputsPrependsVkNoNameMaskBeforeAltRelease) {
+    using tools3000::clipboard::ClipboardManager;
+
+    // 1. 无残留修饰键：精准 4 条输入（Ctrl Down, V Down, V Up, Ctrl Up），不额外插入 0xFC
+    const auto plainInputs = ClipboardManager::buildCtrlVPasteInputs(false, false, false, false);
+    ASSERT_EQ(plainInputs.size(), 4u);
+    EXPECT_EQ(plainInputs[0].ki.wVk, VK_CONTROL);
+    EXPECT_EQ(plainInputs[0].ki.dwFlags, 0u);
+    EXPECT_EQ(plainInputs[1].ki.wVk, static_cast<WORD>('V'));
+    EXPECT_EQ(plainInputs[1].ki.dwFlags, 0u);
+    EXPECT_EQ(plainInputs[2].ki.wVk, static_cast<WORD>('V'));
+    EXPECT_EQ(plainInputs[2].ki.dwFlags, KEYEVENTF_KEYUP);
+    EXPECT_EQ(plainInputs[3].ki.wVk, VK_CONTROL);
+    EXPECT_EQ(plainInputs[3].ki.dwFlags, KEYEVENTF_KEYUP);
+    for (const auto& in : plainInputs) {
+        EXPECT_EQ(in.type, INPUT_KEYBOARD);
+        EXPECT_EQ(in.ki.dwExtraInfo, ClipboardManager::kInternalKeyboardInjectedTag);
+    }
+
+    // 2. 残留 Alt：严格按 [0xFC Down, 0xFC Up, VK_MENU Up, Ctrl Down, V Down, V Up, Ctrl Up] 顺序输出
+    const auto altInputs = ClipboardManager::buildCtrlVPasteInputs(true, false, false, false);
+    ASSERT_EQ(altInputs.size(), 7u);
+    EXPECT_EQ(altInputs[0].ki.wVk, 0xFCu);
+    EXPECT_EQ(altInputs[0].ki.dwFlags, 0u);
+    EXPECT_EQ(altInputs[1].ki.wVk, 0xFCu);
+    EXPECT_EQ(altInputs[1].ki.dwFlags, KEYEVENTF_KEYUP);
+    EXPECT_EQ(altInputs[2].ki.wVk, VK_MENU);
+    EXPECT_EQ(altInputs[2].ki.dwFlags, KEYEVENTF_KEYUP);
+    EXPECT_EQ(altInputs[3].ki.wVk, VK_CONTROL);
+    EXPECT_EQ(altInputs[3].ki.dwFlags, 0u);
+    EXPECT_EQ(altInputs[4].ki.wVk, static_cast<WORD>('V'));
+    EXPECT_EQ(altInputs[5].ki.wVk, static_cast<WORD>('V'));
+    EXPECT_EQ(altInputs[6].ki.wVk, VK_CONTROL);
+    for (const auto& in : altInputs) {
+        EXPECT_EQ(in.ki.dwExtraInfo, ClipboardManager::kInternalKeyboardInjectedTag);
+    }
+
+    // 3. Alt + Shift + LWin + RWin 全组合软释放：0xFC 紧贴在 VK_MENU KEYUP 之前
+    const auto allInputs = ClipboardManager::buildCtrlVPasteInputs(true, true, true, true);
+    ASSERT_EQ(allInputs.size(), 10u);
+    EXPECT_EQ(allInputs[0].ki.wVk, 0xFCu);
+    EXPECT_EQ(allInputs[1].ki.wVk, 0xFCu);
+    EXPECT_EQ(allInputs[2].ki.wVk, VK_MENU);
+    EXPECT_EQ(allInputs[3].ki.wVk, VK_SHIFT);
+    EXPECT_EQ(allInputs[4].ki.wVk, VK_LWIN);
+    EXPECT_EQ(allInputs[5].ki.wVk, VK_RWIN);
+    EXPECT_EQ(allInputs[6].ki.wVk, VK_CONTROL);
+}
+
+// #226 防回退：批量粘贴 promoteOnPaste 置顶逆序生成，确保浮顶后保持原有相对顺序
+TEST(ClipboardManagerTest, BuildBatchPromoteTouchOrderReversesIncludedIdsForOrderPreservation) {
+    using tools3000::clipboard::ClipboardManager;
+
+    EXPECT_TRUE(ClipboardManager::buildBatchPromoteTouchOrder({}).empty());
+
+    const std::vector<uint64_t> single = {42};
+    EXPECT_EQ(ClipboardManager::buildBatchPromoteTouchOrder(single), single);
+
+    const std::vector<uint64_t> multi = {101, 205, 309, 412};
+    const std::vector<uint64_t> expected = {412, 309, 205, 101};
+    EXPECT_EQ(ClipboardManager::buildBatchPromoteTouchOrder(multi), expected);
+}
+
 // EDR 最小权限降敏防回退：对自身窗口与桌面壳层 explorer.exe 免跨进程句柄探测，且查询仅用最小只读权限
 TEST(WinUtilsLeastPrivilegeTest, SkipsExplorerShellAndSelfCrossProcessHandleProbe) {
     using tools3000::core::WinUtils;
@@ -14396,8 +14500,8 @@ TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serializ
     auto& stats = StatsManager::instance();
     stats.clearFeatureUsage();
 
-    // 1. 严格白名单验证（6 项合法，任意非法/隐私输入零接纳）
-    for (const char* validCode : {"use_cap", "use_rec", "use_ocr", "use_tr", "use_pq", "use_fm_3p"}) {
+    // 1. 严格白名单验证（8 项合法，任意非法/隐私输入零接纳）
+    for (const char* validCode : {"use_cap", "use_rec", "use_ocr", "use_tr", "use_pq", "use_fm_3p", "use_draw", "use_wf"}) {
         EXPECT_TRUE(StatsManager::isWhitelistedFeatureUsageCode(validCode)) << validCode;
     }
     for (const char* invalidCode : {"", "cap", "USE_CAP", "use_unknown", "C:\\Users\\Alice\\file.txt", "evil,use_cap"}) {
@@ -14409,43 +14513,47 @@ TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serializ
     stats.recordFeatureUsageForMonth("use_cap", "2026-12");
     stats.recordFeatureUsageForMonth("use_cap", "2026-12");
     stats.recordFeatureUsageForMonth("use_fm_3p", "2026-12");
+    stats.recordFeatureUsageForMonth("use_draw", "2026-12");
+    stats.recordFeatureUsageForMonth("use_wf", "2026-12");
     stats.recordFeatureUsageForMonth("evil_injected", "2026-12");
     stats.recordFeatureUsageForMonth("use_rec", "2026-11");
     stats.recordFeatureUsageForMonth("use_pq", "invalid-month");
 
     const auto decFeatures = stats.getMonthlyUsedFeatures("2026-12");
-    EXPECT_EQ(decFeatures, (std::vector<std::string>{"use_cap", "use_fm_3p", "use_ocr"}));
+    EXPECT_EQ(decFeatures, (std::vector<std::string>{"use_cap", "use_draw", "use_fm_3p", "use_ocr", "use_wf"}));
 
     const auto novFeatures = stats.getMonthlyUsedFeatures("2026-11");
     EXPECT_EQ(novFeatures, (std::vector<std::string>{"use_rec"}));
 
     const auto decCounts = stats.getAllFeatureUsageCounts("2026-12");
-    EXPECT_EQ(decCounts.size(), 3u);
+    EXPECT_EQ(decCounts.size(), 5u);
     EXPECT_EQ(decCounts.at("use_cap"), 2u);
     EXPECT_EQ(decCounts.at("use_ocr"), 1u);
     EXPECT_EQ(decCounts.at("use_fm_3p"), 1u);
+    EXPECT_EQ(decCounts.at("use_draw"), 1u);
+    EXPECT_EQ(decCounts.at("use_wf"), 1u);
 
     // 3. 持久化往返（shutdown 刷盘 -> initialize 重载）且不污染 getTotalStats()
     stats.shutdown();
     stats.initialize();
     EXPECT_EQ(stats.getMonthlyUsedFeatures("2026-12"),
-              (std::vector<std::string>{"use_cap", "use_fm_3p", "use_ocr"}));
+              (std::vector<std::string>{"use_cap", "use_draw", "use_fm_3p", "use_ocr", "use_wf"}));
     const auto totals = stats.getTotalStats();
     EXPECT_TRUE(totals.contains("totalKeystrokes"));
 
     // 4. MODULE_CATALOG v4 序列化与同月增量补报 (cu=1) 断言
     EXPECT_EQ(UpdateChecker::BuiltinModuleCatalogRev, 4);
     ModInsightSnapshot modV4{};
-    modV4.enabledModuleCodes = {"cap", "sch", "use_ocr", "use_cap", "use_fm_3p", "use_pq", "use_rec", "use_tr", "evil_code"};
+    modV4.enabledModuleCodes = {"cap", "sch", "use_ocr", "use_cap", "use_fm_3p", "use_pq", "use_rec", "use_tr", "use_draw", "use_wf", "evil_code"};
     modV4.ocrBackend = "winml_gpu";
     modV4.indexScale = "lt500k";
     modV4.catalogRev = UpdateChecker::BuiltinModuleCatalogRev;
     EXPECT_EQ(
         UpdateChecker::buildGatewayModRequest(modV4, true, false),
-        "/v1/mod?f=cap,sch,use_cap,use_fm_3p,use_ocr,use_pq,use_rec,use_tr&ocr=winml_gpu&idx=lt500k&c=4");
+        "/v1/mod?f=cap,sch,use_cap,use_draw,use_fm_3p,use_ocr,use_pq,use_rec,use_tr,use_wf&ocr=winml_gpu&idx=lt500k&c=4");
     EXPECT_EQ(
         UpdateChecker::buildGatewayModRequest(modV4, true, true),
-        "/v1/mod?f=cap,sch,use_cap,use_fm_3p,use_ocr,use_pq,use_rec,use_tr&ocr=winml_gpu&idx=lt500k&c=4&cu=1");
+        "/v1/mod?f=cap,sch,use_cap,use_draw,use_fm_3p,use_ocr,use_pq,use_rec,use_tr,use_wf&ocr=winml_gpu&idx=lt500k&c=4&cu=1");
 
     stats.clearFeatureUsage();
     EXPECT_TRUE(stats.getMonthlyUsedFeatures("2026-12").empty());

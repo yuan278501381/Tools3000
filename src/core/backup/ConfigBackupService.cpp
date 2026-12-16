@@ -57,6 +57,7 @@ constexpr const char* kCfgScopeClipboardMaxTotalImageMb = "/backup/scope/clipboa
 constexpr const char* kCfgScopeClipboardMaxItems = "/backup/scope/clipboardMaxItems";
 
 constexpr const char* kTodoDefaultListTasks = "tasks";
+constexpr size_t kMaxAuxJsonFileBytes = 8u * 1024u * 1024u;  // 单个附属 JSON 文件最大 8 MB 防 OOM
 
 std::string currentUtcIsoString() {
     SYSTEMTIME st{};
@@ -313,13 +314,13 @@ void applyTodoWalRecord(nlohmann::json& db, const nlohmann::json& rec) {
 bool looksLikeLegacyConfigJson(const nlohmann::json& obj) {
     if (!obj.is_object() || obj.empty()) return false;
     if (obj.contains("format") || obj.contains("payload")) return false;
-    static constexpr std::array<const char*, 27> kKnownConfigRoots = {
+    static constexpr std::array<const char*, 29> kKnownConfigRoots = {
         "general", "appearance", "hotkeys", "gesture", "gestures",
         "clipboard", "search", "screenshot", "capture", "ocr",
         "recording", "plugins", "windowKit", "actions", "actionFlows",
-        "textExpander", "keyboardRemapper", "remapper", "quickLook", "tray",
-        "spotlight", "keycast", "todo", "mouse", "window",
-        "shortcuts", "backup"
+        "workflows", "translate", "textExpander", "keyboardRemapper", "remapper",
+        "quickLook", "tray", "spotlight", "keycast", "todo",
+        "mouse", "window", "shortcuts", "backup"
     };
     for (const char* key : kKnownConfigRoots) {
         if (obj.contains(key)) {
@@ -327,6 +328,84 @@ bool looksLikeLegacyConfigJson(const nlohmann::json& obj) {
         }
     }
     return false;
+}
+
+int countWorkflowsInConfig(const nlohmann::json& cfgJson) noexcept {
+    if (!cfgJson.is_object() || !cfgJson.contains("workflows") || !cfgJson["workflows"].is_object()) {
+        return 0;
+    }
+    const auto& wf = cfgJson["workflows"];
+    if (wf.contains("items") && wf["items"].is_array()) {
+        return static_cast<int>(wf["items"].size());
+    }
+    return 0;
+}
+
+int countTextExpanderRulesPayload(const nlohmann::json& rulesJson) noexcept {
+    if (rulesJson.is_array()) {
+        return static_cast<int>(rulesJson.size());
+    }
+    if (rulesJson.is_object() && rulesJson.contains("rules") && rulesJson["rules"].is_array()) {
+        return static_cast<int>(rulesJson["rules"].size());
+    }
+    return 0;
+}
+
+int countTranslateListPayload(const nlohmann::json& doc) noexcept {
+    if (doc.is_array()) {
+        return static_cast<int>(doc.size());
+    }
+    if (!doc.is_object()) {
+        return 0;
+    }
+    for (const char* field : {"items", "history", "entries"}) {
+        if (doc.contains(field) && doc[field].is_array()) {
+            return static_cast<int>(doc[field].size());
+        }
+    }
+    return 0;
+}
+
+bool tryReadOptionalJsonFile(const std::filesystem::path& filePath, nlohmann::json& outJson) {
+    outJson = nullptr;
+    std::error_code ec;
+    if (filePath.empty() || !std::filesystem::is_regular_file(filePath, ec) || ec) {
+        return false;
+    }
+    const auto sz = std::filesystem::file_size(filePath, ec);
+    if (ec || sz == 0 || sz > kMaxAuxJsonFileBytes) {
+        return false;
+    }
+    std::ifstream ifs(filePath, std::ios::binary);
+    if (!ifs) {
+        return false;
+    }
+    nlohmann::json parsed = nlohmann::json::parse(ifs, nullptr, false);
+    if (parsed.is_discarded() || (!parsed.is_object() && !parsed.is_array())) {
+        return false;
+    }
+    outJson = std::move(parsed);
+    return true;
+}
+
+bool restoreAuxiliaryJsonFileAtomically(
+    const std::filesystem::path& targetFile,
+    const char* preRestorePrefix,
+    const nlohmann::json& payloadJson,
+    std::string* outPreRestorePath) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(targetFile, ec) && !ec) {
+        const std::filesystem::path preRestore =
+            targetFile.parent_path() /
+            WinUtils::utf8ToWstring(
+                std::string(preRestorePrefix) + currentLocalStampCompact() + ".json");
+        std::filesystem::copy_file(
+            targetFile, preRestore, std::filesystem::copy_options::overwrite_existing, ec);
+        if (!ec && outPreRestorePath) {
+            *outPreRestorePath = WinUtils::wstringToUtf8(preRestore.wstring());
+        }
+    }
+    return atomicWriteUtf8File(targetFile, payloadJson.dump(2));
 }
 
 ClipboardBackupCounts countClipboardPayload(const nlohmann::json& clipJson) {
@@ -540,6 +619,52 @@ bool applyExtractedPackage(
         appliedAny = true;
     }
 
+    // 1b. 随基础设置原子还原文本扩展器短语库与翻译历史/生词本（旧包缺省字段静默跳过，绝不覆盖现有文件）
+    if (scope.includeSettings && !dataDir.empty()) {
+        if (pkg.textExpanderRulesJson.is_object() || pkg.textExpanderRulesJson.is_array()) {
+            const std::filesystem::path teFile = dataDir / L"config" / L"text_expander_rules.json";
+            if (!restoreAuxiliaryJsonFileAtomically(
+                    teFile,
+                    kPreRestoreTextExpanderFilePrefix,
+                    pkg.textExpanderRulesJson,
+                    &res.preRestoreTextExpanderBackupPath)) {
+                res.errorCode = "write_text_expander_rules_failed";
+                res.message = "Failed to write restored text_expander_rules.json";
+                return false;
+            }
+            res.restoredTextExpanderRules = pkg.summary.textExpanderRuleCount;
+            appliedAny = true;
+        }
+        if (pkg.translateHistoryJson.is_object() || pkg.translateHistoryJson.is_array()) {
+            const std::filesystem::path trHistFile = dataDir / L"translate" / L"history.json";
+            if (!restoreAuxiliaryJsonFileAtomically(
+                    trHistFile,
+                    kPreRestoreTranslateHistoryFilePrefix,
+                    pkg.translateHistoryJson,
+                    &res.preRestoreTranslateHistoryBackupPath)) {
+                res.errorCode = "write_translate_history_failed";
+                res.message = "Failed to write restored translate/history.json";
+                return false;
+            }
+            res.restoredTranslateHistory = pkg.summary.translateHistoryCount;
+            appliedAny = true;
+        }
+        if (pkg.translateVocabJson.is_object() || pkg.translateVocabJson.is_array()) {
+            const std::filesystem::path trVocabFile = dataDir / L"translate" / L"vocab.json";
+            if (!restoreAuxiliaryJsonFileAtomically(
+                    trVocabFile,
+                    kPreRestoreTranslateVocabFilePrefix,
+                    pkg.translateVocabJson,
+                    nullptr)) {
+                res.errorCode = "write_translate_vocab_failed";
+                res.message = "Failed to write restored translate/vocab.json";
+                return false;
+            }
+            res.restoredTranslateVocab = pkg.summary.translateVocabCount;
+            appliedAny = true;
+        }
+    }
+
     // 2. 还原自定义 Lua 手势脚本
     if (scope.includeGestureScripts && pkg.customScriptsJson.is_object() &&
         !pkg.customScriptsJson.empty() && !dataDir.empty()) {
@@ -667,6 +792,28 @@ void ConfigBackupService::setTodoReloadCallback(TodoReloadCallback callback) {
 TodoReloadCallback ConfigBackupService::getTodoReloadCallback() const {
     std::lock_guard<std::mutex> lock(m_providerMutex);
     return m_todoReloadCallback;
+}
+
+void ConfigBackupService::setPostConfigSyncCallback(PostConfigSyncCallback callback) {
+    std::lock_guard<std::mutex> lock(m_providerMutex);
+    m_postConfigSyncCallback = std::move(callback);
+}
+
+PostConfigSyncCallback ConfigBackupService::getPostConfigSyncCallback() const {
+    std::lock_guard<std::mutex> lock(m_providerMutex);
+    return m_postConfigSyncCallback;
+}
+
+void ConfigBackupService::notifyPostConfigSync(const char* source) const {
+    PostConfigSyncCallback cb = getPostConfigSyncCallback();
+    if (!cb.onPostConfigSync) {
+        return;
+    }
+    try {
+        cb.onPostConfigSync(source ? source : "config_sync");
+    } catch (...) {
+        LOG_WARN("ConfigBackupService: onPostConfigSync callback threw an exception");
+    }
 }
 
 CloudBackupSettings ConfigBackupService::getSettings() const {
@@ -986,6 +1133,10 @@ nlohmann::json ConfigBackupService::buildSnapshotEnvelope(
 
     nlohmann::json payload = nlohmann::json::object();
     bool hasSettings = false;
+    int workflowCount = 0;
+    int textExpanderRuleCount = 0;
+    int translateHistoryCount = 0;
+    int translateVocabCount = 0;
     int gestureScriptCount = 0;
     bool hasTodo = false;
     int todoTaskCount = 0;
@@ -994,13 +1145,32 @@ nlohmann::json ConfigBackupService::buildSnapshotEnvelope(
     bool hasClipboard = false;
     ClipboardBackupCounts clipCounts{};
 
-    // 1. 基础设置（强制剥离 /backup 凭据子树与临时 /update 状态，严防凭据循环上传云端）
+    // 1. 基础设置（强制剥离 /backup 凭据子树与临时 /update 状态，严防凭据循环上传云端；并附带短语库与翻译历史/生词本）
     if (scope.includeSettings) {
         nlohmann::json sanitizedConfig = fullConfigJson.is_object() ? fullConfigJson : nlohmann::json::object();
         sanitizedConfig.erase("backup");
         sanitizedConfig.erase("update");
+        workflowCount = countWorkflowsInConfig(sanitizedConfig);
         payload["config"] = std::move(sanitizedConfig);
         hasSettings = true;
+
+        if (!dataDir.empty()) {
+            nlohmann::json teRulesJson;
+            if (tryReadOptionalJsonFile(dataDir / L"config" / L"text_expander_rules.json", teRulesJson)) {
+                textExpanderRuleCount = countTextExpanderRulesPayload(teRulesJson);
+                payload["textExpanderRules"] = std::move(teRulesJson);
+            }
+            nlohmann::json trHistJson;
+            if (tryReadOptionalJsonFile(dataDir / L"translate" / L"history.json", trHistJson)) {
+                translateHistoryCount = countTranslateListPayload(trHistJson);
+                payload["translateHistory"] = std::move(trHistJson);
+            }
+            nlohmann::json trVocabJson;
+            if (tryReadOptionalJsonFile(dataDir / L"translate" / L"vocab.json", trVocabJson)) {
+                translateVocabCount = countTranslateListPayload(trVocabJson);
+                payload["translateVocab"] = std::move(trVocabJson);
+            }
+        }
     }
 
     // 2. 自定义手势 Lua 脚本 (gestures/scripts/*.lua)
@@ -1080,6 +1250,10 @@ nlohmann::json ConfigBackupService::buildSnapshotEnvelope(
         {"scope", scopeToJson(scope)},
         {"summary", {
             {"hasSettings", hasSettings},
+            {"workflowCount", workflowCount},
+            {"textExpanderRuleCount", textExpanderRuleCount},
+            {"translateHistoryCount", translateHistoryCount},
+            {"translateVocabCount", translateVocabCount},
             {"gestureScriptCount", gestureScriptCount},
             {"hasTodo", hasTodo},
             {"todoTaskCount", todoTaskCount},
@@ -1181,6 +1355,22 @@ bool ConfigBackupService::verifyAndExtractPackage(
             outPackage.configJson = payload["config"];
             outPackage.configJson.erase("backup");
             sum.hasSettings = true;
+            sum.workflowCount = countWorkflowsInConfig(outPackage.configJson);
+        }
+        if (payload.contains("textExpanderRules") &&
+            (payload["textExpanderRules"].is_object() || payload["textExpanderRules"].is_array())) {
+            outPackage.textExpanderRulesJson = payload["textExpanderRules"];
+            sum.textExpanderRuleCount = countTextExpanderRulesPayload(outPackage.textExpanderRulesJson);
+        }
+        if (payload.contains("translateHistory") &&
+            (payload["translateHistory"].is_object() || payload["translateHistory"].is_array())) {
+            outPackage.translateHistoryJson = payload["translateHistory"];
+            sum.translateHistoryCount = countTranslateListPayload(outPackage.translateHistoryJson);
+        }
+        if (payload.contains("translateVocab") &&
+            (payload["translateVocab"].is_object() || payload["translateVocab"].is_array())) {
+            outPackage.translateVocabJson = payload["translateVocab"];
+            sum.translateVocabCount = countTranslateListPayload(outPackage.translateVocabJson);
         }
         if (payload.contains("customGestureScripts") && payload["customGestureScripts"].is_object()) {
             outPackage.customScriptsJson = payload["customGestureScripts"];
@@ -1246,6 +1436,7 @@ bool ConfigBackupService::verifyAndExtractPackage(
         sum.exportedAt = jsonStringField(plainDoc, "exportedAt");
         sum.machineName = jsonStringField(plainDoc, "machineName");
         sum.hasSettings = true;
+        sum.workflowCount = countWorkflowsInConfig(outPackage.configJson);
         sum.gestureScriptCount = static_cast<int>(outPackage.customScriptsJson.size());
         sum.scope.includeSettings = true;
         sum.scope.includeGestureScripts = sum.gestureScriptCount > 0;
@@ -1265,6 +1456,7 @@ bool ConfigBackupService::verifyAndExtractPackage(
         sum.encrypted = wasEncrypted;
         sum.requiresPassphrase = false;
         sum.hasSettings = true;
+        sum.workflowCount = countWorkflowsInConfig(outPackage.configJson);
         sum.gestureScriptCount = 0;
         sum.scope.includeSettings = true;
         sum.scope.includeGestureScripts = false;
@@ -1878,6 +2070,10 @@ nlohmann::json ConfigBackupService::summaryToJson(const BackupPackageSummary& su
         {"machineName", summary.machineName},
         {"scope", scopeToJson(summary.scope)},
         {"hasSettings", summary.hasSettings},
+        {"workflowCount", summary.workflowCount},
+        {"textExpanderRuleCount", summary.textExpanderRuleCount},
+        {"translateHistoryCount", summary.translateHistoryCount},
+        {"translateVocabCount", summary.translateVocabCount},
         {"gestureScriptCount", summary.gestureScriptCount},
         {"hasTodo", summary.hasTodo},
         {"todoTaskCount", summary.todoTaskCount},
@@ -1938,11 +2134,16 @@ nlohmann::json ConfigBackupService::resultToJson(const BackupOperationResult& r)
         {"snapshotName", r.snapshotName},
         {"preRestoreBackupPath", r.preRestoreBackupPath},
         {"preRestoreTodoBackupPath", r.preRestoreTodoBackupPath},
+        {"preRestoreTextExpanderBackupPath", r.preRestoreTextExpanderBackupPath},
+        {"preRestoreTranslateHistoryBackupPath", r.preRestoreTranslateHistoryBackupPath},
         {"bytesTransferred", r.bytesTransferred},
         {"prunedCount", r.prunedCount},
         {"restoredGestureScripts", r.restoredGestureScripts},
         {"restoredTodoTasks", r.restoredTodoTasks},
         {"restoredClipboardItems", r.restoredClipboardItems},
+        {"restoredTextExpanderRules", r.restoredTextExpanderRules},
+        {"restoredTranslateHistory", r.restoredTranslateHistory},
+        {"restoredTranslateVocab", r.restoredTranslateVocab},
         {"snapshots", std::move(list)},
     };
     if (r.hasSummary) {

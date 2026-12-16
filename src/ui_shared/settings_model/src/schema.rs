@@ -730,10 +730,15 @@ const OCR_TIER_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "mobile", label_key: "", fallback_zh: "轻量极速 (Mobile)", fallback_en: "Mobile Fast" },
     ChoiceOption { value: "server", label_key: "", fallback_zh: "服务端高精度 (Server)", fallback_en: "Server High-Accuracy" },
 ];
+const OCR_LINE_BREAK_MODE_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "preserve", label_key: "", fallback_zh: "保留原行换行", fallback_en: "Preserve Line Breaks" },
+    ChoiceOption { value: "smart_merge", label_key: "", fallback_zh: "智能段落合并", fallback_en: "Smart Paragraph Merge" },
+    ChoiceOption { value: "single_line", label_key: "", fallback_zh: "合并为单行", fallback_en: "Merge to Single Line" },
+];
 const CLIP_DENSITY_CHOICES: &[ChoiceOption] = &[
-    ChoiceOption { value: "comfortable", label_key: "", fallback_zh: "宽松", fallback_en: "Comfortable" },
-    ChoiceOption { value: "standard", label_key: "", fallback_zh: "标准", fallback_en: "Standard" },
-    ChoiceOption { value: "compact", label_key: "", fallback_zh: "紧凑", fallback_en: "Compact" },
+    ChoiceOption { value: "comfortable", label_key: "", fallback_zh: "宽松卡片", fallback_en: "Comfortable Cards" },
+    ChoiceOption { value: "standard", label_key: "", fallback_zh: "标准双行", fallback_en: "Standard Rows" },
+    ChoiceOption { value: "compact", label_key: "", fallback_zh: "紧凑单行", fallback_en: "Compact Single-Line" },
 ];
 const CLIP_POS_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "follow_mouse", label_key: "", fallback_zh: "跟随光标", fallback_en: "Follow Mouse" },
@@ -1199,6 +1204,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("ocr-inplace-style", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Advanced, "ocr", "inPlaceCanvasStyle", "ocr.updateSettings", "\"overlay\"", OCR_INPLACE_STYLE_CHOICES, "原位视图画布风格", "In-Place Canvas Style", "保留原图底色叠层或切换纯净白底清晰排版", "Overlay on original screenshot or clean canvas", "inPlaceCanvasStyle overlay clean")
         .with_dep("ocr-pres", DepCondition::NotEquals("silent_copy"), DepUnmetBehavior::Hide, "静默直写剪贴板模式不展示画布", "Silent copy mode does not display a canvas"),
     def_toggle!("ocr-copy", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Essential, "ocr", "copyResult", "ocr.updateSettings", "true", "识别完成后自动复制全文", "Auto-Copy OCR Result", "识别结果立刻写入系统剪贴板随时粘贴", "Automatically copy recognized text", "ocr copy result"),
+    def_choice!("ocr-line-break-mode", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Standard, "ocr", "lineBreakMode", "ocr.updateSettings", "\"preserve\"", OCR_LINE_BREAK_MODE_CHOICES, "OCR 默认换行处理", "Default OCR Line Breaks", "控制静默提取、自动复制及结果页复制时的换行处理：保留原行、智能合并同一段落断行，或全部合并为单行", "Controls line breaks on OCR copy: keep original lines, smartly merge wrapped paragraphs, or join into a single line", "ocr lineBreakMode paragraph merge single line huanhang duanluo"),
     def_toggle!("ocr-livetext", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Standard, "ocr", "liveTextOnPin", "ocr.updateSettings", "true", "贴图支持原位划词选字", "Live Text on Pins", "贴图后无需二次操作即可直接划选图片内文字", "Select text directly on pinned images", "liveText pin"),
     def_toggle!("ocr-vlm-enable", "ocr", "recognize", "多模态 AI 识图 (VLM)", "Multimodal Vision OCR (VLM)", SettingLevel::Standard, "translate", "vlmOcrEnabled", "translate.updateSettings", "false", "启用多模态大模型识图（公式 / 复杂表格 / 手写 / 竖排）", "Enable Multimodal VLM OCR (Formulas / Tables / Handwriting)", "0 安装包体积膨胀，直接复用已在「翻译」页配置好的 AI 端点与密钥，显著提升数学公式、复杂表格与手写体识别率", "Zero installer bloat; reuses your configured AI translation endpoint & key for LaTeX formulas, complex tables, handwriting & vertical text", "vlm ocr vision multimodal formula latex handwriting shitu gongshi"),
     def_text!("ocr-vlm-model", "ocr", "recognize", "多模态 AI 识图 (VLM)", "Multimodal Vision OCR (VLM)", SettingLevel::Standard, "translate", "vlmOcrModel", "translate.updateSettings", "\"\"", "VLM 多模态视觉模型名称", "VLM Vision Model Name", "留空自动复用当前 AI 翻译模型；也可单独指定支持视觉输入的模型（如 gpt-4o-mini / claude-sonnet-4-20250514 / gemini-2.5-flash）", "Leave empty to reuse the configured AI model, or specify a vision-capable model (e.g. gpt-4o-mini / claude-sonnet-4-20250514)", "vlmOcrModel vision model gpt-4o claude gemini")
@@ -1257,7 +1263,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("clip-preview-pane", "clipboard", "behavior", "粘贴与展示行为", "Paste & Display Behavior", SettingLevel::Standard, "clipboard", "showPreviewPane", "clipboard.updateSettings", "true", "显示右侧完整内容预览栏", "Show Preview Pane", "查看长代码片段、高清图片与文件元数据详情", "Display side preview pane for selected item", "showPreviewPane")
         .with_dep("clip-minimal", DepCondition::Falsy, DepUnmetBehavior::Disable, "极简单列紧凑模式会收起右侧预览栏", "Minimal single-column mode collapses the side preview pane"),
     def_toggle!("clip-minimal", "clipboard", "behavior", "粘贴与展示行为", "Paste & Display Behavior", SettingLevel::Advanced, "clipboard", "minimalMode", "clipboard.updateSettings", "false", "极简单列紧凑模式", "Minimal Single-Column Mode", "收起冗余装饰与预览区，适合小屏极速单手选贴", "Compact single-column list mode", "minimalMode"),
-    def_choice!("clip-density", "clipboard", "behavior", "粘贴与展示行为", "Paste & Display Behavior", SettingLevel::Standard, "clipboard", "listDensity", "clipboard.updateSettings", "\"comfortable\"", CLIP_DENSITY_CHOICES, "列表排版密度", "List Density", "紧凑模式同屏展示更多条目，宽松模式更易浏览", "Adjust row padding density", "listDensity"),
+    def_choice!("clip-density", "clipboard", "behavior", "粘贴与展示行为", "Paste & Display Behavior", SettingLevel::Standard, "clipboard", "listDensity", "clipboard.updateSettings", "\"comfortable\"", CLIP_DENSITY_CHOICES, "列表排版密度", "List Density", "宽松卡片（最多 3 行预览）、标准双行（2 行预览）或紧凑单行（同屏展示最多条数）", "Comfortable cards (up to 3 preview lines), standard rows (2 lines), or compact single-line (most items per screen)", "listDensity"),
 
     def_choice!("clip-pos-mode", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Standard, "clipboard", "windowPositionMode", "clipboard.updateSettings", "\"follow_mouse\"", CLIP_POS_CHOICES, "窗口弹出位置策略", "Window Placement Mode", "跟随光标弹出、记住上次拖拽位置或固定绝对坐标", "Where clipboard window appears", "windowPositionMode"),
     def_int!("clip-win-w", "clipboard", "behavior", "窗口定位与尺寸", "Window Placement & Size", SettingLevel::Advanced, "clipboard", "windowWidthDip", "clipboard.updateSettings", "760", 380, 2400, 20, "dp", "面板默认宽度", "Window Width", "按逻辑像素设定历史剪贴板弹窗宽度（380~2400）", "Clipboard window width in DIP", "windowWidthDip"),
@@ -1421,6 +1427,8 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         .with_dep("wm-altdrag-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用任意拖拽", "Enable Alt+Drag Window first"),
     def_toggle!("wm-altdrag-snap", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.altDrag.snapToZones", "windowManager.updateSettings", "true", "Alt 任意拖拽联动 SnapZones 磁吸", "Alt-Drag Snaps to Zones", "使用 Alt 拖移窗口时无缝衔接分屏热区吸附", "Snap windows to zones during Alt-Drag", "altDrag snapToZones")
         .with_dep("wm-altdrag-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用任意拖拽", "Enable Alt+Drag Window first"),
+    def_toggle!("wm-altdrag-edges", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.altDrag.snapToEdges", "windowManager.updateSettings", "true", "Alt 拖移与缩放吸附屏幕与相邻窗口边缘", "Snap to Screen & Window Edges", "按住 Alt 移动或右键缩放时，自动吸附工作区四边与其他可见窗口可视边缘", "Automatically snap to monitor work-area edges and adjacent visible window edges when Alt-dragging or resizing", "altDrag snapToEdges magnetic edge xifu bianyuan")
+        .with_dep("wm-altdrag-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用任意拖拽", "Enable Alt+Drag Window first"),
     def_toggle!("wm-focus-en", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.features.focusBorder", "windowManager.updateSettings", "false", "启用当前活动窗口焦点高亮边框", "Enable Active Focus Border", "多屏办公时一眼锁定键盘焦点所在窗口", "Highlight active window border", "focusBorder"),
     def_int!("wm-focus-thick", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.focusBorder.thickness", "windowManager.updateSettings", "2", 1, 10, 1, "px", "焦点边框线宽", "Focus Border Thickness", "调整当前活动窗口高亮边框的像素粗细（1~10 px）", "Active focus border width", "focusBorder thickness")
         .with_dep("wm-focus-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用焦点高亮边框", "Enable Focus Highlight Border first"),
@@ -1534,6 +1542,8 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // 15. 聚光灯与鼠标特效 (spotlight) — 形态/动效/波纹/轨迹总开关与样式网格由顶部可视化工作台呈现，总启停收归「功能模块」
     // ═══════════════════════════════════════════════════════════════════════════
     def_hotkey!("spot-hk-trigger", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Essential, "Toggle Spotlight", "聚光灯 / 电影放大触发快捷键", "Toggle Spotlight Shortcut", "支持录制双击修饰键（默认 Double+Ctrl）或任意自定义组合键", "Shortcut to toggle spotlight or cinema zoom", "triggerHotkey Toggle Spotlight"),
+    def_hotkey!("spot-hk-annotator", "spotlight", "", "屏幕实时画图与标注", "Screen Drawing & Live Annotation", SettingLevel::Essential, "Toggle Screen Annotator", "屏幕实时画图 / 标注触发快捷键", "Toggle Screen Drawing Shortcut", "一键在当前桌面开启或退出实时标注画板（默认 Ctrl+Alt+D）", "Start or toggle real-time on-screen drawing overlay (default Ctrl+Alt+D)", "Toggle Screen Annotator draw annotate whiteboard"),
+    def_float!("spot-annotator-hl-opacity", "spotlight", "", "屏幕实时画图与标注", "Screen Drawing & Live Annotation", SettingLevel::Standard, "screenAnnotator", "highlighterOpacity", "screenAnnotator.updateSettings", "0.36", 15, 75, 5, "%", "荧光笔不透明度", "Highlighter Opacity", "控制屏幕标注荧光笔的半透明叠色浓度（15%~75%，默认 36%）", "Control semi-transparent tint intensity of the screen highlighter (15%-75%, default 36%)", "highlighterOpacity screen annotator draw"),
     def_color!("spot-color", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "spotlightColor", "spotlight.updateSettings", "\"auto\"", "聚光灯光环颜色", "Spotlight Ring Color", "设为 auto 自动跟随系统/应用主题强调色", "Spotlight ring accent color or auto", "spotlightColor"),
     def_int!("spot-size", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "spotlightSize", "spotlight.updateSettings", "300", 80, 600, 20, "px", "聚光灯圆环直径", "Spotlight Diameter", "控制高亮可视圆圈大小（80~600 px）", "Diameter of spotlight circle", "spotlightSize"),
     def_int!("spot-anim-ms", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "animationDurationMs", "spotlight.updateSettings", "1000", 200, 3000, 100, "ms", "聚光灯聚焦动画时长", "Animation Duration", "控制聚光灯呼出与聚焦过渡时长", "Spotlight transition duration in ms", "animationDurationMs"),
@@ -2214,6 +2224,7 @@ mod tests {
             "picasaViewer.updateSettings",
             "keycast.updateSettings",
             "spotlight.updateSettings",
+            "screenAnnotator.updateSettings",
             "remote.updateSettings",
             "hotkey.rebind",
         ]
@@ -2703,6 +2714,26 @@ mod tests {
         assert_eq!(clip_promote.field_path, "promoteOnPaste");
         assert_eq!(clip_promote.rpc_method, "clipboard.updateSettings");
         assert_eq!(default_value(clip_promote), json!(false));
+
+        // #259 OCR 默认换行处理 + PR #238 Alt 边缘吸附 + #217 屏幕实时画图热键/荧光笔不透明度
+        let ocr_lb = find_setting_by_id("ocr-line-break-mode").expect("ocr-line-break-mode must exist");
+        assert_eq!(ocr_lb.domain, "ocr");
+        assert_eq!(ocr_lb.field_path, "lineBreakMode");
+        assert_eq!(default_value(ocr_lb), json!("preserve"));
+        assert_eq!(ocr_lb.choices.len(), 3);
+
+        let wm_edges = find_setting_by_id("wm-altdrag-edges").expect("wm-altdrag-edges must exist");
+        assert_eq!(wm_edges.field_path, "settings.altDrag.snapToEdges");
+        assert_eq!(default_value(wm_edges), json!(true));
+
+        assert_eq!(
+            find_setting_by_id("spot-hk-annotator").unwrap().hotkey_or_action,
+            "Toggle Screen Annotator"
+        );
+        let hl_opa = find_setting_by_id("spot-annotator-hl-opacity").expect("spot-annotator-hl-opacity must exist");
+        assert_eq!(hl_opa.domain, "screenAnnotator");
+        assert_eq!(hl_opa.field_path, "highlighterOpacity");
+        assert_eq!(default_value(hl_opa), json!(0.36));
 
         let ocr_pres = find_setting_by_id("ocr-pres").expect("ocr-pres must exist");
         assert!(ocr_pres.desc_fallback_zh.contains("Shift"));

@@ -158,11 +158,14 @@ public:
     uint32_t setItemsGroup(const std::vector<uint64_t>& ids, const std::string& groupId);
 
     /// 将历史条目写回系统剪贴板，并可选向 targetHwnd 无感发送 Ctrl+V 粘贴（非纯文本模式原样保留 HTML/RTF 富文本）
-    bool activateItem(uint64_t id, bool plainTextOnly, bool autoPaste, HWND targetHwnd = nullptr);
+    /// @param recoveredFromFocusLoss true 表示本剪贴板窗口刚持有前台焦点并切回目标，需为浏览器/Electron 等多进程应用留出回稳缓冲
+    bool activateItem(uint64_t id, bool plainTextOnly, bool autoPaste,
+                      HWND targetHwnd = nullptr, bool recoveredFromFocusLoss = false);
 
     /// 按选定顺序合并多条文本记录写回系统剪贴板并可选无感贴出
     bool activateItemsBatch(const std::vector<uint64_t>& ids, const std::string& separator,
-                            bool autoPaste, HWND targetHwnd = nullptr);
+                            bool autoPaste, HWND targetHwnd = nullptr,
+                            bool recoveredFromFocusLoss = false);
 
     // ── 粘贴队列（顺序接力粘贴 / Paste Queue）统一引擎接口 ──
     static constexpr ULONG_PTR kInternalKeyboardInjectedTag = 0x54334B42u; ///< "T3KB" 通用内部合成按键防自回环签名
@@ -259,6 +262,20 @@ public:
     static HWND findFallbackTargetWindowBelow(HWND selfHwnd) noexcept;
     static bool isTargetForegroundActive(HWND targetHwnd) noexcept;
 
+    /// Issue #153：根据目标进程家族与是否同进程分流失焦切回后的焦点回稳缓冲毫秒数
+    static DWORD resolvePostFocusSettleDelayMs(std::string_view targetExe, bool sameProcess) noexcept;
+
+    /// Issue #153：构造软释放残留修饰键 + Ctrl+V 的 SendInput 键序；
+    /// 软释放 VK_MENU 前强制前置 0xFC (VK_NONAME) Down+Up 中和脉冲，杜绝激活 Chrome/Edge 菜单栏并吞掉 Ctrl+V
+    static std::vector<INPUT> buildCtrlVPasteInputs(
+        bool releaseAlt,
+        bool releaseShift,
+        bool releaseLWin,
+        bool releaseRWin);
+
+    /// Discussion #226：生成批量粘贴 promoteOnPaste 置顶时的逆序 touch 列表，使浮顶后严格保持原相对顺序
+    static std::vector<uint64_t> buildBatchPromoteTouchOrder(const std::vector<uint64_t>& includedIds);
+
     /// 剪贴板监听采集决策（单一事实源：在不触发源进程延迟渲染副作用的前提下精准分流）
     enum class ClipboardCaptureDecision {
         CaptureImage,        ///< 采集图片（PNG / CF_DIB / CF_DIBV5）
@@ -349,7 +366,7 @@ private:
     bool writeFilesToSystemClipboard(const std::vector<std::wstring>& files);
     bool writePngImageToSystemClipboard(const std::filesystem::path& pngPath);
     std::filesystem::path resolveSafeBlobFile(const std::string& relName) const;
-    void sendCtrlVPasteAsync(HWND targetHwnd);
+    void sendCtrlVPasteAsync(HWND targetHwnd, bool recoveredFromFocusLoss = false);
     bool writeQueueItemToSystemClipboard(const PasteQueueItem& item, bool plainTextOnly);
     bool sendSynthesizedComboToTarget(HWND targetHwnd, WORD keyVk, bool withCtrl, bool suppressAltMenu);
     void ensureQueueDeliveryWorkerLocked();

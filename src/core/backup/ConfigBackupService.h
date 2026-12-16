@@ -45,6 +45,11 @@ struct TodoReloadCallback {
     std::function<void()> onTodoRestored;
 };
 
+/// 依赖倒置 (DIP) 配置恢复/导入/重置后的宿主热重载回调（同步动作流/超级面板热键与文本扩展器规则）
+struct PostConfigSyncCallback {
+    std::function<void(const char* source)> onPostConfigSync;
+};
+
 class TOOLS3000CORE_API ConfigBackupService final {
 public:
     static ConfigBackupService& instance();
@@ -58,6 +63,10 @@ public:
     ClipboardBackupProvider getClipboardBackupProvider() const;
     void setTodoReloadCallback(TodoReloadCallback callback);
     TodoReloadCallback getTodoReloadCallback() const;
+    void setPostConfigSyncCallback(PostConfigSyncCallback callback);
+    PostConfigSyncCallback getPostConfigSyncCallback() const;
+    /// 在 syncRuntimeSettingsFromConfig 收尾阶段触发已注册的宿主热重载回调（线程安全、异常隔离）
+    void notifyPostConfigSync(const char* source) const;
 
     CloudBackupSettings getSettings() const;
     bool saveSettings(const CloudBackupSettings& next, const CloudBackupSecretUpdates& secrets);
@@ -200,6 +209,7 @@ private:
     mutable std::mutex m_providerMutex;
     ClipboardBackupProvider m_clipboardProvider;
     TodoReloadCallback m_todoReloadCallback;
+    PostConfigSyncCallback m_postConfigSyncCallback;
 };
 
 }  // namespace tools3000::core::backup

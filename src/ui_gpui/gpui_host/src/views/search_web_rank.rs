@@ -935,10 +935,11 @@ impl SearchAppView {
                 .gap(px(7.0))
                 .rounded(px(R_CONTROL + 2.0))
                 .items_center()
-                .bg(pal.surface_bg)
+                .bg(pal.popover_bg)
                 .border_1()
                 .border_color(pal.accent_border)
                 .shadow(floating_shadows(pal.dark))
+                .occlude()
                 .child(lucide_svg("grip-vertical", 12.5).text_color(pal.accent_text))
                 .child(
                     div()

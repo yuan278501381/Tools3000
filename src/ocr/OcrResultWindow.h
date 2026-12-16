@@ -278,6 +278,7 @@ public:
     // 段落智能合并、双击选词与微调编辑接口
     void setMergeParagraphs(bool enabled);
     bool isMergeParagraphsEnabled() const noexcept { return m_mergeParagraphs; }
+    const std::string& defaultLineBreakMode() const noexcept { return m_defaultLineBreakMode; }
     std::string selectAndCopyWordAt(TextPosition pos);
     void insertTextAtCaret(const std::wstring& text);
     void deleteBackwardAtCaret();
@@ -385,6 +386,9 @@ private:
     void setTransientNotice(std::wstring notice, uint64_t durationMs = 2200ULL);
     void rebuildTextLayout();
     void syncFullTextFromLines();
+    void applyDefaultLineBreakMode(bool isLoadingOrPlaceholder, bool clearUndoStack = true);
+    std::wstring formatMergedWideText(const std::wstring& rawWide) const;
+    std::string formatActiveMergedModeForSelection(const std::string& rawUtf8) const;
     void pushEditUndo();
     bool undoEdit();
     bool deleteSelectionInternal();
@@ -424,6 +428,7 @@ private:
     std::vector<LineItem> m_lines;
     bool m_mergeParagraphs = false;
     bool m_editedSinceModeSwitch = false;
+    std::string m_defaultLineBreakMode = OcrEngine::kLineBreakModePreserve;
 
     // 独立原位工作台状态
     OcrViewMode m_viewMode = OcrViewMode::InPlace;

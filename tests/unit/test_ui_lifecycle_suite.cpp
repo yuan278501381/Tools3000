@@ -12,6 +12,8 @@
 #include "ui/PasteQueueOverlay.h"
 #include "ui/CinemaZoomEngine.h"
 #include "ui/SpotlightOverlay.h"
+#include "ui/ScreenAnnotatorTypes.h"
+#include "ui/ScreenAnnotatorOverlay.h"
 #include "ui/QuickLookNavigation.h"
 #include "ui/QuickLookLayout.h"
 #include "ui/QuickLookPreviewHost.h"
@@ -74,6 +76,7 @@
 
 #include "test_uia_helpers.h"
 #include "test_ui_lifecycle.inc"
+#include "test_screen_annotator.inc"
 
 TEST(UiThreadJoinTest, PumpsCrossThreadSentMessagesDuringShutdown) {
     HWND window = CreateWindowExW(

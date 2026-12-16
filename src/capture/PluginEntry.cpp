@@ -1045,11 +1045,13 @@ static void startMemoryOcrTask(
             if (fullText.empty() && !page.qrCodes.empty()) {
                 for (const auto& q : page.qrCodes) fullText += q.text + "\r\n";
             }
+            const auto& ocrCfg = tools3000::core::ConfigManager::instance();
             const bool copy = shouldCopyOcrResultToClipboard(
                 presentation,
-                tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true));
+                ocrCfg.get<bool>("/ocr/copyResult", true));
             if (!fullText.empty() && copy) {
-                tools3000::core::WinUtils::copyToClipboard(fullText);
+                tools3000::core::WinUtils::copyToClipboard(
+                    formatOcrTextForClipboard(fullText, ocrCfg));
             }
 
             if (useWorkbench) {
@@ -1190,9 +1192,13 @@ static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& re
                 tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                     tools3000::core::trWCstrFor(zh, L"未识别到文字", L"No text recognized")});
             } else {
-                const bool copy = tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true);
-                const bool showResult = tools3000::core::ConfigManager::instance().get<bool>("/ocr/showResultWindow", true);
-                if (copy) tools3000::core::WinUtils::copyToClipboard(text);
+                const auto& ocrCfg = tools3000::core::ConfigManager::instance();
+                const bool copy = ocrCfg.get<bool>("/ocr/copyResult", true);
+                const bool showResult = ocrCfg.get<bool>("/ocr/showResultWindow", true);
+                if (copy) {
+                    tools3000::core::WinUtils::copyToClipboard(
+                        formatOcrTextForClipboard(text, ocrCfg));
+                }
                 if (showResult) {
                     tools3000::core::MainThreadDispatcher::instance().post(
                         [text = std::move(text), resultBadge, resultDetail]() {
@@ -2548,6 +2554,7 @@ public:
                 {"liveTextOnPin", config.get<bool>("/ocr/liveTextOnPin", true)},
                 {"pinLiveTextOnCapture", pres == OcrCapturePresentation::Pin},
                 {"capturePresentation", ocrCapturePresentationToString(pres)},
+                {"lineBreakMode", loadOcrLineBreakMode(config)},
                 {"resultViewMode", config.get<std::string>("/ocr/resultViewMode", "inplace")},
                 {"inPlaceCanvasStyle", config.get<std::string>("/ocr/inPlaceCanvasStyle", "overlay")},
                 {"customVlmEnabled", vlmOwn.enabled},
@@ -2637,6 +2644,13 @@ public:
                     normalized["capturePresentation"] = p;
                     normalized["pinLiveTextOnCapture"] = (p == "pin");
                     normalized["showResultWindow"] = (p != "silent_copy");
+                } else if (key == "lineBreakMode") {
+                    if (!value.is_string())
+                        return {{"success", false}, {"error", "invalid OCR lineBreakMode"}};
+                    const std::string lbm = value.get<std::string>();
+                    if (!tools3000::ocr::OcrEngine::isValidLineBreakMode(lbm))
+                        return {{"success", false}, {"error", "unsupported OCR lineBreakMode: " + lbm}};
+                    normalized["lineBreakMode"] = lbm;
                 } else if (key == "resultViewMode") {
                     if (!value.is_string())
                         return {{"success", false}, {"error", "invalid OCR resultViewMode"}};
@@ -3713,12 +3727,18 @@ public:
                 text += r.text;
                 prevLine = &r;
             }
-            bool copy = params.value("copyToClipboard", tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true));
-            if (copy && !text.empty()) tools3000::core::WinUtils::copyToClipboard(text);
+            const auto& ocrCfg = tools3000::core::ConfigManager::instance();
+            bool copy = params.value("copyToClipboard", ocrCfg.get<bool>("/ocr/copyResult", true));
+            const std::string lineBreakMode = (params.contains("lineBreakMode") && params["lineBreakMode"].is_string())
+                ? tools3000::ocr::OcrEngine::normalizeLineBreakMode(params["lineBreakMode"].get<std::string>())
+                : loadOcrLineBreakMode(ocrCfg);
+            const std::string formattedText =
+                tools3000::ocr::OcrEngine::formatTextForLineBreakModeUtf8(text, lineBreakMode);
+            if (copy && !formattedText.empty()) tools3000::core::WinUtils::copyToClipboard(formattedText);
             return {
                 {"success", true},
-                {"text", text},
-                {"copied", copy && !text.empty()},
+                {"text", formattedText},
+                {"copied", copy && !formattedText.empty()},
                 {"activeEngine", page.activeEngine},
                 {"usedCustomVlm", page.usedCustomVlm},
                 {"customVlmAttempted", page.customVlmAttempted},
@@ -3905,9 +3925,11 @@ public:
                                     fullText += q.text;
                                 }
                             }
-                            const bool copy = tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true);
+                            const auto& ocrCfg = tools3000::core::ConfigManager::instance();
+                            const bool copy = ocrCfg.get<bool>("/ocr/copyResult", true);
                             if (!fullText.empty() && copy) {
-                                tools3000::core::WinUtils::copyToClipboard(fullText);
+                                tools3000::core::WinUtils::copyToClipboard(
+                                    formatOcrTextForClipboard(fullText, ocrCfg));
                             }
                             const bool zhNow = isEffectiveUiChinese();
                             std::wstring badge;

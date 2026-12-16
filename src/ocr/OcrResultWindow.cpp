@@ -697,13 +697,49 @@ bool OcrResultWindow::deleteSelectionInternal() {
     return true;
 }
 
+std::wstring OcrResultWindow::formatMergedWideText(const std::wstring& rawWide) const {
+    const std::string_view effectiveMode =
+        (m_defaultLineBreakMode == OcrEngine::kLineBreakModeSingleLine)
+            ? std::string_view(OcrEngine::kLineBreakModeSingleLine)
+            : std::string_view(OcrEngine::kLineBreakModeSmartMerge);
+    return OcrEngine::formatTextForLineBreakMode(rawWide, effectiveMode);
+}
+
+std::string OcrResultWindow::formatActiveMergedModeForSelection(const std::string& rawUtf8) const {
+    if (!m_mergeParagraphs || rawUtf8.empty() || rawUtf8.find('\n') == std::string::npos) {
+        return rawUtf8;
+    }
+    const std::string_view effectiveMode =
+        (m_defaultLineBreakMode == OcrEngine::kLineBreakModeSingleLine)
+            ? std::string_view(OcrEngine::kLineBreakModeSingleLine)
+            : std::string_view(OcrEngine::kLineBreakModeSmartMerge);
+    return OcrEngine::formatTextForLineBreakModeUtf8(rawUtf8, effectiveMode);
+}
+
+void OcrResultWindow::applyDefaultLineBreakMode(bool isLoadingOrPlaceholder, bool clearUndoStack) {
+    m_defaultLineBreakMode = OcrEngine::loadConfiguredLineBreakMode();
+    m_editedSinceModeSwitch = false;
+    if (clearUndoStack) {
+        m_editUndoStack.clear();
+    }
+    if (isLoadingOrPlaceholder || m_defaultLineBreakMode == OcrEngine::kLineBreakModePreserve) {
+        m_mergeParagraphs = false;
+        m_text = m_rawUnmergedText;
+        m_wideText = m_rawUnmergedWide;
+    } else {
+        m_mergeParagraphs = true;
+        m_wideText = formatMergedWideText(m_rawUnmergedWide);
+        m_text = tools3000::core::WinUtils::wstringToUtf8(m_wideText);
+    }
+}
+
 void OcrResultWindow::setMergeParagraphs(bool enabled) {
     if (m_mergeParagraphs == enabled) return;
     m_mergeParagraphs = enabled;
     m_editedSinceModeSwitch = false;
     m_editUndoStack.clear();
     if (m_mergeParagraphs) {
-        m_wideText = OcrEngine::smartMergeParagraphs(m_rawUnmergedWide);
+        m_wideText = formatMergedWideText(m_rawUnmergedWide);
         m_text = tools3000::core::WinUtils::wstringToUtf8(m_wideText);
     } else {
         m_wideText = m_rawUnmergedWide;
@@ -980,7 +1016,7 @@ void OcrResultWindow::copySelectionOrAll() {
     }
     const bool hasCanvasSel = hasCanvasCharSelection() || !m_selectedCanvasLines.empty();
     if (effectiveViewMode() == OcrViewMode::InPlace && hasCanvasSel) {
-        const std::string selUtf8 = selectedInPlaceTextUtf8();
+        const std::string selUtf8 = formatActiveMergedModeForSelection(selectedInPlaceTextUtf8());
         if (!selUtf8.empty()) {
             m_copySucceeded = tools3000::core::WinUtils::copyToClipboard(selUtf8);
             m_copiedLineIndex = -1;
@@ -1005,7 +1041,7 @@ void OcrResultWindow::copySelectionOrAll() {
         return;
     }
     if (effectiveViewMode() == OcrViewMode::Split && hasCanvasSel) {
-        const std::string selUtf8 = selectedInPlaceTextUtf8();
+        const std::string selUtf8 = formatActiveMergedModeForSelection(selectedInPlaceTextUtf8());
         if (!selUtf8.empty()) {
             m_copySucceeded = tools3000::core::WinUtils::copyToClipboard(selUtf8);
             m_copiedLineIndex = -1;
@@ -1234,11 +1270,7 @@ void OcrResultWindow::showResult(const std::string& text, const RECT* anchorRect
         KillTimer(m_hwnd, LoadingAnimTimerId);
         m_loadingStartTick = 0;
     }
-    m_mergeParagraphs = false;
-    m_editedSinceModeSwitch = false;
-    m_editUndoStack.clear();
-    m_text = m_rawUnmergedText;
-    m_wideText = m_rawUnmergedWide;
+    applyDefaultLineBreakMode(m_isLoadingState);
     m_scrollY = 0.0f;
     m_maxScroll = 0.0f;
     m_totalContentHeight = 0.0f;
@@ -1981,7 +2013,10 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
                     m_brushAccent.Get(), 1.6f * scale);
                 labelLeft += 14.0f * scale;
             }
-            const std::wstring mergeLabel = chinese ? L"合并段落" : L"Merge Lines";
+            const bool isSingleLineMode = (m_defaultLineBreakMode == OcrEngine::kLineBreakModeSingleLine);
+            const std::wstring mergeLabel = isSingleLineMode
+                ? (chinese ? L"单行合并" : L"Single Line")
+                : (chinese ? L"合并段落" : L"Merge Lines");
             ID2D1SolidColorBrush* mergeFg = m_mergeParagraphs
                 ? (m_isDarkTheme ? m_brushText.Get() : m_brushAccent.Get())
                 : (m_hoverMerge ? m_brushText.Get() : m_brushMuted.Get());

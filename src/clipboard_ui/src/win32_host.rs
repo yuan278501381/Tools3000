@@ -41,21 +41,21 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DestroyIcon, GetClientRect, GetCursor, GetCursorPos, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, LoadCursorW,
-    PostMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWL_EXSTYLE, GWL_STYLE, HCURSOR, HICON, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO,
-    IDC_SIZEALL, MA_NOACTIVATE, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS, SC_CONTEXTHELP,
-    SC_KEYMENU, SC_MOVE, SIZE_MINIMIZED, SM_CXCURSOR, SM_REMOTESESSION, SM_SWAPBUTTON,
-    STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_MAXIMIZE, SW_RESTORE, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_CLOSE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOVING, WM_NCACTIVATE,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_SETCURSOR, WM_SIZE, WM_STYLECHANGING,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE,
-    WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE,
-    WS_SYSMENU,
+    AllowSetForegroundWindow, CreateIconIndirect, DestroyIcon, GetClientRect, GetCursor,
+    GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, LoadCursorW, PostMessageW, SetCursor,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, ASFW_ANY, GWL_EXSTYLE,
+    GWL_STYLE, HCURSOR, HICON, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IDC_SIZEALL,
+    MA_NOACTIVATE, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SC_MOVE,
+    SIZE_MINIMIZED, SM_CXCURSOR, SM_REMOTESESSION, SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED,
+    WM_DWMCOMPOSITIONCHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+    WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOVING, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCPAINT, WM_SETCURSOR, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_BORDER,
+    WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_SYSMENU,
 };
 
 const CLIP_SUBCLASS_ID: usize = 0x5433_434C; // "T3CL"
@@ -96,6 +96,7 @@ static ESCAPE_HANDLED_BY_SLINT: AtomicBool = AtomicBool::new(false);
 static ESCAPE_FALLBACK_POSTED: AtomicBool = AtomicBool::new(false);
 static GROUP_NAV_SEQ: AtomicU64 = AtomicU64::new(0);
 static GROUP_NAV_HANDLED_SEQ: AtomicU64 = AtomicU64::new(0);
+static CLIP_SUPPRESS_DEACTIVATE_NOTIFY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreateWindowHints {
@@ -304,7 +305,28 @@ pub fn cleanup_thread_local_resources() {
     PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
     ESCAPE_HANDLED_BY_SLINT.store(false, Ordering::Release);
     ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
+    CLIP_SUPPRESS_DEACTIVATE_NOTIFY.store(false, Ordering::Release);
     mark_group_nav_handled_by_slint();
+}
+
+/// RAII 守卫：在主动本地隐藏（粘贴归焦 / Esc / 关闭按钮 / 宿主 hide）期间抑制 WM_ACTIVATE(WA_INACTIVE)
+/// 向 C++ 宿主发送多余的 windowDeactivated，彻底消除其抢在 pasteItem 之前触发提前 hide() 与
+/// 覆写 m_previousForegroundHwnd / 清空 m_focusActivated 的竞态，同时保留本地焦点/IME/拖拽复位。
+pub struct ScopedLocalHideGuard {
+    prev: bool,
+}
+
+impl ScopedLocalHideGuard {
+    pub fn enter() -> Self {
+        let prev = CLIP_SUPPRESS_DEACTIVATE_NOTIFY.swap(true, Ordering::AcqRel);
+        Self { prev }
+    }
+}
+
+impl Drop for ScopedLocalHideGuard {
+    fn drop(&mut self) {
+        CLIP_SUPPRESS_DEACTIVATE_NOTIFY.store(self.prev, Ordering::Release);
+    }
 }
 
 #[inline]
@@ -352,6 +374,14 @@ pub(crate) fn should_force_closed_grab_cursor(
 #[inline]
 pub(crate) fn should_emit_window_activated(active: bool, no_activate_mode: bool) -> bool {
     active && !no_activate_mode
+}
+
+/// 判定 Win32 WM_ACTIVATE(WA_INACTIVE) 是否应向 C++ 宿主上报 windowDeactivated：
+/// 主动本地隐藏（如获焦态按 Enter 粘贴）期间由 ScopedLocalHideGuard 置位抑制，
+/// 避免伪 windowDeactivated 抢跑在 pasteItem 之前把宿主状态清零。
+#[inline]
+pub(crate) fn should_emit_window_deactivated(active: bool, suppress_local_hide: bool) -> bool {
+    !active && !suppress_local_hide
 }
 
 /// 立即同步无焦点原子状态标记（供 FFI 跨线程入口提前消解 setNoActivate 与 SetForegroundWindow 之间的竞态）
@@ -609,6 +639,39 @@ pub fn is_window_visible(hwnd: HWND) -> bool {
         return false;
     }
     unsafe { IsWindow(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() }
+}
+
+pub fn is_hwnd_foreground(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    unsafe { IsWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd }
+}
+
+/// 若本窗当前持有 Win32 系统前台焦点，立即调用 AllowSetForegroundWindow(ASFW_ANY) 解除前景锁，
+/// 保障紧随其后的目标窗口恢复（含跨进程 Chrome/Edge）不被 Windows 拒绝切焦。
+pub fn allow_foreground_handoff_if_active(hwnd: HWND) -> bool {
+    let was_fg = is_hwnd_foreground(hwnd);
+    if was_fg {
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+    }
+    was_fg
+}
+
+/// 0.1ms 极速隐藏并释放 Win32 前台权（专供粘贴快路径在 emit_host_action 之前调用）：
+/// 不触发 winit 内部的 SetWindowPos(SWP_FRAMECHANGED) / 样式重构，将窗体瞬间撤下并归还前台给目标窗，
+/// 返回调用前本窗是否真实处于前台获焦态。
+pub fn hide_hwnd_fast_release_foreground(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return false;
+    }
+    let was_fg = allow_foreground_handoff_if_active(hwnd);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    was_fg
 }
 
 pub fn is_ime_composing() -> bool {
@@ -1573,11 +1636,16 @@ unsafe fn clip_subclass_proc_inner(
                 if CLIP_IME_COMPOSING.swap(false, Ordering::AcqRel) {
                     emit_local_state(LocalWin32Event::ImeChanged(false));
                 }
-                let payload = format!(
-                    r#"{{"action":"windowDeactivated","showEpoch":{}}}"#,
-                    current_show_epoch()
-                );
-                emit_host_event(&payload);
+                if should_emit_window_deactivated(
+                    false,
+                    CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire),
+                ) {
+                    let payload = format!(
+                        r#"{{"action":"windowDeactivated","showEpoch":{}}}"#,
+                        current_show_epoch()
+                    );
+                    emit_host_event(&payload);
+                }
             }
         }
         WM_ENTERSIZEMOVE => {
@@ -2079,5 +2147,39 @@ mod tests {
         assert!(slint_src.contains("Key.Tab") && slint_src.contains("Key.Backtab"));
         assert!(slint_src.contains("group-bar-wheel-scroll"));
         assert!(slint_src.contains("out property <bool> search-input-focused: search-input.has-focus;"));
+    }
+
+    #[test]
+    fn scoped_local_hide_guard_suppresses_spurious_window_deactivated_and_restores_nested_state() {
+        // 常规用户切走焦点（未处于主动本地隐藏期）必须正常上报 windowDeactivated
+        assert!(should_emit_window_deactivated(false, false));
+        assert!(!should_emit_window_deactivated(true, false));
+        // 主动本地隐藏（如获焦态 Enter 粘贴）必须抑制伪 windowDeactivated 抢跑
+        assert!(!should_emit_window_deactivated(false, true));
+        assert!(!should_emit_window_deactivated(true, true));
+
+        // 校验 RAII 嵌套进入与退出确定性还原原值，绝不永久泄漏抑制态
+        CLIP_SUPPRESS_DEACTIVATE_NOTIFY.store(false, Ordering::Release);
+        assert!(!CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire));
+        {
+            let _outer = ScopedLocalHideGuard::enter();
+            assert!(CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire));
+            assert!(!should_emit_window_deactivated(
+                false,
+                CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire)
+            ));
+            {
+                let _inner = ScopedLocalHideGuard::enter();
+                assert!(CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire));
+            }
+            // 内层退出后仍由外层保持抑制
+            assert!(CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire));
+        }
+        // 外层退出后完全恢复 false
+        assert!(!CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire));
+        assert!(should_emit_window_deactivated(
+            false,
+            CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire)
+        ));
     }
 }

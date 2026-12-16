@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -3946,6 +3947,30 @@ std::string OcrEngine::orderTextBlocksWithXYCut(
     return combined;
 }
 
+namespace {
+
+std::wstring_view trimOcrLineSegment(std::wstring_view s) noexcept {
+    size_t a = 0;
+    while (a < s.size() && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r')) ++a;
+    size_t b = s.size();
+    while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r')) --b;
+    return s.substr(a, b - a);
+}
+
+void appendSmartJoinedOcrSegment(std::wstring& out, std::wstring_view cur) {
+    const wchar_t prevLast = out.back();
+    const wchar_t curFirst = cur.front();
+    if (prevLast == L'-' && out.size() >= 2 && isAsciiAlpha(out[out.size() - 2]) &&
+        (curFirst >= L'a' && curFirst <= L'z')) {
+        out.pop_back();
+    } else if (!isCjkOrFullwidth(prevLast) && !isCjkOrFullwidth(curFirst)) {
+        out += L' ';
+    }
+    out.append(cur.data(), cur.size());
+}
+
+}  // namespace
+
 std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineText) {
     if (rawMultiLineText.empty()) return {};
 
@@ -3956,9 +3981,7 @@ std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineTex
         std::wstring seg = (nl == std::wstring::npos)
             ? rawMultiLineText.substr(pos)
             : rawMultiLineText.substr(pos, nl - pos);
-        if (!seg.empty() && seg.back() == L'\r') {
-            seg.pop_back();
-        }
+        if (!seg.empty() && seg.back() == L'\r') seg.pop_back();
         lines.push_back(std::move(seg));
         if (nl == std::wstring::npos) break;
         pos = nl + 1;
@@ -3967,31 +3990,20 @@ std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineTex
 
     size_t maxLen = 0;
     for (const auto& ln : lines) {
-        if (ln.find(L'\t') == std::wstring::npos) {
-            maxLen = (std::max)(maxLen, ln.size());
-        }
+        if (ln.find(L'\t') == std::wstring::npos) maxLen = (std::max)(maxLen, ln.size());
     }
-
-    auto trimView = [](const std::wstring& s) -> std::wstring_view {
-        size_t a = 0;
-        while (a < s.size() && (s[a] == L' ' || s[a] == L'\t')) ++a;
-        size_t b = s.size();
-        while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t')) --b;
-        return std::wstring_view(s.data() + a, b - a);
-    };
 
     std::wstring out;
     out.reserve(rawMultiLineText.size());
     bool prevWasEmpty = true;
+    bool pendingParagraphBreak = false;
     size_t prevRawLen = 0;
     bool prevHadTab = false;
 
     for (size_t i = 0; i < lines.size(); ++i) {
-        const std::wstring_view cur = trimView(lines[i]);
+        const std::wstring_view cur = trimOcrLineSegment(lines[i]);
         if (cur.empty()) {
-            if (!out.empty() && !prevWasEmpty) {
-                out += L"\n\n";
-            }
+            if (!out.empty()) pendingParagraphBreak = true;
             prevWasEmpty = true;
             prevRawLen = 0;
             prevHadTab = false;
@@ -4003,14 +4015,17 @@ std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineTex
         const size_t leadingSpaces = lines[i].find_first_not_of(L' ');
         const bool hasDeepIndent = (leadingSpaces != std::wstring::npos && leadingSpaces >= 4);
 
-        if (out.empty() || prevWasEmpty) {
+        if (out.empty()) {
+            out.append(cur.data(), cur.size());
+        } else if (pendingParagraphBreak) {
+            out += L"\n\n";
+            out.append(cur.data(), cur.size());
+            pendingParagraphBreak = false;
+        } else if (prevWasEmpty) {
             out.append(cur.data(), cur.size());
         } else {
-            const wchar_t prevLast = out.back();
-            const wchar_t curFirst = cur.front();
-            const bool prevShortEnded = isSentenceTerminalPunct(prevLast) &&
-                                        maxLen >= 16 &&
-                                        prevRawLen * 100 < maxLen * 68;
+            const bool prevShortEnded = isSentenceTerminalPunct(out.back()) &&
+                                        maxLen >= 16 && prevRawLen * 100 < maxLen * 68;
             const std::string outUtf8 = tools3000::core::WinUtils::wstringToUtf8(out);
             const std::string curUtf8 = tools3000::core::WinUtils::wstringToUtf8(std::wstring(cur));
             if (shouldSeamlessJoinSoftWrappedJsonLine(outUtf8, curUtf8)) {
@@ -4018,16 +4033,8 @@ std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineTex
             } else if (prevHadTab || curHasTab || curIsList || hasDeepIndent || prevShortEnded) {
                 out += L'\n';
                 out.append(cur.data(), cur.size());
-            } else if (prevLast == L'-' && out.size() >= 2 &&
-                       isAsciiAlpha(out[out.size() - 2]) &&
-                       (curFirst >= L'a' && curFirst <= L'z')) {
-                out.pop_back();
-                out.append(cur.data(), cur.size());
-            } else if (isCjkOrFullwidth(prevLast) || isCjkOrFullwidth(curFirst)) {
-                out.append(cur.data(), cur.size());
             } else {
-                out += L' ';
-                out.append(cur.data(), cur.size());
+                appendSmartJoinedOcrSegment(out, cur);
             }
         }
 
@@ -4035,14 +4042,85 @@ std::wstring OcrEngine::smartMergeParagraphs(const std::wstring& rawMultiLineTex
         prevRawLen = cur.size();
         prevHadTab = curHasTab;
     }
-
     return out;
 }
 
 std::string OcrEngine::smartMergeParagraphsUtf8(const std::string& rawMultiLineUtf8) {
     if (rawMultiLineUtf8.empty()) return {};
+    return tools3000::core::WinUtils::wstringToUtf8(
+        smartMergeParagraphs(tools3000::core::WinUtils::utf8ToWstring(rawMultiLineUtf8)));
+}
+
+bool OcrEngine::isValidLineBreakMode(std::string_view raw) noexcept {
+    return raw == kLineBreakModePreserve ||
+           raw == kLineBreakModeSmartMerge ||
+           raw == kLineBreakModeSingleLine;
+}
+
+std::string OcrEngine::normalizeLineBreakMode(std::string_view raw) {
+    size_t b = 0;
+    while (b < raw.size() && std::isspace(static_cast<unsigned char>(raw[b]))) ++b;
+    size_t e = raw.size();
+    while (e > b && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+    std::string lower;
+    lower.reserve(e - b);
+    for (size_t i = b; i < e; ++i) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))));
+    }
+    if (lower == kLineBreakModeSmartMerge) return kLineBreakModeSmartMerge;
+    if (lower == kLineBreakModeSingleLine) return kLineBreakModeSingleLine;
+    return kLineBreakModePreserve;
+}
+
+std::string OcrEngine::loadConfiguredLineBreakMode() {
+    return normalizeLineBreakMode(tools3000::core::ConfigManager::instance().get<std::string>(
+        kLineBreakModeConfigKey, kLineBreakModePreserve));
+}
+
+std::wstring OcrEngine::formatTextForLineBreakMode(const std::wstring& rawMultiLineText, std::string_view mode) {
+    if (rawMultiLineText.empty()) return {};
+    const std::string normalized = normalizeLineBreakMode(mode);
+    if (normalized == kLineBreakModePreserve) return rawMultiLineText;
+    if (normalized == kLineBreakModeSmartMerge) return smartMergeParagraphs(rawMultiLineText);
+
+    // single_line：将全部换行折成单行并去首尾冗余空白，中/日/韩等 CJK 折行直连，英文/数字补单空格
+    std::wstring out;
+    out.reserve(rawMultiLineText.size());
+    size_t pos = 0;
+    while (pos <= rawMultiLineText.size()) {
+        const size_t sep = rawMultiLineText.find_first_of(L"\r\n", pos);
+        const std::wstring_view cur = trimOcrLineSegment(
+            sep == std::wstring::npos
+                ? std::wstring_view(rawMultiLineText).substr(pos)
+                : std::wstring_view(rawMultiLineText).substr(pos, sep - pos));
+        if (!cur.empty()) {
+            if (out.empty()) {
+                out.append(cur.data(), cur.size());
+            } else {
+                const std::string outUtf8 = tools3000::core::WinUtils::wstringToUtf8(out);
+                const std::string curUtf8 = tools3000::core::WinUtils::wstringToUtf8(std::wstring(cur));
+                if (shouldSeamlessJoinSoftWrappedJsonLine(outUtf8, curUtf8)) {
+                    out.append(cur.data(), cur.size());
+                } else {
+                    appendSmartJoinedOcrSegment(out, cur);
+                }
+            }
+        }
+        if (sep == std::wstring::npos) break;
+        pos = sep + 1;
+        if (rawMultiLineText[sep] == L'\r' && pos < rawMultiLineText.size() && rawMultiLineText[pos] == L'\n') {
+            ++pos;
+        }
+    }
+    return out;
+}
+
+std::string OcrEngine::formatTextForLineBreakModeUtf8(const std::string& rawMultiLineUtf8, std::string_view mode) {
+    if (rawMultiLineUtf8.empty()) return {};
+    const std::string normalized = normalizeLineBreakMode(mode);
+    if (normalized == kLineBreakModePreserve) return rawMultiLineUtf8;
     const std::wstring w = tools3000::core::WinUtils::utf8ToWstring(rawMultiLineUtf8);
-    return tools3000::core::WinUtils::wstringToUtf8(smartMergeParagraphs(w));
+    return tools3000::core::WinUtils::wstringToUtf8(formatTextForLineBreakMode(w, normalized));
 }
 
 }  // namespace tools3000::ocr
