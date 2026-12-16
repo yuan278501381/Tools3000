@@ -550,6 +550,7 @@ void broadcastAppearanceChangedEvent(bool notifyWindowKit = true) {
     });
     tools3000::core::MessageBridge::instance().pushEvent("appearance:changed", {
         {"theme", config.get<std::string>("/general/theme", "system")},
+        {"dark", tools3000::core::NativeThemePalette::isEffectiveDarkMode()},
         {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
         {"surfaceMaterial", config.get<std::string>("/general/surfaceMaterial", "mica")},
         {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
@@ -1103,6 +1104,7 @@ void syncRuntimeSettingsFromConfig(const char* source) {
     });
     tools3000::core::MessageBridge::instance().pushEvent("appearance:changed", {
         {"theme", theme},
+        {"dark", tools3000::core::NativeThemePalette::isEffectiveDarkMode()},
         {"accentColor", accentColor},
         {"surfaceMaterial", surfaceMaterial},
         {"trayIconTheme", trayIconTheme},
@@ -3629,6 +3631,7 @@ void MessageBridge::registerBuiltinHandlers() {
             {"logLevel", config.get<std::string>("/general/logLevel", tools3000::core::Logger::kDefaultLogLevel)},
             {"logRetentionDays", config.get<uint32_t>("/general/logRetentionDays", 7)},
             {"theme", config.get<std::string>("/general/theme", "system")},
+            {"dark", NativeThemePalette::isEffectiveDarkMode()},
             {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
             {"surfaceMaterial", config.get<std::string>("/general/surfaceMaterial", "mica")},
             {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},

@@ -791,6 +791,8 @@ impl Render for SuperPanelView {
                         };
                         col.child(
                             v_flex()
+                                .w_full()
+                                .min_w_0()
                                 .flex_1()
                                 .py(px(28.0))
                                 .px(px(12.0))
@@ -800,6 +802,8 @@ impl Render for SuperPanelView {
                                 .child(lucide_svg("zap", 20.0).text_color(pal.text_muted))
                                 .child(
                                     div()
+                                        .w_full()
+                                        .min_w_0()
                                         .text_center()
                                         .text_size(px(crate::typography::TYPE_BODY))
                                         .text_color(pal.text_secondary)

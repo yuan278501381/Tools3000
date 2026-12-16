@@ -1415,6 +1415,14 @@ TEST(LiveTextOcrTest, HandDrawnWavyAndStraightStrokesAreOrganicBoldAndDeterminis
 }
 
 TEST(OcrResultWindowCloseTest, TopCloseBottomCloseSingleEscWmCloseAndSecondRefreshAlphaSafe) {
+    // 前序重型 ONNX 推理测试可能在无消息循环的主线程连续运行超过 Windows 5000ms HungAppTimeout，
+    // 先排空消息队列刷新 win32k timeLastRead 心跳，避免窗口一经 ShowWindow 即被 DWM 判定为 Hung/Ghost
+    MSG pumpMsg{};
+    while (PeekMessageW(&pumpMsg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&pumpMsg);
+        DispatchMessageW(&pumpMsg);
+    }
+
     auto& win = tools3000::ocr::OcrResultWindow::instance();
     win.showResult("正在识别...");
     ASSERT_NE(win.hwnd(), nullptr);

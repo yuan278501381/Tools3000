@@ -996,6 +996,15 @@ impl TodoAppView {
         self.accent = accent.clone();
         self.surface_material = mat;
         apply_gpui_theme(dark, &accent, Some(window), cx);
+        crate::host_router::push_host_command(crate::host_router::HostUiCommand::SetAppearance {
+            dark: Some(dark),
+            accent: Some(accent),
+            surface_material: Some(mat.as_str().to_string()),
+            lang: None,
+            resolved_lang: None,
+            active_custom_pack_id: None,
+            is_rtl: None,
+        });
         cx.notify();
     }
 

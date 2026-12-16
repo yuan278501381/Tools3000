@@ -1142,41 +1142,6 @@ pub fn resolve_search_target_rect_phys(
     (x, y, phys_w, phys_h, maximized)
 }
 
-#[repr(C)]
-struct ComGuid {
-    data1: u32,
-    data2: u16,
-    data3: u16,
-    data4: [u8; 8],
-}
-
-#[repr(C)]
-struct IVirtualDesktopManagerVtbl {
-    query_interface: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *const ComGuid,
-        *mut *mut core::ffi::c_void,
-    ) -> i32,
-    add_ref: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
-    release: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
-    is_window_on_current_virtual_desktop: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-        *mut i32,
-    ) -> i32,
-}
-
-#[link(name = "ole32")]
-extern "system" {
-    fn CoCreateInstance(
-        rclsid: *const ComGuid,
-        p_unk_outer: *mut core::ffi::c_void,
-        dw_cls_context: u32,
-        riid: *const ComGuid,
-        ppv: *mut *mut core::ffi::c_void,
-    ) -> i32;
-}
-
 #[link(name = "shcore")]
 extern "system" {
     fn GetDpiForMonitor(
@@ -1189,41 +1154,21 @@ extern "system" {
 
 /// 通过 Windows 10/11 官方 `IVirtualDesktopManager` COM 接口检测窗口是否位于当前活动虚拟桌面
 pub fn is_hwnd_on_current_virtual_desktop(hwnd: HWND) -> bool {
-    const CLSID_VDM: ComGuid = ComGuid {
-        data1: 0xaa509086,
-        data2: 0x5ca9,
-        data3: 0x4c25,
-        data4: [0x8f, 0x95, 0x58, 0x9d, 0x3c, 0x07, 0xb4, 0x8a],
-    };
-    const IID_VDM: ComGuid = ComGuid {
-        data1: 0xa5cd92ff,
-        data2: 0x29be,
-        data3: 0x454c,
-        data4: [0x8d, 0x04, 0xd8, 0x28, 0x79, 0xfb, 0x3f, 0x1b],
-    };
-    const CLSCTX_INPROC_SERVER: u32 = 1;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 
-    unsafe {
-        let mut raw_ptr: *mut core::ffi::c_void = core::ptr::null_mut();
-        let hr = CoCreateInstance(
-            &CLSID_VDM,
-            core::ptr::null_mut(),
+    let Ok(vdm) = (unsafe {
+        CoCreateInstance::<_, IVirtualDesktopManager>(
+            &VirtualDesktopManager,
+            None,
             CLSCTX_INPROC_SERVER,
-            &IID_VDM,
-            &mut raw_ptr,
-        );
-        if hr != 0 || raw_ptr.is_null() {
-            return true;
-        }
-        let vtbl = *(raw_ptr as *const *const IVirtualDesktopManagerVtbl);
-        let mut on_current: i32 = 1;
-        let check_hr = ((*vtbl).is_window_on_current_virtual_desktop)(raw_ptr, hwnd.0, &mut on_current);
-        ((*vtbl).release)(raw_ptr);
-        if check_hr == 0 {
-            on_current != 0
-        } else {
-            true
-        }
+        )
+    }) else {
+        return true;
+    };
+    match unsafe { vdm.IsWindowOnCurrentVirtualDesktop(hwnd) } {
+        Ok(on_current) => on_current.as_bool(),
+        Err(_) => true,
     }
 }
 
