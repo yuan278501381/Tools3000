@@ -9,25 +9,25 @@
       "kind": "minor",
       "publishedAt": "2026-12-16T14:45:55+08:00",
       "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.7.0**（以已正式发布的 **v1.6.45** 为对比基线）。这是 Tools3000 的里程碑大版本：全套桌面界面彻底告别 WebView2 全面迈入**纯原生 C++20 + Rust GPUI 架构**，新增原生**待办清单（To Do）**与长截图全景卷轴控制台，重塑全局搜索、QuickLook、托盘菜单与 16 国语言（含阿拉伯语 RTL 镜像）体系，并集中闭环解决了 20 项社区高优反馈：",
+        "summary": "欢迎升级至 **Tools3000 v1.7.0**（以已正式发布的 **v1.6.45** 为对比基线）。这是 Tools3000 的里程碑大版本：全套桌面界面彻底告别 WebView2 全面迈入**纯原生 C++20 + Rust GPUI 架构**，新增原生**待办清单（To Do）**与**独立多引擎翻译窗口**，全面跃升**全局搜索、截图/标注/贴图/动图播放、OCR 工作台与 VLM 识图、鼠标手势与触发角、QuickLook、托盘菜单与 16 国语言（含阿拉伯语 RTL 镜像）**体验，并集中闭环解决了 20 项社区高优反馈：",
         "counts": {
-          "feature": 1,
-          "improvement": 5,
+          "feature": 3,
+          "improvement": 3,
           "fix": 0,
           "total": 6
         },
         "sections": [
           {
-            "title": "纯原生 GPUI 0.3 桌面底座：彻底告别 WebView2，极速启动与极低内存",
+            "title": "纯原生 GPUI 0.3 桌面底座与全仓快捷键安全护栏：彻底告别 WebView2",
             "category": "improvement",
             "attribution": {
               "issueNumber": 233,
               "label": "感谢 @KrisShin 反馈 #233"
             },
             "items": [
-              "**零 WebView2 依赖**：设置中心、文件搜索、空格预览（QuickLook）、托盘菜单、超级面板与待办清单全部升级为 Rust GPUI 纯原生 GPU 渲染，冷启秒开、常驻内存显著降低，并支持「智能退场归零」等四级内存策略（`设置 -> 洞察与关于 -> 内存策略`）。安装包自动清理旧版 WebView2 残留文件。",
+              "**零 WebView2 依赖**：设置中心、文件搜索、空格预览（QuickLook）、托盘菜单、超级面板、待办清单与全新独立翻译窗全部采用 Rust GPUI 纯原生 GPU 渲染，冷启秒开、常驻内存显著降低，支持「智能退场归零」等四级内存策略（`设置 -> 洞察与关于 -> 内存策略`），安装包自动清理旧版 WebView2 残留。",
               "**全站 5 档原生材质与 6 色宝石主题**：统一支持 **云母轻透 / 深层云母 / 磨砂亚克力（针对浅色模式校准为清透乳白磨砂，压在深色壁纸或终端上不发灰发脏）/ 护眼暖纸 / 纯净瓷纸**，支持跨多屏 ICC 色彩管理与全窗口深浅色/强调色/材质实时同步。",
-              "**彻底修复旧系统切窗蓝条**：全面根治 Windows 10、Windows Server 及远程桌面环境下 Alt+Tab 快速切窗、历史剪贴板、布局中心与工作区窗口偶现顶部蓝色标题栏条的问题。"
+              "**快捷键防误绑分级护栏与旧系统零蓝条**：全仓快捷键录入新增高危基础键安全护栏，防止无意绑定 `Ctrl+F`、`Ctrl+C`、`Ctrl+S` 等系统高频快捷键；全面根治 Windows 10、Windows Server 及远程桌面环境下 Alt+Tab 快速切窗、历史剪贴板、布局中心与工作区窗口偶现顶部蓝色标题栏条的问题。"
             ]
           },
           {
@@ -50,49 +50,48 @@
             ]
           },
           {
-            "title": "截图稳态、HDR 校色、长截图全景卷轴与截图历史持久化",
+            "title": "截图、专业标注、贴图与动图播放、截图历史全维升级",
             "category": "improvement",
             "attribution": {
               "issueNumber": 248,
               "label": "感谢 @wenfazheng #248、@sky9639 #221、@chenxulanyu #230、@fiveiiii #240、@USERBAIPENG #247"
             },
             "items": [
-              "**全景滚动长截图**：新增锤子式实时全景预览卷轴与零切屏原位首尾裁切控制台。",
-              "**四大高频痛点根治**：彻底修复在 Excel / 表格软件中按 `F1` 截图闪退的问题；新增 **HDR 屏幕与 HDR 视频自动色调映射**，告别截图发白刺眼；修复多张贴图相互遮挡与悬停层级错乱；新增独立**贴图阴影开关**（全局设置及单张贴图右键菜单均可独立控制）。",
-              "**透明可控的截图历史持久化**：新增「重启后保留截图历史」（上限 120MB 内部 LRU 缓存，关闭时立即清理磁盘缓存做到零残留），并与「自动复制到剪贴板 / 同时自动保存到本地文件夹」严格联动——当两项输出均关闭时，常规确认截图不会私自写入历史或落盘。"
+              "**截图与专业标注升级**：新增锤子式实时**全景滚动长截图**卷轴控制台、不抢焦圆形倒计时**延时静态截图**、自定义自动保存**文件名模板**（支持 `{date}/{time}/{app}/{window}/{seq}` 与实时预览）及一键全屏/当前窗口直存热键；截图顶部尺寸胶囊支持双击原地精确输入 `W×H` 与常用像素预设；马赛克/高斯模糊/AI 智能消除支持「矩形框 / 自由画笔涂抹」双模式与粗细调节；新增画笔**局部无损橡皮擦**（50 步撤销/重做）。",
+              "**贴图与多帧 GIF 动图播放**：新增**贴图回收站**（`Shift+F3` 一键找回误关贴图）、贴图原生 **OLE 拖出 PNG/GIF 文件**（拖动手柄或 `Ctrl+左键` 直甩微信/浏览器）、`rgb()/rgba()` 与 `hsl()/hsla()` 剪贴板色卡贴图、贴图内按 `C` 取色与按 `K` 局部二次裁剪（可撤销），以及原生多帧 **GIF 动图循环贴图播放**（录屏与演播室导出 GIF 后可一键贴图播放）；修复多张贴图层级错乱，新增全局与单张贴图独立的**贴图阴影开关**。",
+              "**稳态、HDR 与截图历史升级**：彻底修复 Excel / 表格软件按 `F1` 截图闪退；新增 **HDR 屏幕与 HDR 视频自动色调映射**；「重启后保留截图历史」（上限 120MB，与自动复制/自动保存策略联动、关闭即刻零残留清盘）新增**来源应用/窗口记录、星标收藏（免淘汰）、按应用筛选及历史一键再标注**。"
             ]
           },
           {
-            "title": "OCR 提速自愈、全仓离线模型直链导入、静默识字与划词翻译",
-            "category": "improvement",
+            "title": "全新独立多引擎翻译窗、OCR 工作台、VLM 识图与看图器识字",
+            "category": "feature",
             "attribution": {
               "issueNumber": 250,
               "label": "感谢 @Yafine #250、@swsungit #228、@VioletPR3080 #245、@justinzhuying #220"
             },
             "items": [
-              "**OCR 引擎提速与防锁死**：优化离线模型缓存与超时心跳，将旧版永久回退 CPU 锁死升级为 10 分钟自动冷却恢复（支持设置页一键复位 GPU）。",
-              "**离线直链与本地导入**：在「文本识别与翻译 -> 离线模型管理」全面提供 OCR 与 AI 消除模型官方直链复制与本地 `.onnx` / 目录 / `.zip` 一键导入。",
-              "**静默识字与划词翻译**：完善「识别后静默直接复制到剪贴板」体验（支持截图栏 `Shift+左键` 单次静默识字复制）；修复浏览器划词翻译失效及英译中误判问题。"
+              "**原生独立多引擎翻译窗口（`Alt+Shift+T`）**：支持自由输入互译、剪贴板自动监听、1~4 家引擎并排对照、原生 **Anthropic Claude** 支持、6 档 AI 翻译场景预设与专业术语表（Glossary）、单词音标词典卡、离线系统语音（TTS）朗读，以及翻译历史与生词本管理（支持导出 CSV 与 Anki 记忆卡片）；新增默认关闭零常驻负载的可选**划词译图标浮标**与**输入框三连空格就地翻译替换**。",
+              "**OCR 工作台、VLM 识图与原位译图**：工作台支持**表格一键复制 Markdown / 导出 CSV**、原位字符级划词、窗内二次局部框选重识、**多模态 VLM 视觉识图**（精准还原 LaTeX 数学公式、复杂合并表与手写内容）、去空行/正则文本净化栏、拖放图片识字与 20 条识别历史回溯；原位图片翻译新增一步**复制译图 / 保存译图**、按住 `Space` 实时透视原图对比及双击单个译文块原位即时校对；内置 **Picasa 看图器**新增底栏按钮、右键菜单与 `Ctrl+Shift+O` 一键送入 OCR 识字。",
+              "**离线模型管理与提速自愈**：优化离线 OCR 性能并将 GPU 异常回退升级为 10 分钟自动冷却恢复（支持一键复位）；统一提供全仓 OCR 与 AI 消除模型官方直链与本地 `.onnx`/目录/`.zip` 一键导入；完善静默复制识字（支持截图栏 `Shift+左键`）并修复浏览器划词翻译与英译中识别。"
             ]
           },
           {
-            "title": "剪贴板去重置顶、QuickLook、WinRAR 同步、手势与 16 国语言全球化",
-            "category": "improvement",
+            "title": "鼠标手势与触发角全面升维、剪贴板、QuickLook、WinRAR 同步与 16 国语言全球化",
+            "category": "feature",
             "attribution": {
               "issueNumber": 246,
               "label": "感谢 @its-lis #246、@VioletPR3080 #244、@Toum1n #243、@Pneuma-X #236、@jasonz3157 #229、@Yafine #218"
             },
             "items": [
-              "**历史剪贴板**：默认保留上限提升至 5,000 条，新增**去重**与**粘贴后置顶**开关。",
-              "**QuickLook 空格预览**：纯原生 GPUI 重构，修复 PPTX / Office 原生排版预览缺失问题，全面兼容**酷呆桌面（Coodesker）**选中项实时预览。",
-              "**对话框助手、手势与工作台**：新增 **WinRAR** 解压目录切窗自动同步；鼠标手势新增「禁用 / 无动作」以便在特定软件中精准屏蔽全局手势，并升级全系统原生屏幕准星抓窗器；重塑 Bento 托盘右键菜单、3D 实体键帽、物理机械键盘热力图与工作区吸顶预览舞台。",
-              "**在线更新与 16 语种生态**：修复同时存在安装痕迹与便携标记时在线更新异常问题，升级便携版两阶段原子备份回滚；全套界面完成 16 国语言深度校对与阿拉伯语原生 RTL 逻辑镜像，并支持导入/导出自定义语言包。"
+              "**鼠标手势与触发角专业升级**：新增**双键摇杆手势**（按住右键点左键 / 按住左键点右键）、**修饰键临时放行**（游戏/设计软件按住 `Alt`/`Shift`/`Ctrl` 临时让出右键）、定时暂停倒计时与单次忽略、**窗口标题**通配/正则生效规则、`.t3kgesture.json` 配置独立导入导出、零剪贴板污染**直接键入固定文本（`SendText`）**、轨迹提示 HUD 三方位定位（底部/居中/跟随光标）、内置交互式**手势练习与命中试画沙盒**、特定应用屏蔽全局手势的「禁用 / 无动作」规则、原生屏幕准星抓窗器，以及触发角运行程序 / 命令行 / Lua 脚本扩展。",
+              "**剪贴板、QuickLook 与对话框助手**：历史剪贴板默认保留上限提升至 5,000 条并新增**去重**与**粘贴后置顶**开关；**QuickLook 空格预览**纯原生 GPUI 重构，恢复 PPTX / Office 原生排版预览并全面兼容**酷呆桌面（Coodesker）**；新增 **WinRAR** 解压目录切窗自动同步；重塑 Bento 托盘右键菜单、3D 实体键帽、物理机械键盘热力图与工作区吸顶预览舞台。",
+              "**在线更新与 16 语种生态**：修复安装痕迹与便携标记共存时的在线更新异常，升级便携版两阶段原子备份回滚；全套界面完成 16 国语言深度校对与阿拉伯语原生 RTL 逻辑镜像，支持导入/导出自定义语言包。"
             ]
           }
         ]
       },
       "en": {
-        "summary": "Welcome to **Tools3000 v1.7.0** (compared against **v1.6.45**). This milestone release transitions the entire Tools3000 desktop interface to a **100% pure-native C++20 + Rust GPUI architecture** with zero WebView2 runtime overhead, introduces a native **To Do** manager with Microsoft To Do sync, overhauls **File Search**, **Scrolling Capture**, **QuickLook**, **Tray Menu**, and **16-language localization (with full Arabic RTL layout)**, and resolves 20 high-priority community issues:",
+        "summary": "Welcome to **Tools3000 v1.7.0** (compared against **v1.6.45**). This milestone release transitions the entire Tools3000 desktop interface to a **100% pure-native C++20 + Rust GPUI architecture** with zero WebView2 runtime overhead, introduces a native **To Do** manager with Microsoft To Do sync and a standalone **Multi-Engine Translator Window**, brings comprehensive upgrades across **File Search**, **Screen Capture / Pin / GIF Playback**, **OCR Workbench & VLM Vision**, **Mouse Gestures & Hot Corners**, **QuickLook**, **Tray Menu**, and **16-language localization (with full Arabic RTL layout)**, and resolves 20 high-priority community issues:",
         "counts": {
           "feature": 2,
           "improvement": 4,
@@ -101,12 +100,12 @@
         },
         "sections": [
           {
-            "title": "**Pure-Native GPUI 0.3 Desktop Architecture (Zero WebView2 Runtime)** *(Thanks to @KrisShin in #233)*",
+            "title": "**Pure-Native GPUI 0.3 Desktop Architecture & Hotkey Safety Guardrails (Zero WebView2)** *(Thanks to @KrisShin in #233)*",
             "category": "improvement",
             "items": [
-              "Completely retired Microsoft Edge WebView2 across Settings, File Search, QuickLook, Tray Menu, Super Panel, and To Do, delivering instant GPU-accelerated launch, lower steady-state memory usage, and automatic idle memory reclaim (`Settings -> Insights -> Memory Policy`).",
-              "Unified all 6 desktop surfaces under 5 Windows 11 native materials (**Mica**, **Mica Alt**, **Acrylic** with calibrated luminous light frost, **Warm Paper**, and **Solid Porcelain**), 6 gemstone accent colors, per-monitor ICC color management, and real-time cross-window theme synchronization.",
-              "Eliminated occasional blue title-bar artifacts across Alt+Tab Quick Switch, Clipboard History, Layout Hub, and Workspace Manager on Windows 10, Windows Server, and RDP sessions."
+              "Completely retired Microsoft Edge WebView2 across Settings, File Search, QuickLook, Tray Menu, Super Panel, To Do, and the new Translator window, delivering instant GPU-accelerated launch, lower steady-state memory usage, and automatic idle memory reclaim (`Settings -> Insights -> Memory Policy`).",
+              "Unified all desktop surfaces under 5 Windows 11 native materials (**Mica**, **Mica Alt**, **Acrylic** with calibrated luminous light frost, **Warm Paper**, and **Solid Porcelain**), 6 gemstone accent colors, per-monitor ICC color management, and real-time cross-window theme synchronization.",
+              "Added tiered **Global Hotkey Safety Guardrails** across all hotkey recorders to prevent accidental hijacking of common shortcuts such as `Ctrl+F`, `Ctrl+C`, or `Ctrl+S`, and eliminated occasional blue title-bar artifacts across Alt+Tab Quick Switch, Clipboard History, Layout Hub, and Workspace Manager on Windows 10, Windows Server, and RDP sessions."
             ]
           },
           {
@@ -125,29 +124,29 @@
             ]
           },
           {
-            "title": "**Screen Capture, Scrolling Capture, Pin Windows & Persistent Capture History** *(Thanks to @wenfazheng in #248, @sky9639 in #221, @chenxulanyu in #230, @fiveiiii in #240, and @USERBAIPENG in #247)*",
+            "title": "**Screen Capture, Markup, Pin Windows, GIF Playback & Capture History** *(Thanks to @wenfazheng in #248, @sky9639 in #221, @chenxulanyu in #230, @fiveiiii in #240, and @USERBAIPENG in #247)*",
+            "category": "improvement",
+            "items": [
+              "**Capture & Precision Markup**: Introduced panoramic **Scrolling Capture** with live scroll-strip preview and in-place trimming, non-intrusive **Delayed Capture** countdown ring, customizable filename templates (`{date}`, `{time}`, `{app}`, `{window}`, `{seq}` with live preview), quick full-screen/window direct-save hotkeys, double-click exact `W×H` dimension editing & presets, **Freehand Brush** mode for Mosaic/Blur/AI Inpaint, and a local non-destructive **Stroke Eraser** with 50-step Undo/Redo.",
+              "**Pin Windows & Animated GIF**: Added **Pin Recycle Bin** (`Shift+F3` to restore closed pins), standard OLE **Drag-Out File** (`Ctrl+Drag` or handle to drop PNG/GIF directly into chat/browser apps), `rgb()/rgba()` & `hsl()/hsla()` color swatch pins, in-pin pixel color picker (`C`) and local crop (`K` with `Ctrl+Z` undo), native multi-frame **Animated GIF Pin Playback** (with one-click pinning from recorder/studio export), fixed multi-pin Z-order stacking, and added an independent **Pin Shadow** toggle.",
+              "**Reliability & History**: Fixed `F1` capture crash inside Excel/spreadsheets, added automatic **HDR-to-SDR tone mapping**, and upgraded **Capture History** with bounded persistence (up to 120 MB, coordinated with Auto-Copy/Auto-Save policies), source app/window metadata, starred favorites exempt from eviction, and one-click re-markup."
+            ]
+          },
+          {
+            "title": "**Standalone Multi-Engine Translator, OCR Workbench, VLM Vision & Viewer OCR** *(Thanks to @Yafine in #250, @swsungit in #228, @VioletPR3080 in #245, and @justinzhuying in #220)*",
+            "category": "improvement",
+            "items": [
+              "**Native Multi-Engine Translator Window (`Alt+Shift+T`)**: Added a standalone GPUI translator with free-text input, clipboard auto-listen, parallel 1–4 engine side-by-side comparison, native **Anthropic Claude** support, 6 AI prompt presets + custom **Glossary**, word dictionary cards, offline system **TTS speech**, translation history & vocabulary vault (with CSV / Anki `.txt` export), plus opt-in on-demand **Selection Translate Floating Icon** and **Triple-Space In-Place Translation**.",
+              "**OCR Workbench, VLM & In-Place Image Translate**: Upgraded the OCR workbench with **Table Markdown copy & CSV export**, in-place character selection, secondary ROI re-OCR, **Multimodal VLM Vision OCR** (for LaTeX formulas, complex tables, and handwriting), text cleanup/regex bar, drag-and-drop image OCR, and 20-entry OCR history. In-place image translation now supports one-click **Copy / Save Translated Image**, hold `Space` to peek at the original image, and double-click any translated block for instant live text editing. Added one-click **OCR (`Ctrl+Shift+O`)** directly inside the built-in **Picasa Image Viewer**.",
+              "**Offline Models & Reliability**: Improved offline OCR speed with 10-minute GPU auto-recovery cooldown, unified **Offline Model Direct Links & Local Import** (`.onnx`, folder, or `.zip`), enhanced **Silent Copy OCR** (`Shift+Click`), and fixed browser selection translation."
+            ]
+          },
+          {
+            "title": "**Mouse Gestures, Hot Corners, Clipboard, QuickLook, Dialog Enhancer & 16-Language Localization** *(Thanks to @its-lis in #246, @VioletPR3080 in #244, @Toum1n in #243, @Pneuma-X in #236, @jasonz3157 in #229, and @Yafine in #218)*",
             "category": "feature",
             "items": [
-              "Introduced a live panoramic **Scrolling Capture** scroll-strip console with in-place top/bottom trimming and direct delivery.",
-              "Fixed crash when pressing `F1` to capture inside Excel/spreadsheets, added automatic **HDR-to-SDR tone mapping** so HDR monitors and videos no longer wash out, fixed multi-pin Z-order stacking, and added an independent **Pin Shadow** toggle (global and per-pin right-click menu).",
-              "Added bounded **Persist Capture History Across Restarts** (up to 120 MB internal cache, immediately cleared on disable) properly coordinated with **Auto-Copy** and **Auto-Save** policies so plain confirmations never secretly store history when both output toggles are turned off."
-            ]
-          },
-          {
-            "title": "**OCR Speed & Offline Model Direct Import, Silent Copy & Browser Translation** *(Thanks to @Yafine in #250, @swsungit in #228, @VioletPR3080 in #245, and @justinzhuying in #220)*",
-            "category": "improvement",
-            "items": [
-              "Improved offline OCR throughput and replaced permanent CPU lockout with automatic 10-minute cooldown recovery and one-click GPU reset.",
-              "Added a unified **Offline Model Direct Links & Local Import** panel (`.onnx`, folder, or `.zip`) for all OCR and AI inpaint models, enhanced **Silent Copy OCR** (including `Shift+Click` on the capture OCR button), and fixed browser selection translation and English-to-Chinese detection."
-            ]
-          },
-          {
-            "title": "**Clipboard, QuickLook, Dialog Enhancer, Gestures, Workflows & 16-Language Localization** *(Thanks to @its-lis in #246, @VioletPR3080 in #244, @Toum1n in #243, @Pneuma-X in #236, @jasonz3157 in #229, and @Yafine in #218)*",
-            "category": "improvement",
-            "items": [
-              "**Clipboard History**: Raised default retention to 5,000 items and added optional **Deduplication** and **Promote on Paste** settings.",
-              "**QuickLook**: Rebuilt in pure native GPUI, restored native Office/PPTX preview handler rendering, and added full **Coodesker** desktop selection compatibility.",
-              "**Dialog Enhancer & Gestures**: Added **WinRAR** extract path auto-sync, added a native **Screen Crosshair Window Picker**, added a **Disabled / No Action** gesture option to suppress global gestures in specific apps, and redesigned the **Bento Tray Menu** and **Mechanical Keyboard Heatmap**.",
+              "**Mouse Gestures & Hot Corners**: Added **Rocker Gestures** (`RButton+LClick` / `LButton+RClick`), modifier temporary bypass (`Alt`/`Shift`/`Ctrl`), timed pause countdown & ignore-next-gesture, **Window Title** wildcard/regex scoping, `.t3kgesture.json` profile import/export, direct Unicode text typing (`SendText`, zero clipboard pollution), 3-position trajectory HUD (`Bottom` / `Center` / `Cursor`), interactive **Gesture Practice & Hit-Test Sandbox**, a **Disabled / No Action** rule to mask global gestures in specific apps, a native **Screen Crosshair Window Picker**, and **Run / Shell / Lua** actions for Hot Corners.",
+              "**Clipboard, QuickLook & Dialog Enhancer**: Raised Clipboard History retention to 5,000 items with optional **Deduplication** and **Promote on Paste**; rebuilt **QuickLook** in pure native GPUI with restored native Office/PPTX preview and **Coodesker** desktop support; added **WinRAR** extract path auto-sync; redesigned the **Bento Tray Menu** and **Mechanical Keyboard Heatmap**.",
               "**Updater & Localization**: Hardened portable vs. installer auto-update rollback safety, and delivered complete 16-language localization including native **Arabic (RTL)** layout mirroring and custom language pack support."
             ]
           }
