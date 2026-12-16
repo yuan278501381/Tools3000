@@ -2311,6 +2311,154 @@ pub fn offline_model_manifest_panel(
         )
 }
 
+/// 世界级 Inset Grouped 分组卡片容器（圆角纸张底 + 1px 发丝边框 + 裁剪圆角，与 macOS / Linear / Raycast 统一）
+pub fn inset_grouped_card(pal: GpuiPalette) -> Div {
+    v_flex()
+        .w_full()
+        .rounded(px(R_CARD))
+        .bg(pal.surface_elevated)
+        .border_1()
+        .border_color(pal.border_hairline)
+        .overflow_hidden()
+}
+
+/// 世界级紧凑分组开关行（左清爽标题 + 右标准 30x17 微型 Switch，彻底取代参差浅蓝底复选药丸墙）
+pub fn inset_switch_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    show_top_divider: bool,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    h_dir()
+        .id(id)
+        .w_full()
+        .min_h(px(33.0))
+        .px(px(10.0))
+        .py(px(5.0))
+        .gap(px(10.0))
+        .items_center()
+        .justify_between()
+        .cursor_pointer()
+        .when(show_top_divider, |r| {
+            r.border_t_1().border_color(pal.border_hairline)
+        })
+        .hover(move |s| s.bg(pal.wash))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_start_dir()
+                .text_size(px(TYPE_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pal.text_primary)
+                .child(label.into()),
+        )
+        .child(
+            h_dir()
+                .flex_shrink_0()
+                .w(px(30.0))
+                .h(px(17.0))
+                .p(px(2.0))
+                .rounded(px(99.0))
+                .items_center()
+                .justify_end()
+                .when(!checked, |s| s.justify_start())
+                .bg(if checked {
+                    pal.accent
+                } else {
+                    pal.control_track
+                })
+                .child(
+                    div()
+                        .size(px(13.0))
+                        .rounded(px(99.0))
+                        .bg(gpui_kit::white())
+                        .shadow(pill_shadows(pal.dark)),
+                ),
+        )
+}
+
+/// 世界级高克制中性复选格（用于多选集合网格：纯中性纸张底 + 细灰框，仅 14x14 小复选框点亮强调色，零大面积浅蓝补丁）
+pub fn neutral_checkbox_tile(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    locked: bool,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let box_border = if checked {
+        pal.accent
+    } else {
+        pal.border_strong
+    };
+    h_dir()
+        .id(id)
+        .h(px(29.0))
+        .min_w_0()
+        .px(px(8.5))
+        .gap(px(7.0))
+        .rounded(px(R_CONTROL))
+        .items_center()
+        .bg(if checked {
+            pal.surface_bg
+        } else {
+            pal.control_track
+        })
+        .border_1()
+        .border_color(if checked {
+            pal.border_subtle
+        } else {
+            pal.border_hairline
+        })
+        .when(!locked, |el| {
+            el.cursor_pointer().hover(move |s| {
+                s.bg(pal.surface_elevated)
+                    .border_color(pal.border_strong)
+            })
+        })
+        .when(locked, |el| el.opacity(0.72))
+        .child(
+            div()
+                .size(px(14.0))
+                .flex_shrink_0()
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(if checked {
+                    pal.accent
+                } else {
+                    pal.surface_elevated
+                })
+                .border_1()
+                .border_color(box_border)
+                .when(checked, |b| {
+                    b.child(lucide_svg("check", 9.5).text_color(gpui_kit::white()))
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_start_dir()
+                .text_size(px(TYPE_CAPTION))
+                .font_weight(if checked {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if checked {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                })
+                .child(label.into()),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

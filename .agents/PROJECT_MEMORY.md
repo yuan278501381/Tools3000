@@ -6,6 +6,24 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-16] 跨窗深色主题同步、搜索设置拖拽排序与全站控件升维、16 语种精校、Code Scanning High 根治与 Awesome GPUI 高清实机大片 (`fix/ui-theme-search-i18n-codescan`)
+- **1. GitHub Code Scanning High 告警 `#3` (`rust/access-invalid-pointer`) 根治 (`src/ui_gpui/gpui_host/Cargo.toml`, `src/ui_gpui/gpui_host/src/window_shell.rs`)**：
+  - 彻底移除 69 行手写 COM `IVirtualDesktopManagerVtbl` 裸指针表与 `extern "system" CoCreateInstance`，为 `windows = "0.58"` 启用官方 `Win32_System_Com` + `Win32_UI_Shell` 特性，替换为微软官方安全 RAII `CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER)`。
+- **2. 跨窗深色/强调色/材质 100% 权威同步 (`MessageBridge.cpp`, `host_router.rs`, `main.rs`, `settings_view.rs`, `search_view.rs`, `todo/mod.rs`)**：
+  - C++ 侧在 `broadcastAppearanceChangedEvent`、`applyConfigReloadSideEffects` 与 `general.getSettings` 3 处统一补齐 `{"dark", NativeThemePalette::isEffectiveDarkMode()}`；Rust 侧新增 `parse_effective_dark` 双协议兼容 `"dark"` 布尔与 `"theme"` 字符串；复弹已存在托盘首帧立即调用 `sync_appearance_from_host`，各视图本地切主题/材质同步推送 `HostUiCommand::SetAppearance` 刷新宿主权威态与全部已开窗口（配套回归单测 `appearance_changed_resolves_dark_from_theme_string_without_dark_bool`）。
+- **3. 搜索设置方案 A 空输入分段、6 类原生拖拽排序与全站 Inset Grouped 控件升维 (`ui_primitives.rs`, `search_web_rank.rs`, `search_overlays.rs`, `search_view.rs`, `settings_view.rs`, `settings_pages_{media,system,wm_tabs}.rs`, `stats_studio.rs`, `superpanel_view.rs`, `tray_view.rs`)**：
+  - *原语沉淀 (`ui_primitives.rs`)*：新增 3 枚世界级复用原语 `inset_grouped_card`、`inset_switch_row`、`neutral_checkbox_tile`，全域消灭参差不齐的大面积浅蓝底复选胶囊；同步升维 `settings_view.rs::selectable_chip`（惠及设置中心 45 处）并改造短语展开、QuickLook 适配器、磁盘与书签开关及可见列等宽 3 列复选网格；
+  - *方案 A 空输入分段*：废除容易引起“勾选后不生效”困惑的三枚孤立开关，升级为 2 选 1 互斥分段「空输入行为：`[显示全盘文件 | 空态启动页]`」，仅选中「空态启动页」时渐进披露「固定常用搜索」与「搜索历史」子开关；
+  - *6 类原生指针拖拽排序*：左侧 `grip-vertical` 6 点抓手 + 4px 拖动死区 + 悬浮跟随预览遮罩 + 2px 强调色圆点插入线 + 常态隐藏 12 个箭头（仅行 hover 浮现微调）+ 右侧对齐 Switch（配套回归单测 `result_type_drag_reorder_computes_slots_and_moves_cleanly`）；
+  - *空态截断与英文托盘零省略号*：修齐星标浮卡及全仓共 6 处居中空态缺 `.w_full().min_w_0()` 导致的左右文字裁断；`TRAY_DEFAULT_WIDTH_DIP` 由 `332.0` 扩至 `356.0`（`tray_view.rs` / `main.rs` 共享 SSOT），英文 14 项模块 0 省略号。
+- **4. 全 16 语种词典精校、GitHub Linguist `.gitattributes` 与 OCR 测试假死根治**：
+  - 全 16 语种修复 30 条串台搜索语法分类名（彻底清除 `bi rust gpui` / `gh gpui`）、修正生硬机翻（`narrow name wide diameter` / `equilibrium` / `Fixed frequently used searches`）、清理 9 条旧 WebView2 残留文案并精炼搜索 5 Tab 英文零截断；
+  - 根目录新增 `.gitattributes` 将 `tests/unit/*.inc` 显式标注为 `linguist-language=C++`，消除 GitHub 语言统计 `NASL` 误判；
+  - 根治 `tests/unit/test_live_ocr.inc::OcrResultWindowCloseTest` 整套运行超 5s 触发 Windows `HungAppTimeout` (`IsHungAppWindow=1`) 导致 `ShowWindow(SW_HIDE)` 异步失效的隐藏暗坑（入口 `PeekMessageW` 刷新 `win32k` 心跳）。
+- **5. 全量自动化门禁、实机热部署与高清展示图验证**：
+  - 6 重并发静态规范门禁 PASS、Rust `gpui_host` **121/121** PASS、C++ 7 域单测（含 `Ocr` 54/54）PASS、完整 `deploy.ps1 -Configuration Release -Install`（`569.3s`，Authenticode 签名 + Defender 0 威胁 + 无缓存冒烟 + 全部 5 项 OS 级 E2E 5/5 PASS）100% 通过并热部署至本机；
+  - 实机审图验收中英文搜索设置弹窗与星标空态 0 裁断，并基于真机托管 `Tools3000.exe` 拍摄 `docs/images/en-US/gpui_showcase.png`（`1932×1656`, `521 KB`，真实 `81,413` 热力图 + 深色曜石金统一托盘 + 14 模块 0 省略号 + 真实快捷键键帽），同步原地更新 Awesome GPUI PR `#533`。
+
 ### [2026-12-16] 彻底移除 WebView2、世界级 16 语种 + 阿拉伯语 RTL 逻辑镜像体系、全仓死代码清理与 20 条社区 Issues 回复 (`exp/ui-gpui`)
 - **1. 20 条社区高优 Issues 统一回复（v1.7.0 测试中口径）**：
   - 向 `yuan278501381/tools3000` 全部 20 个已修复 Open Issues（`#250, #249, #248, #247, #246, #245, #244, #243, #240, #236, #234, #233, #232, #230, #229, #228, #227, #221, #220, #218`）逐条发布专业简体中文回复，统一明确「已在 v1.7.0 修复，目前仍在测试中尚未正式发布」，不虚构 Release 链接且暂不关单。

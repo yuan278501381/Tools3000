@@ -419,7 +419,7 @@ pub(super) fn icon_button(
         .tooltip(localized_tip)
 }
 
-/// 多项可折行中性单选芯片（选中态白底 + 1.5px 细描边 + 勾选微图标，支持 RTL）
+/// 多项可折行高克制中性微晶芯片（对标 Arke / Linear / macOS：未选中柔和轨道灰，选中纯净卡片白/暗底 + 1px 柔和描边 + 轻投影 + 清晰高对比主文，彻底告别刺眼粗蓝框贴纸）
 pub(super) fn selectable_chip(
     id: impl Into<ElementId>,
     label: impl Into<String>,
@@ -433,24 +433,33 @@ pub(super) fn selectable_chip(
         .overflow_hidden()
         .px(px(10.0))
         .rounded(px(R_CONTROL))
-        .gap(px(5.0))
+        .gap(px(5.5))
         .items_center()
         .cursor_pointer()
-        .bg(pal.surface_bg)
+        .bg(if active {
+            pal.surface_bg
+        } else {
+            pal.control_track
+        })
         .text_size(px(crate::typography::TYPE_CAPTION))
         .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-        .text_color(if active { pal.accent_text } else { pal.text_secondary });
+        .text_color(if active { pal.text_primary } else { pal.text_secondary });
 
     let lbl_el = div().min_w_0().truncate().child(label.into());
     if active {
-        el.border(px(1.5))
-            .border_color(pal.accent)
-            .child(lucide_svg("check", 12.0).flex_shrink_0().text_color(pal.accent_text))
+        el.border_1()
+            .border_color(pal.accent_border)
+            .shadow(pill_shadows(pal.dark))
+            .child(lucide_svg("check", 11.5).flex_shrink_0().text_color(pal.accent_text))
             .child(lbl_el)
     } else {
         el.border_1()
-            .border_color(pal.border_subtle)
-            .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
+            .border_color(pal.border_hairline)
+            .hover(move |s| {
+                s.bg(pal.surface_elevated)
+                    .border_color(pal.border_subtle)
+                    .text_color(pal.text_primary)
+            })
             .child(lbl_el)
     }
 }
@@ -1386,8 +1395,18 @@ impl SettingsAppView {
             return;
         }
         self.dark = dark;
-        self.accent = canonical;
+        self.accent = canonical.clone();
         apply_gpui_theme(dark, &self.accent, Some(window), cx);
+        // 立即广播给宿主主循环（同步 cur_dark/cur_accent 及托盘/搜索/待办等全部已开窗口，零空窗滞后）
+        crate::host_router::push_host_command(crate::host_router::HostUiCommand::SetAppearance {
+            dark: Some(dark),
+            accent: Some(canonical),
+            surface_material: Some(self.surface_material.as_str().to_string()),
+            lang: None,
+            resolved_lang: None,
+            active_custom_pack_id: None,
+            is_rtl: None,
+        });
         cx.notify();
     }
 
@@ -1403,6 +1422,15 @@ impl SettingsAppView {
         self.surface_material = material;
         set_current_surface_material(material);
         apply_gpui_theme(self.dark, &self.accent, Some(window), cx);
+        crate::host_router::push_host_command(crate::host_router::HostUiCommand::SetAppearance {
+            dark: Some(self.dark),
+            accent: Some(self.accent.clone()),
+            surface_material: Some(material.as_str().to_string()),
+            lang: None,
+            resolved_lang: None,
+            active_custom_pack_id: None,
+            is_rtl: None,
+        });
         cx.notify();
     }
 
