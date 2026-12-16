@@ -10,6 +10,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
 
@@ -3100,6 +3101,7 @@ std::vector<OcrResult> OcrEngine::extractText(const cv::Mat& image, const std::s
         LOG_WARN("OCR 输入图像为空");
         return {};
     }
+    tools3000::core::StatsManager::instance().recordFeatureUsage("use_ocr");
 
     const auto customVlm = loadCustomVlmConfig(true);
     std::string enginePref = "auto";
@@ -3258,6 +3260,7 @@ OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string
     if (image.empty()) {
         return page;
     }
+    tools3000::core::StatsManager::instance().recordFeatureUsage("use_ocr");
 
     const auto customVlm = loadCustomVlmConfig(true);
     std::string enginePref = "auto";

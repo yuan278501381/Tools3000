@@ -6,6 +6,7 @@
 
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -1093,6 +1094,9 @@ bool FileManagerLauncher::executePlanSilently(const FileManagerLaunchPlan& plan)
     }
     const bool ok = launchSilentDirect(plan.exePath, plan.args);
     if (ok) {
+        if (plan.resolvedId != "explorer") {
+            StatsManager::instance().recordFeatureUsage("use_fm_3p");
+        }
         LOG_INFO("[FileManager] Launched third-party file manager: id={}, exe={}, args={}",
                  plan.resolvedId, WinUtils::wstringToUtf8(plan.exePath), WinUtils::wstringToUtf8(plan.args));
     } else {

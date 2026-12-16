@@ -4,6 +4,7 @@
 
 #include "capture/InPlaceTranslateEngine.h"
 
+#include "core/stats/StatsManager.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/WinUtils.h"
 
@@ -2882,6 +2883,9 @@ InPlaceTranslateRenderResult InPlaceTranslateEngine::renderTranslatedCanvas(
     res.paragraphs = std::move(paragraphs);
     res.renderedCount = rendered;
     res.success = (rendered > 0);
+    if (res.success) {
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_tr");
+    }
     return res;
 }
 

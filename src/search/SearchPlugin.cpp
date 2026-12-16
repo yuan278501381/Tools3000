@@ -935,6 +935,7 @@ struct SearchMemoryPolicyConfig {
     std::string memoryMode = "idle_trim";
     int idleTrimMinutes = 2;
     int idleStopMinutes = 30;
+    bool stopServiceOnExit = false;
 };
 
 std::string normalizeMemoryModeString(const std::string& raw) {
@@ -949,7 +950,7 @@ int clampIdleTrimMinutesValue(int minutes) noexcept {
 }
 
 int clampIdleStopMinutesValue(int minutes) noexcept {
-    return (std::clamp)(minutes, 5, 1440);
+    return (std::clamp)(minutes, 1, 1440);
 }
 
 SearchMemoryPolicyConfig readMemoryPolicyFromConfig() {
@@ -958,7 +959,35 @@ SearchMemoryPolicyConfig readMemoryPolicyFromConfig() {
     out.memoryMode = normalizeMemoryModeString(cfg.get<std::string>("/search/memoryMode", "idle_trim"));
     out.idleTrimMinutes = clampIdleTrimMinutesValue(cfg.get<int>("/search/idleTrimMinutes", 2));
     out.idleStopMinutes = clampIdleStopMinutesValue(cfg.get<int>("/search/idleStopMinutes", 30));
+    out.stopServiceOnExit = cfg.get<bool>("/search/stopServiceOnExit", false);
     return out;
+}
+
+/// 仅在搜索服务已在线时向其发送平滑停服指令并有限短等待退出；服务未运行时严格 0 唤醒、0 触碰。
+bool stopRunningSearchServiceGracefullyForExit(DWORD pipeTimeoutMs = 2500, DWORD waitClosedMs = 1200) {
+    if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) {
+        return false;
+    }
+    DWORD stopErr = ERROR_SUCCESS;
+    (void)querySearchService(
+        R"({"action":"shutdown","saveSnapshot":true})", stopErr, /*autoStart=*/false, pipeTimeoutMs);
+    closeAllPooledPipes();
+    g_serviceConfirmedReady.store(false, std::memory_order_release);
+    g_serviceSpawnedByUs.store(false, std::memory_order_release);
+    g_memoryPolicySynced.store(false, std::memory_order_release);
+
+    constexpr DWORD kStepMs = 60;
+    bool pipeClosed = false;
+    for (DWORD waited = 0; waited < waitClosedMs; waited += kStepMs) {
+        if (!isAnySearchPipeReady(1)) {
+            pipeClosed = true;
+            break;
+        }
+        Sleep(kStepMs);
+    }
+    LOG_INFO("SearchPlugin: requested graceful search service stop on app exit (pipeClosed={}, err={})",
+             pipeClosed, stopErr);
+    return true;
 }
 
 bool isPreferChineseLanguageFromConfig() {
@@ -2782,6 +2811,7 @@ public:
                 {"memoryMode", memPolicy.memoryMode},
                 {"idleTrimMinutes", memPolicy.idleTrimMinutes},
                 {"idleStopMinutes", memPolicy.idleStopMinutes},
+                {"stopServiceOnExit", memPolicy.stopServiceOnExit},
                 {"keepWindowResident", cfg.get<bool>("/search/keepWindowResident", false)},
                 {"enableAppsAndCommands", enableAppsAndCommands},
                 {"liveRefreshEnabled", liveRefreshEnabled},
@@ -3188,6 +3218,9 @@ public:
             if (params.contains("idleStopMinutes") && params["idleStopMinutes"].is_number()) {
                 searchPatch["idleStopMinutes"] = clampIdleStopMinutesValue(params["idleStopMinutes"].get<int>());
                 hasMemoryPolicyUpdate = true;
+            }
+            if (params.contains("stopServiceOnExit") && params["stopServiceOnExit"].is_boolean()) {
+                searchPatch["stopServiceOnExit"] = params["stopServiceOnExit"].get<bool>();
             }
             if (params.contains("portableAppDirs")) {
                 std::vector<std::string> rawDirs;
@@ -3666,12 +3699,17 @@ public:
             }
             g_warmupInFlight.store(false, std::memory_order_release);
         }
-        // 主程序退出前：若索引服务当前在线且未设为 full_resident，向其发送一次非阻塞轻度修剪
-        // （严格 autoStart=false，绝不拉起未运行服务，绝不发送 shutdown，完整保持会话常驻契约）。
+        // 主程序退出前：
+        // - 当用户显式开启 /search/stopServiceOnExit 时，仅在服务已在线的情况下优雅发送停服并落盘快照
+        //   （若服务原本未启动，绝对 0 唤醒、0 触碰）；
+        // - 默认关闭（false）时严格维持既有 DEMAND_START 会话常驻契约，绝不发送 shutdown，
+        //   仅在非 full_resident 且管道在线时发一次非阻塞轻度修剪。
         const auto exitPolicy = readMemoryPolicyFromConfig();
-        if (exitPolicy.memoryMode != "full_resident" &&
-            !g_searchPipe.empty() &&
-            isAnySearchPipeReady(1)) {
+        if (exitPolicy.stopServiceOnExit) {
+            (void)stopRunningSearchServiceGracefullyForExit(/*pipeTimeoutMs=*/2500, /*waitClosedMs=*/1200);
+        } else if (exitPolicy.memoryMode != "full_resident" &&
+                   !g_searchPipe.empty() &&
+                   isAnySearchPipeReady(1)) {
             DWORD trimErr = ERROR_SUCCESS;
             // 显式标记 manual=false：遵循机械盘零 pagefile 换页保护策略，防止退出主程序时把旧堆强刷进机械盘 pagefile.sys (#29)
             (void)querySearchService(R"({"action":"trimMemory","manual":false})", trimErr, /*autoStart=*/false, 800);

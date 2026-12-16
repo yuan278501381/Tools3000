@@ -525,4 +525,52 @@ mod tests {
         assert_eq!(lbl_done_this_year, "5月31日");
         assert!(!lbl_done_this_year.contains("逾期"));
     }
+
+    #[test]
+    fn backup_snapshot_export_restore_and_disk_reload_roundtrip_work() {
+        let dir_src = temp_test_dir("backup_snap_src");
+        let dir_dst = temp_test_dir("backup_snap_dst");
+
+        let exported_json = {
+            let mut store = TodoStore::open(&dir_src).expect("open src");
+            let grp = store.create_group("项目分组").expect("group");
+            let lst = store.create_list("Q4 交付", "blue", "list").expect("list");
+            store.assign_list_to_group(&lst.id, &grp.id).expect("assign");
+            store
+                .add_task(QuickAddParams {
+                    title: "验证 t3kpack v2 待办快照".into(),
+                    list_id: lst.id.clone(),
+                    important: true,
+                    note: "包含未压实 WAL".into(),
+                    ..Default::default()
+                })
+                .expect("add task");
+            store.export_snapshot_json().expect("export json")
+        };
+
+        {
+            let mut dst = TodoStore::open(&dir_dst).expect("open dst");
+            let restored = dst
+                .restore_from_snapshot_json(&exported_json)
+                .expect("restore json");
+            assert_eq!(restored, 1);
+            assert_eq!(dst.database().groups.len(), 1);
+            assert_eq!(dst.database().lists.len(), 1);
+            assert_eq!(dst.database().tasks.len(), 1);
+            assert_eq!(dst.database().tasks[0].title, "验证 t3kpack v2 待办快照");
+
+            // 模拟外部进程原子替换了 todo.db.json 并清空 WAL，验证 reload_from_disk 无缝刷新内存态
+            let mut external_db = dst.database().clone();
+            external_db.tasks[0].title = "外部备份恢复后的最新标题".to_string();
+            let raw = serde_json::to_string_pretty(&external_db).unwrap();
+            fs::write(dir_dst.join("todo.db.json"), raw).unwrap();
+            fs::write(dir_dst.join("todo.wal.jsonl"), b"").unwrap();
+
+            dst.reload_from_disk().expect("reload from disk");
+            assert_eq!(dst.database().tasks[0].title, "外部备份恢复后的最新标题");
+        }
+
+        let _ = fs::remove_dir_all(&dir_src);
+        let _ = fs::remove_dir_all(&dir_dst);
+    }
 }

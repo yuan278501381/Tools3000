@@ -1028,6 +1028,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("gen-check-updates", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "checkUpdates", "general.updateSettings", "true", "自动检查新版本更新", "Check for Updates Automatically", "定期向官方通道查询新版本并温和提醒", "Check official release channel automatically", "update version check gengxin"),
     def_toggle!("gen-auto-dl", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "autoDownloadUpdates", "general.updateSettings", "true", "检测到新版本后后台自动下载", "Auto-Download Updates", "闲时静默拉取签名安装包，就绪后一键安装", "Download signed installer in background", "auto download update")
         .with_dep("gen-check-updates", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先开启「自动检查新版本更新」", "Enable 'Auto Check for Updates' first"),
+    def_toggle!("gen-update-mirror", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "updateMirrorEnabled", "general.updateSettings", "true", "启用国内官方镜像加速更新下载", "Enable Official CDN Mirror for Updates", "自动在 Cloudflare R2 官方加速源与 GitHub Releases 间智能竞速择优，下载后仍强制本地校验官方 SHA-256 与数字签名", "Race Cloudflare R2 mirror against GitHub Releases for faster downloads, always verified against official SHA-256 checksums and code signatures", "update mirror cdn r2 cloudflare speed jiasu jingxiang gengxin"),
     def_toggle!("gen-changelog-upd", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "showChangelogOnUpdate", "general.updateSettings", "true", "更新后弹出版本更新日志", "Show Release Notes After Update", "升级后首次启动展示本版新特性摘要", "Show What's New dialog after upgrade", "changelog whatsnew"),
     def_toggle!("gen-privacy-ping", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "anonymousUpdatePing", "general.updateSettings", "true", "匿名版本统计心跳（零设备 ID）", "Anonymous Version Ping", "仅统计大版本号与架构，不含任何设备标识或个人隐私", "Aggregate version stats only with zero personal IDs", "privacy ping telemetry yinsi"),
 
@@ -1466,8 +1467,9 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("srch-keep-win", "search", "service", "索引服务内存治理", "Index Service Memory Governance", SettingLevel::Advanced, "search", "keepWindowResident", "search.saveSettings", "false", "搜索窗口隐藏后保持常驻内存", "Keep Search Window Resident", "牺牲少量常驻内存换取二次呼出 0ms 渲染唤醒", "Keep search UI window alive when hidden", "keepWindowResident"),
     def_int!("srch-trim-min", "search", "service", "索引服务内存治理", "Index Service Memory Governance", SettingLevel::Standard, "search", "idleTrimMinutes", "search.saveSettings", "2", 1, 240, 5, "min", "闲置自动收缩工作集时长", "Idle Trim Minutes", "超过设定分钟无查询后自动向系统归还闲置物理内存（1~240 分钟）", "Trim service RAM after idle minutes", "idleTrimMinutes")
         .with_dep("srch-mem-mode", DepCondition::Equals("idle_trim"), DepUnmetBehavior::Hide, "仅在「闲置自动收缩」模式下生效", "Only active in 'Idle Auto-Trim' mode"),
-    def_int!("srch-stop-min", "search", "service", "索引服务内存治理", "Index Service Memory Governance", SettingLevel::Standard, "search", "idleStopMinutes", "search.saveSettings", "30", 5, 1440, 15, "min", "闲置自动停止服务时长", "Idle Stop Minutes", "闲置停服模式下超过设定分钟自动释放全部索引服务内存（5~1440 分钟）", "Stop index service after idle minutes in idle_stop mode", "idleStopMinutes")
+    def_int!("srch-stop-min", "search", "service", "索引服务内存治理", "Index Service Memory Governance", SettingLevel::Standard, "search", "idleStopMinutes", "search.saveSettings", "30", 1, 1440, 1, "min", "闲置自动停止服务时长", "Idle Stop Minutes", "闲置停服模式下超过设定分钟自动释放全部索引服务内存（1~1440 分钟）", "Stop index service after idle minutes in idle_stop mode (1-1440 min)", "idleStopMinutes")
         .with_dep("srch-mem-mode", DepCondition::Equals("idle_stop"), DepUnmetBehavior::Hide, "仅在「闲置自动停服」模式下生效", "Only active in 'Idle Auto-Stop' mode"),
+    def_toggle!("srch-stop-on-exit", "search", "service", "索引服务内存治理", "Index Service Memory Governance", SettingLevel::Standard, "search", "stopServiceOnExit", "search.saveSettings", "false", "退出 Tools3000 时一并停止搜索服务", "Stop Search Service on App Exit", "默认关闭以保持秒搜热态；开启后彻底退出软件时自动停止后台索引服务，释放全部常驻内存（下次呼出需短暂冷启）", "Off by default for instant relaunch; when enabled, stops the background index service upon exiting Tools3000 (next search requires a brief cold start)", "stopServiceOnExit exit stop service memory"),
     def_toggle!("srch-ext-api", "search", "integration", "外部 CLI 与 AI MCP 管道", "External CLI & MCP Pipe", SettingLevel::Standard, "search", "externalApiEnabled", "search.saveSettings", "false", "开启外部 CLI 与 MCP AI 工具本地管道", "Enable External CLI / MCP Pipe", "允许 tools3000-cli 与 AI 编程助手毫秒查询本机文件索引", "Expose local secure named pipe for CLI & MCP", "externalApiEnabled cli mcp"),
     def_toggle!("srch-ev-compat", "search", "integration", "外部 CLI 与 AI MCP 管道", "External CLI & MCP Pipe", SettingLevel::Advanced, "search", "everythingIpcCompat", "search.saveSettings", "false", "兼容 Everything 1.4 IPC 查询桥", "Everything 1.4 IPC Bridge", "允许依赖 Everything IPC 的第三方工具透明接入 Tools3000 索引", "Respond to legacy Everything 1.4 IPC clients", "everythingIpcCompat"),
 
@@ -3019,6 +3021,67 @@ mod tests {
         assert_eq!(
             en.translate_zh(def.desc_fallback_zh),
             "Scroll the mouse wheel while the snap overlay is active to cycle layouts on the current monitor"
+        );
+        let ja = SettingsI18n::from_tag("ja");
+        assert_ne!(ja.translate_zh(def.fallback_zh), def.fallback_zh);
+        let ar = SettingsI18n::from_tag("ar");
+        assert_ne!(ar.translate_zh(def.fallback_zh), def.fallback_zh);
+    }
+
+    #[test]
+    fn search_stop_service_on_exit_and_idle_stop_min_schema_contract() {
+        let stop_on_exit = find_setting_by_id("srch-stop-on-exit")
+            .expect("srch-stop-on-exit must exist in schema");
+        assert_eq!(stop_on_exit.page_id, "search");
+        assert_eq!(stop_on_exit.tab_id, "service");
+        assert_eq!(stop_on_exit.level, SettingLevel::Standard);
+        assert_eq!(stop_on_exit.kind, ControlKind::Toggle);
+        assert_eq!(stop_on_exit.domain, "search");
+        assert_eq!(stop_on_exit.field_path, "stopServiceOnExit");
+        assert_eq!(stop_on_exit.rpc_method, "search.saveSettings");
+        assert_eq!(default_value(stop_on_exit), json!(false));
+
+        let (method, payload) = build_domain_update_rpc(stop_on_exit, json!(true)).unwrap();
+        assert_eq!(method, "search.saveSettings");
+        assert_eq!(payload, json!({ "stopServiceOnExit": true }));
+
+        let stop_min = find_setting_by_id("srch-stop-min")
+            .expect("srch-stop-min must exist in schema");
+        assert_eq!(default_value(stop_min), json!(30));
+        assert_eq!(stop_min.min_val, 1);
+        assert_eq!(stop_min.max_val, 1440);
+
+        let en = SettingsI18n::from_tag("en");
+        assert_ne!(en.translate_zh(stop_on_exit.fallback_zh), stop_on_exit.fallback_zh);
+        assert_ne!(en.translate_zh(stop_on_exit.desc_fallback_zh), stop_on_exit.desc_fallback_zh);
+        assert_ne!(en.translate_zh(stop_min.desc_fallback_zh), stop_min.desc_fallback_zh);
+    }
+
+    #[test]
+    fn general_update_mirror_schema_contract_and_i18n() {
+        let def = find_setting_by_id("gen-update-mirror")
+            .expect("gen-update-mirror must exist in schema");
+        assert_eq!(def.page_id, "general");
+        assert_eq!(def.tab_id, "");
+        assert_eq!(def.level, SettingLevel::Standard);
+        assert_eq!(def.kind, ControlKind::Toggle);
+        assert_eq!(def.domain, "general");
+        assert_eq!(def.field_path, "updateMirrorEnabled");
+        assert_eq!(def.rpc_method, "general.updateSettings");
+        assert_eq!(default_value(def), json!(true));
+
+        let (method, payload) = build_domain_update_rpc(def, json!(false)).unwrap();
+        assert_eq!(method, "general.updateSettings");
+        assert_eq!(payload, json!({ "updateMirrorEnabled": false }));
+
+        let en = SettingsI18n::from_tag("en");
+        assert_eq!(
+            en.translate_zh(def.fallback_zh),
+            "Enable Official CDN Mirror for Updates"
+        );
+        assert_eq!(
+            en.translate_zh(def.desc_fallback_zh),
+            "Race Cloudflare R2 mirror against GitHub Releases for faster downloads, always verified against official SHA-256 checksums and code signatures"
         );
         let ja = SettingsI18n::from_tag("ja");
         assert_ne!(ja.translate_zh(def.fallback_zh), def.fallback_zh);

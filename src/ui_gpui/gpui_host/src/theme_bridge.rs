@@ -406,6 +406,10 @@ impl SurfaceMaterial {
 
 /// 进程级当前激活材质（默认方案 A：`SurfaceMaterial::Mica`，全 5 窗实时共享单一事实源）
 static ACTIVE_SURFACE_MATERIAL: AtomicU8 = AtomicU8::new(SurfaceMaterial::Mica as u8);
+/// 进程级当前激活明暗模式单一事实源（0=未初始化, 1=浅色, 2=深色），防止重开窗口误用过期闭包副本
+static ACTIVE_DARK_MODE: AtomicU8 = AtomicU8::new(0);
+/// 进程级当前激活强调色单一事实源
+static ACTIVE_ACCENT_ID: OnceLock<RwLock<String>> = OnceLock::new();
 
 #[inline]
 pub fn current_surface_material() -> SurfaceMaterial {
@@ -415,6 +419,24 @@ pub fn current_surface_material() -> SurfaceMaterial {
 #[inline]
 pub fn set_current_surface_material(material: SurfaceMaterial) {
     ACTIVE_SURFACE_MATERIAL.store(material as u8, Ordering::Release);
+}
+
+#[inline]
+pub fn current_effective_dark_mode(fallback: bool) -> bool {
+    match ACTIVE_DARK_MODE.load(Ordering::Acquire) {
+        1 => false,
+        2 => true,
+        _ => fallback,
+    }
+}
+
+#[inline]
+pub fn current_effective_accent_id(fallback: &str) -> String {
+    ACTIVE_ACCENT_ID
+        .get()
+        .and_then(|lock| lock.read().ok().map(|s| s.clone()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| normalize_accent_id(fallback).to_string())
 }
 
 /// 返回 GPUI D3D11 主应用窗（设置中心 / 搜索 / To Do）创建时应使用的背景清除模式：
@@ -772,9 +794,9 @@ impl GpuiPalette {
                     calibrated_rgb(0x7C8292),
                     hex_alpha(0x252935, 0xE0),
                 ),
-                // 2. 深色 · 深层云母 (Obsidian Mica Alt：近裸 DWM 深层壁纸渗透，二三级模态采用 100% 实底星夜深蓝黑)
+                // 2. 深色 · 深层云母 (Obsidian Mica Alt：温和深层壁纸渗透，保留 16% 暗幕护栏杜绝高亮壁纸下侧栏发虚)
                 (SurfaceMaterial::MicaAlt, true) => (
-                    hex_alpha(0x0D0F14, 0x06),
+                    hex_alpha(0x0E1118, 0x28),
                     hex_alpha(0x131620, 0x94),
                     hex_alpha(0x1C202B, 0xBD),
                     hex_alpha(0x252A38, 0xCC),
@@ -786,27 +808,29 @@ impl GpuiPalette {
                     hex_alpha(0x0E1016, 0xA6),
                     hex_alpha(0x2A2F3E, 0xE2),
                     calibrated_rgb(0xF4F4F6),
-                    calibrated_rgb(0xB2B6C4),
-                    calibrated_rgb(0x868C9E),
+                    calibrated_rgb(0xB6BAC8),
+                    calibrated_rgb(0x8D94A6),
                     hex_alpha(0x252A36, 0xDC),
                 ),
-                // 3. 深色 · 磨砂亚克力 (Obsidian Frosted Glass：96% 交给 DWM 硬件高斯模糊，二三级模态 100% 实底冰曜蓝灰零透字)
+                // 3. 深色 · 磨砂亚克力 (WinUI 3 Fluent 2 Dark Acrylic 光学对称配方：
+                //    DWMSBT_TRANSIENTWINDOW 实时模糊背后任意浅色/纯白窗口，必须补足 ~62% 深曜石炭黑 Luminosity 压暗层，
+                //    彻底杜绝浅色桌面或白底网页穿透后把顶栏/侧边栏/底栏冲成灰白惨雾，同时保留流动毛玻璃层次与 >7:1 文字对比度)
                 (SurfaceMaterial::Acrylic, true) => (
-                    hex_alpha(0x10131C, 0x0A),
-                    hex_alpha(0x141822, 0x78),
-                    hex_alpha(0x1D222E, 0xBA),
-                    hex_alpha(0x262C3C, 0xCC),
+                    hex_alpha(0x12151E, 0x9E),
+                    hex_alpha(0x161A25, 0x5C),
+                    hex_alpha(0x1F2432, 0xCE),
+                    hex_alpha(0x282E3F, 0xDC),
                     hsla(0.0, 0.0, 1.0, 0.14),
                     calibrated_rgb(0x1A202E),
                     calibrated_rgb(0x1C2232),
                     hex_alpha(0x060912, 0x6C),
                     hsla(215.0 / 360.0, 0.32, 0.88, 0.22),
-                    hex_alpha(0x0F1218, 0xA8),
-                    hex_alpha(0x2D3242, 0xE6),
+                    hex_alpha(0x0F1218, 0xC2),
+                    hex_alpha(0x2D3242, 0xEA),
                     calibrated_rgb(0xF7F8FA),
-                    calibrated_rgb(0xB8BDCB),
-                    calibrated_rgb(0x8C93A6),
-                    hex_alpha(0x282D3B, 0xDF),
+                    calibrated_rgb(0xC8CDD9),
+                    calibrated_rgb(0x9EA5B8),
+                    hex_alpha(0x282D3B, 0xE4),
                 ),
                 // 4. 深色 · 护眼暖纸 (Warm Espresso Obsidian：烘培浓缩咖啡低蓝光暖黑，全层级统一暖调)
                 (SurfaceMaterial::Warm, _) => (
@@ -898,12 +922,19 @@ impl GpuiPalette {
                 ),
             };
 
+            let floating_glass_bg = if matches!(material, SurfaceMaterial::Acrylic) && translucent_active {
+                // 深色亚克力托盘菜单与超级面板无次级 paper_bg 衬底：对齐 WinUI 3 Fluent 2 Dark Acrylic (~72% 深曜石霜面)
+                hex_alpha(0x141822, 0xB8)
+            } else {
+                window_bg
+            };
+
             Self {
                 dark: true,
                 material,
                 translucent_active,
                 window_bg,
-                floating_glass_bg: window_bg,
+                floating_glass_bg,
                 titlebar_bg: chrome_layer_bg,
                 sidebar_bg: chrome_layer_bg,
                 paper_bg,
@@ -1451,6 +1482,15 @@ pub fn button_theme_surface_tokens(pal: GpuiPalette) -> ButtonThemeSurfaceTokens
 pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window>, cx: &mut App) {
     let material = current_surface_material();
     let canonical_accent = normalize_accent_id(accent_id);
+    ACTIVE_DARK_MODE.store(if dark { 2 } else { 1 }, Ordering::Release);
+    if let Ok(mut g) = ACTIVE_ACCENT_ID
+        .get_or_init(|| RwLock::new(String::new()))
+        .write()
+    {
+        if g.as_str() != canonical_accent {
+            *g = canonical_accent.to_string();
+        }
+    }
     let icc_rev = crate::color_management::color_profile_revision();
     let next_sig = AppliedThemeSignature {
         dark,
@@ -1715,7 +1755,16 @@ mod tests {
         let acrylic_dark = GpuiPalette::build_palette(true, "violet", SurfaceMaterial::Acrylic, true);
         let mica_dark = GpuiPalette::build_palette(true, "violet", SurfaceMaterial::Mica, true);
         assert!(acrylic_dark.translucent_active);
-        assert!(acrylic_dark.window_bg.a < mica_dark.window_bg.a);
+        // 深色亚克力 WinUI 3 Fluent 2 曜石压暗防灰雾红线：
+        // 即使背后垫纯白网页也必须稳压出深邃炭黑毛玻璃（window_bg 0.58~0.66、floating_glass_bg 0.68~0.76），
+        // 且叠加 paper_bg 后整体通透度仍高于或接近 Mica，绝不糊成不透明死黑！
+        assert!(acrylic_dark.window_bg.a >= 0.58 && acrylic_dark.window_bg.a <= 0.66);
+        assert!(acrylic_dark.floating_glass_bg.a >= 0.68 && acrylic_dark.floating_glass_bg.a <= 0.76);
+        let acrylic_dark_paper_eff =
+            1.0 - (1.0 - acrylic_dark.window_bg.a) * (1.0 - acrylic_dark.paper_bg.a);
+        let mica_dark_paper_eff =
+            1.0 - (1.0 - mica_dark.window_bg.a) * (1.0 - mica_dark.paper_bg.a);
+        assert!(acrylic_dark_paper_eff <= mica_dark_paper_eff);
         assert!(acrylic_dark.paper_bg.a < mica_dark.paper_bg.a);
         assert!((acrylic_dark.overlay_bg.a - 1.0).abs() < 0.001);
         assert!((acrylic_dark.popover_bg.a - 1.0).abs() < 0.001);

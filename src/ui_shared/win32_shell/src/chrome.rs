@@ -860,6 +860,29 @@ pub fn cleanup_dwm_backdrop_cache(hwnd: HWND) {
     }
 }
 
+/// 强制为指定顶层窗口全量重写 DWM 沉浸暗黑态、边框色与系统级表面材质（忽略旧缓存）
+///
+/// 适用场景：新建窗口 / 关闭后重新打开的窗口（防范 Windows 句柄池复用旧 HWND 误命中缓存，
+/// 以及防范 GPUI `open_window` 初始化收尾阶段按系统浅色主题覆写 `DWMWA_USE_IMMERSIVE_DARK_MODE`）。
+pub fn apply_dwm_surface_backdrop_force(
+    hwnd: HWND,
+    dark: bool,
+    requested: DwmBackdropMode,
+) -> bool {
+    cleanup_dwm_backdrop_cache(hwnd);
+    apply_dwm_surface_backdrop(hwnd, dark, requested)
+}
+
+/// 强制为无标题栏悬浮弹窗全量重写 Win11 硬件圆角与 DWM 材质（忽略旧缓存）
+pub fn apply_dwm_popup_surface_backdrop_force(
+    hwnd: HWND,
+    dark: bool,
+    requested: DwmBackdropMode,
+) -> bool {
+    cleanup_dwm_backdrop_cache(hwnd);
+    apply_dwm_popup_surface_backdrop(hwnd, dark, requested)
+}
+
 /// 为任意 GPUI / 原生 Win32 顶层窗口原子施加 Windows 11 官方 DWM 材质与沉浸深浅色同步
 ///
 /// 零闪烁核心保障：

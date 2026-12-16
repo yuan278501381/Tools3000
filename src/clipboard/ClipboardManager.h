@@ -15,6 +15,7 @@
 #define TOOLS3000_CLIPBOARD_CLIPBOARDMANAGER_H
 
 #include "clipboard/PasteQueueEngine.h"
+#include "core/backup/ConfigBackupTypes.h"
 
 #include <windows.h>
 #include <nlohmann/json.hpp>
@@ -201,6 +202,19 @@ public:
 
     /// 注册同进程目标窗口焦点恢复回调（避免反向依赖 UI 层）
     void setTargetFocusRestorer(std::function<void(HWND)> cb);
+
+    /// 按统一 BackupScope 导出剪贴板快照 JSON（由 ConfigBackupService 通过 DIP 回调调用）
+    bool exportClipboardBackupJson(
+        const tools3000::core::backup::BackupScope& scope,
+        nlohmann::json& outJson,
+        std::string& outError) const;
+
+    /// 按统一 BackupScope 过滤并幂等去重合并导入剪贴板快照 JSON
+    bool importClipboardBackupJson(
+        const tools3000::core::backup::BackupScope& scope,
+        const nlohmann::json& payloadJson,
+        int& outImportedCount,
+        std::string& outError);
 
     /// 登记来源应用的可执行文件路径并提取/缓存其友好名称与彩色原生图标（线程安全，供后台采集与测试调用）
     bool recordSourceAppMetadataForPath(const std::string& processExeName, const std::wstring& exePath);

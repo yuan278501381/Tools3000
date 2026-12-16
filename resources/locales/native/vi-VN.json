@@ -1549,5 +1549,7 @@
   "高刷||Smooth": "Siêu mượt",
   "高精度||Medium": "Độ chính xác cao",
   "默认||Default": "Mặc định",
-  "鼠标自动运镜||Auto Zoom": "Thu phóng theo chuột"
+  "鼠标自动运镜||Auto Zoom": "Thu phóng theo chuột",
+  "Tools3000 Backup & Config (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)": "Sao lưu và cấu hình Tools3000 (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)",
+  "Import Tools3000 Config or Backup Package": "Nhập cấu hình hoặc gói sao lưu Tools3000"
 }

@@ -3,6 +3,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/Tools3000Version.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
@@ -440,6 +441,7 @@ void stopRecordingWithFeedback() {
                 auto& ind = RecordingIndicator::instance();
                 const bool isZh = tools3000::core::isUiLanguageChinese();
                 if (!path.empty()) {
+                    tools3000::core::StatsManager::instance().recordFeatureUsage("use_rec");
                     LOG_INFO("录屏已保存: {}", path);
                     if (openStudioReady) {
                         ind.hide();
@@ -585,6 +587,7 @@ void startRecordingForRegion(const CaptureRegion& rawRegion, const RecordSetupOp
         });
     }
     if (ScreenRecorder::instance().startRecording(options)) {
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_rec");
         RecordingIndicator::instance().setRecordingRegion(region.x, region.y, region.width, region.height, region.cornerRadius);
         RecordingIndicator::instance().show();
         if (options.countdownSeconds > 0) {
@@ -1121,6 +1124,9 @@ static void startMemoryOcrTask(
 }
 
 static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& result) {
+    if (result.success) {
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_cap");
+    }
     if (!g_ocrPending.exchange(false)) return;
     if (!result.success || result.filePath.empty()) return;
 
@@ -1269,6 +1275,7 @@ static void triggerTranslateCapture() {
     opts.recordHistory = false;
     opts.onImageCaptured = [](const cv::Mat& image, const CaptureRegion& reg) {
         if (image.empty()) return;
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_tr");
         const RECT anchorRc{reg.x, reg.y, reg.x + reg.width, reg.y + reg.height};
         cv::Mat imgCopy = image.clone();
         tools3000::core::MainThreadDispatcher::instance().post([imgCopy = std::move(imgCopy), anchorRc]() {

@@ -308,3 +308,84 @@ pub unsafe extern "C" fn t3k_clip_free_string(ptr: *mut c_char) {
         drop(CString::from_raw(ptr));
     }
 }
+
+/// 统一语义别名：释放由 t3k_clipboard_* / t3k_clip_* 返回的堆字符串（零泄漏）
+#[no_mangle]
+pub unsafe extern "C" fn t3k_clipboard_free_string(ptr: *mut c_char) {
+    t3k_clip_free_string(ptr);
+}
+
+/// 按类型与体积护栏导出剪贴板快照 JSON（调用方须使用 t3k_clipboard_free_string 释放返回值）
+#[no_mangle]
+pub extern "C" fn t3k_clipboard_export_filtered_json(
+    include_text: i32,
+    include_color: i32,
+    include_image: i32,
+    include_file: i32,
+    max_image_bytes: u64,
+    max_total_image_bytes: u64,
+    max_items: u32,
+) -> *mut c_char {
+    if let Ok(guard) = store_slot().lock() {
+        if let Some(store) = guard.as_ref() {
+            let max_img = max_image_bytes.min(usize::MAX as u64) as usize;
+            let max_total = max_total_image_bytes.min(usize::MAX as u64) as usize;
+            return string_to_c_ptr(store.export_filtered_json(
+                include_text != 0,
+                include_color != 0,
+                include_image != 0,
+                include_file != 0,
+                max_img,
+                max_total,
+                max_items as usize,
+            ));
+        }
+    }
+    ptr::null_mut()
+}
+
+/// 按类型过滤并幂等去重合并导入剪贴板快照 JSON。
+/// 返回值 >= 0 表示成功新增导入的条目数；返回 < 0 表示失败（若 out_error_utf8 非空则写入错误信息，须以 t3k_clipboard_free_string 释放）。
+#[no_mangle]
+pub unsafe extern "C" fn t3k_clipboard_import_filtered_json(
+    payload_json_utf8: *const c_char,
+    include_text: i32,
+    include_color: i32,
+    include_image: i32,
+    include_file: i32,
+    out_error_utf8: *mut *mut c_char,
+) -> i32 {
+    if !out_error_utf8.is_null() {
+        *out_error_utf8 = ptr::null_mut();
+    }
+    let payload = cstr_to_str(payload_json_utf8);
+    if payload.trim().is_empty() {
+        if !out_error_utf8.is_null() {
+            *out_error_utf8 = string_to_c_ptr("empty_clipboard_payload".to_string());
+        }
+        return -1;
+    }
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            match store.import_filtered_json(
+                payload,
+                include_text != 0,
+                include_color != 0,
+                include_image != 0,
+                include_file != 0,
+            ) {
+                Ok(count) => return count.min(i32::MAX as usize) as i32,
+                Err(err) => {
+                    if !out_error_utf8.is_null() {
+                        *out_error_utf8 = string_to_c_ptr(err);
+                    }
+                    return -1;
+                }
+            }
+        }
+    }
+    if !out_error_utf8.is_null() {
+        *out_error_utf8 = string_to_c_ptr("clipboard_store_not_initialized".to_string());
+    }
+    -1
+}

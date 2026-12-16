@@ -1549,5 +1549,7 @@
   "高刷||Smooth": "Akıcı",
   "高精度||Medium": "Orta",
   "默认||Default": "Varsayılan",
-  "鼠标自动运镜||Auto Zoom": "Otomatik Yakınlaştırma"
+  "鼠标自动运镜||Auto Zoom": "Otomatik Yakınlaştırma",
+  "Tools3000 Backup & Config (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)": "Tools3000 Yedekleme ve Yapılandırma (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)",
+  "Import Tools3000 Config or Backup Package": "Tools3000 Yapılandırma veya Yedekleme Paketini İçe Aktar"
 }

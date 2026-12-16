@@ -51,6 +51,25 @@ uint32_t t3k_clip_prune(uint32_t max_items, uint32_t max_days);
 char* t3k_clip_stats_json();
 void t3k_clip_free_string(char* ptr);
 
+char* t3k_clipboard_export_filtered_json(
+    int32_t include_text,
+    int32_t include_color,
+    int32_t include_image,
+    int32_t include_file,
+    uint64_t max_image_bytes,
+    uint64_t max_total_image_bytes,
+    uint32_t max_items);
+
+int32_t t3k_clipboard_import_filtered_json(
+    const char* payload_json_utf8,
+    int32_t include_text,
+    int32_t include_color,
+    int32_t include_image,
+    int32_t include_file,
+    char** out_error_utf8);
+
+void t3k_clipboard_free_string(char* ptr);
+
 }  // extern "C"
 
 #endif  // TOOLS3000_CLIPBOARD_CLIPBOARDRUSTFFI_H

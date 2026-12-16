@@ -44,6 +44,12 @@ TOOLS3000CORE_API std::unique_ptr<IBackupTransport> createBackupTransport(
 /// 安全备份文件名校验（严防路径穿越）
 TOOLS3000CORE_API bool isSafeBackupFileName(std::string_view fileName) noexcept;
 
+/// 判断文件名是否为受管备份快照（兼容 .t3kpack / .enc.t3kpack / 旧 .t3kbak / .enc.t3kbak / .json）
+TOOLS3000CORE_API bool isManagedBackupFileName(std::string_view fileName) noexcept;
+
+/// 判断文件名后缀是否标识为端到端加密备份快照
+TOOLS3000CORE_API bool isEncryptedBackupFileName(std::string_view fileName) noexcept;
+
 }  // namespace tools3000::core::backup
 
 #endif  // TOOLS3000_CORE_BACKUP_BACKUPTRANSPORT_H

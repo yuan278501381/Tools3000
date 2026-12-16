@@ -4,6 +4,7 @@
 
 #include "core/utils/ActiveFolderDetector.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -679,7 +680,11 @@ std::string detectActiveFolderForWindow(HWND fgHwnd, uint32_t timeoutMs) noexcep
         if (family == ManagerFamily::WindowsExplorer) {
             return ExplorerStaProbeService::instance().probeExplorerWithTimeout(root, timeoutMs);
         }
-        return queryThirdPartyManagerFolder(root, family);
+        std::string resolvedPath = queryThirdPartyManagerFolder(root, family);
+        if (!resolvedPath.empty() && family != ManagerFamily::WinRar) {
+            StatsManager::instance().recordFeatureUsage("use_fm_3p");
+        }
+        return resolvedPath;
     } catch (const std::exception& ex) {
         LOG_WARN("[ActiveFolderDetector] Probe failed gracefully: {}", ex.what());
         return {};

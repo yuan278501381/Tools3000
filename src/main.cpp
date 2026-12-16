@@ -35,6 +35,7 @@
 #include <shellapi.h>
 #include <shldisp.h>
 #include <shobjidl.h>
+#include <winsvc.h>
 #include <wtsapi32.h>
 
 #include <algorithm>
@@ -5261,6 +5262,18 @@ void initializeSubsystems(HWND hwnd) {
         });
     });
 
+    // 注册 .t3kpack v2 备份恢复 To Do 热重载回调 (DIP)：
+    // 仅当 GPUI 宿主当前已连接时推送 ("todo", "reload") 实现无感刷新，未连接时严格零拉起。
+    tools3000::core::backup::TodoReloadCallback todoReloadCb{};
+    todoReloadCb.onTodoRestored = []() {
+        auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+        if (gpui.isConnected()) {
+            const bool sent = gpui.sendCommand("todo", "reload", nlohmann::json::object());
+            LOG_INFO("Main: dispatched GPUI todo reload command after backup restore (sent={})", sent);
+        }
+    };
+    tools3000::core::backup::ConfigBackupService::instance().setTodoReloadCallback(std::move(todoReloadCb));
+
     // 9. 更新检查与升级后离线更新日志（What's New）状态初始化：
     //    全新安装静默锚定当前版本绝不弹窗，仅真实跨版升级后按偏好准备展示。
     tools3000::core::UpdateChecker::instance().initializeStartupChangelogState();
@@ -5299,6 +5312,72 @@ void initializeSubsystems(HWND hwnd) {
     tools3000::core::WinUtils::scheduleQuietIdleTrim(5500);
 }
 
+/// 仅当用户显式开启 /search/stopServiceOnExit 时，在主程序退出收尾阶段平滑停止正在运行的
+/// Tools3000_SearchService Windows 服务（有限短超时防卡死退出；未开启或服务未运行时严格 0 唤醒、0 触碰）。
+void stopSearchServiceOnExitIfConfigured() {
+    if (!tools3000::core::ConfigManager::instance().get<bool>("/search/stopServiceOnExit", false)) {
+        return;
+    }
+
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!scm) {
+        return;
+    }
+    struct ScmCloser {
+        SC_HANDLE h = nullptr;
+        ~ScmCloser() {
+            if (h) CloseServiceHandle(h);
+        }
+    } scmGuard{scm};
+
+    SC_HANDLE svc = OpenServiceW(scm, L"Tools3000_SearchService", SERVICE_QUERY_STATUS | SERVICE_STOP);
+    if (!svc) {
+        return;
+    }
+    ScmCloser svcGuard{svc};
+
+    SERVICE_STATUS_PROCESS ssp{};
+    DWORD bytesNeeded = 0;
+    if (!QueryServiceStatusEx(
+            svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &bytesNeeded)) {
+        return;
+    }
+    if (ssp.dwCurrentState != SERVICE_RUNNING && ssp.dwCurrentState != SERVICE_START_PENDING) {
+        return;
+    }
+
+    SERVICE_STATUS stopStatus{};
+    if (!ControlService(svc, SERVICE_CONTROL_STOP, &stopStatus)) {
+        const DWORD err = GetLastError();
+        if (err != ERROR_SERVICE_NOT_ACTIVE) {
+            LOG_WARN("Main: failed to request stop for Tools3000_SearchService on exit (err={})", err);
+        }
+        return;
+    }
+
+    constexpr DWORD kMaxWaitMs = 1500;
+    constexpr DWORD kPollStepMs = 75;
+    bool stopped = (stopStatus.dwCurrentState == SERVICE_STOPPED);
+    for (DWORD waited = 0; !stopped && waited < kMaxWaitMs; waited += kPollStepMs) {
+        Sleep(kPollStepMs);
+        SERVICE_STATUS_PROCESS pollSsp{};
+        DWORD pollBytes = 0;
+        if (!QueryServiceStatusEx(
+                svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&pollSsp), sizeof(pollSsp), &pollBytes)) {
+            break;
+        }
+        if (pollSsp.dwCurrentState == SERVICE_STOPPED) {
+            stopped = true;
+            break;
+        }
+    }
+    if (stopped) {
+        LOG_INFO("Main: Tools3000_SearchService stopped gracefully on app exit");
+    } else {
+        LOG_WARN("Main: timed out waiting for Tools3000_SearchService to stop on exit, proceeding with shutdown");
+    }
+}
+
 void shutdownSubsystems() {
     tools3000::core::WinUtils::setQuietIdleTrimTrigger(nullptr);
     if (g_hostThemeSubId != 0) {
@@ -5328,6 +5407,7 @@ void shutdownSubsystems() {
     // plugin teardown. Even if a third-party worker is slow, Explorer cannot
     // retain a clickable-looking icon for an instance already shutting down.
     tools3000::tray::TrayIcon::instance().destroy();
+    tools3000::core::backup::ConfigBackupService::instance().setTodoReloadCallback({});
     tools3000::ui::TodoReminderService::instance().shutdown();
     tools3000::core::UpdateChecker::instance().shutdown();
     // 先关闭原生 UI 宿主与浮层入口并卸下全局输入钩子，阻止新的 IPC 请求或高频输入回调进入即将卸载的插件 DLL。
@@ -5347,6 +5427,7 @@ void shutdownSubsystems() {
     tools3000::ui::CinemaZoomEngine::instance().shutdown();
     tools3000::core::LuaEngine::instance().shutdown();
     tools3000::core::PluginManager::instance().shutdownPlugins();
+    stopSearchServiceOnExitIfConfigured();
     tools3000::core::HotkeyManager::instance().shutdown();
     tools3000::core::BuiltinCommandBus::instance().clearHandlers();
     tools3000::core::MonitorBrightnessController::instance().shutdown();
