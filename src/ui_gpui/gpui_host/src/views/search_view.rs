@@ -1736,7 +1736,7 @@ impl Default for SearchUserSettings {
             clear_query_on_show: false,
             auto_scope_active_folder: false,
             enable_apps_and_commands: true,
-            keep_window_resident: true,
+            keep_window_resident: false,
             preview_shortcut: "Alt+P".into(),
             live_refresh_enabled: true,
             enabled_drives: Vec::new(),
@@ -1761,6 +1761,473 @@ impl Default for SearchUserSettings {
             show_history_on_empty: false,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RemoteSearchSyncSnapshot {
+    pinyin_enabled: bool,
+    match_path: bool,
+    case_sensitive: bool,
+    result_type_order: Vec<String>,
+    disabled_result_types: Vec<String>,
+    enabled_drives: Vec<String>,
+    exclude_hidden: bool,
+    exclude_system: bool,
+    exclude_git_and_modules: bool,
+    custom_excluded_paths: Vec<String>,
+    max_results: u64,
+    default_search_mode: String,
+    default_category: String,
+    active_mode: &'static str,
+    active_category: &'static str,
+    icon_style: String,
+    ranking_profile: String,
+    enable_apps_and_commands: bool,
+    include_bookmarks: bool,
+    web_search: WebSearchConfig,
+}
+
+impl RemoteSearchSyncSnapshot {
+    fn capture(
+        s: &SearchUserSettings,
+        active_mode: &'static str,
+        active_category: &'static str,
+    ) -> Self {
+        Self {
+            pinyin_enabled: s.pinyin_enabled,
+            match_path: s.match_path,
+            case_sensitive: s.case_sensitive,
+            result_type_order: s.result_type_order.clone(),
+            disabled_result_types: s.disabled_result_types.clone(),
+            enabled_drives: s.enabled_drives.clone(),
+            exclude_hidden: s.exclude_hidden,
+            exclude_system: s.exclude_system,
+            exclude_git_and_modules: s.exclude_git_and_modules,
+            custom_excluded_paths: s.custom_excluded_paths.clone(),
+            max_results: s.max_results,
+            default_search_mode: s.default_search_mode.clone(),
+            default_category: s.default_category.clone(),
+            active_mode,
+            active_category,
+            icon_style: s.icon_style.clone(),
+            ranking_profile: s.ranking_profile.clone(),
+            enable_apps_and_commands: s.enable_apps_and_commands,
+            include_bookmarks: s.include_bookmarks,
+            web_search: s.web_search.clone(),
+        }
+    }
+
+    fn needs_requery(&self, next: &Self) -> bool {
+        self.pinyin_enabled != next.pinyin_enabled
+            || self.match_path != next.match_path
+            || self.case_sensitive != next.case_sensitive
+            || self.result_type_order != next.result_type_order
+            || self.disabled_result_types != next.disabled_result_types
+            || self.enabled_drives != next.enabled_drives
+            || self.exclude_hidden != next.exclude_hidden
+            || self.exclude_system != next.exclude_system
+            || self.exclude_git_and_modules != next.exclude_git_and_modules
+            || self.custom_excluded_paths != next.custom_excluded_paths
+            || self.max_results != next.max_results
+            || self.default_search_mode != next.default_search_mode
+            || self.default_category != next.default_category
+            || self.active_mode != next.active_mode
+            || self.active_category != next.active_category
+            || self.ranking_profile != next.ranking_profile
+            || self.enable_apps_and_commands != next.enable_apps_and_commands
+            || self.include_bookmarks != next.include_bookmarks
+    }
+
+    fn needs_redraw(&self, next: &Self) -> bool {
+        self.needs_requery(next)
+            || self.icon_style != next.icon_style
+            || self.web_search != next.web_search
+    }
+}
+
+fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &Value) {
+    if !val.is_object() {
+        return;
+    }
+    if let Some(m) = val.get("defaultSearchMode").and_then(Value::as_str) {
+        if matches!(m, "name" | "both" | "content") {
+            s.default_search_mode = m.to_string();
+        }
+    }
+    if let Some(rp) = val.get("rankingProfile").and_then(Value::as_str) {
+        if matches!(rp, "balanced_frecency" | "launcher_first" | "files_first") {
+            s.ranking_profile = rp.to_string();
+        }
+    }
+    if let Some(rto_arr) = val.get("resultTypeOrder").and_then(Value::as_array) {
+        let raw: Vec<String> = rto_arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        s.result_type_order = normalize_result_type_order(&raw);
+    }
+    if let Some(dis_arr) = val.get("disabledResultTypes").and_then(Value::as_array) {
+        let raw: Vec<String> = dis_arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        s.disabled_result_types = normalize_disabled_result_types(&raw);
+    }
+    if let Some(ws_val) = val.get("webSearch") {
+        if ws_val.is_object() {
+            s.web_search = WebSearchConfig::from_json(ws_val);
+        }
+    }
+    if let Some(cat) = val.get("defaultCategory").and_then(Value::as_str) {
+        if !cat.is_empty() {
+            s.default_category = if cat == "content" {
+                "all".into()
+            } else {
+                cat.to_string()
+            };
+        }
+    }
+    if let Some(v) = val.get("pinyinEnabled").and_then(Value::as_bool) {
+        s.pinyin_enabled = v;
+    }
+    if let Some(v) = val.get("matchPath").and_then(Value::as_bool) {
+        s.match_path = v;
+    }
+    if let Some(v) = val.get("caseSensitive").and_then(Value::as_bool) {
+        s.case_sensitive = v;
+    }
+    let has_top_level_max_results = if let Some(n) = val.get("maxResults").and_then(Value::as_u64) {
+        s.max_results = n.min(DEFAULT_UNLIMITED_QUERY_LIMIT);
+        true
+    } else {
+        false
+    };
+    if let Some(st) = val.get("iconStyle").and_then(Value::as_str) {
+        if st == "native" || st == "vector" {
+            s.icon_style = st.to_string();
+        }
+    }
+    if let Some(v) = val.get("hideOnBlur").and_then(Value::as_bool) {
+        s.hide_on_blur = v;
+    }
+    if let Some(v) = val.get("hideOnOpen").and_then(Value::as_bool) {
+        s.hide_on_open = v;
+    }
+    if let Some(v) = val.get("clearQueryOnShow").and_then(Value::as_bool) {
+        s.clear_query_on_show = v;
+    }
+    if let Some(v) = val.get("autoScopeActiveFolder").and_then(Value::as_bool) {
+        s.auto_scope_active_folder = v;
+    }
+    if let Some(v) = val.get("enableAppsAndCommands").and_then(Value::as_bool) {
+        s.enable_apps_and_commands = v;
+    }
+    if let Some(v) = val.get("keepWindowResident").and_then(Value::as_bool) {
+        s.keep_window_resident = v;
+    }
+    if let Some(v) = val.get("previewShortcut").and_then(Value::as_str) {
+        s.preview_shortcut = v.trim().to_string();
+    }
+    if let Some(v) = val.get("liveRefreshEnabled").and_then(Value::as_bool) {
+        s.live_refresh_enabled = v;
+    }
+    if let Some(v) = val.get("excludeHidden").and_then(Value::as_bool) {
+        s.exclude_hidden = v;
+    }
+    if let Some(v) = val.get("excludeSystem").and_then(Value::as_bool) {
+        s.exclude_system = v;
+    }
+    if let Some(dr_str) = val.get("enabledDrives").and_then(Value::as_str) {
+        s.enabled_drives = dr_str
+            .split(',')
+            .map(|x| x.trim().to_ascii_uppercase())
+            .filter(|x| !x.is_empty())
+            .collect();
+    } else if let Some(dr_arr) = val.get("enabledDrives").and_then(Value::as_array) {
+        s.enabled_drives = dr_arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|x| x.trim().to_ascii_uppercase())
+            .filter(|x| !x.is_empty())
+            .collect();
+    }
+    if let Some(arr) = val.get("customExcludedPaths").and_then(Value::as_array) {
+        s.custom_excluded_paths = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+    }
+    if let Some(v) = val.get("includeBookmarks").and_then(Value::as_bool) {
+        s.include_bookmarks = v;
+    }
+    if let Some(arr) = val.get("excludedBookmarkBrowsers").and_then(Value::as_array) {
+        s.excluded_bookmark_browsers = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+    }
+    if let Some(arr) = val.get("excludedBookmarkFolders").and_then(Value::as_array) {
+        s.excluded_bookmark_folders = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+    }
+    if let Some(arr) = val.get("discoveredBookmarkBrowsers").and_then(Value::as_array) {
+        s.discovered_bookmark_browsers = arr
+            .iter()
+            .filter_map(|item| {
+                let browser = item.get("browser").and_then(Value::as_str)?.trim();
+                if browser.is_empty() {
+                    return None;
+                }
+                let count = parse_u64_field(item, "count") as usize;
+                Some((browser.to_string(), count))
+            })
+            .collect();
+    }
+    if let Some(arr) = val.get("customContentFormats").and_then(Value::as_array) {
+        s.custom_content_formats = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+    }
+    if let Some(arr) = val.get("disabledContentFormats").and_then(Value::as_array) {
+        s.disabled_content_formats = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+    }
+
+    if let Some(prefs) = val.get("uiPreferences").and_then(Value::as_object) {
+        if let Some(m) = prefs.get("searchMode").and_then(Value::as_str) {
+            if matches!(m, "name" | "both" | "content") {
+                s.default_search_mode = m.to_string();
+            }
+        }
+        // 以顶层权威 maxResults 为单一事实源；仅当顶层缺席时兼容回退 uiPreferences.maxResultLimit，不再受旧枚举白名单覆写
+        if !has_top_level_max_results {
+            if let Some(lim) = prefs.get("maxResultLimit").and_then(Value::as_u64) {
+                s.max_results = lim.min(DEFAULT_UNLIMITED_QUERY_LIMIT);
+            }
+        }
+        if let Some(v) = prefs.get("excludeGitAndModules").and_then(Value::as_bool) {
+            s.exclude_git_and_modules = v;
+        }
+        if let Some(d) = prefs.get("density").and_then(Value::as_str) {
+            s.density = match d {
+                "compact" => "compact",
+                "comfortable" => "comfortable",
+                _ => "standard",
+            };
+        }
+        if let Some(sf) = prefs.get("sortField").and_then(Value::as_str) {
+            s.sort_field = canonical_sort_field(sf);
+        }
+        if let Some(sd) = prefs.get("sortDirection").and_then(Value::as_str) {
+            s.sort_direction = if sd == "asc" { "asc" } else { "desc" };
+        }
+        if let Some(v) = prefs.get("emptyQueryShowAll").and_then(Value::as_bool) {
+            s.empty_query_show_all = v;
+        }
+        if let Some(v) = prefs.get("showInlineSnippets").and_then(Value::as_bool) {
+            s.show_inline_snippets = v;
+        }
+        if let Some(v) = prefs.get("showPinnedOnEmpty").and_then(Value::as_bool) {
+            s.show_pinned_on_empty = v;
+        }
+        if let Some(v) = prefs.get("showHistoryOnEmpty").and_then(Value::as_bool) {
+            s.show_history_on_empty = v;
+        }
+        if let Some(arr) = prefs.get("customContentFormats").and_then(Value::as_array) {
+            s.custom_content_formats = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|x| x.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|x| !x.is_empty())
+                .collect();
+        }
+        if let Some(arr) = prefs.get("disabledContentFormats").and_then(Value::as_array) {
+            s.disabled_content_formats = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|x| x.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|x| !x.is_empty())
+                .collect();
+        }
+        if let Some(ps_val) = prefs.get("pinnedSearches") {
+            s.pinned_searches = parse_pinned_searches_from_value(ps_val);
+        }
+        if let Some(co_arr) = prefs.get("categoryOrder").and_then(Value::as_array) {
+            let raw: Vec<String> = co_arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect();
+            if !raw.is_empty() {
+                s.category_order = normalize_category_order(&raw);
+            }
+        }
+    }
+
+    // 单一事实源向下兼容：若历史配置关闭了 enableAppsAndCommands / includeBookmarks / webSearch，
+    // 自动同步映射到 disabled_result_types，确保 6 类排序开关与实际生效态 100% 一致
+    if !s.enable_apps_and_commands {
+        for tid in ["app", "command"] {
+            if !s.disabled_result_types.iter().any(|x| x == tid) {
+                s.disabled_result_types.push(tid.to_string());
+            }
+        }
+    }
+    if !s.include_bookmarks && !s.disabled_result_types.iter().any(|x| x == "bookmark") {
+        s.disabled_result_types.push("bookmark".to_string());
+    }
+    if (!s.web_search.enabled || !s.web_search.show_in_results)
+        && !s.disabled_result_types.iter().any(|x| x == "web")
+    {
+        s.disabled_result_types.push("web".to_string());
+    } else if s.disabled_result_types.iter().any(|x| x == "web") {
+        s.web_search.show_in_results = false;
+    }
+}
+
+fn compose_viewport_open_payload(
+    settings: &SearchUserSettings,
+    query_seq: u64,
+    backend_query: &str,
+) -> Value {
+    let mut excludes: Vec<String> = Vec::new();
+    if settings.exclude_git_and_modules {
+        for def in [
+            "$Recycle.Bin",
+            "System Volume Information",
+            "node_modules",
+            ".git",
+            "__pycache__",
+        ] {
+            excludes.push(def.to_string());
+        }
+    }
+    for custom in &settings.custom_excluded_paths {
+        if !custom.is_empty() && !excludes.iter().any(|e| e.eq_ignore_ascii_case(custom)) {
+            excludes.push(custom.clone());
+        }
+    }
+    let effective_match_path = settings.match_path || query_requests_path_match(backend_query);
+
+    let mut payload = json!({
+        "query": backend_query,
+        "queryId": query_seq,
+        "pinyinEnabled": settings.pinyin_enabled,
+        "matchPath": effective_match_path,
+        "caseSensitive": settings.case_sensitive,
+        "excludeHidden": settings.exclude_hidden,
+        "excludeSystem": settings.exclude_system,
+        "rankingProfile": settings.ranking_profile,
+        "resultTypeOrder": settings.result_type_order,
+        "disabledResultTypes": settings.disabled_result_types,
+        "enableAppsAndCommands": settings.enable_apps_and_commands,
+        "includeBookmarks": settings.include_bookmarks,
+        "maxResults": settings.max_results,
+        "sortField": settings.sort_field,
+        "sortDirection": settings.sort_direction,
+        "pageSize": VIEWPORT_PAGE_SIZE,
+    });
+    if !settings.enabled_drives.is_empty() {
+        payload["drives"] = json!(settings.enabled_drives);
+    }
+    if !excludes.is_empty() {
+        payload["excludes"] = json!(excludes);
+    }
+    payload
+}
+
+/// 纯函数：新增自定义全文格式并同步清理 `disabled_content_formats` 中残留的同名后缀
+fn add_custom_content_formats(
+    custom: &mut Vec<String>,
+    disabled: &mut Vec<String>,
+    raw_input: &str,
+) -> (usize, bool) {
+    let mut added = 0usize;
+    let mut disabled_changed = false;
+    for part in raw_input.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+        let ext = part.trim().trim_start_matches('.').to_ascii_lowercase();
+        if ext.is_empty()
+            || ext.len() > 16
+            || !ext
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            continue;
+        }
+        let before_dis = disabled.len();
+        disabled.retain(|e| !e.eq_ignore_ascii_case(&ext));
+        if disabled.len() != before_dis {
+            disabled_changed = true;
+        }
+        if !custom.iter().any(|e| e.eq_ignore_ascii_case(&ext)) {
+            custom.push(ext);
+            added += 1;
+        }
+    }
+    (added, disabled_changed)
+}
+
+/// 纯函数：移除自定义全文格式并同步清理 `disabled_content_formats` 中残留的同名后缀
+fn remove_custom_content_format_entry(
+    custom: &mut Vec<String>,
+    disabled: &mut Vec<String>,
+    ext: &str,
+) {
+    custom.retain(|e| !e.eq_ignore_ascii_case(ext));
+    disabled.retain(|e| !e.eq_ignore_ascii_case(ext));
+}
+
+/// 纯函数：切换检索驱动器勾选状态，强制「至少保留 1 个驱动器」防误反选全盘护栏
+fn toggle_drive_selection(
+    current: &[String],
+    all_drives: &[String],
+    letter: &str,
+) -> Result<Vec<String>, &'static str> {
+    let up = letter.to_ascii_uppercase();
+    if current.is_empty() {
+        let next: Vec<String> = all_drives
+            .iter()
+            .map(|d| d.to_ascii_uppercase())
+            .filter(|l| l != &up)
+            .collect();
+        if next.is_empty() {
+            return Err("至少需保留 1 个驱动器参与索引");
+        }
+        return Ok(next);
+    }
+    if let Some(pos) = current.iter().position(|d| d.eq_ignore_ascii_case(&up)) {
+        if current.len() <= 1 {
+            return Err("至少需保留 1 个驱动器参与索引");
+        }
+        let mut next = current.to_vec();
+        next.remove(pos);
+        return Ok(next);
+    }
+    let mut next = current.to_vec();
+    next.push(up);
+    next.sort();
+    next.dedup();
+    if !all_drives.is_empty() && next.len() >= all_drives.len() {
+        next.clear();
+    }
+    Ok(next)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -4440,20 +4907,35 @@ impl SearchAppView {
                     payload,
                     is_initial,
                 } => {
-                    let prev_ranking = self.settings.ranking_profile.clone();
-                    let prev_apps = self.settings.enable_apps_and_commands;
-                    let prev_bm = self.settings.include_bookmarks;
-                    let prev_mode = self.search_mode;
+                    let prev_snap = RemoteSearchSyncSnapshot::capture(
+                        &self.settings,
+                        self.search_mode,
+                        self.category,
+                    );
                     self.apply_remote_settings_payload(&payload, is_initial);
-                    // 主设置页调整了排序优先级/应用命令/书签开关/默认检索模式时，若当前已有查询立即重搜生效！
-                    if !is_initial
-                        && (!self.query.trim().is_empty() || self.has_any_rows())
-                        && (self.settings.ranking_profile != prev_ranking
-                            || self.settings.enable_apps_and_commands != prev_apps
-                            || self.settings.include_bookmarks != prev_bm
-                            || self.search_mode != prev_mode)
-                    {
-                        self.trigger_search_internal(None, false, cx);
+                    let next_snap = RemoteSearchSyncSnapshot::capture(
+                        &self.settings,
+                        self.search_mode,
+                        self.category,
+                    );
+                    if !is_initial {
+                        if !self.settings.web_search.enabled {
+                            self.active_web_engine_id = None;
+                        }
+                        if prev_snap.icon_style != next_snap.icon_style
+                            && self.settings.icon_style == "native"
+                        {
+                            need_icon_prefetch = true;
+                        }
+                        if prev_snap.needs_requery(&next_snap)
+                            && (!self.query.trim().is_empty()
+                                || self.has_any_rows()
+                                || self.settings.empty_query_show_all)
+                        {
+                            self.trigger_search_internal(None, false, cx);
+                        } else if prev_snap.needs_redraw(&next_snap) {
+                            cx.notify();
+                        }
                     }
                 }
                 AsyncUiUpdate::PinnedLoaded(p) => {
@@ -5011,247 +5493,9 @@ impl SearchAppView {
         if !val.is_object() {
             return;
         }
-        let s = &mut self.settings;
-        if let Some(m) = val.get("defaultSearchMode").and_then(Value::as_str) {
-            if matches!(m, "name" | "both" | "content") {
-                s.default_search_mode = m.to_string();
-            }
-        }
-        if let Some(rp) = val.get("rankingProfile").and_then(Value::as_str) {
-            if matches!(rp, "balanced_frecency" | "launcher_first" | "files_first") {
-                s.ranking_profile = rp.to_string();
-            }
-        }
-        if let Some(rto_arr) = val.get("resultTypeOrder").and_then(Value::as_array) {
-            let raw: Vec<String> = rto_arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(String::from)
-                .collect();
-            s.result_type_order = normalize_result_type_order(&raw);
-        }
-        if let Some(dis_arr) = val.get("disabledResultTypes").and_then(Value::as_array) {
-            let raw: Vec<String> = dis_arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(String::from)
-                .collect();
-            s.disabled_result_types = normalize_disabled_result_types(&raw);
-        }
-        if let Some(ws_val) = val.get("webSearch") {
-            if ws_val.is_object() {
-                s.web_search = WebSearchConfig::from_json(ws_val);
-            }
-        }
-        if let Some(cat) = val.get("defaultCategory").and_then(Value::as_str) {
-            if !cat.is_empty() {
-                s.default_category = if cat == "content" {
-                    "all".into()
-                } else {
-                    cat.to_string()
-                };
-            }
-        }
-        if let Some(v) = val.get("pinyinEnabled").and_then(Value::as_bool) {
-            s.pinyin_enabled = v;
-        }
-        if let Some(v) = val.get("matchPath").and_then(Value::as_bool) {
-            s.match_path = v;
-        }
-        if let Some(v) = val.get("caseSensitive").and_then(Value::as_bool) {
-            s.case_sensitive = v;
-        }
-        if let Some(n) = val.get("maxResults").and_then(Value::as_u64) {
-            s.max_results = n;
-        }
-        if let Some(st) = val.get("iconStyle").and_then(Value::as_str) {
-            if st == "native" || st == "vector" {
-                s.icon_style = st.to_string();
-            }
-        }
-        if let Some(v) = val.get("hideOnBlur").and_then(Value::as_bool) {
-            s.hide_on_blur = v;
-        }
-        if let Some(v) = val.get("hideOnOpen").and_then(Value::as_bool) {
-            s.hide_on_open = v;
-        }
-        if let Some(v) = val.get("clearQueryOnShow").and_then(Value::as_bool) {
-            s.clear_query_on_show = v;
-        }
-        if let Some(v) = val.get("autoScopeActiveFolder").and_then(Value::as_bool) {
-            s.auto_scope_active_folder = v;
-        }
-        if let Some(v) = val.get("enableAppsAndCommands").and_then(Value::as_bool) {
-            s.enable_apps_and_commands = v;
-        }
-        if let Some(v) = val.get("keepWindowResident").and_then(Value::as_bool) {
-            s.keep_window_resident = v;
-        }
-        if let Some(v) = val.get("previewShortcut").and_then(Value::as_str) {
-            s.preview_shortcut = v.trim().to_string();
-        }
-        if let Some(v) = val.get("liveRefreshEnabled").and_then(Value::as_bool) {
-            s.live_refresh_enabled = v;
-        }
-        if let Some(v) = val.get("excludeHidden").and_then(Value::as_bool) {
-            s.exclude_hidden = v;
-        }
-        if let Some(v) = val.get("excludeSystem").and_then(Value::as_bool) {
-            s.exclude_system = v;
-        }
-        if let Some(dr_str) = val.get("enabledDrives").and_then(Value::as_str) {
-            s.enabled_drives = dr_str
-                .split(',')
-                .map(|x| x.trim().to_ascii_uppercase())
-                .filter(|x| !x.is_empty())
-                .collect();
-        } else if let Some(dr_arr) = val.get("enabledDrives").and_then(Value::as_array) {
-            s.enabled_drives = dr_arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|x| x.trim().to_ascii_uppercase())
-                .filter(|x| !x.is_empty())
-                .collect();
-        }
-        if let Some(arr) = val.get("customExcludedPaths").and_then(Value::as_array) {
-            s.custom_excluded_paths = arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|x| x.trim().to_string())
-                .filter(|x| !x.is_empty())
-                .collect();
-        }
-        if let Some(v) = val.get("includeBookmarks").and_then(Value::as_bool) {
-            s.include_bookmarks = v;
-        }
-        if let Some(arr) = val.get("excludedBookmarkBrowsers").and_then(Value::as_array) {
-            s.excluded_bookmark_browsers = arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|x| x.trim().to_string())
-                .filter(|x| !x.is_empty())
-                .collect();
-        }
-        if let Some(arr) = val.get("excludedBookmarkFolders").and_then(Value::as_array) {
-            s.excluded_bookmark_folders = arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|x| x.trim().to_string())
-                .filter(|x| !x.is_empty())
-                .collect();
-        }
-        if let Some(arr) = val.get("discoveredBookmarkBrowsers").and_then(Value::as_array) {
-            s.discovered_bookmark_browsers = arr
-                .iter()
-                .filter_map(|item| {
-                    let browser = item.get("browser").and_then(Value::as_str)?.trim();
-                    if browser.is_empty() {
-                        return None;
-                    }
-                    let count = parse_u64_field(item, "count") as usize;
-                    Some((browser.to_string(), count))
-                })
-                .collect();
-        }
-        if let Some(arr) = val.get("customContentFormats").and_then(Value::as_array) {
-            s.custom_content_formats = arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|x| x.trim().to_string())
-                .filter(|x| !x.is_empty())
-                .collect();
-        }
-        if let Some(arr) = val.get("disabledContentFormats").and_then(Value::as_array) {
-            s.disabled_content_formats = arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|x| x.trim().to_string())
-                .filter(|x| !x.is_empty())
-                .collect();
-        }
-
-        if let Some(prefs) = val.get("uiPreferences").and_then(Value::as_object) {
-            if let Some(m) = prefs.get("searchMode").and_then(Value::as_str) {
-                if matches!(m, "name" | "both" | "content") {
-                    s.default_search_mode = m.to_string();
-                }
-            }
-            if let Some(lim) = prefs.get("maxResultLimit").and_then(Value::as_u64) {
-                if matches!(lim, 0 | 50 | 100 | 200 | 500 | 1000 | 2000) {
-                    s.max_results = lim;
-                }
-            }
-            if let Some(v) = prefs.get("excludeGitAndModules").and_then(Value::as_bool) {
-                s.exclude_git_and_modules = v;
-            }
-            if let Some(d) = prefs.get("density").and_then(Value::as_str) {
-                s.density = match d {
-                    "compact" => "compact",
-                    "comfortable" => "comfortable",
-                    _ => "standard",
-                };
-            }
-            if let Some(sf) = prefs.get("sortField").and_then(Value::as_str) {
-                s.sort_field = canonical_sort_field(sf);
-            }
-            if let Some(sd) = prefs.get("sortDirection").and_then(Value::as_str) {
-                s.sort_direction = if sd == "asc" { "asc" } else { "desc" };
-            }
-            if let Some(v) = prefs.get("emptyQueryShowAll").and_then(Value::as_bool) {
-                s.empty_query_show_all = v;
-            }
-            if let Some(v) = prefs.get("showInlineSnippets").and_then(Value::as_bool) {
-                s.show_inline_snippets = v;
-            }
-            if let Some(v) = prefs.get("showPinnedOnEmpty").and_then(Value::as_bool) {
-                s.show_pinned_on_empty = v;
-            }
-            if let Some(v) = prefs.get("showHistoryOnEmpty").and_then(Value::as_bool) {
-                s.show_history_on_empty = v;
-            }
-            if let Some(arr) = prefs.get("customContentFormats").and_then(Value::as_array) {
-                s.custom_content_formats = arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|x| x.trim().trim_start_matches('.').to_ascii_lowercase())
-                    .filter(|x| !x.is_empty())
-                    .collect();
-            }
-            if let Some(arr) = prefs.get("disabledContentFormats").and_then(Value::as_array) {
-                s.disabled_content_formats = arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|x| x.trim().trim_start_matches('.').to_ascii_lowercase())
-                    .filter(|x| !x.is_empty())
-                    .collect();
-            }
-            if let Some(ps_val) = prefs.get("pinnedSearches") {
-                s.pinned_searches = parse_pinned_searches_from_value(ps_val);
-            }
-            if let Some(co_arr) = prefs.get("categoryOrder").and_then(Value::as_array) {
-                let raw: Vec<String> = co_arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect();
-                if !raw.is_empty() {
-                    s.category_order = normalize_category_order(&raw);
-                }
-            }
-        }
-
-        // 单一事实源向下兼容：若历史配置关闭了 enableAppsAndCommands 或 includeBookmarks，
-        // 自动同步映射到 disabled_result_types，确保上方 6 类排序开关真实反映实际生效态
-        if !s.enable_apps_and_commands {
-            for tid in ["app", "command"] {
-                if !s.disabled_result_types.iter().any(|x| x == tid) {
-                    s.disabled_result_types.push(tid.to_string());
-                }
-            }
-        }
-        if !s.include_bookmarks && !s.disabled_result_types.iter().any(|x| x == "bookmark") {
-            s.disabled_result_types.push("bookmark".to_string());
-        }
+        let prev_default_mode = self.settings.default_search_mode.clone();
+        let prev_default_category = self.settings.default_category.clone();
+        apply_remote_settings_to_struct(&mut self.settings, val);
 
         if is_initial {
             self.search_mode = canonical_backend_search_mode(&self.settings.default_search_mode);
@@ -5261,9 +5505,22 @@ impl SearchAppView {
             {
                 self.category = spec.id;
             }
-        } else if self.search_mode == "both" && self.settings.default_search_mode == "name" {
-            // 同步一次性迁移后的极速默认模式
-            self.search_mode = "name";
+        } else {
+            if self.settings.default_search_mode != prev_default_mode {
+                self.search_mode =
+                    canonical_backend_search_mode(&self.settings.default_search_mode);
+            } else if self.search_mode == "both" && self.settings.default_search_mode == "name" {
+                // 同步一次性迁移后的极速默认模式
+                self.search_mode = "name";
+            }
+            if self.settings.default_category != prev_default_category {
+                if let Some(spec) = SEARCH_CATEGORIES
+                    .iter()
+                    .find(|c| c.id == self.settings.default_category.as_str())
+                {
+                    self.category = spec.id;
+                }
+            }
         }
     }
 
@@ -5738,7 +5995,7 @@ impl SearchAppView {
             "matchPath": effective_match_path,
             "caseSensitive": self.settings.case_sensitive,
             "excludeHidden": self.settings.exclude_hidden,
-            "excludeSystem": self.settings.exclude_system || self.settings.exclude_hidden,
+            "excludeSystem": self.settings.exclude_system,
             "rankingProfile": self.settings.ranking_profile,
             "resultTypeOrder": self.settings.result_type_order,
             "disabledResultTypes": self.settings.disabled_result_types,
@@ -5863,50 +6120,7 @@ impl SearchAppView {
     }
 
     fn build_viewport_open_payload(&self, backend_query: &str) -> Value {
-        let mut excludes: Vec<String> = Vec::new();
-        if self.settings.exclude_git_and_modules {
-            for def in [
-                "$Recycle.Bin",
-                "System Volume Information",
-                "node_modules",
-                ".git",
-                "__pycache__",
-            ] {
-                excludes.push(def.to_string());
-            }
-        }
-        for custom in &self.settings.custom_excluded_paths {
-            if !custom.is_empty() && !excludes.iter().any(|e| e.eq_ignore_ascii_case(custom)) {
-                excludes.push(custom.clone());
-            }
-        }
-        let effective_match_path =
-            self.settings.match_path || query_requests_path_match(backend_query);
-
-        let mut payload = json!({
-            "query": backend_query,
-            "queryId": self.query_seq,
-            "pinyinEnabled": self.settings.pinyin_enabled,
-            "matchPath": effective_match_path,
-            "caseSensitive": self.settings.case_sensitive,
-            "excludeHidden": self.settings.exclude_hidden,
-            "excludeSystem": self.settings.exclude_system || self.settings.exclude_hidden,
-            "rankingProfile": self.settings.ranking_profile,
-            "resultTypeOrder": self.settings.result_type_order,
-            "disabledResultTypes": self.settings.disabled_result_types,
-            "enableAppsAndCommands": self.settings.enable_apps_and_commands,
-            "includeBookmarks": self.settings.include_bookmarks,
-            "sortField": self.settings.sort_field,
-            "sortDirection": self.settings.sort_direction,
-            "pageSize": VIEWPORT_PAGE_SIZE,
-        });
-        if !self.settings.enabled_drives.is_empty() {
-            payload["drives"] = json!(self.settings.enabled_drives);
-        }
-        if !excludes.is_empty() {
-            payload["excludes"] = json!(excludes);
-        }
-        payload
+        compose_viewport_open_payload(&self.settings, self.query_seq, backend_query)
     }
 
     fn trigger_search(&mut self, cx: &mut Context<Self>) {
@@ -7265,51 +7479,45 @@ impl SearchAppView {
         cx: &mut Context<Self>,
     ) {
         let raw = self.custom_fmt_input.read(cx).value().to_string();
-        let mut added = 0usize;
-        for part in raw.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
-            let ext = part.trim().trim_start_matches('.').to_ascii_lowercase();
-            if ext.is_empty()
-                || ext.len() > 16
-                || !ext.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-            {
-                continue;
-            }
-            if !self
-                .settings
-                .custom_content_formats
-                .iter()
-                .any(|e| e.eq_ignore_ascii_case(&ext))
-            {
-                self.settings.custom_content_formats.push(ext);
-                added += 1;
-            }
-        }
-        if added > 0 {
+        let (added, disabled_changed) = add_custom_content_formats(
+            &mut self.settings.custom_content_formats,
+            &mut self.settings.disabled_content_formats,
+            &raw,
+        );
+        if added > 0 || disabled_changed {
             self.custom_fmt_input
                 .update(cx, |st, cx| st.set_value(String::new(), window, cx));
             self.save_settings_patch(json!({
                 "customContentFormats": self.settings.custom_content_formats,
+                "disabledContentFormats": self.settings.disabled_content_formats,
                 "uiPreferences": {
-                    "customContentFormats": self.settings.custom_content_formats
+                    "customContentFormats": self.settings.custom_content_formats,
+                    "disabledContentFormats": self.settings.disabled_content_formats,
                 }
             }));
-            let added_s = added.to_string();
-            self.action_notice = Some(i18n::tr_zh_fmt_str(
-                "已添加 {{count}} 个自定义全文检索后缀",
-                &[("count", added_s.as_str())],
-            ));
+            if added > 0 {
+                let added_s = added.to_string();
+                self.action_notice = Some(i18n::tr_zh_fmt_str(
+                    "已添加 {{count}} 个自定义全文检索后缀",
+                    &[("count", added_s.as_str())],
+                ));
+            }
         }
         cx.notify();
     }
 
     pub(super) fn remove_custom_content_format(&mut self, ext: &str, cx: &mut Context<Self>) {
-        self.settings
-            .custom_content_formats
-            .retain(|e| !e.eq_ignore_ascii_case(ext));
+        remove_custom_content_format_entry(
+            &mut self.settings.custom_content_formats,
+            &mut self.settings.disabled_content_formats,
+            ext,
+        );
         self.save_settings_patch(json!({
             "customContentFormats": self.settings.custom_content_formats,
+            "disabledContentFormats": self.settings.disabled_content_formats,
             "uiPreferences": {
-                "customContentFormats": self.settings.custom_content_formats
+                "customContentFormats": self.settings.custom_content_formats,
+                "disabledContentFormats": self.settings.disabled_content_formats,
             }
         }));
         cx.notify();
@@ -7340,6 +7548,9 @@ impl SearchAppView {
         self.settings.auto_scope_active_folder = false;
         self.settings.hide_on_open = false;
         self.settings.enable_apps_and_commands = true;
+        self.settings.include_bookmarks = true;
+        self.settings.web_search.enabled = true;
+        self.settings.web_search.show_in_results = true;
         self.settings.enabled_drives.clear();
         self.settings.sort_field = "relevance".into();
         self.settings.sort_direction = "desc";
@@ -7352,7 +7563,6 @@ impl SearchAppView {
             "resultTypeOrder": self.settings.result_type_order,
             "disabledResultTypes": [],
             "iconStyle": "native",
-            "excludeGitAndModules": true,
             "excludeHidden": false,
             "excludeSystem": false,
             "pinyinEnabled": true,
@@ -7361,6 +7571,8 @@ impl SearchAppView {
             "autoScopeActiveFolder": false,
             "hideOnOpen": false,
             "enableAppsAndCommands": true,
+            "includeBookmarks": true,
+            "webSearch": self.settings.web_search.to_json(),
             "enabledDrives": "",
             "uiPreferences": {
                 "searchMode": "name",
@@ -7369,6 +7581,7 @@ impl SearchAppView {
                 "showInlineSnippets": true,
                 "showPinnedOnEmpty": false,
                 "showHistoryOnEmpty": false,
+                "excludeGitAndModules": true,
                 "sortField": "relevance",
                 "sortDirection": "desc",
             }
@@ -7381,30 +7594,19 @@ impl SearchAppView {
     }
 
     pub(super) fn toggle_drive_filter(&mut self, letter: &str, cx: &mut Context<Self>) {
-        let up = letter.to_ascii_uppercase();
-        if self.settings.enabled_drives.is_empty() {
-            let mut next: Vec<String> = self
-                .drives
-                .iter()
-                .map(|d| d.letter.clone())
-                .filter(|l| l != &up)
-                .collect();
-            if next.is_empty() {
-                next.push(up);
+        let all_drives: Vec<String> = self.drives.iter().map(|d| d.letter.clone()).collect();
+        match toggle_drive_selection(&self.settings.enabled_drives, &all_drives, letter) {
+            Ok(next) => {
+                self.settings.enabled_drives = next;
+                let drives_csv = self.settings.enabled_drives.join(",");
+                self.save_settings_patch(json!({ "enabledDrives": drives_csv }));
+                self.trigger_search(cx);
             }
-            self.settings.enabled_drives = next;
-        } else if let Some(pos) = self.settings.enabled_drives.iter().position(|d| d == &up) {
-            self.settings.enabled_drives.remove(pos);
-        } else {
-            self.settings.enabled_drives.push(up);
-            self.settings.enabled_drives.sort();
-            if !self.drives.is_empty() && self.settings.enabled_drives.len() >= self.drives.len() {
-                self.settings.enabled_drives.clear();
+            Err(notice) => {
+                self.action_notice = Some(i18n::tr_zh_str(notice));
+                cx.notify();
             }
         }
-        let drives_csv = self.settings.enabled_drives.join(",");
-        self.save_settings_patch(json!({ "enabledDrives": drives_csv }));
-        self.trigger_search(cx);
     }
 
     // ── 核心文件操作（15 项右键能力 + CSV 导出 + 重命名）────────────────────
@@ -12544,8 +12746,95 @@ mod tests {
         let def = SearchUserSettings::default();
         assert!(!def.show_pinned_on_empty);
         assert!(!def.show_history_on_empty);
+        assert!(!def.keep_window_resident);
         assert_eq!(def.default_search_mode, "name");
         assert_eq!(def.ranking_profile, "balanced_frecency");
+    }
+
+    #[test]
+    fn viewport_payload_forwards_max_results_disabled_types_and_independent_excludes() {
+        let mut settings = SearchUserSettings::default();
+        settings.exclude_hidden = true;
+        settings.exclude_system = false;
+        settings.max_results = 350;
+        settings.disabled_result_types = vec!["bookmark".into(), "web".into()];
+
+        let payload = compose_viewport_open_payload(&settings, 42, "report");
+        assert_eq!(payload["excludeHidden"], json!(true));
+        assert_eq!(payload["excludeSystem"], json!(false));
+        assert_eq!(payload["maxResults"], json!(350));
+        assert_eq!(payload["disabledResultTypes"], json!(["bookmark", "web"]));
+    }
+
+    #[test]
+    fn remote_settings_sync_preserves_custom_max_results_and_detects_all_changes() {
+        let mut settings = SearchUserSettings::default();
+        let before = RemoteSearchSyncSnapshot::capture(&settings, "name", "all");
+
+        // 顶层 maxResults = 350 不应被 uiPreferences.maxResultLimit = 200 覆写 (P2-3)
+        apply_remote_settings_to_struct(
+            &mut settings,
+            &json!({
+                "maxResults": 350,
+                "pinyinEnabled": false,
+                "excludeHidden": true,
+                "excludeSystem": false,
+                "iconStyle": "vector",
+                "uiPreferences": {
+                    "maxResultLimit": 200,
+                    "excludeGitAndModules": false
+                }
+            }),
+        );
+        assert_eq!(settings.max_results, 350);
+        assert!(!settings.pinyin_enabled);
+        assert!(settings.exclude_hidden);
+        assert!(!settings.exclude_system);
+        assert!(!settings.exclude_git_and_modules);
+        assert_eq!(settings.icon_style, "vector");
+
+        let after = RemoteSearchSyncSnapshot::capture(&settings, "name", "all");
+        assert!(before.needs_requery(&after));
+        assert!(before.needs_redraw(&after));
+
+        // 仅修改 iconStyle 或 webSearch 应触发重绘但不强制重搜
+        let mut s2 = settings.clone();
+        s2.icon_style = "native".into();
+        let snap_icon = RemoteSearchSyncSnapshot::capture(&s2, "name", "all");
+        assert!(!after.needs_requery(&snap_icon));
+        assert!(after.needs_redraw(&snap_icon));
+    }
+
+    #[test]
+    fn custom_content_formats_clean_stale_disabled_entries_on_add_and_remove() {
+        let mut custom = Vec::new();
+        let mut disabled = vec!["foo".to_string(), "bar".to_string()];
+
+        let (added, dis_changed) = add_custom_content_formats(&mut custom, &mut disabled, ".FOO, baz");
+        assert_eq!(added, 2);
+        assert!(dis_changed);
+        assert_eq!(custom, vec!["foo".to_string(), "baz".to_string()]);
+        assert_eq!(disabled, vec!["bar".to_string()]);
+
+        disabled.push("baz".to_string());
+        remove_custom_content_format_entry(&mut custom, &mut disabled, "BAZ");
+        assert_eq!(custom, vec!["foo".to_string()]);
+        assert_eq!(disabled, vec!["bar".to_string()]);
+    }
+
+    #[test]
+    fn drive_filter_guard_prevents_deselecting_last_remaining_drive() {
+        let all = vec!["C".to_string(), "D".to_string()];
+        // 全选态取消 D -> 仅剩 C
+        let step1 = toggle_drive_selection(&[], &all, "d").expect("deselect D");
+        assert_eq!(step1, vec!["C".to_string()]);
+        // 仅剩 C 时再取消 C -> 被护栏拦截，防止反转为全盘
+        assert!(toggle_drive_selection(&step1, &all, "c").is_err());
+        // 单盘机器全选态取消唯一盘 -> 被护栏拦截
+        assert!(toggle_drive_selection(&[], &["C".to_string()], "C").is_err());
+        // 重新勾选 D -> 满盘归一化为空数组（全选语义）
+        let step2 = toggle_drive_selection(&step1, &all, "D").expect("reselect D");
+        assert!(step2.is_empty());
     }
 
     #[test]

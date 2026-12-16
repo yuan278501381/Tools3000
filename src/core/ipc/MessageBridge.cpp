@@ -2696,10 +2696,16 @@ void MessageBridge::registerBuiltinHandlers() {
         });
         existingIds.insert("text_expander");
 
-        // 内置零常驻模块：文件占用解锁 (file_locksmith，纯 HKCU 右键菜单 + 按需原生解锁窗口，0 后台常驻内存)
+        // 内置零常驻模块：文件占用解锁 (file_locksmith，模块启用态独立于资源管理器右键菜单开关，0 后台常驻内存)
         bool locksmithShiftOnly = false;
-        const bool locksmithEnabled =
+        const bool locksmithMenuRegistered =
             FileLocksmithEngine::isExplorerContextMenuRegistered(&locksmithShiftOnly);
+        const auto& locksmithCfg = ConfigManager::instance();
+        const bool locksmithEnabled = locksmithCfg.has("/plugins/file_locksmith/enabled")
+            ? locksmithCfg.get<bool>("/plugins/file_locksmith/enabled", false)
+            : (locksmithCfg.has("/general/shellMenuLocksmithEnabled")
+                ? locksmithCfg.get<bool>("/general/shellMenuLocksmithEnabled", false)
+                : locksmithMenuRegistered);
         plugins.push_back({
             {"id", "file_locksmith"},
             {"name", "文件占用解锁"},

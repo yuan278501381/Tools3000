@@ -975,6 +975,18 @@ std::vector<std::string> defaultResultTypeOrder() {
     return {"app", "command", "folder", "file", "bookmark", "web"};
 }
 
+std::vector<std::string> defaultResultTypeOrderForProfile(RankingProfile profile) {
+    switch (profile) {
+        case RankingProfile::FilesFirst:
+            return {"folder", "file", "app", "command", "bookmark", "web"};
+        case RankingProfile::LauncherFirst:
+            return {"app", "command", "bookmark", "file", "folder", "web"};
+        case RankingProfile::BalancedFrecency:
+        default:
+            return defaultResultTypeOrder();
+    }
+}
+
 namespace {
 bool isKnownResultTypeId(std::string_view id) noexcept {
     return id == "app" || id == "command" || id == "folder" ||

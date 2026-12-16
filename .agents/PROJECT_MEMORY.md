@@ -6,6 +6,24 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-16] 搜索双端 15 处事实源冲突根治、全站单选/折叠/标签原语升维与 7 大设置页世界级高定重构 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 文件搜索设置中心 vs `Alt+Space` 搜索窗口 15 处双端冲突与事实源分裂全量根治 (`SearchPlugin.cpp`, `SearchQueryConfigUtils.h`, `InstalledAppIndex.{h,cpp}`, `src/service/{main.cpp,MftParser.h,MftParserQuery.cpp,ViewportSession.h}`, `schema.rs`, `search_{view,overlays,web_rank}.rs`, `settings_pages_control.rs`, `tests/unit/test_search.inc`)**：
+  - *P0 级根治*：① `SearchPlugin.cpp::saveSettings` 只要 `patch` 非空落盘即无条件全量广播 `search:settingsChanged`（终结此前仅改 `previewShortcut` 才推送的断链）；② 修复 `excludeGitAndModules` 与 `pinnedSearches` 写顶层被后端静默丢弃导致重启丢失（后端兼容双写、前端规范写 `uiPreferences.*`）；③ 修复 `search_overlays.rs` 解析 `search.browseExcludeDirectory` 漏判裸字符串导致选择目录恒失效（`parse_browsed_folder_path` 优先 `as_str()`）；④ 新增 `reconcileSearchResultTypeSettings` 双向原子同步 `includeBookmarks` / `enableAppsAndCommands` / `webSearch` 与 `disabledResultTypes`，彻底消除单向死锁与同窗脑裂；⑤ `openViewport` 主路径全链路打通 `excludeFolders` / `excludeFiles` / `maxResults`（`MftParserQuery` + `ViewportSession` 精确过滤与封顶，并纳入查询缓存键）。
+  - *P1/P2 级对齐*：① `rankingProfile`（`balanced_frecency` / `files_first` / `launcher_first`）与 `resultTypeOrder` 3 套预设 1:1 严格对齐且切换档案自动派生同步顺序；② `excludeHidden` 与 `excludeSystem` 全链路正交独立（解除前端强制 OR 与后端隐式回退，设置中心拆为清晰双开关）；③ 155 种内置全文格式抽离至 `tools3000_settings_model::SEARCH_CONTENT_FORMAT_CATEGORIES` 单一事实源（终结 67 vs 153 种分裂），增删自定义格式同步清理 `disabledContentFormats`；④ `enabledDrives == ""` 枚举本机固定卷推送 `syncVolumes`（严守 `DEMAND_START`），搜索窗补齐至少保留 1 盘护栏；⑤ `RemoteSearchSyncSnapshot` 覆盖 20 项影响字段自动刷新热常驻搜索窗，补齐 `defaultCategory` `system` 项并统一 `keepWindowResident` 默认值 `false`。
+- **2. 全站通用设计原语升维与 4 大系统性 UI 病根根治 (`ui_primitives.rs`, `settings_view.rs`, `schema.rs`, `src/main.cpp`, `MessageBridge.cpp`, `PluginManager.cpp`)**：
+  - *淘汰笨重宽框圆点单选*：`settings_view.rs` 永久废除 `176px × 40px` 整行宽框圆点单选卡片，2~4 项选项统一升级为精致居右 `segmented_track` 分段器（超长多语种自动柔滑折行），5+ 项统一使用高克制 `selectable_chip`，彻底终结同页 3 种单选混用；
+  - *最小折叠收益护栏与轻盈披露条*：`schema.rs::query_settings` 新增 `deferred_count <= 2 || primary_count == 0` 自动直显提升规则，消灭为隐藏 1~2 项而生造整张 56px 大折叠卡的荒诞现象；`>= 3` 项采用 38px 极简轻量单行披露条；
+  - *全站重复总开关清零 + `file_locksmith` 误耦合解绑*：清理剩余 7 个重复模块总开关（`dlg-enabled`, `clip-enabled`, `te-enabled`, `rm-enabled`, `kc-enabled`, `spot-enabled`, `rem-enabled`）并解除子项孤儿依赖；解耦 `src/main.cpp::system.updateShellMenuConfig`，关闭资源管理器右键菜单不再误杀 `/plugins/file_locksmith/enabled` 功能模块；
+  - *全新高复用原语 (`ui_primitives.rs`)*：沉淀 `removable_entity_chip` + `entity_chip_remove_btn`（终结全站 4 处 700~1070px 稀疏空洞列表行与 3 处原始逗号/分号拼接长输入框）与 `inset_nav_row`（Apple Settings 风格标准导航行）。
+- **3. 7 大重点设置页 + 窗管黑名单世界级高定重构 (`settings_pages_{system,media,control}.rs`)**：
+  - *关于 (`about`)*：合并原割裂的两张顶部/更新卡片为一体化品牌更新主卡（状态条内联卡底）+ 4 行纯净 `inset_nav_row` 导航清单卡 + 默认折叠的 2 列工整技术栈结构化网格 + 保留渐隐微光「世事纷繁，托盘清净。」落款；
+  - *内存策略 (`performance`)*：砍掉 11 张冗余宣传与硬件大卡，收敛为 3 列等宽实时遥测 + 单行 4 维硬件画像 + 主题色自适应双模策略（清除硬编码 `0x2563EB`）+ 4 格完整不截断阈值微条 + 默认折叠的 22 项策略披露条；
+  - *文件占用解锁 (`file_locksmith`)*：拖放区、选择文件/文件夹双钮与路径检测栏融合为紧凑单卡，下方 2 行右键菜单直显无折叠卡；
+  - *文件对话框助手 (`dialog_enhancer`)*：拆为 `behavior`（首屏清爽聚焦，导航条停靠位置为精致右侧 4 格分段器）与 `lists`（收藏目录 / 路径记忆 / Tag Chips 黑名单 + 默认折叠常用预设）双页签；
+  - *文件搜索 (`search`)*：精简顶栏状态条、内嵌 4 列服务遥测槽、独立隐藏/系统双开关、共享 155 种折叠手风琴格式、CLI/MCP 允许与禁止路径升级为 Tag Chips + 浏览目录，清除残留「秒搜」旧词；
+  - *键盘映射 (`keyboard_remapper`)* & *窗管 (`snap_zones`)*：拆为 `rules`（作用域与 3 类规则融合一体主卡 + 精致空态引导）与 `filters`（Tag Chips 透传键帽流与排除进程流）双页签；同步将 `snap_zones` 黑名单升级为 Tag Chips；
+  - *剪贴板历史 (`clipboard`)*：拆为 `behavior`（单行 52px 概览条 + 折叠粘贴队列用法，告别 4 KPI 大砖块与 2 张便利贴）与 `privacy`（紧凑清理条 + 统一 Tag Chips 排除进程 + 屏幕抓窗/窗口选择 + 常见密码管理器一键补全，彻底取代原始逗号文本框）。
+
 ### [2026-12-16] 浅色亚克力 Fluent 2 乳白光学调优、截图历史方案 B2 联动与 v1.7.0 本地预发暂存 (`fix/light-acrylic-and-capture-history-policy`)
 - **1. 全站 6 窗浅色亚克力（Light Acrylic）Fluent 2 乳白柔光校准与托盘 DWM 同步兜底 (`theme_bridge.rs`, `tray_view.rs`, `superpanel_view.rs`)**：
   - *实锤根因*：Win11 原生 `DWMSBT_TRANSIENTWINDOW` 在浅色模式下不像 Mica 内置 80% 桌面柔白雾层，旧版 `window_bg = #FFFFFF @ 0x08 (3.1%)` 导致托盘菜单与超级面板压在深色壁纸或终端上时呈现暗灰浑浊，与 80% 纯白卡片形成刺眼的「白贴纸浮在脏玻璃上」割裂；且 `tray_view.rs` 仅在 `surface_material` 变化时补刷 DWM。

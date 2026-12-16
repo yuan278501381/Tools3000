@@ -8026,4 +8026,301 @@ TEST(SearchExpressionTest, EverythingOperatorsAndPureDocumentVideoMacros) {
     EXPECT_FALSE(SearchExpression::parse(L"后缀:rs 大小:>1kb 创建日期:2026-10").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 搜索设置中心 vs Alt+Space 单一事实源回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(SearchSettingsSyncTest, RankingProfileMapsOneToOneWithResultTypeOrder) {
+    using tools3000::search::RankingProfile;
+    using tools3000::search::defaultResultTypeOrderForProfile;
+    using tools3000::search::parseRankingProfile;
+
+    const std::vector<std::string> expectedBalanced = {"app", "command", "folder", "file", "bookmark", "web"};
+    const std::vector<std::string> expectedFilesFirst = {"folder", "file", "app", "command", "bookmark", "web"};
+    const std::vector<std::string> expectedLauncherFirst = {"app", "command", "bookmark", "file", "folder", "web"};
+
+    EXPECT_EQ(defaultResultTypeOrderForProfile(parseRankingProfile("balanced_frecency")), expectedBalanced);
+    EXPECT_EQ(defaultResultTypeOrderForProfile(parseRankingProfile("files_first")), expectedFilesFirst);
+    EXPECT_EQ(defaultResultTypeOrderForProfile(parseRankingProfile("launcher_first")), expectedLauncherFirst);
+    EXPECT_EQ(defaultResultTypeOrderForProfile(RankingProfile::BalancedFrecency), expectedBalanced);
+    EXPECT_EQ(defaultResultTypeOrderForProfile(RankingProfile::FilesFirst), expectedFilesFirst);
+    EXPECT_EQ(defaultResultTypeOrderForProfile(RankingProfile::LauncherFirst), expectedLauncherFirst);
+}
+
+TEST(SearchSettingsSyncTest, ReconcileResultTypeSwitchesPreventsOneWayDeadlock) {
+    using tools3000::search::ResultTypeSyncState;
+    using tools3000::search::reconcileSearchResultTypeSettings;
+
+    // 1. 显式写入 disabledResultTypes 自动反推 includeBookmarks / enableAppsAndCommands
+    {
+        ResultTypeSyncState cur;
+        cur.webSearch = {{"enabled", true}, {"showInResults", true}};
+        const nlohmann::json params = {
+            {"disabledResultTypes", nlohmann::json::array({"bookmark", "app", "command"})}
+        };
+        const auto patch = reconcileSearchResultTypeSettings(cur, params);
+        EXPECT_TRUE(patch.hasDisabledResultTypes);
+        EXPECT_TRUE(patch.hasIncludeBookmarks);
+        EXPECT_FALSE(patch.includeBookmarks);
+        EXPECT_TRUE(patch.hasEnableAppsAndCommands);
+        EXPECT_FALSE(patch.enableAppsAndCommands);
+        EXPECT_FALSE(patch.hasWebSearch);
+    }
+
+    // 2. 仅禁用 app（保留 command）时，enableAppsAndCommands 应保持 true
+    {
+        ResultTypeSyncState cur;
+        cur.webSearch = {{"enabled", true}, {"showInResults", true}};
+        const nlohmann::json params = {
+            {"disabledResultTypes", nlohmann::json::array({"app"})}
+        };
+        const auto patch = reconcileSearchResultTypeSettings(cur, params);
+        EXPECT_TRUE(patch.hasEnableAppsAndCommands);
+        EXPECT_TRUE(patch.enableAppsAndCommands);
+        EXPECT_TRUE(patch.hasIncludeBookmarks);
+        EXPECT_TRUE(patch.includeBookmarks);
+    }
+
+    // 3. 解除书签单向死锁：历史 disabledResultTypes 含 bookmark 时，打开 includeBookmarks 自动移除 bookmark
+    {
+        ResultTypeSyncState cur;
+        cur.disabledResultTypes = {"bookmark", "folder"};
+        cur.includeBookmarks = false;
+        const auto patch = reconcileSearchResultTypeSettings(cur, {{"includeBookmarks", true}});
+        EXPECT_TRUE(patch.hasIncludeBookmarks);
+        EXPECT_TRUE(patch.includeBookmarks);
+        ASSERT_TRUE(patch.hasDisabledResultTypes);
+        EXPECT_EQ(patch.disabledResultTypes, (std::vector<std::string>{"folder"}));
+    }
+
+    // 4. 解除应用与命令单向死锁：打开 enableAppsAndCommands 自动移除 app 与 command；关闭则同时加入
+    {
+        ResultTypeSyncState cur;
+        cur.disabledResultTypes = {"app", "command", "file"};
+        cur.enableAppsAndCommands = false;
+        const auto enablePatch = reconcileSearchResultTypeSettings(cur, {{"enableAppsAndCommands", true}});
+        EXPECT_TRUE(enablePatch.hasEnableAppsAndCommands);
+        EXPECT_TRUE(enablePatch.enableAppsAndCommands);
+        ASSERT_TRUE(enablePatch.hasDisabledResultTypes);
+        EXPECT_EQ(enablePatch.disabledResultTypes, (std::vector<std::string>{"file"}));
+
+        cur.disabledResultTypes = {"file"};
+        cur.enableAppsAndCommands = true;
+        const auto disablePatch = reconcileSearchResultTypeSettings(cur, {{"enableAppsAndCommands", false}});
+        EXPECT_TRUE(disablePatch.hasEnableAppsAndCommands);
+        EXPECT_FALSE(disablePatch.enableAppsAndCommands);
+        ASSERT_TRUE(disablePatch.hasDisabledResultTypes);
+        EXPECT_EQ(disablePatch.disabledResultTypes, (std::vector<std::string>{"file", "app", "command"}));
+    }
+
+    // 5. webSearch 开关与 disabledResultTypes["web"] 双向同步无脑裂
+    {
+        ResultTypeSyncState cur;
+        cur.disabledResultTypes = {};
+        cur.webSearch = {{"enabled", true}, {"showInResults", true}};
+
+        const nlohmann::json hideWeb = {{"enabled", true}, {"showInResults", false}};
+        const auto pHide = reconcileSearchResultTypeSettings(cur, {{"webSearch", hideWeb}}, &hideWeb);
+        ASSERT_TRUE(pHide.hasDisabledResultTypes);
+        EXPECT_EQ(pHide.disabledResultTypes, (std::vector<std::string>{"web"}));
+
+        cur.disabledResultTypes = {"web"};
+        cur.webSearch = hideWeb;
+        const nlohmann::json showWeb = {{"enabled", true}, {"showInResults", true}};
+        const auto pShow = reconcileSearchResultTypeSettings(cur, {{"webSearch", showWeb}}, &showWeb);
+        ASSERT_TRUE(pShow.hasDisabledResultTypes);
+        EXPECT_TRUE(pShow.disabledResultTypes.empty());
+
+        // 反向：当前 enabled=true && showInResults=false，在视图排序移除 "web" 时自动同步 showInResults=true
+        const auto pReverseEnable = reconcileSearchResultTypeSettings(
+            cur, {{"disabledResultTypes", nlohmann::json::array()}});
+        ASSERT_TRUE(pReverseEnable.hasWebSearch);
+        EXPECT_TRUE(pReverseEnable.webSearch.value("showInResults", false));
+
+        // 反向：当前 enabled=true && showInResults=true，在视图排序禁用 "web" 时自动同步 showInResults=false
+        cur.disabledResultTypes = {};
+        cur.webSearch = showWeb;
+        const auto pReverseDisable = reconcileSearchResultTypeSettings(
+            cur, {{"disabledResultTypes", nlohmann::json::array({"web"})}});
+        ASSERT_TRUE(pReverseDisable.hasWebSearch);
+        EXPECT_FALSE(pReverseDisable.webSearch.value("showInResults", true));
+
+        // 边界：总开关 webSearch.enabled=false 时，移除 "web" 不应越权打开总开关
+        cur.disabledResultTypes = {"web"};
+        cur.webSearch = {{"enabled", false}, {"showInResults", false}};
+        const auto pNoOverrideMaster = reconcileSearchResultTypeSettings(
+            cur, {{"disabledResultTypes", nlohmann::json::array()}});
+        EXPECT_FALSE(pNoOverrideMaster.hasWebSearch);
+    }
+
+    // 6. 无关配置请求不产生冗余同步写入
+    {
+        ResultTypeSyncState cur;
+        const auto pUnrelated = reconcileSearchResultTypeSettings(cur, {{"caseSensitive", true}});
+        EXPECT_FALSE(pUnrelated.hasDisabledResultTypes);
+        EXPECT_FALSE(pUnrelated.hasIncludeBookmarks);
+        EXPECT_FALSE(pUnrelated.hasEnableAppsAndCommands);
+        EXPECT_FALSE(pUnrelated.hasWebSearch);
+    }
+}
+
+TEST(SearchSettingsSyncTest, PinnedSearchesSanitizationAndViewportFilterOptions) {
+    using tools3000::search::resolveViewportFilterOptions;
+    using tools3000::search::sanitizePinnedSearchesJson;
+
+    // 1. pinnedSearches 剔除无效项并按 48 条上限截断
+    nlohmann::json rawPinned = nlohmann::json::array();
+    rawPinned.push_back("not-an-object");
+    rawPinned.push_back({{"id", "empty"}, {"query", "   "}, {"folderScope", ""}});
+    for (int i = 0; i < 60; ++i) {
+        rawPinned.push_back({
+            {"id", "pin-" + std::to_string(i)},
+            {"name", "Pin " + std::to_string(i)},
+            {"query", i % 2 == 0 ? ("report_" + std::to_string(i)) : ""},
+            {"folderScope", i % 2 == 0 ? nlohmann::json(nullptr) : nlohmann::json("C:\\Work")}
+        });
+    }
+    const auto cleanPinned = sanitizePinnedSearchesJson(rawPinned, 48u);
+    ASSERT_TRUE(cleanPinned.is_array());
+    EXPECT_EQ(cleanPinned.size(), 48u);
+    EXPECT_EQ(cleanPinned.front().value("id", ""), "pin-0");
+    EXPECT_EQ(cleanPinned.back().value("id", ""), "pin-47");
+
+    // 2. openViewport 过滤位与 maxResults 解析（配置兜底 + 请求优先 + 负数归零）
+    const auto fromConfig = resolveViewportFilterOptions(
+        nlohmann::json::object(), {"folder", "bookmark"}, 200);
+    EXPECT_TRUE(fromConfig.excludeFolders);
+    EXPECT_FALSE(fromConfig.excludeFiles);
+    EXPECT_EQ(fromConfig.maxResults, 200);
+
+    const auto fromRequest = resolveViewportFilterOptions(
+        {{"disabledResultTypes", nlohmann::json::array({"file"})}, {"maxResults", 50}},
+        {"folder"},
+        200);
+    EXPECT_FALSE(fromRequest.excludeFolders);
+    EXPECT_TRUE(fromRequest.excludeFiles);
+    EXPECT_EQ(fromRequest.maxResults, 50);
+
+    const auto unlimited = resolveViewportFilterOptions({{"maxResults", -5}}, {}, 100);
+    EXPECT_EQ(unlimited.maxResults, 0);
+}
+
+TEST(ViewportSessionTest, RespectsExcludeFoldersFilesAndMaxResultsCap) {
+    auto parser = std::make_shared<MftParser>();
+    std::vector<FileRecordInit> records;
+    records.reserve(60);
+    for (int i = 0; i < 20; ++i) {
+        FileRecordInit dir{};
+        dir.fileReferenceNumber = 1000 + static_cast<DWORDLONG>(i);
+        dir.parentFileReferenceNumber = 0;
+        dir.fileName = L"alpha_folder_" + std::to_wstring(i);
+        dir.isDirectory = true;
+        dir.fileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+        dir.fileSize = 0;
+        dir.lastWriteTime = 133600000000000000ULL + static_cast<uint64_t>(i) * 1000ULL;
+        records.push_back(std::move(dir));
+    }
+    for (int i = 0; i < 40; ++i) {
+        FileRecordInit f{};
+        f.fileReferenceNumber = 2000 + static_cast<DWORDLONG>(i);
+        f.parentFileReferenceNumber = 0;
+        f.fileName = L"alpha_doc_" + std::to_wstring(i) + L".txt";
+        f.isDirectory = false;
+        f.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+        f.fileSize = static_cast<uint64_t>(i + 1) * 1024ULL;
+        f.lastWriteTime = 133600000000000000ULL + static_cast<uint64_t>(i) * 1000ULL;
+        records.push_back(std::move(f));
+    }
+    ASSERT_TRUE(parser->importSnapshot(std::move(records), 200, 0x11223344));
+
+    auto& vpStore = tools3000::service::viewport::ViewportSessionStore::instance();
+    vpStore.clearAll();
+    const std::vector<std::shared_ptr<MftParser>> vols = {parser};
+
+    // 1. DirectChunked: excludeFolders=true 只保留 40 个普通文件
+    {
+        SearchExcludeOptions ex;
+        ex.excludeFolders = true;
+        MftParser::DirectVolumeChunkTable tbl;
+        ASSERT_TRUE(parser->BuildDirectChunkTable(ex, {}, tbl));
+        EXPECT_EQ(tbl.totalLive, 40u);
+
+        const uint64_t sid = vpStore.storeDirectChunkedSession(
+            L"S-1-5-21-vp-filter", true, false, 1, vols, ex, {tbl}, /*maxResults=*/12u);
+        auto p0 = vpStore.fetchPage(sid, 0, 10, L"S-1-5-21-vp-filter", nullptr, false);
+        ASSERT_TRUE(p0.found && !p0.stale);
+        EXPECT_EQ(p0.totalMatched, 12u);
+        ASSERT_EQ(p0.items.size(), 10u);
+        for (const auto& item : p0.items) {
+            EXPECT_FALSE(item.isDirectory);
+        }
+        auto p1 = vpStore.fetchPage(sid, 10, 10, L"S-1-5-21-vp-filter", nullptr, false);
+        ASSERT_TRUE(p1.found && !p1.stale);
+        EXPECT_EQ(p1.totalMatched, 12u);
+        EXPECT_EQ(p1.items.size(), 2u);
+        auto p2 = vpStore.fetchPage(sid, 12, 10, L"S-1-5-21-vp-filter", nullptr, false);
+        EXPECT_TRUE(p2.items.empty());
+    }
+
+    // 2. DirectChunked: excludeFiles=true 只保留 20 个文件夹；双排除直接 0 条
+    {
+        SearchExcludeOptions exFiles;
+        exFiles.excludeFiles = true;
+        MftParser::DirectVolumeChunkTable tblFiles;
+        ASSERT_TRUE(parser->BuildDirectChunkTable(exFiles, {}, tblFiles));
+        EXPECT_EQ(tblFiles.totalLive, 20u);
+        const uint64_t sid = vpStore.storeDirectChunkedSession(
+            L"S-1-5-21-vp-filter", true, false, 1, vols, exFiles, {tblFiles}, /*maxResults=*/0u);
+        auto p0 = vpStore.fetchPage(sid, 0, 32, L"S-1-5-21-vp-filter", nullptr, false);
+        ASSERT_EQ(p0.items.size(), 20u);
+        for (const auto& item : p0.items) {
+            EXPECT_TRUE(item.isDirectory);
+        }
+
+        SearchExcludeOptions exBoth;
+        exBoth.excludeFolders = true;
+        exBoth.excludeFiles = true;
+        MftParser::DirectVolumeChunkTable tblBoth;
+        ASSERT_TRUE(parser->BuildDirectChunkTable(exBoth, {}, tblBoth));
+        EXPECT_EQ(tblBoth.totalLive, 0u);
+    }
+
+    // 3. CompactSorted4B (CollectViewportSlots): 有词查询按 excludeFolders/excludeFiles 过滤并用 maxResults 封顶
+    {
+        SearchExcludeOptions exNoDirs;
+        exNoDirs.excludeFolders = true;
+        std::vector<ViewportSlotHit> hits;
+        parser->CollectViewportSlots(0, L"alpha_", exNoDirs, {}, SearchParseOptions{}, hits);
+        EXPECT_EQ(hits.size(), 40u);
+
+        std::vector<ViewportSortKeyEntry> sortKeys(hits.size());
+        parser->ExtractViewportSortKeys(
+            hits, 0, hits.size(), ViewportSortField::Size, false, nullptr, nullptr, sortKeys, {});
+        ASSERT_TRUE(tools3000::service::viewport::sortViewportKeysParallel(
+            sortKeys, ViewportSortField::Size, false, false, {}));
+
+        const uint64_t sid = vpStore.storeSortedSessionFromKeys(
+            L"S-1-5-21-vp-filter", true, false, 1, ViewportSortField::Size, false, vols, sortKeys, /*maxResults=*/7u);
+        auto p0 = vpStore.fetchPage(sid, 0, 16, L"S-1-5-21-vp-filter", nullptr, false);
+        ASSERT_TRUE(p0.found && !p0.stale);
+        EXPECT_EQ(p0.totalMatched, 7u);
+        ASSERT_EQ(p0.items.size(), 7u);
+        EXPECT_EQ(p0.items[0].fileSize, 40ULL * 1024ULL);
+        for (const auto& item : p0.items) {
+            EXPECT_FALSE(item.isDirectory);
+        }
+
+        // 双排除直接零扫描返回 0 条
+        SearchExcludeOptions exBoth;
+        exBoth.excludeFolders = true;
+        exBoth.excludeFiles = true;
+        std::vector<ViewportSlotHit> emptyHits;
+        parser->CollectViewportSlots(0, L"alpha_", exBoth, {}, SearchParseOptions{}, emptyHits);
+        EXPECT_TRUE(emptyHits.empty());
+    }
+
+    vpStore.clearAll();
+}
+
+
 

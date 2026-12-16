@@ -4,7 +4,7 @@
 //   2. capture       (截图与标注 / 贴图 32 组与固定选区 / 3 模式录屏与双路音频 / 演播室运镜与双水印)
 //   3. history       (截图历史真实缩略图网格 + QuickLook 直呼大图 + 因果引导 + 完整动作)
 //   4. ocr           (文字识别健康态 / 3 场景渐进式翻译通道 + BYOK 5 预设 / 离线模型预警 + 4 小语种 + 380ms 进度轮询)
-//   5. clipboard     (历史剪贴板统计 + 固定锚点条件摘要 + 动态热键粘贴队列指引 + 安全清空)
+//   5. clipboard     (双页签高定工作台：behavior 极简单行概览+可折叠粘贴队列指引+固定锚点 / privacy 存储维护+实体标签排除名单)
 //   6. text_expander (快捷短语 15 真实宏 + 多行编辑器 + 蓝色光标预览 + 导入 + 体验沙盒 + 11 敏感进程联动 + 原生抓窗排除)
 //   7. picasa_viewer (缺失告警 + UserChoice 冲突提示 + 动态真实格式总数 + 视图分级展开 + 真实快捷键)
 //
@@ -40,17 +40,19 @@ use tools3000_todo_engine::{LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PL
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
 use super::{
-    format_bytes_human, icon_button, metric_tile, parse_hex_color,
-    selectable_chip, std_button, SettingsAppView,
+    fmt_bilingual, format_bytes_human, icon_button, metric_tile, parse_hex_color, selectable_chip,
+    std_button, SettingsAppView,
 };
 use crate::assets_icons::lucide_svg;
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::i18n::{self, h_dir, ltr_isolate, RtlStyledExt};
 use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
+use crate::typography::TypographyExt as _;
 use crate::ui_primitives::{
-    elevated_card, find_offline_pack_spec, flat_divider, gradient_hero_card, kbd_cap, kbd_combo,
-    micro_tag, notice_banner, offline_model_manifest_panel, pill_shadows, pulsing_status_pill,
+    elevated_card, entity_chip_remove_btn, find_offline_pack_spec, flat_divider,
+    gradient_hero_card, kbd_cap, kbd_combo, kbd_combo_compact, micro_tag, notice_banner,
+    offline_model_manifest_panel, pill_shadows, pulsing_status_pill, removable_entity_chip,
     section_heading, segmented_item, segmented_track, status_pill, t3k_btn_icon,
     truncated_text_with_tooltip, OfflineModelPackSpec, OfflineModelPanelActions, BTN_H_COMPACT,
     BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
@@ -117,6 +119,15 @@ const PIN_GROUP_PRESET_COLORS: &[(&str, &str, u32)] = &[
 
 /// 录屏音频增益 8 档预设 (0% ..= 200%, 步进 25%)
 const AUDIO_VOLUME_STEPS: &[i64] = &[0, 25, 50, 75, 100, 125, 150, 200];
+
+/// 历史剪贴板常见密码管理器一键补全预设（仅展示尚未加入名单的条目）
+const CLIPBOARD_PASSWORD_MANAGER_PRESETS: &[&str] = &[
+    "KeePass.exe",
+    "1Password.exe",
+    "Bitwarden.exe",
+    "Enpass.exe",
+    "LastPass.exe",
+];
 
 /// 演播室运镜 3 档联动预设（对齐 CapturePage.tsx:1840-1874）
 #[derive(Clone, Copy)]
@@ -740,6 +751,70 @@ fn extract_string_list(val: Option<&Value>) -> Vec<String> {
                     out.push(norm);
                 }
             }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// 剪贴板排除进程名规范化（剥除首尾引号与路径前缀，保留可读品牌大小写，如 `KeePass.exe` / `1Password.exe`）
+fn normalize_clipboard_exe_token(raw: &str) -> String {
+    let mut s = raw.trim();
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        s = &s[1..s.len() - 1];
+    }
+    if let Some(pos) = s.rfind(['\\', '/']) {
+        s = &s[pos + 1..];
+    }
+    s.trim().to_string()
+}
+
+/// 判断两个剪贴板排除进程名是否等价（对齐 C++ `ClipboardManager::isExcludedProcessName`：忽略大小写及可选 `.exe` 后缀）
+fn clipboard_exe_same(a: &str, b: &str) -> bool {
+    let na = a.trim().to_ascii_lowercase();
+    let nb = b.trim().to_ascii_lowercase();
+    if na.is_empty() || nb.is_empty() {
+        return false;
+    }
+    if na == nb {
+        return true;
+    }
+    let stem_a = na.strip_suffix(".exe").unwrap_or(&na);
+    let stem_b = nb.strip_suffix(".exe").unwrap_or(&nb);
+    stem_a == stem_b
+}
+
+/// 拆分并保序去重剪贴板排除进程输入串（支持逗号/分号/换行批量录入）
+fn parse_clipboard_excluded_input(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split([',', ';', '，', '；', '\n', '\r']) {
+        let tok = normalize_clipboard_exe_token(part);
+        if !tok.is_empty() && !out.iter().any(|x: &String| clipboard_exe_same(x, &tok)) {
+            out.push(tok);
+        }
+    }
+    out
+}
+
+/// 兼容解析剪贴板 `excludedApps` 字段（同时支持后端默认逗号字符串与 JSON 字符串数组形态，保留品牌大小写）
+fn parse_clipboard_excluded_apps(val: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    match val {
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    for tok in parse_clipboard_excluded_input(s) {
+                        if !out.iter().any(|x: &String| clipboard_exe_same(x, &tok)) {
+                            out.push(tok);
+                        }
+                    }
+                }
+            }
+        }
+        Some(Value::String(s)) => {
+            out = parse_clipboard_excluded_input(s);
         }
         _ => {}
     }
@@ -8682,15 +8757,9 @@ impl SettingsAppView {
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
-    // 5. 历史剪贴板工作台 (clipboard)
+    // 5. 历史剪贴板工作台 (clipboard) — 双页签高定重构 (behavior / privacy)
     // ═══════════════════════════════════════════════════════════════════════════
-    pub(super) fn render_clipboard_workbench(
-        &mut self,
-        pal: GpuiPalette,
-        is_narrow: bool,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn clipboard_stats_snapshot(&self) -> (u64, u64, u64, u64) {
         let total = self
             .clipboard_stats
             .get("totalCount")
@@ -8717,6 +8786,151 @@ impl SettingsAppView {
             .or_else(|| self.clipboard_stats.get("storageBytes"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
+        (total, pinned, images, db_bytes)
+    }
+
+    fn ensure_clipboard_excl_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Entity<InputState> {
+        const KEY: &str = "clip-excl-add-input";
+        if let Some(existing) = self.text_inputs.get(KEY) {
+            return existing.clone();
+        }
+        let ph = i18n::t_or(
+            "",
+            "输入进程名（如 KeePass.exe，支持逗号批量添加）",
+            "Enter process name (e.g. KeePass.exe, comma-separated)",
+        );
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
+        self.text_inputs.insert(KEY.to_string(), input.clone());
+        input
+    }
+
+    fn persist_clipboard_excluded_apps(
+        &mut self,
+        next: Vec<String>,
+        toast: String,
+        cx: &mut Context<Self>,
+    ) {
+        // C++ `clipboard.updateSettings` 严格按逗号分隔字符串持久化 `excludedApps`
+        let csv = next.join(",");
+        let dom = self
+            .domains
+            .entry("clipboard".to_string())
+            .or_insert_with(|| json!({}));
+        write_dotted_value(dom, "excludedApps", json!(csv.clone()));
+        self.invoke_host_action_and_refresh(
+            "clipboard.updateSettings",
+            json!({ "excludedApps": csv }),
+            toast,
+            "clipboard",
+            cx,
+        );
+    }
+
+    fn merge_clipboard_excluded_raw(&mut self, raw: &str, cx: &mut Context<Self>) -> bool {
+        let incoming = parse_clipboard_excluded_input(raw);
+        if incoming.is_empty() {
+            return false;
+        }
+        let mut cur = parse_clipboard_excluded_apps(
+            self.domains
+                .get("clipboard")
+                .and_then(|d| d.get("excludedApps")),
+        );
+        let mut added = Vec::new();
+        for tok in incoming {
+            if !cur.iter().any(|x| clipboard_exe_same(x, &tok)) {
+                cur.push(tok.clone());
+                added.push(tok);
+            }
+        }
+        if added.is_empty() {
+            let existing_label = raw.trim();
+            self.toast_text = Some((
+                fmt_bilingual(
+                    "{{apps}} 已在剪贴板排除名单中",
+                    "{{apps}} already in clipboard exclusion list",
+                    &[("apps", existing_label)],
+                ),
+                false,
+            ));
+            cx.notify();
+            return true;
+        }
+        let joined = added.join(", ");
+        self.persist_clipboard_excluded_apps(
+            cur,
+            fmt_bilingual(
+                "已将 {{apps}} 加入剪贴板排除名单",
+                "Added {{apps}} to clipboard exclusion list",
+                &[("apps", &joined)],
+            ),
+            cx,
+        );
+        true
+    }
+
+    fn submit_clipboard_excluded_input(
+        &mut self,
+        input: &gpui_kit::Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = input.read(cx).value().to_string();
+        if !self.merge_clipboard_excluded_raw(&raw, cx) {
+            self.toast_text = Some((
+                i18n::t_or_str(
+                    "",
+                    "请输入要排除的进程名（如 KeePass.exe）",
+                    "Enter a process name to exclude (e.g. KeePass.exe)",
+                ),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+    }
+
+    pub(super) fn render_clipboard_workbench(
+        &mut self,
+        pal: GpuiPalette,
+        is_narrow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        // 统一消费原生屏幕准星抓窗 / 运行窗口选择器回传结果 (`picked_app:clipboard_excl`)
+        if let Some(proc_raw) = self.ui_strings.remove("picked_app:clipboard_excl") {
+            let _ = self.merge_clipboard_excluded_raw(&proc_raw, cx);
+        }
+
+        match self.active_sub_tab.as_str() {
+            "privacy" => self
+                .render_clipboard_privacy_workbench(pal, is_narrow, window, cx)
+                .into_any_element(),
+            _ => self
+                .render_clipboard_behavior_workbench(pal, is_narrow, window, cx)
+                .into_any_element(),
+        }
+    }
+
+    /// Tab 1 (`behavior`): 极简单行顶部概览条（含可折叠粘贴队列用法微提示）+ 条件固定坐标锚点卡片
+    fn render_clipboard_behavior_workbench(
+        &mut self,
+        pal: GpuiPalette,
+        is_narrow: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (total, pinned, images, db_bytes) = self.clipboard_stats_snapshot();
+        let queue_help_open = self
+            .ui_flags
+            .get("clip_queue_help_open")
+            .copied()
+            .unwrap_or(false);
 
         let clip_dom = self.domains.get("clipboard");
         let has_fixed_anchor = clip_dom
@@ -8775,120 +8989,372 @@ impl SettingsAppView {
         let hk_q_next = read_queue_hk("Paste Queue Next", "pasteQueuePasteHotkey", "Alt+Q");
         let hk_q_autofill = read_queue_hk("Paste Queue Auto-Fill Tab", "pasteQueueAutoFillHotkey", "");
 
-        let autofill_step_desc = if hk_q_autofill.is_empty() {
-            i18n::tr_zh_str("3. 一键 Tab 自动填表：点悬浮胶囊（或在下方绑定快捷键）自动连续填表")
-        } else {
-            i18n::tr_zh_fmt_str("3. 一键 Tab 自动填表：按 {{hk_q_autofill}} 或点悬浮胶囊自动连续填表", &[("hk_q_autofill", &format!("{}", hk_q_autofill))])
+        let total_str = total.to_string();
+        let pinned_str = pinned.to_string();
+        let images_str = images.to_string();
+        let sep_dot = || {
+            div()
+                .text_size(px(crate::typography::TYPE_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pal.text_muted)
+                .child("·")
+        };
+        let step_badge = |num: &'static str| {
+            div()
+                .size(px(18.0))
+                .flex_shrink_0()
+                .rounded(px(99.0))
+                .bg(hex_alpha(pal.accent_hex, if pal.dark { 0x33 } else { 0x1F }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(crate::typography::TYPE_CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.accent_text)
+                .tabular_nums()
+                .child(num)
         };
 
         v_flex()
+            .w_full()
+            .min_w_0()
             .gap(px(12.0))
-            // 顶部 4 项实时统计 KPI
+            // 极简单行顶部概览条（52px 紧凑卡片：左侧实时指标流 + 右侧 3 枚利落动作 + 默认折叠粘贴队列指引）
             .child(
-                div()
-                    .flex()
-                    .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row_dir())
-                    .gap(px(10.0))
-                    .child(metric_tile(i18n::tr_zh_str("已存历史条目"), i18n::tr_zh_fmt_str("{{count}} 条", &[("count", &format!("{}", total))]), None, true, pal))
-                    .child(metric_tile(i18n::tr_zh_str("已置顶条目"), i18n::tr_zh_fmt_str("{{count}} 条", &[("count", &format!("{}", pinned))]), None, false, pal))
-                    .child(metric_tile(i18n::tr_zh_str("已捕获图片"), i18n::tr_zh_fmt_str("{{images}} 张", &[("images", &format!("{}", images))]), None, false, pal))
-                    .child(metric_tile(i18n::tr_zh_str("本地数据库体积"), format_bytes_human(db_bytes), None, false, pal)),
-            )
-            // 粘贴队列 3 步递进指引（动态读取真实热键） + Windows 隐私安全避让微横幅
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row_dir())
-                    .gap(px(10.0))
+                elevated_card(pal)
                     .child(
-                        h_dir()
-                            .flex_1()
+                        div()
+                            .w_full()
                             .min_w_0()
-                            .px(px(12.0))
-                            .py(px(9.0))
-                            .rounded(px(R_CARD))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(pal.border_hairline)
-                            .gap(px(8.0))
-                            .items_start()
+                            .min_h(px(52.0))
+                            .px(px(14.0))
+                            .py(px(10.0))
+                            .flex()
+                            .when(is_narrow, |d| d.flex_col().items_start_dir())
+                            .when(!is_narrow, |d| d.flex_row_dir().items_center().justify_between())
+                            .gap(px(10.0))
                             .child(
-                                lucide_svg("info", 14.5)
-                                    .flex_shrink_0()
-                                    .mt(px(1.5))
-                                    .text_color(pal.accent_text),
-                            )
-                            .child(
-                                v_flex()
+                                h_dir()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap(px(3.0))
+                                    .items_center()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        lucide_svg("clipboard-list", 14.0)
+                                            .text_color(pal.accent_text),
+                                    )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_str("粘贴队列 3 步顺序接力")),
+                                            .text_color(pal.text_primary)
+                                            .whitespace_nowrap()
+                                            .tabular_nums()
+                                            .child(fmt_bilingual(
+                                                "{{n}} 条历史",
+                                                "{{n}} items",
+                                                &[("n", &total_str)],
+                                            )),
                                     )
+                                    .child(sep_dot())
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .line_height(px(17.5))
-                                            .text_color(pal.text_muted)
-                                            .child(i18n::tr_zh_fmt_str("1. 开启队列连续录制：按 {{hk_q_record}} 并依次 Ctrl+C 收集多项 → 2. 顺序粘贴下一项：按 {{hk_q_next}} 逐条粘贴（不影响正常 Ctrl+V）→ {{autofill_step_desc}}", &[("hk_q_record", &format!("{}", hk_q_record)), ("hk_q_next", &format!("{}", hk_q_next)), ("autofill_step_desc", &format!("{}", autofill_step_desc))])),
+                                            .text_color(pal.text_secondary)
+                                            .whitespace_nowrap()
+                                            .tabular_nums()
+                                            .child(fmt_bilingual(
+                                                "{{n}} 条置顶",
+                                                "{{n}} pinned",
+                                                &[("n", &pinned_str)],
+                                            )),
+                                    )
+                                    .child(sep_dot())
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .whitespace_nowrap()
+                                            .tabular_nums()
+                                            .child(fmt_bilingual(
+                                                "{{n}} 张图片",
+                                                "{{n}} images",
+                                                &[("n", &images_str)],
+                                            )),
+                                    )
+                                    .child(sep_dot())
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .whitespace_nowrap()
+                                            .tabular_nums()
+                                            .child(format_bytes_human(db_bytes)),
+                                    ),
+                            )
+                            .child(
+                                h_dir()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
+                                    .child(
+                                        std_button(
+                                            "clip-open-now",
+                                            i18n::t_or_str("", "立即呼出", "Open Now"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .primary()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("clipboard-list"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.invoke_host_action(
+                                                "clipboard.showWindow",
+                                                json!({}),
+                                                i18n::tr_zh_str("已呼出历史剪贴板窗口"),
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "clip-open-dir",
+                                            i18n::t_or_str("", "打开目录", "Open Folder"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .ghost()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("folder-open"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.invoke_host_action(
+                                                "clipboard.openDataDir",
+                                                json!({}),
+                                                i18n::tr_zh_str("已打开剪贴板数据库存储目录"),
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .child(
+                                        h_dir()
+                                            .id("clip-queue-help-toggle")
+                                            .h(px(BTN_H_COMPACT))
+                                            .px(px(8.0))
+                                            .gap(px(4.0))
+                                            .items_center()
+                                            .flex_shrink_0()
+                                            .rounded(px(R_CONTROL))
+                                            .cursor_pointer()
+                                            .border_1()
+                                            .border_color(if queue_help_open {
+                                                hex_alpha(pal.accent_hex, 0x4D)
+                                            } else {
+                                                pal.border_hairline
+                                            })
+                                            .when(queue_help_open, |d| {
+                                                d.bg(hex_alpha(
+                                                    pal.accent_hex,
+                                                    if pal.dark { 0x29 } else { 0x14 },
+                                                ))
+                                            })
+                                            .hover(move |s| s.bg(pal.wash))
+                                            .text_color(if queue_help_open {
+                                                pal.accent_text
+                                            } else {
+                                                pal.text_secondary
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.ui_flags.insert(
+                                                    "clip_queue_help_open".into(),
+                                                    !queue_help_open,
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child(lucide_svg("info", 12.0).text_color(
+                                                if queue_help_open {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_muted
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .whitespace_nowrap()
+                                                    .child(i18n::t_or(
+                                                        "",
+                                                        "粘贴队列用法",
+                                                        "Paste Queue Guide",
+                                                    )),
+                                            )
+                                            .child(
+                                                lucide_svg(
+                                                    if queue_help_open {
+                                                        "chevron-up"
+                                                    } else {
+                                                        "chevron-down"
+                                                    },
+                                                    12.0,
+                                                )
+                                                .text_color(if queue_help_open {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_muted
+                                                }),
+                                            ),
                                     ),
                             ),
                     )
-                    .child(
-                        h_dir()
-                            .flex_1()
-                            .min_w_0()
-                            .px(px(12.0))
-                            .py(px(9.0))
-                            .rounded(px(R_CARD))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(pal.border_hairline)
-                            .gap(px(8.0))
-                            .items_start()
-                            .child(
-                                lucide_svg("shield", 14.5)
-                                    .flex_shrink_0()
-                                    .mt(px(1.5))
-                                    .text_color(pal.success),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(i18n::tr_zh_str("Windows 隐私密码管理器自动避让")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .line_height(px(17.5))
-                                            .text_color(pal.text_muted)
-                                            .child(i18n::tr_zh_str("原生遵循 Windows 系统剪贴板隐私保护规范，自动避让 1Password / Bitwarden / KeePass 等密码软件")),
-                                    ),
-                            ),
-                    ),
+                    .when(queue_help_open, |card| {
+                        card.child(flat_divider(pal)).child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .px(px(14.0))
+                                .py(px(10.0))
+                                .bg(pal.surface_elevated)
+                                .items_start_dir()
+                                .gap(px(7.0))
+                                .child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
+                                        .child(step_badge("1"))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child(i18n::t_or(
+                                                    "",
+                                                    "开启连续录制：按",
+                                                    "Start queue recording: press",
+                                                )),
+                                        )
+                                        .child(kbd_combo_compact(&hk_q_record, pal))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child(i18n::t_or("", "并依次", "then press")),
+                                        )
+                                        .child(kbd_combo_compact("Ctrl+C", pal))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child(i18n::t_or(
+                                                    "",
+                                                    "收集多项入队",
+                                                    "repeatedly to collect items",
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
+                                        .child(step_badge("2"))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child(i18n::t_or(
+                                                    "",
+                                                    "顺序粘贴下一项：按",
+                                                    "Paste next item: press",
+                                                )),
+                                        )
+                                        .child(kbd_combo_compact(&hk_q_next, pal))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child(i18n::t_or(
+                                                    "",
+                                                    "逐条粘贴（不影响正常 Ctrl+V）",
+                                                    "one by one (without affecting normal Ctrl+V)",
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
+                                        .child(step_badge("3"))
+                                        .when(!hk_q_autofill.is_empty(), |row| {
+                                            row.child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .line_height(px(crate::typography::LH_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(i18n::t_or(
+                                                        "",
+                                                        "一键 Tab 自动填表：按",
+                                                        "Auto-fill with Tab: press",
+                                                    )),
+                                            )
+                                            .child(kbd_combo_compact(&hk_q_autofill, pal))
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .line_height(px(crate::typography::LH_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(i18n::t_or(
+                                                        "",
+                                                        "或点击悬浮胶囊连续填表",
+                                                        "or click the floating capsule",
+                                                    )),
+                                            )
+                                        })
+                                        .when(hk_q_autofill.is_empty(), |row| {
+                                            row.child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .line_height(px(crate::typography::LH_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(i18n::t_or(
+                                                        "",
+                                                        "一键 Tab 自动填表：点击悬浮胶囊或在下方绑定快捷键连续填表",
+                                                        "Auto-fill with Tab: click the floating capsule or bind a shortcut below",
+                                                    )),
+                                            )
+                                        }),
+                                ),
+                        )
+                    }),
             )
-            // 仅当定位策略为「固定坐标」时才展示固定窗口坐标锚点与一键捕获卡片，消除与底部定位选项的上下撕裂
+            // 仅当「窗口弹出位置」选为 fixed 时展示固定坐标锚点卡片
             .when(is_fixed_pos_mode, |col| {
                 col.child(
                     elevated_card(pal)
-                        .p(px(15.0))
-                        .gap(px(11.0))
+                        .p(px(14.0))
+                        .gap(px(10.0))
                         .child(
                             h_dir()
                                 .w_full()
@@ -8903,12 +9369,13 @@ impl SettingsAppView {
                                         .items_center()
                                         .flex_wrap()
                                         .child(
-                                            lucide_svg("monitor", 14.5).text_color(pal.accent_text),
+                                            lucide_svg("monitor", 14.0).text_color(pal.accent_text),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
                                                 .child(i18n::tr_zh_str("固定窗口坐标锚点与一键捕获")),
                                         )
                                         .child(status_pill(
@@ -8934,14 +9401,26 @@ impl SettingsAppView {
                                             r.when(!fixed_mon.is_empty(), |rr| {
                                                 rr.child(inline_code_pill(fixed_mon.clone(), pal))
                                             })
-                                            .child(inline_code_pill(
-                                                i18n::tr_zh_fmt_str("坐标 ({{fixed_x}}, {{fixed_y}})", &[("fixed_x", &format!("{}", fixed_x)), ("fixed_y", &format!("{}", fixed_y))]),
-                                                pal,
-                                            ))
-                                            .child(inline_code_pill(
-                                                format!("{win_w}×{win_h} dp"),
-                                                pal,
-                                            ))
+                                            .child(
+                                                inline_code_pill(
+                                                    i18n::tr_zh_fmt_str(
+                                                        "坐标 ({{fixed_x}}, {{fixed_y}})",
+                                                        &[
+                                                            ("fixed_x", &format!("{}", fixed_x)),
+                                                            ("fixed_y", &format!("{}", fixed_y)),
+                                                        ],
+                                                    ),
+                                                    pal,
+                                                )
+                                                .tabular_nums(),
+                                            )
+                                            .child(
+                                                inline_code_pill(
+                                                    format!("{win_w}×{win_h} dp"),
+                                                    pal,
+                                                )
+                                                .tabular_nums(),
+                                            )
                                         }),
                                 ),
                         )
@@ -8951,176 +9430,611 @@ impl SettingsAppView {
                                 .gap(px(6.0))
                                 .flex_wrap()
                                 .child(
-                                    std_button("clip-cap-pos", i18n::tr_zh_str("捕获当前位置"), BTN_H_STANDARD)
-                                        .primary()
-                                        .flex_shrink_0()
-                                        .icon(t3k_btn_icon("pin"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.call_rpc_media_cb(
-                                                "clipboard.captureFixedPlacement",
-                                                json!({}),
-                                                5000,
-                                                window,
-                                                cx,
-                                                |view, resp, _, cx| {
-                                                    if let Some(s) = resp.get("settings") {
-                                                        if let Some(obj) = s.as_object() {
-                                                            let dom = view
-                                                                .domains
-                                                                .entry("clipboard".to_string())
-                                                                .or_insert_with(|| json!({}));
-                                                            for (k, v) in obj {
-                                                                write_dotted_value(
-                                                                    dom,
-                                                                    k,
-                                                                    v.clone(),
-                                                                );
-                                                            }
+                                    std_button(
+                                        "clip-cap-pos",
+                                        i18n::tr_zh_str("捕获当前位置"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .primary()
+                                    .flex_shrink_0()
+                                    .icon(t3k_btn_icon("pin"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.call_rpc_media_cb(
+                                            "clipboard.captureFixedPlacement",
+                                            json!({}),
+                                            5000,
+                                            window,
+                                            cx,
+                                            |view, resp, _, cx| {
+                                                if let Some(s) = resp.get("settings") {
+                                                    if let Some(obj) = s.as_object() {
+                                                        let dom = view
+                                                            .domains
+                                                            .entry("clipboard".to_string())
+                                                            .or_insert_with(|| json!({}));
+                                                        for (k, v) in obj {
+                                                            write_dotted_value(dom, k, v.clone());
                                                         }
                                                     }
-                                                    let captured = resp
-                                                        .get("captured")
-                                                        .and_then(Value::as_bool)
-                                                        .unwrap_or(false);
-                                                    if captured {
-                                                        view.toast_text = Some((
-                                                            i18n::tr_zh_str("已将当前剪贴板窗口位置与尺寸记录为固定锚点"),
-                                                            false,
-                                                        ));
-                                                        view.fetch_domain_for_page("clipboard", cx);
-                                                    } else {
-                                                        view.invoke_host_action(
-                                                            "clipboard.showWindow",
-                                                            json!({}),
-                                                            i18n::tr_zh_str("已为您打开剪贴板窗口，请拖动到目标位置后再次点击捕获"),
-                                                            cx,
-                                                        );
-                                                    }
-                                                },
-                                            );
-                                        })),
+                                                }
+                                                let captured = resp
+                                                    .get("captured")
+                                                    .and_then(Value::as_bool)
+                                                    .unwrap_or(false);
+                                                if captured {
+                                                    view.toast_text = Some((
+                                                        i18n::tr_zh_str("已将当前剪贴板窗口位置与尺寸记录为固定锚点"),
+                                                        false,
+                                                    ));
+                                                    view.fetch_domain_for_page("clipboard", cx);
+                                                } else {
+                                                    view.invoke_host_action(
+                                                        "clipboard.showWindow",
+                                                        json!({}),
+                                                        i18n::tr_zh_str("已为您打开剪贴板窗口，请拖动到目标位置后再次点击捕获"),
+                                                        cx,
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    })),
                                 )
                                 .child(
-                                    std_button("clip-rst-pos", i18n::tr_zh_str("重置弹出位置"), BTN_H_STANDARD)
-                                        .outline()
-                                        .flex_shrink_0()
-                                        .icon(t3k_btn_icon("rotate-ccw"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.invoke_host_action_and_refresh(
-                                                "clipboard.resetPlacement",
-                                                json!({}),
-                                                i18n::tr_zh_str("已重置剪贴板多屏位置锚点与默认尺寸"),
-                                                "clipboard",
-                                                cx,
-                                            );
-                                        })),
+                                    std_button(
+                                        "clip-rst-pos",
+                                        i18n::tr_zh_str("重置弹出位置"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .outline()
+                                    .flex_shrink_0()
+                                    .icon(t3k_btn_icon("rotate-ccw"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.invoke_host_action_and_refresh(
+                                            "clipboard.resetPlacement",
+                                            json!({}),
+                                            i18n::tr_zh_str("已重置剪贴板多屏位置锚点与默认尺寸"),
+                                            "clipboard",
+                                            cx,
+                                        );
+                                    })),
                                 ),
                         ),
                 )
             })
-            // 常用操作与历史数据维护栏
+    }
+
+    /// Tab 2 (`privacy`): 顶部数据维护与隐私护栏紧凑条 + 世界级「排除监听应用」实体标签流卡片
+    fn render_clipboard_privacy_workbench(
+        &mut self,
+        pal: GpuiPalette,
+        is_narrow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (total, pinned, _images, db_bytes) = self.clipboard_stats_snapshot();
+        let total_str = total.to_string();
+        let pinned_str = pinned.to_string();
+
+        let excluded_apps = parse_clipboard_excluded_apps(
+            self.domains
+                .get("clipboard")
+                .and_then(|d| d.get("excludedApps")),
+        );
+        let excl_count_str = excluded_apps.len().to_string();
+
+        // 仅展示尚未加入名单的常见密码管理器，全部已加则自动隐藏不占空间
+        let missing_presets: Vec<&'static str> = CLIPBOARD_PASSWORD_MANAGER_PRESETS
+            .iter()
+            .copied()
+            .filter(|preset| !excluded_apps.iter().any(|cur| clipboard_exe_same(cur, preset)))
+            .collect();
+
+        let excl_input = self.ensure_clipboard_excl_input(window, cx);
+        let excl_input_key = excl_input.clone();
+        let excl_input_btn = excl_input.clone();
+
+        let sep_dot = || {
+            div()
+                .text_size(px(crate::typography::TYPE_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pal.text_muted)
+                .child("·")
+        };
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(12.0))
+            // 卡片 1：顶部数据维护与清理紧凑条 + 底部克制单行隐私护栏微注
             .child(
                 elevated_card(pal)
-                    .p(px(14.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .min_h(px(52.0))
+                            .px(px(14.0))
+                            .py(px(10.0))
+                            .flex()
+                            .when(is_narrow, |d| d.flex_col().items_start_dir())
+                            .when(!is_narrow, |d| d.flex_row_dir().items_center().justify_between())
+                            .gap(px(10.0))
+                            .child(
+                                h_dir()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        lucide_svg("hard-drive", 14.0).text_color(pal.accent_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .whitespace_nowrap()
+                                            .tabular_nums()
+                                            .child(fmt_bilingual(
+                                                "{{n}} 条记录",
+                                                "{{n}} records",
+                                                &[("n", &total_str)],
+                                            )),
+                                    )
+                                    .child(sep_dot())
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .whitespace_nowrap()
+                                            .tabular_nums()
+                                            .child(fmt_bilingual(
+                                                "{{n}} 条置顶",
+                                                "{{n}} pinned",
+                                                &[("n", &pinned_str)],
+                                            )),
+                                    )
+                                    .child(sep_dot())
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .whitespace_nowrap()
+                                            .tabular_nums()
+                                            .child(format_bytes_human(db_bytes)),
+                                    ),
+                            )
+                            .child(
+                                h_dir()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
+                                    .child(
+                                        std_button(
+                                            "clip-priv-open-dir",
+                                            i18n::tr_zh_str("打开数据目录"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .ghost()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("folder-open"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.invoke_host_action(
+                                                "clipboard.openDataDir",
+                                                json!({}),
+                                                i18n::tr_zh_str("已打开剪贴板数据库存储目录"),
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "clip-clear-unpinned",
+                                            i18n::tr_zh_str("清空非置顶"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .flex_shrink_0()
+                                        .disabled(total <= pinned)
+                                        .icon(t3k_btn_icon("trash-2"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.call_rpc_media_cb(
+                                                "clipboard.clearHistory",
+                                                json!({ "keepPinned": true }),
+                                                6000,
+                                                window,
+                                                cx,
+                                                |view, resp, _, cx| {
+                                                    let ok = resp
+                                                        .get("success")
+                                                        .and_then(Value::as_bool)
+                                                        .unwrap_or(true);
+                                                    if !ok {
+                                                        let err = resp
+                                                            .get("error")
+                                                            .and_then(Value::as_str)
+                                                            .map(friendly_backend_error)
+                                                            .unwrap_or_else(|| {
+                                                                i18n::tr_zh_str("清空非置顶记录失败")
+                                                            });
+                                                        view.toast_text = Some((err, true));
+                                                        return;
+                                                    }
+                                                    let removed = resp
+                                                        .get("removed")
+                                                        .and_then(Value::as_u64)
+                                                        .unwrap_or(0);
+                                                    view.toast_text = Some((
+                                                        i18n::tr_zh_fmt_str(
+                                                            "已清理 {{removed}} 条未置顶剪贴板历史记录",
+                                                            &[("removed", &format!("{}", removed))],
+                                                        ),
+                                                        false,
+                                                    ));
+                                                    view.fetch_domain_for_page("clipboard", cx);
+                                                },
+                                            );
+                                        })),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "clip-clear-all",
+                                            i18n::t_or_str("", "清空全部", "Clear All"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .danger()
+                                        .flex_shrink_0()
+                                        .disabled(total == 0)
+                                        .icon(t3k_btn_icon("trash-2"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_confirm_modal(
+                                                i18n::tr_zh_str("确认清空全部剪贴板历史（含置顶）？"),
+                                                i18n::tr_zh_str("此操作将永久删除本地历史数据库中的全部文本、图片与已置顶收藏条目，且不可恢复。"),
+                                                i18n::tr_zh_str("确认全部清空"),
+                                                true,
+                                                "clipboard.clearHistory",
+                                                json!({ "keepPinned": false }),
+                                                i18n::tr_zh_str("已清空全部剪贴板历史记录（含置顶条目）"),
+                                                "clipboard",
+                                                cx,
+                                            );
+                                        })),
+                                    ),
+                            ),
+                    )
+                    .child(flat_divider(pal))
                     .child(
                         h_dir()
                             .w_full()
                             .min_w_0()
-                            .gap(px(6.0))
-                            .flex_wrap()
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .bg(pal.surface_elevated)
                             .items_center()
+                            .gap(px(7.0))
                             .child(
-                                std_button("clip-open-now", i18n::tr_zh_str("立即呼出历史剪贴板"), BTN_H_STANDARD)
-                                    .primary()
+                                lucide_svg("shield-check", 13.0)
                                     .flex_shrink_0()
-                                    .icon(t3k_btn_icon("clipboard-list"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.invoke_host_action(
-                                            "clipboard.showWindow",
-                                            json!({}),
-                                            i18n::tr_zh_str("已呼出历史剪贴板窗口"),
-                                            cx,
-                                        );
-                                    })),
+                                    .text_color(pal.success),
                             )
                             .child(
-                                std_button("clip-open-dir", i18n::tr_zh_str("打开数据目录"), BTN_H_STANDARD)
-                                    .ghost()
-                                    .flex_shrink_0()
-                                    .icon(t3k_btn_icon("folder-open"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.invoke_host_action(
-                                            "clipboard.openDataDir",
-                                            json!({}),
-                                            i18n::tr_zh_str("已打开剪贴板数据库存储目录"),
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                std_button("clip-clear-unpinned", i18n::tr_zh_str("清空非置顶"), BTN_H_STANDARD)
-                                    .outline()
-                                    .flex_shrink_0()
-                                    .disabled(total <= pinned)
-                                    .icon(t3k_btn_icon("trash-2"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.call_rpc_media_cb(
-                                            "clipboard.clearHistory",
-                                            json!({ "keepPinned": true }),
-                                            6000,
-                                            window,
-                                            cx,
-                                            |view, resp, _, cx| {
-                                                let ok = resp
-                                                    .get("success")
-                                                    .and_then(Value::as_bool)
-                                                    .unwrap_or(true);
-                                                if !ok {
-                                                    let err = resp
-                                                        .get("error")
-                                                        .and_then(Value::as_str)
-                                                        .map(friendly_backend_error)
-                                                        .unwrap_or_else(|| i18n::tr_zh_str("清空非置顶记录失败"));
-                                                    view.toast_text = Some((err, true));
-                                                    return;
-                                                }
-                                                let removed = resp
-                                                    .get("removed")
-                                                    .and_then(Value::as_u64)
-                                                    .unwrap_or(0);
-                                                view.toast_text = Some((
-                                                    i18n::tr_zh_fmt_str("已清理 {{removed}} 条未置顶剪贴板历史记录", &[("removed", &format!("{}", removed))]),
-                                                    false,
-                                                ));
-                                                view.fetch_domain_for_page("clipboard", cx);
-                                            },
-                                        );
-                                    })),
-                            )
-                            .child(
-                                std_button(
-                                    "clip-clear-all",
-                                    i18n::tr_zh_str("清空全部（含置顶）"),
-                                    BTN_H_STANDARD,
-                                )
-                                .danger()
-                                .flex_shrink_0()
-                                .disabled(total == 0)
-                                .icon(t3k_btn_icon("trash-2"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_confirm_modal(
-                                        i18n::tr_zh_str("确认清空全部剪贴板历史（含置顶）？"),
-                                        i18n::tr_zh_str("此操作将永久删除本地历史数据库中的全部文本、图片与已置顶收藏条目，且不可恢复。"),
-                                        i18n::tr_zh_str("确认全部清空"),
-                                        true,
-                                        "clipboard.clearHistory",
-                                        json!({ "keepPinned": false }),
-                                        i18n::tr_zh_str("已清空全部剪贴板历史记录（含置顶条目）"),
-                                        "clipboard",
-                                        cx,
-                                    );
-                                })),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_start_dir()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .line_height(px(crate::typography::LH_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_muted)
+                                    .child(i18n::t_or(
+                                        "",
+                                        "原生遵循 Windows 系统剪贴板隐私保护规范，自动避让受保护密码字段",
+                                        "Follows native Windows clipboard privacy standards and automatically skips protected password fields",
+                                    )),
                             ),
+                    ),
+            )
+            // 卡片 2：世界级「排除监听应用」实体标签流卡片（彻底取代原始逗号长文本框）
+            .child(
+                elevated_card(pal)
+                    .p(px(15.0))
+                    .gap(px(12.0))
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_start_dir()
+                                    .gap(px(2.0))
+                                    .child(
+                                        h_dir()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                lucide_svg("shield", 14.0)
+                                                    .text_color(pal.accent_text),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .tabular_nums()
+                                                    .child(fmt_bilingual(
+                                                        "排除监听应用（{{count}}）",
+                                                        "Excluded Apps ({{count}})",
+                                                        &[("count", &excl_count_str)],
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_start_dir()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .line_height(px(crate::typography::LH_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "来自名单内进程的复制内容将不会记录到剪贴板历史，点击标签右侧 × 可立即移除",
+                                                "Copies from listed processes will never be saved to clipboard history; click × to remove",
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                h_dir()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
+                                    .child(
+                                        std_button(
+                                            "clip-excl-screen-pick",
+                                            i18n::tr_zh_str("屏幕准星抓窗"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("crosshair"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.start_native_screen_window_pick(
+                                                "clipboard_excl",
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "clip-excl-pick-win",
+                                            i18n::t_or_str(
+                                                "",
+                                                "从运行窗口选择",
+                                                "Pick Running Window",
+                                            ),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("app-window"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_window_picker_modal(
+                                                "clipboard_excl",
+                                                i18n::t_or_str(
+                                                    "",
+                                                    "选择剪贴板排除监听应用",
+                                                    "Select Excluded Apps for Clipboard",
+                                                ),
+                                                cx,
+                                            );
+                                        })),
+                                    ),
+                            ),
+                    )
+                    // 实体标签流主体
+                    .child(if excluded_apps.is_empty() {
+                        div()
+                            .w_full()
+                            .px(px(12.0))
+                            .py(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .text_start_dir()
+                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .line_height(px(crate::typography::LH_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_muted)
+                            .child(i18n::t_or(
+                                "",
+                                "当前未排除任何进程；可使用右上角抓窗、下方一键补全或手动输入进程名添加。",
+                                "No excluded processes yet. Use the window picker above, quick-add presets below, or enter a process name.",
+                            ))
+                            .into_any_element()
+                    } else {
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .children(excluded_apps.into_iter().enumerate().map(|(idx, proc_name)| {
+                                let rem_name = proc_name.clone();
+                                let rm_tip = i18n::tr_zh("移出排除名单");
+                                removable_entity_chip(
+                                    "shield",
+                                    proc_name,
+                                    true,
+                                    220.0,
+                                    pal,
+                                    entity_chip_remove_btn(
+                                        SharedString::from(format!("clip-excl-rm-{idx}")),
+                                        pal,
+                                    )
+                                    .tooltip(move |w, cx| Tooltip::new(rm_tip.clone()).build(w, cx))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next: Vec<String> = parse_clipboard_excluded_apps(
+                                            this.domains
+                                                .get("clipboard")
+                                                .and_then(|d| d.get("excludedApps")),
+                                        )
+                                        .into_iter()
+                                        .filter(|x| !clipboard_exe_same(x, &rem_name))
+                                        .collect();
+                                        this.persist_clipboard_excluded_apps(
+                                            next,
+                                            fmt_bilingual(
+                                                "已将 {{app}} 移出剪贴板排除名单",
+                                                "Removed {{app}} from clipboard exclusion list",
+                                                &[("app", &rem_name)],
+                                            ),
+                                            cx,
+                                        );
+                                    })),
+                                )
+                            }))
+                            .into_any_element()
+                    })
+                    .child(flat_divider(pal))
+                    // 底部一体化紧凑添加栏 + 常见密码管理器一键补全微胶囊（仅显示未加入项）
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_start_dir()
+                            .gap(px(8.0))
+                            .child(
+                                h_dir()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .on_key_down(cx.listener(
+                                                move |this,
+                                                      ev: &gpui_kit::KeyDownEvent,
+                                                      window,
+                                                      cx| {
+                                                    let key = ev.keystroke.key.as_str();
+                                                    let m = ev.keystroke.modifiers;
+                                                    if (key == "enter" || key == "return")
+                                                        && !m.control
+                                                        && !m.alt
+                                                        && !m.shift
+                                                        && !m.platform
+                                                    {
+                                                        this.submit_clipboard_excluded_input(
+                                                            &excl_input_key,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                },
+                                            ))
+                                            .child(Input::new(&excl_input).cleanable(true)),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "clip-excl-add-btn",
+                                            i18n::t_or_str("", "添加", "Add"),
+                                            BTN_H_STANDARD,
+                                        )
+                                        .outline()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("plus"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.submit_clipboard_excluded_input(
+                                                &excl_input_btn,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                    ),
+                            )
+                            .when(!missing_presets.is_empty(), |box_el| {
+                                box_el.child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(i18n::t_or(
+                                                    "",
+                                                    "常见密码管理器一键补全：",
+                                                    "Quick-add password managers:",
+                                                )),
+                                        )
+                                        .children(missing_presets.into_iter().enumerate().map(
+                                            |(pi, preset_name)| {
+                                                let add_tip = SharedString::from(fmt_bilingual(
+                                                    "点击将 {{app}} 加入排除名单",
+                                                    "Click to add {{app}} to exclusion list",
+                                                    &[("app", preset_name)],
+                                                ));
+                                                h_dir()
+                                                    .id(SharedString::from(format!(
+                                                        "clip-excl-preset-{pi}"
+                                                    )))
+                                                    .h(px(24.0))
+                                                    .px(px(8.0))
+                                                    .gap(px(4.0))
+                                                    .items_center()
+                                                    .flex_shrink_0()
+                                                    .rounded(px(R_CHIP))
+                                                    .bg(pal.surface_elevated)
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .cursor_pointer()
+                                                    .text_color(pal.text_secondary)
+                                                    .hover(move |s| {
+                                                        s.bg(pal.wash)
+                                                            .border_color(pal.border_subtle)
+                                                            .text_color(pal.accent_text)
+                                                    })
+                                                    .tooltip(move |w, cx| {
+                                                        Tooltip::new(add_tip.clone()).build(w, cx)
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let _ = this.merge_clipboard_excluded_raw(
+                                                            preset_name,
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child(lucide_svg("plus", 11.0))
+                                                    .child(
+                                                        div()
+                                                            .font_family(cached_mono_font_family())
+                                                            .text_size(px(
+                                                                crate::typography::TYPE_CAPTION,
+                                                            ))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .child(ltr_isolate(preset_name)),
+                                                    )
+                                            },
+                                        )),
+                                )
+                            }),
                     ),
             )
     }
@@ -11177,5 +12091,27 @@ mod tests {
         assert_eq!(format_safe_cpu_cooldown_text(60), "约 1 分后自动恢复 GPU");
         assert_eq!(format_safe_cpu_cooldown_text(61), "约 2 分后自动恢复 GPU");
         assert_eq!(format_safe_cpu_cooldown_text(1800), "约 30 分后自动恢复 GPU");
+    }
+
+    #[test]
+    fn clipboard_excluded_apps_parses_csv_and_array_preserving_case_and_deduping() {
+        let csv_val = json!("KeePass.exe, 1Password.exe; keepass.exe，Bitwarden, \"C:\\Apps\\Enpass.exe\"");
+        let parsed_csv = parse_clipboard_excluded_apps(Some(&csv_val));
+        assert_eq!(
+            parsed_csv,
+            vec!["KeePass.exe", "1Password.exe", "Bitwarden", "Enpass.exe"]
+        );
+        assert_eq!(
+            parsed_csv.join(","),
+            "KeePass.exe,1Password.exe,Bitwarden,Enpass.exe"
+        );
+
+        let arr_val = json!(["Bitwarden.exe", "bitwarden", "LastPass.exe", "  "]);
+        let parsed_arr = parse_clipboard_excluded_apps(Some(&arr_val));
+        assert_eq!(parsed_arr, vec!["Bitwarden.exe", "LastPass.exe"]);
+
+        assert!(clipboard_exe_same("KeePass.exe", "keepass"));
+        assert!(clipboard_exe_same("1Password.exe", "1password.exe"));
+        assert!(!clipboard_exe_same("KeePass.exe", "KeePassXC.exe"));
     }
 }
