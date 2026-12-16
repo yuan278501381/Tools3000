@@ -531,7 +531,7 @@ bool isActiveRockerMapping(const std::optional<GestureMapping>& mapping) noexcep
 bool hasNewlyActivatedRockerRule(
     const std::optional<GestureProfile>& previous,
     const GestureProfile& next) {
-    for (const char* code : {kRockerCodeRightLeft, kRockerCodeLeftRight}) {
+    for (const char* code : {kRockerCodeRightLeft, kRockerCodeLeftRight, kRockerCodeRightMiddle}) {
         const auto prevMap = previous ? previous->findMapping(code) : std::nullopt;
         const auto nextMap = next.findMapping(code);
         if (!isActiveRockerMapping(nextMap)) {
@@ -754,7 +754,7 @@ void GestureEngine::stop() {
     m_timedPauseUntilMs.store(0, std::memory_order_release);
     hook.setIgnoreNext(false);
     hook.setScreenRecordActive(false);
-    hook.setRockerConfig(false, false, false, m_minSegmentDistance.load(std::memory_order_relaxed));
+    hook.setRockerConfig(false, false, false, m_minSegmentDistance.load(std::memory_order_relaxed), false);
     hook.resetRockerStateForTesting();
     hook.setBypassHook(false);
     hook.setIsTracking(false);
@@ -1177,20 +1177,27 @@ ScreenRecordResult GestureEngine::buildScreenRecordResult(
     MouseEventType triggerDown,
     std::string_view bareCode) {
     ScreenRecordResult res;
-    if (bareCode == kRockerCodeRightLeft || bareCode == kRockerCodeLeftRight) {
+    if (bareCode == kRockerCodeRightLeft ||
+        bareCode == kRockerCodeLeftRight ||
+        bareCode == kRockerCodeRightMiddle) {
         const bool isRightLeft = (bareCode == kRockerCodeRightLeft);
-        res.code = isRightLeft ? kRockerCodeRightLeft : kRockerCodeLeftRight;
+        const bool isRightMiddle = (bareCode == kRockerCodeRightMiddle);
+        res.code = isRightLeft ? kRockerCodeRightLeft
+                               : (isRightMiddle ? kRockerCodeRightMiddle : kRockerCodeLeftRight);
         res.bareCode = res.code;
         res.edge = "none";
-        res.triggerButton = isRightLeft ? "right" : "left";
+        res.triggerButton = (isRightLeft || isRightMiddle) ? "right" : "left";
         res.isClick = true;
         const auto lang = tools3000::core::UiI18n::getEffectiveLanguage();
         if (lang == tools3000::core::UiLanguage::ZhTW) {
-            res.label = isRightLeft ? "按住右鍵 · 點左鍵" : "按住左鍵 · 點右鍵";
+            res.label = isRightLeft ? "按住右鍵 · 點左鍵"
+                                    : (isRightMiddle ? "按住右鍵 · 點中鍵" : "按住左鍵 · 點右鍵");
         } else if (lang == tools3000::core::UiLanguage::ZhCN) {
-            res.label = isRightLeft ? "按住右键 · 点左键" : "按住左键 · 点右键";
+            res.label = isRightLeft ? "按住右键 · 点左键"
+                                    : (isRightMiddle ? "按住右键 · 点中键" : "按住左键 · 点右键");
         } else {
-            res.label = isRightLeft ? "Hold Right · Left Click" : "Hold Left · Right Click";
+            res.label = isRightLeft ? "Hold Right · Left Click"
+                                    : (isRightMiddle ? "Hold Right · Middle Click" : "Hold Left · Right Click");
         }
         return res;
     }
@@ -1278,6 +1285,7 @@ bool GestureEngine::startScreenRecord(
         m_leftHoldMovedTooFar = false;
         m_leftRockerSwallowRightUp = false;
         m_rightRockerSwallowLeftUp = false;
+        m_rightRockerSwallowMiddleUp = false;
 
         m_screenRecordOptions = options;
         m_screenRecordOptions.allowedTriggerMask = effectiveMask;
@@ -1332,6 +1340,7 @@ bool GestureEngine::cancelScreenRecord(const std::string& reason) {
                 m_leftHoldMovedTooFar = false;
                 m_leftRockerSwallowRightUp = false;
                 m_rightRockerSwallowLeftUp = false;
+                m_rightRockerSwallowMiddleUp = false;
                 m_screenRecordSuppressRelease = false;
                 m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
                 restoreStateAfterScreenRecordLocked();
@@ -1343,6 +1352,7 @@ bool GestureEngine::cancelScreenRecord(const std::string& reason) {
         m_leftHoldMovedTooFar = false;
         m_leftRockerSwallowRightUp = false;
         m_rightRockerSwallowLeftUp = false;
+        m_rightRockerSwallowMiddleUp = false;
         m_screenRecordSuppressRelease = false;
         m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
         if (m_state.load(std::memory_order_relaxed) == GestureState::Tracking) {
@@ -1804,6 +1814,7 @@ void GestureEngine::setEnableRockerGestures(bool enable) {
         m_leftHoldMovedTooFar = false;
         m_leftRockerSwallowRightUp = false;
         m_rightRockerSwallowLeftUp = false;
+        m_rightRockerSwallowMiddleUp = false;
     }
     syncRockerHookState();
     if (m_running.load(std::memory_order_acquire)) {
@@ -1910,7 +1921,7 @@ void GestureEngine::syncRockerHookState(const std::optional<GestureProfile>& res
     const bool enabled = m_enableRockerGestures.load(std::memory_order_acquire);
     const int dragThresholdPx = m_minSegmentDistance.load(std::memory_order_relaxed);
     if (!enabled || blockedByBypass) {
-        MouseHook::instance().setRockerConfig(enabled && !blockedByBypass, false, false, dragThresholdPx);
+        MouseHook::instance().setRockerConfig(enabled && !blockedByBypass, false, false, dragThresholdPx, false);
         return;
     }
     const auto fallback = getProfile("default");
@@ -1940,7 +1951,8 @@ void GestureEngine::syncRockerHookState(const std::optional<GestureProfile>& res
 
     const bool rlBound = resolveRockerBound(kRockerCodeRightLeft);
     const bool lrBound = resolveRockerBound(kRockerCodeLeftRight);
-    MouseHook::instance().setRockerConfig(true, rlBound, lrBound, dragThresholdPx);
+    const bool rmBound = resolveRockerBound(kRockerCodeRightMiddle);
+    MouseHook::instance().setRockerConfig(true, rlBound, lrBound, dragThresholdPx, rmBound);
 }
 
 nlohmann::json GestureEngine::buildProfileExportPackage(
@@ -2336,6 +2348,10 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                     m_rightRockerSwallowLeftUp = false;
                     return true;
                 }
+                if (event.type == MouseEventType::MiddleUp && m_rightRockerSwallowMiddleUp) {
+                    m_rightRockerSwallowMiddleUp = false;
+                    return true;
+                }
                 if (event.type == MouseEventType::RightDown || event.type == MouseEventType::MiddleDown) {
                     LOG_INFO("手势引擎处于暂停或录制模式，放行所有按键");
                 }
@@ -2349,6 +2365,11 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
             if (event.type == MouseEventType::LeftUp && m_rightRockerSwallowLeftUp) {
                 // RButton+LClick 录制完成：吞掉配对 LeftUp，继续等待 RightUp 吞掉右键菜单
                 m_rightRockerSwallowLeftUp = false;
+                return true;
+            }
+            if (event.type == MouseEventType::MiddleUp && m_rightRockerSwallowMiddleUp) {
+                // RButton+MClick 录制完成：吞掉配对 MiddleUp，继续等待 RightUp 吞掉右键菜单
+                m_rightRockerSwallowMiddleUp = false;
                 return true;
             }
             if (event.type == MouseEventType::RightUp && m_leftRockerSwallowRightUp) {
@@ -2391,6 +2412,7 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                 m_state = GestureState::Idle;
                 m_leftRockerSwallowRightUp = false;
                 m_rightRockerSwallowLeftUp = false;
+                m_rightRockerSwallowMiddleUp = false;
                 m_screenRecordSuppressRelease = false;
                 m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
                 restoreStateAfterScreenRecordLocked();
@@ -2492,11 +2514,13 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                     } else if (event.type == m_activeTriggerUp) {
                         endScreenRecordTrackingLocked(event, deferredCallback);
                         intercepted = true;
-                    } else if (event.type == MouseEventType::LeftDown &&
+                    } else if ((event.type == MouseEventType::LeftDown || event.type == MouseEventType::MiddleDown) &&
                                m_activeTriggerDown == MouseEventType::RightDown &&
                                !m_hasMovedBeyondThreshold &&
                                !m_wheelExecutedDuringTracking) {
-                        // 屏幕录制摇杆路径 A (RButton+LClick)：按住右键且位移未超阈值时按下左键
+                        // 屏幕录制摇杆路径 A/C (RButton+LClick / RButton+MClick)：按住右键且位移未超阈值时按下左键或中键
+                        const bool isMiddleRocker = (event.type == MouseEventType::MiddleDown);
+                        const char* rockerCode = isMiddleRocker ? kRockerCodeRightMiddle : kRockerCodeRightLeft;
                         const int64_t rdx = static_cast<int64_t>(event.position.x) - static_cast<int64_t>(m_gestureStartPt.x);
                         const int64_t rdy = static_cast<int64_t>(event.position.y) - static_cast<int64_t>(m_gestureStartPt.y);
                         const double scaledMinSegPx = m_recognizer.scaledMinSegmentDistancePx();
@@ -2504,10 +2528,14 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                             static_cast<double>(rdx * rdx + rdy * rdy) < scaledMinSegPx * scaledMinSegPx;
                         if (withinDragThreshold) {
                             const auto captured = buildScreenRecordResult(
-                                ScreenEdgeZone::None, 0, MouseEventType::RightDown, kRockerCodeRightLeft);
+                                ScreenEdgeZone::None, 0, MouseEventType::RightDown, rockerCode);
                             m_rockerExecutedDuringTracking = true;
                             m_gestureConsumed = true;
-                            m_rightRockerSwallowLeftUp = true;
+                            if (isMiddleRocker) {
+                                m_rightRockerSwallowMiddleUp = true;
+                            } else {
+                                m_rightRockerSwallowLeftUp = true;
+                            }
                             const bool keepSuppress = m_activeDownWasSuppressed;
                             if (!keepSuppress) {
                                 MouseHook::instance().resetTriggerState();
@@ -2564,6 +2592,10 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                 }
                 if (event.type == MouseEventType::LeftUp && m_rightRockerSwallowLeftUp) {
                     m_rightRockerSwallowLeftUp = false;
+                    return true;
+                }
+                if (event.type == MouseEventType::MiddleUp && m_rightRockerSwallowMiddleUp) {
+                    m_rightRockerSwallowMiddleUp = false;
                     return true;
                 }
 
@@ -2656,6 +2688,9 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                 if (event.type == MouseEventType::RightDown) {
                     m_leftRockerSwallowRightUp = false;
                 }
+                if (event.type == MouseEventType::MiddleDown) {
+                    m_rightRockerSwallowMiddleUp = false;
+                }
 
                 if (isGestureTriggerDown(event.type, MouseHook::instance().triggerMode(),
                                          MouseHook::instance().activeTriggerMask(), event.edgeZone)) {
@@ -2712,84 +2747,22 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                     // RButton+LClick 配对左键抬起：静默消费，保持右键 Tracking 等待松开右键吞掉右键菜单
                     m_rightRockerSwallowLeftUp = false;
                     return true;
-                } else if (event.type == MouseEventType::LeftDown &&
+                } else if (event.type == MouseEventType::MiddleUp && m_rightRockerSwallowMiddleUp) {
+                    // RButton+MClick 配对中键抬起：静默消费，保持右键 Tracking 等待松开右键吞掉右键菜单（支持连点）
+                    m_rightRockerSwallowMiddleUp = false;
+                    return true;
+                } else if ((event.type == MouseEventType::LeftDown || event.type == MouseEventType::MiddleDown) &&
                            m_activeTriggerDown == MouseEventType::RightDown &&
                            m_enableRockerGestures.load(std::memory_order_acquire) &&
                            !m_hasMovedBeyondThreshold &&
                            !m_wheelExecutedDuringTracking &&
                            !m_instantExecutedDuringTracking &&
                            !m_pauseCanceledDuringTracking) {
-                    // 摇杆路径 A (RButton+LClick)：按住右键且尚未划成有效拖拽手势前按下左键
-                    const int64_t rdx = static_cast<int64_t>(event.position.x) - static_cast<int64_t>(m_gestureStartPt.x);
-                    const int64_t rdy = static_cast<int64_t>(event.position.y) - static_cast<int64_t>(m_gestureStartPt.y);
-                    const double scaledMinSegPx = m_recognizer.scaledMinSegmentDistancePx();
-                    if (static_cast<double>(rdx * rdx + rdy * rdy) >= scaledMinSegPx * scaledMinSegPx) {
-                        cancelTracking();
-                        return false;
-                    }
-                    if (!m_contextResolved.load(std::memory_order_acquire)) {
-                        if (m_contextWorker.joinable()) {
-                            std::unique_lock ctxLock(m_contextResultMutex);
-                            m_contextResultCv.wait_for(ctxLock, std::chrono::milliseconds(15), [&]() {
-                                return m_contextResolved.load(std::memory_order_acquire);
-                            });
-                        } else {
-                            const AsyncContextResult syncRes = resolveContextInternal(m_previousForeground, m_gestureStartPt);
-                            std::lock_guard ctxLock(m_contextResultMutex);
-                            m_latestContextResult = syncRes;
-                            m_contextResolved.store(true, std::memory_order_release);
-                        }
-                    }
-                    bool rockerContextDisabled = false;
-                    if (m_contextResolved.load(std::memory_order_acquire)) {
-                        AsyncContextResult res;
-                        {
-                            std::lock_guard ctxLock(m_contextResultMutex);
-                            res = m_latestContextResult;
-                        }
-                        if (res.disabled || isTriggerDisabledInProfile(res.profile, m_fallbackProfile, m_activeTriggerDown, m_gestureEdgeZone)) {
-                            rockerContextDisabled = true;
-                        } else {
-                            m_gestureStartWindow = res.targetWindow;
-                            m_activeProfile = res.profile;
-                            m_profileResolvedLocally = true;
-                        }
-                    }
-                    if (!rockerContextDisabled) {
-                        const auto profile = m_activeProfile ? m_activeProfile : resolveProfile(m_gestureStartWindow);
-                        const auto fallback = m_fallbackProfile ? m_fallbackProfile : getProfile("default");
-                        if (const auto mapping = lookupProfileMapping(profile, fallback, kRockerCodeRightLeft);
-                            mapping && mapping->enabled && mapping->action.type != ActionType::None) {
-                            m_rockerExecutedDuringTracking = true;
-                            m_gestureConsumed = true;
-                            m_rightRockerSwallowLeftUp = true;
-                            tools3000::core::TraceId::setCurrent(m_gestureTraceId);
-                            LOG_INFO("Rocker gesture executed: code={}, action={}, profile={}",
-                                     kRockerCodeRightLeft, mapping->action.name,
-                                     profile ? profile->name() : "default");
-                            if (hasOverlayVisuals() && !mapping->silentToast &&
-                                m_showActionHint.load(std::memory_order_acquire)) {
-                                auto& trail = GestureTrailOverlay::instance();
-                                if (!m_trailOverlayActivated) {
-                                    trail.beginTrail();
-                                }
-                                trail.setRecognized(true);
-                                trail.endTrail(gestureActionDisplayName(mapping->action));
-                                m_trailOverlayActivated = false;
-                            }
-                            executeActionInternal(
-                                mapping->action,
-                                m_gestureStartWindow,
-                                m_previousForeground,
-                                m_gestureStartPt,
-                                event.position,
-                                false);
-                            return true;
-                        }
-                    }
-                    // 未绑定 RButton+LClick 或上下文已禁用：维持原有取消手势放行逻辑
-                    cancelTracking();
-                    return false;
+                    const bool isMiddleRocker = (event.type == MouseEventType::MiddleDown);
+                    return handleRightHoldRockerDownLocked(
+                        event,
+                        isMiddleRocker ? kRockerCodeRightMiddle : kRockerCodeRightLeft,
+                        isMiddleRocker ? m_rightRockerSwallowMiddleUp : m_rightRockerSwallowLeftUp);
                 } else if (cancelsGestureTracking(event.type, m_activeTriggerDown)) {
                     cancelTracking();
                     return false;
@@ -2811,6 +2784,83 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
         LOG_ERROR("GestureEngine 发生未知异常");
         return false;
     }
+}
+
+bool GestureEngine::handleRightHoldRockerDownLocked(
+    const MouseEvent& event,
+    const char* rockerCode,
+    bool& swallowUpFlag) {
+    // 摇杆路径 A/C (RButton+LClick / RButton+MClick)：按住右键且尚未划成有效拖拽手势前按下左键或中键
+    const int64_t rdx = static_cast<int64_t>(event.position.x) - static_cast<int64_t>(m_gestureStartPt.x);
+    const int64_t rdy = static_cast<int64_t>(event.position.y) - static_cast<int64_t>(m_gestureStartPt.y);
+    const double scaledMinSegPx = m_recognizer.scaledMinSegmentDistancePx();
+    if (static_cast<double>(rdx * rdx + rdy * rdy) >= scaledMinSegPx * scaledMinSegPx) {
+        cancelTracking();
+        return false;
+    }
+    if (!m_contextResolved.load(std::memory_order_acquire)) {
+        if (m_contextWorker.joinable()) {
+            std::unique_lock ctxLock(m_contextResultMutex);
+            m_contextResultCv.wait_for(ctxLock, std::chrono::milliseconds(15), [&]() {
+                return m_contextResolved.load(std::memory_order_acquire);
+            });
+        } else {
+            const AsyncContextResult syncRes = resolveContextInternal(m_previousForeground, m_gestureStartPt);
+            std::lock_guard ctxLock(m_contextResultMutex);
+            m_latestContextResult = syncRes;
+            m_contextResolved.store(true, std::memory_order_release);
+        }
+    }
+    bool rockerContextDisabled = false;
+    if (m_contextResolved.load(std::memory_order_acquire)) {
+        AsyncContextResult res;
+        {
+            std::lock_guard ctxLock(m_contextResultMutex);
+            res = m_latestContextResult;
+        }
+        if (res.disabled || isTriggerDisabledInProfile(res.profile, m_fallbackProfile, m_activeTriggerDown, m_gestureEdgeZone)) {
+            rockerContextDisabled = true;
+        } else {
+            m_gestureStartWindow = res.targetWindow;
+            m_activeProfile = res.profile;
+            m_profileResolvedLocally = true;
+        }
+    }
+    if (!rockerContextDisabled) {
+        const auto profile = m_activeProfile ? m_activeProfile : resolveProfile(m_gestureStartWindow);
+        const auto fallback = m_fallbackProfile ? m_fallbackProfile : getProfile("default");
+        if (const auto mapping = lookupProfileMapping(profile, fallback, rockerCode);
+            mapping && mapping->enabled && mapping->action.type != ActionType::None) {
+            m_rockerExecutedDuringTracking = true;
+            m_gestureConsumed = true;
+            swallowUpFlag = true;
+            tools3000::core::TraceId::setCurrent(m_gestureTraceId);
+            LOG_INFO("Rocker gesture executed: code={}, action={}, profile={}",
+                     rockerCode, mapping->action.name,
+                     profile ? profile->name() : "default");
+            if (hasOverlayVisuals() && !mapping->silentToast &&
+                m_showActionHint.load(std::memory_order_acquire)) {
+                auto& trail = GestureTrailOverlay::instance();
+                if (!m_trailOverlayActivated) {
+                    trail.beginTrail();
+                }
+                trail.setRecognized(true);
+                trail.endTrail(gestureActionDisplayName(mapping->action));
+                m_trailOverlayActivated = false;
+            }
+            executeActionInternal(
+                mapping->action,
+                m_gestureStartWindow,
+                m_previousForeground,
+                m_gestureStartPt,
+                event.position,
+                false);
+            return true;
+        }
+    }
+    // 未绑定摇杆动作或上下文已禁用：维持原有取消手势放行逻辑
+    cancelTracking();
+    return false;
 }
 
 GestureEngine::AsyncContextResult GestureEngine::resolveContextInternal(HWND initialFg, POINT startPt) {
@@ -3037,6 +3087,7 @@ void GestureEngine::watchdogWorkerLoop(std::stop_token stopToken) {
                     m_leftHoldMovedTooFar = false;
                     m_leftRockerSwallowRightUp = false;
                     m_rightRockerSwallowLeftUp = false;
+                    m_rightRockerSwallowMiddleUp = false;
                     m_screenRecordSuppressRelease = false;
                     m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
                     restoreStateAfterScreenRecordLocked();
@@ -4698,6 +4749,7 @@ bool GestureEngine::cancelActiveGesture() {
         m_leftHoldMovedTooFar = false;
         m_leftRockerSwallowRightUp = false;
         m_rightRockerSwallowLeftUp = false;
+        m_rightRockerSwallowMiddleUp = false;
         m_screenRecordSuppressRelease = false;
         m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
         restoreStateAfterScreenRecordLocked();
@@ -4716,7 +4768,10 @@ bool GestureEngine::cancelActiveGesture() {
 }
 
 void GestureEngine::cancelTracking() {
-    MouseHook::instance().resetTriggerState();
+    auto& hook = MouseHook::instance();
+    const bool hwLeftPressed = hook.isHardwareButtonPressed(MouseEventType::LeftDown);
+    const bool hwMiddlePressed = hook.isHardwareButtonPressed(MouseEventType::MiddleDown);
+    hook.resetTriggerState();
     const bool overlayWasActivated = m_trailOverlayActivated;
     m_activeTriggerDown = MouseEventType::Move;
     m_activeTriggerUp = MouseEventType::Move;
@@ -4731,6 +4786,12 @@ void GestureEngine::cancelTracking() {
     m_instantExecutedDuringTracking = false;
     m_leftHoldActive = false;
     m_leftHoldMovedTooFar = false;
+    if (!hwLeftPressed) {
+        m_rightRockerSwallowLeftUp = false;
+    }
+    if (!hwMiddlePressed) {
+        m_rightRockerSwallowMiddleUp = false;
+    }
     m_pauseCanceledDuringTracking = false;
     m_speechlessShownDuringTracking = false;
     m_pauseAnchorPt = {0, 0};
@@ -4926,6 +4987,30 @@ void GestureEngine::loadFromConfig() {
         }
         config.set<bool>("/gesture/edgeAppVolumePresetV1Migrated", true);
         if (injectedAppVol && hadSavedProfiles) {
+            nlohmann::json updatedProfiles = nlohmann::json::array();
+            for (const auto& [_, prof] : loadedProfiles) {
+                updatedProfiles.push_back(prof.toJson());
+            }
+            config.set<nlohmann::json>("/gesture/profiles", updatedProfiles);
+        }
+    }
+    // 一次性无损补入 3 条常用双键摇杆预置（默认关闭，尊重老用户已有自定义且删除后绝不复活）
+    if (!config.get<bool>("/gesture/rockerPresetsV1Migrated", false)) {
+        bool injectedRocker = false;
+        if (auto itDef = loadedProfiles.find("default"); itDef != loadedProfiles.end()) {
+            const GestureProfile freshDefault = GestureProfile::createDefaultGlobal();
+            for (const char* code : {kRockerCodeRightLeft, kRockerCodeLeftRight, kRockerCodeRightMiddle}) {
+                if (!itDef->second.hasGesture(code)) {
+                    if (auto preset = freshDefault.findMapping(code)) {
+                        preset->enabled = false;
+                        itDef->second.addMapping(*preset);
+                        injectedRocker = true;
+                    }
+                }
+            }
+        }
+        config.set<bool>("/gesture/rockerPresetsV1Migrated", true);
+        if (injectedRocker && hadSavedProfiles) {
             nlohmann::json updatedProfiles = nlohmann::json::array();
             for (const auto& [_, prof] : loadedProfiles) {
                 updatedProfiles.push_back(prof.toJson());

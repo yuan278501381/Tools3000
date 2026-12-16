@@ -1279,6 +1279,93 @@ pub fn hotkey_empty_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -> D
         .child(localized)
 }
 
+/// 快捷键总览页右侧「避让应用」操作轨固定宽度（保证空态 26px 幽灵盾牌与已配置态柔和微胶囊均不偏移 47 行键帽右边缘）
+pub const HOTKEY_EXCLUSION_RAIL_WIDTH_PX: f32 = 38.0;
+
+/// 生成热键避让应用触发器的精准 Tooltip 文案（纯函数，支持预览前 3 个已避让进程名）
+pub fn format_hotkey_exclusion_tooltip(excluded_apps: &[String]) -> SharedString {
+    if excluded_apps.is_empty() {
+        return i18n::t_or(
+            "hotkey.exclusionEmptyTip",
+            "设置此热键的避让应用（在指定软件内自动让出）",
+            "Set app exclusions for this shortcut (yields automatically in selected apps)",
+        );
+    }
+    let preview = if excluded_apps.len() <= 3 {
+        excluded_apps.join(", ")
+    } else {
+        format!("{} ...", excluded_apps[..3].join(", "))
+    };
+    let count_s = excluded_apps.len().to_string();
+    let tpl = i18n::t_or_str(
+        "hotkey.exclusionConfiguredTip",
+        "已避让 {{count}} 个应用：{{apps}}（点击编辑）",
+        "Excluded in {{count}} app(s): {{apps}} (click to edit)",
+    );
+    SharedString::from(
+        tpl.replace("{{count}}", &count_s)
+            .replace("{{apps}}", &preview),
+    )
+}
+
+/// 热键应用避让触发器（方案 B · VS Code / Notion 极简列表流，全站单一事实源）：
+/// - 未配置避让（空态）：平时完全隐身（`.invisible()`，零噪点），仅在整行 `row_group` 悬停时显现为
+///   26x26 无框无底幽灵盾牌图标（与右侧清空按钮视觉重量 1:1 对称，绝不推动键帽）；
+/// - 已配置避让（count > 0）：常驻克制柔和的淡强调色微胶囊（盾牌图标 + 数量），悬停即预览避让进程名单。
+pub fn hotkey_exclusion_trigger(
+    id: impl Into<ElementId>,
+    row_group: SharedString,
+    excluded_apps: &[String],
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let tip = format_hotkey_exclusion_tooltip(excluded_apps);
+    if excluded_apps.is_empty() {
+        div()
+            .id(id)
+            .size(px(26.0))
+            .flex_shrink_0()
+            .rounded(px(R_CONTROL))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .invisible()
+            .group_hover(row_group, |s| s.visible())
+            .text_color(pal.text_muted)
+            .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .child(lucide_svg("shield", 13.5).text_color(pal.text_muted))
+    } else {
+        let hover_bg = hex_alpha(pal.accent_hex, if pal.dark { 0x36 } else { 0x22 });
+        let count_str = excluded_apps.len().to_string();
+        h_dir()
+            .id(id)
+            .h(px(24.0))
+            .px(px(6.5))
+            .flex_shrink_0()
+            .rounded(px(R_CHIP))
+            .items_center()
+            .justify_center()
+            .gap(px(3.5))
+            .cursor_pointer()
+            .bg(pal.accent_soft)
+            .border_1()
+            .border_color(pal.accent_border)
+            .hover(move |s| s.bg(hover_bg))
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .child(lucide_svg("shield", 12.0).text_color(pal.accent_text))
+            .child(
+                div()
+                    .text_size(px(TYPE_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.accent_text)
+                    .tabular_nums()
+                    .whitespace_nowrap()
+                    .child(count_str),
+            )
+    }
+}
+
 /// 将快捷键字符串统一规范为宽敞舒展的物理键帽文本（如 `"Ctrl+Shift+Escape"` -> `"Ctrl + Shift + Esc"`）
 #[cfg(test)]
 pub fn format_display_keycap_combo(raw: &str) -> String {
@@ -3650,5 +3737,27 @@ mod tests {
             assert!(!sem[0].inset);
             assert!(sem[1].inset);
         }
+    }
+
+    #[test]
+    fn hotkey_exclusion_tooltip_formats_empty_short_and_truncated_lists() {
+        assert!(HOTKEY_EXCLUSION_RAIL_WIDTH_PX >= 36.0);
+        let empty = format_hotkey_exclusion_tooltip(&[]);
+        assert!(!empty.is_empty());
+
+        let one = format_hotkey_exclusion_tooltip(&["antigravity.exe".to_string()]);
+        assert!(one.contains("1"));
+        assert!(one.contains("antigravity.exe"));
+        assert!(!one.contains("..."));
+
+        let many = format_hotkey_exclusion_tooltip(&[
+            "a.exe".to_string(),
+            "b.exe".to_string(),
+            "c.exe".to_string(),
+            "d.exe".to_string(),
+        ]);
+        assert!(many.contains("4"));
+        assert!(many.contains("a.exe, b.exe, c.exe ..."));
+        assert!(!many.contains("d.exe"));
     }
 }

@@ -6,6 +6,17 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-17] 鼠标三摇杆预置体系 (`RButton+MClick` + 4 套经典场景方案) 与热键「避让应用」方案 B 极简降噪 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 第二黄金摇杆位 `RButton+MClick` 与默认 3 条克制预置 (`GestureInputPolicy.h`, `MouseHook.{h,cpp}`, `GestureEngine.{h,cpp}`, `GestureProfile.cpp`, 14 套原生词典)**：
+  - *对称无锁实现*：与 `RButton+LClick` 100% 同构新增 `kRockerCodeRightMiddle = "RButton+MClick"` 与 `canTriggerRightMiddleRocker`、`m_rockerRightMiddleBound`/`m_rockerSwallowMiddleUp`、`handleRightHoldRockerDownLocked`，支持按住右键连点多下中键、成对吞掉 `WM_MBUTTONUP` 防止浏览器自动滚屏、逆序松手保护与屏幕直录；
+  - *克制默认预置 + 一次性无损迁移*：`GestureProfile::createDefaultGlobal()` 预置 3 条默认关闭（`enabled = false`，零误触）摇杆（`RButton+LClick` 后退、`LButton+RClick` 前进、`RButton+MClick` 关闭标签页），并配一次性幂等迁移 `/gesture/rockerPresetsV1Migrated` 不覆写老用户自定义、删除不复活。
+- **2. GPUI 4 套经典摇杆场景预设 + 推荐高频动作一键快填 (`settings_model/src/catalog.rs`, `gesture_studio.rs`, `settings_pages_control.rs`, 全 16 语种)**：
+  - `ROCKER_SCENARIO_PRESETS`（经典导航流 / 多标签切换流 / 单手办公编辑流 / 零误触单边流）与 `ROCKER_QUICK_ACTIONS` 收敛于纯数据层 SSOT；
+  - 规则表新增互斥「摇杆」分类标签（仅点选「摇杆」分类时在列表上方展开 4 套场景一键套用卡片与「停用全部摇杆」，其他分类零视觉噪音）；编辑器扩展 3 摇杆卡 + 鼠标滚轮脉冲微动画 + 选中即显推荐高频动作胶囊快填。
+- **3. 热键「避让应用」方案 B 极简降噪 (`ui_primitives.rs::hotkey_exclusion_trigger`, `settings_pages_system.rs`, `settings_view.rs`)**：
+  - 根治全站「避让应用」纯白实底描边按钮与快捷键键帽视觉层级反转及锯齿错位问题；
+  - 沉淀单一事实源原语 `hotkey_exclusion_trigger`：空态默认 `.invisible()` 零噪音、仅在整行 `.group_hover` 时显现为 `26×26` 无框幽灵盾牌图标（与清空垃圾桶 1:1 等权且零布局跳动）；已配置态常驻克制柔和淡强调色微胶囊（盾牌 + 数量，悬停直显前 3 个已避让进程名）；「快捷键一览」置于键帽右侧 `38px` 固定对齐轨彻底拉直 47 行键帽右边缘，各独立功能设置页置于键帽左侧保持与 Switch 右边缘齐平。
+
 ### [2026-12-17] v1.7.0 终局质感跃升：全站 13px 微晶按键重构、全标注智能橡皮擦与双环光标、AI 魔术棒图标、20 项截图工具栏自定义排序显隐与诊断剪贴板 Win32 加固 (`fix/light-acrylic-and-capture-history-policy`)
 - **1. 全站按钮“偏小发瘪”根因实锤与 `T3kButton` 微晶按键体系 (`theme_bridge.rs`, `ui_primitives.rs`, `settings_view.rs`)**：
   - *底层根因*：① `theme.font_size = 13.0px` 时 `gpui-component` `Button` 默认 `Size::Medium` 写死 `.text_sm()` (`0.875rem = 11.375px`) 且裸 `400` 细体，跌破全站 `11.8px` 字号底线；② `theme.shadow = false` 一刀切抹平按钮立体投影；③ `Default + .outline()` 取近乎透明的 `input_background()` 在浅色磨砂亚克力下糊成一团；

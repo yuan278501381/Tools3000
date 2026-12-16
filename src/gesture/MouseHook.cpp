@@ -102,6 +102,9 @@ void MouseHook::resetTriggerState() noexcept {
     if ((prevHwMask & (1u << 0)) == 0) {
         m_rockerSwallowRightUp.store(false, std::memory_order_release);
     }
+    if ((prevHwMask & (1u << 1)) == 0) {
+        m_rockerSwallowMiddleUp.store(false, std::memory_order_release);
+    }
     m_hardwareButtonMask.store(0, std::memory_order_release);
     m_cachedForegroundWindow = nullptr;
     m_cachedModifiers = 0;
@@ -267,22 +270,10 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
         default: break;
     }
 
-    // 0a. 双键摇杆配对按键抬起优先消费：确保被消费的左键/右键按下一定与配对抬起成对吞掉，绝不泄漏孤立 UP 弹出菜单
-    if (wParam == WM_LBUTTONUP && m_rockerSwallowLeftUp.exchange(false, std::memory_order_acq_rel)) {
-        LARGE_INTEGER qpc;
-        QueryPerformanceCounter(&qpc);
-        const RawInputPacket packet{
-            static_cast<uint32_t>(wParam) | kRawPacketDownSuppressedFlag,
-            static_cast<int32_t>(data.pt.x),
-            static_cast<int32_t>(data.pt.y),
-            static_cast<uint32_t>(data.mouseData),
-            static_cast<uint64_t>(qpc.QuadPart)
-        };
-        m_rawRingBuffer.push(packet);
-        notifyWorker();
-        return true;
-    }
-    if (wParam == WM_RBUTTONUP && m_rockerSwallowRightUp.exchange(false, std::memory_order_acq_rel)) {
+    // 0a. 双键摇杆配对按键抬起优先消费：确保被消费的左键/中键/右键按下一定与配对抬起成对吞掉，绝不泄漏孤立 UP 弹出菜单或中键自动滚屏
+    if ((wParam == WM_LBUTTONUP && m_rockerSwallowLeftUp.exchange(false, std::memory_order_acq_rel)) ||
+        (wParam == WM_RBUTTONUP && m_rockerSwallowRightUp.exchange(false, std::memory_order_acq_rel)) ||
+        (wParam == WM_MBUTTONUP && m_rockerSwallowMiddleUp.exchange(false, std::memory_order_acq_rel))) {
         LARGE_INTEGER qpc;
         QueryPerformanceCounter(&qpc);
         const RawInputPacket packet{
@@ -407,6 +398,22 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
     bool shouldCapture = false;
     bool wasTriggerDown = false;
     bool rockerRightLeftTriggered = false;
+    auto checkRightMovedBeyond = [&](bool rightTracking) noexcept -> bool {
+        bool movedBeyond = m_rightMovedBeyondStroke.load(std::memory_order_acquire);
+        if (rightTracking && !movedBeyond) {
+            const int64_t rdx = static_cast<int64_t>(data.pt.x) -
+                                static_cast<int64_t>(m_rightDownStartX.load(std::memory_order_relaxed));
+            const int64_t rdy = static_cast<int64_t>(data.pt.y) -
+                                static_cast<int64_t>(m_rightDownStartY.load(std::memory_order_relaxed));
+            const int64_t thresh = static_cast<int64_t>(
+                (std::max)(8, m_rockerDragThresholdPx.load(std::memory_order_relaxed)));
+            if (rdx * rdx + rdy * rdy >= thresh * thresh) {
+                movedBeyond = true;
+                m_rightMovedBeyondStroke.store(true, std::memory_order_release);
+            }
+        }
+        return movedBeyond;
+    };
 
     switch (wParam) {
         case WM_MOUSEMOVE: {
@@ -483,6 +490,38 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             break;
         }
         case WM_MBUTTONDOWN: {
+            wasTriggerDown = m_triggerButtonDown.load(std::memory_order_relaxed);
+            const bool rightTracking =
+                wasTriggerDown && (m_activeTriggerDown.load(std::memory_order_relaxed) == MouseEventType::RightDown);
+            const bool rightMovedBeyond = checkRightMovedBeyond(rightTracking);
+            // 双键摇杆路径 C (RButton+MClick)：按住右键且尚未划成有效拖拽手势前按下中键；
+            // 屏幕录制模式下无论全局开关是否已开启或规则是否已绑定，均允许即时录得 RButton+MClick
+            const bool rockerEnabledNow =
+                gestureEnabled && (inScreenRecord || m_rockerEnabled.load(std::memory_order_acquire));
+            const bool rightMiddleAllowed =
+                inScreenRecord || m_rockerRightMiddleBound.load(std::memory_order_acquire);
+            if (canTriggerRightMiddleRocker(
+                    rockerEnabledNow,
+                    rightMiddleAllowed,
+                    rightTracking,
+                    rightMovedBeyond,
+                    false)) {
+                m_rockerSwallowMiddleUp.store(true, std::memory_order_release);
+                shouldCapture = true;
+                // 保持 m_triggerButtonDown / m_activeTriggerDown 为 RightDown，支持按住右键连点多下中键并在松开右键时吞掉右键菜单
+                break;
+            }
+
+            m_rockerSwallowMiddleUp.store(false, std::memory_order_release);
+            if (rightTracking) {
+                // 按住右键期间未触发摇杆（未开启/未绑定或已超出拖拽阈值）：取消右键手势追踪并原样放行中键
+                m_triggerButtonDown.store(false, std::memory_order_release);
+                m_activeTriggerDown.store(MouseEventType::Move, std::memory_order_release);
+                m_rightMovedBeyondStroke.store(false, std::memory_order_release);
+                shouldCapture = false;
+                break;
+            }
+
             const auto mode = m_configuredTriggerMode.load(std::memory_order_relaxed);
             const uint32_t mask = m_activeTriggerMask.load(std::memory_order_relaxed);
             const ScreenEdgeZone edgeZone =
@@ -557,19 +596,7 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             wasTriggerDown = m_triggerButtonDown.load(std::memory_order_relaxed);
             const bool rightTracking =
                 wasTriggerDown && (m_activeTriggerDown.load(std::memory_order_relaxed) == MouseEventType::RightDown);
-            bool rightMovedBeyond = m_rightMovedBeyondStroke.load(std::memory_order_acquire);
-            if (rightTracking && !rightMovedBeyond) {
-                const int64_t rdx = static_cast<int64_t>(data.pt.x) -
-                                    static_cast<int64_t>(m_rightDownStartX.load(std::memory_order_relaxed));
-                const int64_t rdy = static_cast<int64_t>(data.pt.y) -
-                                    static_cast<int64_t>(m_rightDownStartY.load(std::memory_order_relaxed));
-                const int64_t thresh = static_cast<int64_t>(
-                    (std::max)(8, m_rockerDragThresholdPx.load(std::memory_order_relaxed)));
-                if (rdx * rdx + rdy * rdy >= thresh * thresh) {
-                    rightMovedBeyond = true;
-                    m_rightMovedBeyondStroke.store(true, std::memory_order_release);
-                }
-            }
+            const bool rightMovedBeyond = checkRightMovedBeyond(rightTracking);
             // 双键摇杆路径 A (RButton+LClick)：按住右键且尚未划成有效拖拽手势前按下左键；
             // 屏幕录制模式下无论全局开关是否已开启或规则是否已绑定，均允许即时录得 RButton+LClick
             const bool rockerEnabledNow =
