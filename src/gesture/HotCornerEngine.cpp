@@ -8,6 +8,7 @@
 #include "gesture/GestureInputPolicy.h"
 #include "gesture/MouseHook.h"
 #include <algorithm>
+#include <cctype>
 
 namespace tools3000::gesture {
 
@@ -336,39 +337,102 @@ void HotCornerEngine::workerThread(std::stop_token stop) {
     }
 }
 
-bool HotCornerEngine::executeActionString(const std::string& rawCmd,
-                                          void* foregroundWindow,
-                                          bool executeSideEffect,
-                                          const std::string& commandParam) {
+namespace {
+
+std::string trimAsciiCopy(std::string_view sv) {
+    size_t start = 0;
+    size_t end = sv.size();
+    while (start < end && std::isspace(static_cast<unsigned char>(sv[start]))) {
+        ++start;
+    }
+    while (end > start && std::isspace(static_cast<unsigned char>(sv[end - 1]))) {
+        --end;
+    }
+    return std::string(sv.substr(start, end - start));
+}
+
+bool startsWithPrefix(std::string_view text, std::string_view prefix) noexcept {
+    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
+}
+
+}  // namespace
+
+std::optional<GestureAction> HotCornerEngine::parseActionString(const std::string& rawCmd,
+                                                                const std::string& commandParam) {
     if (rawCmd.empty()) {
-        return false;
+        return std::nullopt;
     }
 
-    // 1. 自定义快捷键动作："keys:<shortcut>"（例如 "keys:Win"、"keys:Win+Tab"、"keys:Ctrl+Shift+Esc"）
-    const std::string_view prefix(kHotkeyActionPrefix);
-    if (rawCmd.size() >= prefix.size() && rawCmd.compare(0, prefix.size(), prefix) == 0) {
-        const std::string shortcut = rawCmd.substr(prefix.size());
+    // 1. 自定义快捷键："keys:<shortcut>"
+    if (startsWithPrefix(rawCmd, kHotkeyActionPrefix)) {
+        const std::string shortcut = trimAsciiCopy(std::string_view(rawCmd).substr(std::char_traits<char>::length(kHotkeyActionPrefix)));
         if (shortcut.empty()) {
-            return false;
+            return std::nullopt;
         }
         const KeyStroke ks = KeyStroke::fromString(shortcut);
         if (ks.virtualKey == 0) {
             LOG_WARN("HotCornerEngine: invalid custom hotkey '{}'", shortcut);
-            return false;
+            return std::nullopt;
         }
-        if (executeSideEffect) {
-            if (ks.modifiers == (MOD_WIN | MOD_CONTROL) &&
-                (ks.virtualKey == VK_LEFT || ks.virtualKey == VK_RIGHT)) {
-                executeStagedDesktopSwitch(ks.virtualKey == VK_RIGHT);
-            } else {
-                ks.send(foregroundWindow);
-            }
-        }
-        return true;
+        GestureAction act;
+        act.type = ActionType::SendKeys;
+        act.keyStroke = ks;
+        return act;
     }
 
-    // 2. 内置命令索引（兼容早期 capture / search / translate 别名以及 "<index>:<param>" 内联参数）
+    // 2. 启动外部程序："run:<program>"（可选启动参数取 *Param）
+    if (startsWithPrefix(rawCmd, kRunProgramActionPrefix)) {
+        const std::string program = trimAsciiCopy(std::string_view(rawCmd).substr(std::char_traits<char>::length(kRunProgramActionPrefix)));
+        if (program.empty()) {
+            LOG_WARN("HotCornerEngine: empty run program path");
+            return std::nullopt;
+        }
+        GestureAction act;
+        act.type = ActionType::RunProgram;
+        act.programPath = program;
+        act.programArgs = trimAsciiCopy(commandParam);
+        act.runMode = "always_new";
+        return act;
+    }
+
+    // 3. 执行终端命令："shell:<command>"
+    if (startsWithPrefix(rawCmd, kShellCommandActionPrefix)) {
+        const std::string shellCmd = trimAsciiCopy(std::string_view(rawCmd).substr(std::char_traits<char>::length(kShellCommandActionPrefix)));
+        if (shellCmd.empty()) {
+            LOG_WARN("HotCornerEngine: empty shell command");
+            return std::nullopt;
+        }
+        GestureAction act;
+        act.type = ActionType::ShellCommand;
+        act.shellCommand = shellCmd;
+        const std::string trimmedParam = trimAsciiCopy(commandParam);
+        if (trimmedParam == "cmd" || trimmedParam == "powershell" || trimmedParam == "pwsh") {
+            act.shellType = trimmedParam;
+        } else if (!trimmedParam.empty()) {
+            act.shellWorkingDirMode = "custom";
+            act.shellWorkingDir = trimmedParam;
+        }
+        return act;
+    }
+
+    // 4. 执行 Lua 脚本："lua:<script>"
+    if (startsWithPrefix(rawCmd, kLuaScriptActionPrefix)) {
+        const std::string script = trimAsciiCopy(std::string_view(rawCmd).substr(std::char_traits<char>::length(kLuaScriptActionPrefix)));
+        if (script.empty()) {
+            LOG_WARN("HotCornerEngine: empty lua script");
+            return std::nullopt;
+        }
+        GestureAction act;
+        act.type = ActionType::LuaScript;
+        act.luaScript = script;
+        return act;
+    }
+
+    // 5. 内置命令：支持 "builtin:<id>"、旧别名 capture/search/translate 以及 "<index>" / "<index>:<param>"
     std::string cmd = rawCmd;
+    if (startsWithPrefix(cmd, kBuiltinActionPrefix)) {
+        cmd = cmd.substr(std::char_traits<char>::length(kBuiltinActionPrefix));
+    }
     std::string effectiveParam = commandParam;
     if (const size_t colonPos = cmd.find(':'); colonPos != std::string::npos) {
         const std::string inlineParam = cmd.substr(colonPos + 1);
@@ -389,18 +453,30 @@ bool HotCornerEngine::executeActionString(const std::string& rawCmd,
         size_t consumed = 0;
         const int index = std::stoi(cmd, &consumed);
         if (consumed == cmd.size() && isValidBuiltinCommandIndex(index)) {
-            if (executeSideEffect) {
-                BuiltinCommandDispatcher::instance().execute(
-                    static_cast<BuiltinCommand>(index),
-                    foregroundWindow,
-                    effectiveParam);
-            }
-            return true;
+            GestureAction act;
+            act.type = ActionType::BuiltinCommand;
+            act.builtinCmd = static_cast<BuiltinCommand>(index);
+            act.builtinParam = effectiveParam;
+            return act;
         }
     } catch (const std::exception& e) {
         LOG_WARN("HotCornerEngine: 忽略无效动作 '{}': {}", cmd, e.what());
     }
-    return false;
+    return std::nullopt;
+}
+
+bool HotCornerEngine::executeActionString(const std::string& rawCmd,
+                                          void* foregroundWindow,
+                                          bool executeSideEffect,
+                                          const std::string& commandParam) {
+    const auto parsed = parseActionString(rawCmd, commandParam);
+    if (!parsed || !parsed->isValid()) {
+        return false;
+    }
+    if (!executeSideEffect) {
+        return true;
+    }
+    return parsed->execute(foregroundWindow);
 }
 
 } // namespace tools3000::gesture

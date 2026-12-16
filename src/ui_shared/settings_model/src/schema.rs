@@ -746,6 +746,19 @@ const GESTURE_OUTLINE_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "2.5", label_key: "", fallback_zh: "标准清晰描边 (2.5 px)", fallback_en: "Medium (2.5 px)" },
     ChoiceOption { value: "4", label_key: "", fallback_zh: "醒目粗描边 (4 px)", fallback_en: "Bold (4 px)" },
 ];
+/// 后端 gesture.updateSettings 枚举：动作浮标停靠位置（短标签确保居右 Segmented Control）
+const GESTURE_HUD_POS_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "bottom", label_key: "", fallback_zh: "底部经典", fallback_en: "Bottom" },
+    ChoiceOption { value: "center", label_key: "", fallback_zh: "屏幕居中", fallback_en: "Center" },
+    ChoiceOption { value: "cursor", label_key: "", fallback_zh: "跟随光标", fallback_en: "Near Cursor" },
+];
+/// 后端 gesture.updateSettings 枚举：按住修饰键临时放行单次手势（短标签确保居右 Segmented Control）
+const GESTURE_BYPASS_MOD_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "none", label_key: "", fallback_zh: "关闭", fallback_en: "Off" },
+    ChoiceOption { value: "alt", label_key: "", fallback_zh: "Alt", fallback_en: "Alt" },
+    ChoiceOption { value: "shift", label_key: "", fallback_zh: "Shift", fallback_en: "Shift" },
+    ChoiceOption { value: "ctrl", label_key: "", fallback_zh: "Ctrl", fallback_en: "Ctrl" },
+];
 /// 后端 gesture.updateSettings 整型字段：0 | 300 | 500 | 800 | 1200 | 2000
 const GESTURE_INIT_TIMEOUT_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "0", label_key: "", fallback_zh: "不限时", fallback_en: "Off" },
@@ -1241,12 +1254,16 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("gst-trail-outline", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Advanced, "gesture", "trailOutlineWidth", "gesture.updateSettings", "1.5", GESTURE_OUTLINE_CHOICES, "轨迹外描边宽度", "Trail Outline Width", "在浅色或复杂背景上增强手势轨迹轮廓辨识度", "Outline thickness around gesture trail", "trailOutlineWidth")
         .with_dep("gst-trail-vis", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启绘制手势轨迹线条", "Enable Show Gesture Trail first"),
     def_toggle!("gst-hint", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Essential, "gesture", "showActionHint", "gesture.updateSettings", "true", "实时显示当前识别动作浮标", "Show Live Action HUD", "划动过程中实时预览即将执行的动作名称", "Show matched action label while gesturing", "showActionHint"),
+    def_choice!("gst-hud-pos", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Standard, "gesture", "hudPosition", "gesture.updateSettings", "\"bottom\"", GESTURE_HUD_POS_CHOICES, "动作浮标显示位置", "Action HUD Position", "选择手势识别浮标的停靠位置：底部经典、屏幕居中或跟随光标", "Choose where the live action label HUD appears during gestures", "hudPosition hud position bottom center cursor")
+        .with_dep("gst-hint", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启实时显示当前识别动作浮标", "Enable Show Live Action HUD first"),
     def_toggle!("gst-vol-snd", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Advanced, "gesture", "volumeFeedbackSound", "gesture.updateSettings", "false", "边缘滚轮调音量提示音", "Volume Feedback Sound", "使用屏幕边缘滚轮调节系统音量时播放轻柔提示音", "Play sound when adjusting volume via edge wheel", "volume sound"),
     def_toggle!("gst-fade", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Advanced, "gesture", "trailFadeEnabled", "gesture.updateSettings", "true", "松键后轨迹渐隐消散动效", "Trail Fade-Out Effect", "释放鼠标键后轨迹平滑淡出", "Smoothly fade stroke on release", "trailFadeEnabled")
         .with_dep("gst-trail-vis", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启绘制手势轨迹线条", "Enable Show Gesture Trail first"),
 
     def_toggle!("gst-bypass-fs", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Essential, "gesture", "autoBypassFullscreen", "gesture.updateSettings", "true", "全屏应用自动避让手势", "Auto-Bypass Fullscreen", "游戏与全屏视频中自动放行原始鼠标操作", "Disable gestures in fullscreen apps", "gesture fullscreen"),
     def_toggle!("gst-pro-cad", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Essential, "gesture", "autoBypassProRightClickApps", "gesture.updateSettings", "true", "CAD / 3D 专业软件自动让位右键", "Auto-Bypass CAD/3D Right-Click", "在 AutoCAD / SolidWorks / Blender / KiCad 等中自动放行原生右键视角旋转", "Yield right-click orbit in pro CAD/3D apps", "cad 3d blender solidworks"),
+    def_choice!("gst-bypass-mod", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Standard, "gesture", "bypassModifier", "gesture.updateSettings", "\"none\"", GESTURE_BYPASS_MOD_CHOICES, "按住修饰键临时放行单次手势", "Hold Modifier to Bypass Gesture", "按住指定修饰键拖动鼠标时临时放行单次原生操作，松开后自动恢复", "Temporarily bypass mouse gestures for a single drag while holding this modifier", "bypassModifier alt shift ctrl bypass modifier"),
+    def_toggle!("gst-rocker", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Standard, "gesture", "enableRockerGestures", "gesture.updateSettings", "false", "启用双键摇杆手势（按住右键点左键 / 按住左键点右键）", "Enable Rocker Gestures (R+LClick / L+RClick)", "无需移动光标，按住一侧鼠标键同时轻点另一侧按键即可毫秒触发绑定的摇杆手势", "Trigger bound rocker gestures by holding one mouse button and clicking the other", "enableRockerGestures rocker RButton+LClick LButton+RClick"),
     def_hotkey!("gst-hk-pause", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Standard, "Pause Gestures", "暂停 / 恢复手势快捷键", "Pause Gestures Shortcut", "临时暂停鼠标手势，再按恢复", "Temporarily pause mouse gestures", "pause gesture hotkey"),
     def_choice!("gst-injected", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Advanced, "gesture", "injectedMousePolicy", "gesture.updateSettings", "\"auto\"", INJECTED_MOUSE_CHOICES, "虚拟机 / 远控鼠标事件策略", "VM / RDP Injected Mouse Policy", "自动兼容 VMware/VirtualBox/Hyper-V/RDP 虚拟光标同时防自环", "Handle injected pointer events in VMs & RDP", "vm vmware rdp injectedMousePolicy"),
     def_toggle!("gst-loop-vd", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Advanced, "gesture", "loopVirtualDesktop", "gesture.updateSettings", "true", "切换虚拟桌面首尾循环", "Loop Virtual Desktops", "切到最后一个桌面继续右切时自动回到第一个", "Wrap around virtual desktop switching", "virtual desktop loop"),
@@ -2715,5 +2732,50 @@ mod tests {
         let def = find_setting_by_id("cap-reg-key").expect("cap-reg-key must exist");
         let vals: Vec<&str> = def.choices.iter().map(|c| c.value).collect();
         assert_eq!(vals, vec!["R", "`", "F2", "F4", ""]);
+    }
+
+    #[test]
+    fn gesture_campaign2_schema_contracts_and_segmented_choice_limits() {
+        let hud_pos = find_setting_by_id("gst-hud-pos").expect("gst-hud-pos must exist");
+        assert_eq!(hud_pos.page_id, "gesture");
+        assert_eq!(hud_pos.tab_id, "appearance");
+        assert_eq!(hud_pos.domain, "gesture");
+        assert_eq!(hud_pos.field_path, "hudPosition");
+        assert_eq!(hud_pos.rpc_method, "gesture.updateSettings");
+        assert_eq!(default_value(hud_pos), json!("bottom"));
+        let hud_vals: Vec<&str> = hud_pos.choices.iter().map(|c| c.value).collect();
+        assert_eq!(hud_vals, vec!["bottom", "center", "cursor"]);
+        let (m, p) = build_domain_update_rpc(hud_pos, json!("cursor")).unwrap();
+        assert_eq!((m.as_str(), p), ("gesture.updateSettings", json!({ "hudPosition": "cursor" })));
+        // 核验短标签在中文与英文均满足居右 Segmented Control 阈值（<=4 项，单项 <=20，总宽 <=54）
+        for is_zh in [true, false] {
+            let mut max_u = 0usize;
+            let mut sum_u = 0usize;
+            for opt in hud_pos.choices {
+                let s = if is_zh { opt.fallback_zh } else { opt.fallback_en };
+                let u: usize = s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+                max_u = max_u.max(u);
+                sum_u += u;
+            }
+            assert!(max_u <= 20 && sum_u <= 54, "gst-hud-pos labels must stay inline segmented");
+        }
+
+        let rocker = find_setting_by_id("gst-rocker").expect("gst-rocker must exist");
+        assert_eq!(rocker.page_id, "gesture");
+        assert_eq!(rocker.tab_id, "algorithm");
+        assert_eq!(rocker.field_path, "enableRockerGestures");
+        assert_eq!(default_value(rocker), json!(false));
+        let (m, p) = build_domain_update_rpc(rocker, json!(true)).unwrap();
+        assert_eq!((m.as_str(), p), ("gesture.updateSettings", json!({ "enableRockerGestures": true })));
+
+        let bypass_mod = find_setting_by_id("gst-bypass-mod").expect("gst-bypass-mod must exist");
+        assert_eq!(bypass_mod.page_id, "gesture");
+        assert_eq!(bypass_mod.tab_id, "algorithm");
+        assert_eq!(bypass_mod.field_path, "bypassModifier");
+        assert_eq!(default_value(bypass_mod), json!("none"));
+        let mod_vals: Vec<&str> = bypass_mod.choices.iter().map(|c| c.value).collect();
+        assert_eq!(mod_vals, vec!["none", "alt", "shift", "ctrl"]);
+        let (m, p) = build_domain_update_rpc(bypass_mod, json!("alt")).unwrap();
+        assert_eq!((m.as_str(), p), ("gesture.updateSettings", json!({ "bypassModifier": "alt" })));
     }
 }

@@ -7,6 +7,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/KeyboardHook.h"
 #include "core/logger/Logger.h"
 
 #include <windows.h>
@@ -6265,6 +6266,125 @@ bool WinUtils::prefetchFileToOsCache(const std::filesystem::path& path, size_t m
 
     CloseHandle(hFile);
     return prefetched;
+}
+
+std::vector<INPUT> WinUtils::buildUnicodeTypeInputs(std::wstring_view wtext, bool shiftEnterForNewline) {
+    std::vector<INPUT> inputs;
+    if (wtext.empty()) {
+        return inputs;
+    }
+    inputs.reserve(wtext.size() * 2 + 8);
+
+    const ULONG_PTR tag = KeyboardHook::kInternalKeyboardExtraInfoTag;
+    auto pushVk = [&](WORD vk, bool keyUp) {
+        INPUT inp{};
+        inp.type = INPUT_KEYBOARD;
+        inp.ki.wVk = vk;
+        inp.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+        inp.ki.dwFlags = keyUp ? KEYEVENTF_KEYUP : 0;
+        inp.ki.dwExtraInfo = tag;
+        inputs.push_back(inp);
+    };
+
+    for (size_t i = 0; i < wtext.size(); ++i) {
+        const wchar_t ch = wtext[i];
+        if (ch == L'\r' || ch == L'\n') {
+            if (ch == L'\r' && (i + 1) < wtext.size() && wtext[i + 1] == L'\n') {
+                ++i;
+            }
+            if (shiftEnterForNewline) {
+                pushVk(VK_SHIFT, false);
+                pushVk(VK_RETURN, false);
+                pushVk(VK_RETURN, true);
+                pushVk(VK_SHIFT, true);
+            } else {
+                pushVk(VK_RETURN, false);
+                pushVk(VK_RETURN, true);
+            }
+            continue;
+        }
+        if (ch == L'\t') {
+            pushVk(VK_TAB, false);
+            pushVk(VK_TAB, true);
+            continue;
+        }
+
+        INPUT down{};
+        down.type = INPUT_KEYBOARD;
+        down.ki.wVk = 0;
+        down.ki.wScan = static_cast<WORD>(ch);
+        down.ki.dwFlags = KEYEVENTF_UNICODE;
+        down.ki.dwExtraInfo = tag;
+
+        INPUT up = down;
+        up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+
+        inputs.push_back(down);
+        inputs.push_back(up);
+    }
+
+    return inputs;
+}
+
+bool WinUtils::typeUnicodeText(std::string_view utf8Text, bool shiftEnterForNewline) {
+    if (utf8Text.empty()) {
+        return true;
+    }
+    const std::wstring wtext = utf8ToWstring(std::string(utf8Text));
+    if (wtext.empty()) {
+        return false;
+    }
+    std::vector<INPUT> inputs = buildUnicodeTypeInputs(wtext, shiftEnterForNewline);
+    if (inputs.empty()) {
+        return true;
+    }
+
+    // 分块提交避免单次超大文本溢满目标线程输入队列；始终按偶数/成对边界切分（不劈断 Shift+Enter 与代理对）
+    constexpr size_t kChunkMaxInputs = 64;
+    size_t offset = 0;
+    bool allSent = true;
+    while (offset < inputs.size()) {
+        size_t chunkEnd = (std::min)(inputs.size(), offset + kChunkMaxInputs);
+        // 避免在 VK_SHIFT 按下未释放前截断 Shift+Enter 组合
+        if (chunkEnd < inputs.size()) {
+            int openShift = 0;
+            for (size_t k = offset; k < chunkEnd; ++k) {
+                if (inputs[k].ki.wVk == VK_SHIFT) {
+                    openShift += ((inputs[k].ki.dwFlags & KEYEVENTF_KEYUP) == 0) ? 1 : -1;
+                }
+            }
+            while (openShift > 0 && chunkEnd < inputs.size()) {
+                if (inputs[chunkEnd].ki.wVk == VK_SHIFT) {
+                    openShift += ((inputs[chunkEnd].ki.dwFlags & KEYEVENTF_KEYUP) == 0) ? 1 : -1;
+                }
+                ++chunkEnd;
+            }
+            // 避免把单字符的 DOWN/UP 劈开，以及把 UTF-16 高低代理对劈在两批之间
+            if ((chunkEnd - offset) % 2 != 0 && chunkEnd < inputs.size()) {
+                ++chunkEnd;
+            }
+            if (chunkEnd >= 2 && chunkEnd < inputs.size()) {
+                const auto& lastUp = inputs[chunkEnd - 1];
+                if ((lastUp.ki.dwFlags & KEYEVENTF_UNICODE) != 0 &&
+                    lastUp.ki.wScan >= 0xD800 && lastUp.ki.wScan <= 0xDBFF) {
+                    chunkEnd = (std::min)(inputs.size(), chunkEnd + 2);
+                }
+            }
+        }
+        const UINT batchCount = static_cast<UINT>(chunkEnd - offset);
+        const UINT sent = SendInput(batchCount, inputs.data() + offset, sizeof(INPUT));
+        if (sent != batchCount) {
+            LOG_WARN("WinUtils::typeUnicodeText SendInput partial send: expected={}, sent={}, lastError={}",
+                     batchCount, sent, GetLastError());
+            allSent = false;
+            break;
+        }
+        offset = chunkEnd;
+        if (offset < inputs.size()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    return allSent;
 }
 
 }  // namespace tools3000::core

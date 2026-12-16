@@ -328,6 +328,54 @@ public:
         return m_isTracking.load(std::memory_order_relaxed);
     }
 
+    /// 修饰键临时放行控制 (0=None, 1=Alt, 2=Shift, 3=Ctrl，优先于修饰键手势前缀)
+    void setBypassModifierCode(uint8_t code) noexcept {
+        m_bypassModifierCode.store(code, std::memory_order_release);
+    }
+    uint8_t bypassModifierCode() const noexcept {
+        return m_bypassModifierCode.load(std::memory_order_acquire);
+    }
+
+    /// 单次忽略下一次手势触发控制（单一事实源，供低级钩子热路径与测试注入共用）
+    void setIgnoreNext(bool ignore) noexcept {
+        m_ignoreNext.store(ignore, std::memory_order_release);
+    }
+    bool isIgnoreNext() const noexcept {
+        return m_ignoreNext.load(std::memory_order_acquire);
+    }
+    bool consumeIgnoreNext() noexcept {
+        return m_ignoreNext.exchange(false, std::memory_order_acq_rel);
+    }
+
+    /// 双键摇杆手势 (RButton+LClick / LButton+RClick) 无锁原子配置同步
+    void setRockerConfig(bool enabled, bool rightLeftBound, bool leftRightBound, int dragThresholdPx = 24) noexcept {
+        m_rockerDragThresholdPx.store(dragThresholdPx > 0 ? dragThresholdPx : 24, std::memory_order_relaxed);
+        m_rockerRightLeftBound.store(rightLeftBound, std::memory_order_release);
+        m_rockerLeftRightBound.store(leftRightBound, std::memory_order_release);
+        m_rockerEnabled.store(enabled, std::memory_order_release);
+        if (!enabled) {
+            m_leftHoldActive.store(false, std::memory_order_release);
+            m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
+        }
+    }
+    bool isRockerEnabled() const noexcept { return m_rockerEnabled.load(std::memory_order_acquire); }
+    bool isRockerRightLeftBound() const noexcept { return m_rockerRightLeftBound.load(std::memory_order_acquire); }
+    bool isRockerLeftRightBound() const noexcept { return m_rockerLeftRightBound.load(std::memory_order_acquire); }
+
+    /// 屏幕录制模式同步（录制态屏蔽 bypassModifier / ignoreNext / rocker 干扰）
+    void setScreenRecordActive(bool active) noexcept {
+        m_screenRecordMode.store(active, std::memory_order_release);
+    }
+
+    /// 测试专用：完整复位摇杆配对抑制与左键锚点态
+    void resetRockerStateForTesting() noexcept {
+        m_rockerSwallowLeftUp.store(false, std::memory_order_release);
+        m_rockerSwallowRightUp.store(false, std::memory_order_release);
+        m_leftHoldActive.store(false, std::memory_order_release);
+        m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
+        m_rightMovedBeyondStroke.store(false, std::memory_order_release);
+    }
+
 private:
     MouseHook() = default;
     MouseHook(const MouseHook&) = delete;
@@ -368,6 +416,24 @@ private:
     std::atomic<HANDLE> m_workerWakeEvent{nullptr};
     std::atomic<bool> m_workerActive{false};
     std::atomic<bool> m_isTracking{false};
+
+    // 战役 2：修饰键放行、单次忽略、双键摇杆无锁状态机
+    std::atomic<uint8_t> m_bypassModifierCode{0};
+    std::atomic<bool> m_ignoreNext{false};
+    std::atomic<bool> m_screenRecordMode{false};
+    std::atomic<bool> m_rockerEnabled{false};
+    std::atomic<bool> m_rockerRightLeftBound{false};
+    std::atomic<bool> m_rockerLeftRightBound{false};
+    std::atomic<int> m_rockerDragThresholdPx{24};
+    std::atomic<bool> m_rockerSwallowLeftUp{false};
+    std::atomic<bool> m_rockerSwallowRightUp{false};
+    std::atomic<bool> m_leftHoldActive{false};
+    std::atomic<bool> m_leftHoldMovedBeyondLimit{false};
+    std::atomic<int32_t> m_leftHoldStartX{0};
+    std::atomic<int32_t> m_leftHoldStartY{0};
+    std::atomic<int32_t> m_rightDownStartX{0};
+    std::atomic<int32_t> m_rightDownStartY{0};
+    std::atomic<bool> m_rightMovedBeyondStroke{false};
 
     // 直接回调模式 (支持无锁极速原子派发)
     MouseEventCallback m_callback;

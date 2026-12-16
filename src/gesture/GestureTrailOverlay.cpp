@@ -3141,10 +3141,15 @@ bool GestureTrailOverlay::render() {
     }
     const RECT toastWork = pacing.rcWork;
     const float toastScale = pacing.dpiScale;
-    const int toastCenterX = (toastWork.left + toastWork.right) / 2;
-    const int toastCenterY = bannerMode
-        ? (toastWork.top + static_cast<int>(std::lround(44.0f * toastScale)))
-        : (toastWork.top + static_cast<int>(static_cast<float>(toastWork.bottom - toastWork.top) * 0.82f));
+    const GestureHudPosition hudPos = m_hudPosition.load(std::memory_order_acquire);
+    const int defaultHudBoxW = static_cast<int>(std::ceil(240.0f * toastScale));
+    const int defaultHudBoxH = static_cast<int>(std::ceil(104.0f * toastScale));
+    const POINT resolvedHudCenter = bannerMode
+        ? POINT{(toastWork.left + toastWork.right) / 2,
+                toastWork.top + static_cast<int>(std::lround(44.0f * toastScale))}
+        : computeGestureHudCenter(hudPos, toastWork, pacingAnchor, defaultHudBoxW, defaultHudBoxH, toastScale);
+    const int toastCenterX = resolvedHudCenter.x;
+    const int toastCenterY = resolvedHudCenter.y;
 
     const bool isExcessive = isGestureSpeechlessMarker(resultText);
     const bool shouldShowToast = isExcessive ||
@@ -3209,9 +3214,12 @@ bool GestureTrailOverlay::render() {
                     }
                 }
             }
+            const POINT gdiCenter = bannerMode
+                ? POINT{toastCenterX, toastCenterY}
+                : computeGestureHudCenter(hudPos, toastWork, pacingAnchor, estW, estH, toastScale);
             bool dummyAlready = false;
-            if (!fitSurface(toastCenterX - estW / 2, toastCenterY - estH / 2,
-                            toastCenterX + estW / 2, toastCenterY + estH / 2,
+            if (!fitSurface(gdiCenter.x - estW / 2, gdiCenter.y - estH / 2,
+                            gdiCenter.x + estW / 2, gdiCenter.y + estH / 2,
                             points, true, dummyAlready)) {
                 return false;
             }
@@ -3227,7 +3235,9 @@ bool GestureTrailOverlay::render() {
             toastCenterX, toastCenterY, toastScale,
             (standaloneToast || bannerMode) ? 0.0f : m_pulseIntensity.load(std::memory_order_relaxed),
             postPresentLayeredShow,
-            bannerMode);
+            bannerMode,
+            &toastWork,
+            &pacingAnchor);
         if (m_compositorReady && m_dcompDevice && m_toastFrontCtx.surface) {
             m_dcompDevice->Commit();
             if (toastOk && m_hwnd) {
@@ -3275,10 +3285,13 @@ bool GestureTrailOverlay::render() {
                 }
             }
         }
-        left = (std::min)(left, toastCenterX - estW / 2);
-        top = (std::min)(top, toastCenterY - estH / 2);
-        right = (std::max)(right, toastCenterX + estW / 2);
-        bottom = (std::max)(bottom, toastCenterY + estH / 2);
+        const POINT gdiCenter = bannerMode
+            ? POINT{toastCenterX, toastCenterY}
+            : computeGestureHudCenter(hudPos, toastWork, pacingAnchor, estW, estH, toastScale);
+        left = (std::min)(left, static_cast<int>(gdiCenter.x) - estW / 2);
+        top = (std::min)(top, static_cast<int>(gdiCenter.y) - estH / 2);
+        right = (std::max)(right, static_cast<int>(gdiCenter.x) + estW / 2);
+        bottom = (std::max)(bottom, static_cast<int>(gdiCenter.y) + estH / 2);
     }
     bool alreadyRendered = false;
     bool renderedOk = false;
@@ -3353,7 +3366,9 @@ bool GestureTrailOverlay::render() {
                                      toastCenterX, toastCenterY, toastScale,
                                      bannerMode ? 0.0f : m_pulseIntensity.load(std::memory_order_relaxed),
                                      postPresentLayeredShow,
-                                     bannerMode);
+                                     bannerMode,
+                                     &toastWork,
+                                     &pacingAnchor);
         if (m_compositorReady && m_toastFrontCtx.surface) {
             dcompTreeDirty = true;
         }
@@ -3391,7 +3406,9 @@ bool GestureTrailOverlay::presentToastLocked(const std::string& resultText, bool
                                              bool excessive, int toastCenterX, int toastCenterY,
                                              float toastScale, float pulseIntensity,
                                              bool& outNeedLayeredShow,
-                                             bool isBannerMode) {
+                                             bool isBannerMode,
+                                             const RECT* workArea,
+                                             const POINT* cursorAnchor) {
     const bool useBannerFmt = isBannerMode && !excessive;
     int toastW = static_cast<int>(std::ceil((useBannerFmt ? 280.0f : 220.0f) * toastScale));
     int toastH = static_cast<int>(std::ceil((useBannerFmt ? 76.0f : 104.0f) * toastScale));
@@ -3457,8 +3474,18 @@ bool GestureTrailOverlay::presentToastLocked(const std::string& resultText, bool
 
         const int surfaceW = m_toastDcompW;
         const int surfaceH = m_toastDcompH;
-        m_toastOriginX = toastCenterX - surfaceW / 2;
-        m_toastOriginY = toastCenterY - surfaceH / 2;
+        int finalCenterX = toastCenterX;
+        int finalCenterY = toastCenterY;
+        if (!isBannerMode && workArea != nullptr) {
+            const POINT anchor = cursorAnchor ? *cursorAnchor : POINT{toastCenterX, toastCenterY};
+            const POINT clamped = computeGestureHudCenter(
+                m_hudPosition.load(std::memory_order_acquire),
+                *workArea, anchor, toastW, toastH, toastScale);
+            finalCenterX = clamped.x;
+            finalCenterY = clamped.y;
+        }
+        m_toastOriginX = finalCenterX - surfaceW / 2;
+        m_toastOriginY = finalCenterY - surfaceH / 2;
 
         if (renderToastToSurfaceLocked(m_toastBackCtx, resultText, recognized, excessive, surfaceW, surfaceH, toastScale, 1.0f, pulseIntensity, useBannerFmt)) {
             m_toastDcompVisual->SetContent(m_toastBackCtx.surface.Get());
@@ -3487,8 +3514,18 @@ bool GestureTrailOverlay::presentToastLocked(const std::string& resultText, bool
     }
 
     // GDI 兼容回退分支（!m_dcompDevice 或 DComp 不可用）：直接叠加绘制到兼容渲染目标并保护淡出时钟
-    m_toastOriginX = toastCenterX - toastW / 2;
-    m_toastOriginY = toastCenterY - toastH / 2;
+    int gdiFinalCenterX = toastCenterX;
+    int gdiFinalCenterY = toastCenterY;
+    if (!isBannerMode && workArea != nullptr) {
+        const POINT anchor = cursorAnchor ? *cursorAnchor : POINT{toastCenterX, toastCenterY};
+        const POINT clamped = computeGestureHudCenter(
+            m_hudPosition.load(std::memory_order_acquire),
+            *workArea, anchor, toastW, toastH, toastScale);
+        gdiFinalCenterX = clamped.x;
+        gdiFinalCenterY = clamped.y;
+    }
+    m_toastOriginX = gdiFinalCenterX - toastW / 2;
+    m_toastOriginY = gdiFinalCenterY - toastH / 2;
     if (m_renderTarget && m_memoryDC && m_memoryBits && m_width > 0 && m_height > 0) {
         RECT memRect = {0, 0, m_width, m_height};
         if (SUCCEEDED(m_renderTarget->BindDC(m_memoryDC, &memRect))) {

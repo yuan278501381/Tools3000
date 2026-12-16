@@ -186,6 +186,74 @@ public:
     void setShapeMatchThreshold(int percent);
     int shapeMatchThreshold() const { return m_shapeMatchThreshold.load(); }
 
+    /// 双键摇杆手势开关 (RButton+LClick / LButton+RClick，默认 false 零破坏老用户习惯)
+    void setEnableRockerGestures(bool enable);
+    bool enableRockerGestures() const { return m_enableRockerGestures.load(std::memory_order_acquire); }
+
+    /// 按住指定修饰键临时放行鼠标手势 ("none" | "alt" | "shift" | "ctrl"，默认 "none")
+    void setBypassModifier(const std::string& mod);
+    std::string bypassModifier() const;
+
+    /// 轨迹 HUD 提示框位置 ("bottom" | "center" | "cursor"，默认 "bottom")
+    void setHudPosition(const std::string& position);
+    std::string hudPosition() const;
+
+    /// 定时暂停手势：minutes == 0 提前解除；>0 钳制至 [1, 180] 分钟并在到期后自动恢复
+    bool pauseForMinutes(int minutes);
+    /// 返回定时暂停剩余秒数（未定时暂停或已恢复时返回 0）
+    int pauseRemainingSec() const;
+    /// 检查定时暂停是否已到期；若到期则自动恢复并触发状态广播，返回 true
+    bool checkTimedPauseExpiry();
+    /// 测试辅助：显式指定定时暂停到期 steady_clock 毫秒时间戳（便于零延迟验证自动恢复）
+    void setTimedPauseUntilForTesting(int64_t steadyEpochMs) noexcept;
+
+    /// 单次忽略下一次触发键按下（透传后自动复位为 false）
+    void setIgnoreNext(bool ignore = true);
+    bool isIgnoreNext() const;
+
+    /// 独立手势配置包导入结果
+    struct ProfilePackageImportResult {
+        bool success = false;
+        int importedProfiles = 0;
+        int importedMappings = 0;
+        std::string error;
+    };
+
+    /// 手势练习与命中沙盒查表结果
+    struct TestRecognizeResult {
+        bool matched = false;
+        std::string actionName;
+        int actionType = -1;
+        std::string profileName;
+        bool isDisabled = false;
+    };
+
+    /// 纯 C++ 序列化：构造标准手势包导出 JSON (schemaVersion: 1, exportedAt, profiles, scopeRules)
+    static nlohmann::json buildProfileExportPackage(
+        const std::vector<GestureProfile>& profiles,
+        const std::vector<ScopeRule>& scopeRules = {});
+
+    /// 纯 C++ 校验与反序列化：安全解析手势包 JSON（严防非法结构、未知大版本与超量畸形输入）
+    static bool validateProfileImportPackage(
+        const nlohmann::json& pkg,
+        std::vector<GestureProfile>& outProfiles,
+        std::vector<ScopeRule>& outScopeRules,
+        std::string& outError);
+
+    /// 导出全部或指定单应用 Profile 的标准手势包 JSON（profileId 为空导出全量，"global" 等价 "default"）
+    nlohmann::json exportProfilePackageJson(const std::string& profileId = "") const;
+
+    /// 按 "merge" 或 "replace" 模式导入手势包 JSON，刷新引擎触发掩码并可选持久化
+    ProfilePackageImportResult importProfilePackageJson(
+        const nlohmann::json& pkg,
+        std::string_view mode,
+        bool persist = true);
+
+    /// 实时调用真实 GestureProfile 查表逻辑测试给定手势编码命中情况（供设置页沙盒实时预览）
+    TestRecognizeResult testRecognizeCode(
+        const std::string& code,
+        const std::string& profileId = "default") const;
+
     /// 当前状态
     GestureState state() const { return m_state.load(); }
 
@@ -238,6 +306,10 @@ public:
 
     /// 同步全生命周期触发掩码到底层鼠标钩子
     void syncTriggerMask();
+
+    /// 同步双键摇杆手势启用状态与当前前台作用域绑定标记到底层鼠标钩子
+    void syncRockerHookState(const std::optional<GestureProfile>& resolvedProfile = std::nullopt,
+                             bool blockedByBypass = false);
 
     /// 同步任务栏 0ms 原生放行状态到底层鼠标钩子（融合 special_taskbar 触发状态、ScopeRules 与黑名单）
     void syncTaskbarBypass();
@@ -379,6 +451,10 @@ private:
     std::atomic<int> m_pauseCancelMs{kDefaultPauseCancelMs};
     std::atomic<int> m_minSegmentDistance{24};
     std::atomic<int> m_shapeMatchThreshold{75};
+    std::atomic<bool> m_enableRockerGestures{false};
+    std::atomic<GestureBypassModifier> m_bypassModifier{GestureBypassModifier::None};
+    std::atomic<GestureHudPosition> m_hudPosition{GestureHudPosition::Bottom};
+    std::atomic<int64_t> m_timedPauseUntilMs{0};
     std::atomic<TriggerMode> m_configuredTriggerMode{TriggerMode::RightOnly}; // 持久化 /gesture/triggerButton 原始意图（单一事实源，不受 syncTriggerMask 临时升格污染）
     HWND m_gestureStartWindow = nullptr;  // 手势开始时光标下的顶层窗口（含设置窗）
     HWND m_previousForeground = nullptr;  // 手势开始时的前台窗口（跳过覆盖层）
@@ -409,7 +485,15 @@ private:
     std::vector<CompiledShapeTemplate> m_compiledBareShapes;
     bool m_profileResolvedLocally = false;
     bool m_wheelExecutedDuringTracking = false;    // 按住触发键期间是否执行过滚轮手势
+    bool m_rockerExecutedDuringTracking = false;   // 按住右键期间是否执行过 RButton+LClick 摇杆手势
     bool m_instantExecutedDuringTracking = false;  // 按住触发键划动期间是否已触发 instantExecute
+    bool m_leftHoldActive = false;                 // 摇杆用：左键按住状态
+    bool m_leftHoldMovedTooFar = false;            // 摇杆用：左键按住期间位移已 >= 6px（防误伤拖拽与框选）
+    POINT m_leftHoldStartPt{0, 0};                 // 摇杆用：左键按下起点
+    HWND m_leftHoldStartWindow = nullptr;          // 摇杆用：左键按下目标窗
+    HWND m_leftHoldPrevFg = nullptr;               // 摇杆用：左键按下前台窗
+    bool m_leftRockerSwallowRightUp = false;       // 摇杆用：LButton+RClick 消费右键后抑制配对右键抬起
+    bool m_rightRockerSwallowLeftUp = false;       // 摇杆用：RButton+LClick 消费左键后抑制配对左键抬起
     bool m_pauseCanceledDuringTracking = false;    // 本次追踪是否已因划动中途停顿超时自动取消
     bool m_speechlessShownDuringTracking = false;  // 本次追踪是否已触发 10 秒乱画红底三白点无语彩蛋
     POINT m_pauseAnchorPt{0, 0};                   // 停顿检测抗抖锚点坐标 (位移平方 >= 36px^2 时刷新)
@@ -496,6 +580,7 @@ private:
     std::mutex m_bypassEvalMutex;
     HWND m_lastBypassEvalHwnd = nullptr;
     RECT m_lastBypassEvalRect{0, 0, 0, 0};
+    size_t m_lastBypassEvalTitleHash = 0;
     std::atomic<uint8_t> m_lastTaskbarBypassState{0xFF};
 
     // 主动式防悬挂自愈看门狗

@@ -44,6 +44,7 @@ struct ScopeRule {
     // 匹配条件 (至少设置一个)
     std::string processName;     // 进程名 (如 "chrome.exe")
     std::string windowClass;     // 窗口类名 (如 "Chrome_WidgetWin_1")
+    std::string windowTitle;     // 窗口标题 (可选；非空时按 matchMode 校验，且与已填进程名/类名取 AND)
     HWND windowHandle = nullptr; // 窗口句柄 (运行时动态捕获)
     MatchMode matchMode = MatchMode::Exact;
 
@@ -54,12 +55,17 @@ struct ScopeRule {
     // 预编译正则与通配符缓存 (消除热路径动态编译开销)
     mutable std::optional<std::wregex> compiledClassRegex;
     mutable std::optional<std::wregex> compiledProcRegex;
+    mutable std::optional<std::wregex> compiledTitleRegex;
     mutable bool classRegexAttempted = false;
     mutable bool procRegexAttempted = false;
+    mutable bool titleRegexAttempted = false;
     void compileRegexes() const;
 
-    /// 检查此规则是否匹配给定的窗口
-    bool matches(HWND hwnd, const std::wstring& processName, const std::wstring& className) const;
+    /// 检查此规则是否匹配给定的窗口（windowTitle 缺省且 hwnd 非空时自动通过 GetWindowTextW 读取）
+    bool matches(HWND hwnd,
+                 const std::wstring& processName,
+                 const std::wstring& className,
+                 const std::wstring& windowTitle = L"") const;
 
     /// 序列化
     nlohmann::json toJson() const;
@@ -73,13 +79,17 @@ public:
     /// @return profileName (空字符串表示使用全局默认配置, nullopt 表示手势被禁用)
     std::optional<std::string> evaluate(HWND hwnd) const;
 
-    /// 纯上下文评估入口（支持无窗口句柄单元测试直接验证桌面/任务栏与自定义禁用优先级）
+    /// 纯上下文评估入口（支持无窗口句柄单元测试直接验证桌面/任务栏、窗口标题与自定义禁用优先级）
     std::optional<std::string> evaluateWindow(
         HWND hwnd,
         const std::wstring& processName,
         const std::wstring& className,
         bool isDesktop = false,
-        bool isTaskbar = false) const;
+        bool isTaskbar = false,
+        const std::wstring& windowTitle = L"") const;
+
+    /// 当前是否配置了至少一条启用的窗口标题匹配规则（用于避免无标题规则时的轮询开销）
+    bool hasTitleRules() const;
 
     /// 添加规则
     void addRule(const ScopeRule& rule);
@@ -110,6 +120,7 @@ public:
         HWND hwnd;
         std::wstring processName;
         std::wstring className;
+        std::wstring windowTitle;
     };
 
     WindowInfo getWindowInfo(HWND hwnd) const;
@@ -122,7 +133,8 @@ private:
         const std::wstring& className,
         bool isDesktop,
         bool isTaskbar,
-        const std::wstring* knownProcessName) const;
+        const std::wstring* knownProcessName,
+        const std::wstring* knownWindowTitle = nullptr) const;
 
     /// 清除所有缓存（规则变更时调用）
     void invalidateCache() const;

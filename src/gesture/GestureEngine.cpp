@@ -24,6 +24,9 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <ctime>
+#include <iomanip>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -684,6 +687,8 @@ bool GestureEngine::start() {
         return false;
     }
     hook.setPaused(m_paused.load(std::memory_order_acquire) || !m_enabled.load(std::memory_order_acquire));
+    hook.setBypassModifierCode(static_cast<uint8_t>(m_bypassModifier.load(std::memory_order_acquire)));
+    hook.setScreenRecordActive(false);
     syncTriggerMask();
     refreshForegroundBypass();
     installForegroundWatch();
@@ -698,6 +703,7 @@ bool GestureEngine::start() {
         trail.setDrawTrailLine(m_trailVisible.load());
         trail.setFadeEnabled(m_trailFadeEnabled.load());
         trail.setShowActionHint(m_showActionHint.load());
+        trail.setHudPosition(m_hudPosition.load(std::memory_order_acquire));
     }
 
     m_state = GestureState::Idle;
@@ -723,6 +729,11 @@ void GestureEngine::stop() {
     uninstallForegroundWatch();
     GestureDispatchWorker::instance().stop();
     auto& hook = MouseHook::instance();
+    m_timedPauseUntilMs.store(0, std::memory_order_release);
+    hook.setIgnoreNext(false);
+    hook.setScreenRecordActive(false);
+    hook.setRockerConfig(false, false, false, m_minSegmentDistance.load(std::memory_order_relaxed));
+    hook.resetRockerStateForTesting();
     hook.setBypassHook(false);
     hook.setIsTracking(false);
     hook.setFaultCallback(nullptr);
@@ -862,6 +873,11 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
                 if (isDisabledKey("edge_left_middle_click"))   bypassButtonMask |= GestureTriggerMask::EdgeLeftMiddleClick;
                 if (isDisabledKey("edge_right_middle_click"))  bypassButtonMask |= GestureTriggerMask::EdgeRightMiddleClick;
             }
+            syncRockerHookState(
+                resolvedProfile,
+                bypass || ((bypassButtonMask & GestureTriggerMask::Right) != 0));
+        } else {
+            syncRockerHookState(std::nullopt, true);
         }
     }
 
@@ -891,10 +907,14 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
     // 远控/虚拟机窗口（含全屏连接态）允许已启用的屏幕极边独立滚轮（如顶边滚轮切虚拟桌面）安全逃生切回宿主机
     const bool allowEdgeWheel = bypass && isRemoteOrVmClientWindow(root) && !hasExplicitUserProfile(root);
     MouseHook::instance().setBypassStateMask(bypass, bypassButtonMask, restrictToRect, fgRect, allowEdgeWheel);
+    const size_t titleHash = m_scopeRules.hasTitleRules()
+        ? std::hash<std::wstring>{}(tools3000::core::WinUtils::getWindowTitle(root))
+        : 0;
     {
         std::lock_guard lock(m_bypassEvalMutex);
         m_lastBypassEvalHwnd = root;
         m_lastBypassEvalRect = fgRect;
+        m_lastBypassEvalTitleHash = titleHash;
     }
 }
 
@@ -986,7 +1006,9 @@ bool GestureEngine::setEnabled(bool enabled, bool manageRuntime) {
     }
     m_enabled.store(enabled, std::memory_order_release);
     m_paused.store(false, std::memory_order_release);
+    m_timedPauseUntilMs.store(0, std::memory_order_release);
     if (!enabled) {
+        MouseHook::instance().setIgnoreNext(false);
         MouseHook::instance().setPaused(true);
         MouseHook::instance().setBypassHook(false);
         {
@@ -1025,6 +1047,9 @@ bool GestureEngine::setEnabled(bool enabled, bool manageRuntime) {
 }
 
 bool GestureEngine::setPaused(bool paused) {
+    if (!paused) {
+        m_timedPauseUntilMs.store(0, std::memory_order_release);
+    }
     const bool previous = m_paused.exchange(paused);
     const bool changed = previous != paused;
     const bool effectivePaused = paused || !m_enabled.load(std::memory_order_acquire);
@@ -1227,6 +1252,7 @@ bool GestureEngine::startScreenRecord(
 
         auto& hook = MouseHook::instance();
         hook.resetTriggerState();
+        hook.setScreenRecordActive(true);
         hook.setBypassHook(false);
         hook.setTaskbarBypassState(false, false, false);
         hook.setTriggerMode(TriggerMode::All);
@@ -1298,6 +1324,9 @@ void GestureEngine::restoreStateAfterScreenRecordLocked() {
         !m_enabled.load(std::memory_order_acquire) ||
         m_paused.load(std::memory_order_acquire) ||
         m_recordingMode.load(std::memory_order_acquire);
+    MouseHook::instance().setScreenRecordActive(false);
+    MouseHook::instance().setBypassModifierCode(
+        static_cast<uint8_t>(m_bypassModifier.load(std::memory_order_acquire)));
     MouseHook::instance().setPaused(effectivePaused);
     syncTriggerMask();
     refreshForegroundBypass();
@@ -1319,6 +1348,7 @@ void GestureEngine::restoreStateAfterScreenRecordLocked() {
 
 void GestureEngine::clearTrackingSessionFieldsLocked() {
     m_wheelExecutedDuringTracking = false;
+    m_rockerExecutedDuringTracking = false;
     m_instantExecutedDuringTracking = false;
     m_pauseCanceledDuringTracking = false;
     m_speechlessShownDuringTracking = false;
@@ -1697,6 +1727,7 @@ void GestureEngine::setMinSegmentDistance(int px) {
         cfg.minSegmentDistance = clamped;
         m_recognizer.setConfig(cfg);
     }
+    syncRockerHookState();
     LOG_INFO("手势最小识别距离已设置: minSegmentDistance={}px", clamped);
 }
 
@@ -1704,6 +1735,404 @@ void GestureEngine::setShapeMatchThreshold(int percent) {
     const int clamped = std::clamp(percent, 50, 100);
     m_shapeMatchThreshold.store(clamped, std::memory_order_release);
     LOG_INFO("Gesture shape match threshold updated: shapeMatchThreshold={}%", clamped);
+}
+
+void GestureEngine::setEnableRockerGestures(bool enable) {
+    m_enableRockerGestures.store(enable, std::memory_order_release);
+    if (!enable) {
+        std::lock_guard lock(m_mutex);
+        m_leftHoldActive = false;
+        m_leftHoldMovedTooFar = false;
+        m_leftRockerSwallowRightUp = false;
+        m_rightRockerSwallowLeftUp = false;
+    }
+    syncRockerHookState();
+    LOG_INFO("Gesture rocker gestures updated: enable={}", enable);
+}
+
+void GestureEngine::setBypassModifier(const std::string& mod) {
+    const GestureBypassModifier parsed = parseGestureBypassModifier(mod);
+    m_bypassModifier.store(parsed, std::memory_order_release);
+    MouseHook::instance().setBypassModifierCode(static_cast<uint8_t>(parsed));
+    LOG_INFO("Gesture bypass modifier updated: mod={}", gestureBypassModifierToString(parsed));
+}
+
+std::string GestureEngine::bypassModifier() const {
+    return gestureBypassModifierToString(m_bypassModifier.load(std::memory_order_acquire));
+}
+
+void GestureEngine::setHudPosition(const std::string& position) {
+    const GestureHudPosition parsed = parseGestureHudPosition(position);
+    m_hudPosition.store(parsed, std::memory_order_release);
+    GestureTrailOverlay::instance().setHudPosition(parsed);
+    LOG_INFO("Gesture HUD position updated: hudPosition={}", gestureHudPositionToString(parsed));
+}
+
+std::string GestureEngine::hudPosition() const {
+    return gestureHudPositionToString(m_hudPosition.load(std::memory_order_acquire));
+}
+
+bool GestureEngine::pauseForMinutes(int minutes) {
+    if (minutes <= 0) {
+        m_timedPauseUntilMs.store(0, std::memory_order_release);
+        if (m_paused.load(std::memory_order_acquire)) {
+            return setPaused(false);
+        }
+        return true;
+    }
+    const int clampedMinutes = std::clamp(minutes, 1, 180);
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const int64_t untilMs = nowMs + static_cast<int64_t>(clampedMinutes) * 60LL * 1000LL;
+    m_timedPauseUntilMs.store(untilMs, std::memory_order_release);
+    const bool ok = setPaused(true);
+    if (!ok) {
+        m_timedPauseUntilMs.store(0, std::memory_order_release);
+        return false;
+    }
+    m_watchdogCv.notify_all();
+    LOG_INFO("Gesture engine timed pause enabled: minutes={}", clampedMinutes);
+    return true;
+}
+
+int GestureEngine::pauseRemainingSec() const {
+    const int64_t untilMs = m_timedPauseUntilMs.load(std::memory_order_acquire);
+    if (untilMs <= 0 || !m_paused.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const int64_t remMs = untilMs - nowMs;
+    if (remMs <= 0) {
+        return 0;
+    }
+    return static_cast<int>((remMs + 999) / 1000);
+}
+
+bool GestureEngine::checkTimedPauseExpiry() {
+    const int64_t untilMs = m_timedPauseUntilMs.load(std::memory_order_acquire);
+    if (untilMs <= 0) {
+        return false;
+    }
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (nowMs < untilMs) {
+        return false;
+    }
+    int64_t expected = untilMs;
+    if (!m_timedPauseUntilMs.compare_exchange_strong(expected, 0, std::memory_order_acq_rel)) {
+        return false;
+    }
+    if (m_paused.load(std::memory_order_acquire)) {
+        LOG_INFO("Gesture engine timed pause expired; automatically resuming");
+        (void)setPaused(false);
+    }
+    return true;
+}
+
+void GestureEngine::setTimedPauseUntilForTesting(int64_t steadyEpochMs) noexcept {
+    m_timedPauseUntilMs.store(steadyEpochMs, std::memory_order_release);
+}
+
+void GestureEngine::setIgnoreNext(bool ignore) {
+    MouseHook::instance().setIgnoreNext(ignore);
+    LOG_INFO("Gesture ignore-next state updated: ignoreNext={}", ignore);
+}
+
+bool GestureEngine::isIgnoreNext() const {
+    return MouseHook::instance().isIgnoreNext();
+}
+
+void GestureEngine::syncRockerHookState(const std::optional<GestureProfile>& resolvedProfile,
+                                        bool blockedByBypass) {
+    const bool enabled = m_enableRockerGestures.load(std::memory_order_acquire);
+    const int dragThresholdPx = m_minSegmentDistance.load(std::memory_order_relaxed);
+    if (!enabled || blockedByBypass) {
+        MouseHook::instance().setRockerConfig(enabled && !blockedByBypass, false, false, dragThresholdPx);
+        return;
+    }
+    const auto fallback = getProfile("default");
+    const auto& effective = resolvedProfile ? resolvedProfile : fallback;
+    const auto rlMap = lookupProfileMapping(effective, fallback, kRockerCodeRightLeft);
+    const auto lrMap = lookupProfileMapping(effective, fallback, kRockerCodeLeftRight);
+    const bool rlBound = rlMap.has_value() && rlMap->enabled && rlMap->action.type != ActionType::None;
+    const bool lrBound = lrMap.has_value() && lrMap->enabled && lrMap->action.type != ActionType::None;
+    MouseHook::instance().setRockerConfig(true, rlBound, lrBound, dragThresholdPx);
+}
+
+nlohmann::json GestureEngine::buildProfileExportPackage(
+    const std::vector<GestureProfile>& profiles,
+    const std::vector<ScopeRule>& scopeRules) {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t nowTime = std::chrono::system_clock::to_time_t(now);
+    std::tm utcTm{};
+    gmtime_s(&utcTm, &nowTime);
+    std::ostringstream oss;
+    oss << std::put_time(&utcTm, "%Y-%m-%dT%H:%M:%SZ");
+
+    nlohmann::json profilesArr = nlohmann::json::array();
+    for (const auto& prof : profiles) {
+        profilesArr.push_back(prof.toJson());
+    }
+    nlohmann::json rulesArr = nlohmann::json::array();
+    for (const auto& rule : scopeRules) {
+        rulesArr.push_back(rule.toJson());
+    }
+    return {
+        {"schemaVersion", 1},
+        {"exportedAt", oss.str()},
+        {"profiles", std::move(profilesArr)},
+        {"scopeRules", std::move(rulesArr)}
+    };
+}
+
+bool GestureEngine::validateProfileImportPackage(
+    const nlohmann::json& pkg,
+    std::vector<GestureProfile>& outProfiles,
+    std::vector<ScopeRule>& outScopeRules,
+    std::string& outError) {
+    outProfiles.clear();
+    outScopeRules.clear();
+    outError.clear();
+
+    if (!pkg.is_object()) {
+        outError = "invalid package: root must be a JSON object";
+        return false;
+    }
+    if (pkg.contains("schemaVersion")) {
+        if (!pkg["schemaVersion"].is_number_integer()) {
+            outError = "invalid schemaVersion: must be integer";
+            return false;
+        }
+        const int ver = pkg["schemaVersion"].get<int>();
+        if (ver < 1 || ver > 1) {
+            outError = "unsupported schemaVersion";
+            return false;
+        }
+    }
+    if (!pkg.contains("profiles") || !pkg["profiles"].is_array() || pkg["profiles"].empty()) {
+        outError = "invalid package: missing or empty profiles array";
+        return false;
+    }
+    const auto& profArr = pkg["profiles"];
+    if (profArr.size() > 256u) {
+        outError = "invalid package: too many profiles";
+        return false;
+    }
+
+    for (const auto& pj : profArr) {
+        if (!pj.is_object() ||
+            !pj.contains("name") || !pj["name"].is_string() ||
+            pj["name"].get<std::string>().empty() ||
+            !pj.contains("mappings") || !pj["mappings"].is_array()) {
+            outError = "invalid profile entry in package";
+            return false;
+        }
+        if (pj["mappings"].size() > 2048u) {
+            outError = "invalid package: too many mappings in profile";
+            return false;
+        }
+        for (const auto& mj : pj["mappings"]) {
+            if (!mj.is_object() ||
+                !mj.contains("gestureCode") || !mj["gestureCode"].is_string() ||
+                mj["gestureCode"].get<std::string>().empty() ||
+                !mj.contains("action") || !mj["action"].is_object()) {
+                outError = "invalid mapping entry in package";
+                return false;
+            }
+            const GestureAction parsedAct = GestureAction::fromJson(mj["action"]);
+            if (!parsedAct.isValid()) {
+                outError = "invalid gesture action payload in package";
+                return false;
+            }
+        }
+        outProfiles.push_back(GestureProfile::fromJson(pj));
+    }
+
+    if (pkg.contains("scopeRules")) {
+        if (!pkg["scopeRules"].is_array() || pkg["scopeRules"].size() > 1024u) {
+            outError = "invalid scopeRules array in package";
+            return false;
+        }
+        for (const auto& rj : pkg["scopeRules"]) {
+            if (!rj.is_object()) {
+                outError = "invalid scopeRule entry in package";
+                return false;
+            }
+            outScopeRules.push_back(ScopeRule::fromJson(rj));
+        }
+    }
+
+    return true;
+}
+
+nlohmann::json GestureEngine::exportProfilePackageJson(const std::string& profileId) const {
+    const std::string targetId = (profileId == "global") ? std::string("default") : profileId;
+    if (targetId.empty() || targetId == "all" || targetId == "*") {
+        return buildProfileExportPackage(getProfiles(), m_scopeRules.getRules());
+    }
+    const auto prof = getProfile(targetId);
+    if (!prof.has_value()) {
+        return nlohmann::json{};
+    }
+    std::vector<ScopeRule> relatedRules;
+    for (const auto& rule : m_scopeRules.getRules()) {
+        if (rule.effect == RuleEffect::UseProfile && rule.profileName == targetId) {
+            relatedRules.push_back(rule);
+        }
+    }
+    return buildProfileExportPackage({*prof}, relatedRules);
+}
+
+GestureEngine::ProfilePackageImportResult GestureEngine::importProfilePackageJson(
+    const nlohmann::json& pkg,
+    std::string_view mode,
+    bool persist) {
+    ProfilePackageImportResult result;
+    if (mode != "merge" && mode != "replace") {
+        result.error = "invalid import mode: expected merge or replace";
+        return result;
+    }
+
+    std::vector<GestureProfile> incomingProfiles;
+    std::vector<ScopeRule> incomingRules;
+    if (!validateProfileImportPackage(pkg, incomingProfiles, incomingRules, result.error)) {
+        return result;
+    }
+
+    std::unordered_map<std::string, GestureProfile> prevProfiles;
+    {
+        std::shared_lock lock(m_profileMutex);
+        prevProfiles = m_profiles;
+    }
+    const auto prevRules = m_scopeRules.getRules();
+
+    int totalMappings = 0;
+    for (const auto& p : incomingProfiles) {
+        totalMappings += static_cast<int>(p.getMappings().size());
+    }
+
+    {
+        std::unique_lock lock(m_profileMutex);
+        if (mode == "replace") {
+            m_profiles.clear();
+            for (const auto& incoming : incomingProfiles) {
+                m_profiles.insert_or_assign(incoming.name(), incoming);
+            }
+        } else {
+            for (const auto& incoming : incomingProfiles) {
+                auto it = m_profiles.find(incoming.name());
+                if (it == m_profiles.end()) {
+                    m_profiles.insert_or_assign(incoming.name(), incoming);
+                } else {
+                    for (const auto& mapping : incoming.getMappings()) {
+                        it->second.addMapping(mapping);
+                    }
+                    for (const auto& [trigKey, trigState] : incoming.getAllTriggerStates()) {
+                        if (trigState != TriggerModeState::Default) {
+                            it->second.setTriggerState(trigKey, trigState);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (pkg.contains("scopeRules") && pkg["scopeRules"].is_array()) {
+        if (mode == "replace") {
+            m_scopeRules.clearRules();
+            m_scopeRules.addRules(incomingRules);
+        } else if (!incomingRules.empty()) {
+            std::vector<ScopeRule> mergedRules = prevRules;
+            for (const auto& incRule : incomingRules) {
+                auto it = std::find_if(mergedRules.begin(), mergedRules.end(), [&](const ScopeRule& r) {
+                    return !incRule.id.empty() && r.id == incRule.id;
+                });
+                if (it != mergedRules.end()) {
+                    *it = incRule;
+                } else {
+                    mergedRules.push_back(incRule);
+                }
+            }
+            m_scopeRules.clearRules();
+            m_scopeRules.addRules(mergedRules);
+        }
+    }
+
+    syncTriggerMask();
+    refreshForegroundBypass();
+
+    if (persist && !saveToConfig()) {
+        {
+            std::unique_lock lock(m_profileMutex);
+            m_profiles = std::move(prevProfiles);
+        }
+        m_scopeRules.clearRules();
+        m_scopeRules.addRules(prevRules);
+        syncTriggerMask();
+        refreshForegroundBypass();
+        result.error = "failed to persist imported gesture profiles";
+        return result;
+    }
+
+    result.success = true;
+    result.importedProfiles = static_cast<int>(incomingProfiles.size());
+    result.importedMappings = totalMappings;
+    return result;
+}
+
+GestureEngine::TestRecognizeResult GestureEngine::testRecognizeCode(
+    const std::string& code,
+    const std::string& profileId) const {
+    TestRecognizeResult res;
+    if (code.empty()) {
+        return res;
+    }
+    const std::string resolvedProfileId =
+        (profileId.empty() || profileId == "global") ? std::string("default") : profileId;
+    const auto active = getProfile(resolvedProfileId);
+    const auto fallback = getProfile("default");
+
+    auto fillFromMapping = [&](const GestureMapping& mapping, const std::string& profName) {
+        res.profileName = profName;
+        res.actionName = gestureActionDisplayName(mapping.action);
+        res.actionType = static_cast<int>(mapping.action.type);
+        if (!mapping.enabled) {
+            res.matched = false;
+            res.isDisabled = true;
+        } else if (mapping.action.type == ActionType::None) {
+            res.matched = true;
+            res.isDisabled = true;
+        } else {
+            res.matched = true;
+            res.isDisabled = false;
+        }
+    };
+
+    if (active) {
+        if (const auto m = active->findMapping(code)) {
+            if (m->enabled) {
+                fillFromMapping(*m, active->name());
+                return res;
+            }
+            // 正交语义：专属 Profile 中 enabled == false 时允许继续回退继承 default 全局配置
+            if (active->name() != "default" && fallback) {
+                if (const auto fb = fallback->findMapping(code); fb && fb->enabled) {
+                    fillFromMapping(*fb, fallback->name());
+                    return res;
+                }
+            }
+            fillFromMapping(*m, active->name());
+            return res;
+        }
+    }
+    if (fallback && (!active || active->name() != "default")) {
+        if (const auto fb = fallback->findMapping(code)) {
+            fillFromMapping(*fb, fallback->name());
+            return res;
+        }
+    }
+    return res;
 }
 
 void GestureEngine::setProfile(const std::string& name, const GestureProfile& profile) {
@@ -1772,6 +2201,7 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
     std::function<void()> deferredCallback;
     bool intercepted = false;
     try {
+        checkTimedPauseExpiry();
         std::unique_lock<std::mutex> lock(m_mutex);
 
         const bool screenRecording = m_screenRecordActive.load(std::memory_order_acquire);
@@ -1892,9 +2322,108 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
         }
 
         switch (m_state.load()) {
-            case GestureState::Idle:
+            case GestureState::Idle: {
+                // 配对摇杆抬起消费（防止松手泄漏菜单或孤立 UP）
+                if (event.type == MouseEventType::RightUp && m_leftRockerSwallowRightUp) {
+                    m_leftRockerSwallowRightUp = false;
+                    return true;
+                }
+                if (event.type == MouseEventType::LeftUp && m_rightRockerSwallowLeftUp) {
+                    m_rightRockerSwallowLeftUp = false;
+                    return true;
+                }
+
+                // 维护左键按住状态与 < 6px 防误伤位移护栏（用于 LButton+RClick 摇杆）
+                if (event.type == MouseEventType::Move) {
+                    if (m_leftHoldActive && !m_leftHoldMovedTooFar &&
+                        !isWithinRockerLeftMoveLimit(m_leftHoldStartPt, event.position)) {
+                        m_leftHoldMovedTooFar = true;
+                    }
+                    return false;
+                }
+                if (event.type == MouseEventType::LeftUp) {
+                    m_leftHoldActive = false;
+                    m_leftHoldMovedTooFar = false;
+                    return false;
+                }
+
+                // 按住修饰键临时放行 (bypassModifier)：最高优先级直通原生行为，优先于修饰键手势前缀与摇杆
+                const GestureBypassModifier bypassMod = m_bypassModifier.load(std::memory_order_acquire);
+                if (bypassMod != GestureBypassModifier::None &&
+                    isBypassModifierActiveInMask(bypassMod, event.modifiers)) {
+                    if (event.type == MouseEventType::LeftDown) {
+                        m_leftHoldActive = false;
+                        m_leftHoldMovedTooFar = false;
+                    }
+                    return false;
+                }
+
+                // 摇杆路径 B (LButton+RClick)：按住左键且位移 < 6px 时按下右键
+                if (event.type == MouseEventType::RightDown &&
+                    m_leftHoldActive &&
+                    m_enableRockerGestures.load(std::memory_order_acquire)) {
+                    const bool withinLimit =
+                        !m_leftHoldMovedTooFar &&
+                        isWithinRockerLeftMoveLimit(m_leftHoldStartPt, event.position);
+                    if (withinLimit) {
+                        const HWND ctxFg = event.foregroundWindow ? event.foregroundWindow : m_leftHoldPrevFg;
+                        const AsyncContextResult ctx = resolveContextInternal(ctxFg, event.position);
+                        if (!ctx.disabled && ctx.profile.has_value() &&
+                            !isTriggerDisabledInProfile(ctx.profile, getProfile("default"),
+                                                        MouseEventType::RightDown, ScreenEdgeZone::None)) {
+                            const auto defaultProf = getProfile("default");
+                            if (const auto mapping = lookupProfileMapping(ctx.profile, defaultProf, kRockerCodeLeftRight);
+                                mapping && mapping->enabled && mapping->action.type != ActionType::None) {
+                                if (MouseHook::instance().consumeIgnoreNext()) {
+                                    return false;
+                                }
+                                m_gestureTraceId = tools3000::core::TraceId::begin();
+                                tools3000::core::TraceId::setCurrent(m_gestureTraceId);
+                                m_leftRockerSwallowRightUp = true;
+                                LOG_INFO("Rocker gesture executed: code={}, action={}, profile={}",
+                                         kRockerCodeLeftRight, mapping->action.name, ctx.profile->name());
+                                if (hasOverlayVisuals() && !mapping->silentToast &&
+                                    m_showActionHint.load(std::memory_order_acquire)) {
+                                    auto& trail = GestureTrailOverlay::instance();
+                                    trail.beginTrail();
+                                    trail.setRecognized(true);
+                                    trail.endTrail(gestureActionDisplayName(mapping->action));
+                                }
+                                executeActionInternal(
+                                    mapping->action,
+                                    ctx.targetWindow,
+                                    ctxFg,
+                                    m_leftHoldStartPt,
+                                    event.position,
+                                    false);
+                                return true;
+                            }
+                        }
+                    }
+                    // 未绑定 LButton+RClick 或左键已拖动 >= 6px：100% 透传原右键行为，绝不启动普通右键手势
+                    return false;
+                }
+
+                // 普通左键按下（未开启左键手势触发时）：记录摇杆锚点并 100% 透传左键
+                if (event.type == MouseEventType::LeftDown &&
+                    !isGestureTriggerDown(event.type, MouseHook::instance().triggerMode(),
+                                          MouseHook::instance().activeTriggerMask(), event.edgeZone)) {
+                    if (m_enableRockerGestures.load(std::memory_order_acquire)) {
+                        m_leftHoldActive = true;
+                        m_leftHoldMovedTooFar = false;
+                        m_leftHoldStartPt = event.position;
+                        m_leftHoldStartWindow = event.foregroundWindow;
+                        m_leftHoldPrevFg = event.foregroundWindow;
+                    }
+                    return false;
+                }
+
                 if (isGestureTriggerDown(event.type, MouseHook::instance().triggerMode(),
                                          MouseHook::instance().activeTriggerMask(), event.edgeZone)) {
+                    // 单次忽略：下一次触发键按下直接透传并自动复位
+                    if (MouseHook::instance().consumeIgnoreNext()) {
+                        return false;
+                    }
                     // 每次触发键按下 = 一次新的用户操作, 开启全新 TraceId 贯穿整条链路
                     m_gestureTraceId = tools3000::core::TraceId::begin();
 
@@ -1908,6 +2437,9 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                     return true;  // 拦截触发键按下, 进入手势追踪
                 } else if ((event.type == MouseEventType::WheelUp || event.type == MouseEventType::WheelDown) &&
                            event.edgeZone != ScreenEdgeZone::None) {
+                    if (MouseHook::instance().consumeIgnoreNext()) {
+                        return false;
+                    }
                     // 屏幕边缘独立滚轮手势 (如屏幕顶栏滚轮调节音量)
                     m_gestureTraceId = tools3000::core::TraceId::begin();
                     m_gestureModifiers = event.modifiers;
@@ -1919,6 +2451,7 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                     return handleWheelGesture(event);
                 }
                 break;
+            }
 
             case GestureState::Tracking: {
                 const auto trackingDuration = std::chrono::duration_cast<std::chrono::seconds>(
@@ -1936,6 +2469,81 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                 } else if (event.type == m_activeTriggerUp) {
                     endTracking(event);
                     return true; // 拦截触发按键的抬起事件
+                } else if (event.type == MouseEventType::LeftUp && m_rightRockerSwallowLeftUp) {
+                    // RButton+LClick 配对左键抬起：静默消费，保持右键 Tracking 等待松开右键吞掉右键菜单
+                    m_rightRockerSwallowLeftUp = false;
+                    return true;
+                } else if (event.type == MouseEventType::LeftDown &&
+                           m_activeTriggerDown == MouseEventType::RightDown &&
+                           m_enableRockerGestures.load(std::memory_order_acquire) &&
+                           !m_hasMovedBeyondThreshold &&
+                           !m_wheelExecutedDuringTracking &&
+                           !m_instantExecutedDuringTracking &&
+                           !m_pauseCanceledDuringTracking) {
+                    // 摇杆路径 A (RButton+LClick)：按住右键且尚未划成有效拖拽手势前按下左键
+                    if (!m_contextResolved.load(std::memory_order_acquire)) {
+                        if (m_contextWorker.joinable()) {
+                            std::unique_lock ctxLock(m_contextResultMutex);
+                            m_contextResultCv.wait_for(ctxLock, std::chrono::milliseconds(15), [&]() {
+                                return m_contextResolved.load(std::memory_order_acquire);
+                            });
+                        } else {
+                            const AsyncContextResult syncRes = resolveContextInternal(m_previousForeground, m_gestureStartPt);
+                            std::lock_guard ctxLock(m_contextResultMutex);
+                            m_latestContextResult = syncRes;
+                            m_contextResolved.store(true, std::memory_order_release);
+                        }
+                    }
+                    bool rockerContextDisabled = false;
+                    if (m_contextResolved.load(std::memory_order_acquire)) {
+                        AsyncContextResult res;
+                        {
+                            std::lock_guard ctxLock(m_contextResultMutex);
+                            res = m_latestContextResult;
+                        }
+                        if (res.disabled || isTriggerDisabledInProfile(res.profile, m_fallbackProfile, m_activeTriggerDown, m_gestureEdgeZone)) {
+                            rockerContextDisabled = true;
+                        } else {
+                            m_gestureStartWindow = res.targetWindow;
+                            m_activeProfile = res.profile;
+                            m_profileResolvedLocally = true;
+                        }
+                    }
+                    if (!rockerContextDisabled) {
+                        const auto profile = m_activeProfile ? m_activeProfile : resolveProfile(m_gestureStartWindow);
+                        const auto fallback = m_fallbackProfile ? m_fallbackProfile : getProfile("default");
+                        if (const auto mapping = lookupProfileMapping(profile, fallback, kRockerCodeRightLeft);
+                            mapping && mapping->enabled && mapping->action.type != ActionType::None) {
+                            m_rockerExecutedDuringTracking = true;
+                            m_gestureConsumed = true;
+                            m_rightRockerSwallowLeftUp = true;
+                            tools3000::core::TraceId::setCurrent(m_gestureTraceId);
+                            LOG_INFO("Rocker gesture executed: code={}, action={}, profile={}",
+                                     kRockerCodeRightLeft, mapping->action.name,
+                                     profile ? profile->name() : "default");
+                            if (hasOverlayVisuals() && !mapping->silentToast &&
+                                m_showActionHint.load(std::memory_order_acquire)) {
+                                auto& trail = GestureTrailOverlay::instance();
+                                if (!m_trailOverlayActivated) {
+                                    trail.beginTrail();
+                                }
+                                trail.setRecognized(true);
+                                trail.endTrail(gestureActionDisplayName(mapping->action));
+                                m_trailOverlayActivated = false;
+                            }
+                            executeActionInternal(
+                                mapping->action,
+                                m_gestureStartWindow,
+                                m_previousForeground,
+                                m_gestureStartPt,
+                                event.position,
+                                false);
+                            return true;
+                        }
+                    }
+                    // 未绑定 RButton+LClick 或上下文已禁用：维持原有取消手势放行逻辑
+                    cancelTracking();
+                    return false;
                 } else if (cancelsGestureTracking(event.type, m_activeTriggerDown)) {
                     cancelTracking();
                     return false;
@@ -2133,6 +2741,9 @@ void GestureEngine::watchdogWorkerLoop(std::stop_token stopToken) {
         }
         if (stopToken.stop_requested()) break;
 
+        // 定时暂停倒计时到期自动恢复检查
+        checkTimedPauseExpiry();
+
         // 全屏屏幕录制看门狗：监测 Esc 取消边沿与 30 秒无操作防挂死安全超时
         if (m_screenRecordActive.load(std::memory_order_acquire)) {
             std::string cancelReason;
@@ -2198,6 +2809,9 @@ void GestureEngine::watchdogWorkerLoop(std::stop_token stopToken) {
             if (curRoot) {
                 GetWindowRect(curRoot, &curRect);
             }
+            const size_t curTitleHash = (curRoot && m_scopeRules.hasTitleRules())
+                ? std::hash<std::wstring>{}(tools3000::core::WinUtils::getWindowTitle(curRoot))
+                : 0;
             bool needRefreshBypass = false;
             {
                 std::lock_guard lock(m_bypassEvalMutex);
@@ -2205,7 +2819,8 @@ void GestureEngine::watchdogWorkerLoop(std::stop_token stopToken) {
                     curRect.left != m_lastBypassEvalRect.left ||
                     curRect.top != m_lastBypassEvalRect.top ||
                     curRect.right != m_lastBypassEvalRect.right ||
-                    curRect.bottom != m_lastBypassEvalRect.bottom) {
+                    curRect.bottom != m_lastBypassEvalRect.bottom ||
+                    curTitleHash != m_lastBypassEvalTitleHash) {
                     needRefreshBypass = true;
                 }
             }
@@ -2402,6 +3017,7 @@ void GestureEngine::beginTracking(const MouseEvent& event) {
     m_activeTriggerUp = triggerUpFor(event.type);
     m_activeDownWasSuppressed = (event.type != MouseEventType::LeftDown) && event.downWasSuppressed;
     m_wheelExecutedDuringTracking = false;
+    m_rockerExecutedDuringTracking = false;
     m_instantExecutedDuringTracking = false;
     m_pauseCanceledDuringTracking = false;
     m_speechlessShownDuringTracking = false;
@@ -2518,8 +3134,8 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
     }
     m_lastHookEventTime = now;
 
-    // 若本次追踪已通过 instantExecute 立即执行完毕或已停顿取消，忽略松手前的所有后续移动
-    if (m_instantExecutedDuringTracking || m_pauseCanceledDuringTracking) {
+    // 若本次追踪已通过 instantExecute / 摇杆手势执行完毕或已停顿取消，忽略松手前的所有后续移动
+    if (m_instantExecutedDuringTracking || m_pauseCanceledDuringTracking || m_rockerExecutedDuringTracking) {
         return;
     }
 
@@ -2894,6 +3510,7 @@ void GestureEngine::endTracking(const MouseEvent& event) {
 
     auto clearTrackingSessionFields = [this]() {
         m_wheelExecutedDuringTracking = false;
+        m_rockerExecutedDuringTracking = false;
         m_instantExecutedDuringTracking = false;
         m_pauseCanceledDuringTracking = false;
         m_speechlessShownDuringTracking = false;
@@ -2955,6 +3572,16 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         clearTrackingSessionFields();
         m_state = GestureState::Idle;
         LOG_INFO("手势追踪结束: 滚轮手势已执行，成功抑制右键上下文菜单");
+        return;
+    }
+
+    if (m_rockerExecutedDuringTracking) {
+        if (overlayWasActivated && hasOverlayVisuals()) {
+            GestureTrailOverlay::instance().hide();
+        }
+        clearTrackingSessionFields();
+        m_state = GestureState::Idle;
+        LOG_DEBUG("Gesture tracking ended after rocker gesture; native context menu suppressed");
         return;
     }
 
@@ -3846,7 +4473,10 @@ void GestureEngine::cancelTracking() {
     m_gestureModifiers = 0;
     m_recognizer.reset();
     m_wheelExecutedDuringTracking = false;
+    m_rockerExecutedDuringTracking = false;
     m_instantExecutedDuringTracking = false;
+    m_leftHoldActive = false;
+    m_leftHoldMovedTooFar = false;
     m_pauseCanceledDuringTracking = false;
     m_speechlessShownDuringTracking = false;
     m_pauseAnchorPt = {0, 0};
@@ -3982,6 +4612,9 @@ void GestureEngine::loadFromConfig() {
         : legacyMinSeg;
     setMinSegmentDistance(resolvedMinSeg);
     setShapeMatchThreshold(config.get<int>("/gesture/shapeMatchThreshold", 75));
+    setEnableRockerGestures(config.get<bool>("/gesture/enableRockerGestures", false));
+    setBypassModifier(config.get<std::string>("/gesture/bypassModifier", "none"));
+    setHudPosition(config.get<std::string>("/gesture/hudPosition", "bottom"));
 
     // 加载 Profile
     std::unordered_map<std::string, GestureProfile> loadedProfiles;
@@ -4137,7 +4770,10 @@ bool GestureEngine::saveToConfig() {
             {"pauseCancelEnabled", m_pauseCancelEnabled.load()},
             {"pauseCancelMs", m_pauseCancelMs.load()},
             {"minSegmentDistance", m_minSegmentDistance.load()},
-            {"shapeMatchThreshold", m_shapeMatchThreshold.load()}
+            {"shapeMatchThreshold", m_shapeMatchThreshold.load()},
+            {"enableRockerGestures", m_enableRockerGestures.load(std::memory_order_acquire)},
+            {"bypassModifier", bypassModifier()},
+            {"hudPosition", hudPosition()}
         }}
     }, "/gesture");
 
@@ -4352,6 +4988,7 @@ void GestureEngine::syncTriggerMask() {
     }
 
     hook.setActiveTriggerMask(mask);
+    syncRockerHookState();
     syncTaskbarBypass();
     LOG_INFO("手势触发掩码已同步: 0x{:08X}", mask);
 }

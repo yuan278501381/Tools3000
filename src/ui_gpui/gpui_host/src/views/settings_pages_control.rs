@@ -15,6 +15,7 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, Textarea};
@@ -25,8 +26,8 @@ use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, hsla, px, rgb, AnyElement, Context, Div, ElementId, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
@@ -37,7 +38,10 @@ use tools3000_settings_model::{
     SEARCH_CONTENT_FORMAT_CATEGORIES,
 };
 
-use super::gesture_studio::{render_gesture_stroke_preview, GesturePreviewOptions};
+use super::gesture_studio::{
+    paint_sandbox_trail_canvas, recognize_sandbox_stroke, render_gesture_stroke_preview,
+    GesturePreviewOptions, GestureSandboxResult, SandboxTrailStyle,
+};
 use super::{
     canonical_wm_action, default_demo_snap_layouts, extract_snap_layouts_array, fmt_bilingual,
     format_bytes_human, icon_button, parse_hex_color, resolve_snap_layout_zones,
@@ -191,19 +195,32 @@ fn parse_scope_match_mode(val: Option<&Value>) -> u8 {
     }
 }
 
-/// 根据「使用正则表达式匹配」开关与输入内容确定 ScopeRule.matchMode 枚举值
-fn resolve_scope_match_mode(use_regex: bool, proc_pattern: &str, class_pattern: &str) -> u8 {
+/// 根据「使用正则表达式匹配」开关与进程名/类名/窗口标题输入内容确定 ScopeRule.matchMode 枚举值
+fn resolve_scope_match_mode_with_title(
+    use_regex: bool,
+    proc_pattern: &str,
+    class_pattern: &str,
+    title_pattern: &str,
+) -> u8 {
     if use_regex {
         2
     } else if proc_pattern.contains('*')
         || proc_pattern.contains('?')
         || class_pattern.contains('*')
         || class_pattern.contains('?')
+        || title_pattern.contains('*')
+        || title_pattern.contains('?')
     {
         1
     } else {
         0
     }
+}
+
+/// 兼容 3 参版本：根据「使用正则表达式匹配」开关与输入内容确定 ScopeRule.matchMode 枚举值
+#[cfg_attr(not(test), allow(dead_code))]
+fn resolve_scope_match_mode(use_regex: bool, proc_pattern: &str, class_pattern: &str) -> u8 {
+    resolve_scope_match_mode_with_title(use_regex, proc_pattern, class_pattern, "")
 }
 
 /// 生成安全的 ScopeRule ID 种子（剥离正则与路径元字符并合并连续下划线）
@@ -763,7 +780,10 @@ fn parse_gesture_code_parts(code: &str) -> (Option<&'static str>, &'static str, 
         {
             btn = "x2";
             upper = rest.to_string();
-        } else if let Some(rest) = upper.strip_prefix("LEFT+") {
+        } else if let Some(rest) = upper
+            .strip_prefix("LEFT+")
+            .or_else(|| upper.strip_prefix("LBUTTON+"))
+        {
             btn = "left";
             upper = rest.to_string();
         } else if let Some(rest) = upper
@@ -780,7 +800,13 @@ fn parse_gesture_code_parts(code: &str) -> (Option<&'static str>, &'static str, 
     (edge, btn, mods, upper)
 }
 
-/// 将手势编码美化为 (前缀徽章文本, 可视方向箭头轨迹) — 零彩色 Emoji
+/// 判断手势编码是否为双键摇杆手势（如 `RButton+LClick` / `LButton+RClick`）
+fn is_rocker_gesture_code(code: &str) -> bool {
+    let (_, _, _, bare) = parse_gesture_code_parts(code);
+    matches!(bare.as_str(), "LCLICK" | "RCLICK")
+}
+
+/// 将手势编码美化为 (前缀徽章文本, 可视方向箭头轨迹) — 零彩色 Emoji，优雅格式化摇杆手势
 fn format_gesture_code_pretty(code: &str) -> (String, String) {
     let (edge, btn, mods, bare) = parse_gesture_code_parts(code);
     let mut prefix_parts: Vec<String> = Vec::new();
@@ -796,6 +822,21 @@ fn format_gesture_code_pretty(code: &str) -> (String, String) {
     for m in mods {
         prefix_parts.push(m.to_string());
     }
+
+    // 双键摇杆手势专属人性化呈现（杜绝裸露 RButton+LClick / LButton+RClick 英文编码）
+    if bare == "LCLICK" {
+        return (
+            prefix_parts.join(" + "),
+            i18n::t_or_str("", "右键+左点", "R-Hold + L-Click"),
+        );
+    }
+    if bare == "RCLICK" {
+        return (
+            prefix_parts.join(" + "),
+            i18n::t_or_str("", "左键+右点", "L-Hold + R-Click"),
+        );
+    }
+
     match btn {
         "middle" => prefix_parts.push(i18n::tr_zh_str("中键")),
         "x1" => prefix_parts.push(i18n::tr_zh_str("侧键X1")),
@@ -1097,6 +1138,23 @@ fn format_gesture_action_summary(
             (i18n::tr_zh_str("Shell 命令"), det)
         }
         5 => (i18n::tr_zh_str("已禁用 · 屏蔽全局"), String::new()),
+        6 => {
+            let raw_text = action
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let single_line = raw_text
+                .replace("\r\n", " ↵ ")
+                .replace('\n', " ↵ ")
+                .trim()
+                .to_string();
+            let det = if single_line.is_empty() {
+                i18n::t_or_str("", "未配置文本", "No text configured")
+            } else {
+                single_line
+            };
+            (i18n::t_or_str("", "键入文本", "Type Text"), det)
+        }
         _ => (i18n::tr_zh_str("动作"), String::new()),
     };
 
@@ -1121,7 +1179,12 @@ fn append_gesture_direction(current: &str, token: &str) -> Result<String, String
         return Ok(format!("{prefix}{token}"));
     }
     let bare_up = bare.to_ascii_uppercase();
-    if bare.is_empty() || matches!(bare_up.as_str(), "WHEELUP" | "WHEELDOWN" | "CLICK") {
+    if bare.is_empty()
+        || matches!(
+            bare_up.as_str(),
+            "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK"
+        )
+    {
         return Ok(format!("{prefix}{token}"));
     }
     let segs: Vec<&str> = bare.split('-').filter(|s| !s.is_empty()).collect();
@@ -1165,7 +1228,10 @@ fn detect_gesture_conflicts(
     }
     let mut exact_hit: Option<String> = None;
     let mut prefix_hits: Vec<String> = Vec::new();
-    let is_dir_track = !matches!(bare.as_str(), "WHEELUP" | "WHEELDOWN" | "CLICK");
+    let is_dir_track = !matches!(
+        bare.as_str(),
+        "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK"
+    );
     for (idx, m) in mappings.iter().enumerate() {
         if editing_idx == Some(idx) {
             continue;
@@ -1186,7 +1252,12 @@ fn detect_gesture_conflicts(
             .to_string();
         if obare == bare {
             exact_hit = Some(other_name);
-        } else if is_dir_track && !matches!(obare.as_str(), "WHEELUP" | "WHEELDOWN" | "CLICK") {
+        } else if is_dir_track
+            && !matches!(
+                obare.as_str(),
+                "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK"
+            )
+        {
             let other_instant = m
                 .get("instantExecute")
                 .and_then(Value::as_bool)
@@ -1243,17 +1314,523 @@ fn set_gesture_code_prefix(
         "middle" => out.push_str("Middle+"),
         "x1" => out.push_str("X1+"),
         "x2" => out.push_str("X2+"),
-        "left" => out.push_str("Left+"),
-        _ => {}
+        "left" => {
+            if bare_up == "RCLICK" {
+                out.push_str("LButton+");
+            } else {
+                out.push_str("Left+");
+            }
+        }
+        _ => {
+            if bare_up == "LCLICK" {
+                out.push_str("RButton+");
+            }
+        }
     }
     let bare_pretty = match bare_up.as_str() {
         "WHEELUP" => "WheelUp".to_string(),
         "WHEELDOWN" => "WheelDown".to_string(),
         "CLICK" => "Click".to_string(),
+        "LCLICK" => "LClick".to_string(),
+        "RCLICK" => "RClick".to_string(),
         other => other.to_string(),
     };
     out.push_str(&bare_pretty);
     out
+}
+
+/// 获取当前系统 Unix 毫秒时间戳
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 从 `gesture.getState` 域快照与同步时间推导 `(paused, remaining_secs, ignore_next)`
+/// 兼容多种后端字段形态：`pauseRemainingSeconds` / `pauseRemainingMs` / `pausedUntilMs` / `ignoreNext`
+fn resolve_gesture_pause_status(
+    gdom: Option<&Value>,
+    synced_ms: u64,
+    now_ms: u64,
+) -> (bool, u64, bool) {
+    let Some(dom) = gdom else {
+        return (false, 0, false);
+    };
+    let paused = dom.get("paused").and_then(Value::as_bool).unwrap_or(false);
+    let ignore_next = dom
+        .get("ignoreNext")
+        .or_else(|| dom.get("ignoreNextGesture"))
+        .or_else(|| dom.get("ignoringNext"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let elapsed_ms = if synced_ms > 0 && now_ms >= synced_ms {
+        now_ms - synced_ms
+    } else {
+        0
+    };
+
+    let remaining_secs = if let Some(until_ms) = dom
+        .get("pausedUntilMs")
+        .or_else(|| dom.get("pauseUntilMs"))
+        .or_else(|| dom.get("pausedUntil"))
+        .and_then(Value::as_u64)
+        .filter(|&v| v > 1_000_000_000)
+    {
+        let target_ms = if until_ms < 10_000_000_000 {
+            until_ms.saturating_mul(1000)
+        } else {
+            until_ms
+        };
+        if target_ms > now_ms {
+            (target_ms - now_ms + 999) / 1000
+        } else {
+            0
+        }
+    } else if let Some(rem_ms) = dom
+        .get("pauseRemainingMs")
+        .or_else(|| dom.get("remainingPauseMs"))
+        .and_then(Value::as_u64)
+    {
+        let left_ms = rem_ms.saturating_sub(elapsed_ms);
+        if left_ms > 0 {
+            (left_ms + 999) / 1000
+        } else {
+            0
+        }
+    } else if let Some(rem_s) = dom
+        .get("pauseRemainingSec")
+        .or_else(|| dom.get("pauseRemainingSeconds"))
+        .or_else(|| dom.get("remainingSeconds"))
+        .and_then(Value::as_u64)
+    {
+        rem_s.saturating_sub(elapsed_ms / 1000)
+    } else {
+        0
+    };
+
+    (paused || remaining_secs > 0, remaining_secs, ignore_next)
+}
+
+/// 将剩余暂停秒数格式化为精致人类可读倒计时（如 `剩余 14 分 20 秒` / `14m 20s left`）
+fn format_countdown_mmss(secs: u64) -> String {
+    let mins = secs / 60;
+    let rem = secs % 60;
+    if mins > 0 {
+        let m_s = mins.to_string();
+        let s_s = format!("{rem:02}");
+        fmt_bilingual(
+            "剩余 {{m}} 分 {{s}} 秒",
+            "{{m}}m {{s}}s left",
+            &[("m", m_s.as_str()), ("s", s_s.as_str())],
+        )
+    } else {
+        let s_s = rem.to_string();
+        fmt_bilingual("剩余 {{s}} 秒", "{{s}}s left", &[("s", s_s.as_str())])
+    }
+}
+
+/// 沙盒试画本地命中查表兜底（先查目标配置集，未命中则平滑回退全局默认，供 0ms 即时反馈与离线预览）
+fn lookup_local_gesture_match(
+    profiles: &[Value],
+    domains: &std::collections::HashMap<String, Value>,
+    profile_name: &str,
+    code: &str,
+) -> GestureSandboxResult {
+    let target = if profile_name.trim().is_empty() {
+        "default"
+    } else {
+        profile_name.trim()
+    };
+    let search_order: Vec<&str> = if target == "default" {
+        vec!["default"]
+    } else {
+        vec![target, "default"]
+    };
+
+    for pname in search_order {
+        if let Some(prof) = profiles
+            .iter()
+            .find(|p| p.get("name").and_then(Value::as_str) == Some(pname))
+        {
+            if let Some(maps) = prof.get("mappings").and_then(Value::as_array) {
+                if let Some(hit) = maps.iter().find(|m| {
+                    m.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+                        && m.get("gestureCode")
+                            .and_then(Value::as_str)
+                            .map(|c| c.eq_ignore_ascii_case(code))
+                            .unwrap_or(false)
+                }) {
+                    let action = hit.get("action").unwrap_or(&Value::Null);
+                    let (aname, abdg, adet) = format_gesture_action_summary(action, domains);
+                    let detail = if adet.is_empty() { abdg } else { adet };
+                    return GestureSandboxResult {
+                        code: code.to_string(),
+                        matched: true,
+                        action_name: aname,
+                        action_detail: detail,
+                        profile_name: pname.to_string(),
+                        backend_verified: false,
+                    };
+                }
+            }
+        }
+    }
+
+    GestureSandboxResult {
+        code: code.to_string(),
+        matched: false,
+        action_name: String::new(),
+        action_detail: String::new(),
+        profile_name: target.to_string(),
+        backend_verified: false,
+    }
+}
+
+/// 屏幕触发角 5 大动作模式（100% 兼容旧 builtin / keys 与新 run / shell / lua）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HotCornerActionKind {
+    None,
+    Builtin,
+    Hotkey,
+    Run,
+    Shell,
+    Lua,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedHotCornerAction {
+    kind: HotCornerActionKind,
+    builtin_idx: i64,
+    param: String,
+    hotkey: String,
+    program_path: String,
+    shell_cmd: String,
+    lua_script: String,
+}
+
+impl ParsedHotCornerAction {
+    fn none() -> Self {
+        Self {
+            kind: HotCornerActionKind::None,
+            builtin_idx: -1,
+            param: String::new(),
+            hotkey: String::new(),
+            program_path: String::new(),
+            shell_cmd: String::new(),
+            lua_script: String::new(),
+        }
+    }
+
+    fn mode_key(&self) -> &'static str {
+        match self.kind {
+            HotCornerActionKind::Hotkey => "hotkey",
+            HotCornerActionKind::Run => "run",
+            HotCornerActionKind::Shell => "shell",
+            HotCornerActionKind::Lua => "lua",
+            HotCornerActionKind::Builtin | HotCornerActionKind::None => "builtin",
+        }
+    }
+}
+
+fn parse_hotcorner_raw_string(raw: &str, extra_param: &str) -> ParsedHotCornerAction {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ParsedHotCornerAction::none();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("run:") {
+        return ParsedHotCornerAction {
+            kind: HotCornerActionKind::Run,
+            program_path: trimmed[4..].trim().to_string(),
+            param: extra_param.trim().to_string(),
+            ..ParsedHotCornerAction::none()
+        };
+    }
+    if lower.starts_with("shell:") {
+        return ParsedHotCornerAction {
+            kind: HotCornerActionKind::Shell,
+            shell_cmd: trimmed[6..].trim().to_string(),
+            ..ParsedHotCornerAction::none()
+        };
+    }
+    if lower.starts_with("lua:") {
+        return ParsedHotCornerAction {
+            kind: HotCornerActionKind::Lua,
+            lua_script: trimmed[4..].trim().to_string(),
+            ..ParsedHotCornerAction::none()
+        };
+    }
+    if lower.starts_with("hotkey:") {
+        let ks = trimmed[7..].trim();
+        return if ks.is_empty() {
+            ParsedHotCornerAction::none()
+        } else {
+            ParsedHotCornerAction {
+                kind: HotCornerActionKind::Hotkey,
+                hotkey: ks.to_string(),
+                ..ParsedHotCornerAction::none()
+            }
+        };
+    }
+    if lower.starts_with("keys:") {
+        let ks = trimmed[5..].trim();
+        return if ks.is_empty() {
+            ParsedHotCornerAction::none()
+        } else {
+            ParsedHotCornerAction {
+                kind: HotCornerActionKind::Hotkey,
+                hotkey: ks.to_string(),
+                ..ParsedHotCornerAction::none()
+            }
+        };
+    }
+    let builtin_part = if lower.starts_with("builtin:") {
+        trimmed[8..].trim()
+    } else {
+        trimmed
+    };
+    let mapped = match builtin_part {
+        "capture" => "10",
+        "search" => "16",
+        "translate" | "quick_translate" => "31",
+        other => other,
+    };
+    let (idx_part, inline_param) = match mapped.split_once(':') {
+        Some((l, r)) => (l.trim(), r.trim()),
+        None => (mapped, ""),
+    };
+    if let Ok(idx) = idx_part.parse::<i64>() {
+        if (0..=MAX_BUILTIN_COMMAND_ID).contains(&idx) {
+            let final_param = if !extra_param.trim().is_empty() {
+                extra_param.trim().to_string()
+            } else {
+                inline_param.to_string()
+            };
+            return ParsedHotCornerAction {
+                kind: HotCornerActionKind::Builtin,
+                builtin_idx: idx,
+                param: final_param,
+                ..ParsedHotCornerAction::none()
+            };
+        }
+    }
+    ParsedHotCornerAction::none()
+}
+
+/// 统一解析触发角配置（100% 兼容旧 builtin:/keys:/对象态与新 run:/shell:/lua: 动作态）
+fn parse_hotcorner_action(
+    domains: &std::collections::HashMap<String, Value>,
+    corner_key: &str,
+) -> ParsedHotCornerAction {
+    let Some(hdom) = domains.get("hotcorner") else {
+        return ParsedHotCornerAction::none();
+    };
+    let top_param = hdom
+        .get(&format!("{corner_key}Param"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let entry = hdom
+        .pointer(&format!("/corners/{corner_key}"))
+        .or_else(|| hdom.get(corner_key));
+    let Some(c) = entry else {
+        return ParsedHotCornerAction::none();
+    };
+    if let Some(s) = c.as_str() {
+        return parse_hotcorner_raw_string(s, &top_param);
+    }
+    if let Some(obj) = c.as_object() {
+        let at = obj
+            .get("actionType")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let obj_param = obj
+            .get("commandParam")
+            .or_else(|| obj.get("builtinParam"))
+            .or_else(|| obj.get("programArgs"))
+            .or_else(|| obj.get("args"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| top_param.clone());
+        match at.as_str() {
+            "none" => return ParsedHotCornerAction::none(),
+            "hotkey" | "keystroke" | "keys" => {
+                let ks = obj
+                    .get("keyStroke")
+                    .or_else(|| obj.get("hotkey"))
+                    .or_else(|| obj.get("value"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let clean = ks
+                    .strip_prefix("hotkey:")
+                    .or_else(|| ks.strip_prefix("keys:"))
+                    .unwrap_or(ks)
+                    .trim();
+                return if clean.is_empty() {
+                    ParsedHotCornerAction::none()
+                } else {
+                    ParsedHotCornerAction {
+                        kind: HotCornerActionKind::Hotkey,
+                        hotkey: clean.to_string(),
+                        ..ParsedHotCornerAction::none()
+                    }
+                };
+            }
+            "run" | "program" => {
+                let raw_p = obj
+                    .get("programPath")
+                    .or_else(|| obj.get("path"))
+                    .or_else(|| obj.get("value"))
+                    .or_else(|| obj.get("action"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let clean = raw_p
+                    .strip_prefix("run:")
+                    .or_else(|| raw_p.strip_prefix("RUN:"))
+                    .unwrap_or(raw_p)
+                    .trim();
+                return if clean.is_empty() {
+                    ParsedHotCornerAction::none()
+                } else {
+                    ParsedHotCornerAction {
+                        kind: HotCornerActionKind::Run,
+                        program_path: clean.to_string(),
+                        param: obj_param,
+                        ..ParsedHotCornerAction::none()
+                    }
+                };
+            }
+            "shell" => {
+                let raw_c = obj
+                    .get("shellCommand")
+                    .or_else(|| obj.get("command"))
+                    .or_else(|| obj.get("value"))
+                    .or_else(|| obj.get("action"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let clean = raw_c
+                    .strip_prefix("shell:")
+                    .or_else(|| raw_c.strip_prefix("SHELL:"))
+                    .unwrap_or(raw_c)
+                    .trim();
+                return if clean.is_empty() {
+                    ParsedHotCornerAction::none()
+                } else {
+                    ParsedHotCornerAction {
+                        kind: HotCornerActionKind::Shell,
+                        shell_cmd: clean.to_string(),
+                        ..ParsedHotCornerAction::none()
+                    }
+                };
+            }
+            "lua" => {
+                let raw_l = obj
+                    .get("luaScript")
+                    .or_else(|| obj.get("script"))
+                    .or_else(|| obj.get("value"))
+                    .or_else(|| obj.get("action"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let clean = raw_l
+                    .strip_prefix("lua:")
+                    .or_else(|| raw_l.strip_prefix("LUA:"))
+                    .unwrap_or(raw_l)
+                    .trim();
+                return if clean.is_empty() {
+                    ParsedHotCornerAction::none()
+                } else {
+                    ParsedHotCornerAction {
+                        kind: HotCornerActionKind::Lua,
+                        lua_script: clean.to_string(),
+                        ..ParsedHotCornerAction::none()
+                    }
+                };
+            }
+            _ => {
+                if let Some(idx) = obj.get("commandIndex").and_then(Value::as_i64) {
+                    if (0..=MAX_BUILTIN_COMMAND_ID).contains(&idx) {
+                        return ParsedHotCornerAction {
+                            kind: HotCornerActionKind::Builtin,
+                            builtin_idx: idx,
+                            param: obj_param,
+                            ..ParsedHotCornerAction::none()
+                        };
+                    }
+                }
+                if let Some(raw_cmd) = obj
+                    .get("action")
+                    .or_else(|| obj.get("command"))
+                    .or_else(|| obj.get("value"))
+                    .and_then(Value::as_str)
+                {
+                    return parse_hotcorner_raw_string(raw_cmd, &obj_param);
+                }
+            }
+        }
+    }
+    ParsedHotCornerAction::none()
+}
+
+/// 格式化触发角显示标签（用于显示器四角胶囊与当前状态提示）
+fn format_hotcorner_action_label(
+    domains: &std::collections::HashMap<String, Value>,
+    parsed: &ParsedHotCornerAction,
+) -> String {
+    match parsed.kind {
+        HotCornerActionKind::None => i18n::tr_zh_str("未配置"),
+        HotCornerActionKind::Builtin => {
+            let base = builtin_command_label(parsed.builtin_idx);
+            let resolved = resolve_builtin_param_display(domains, parsed.builtin_idx, &parsed.param);
+            if resolved.is_empty() {
+                base
+            } else {
+                format!("{base} · {resolved}")
+            }
+        }
+        HotCornerActionKind::Hotkey => {
+            i18n::tr_zh_fmt_str("快捷键 · {{ks}}", &[("ks", parsed.hotkey.as_str())])
+        }
+        HotCornerActionKind::Run => {
+            let short = parsed
+                .program_path
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(parsed.program_path.as_str())
+                .trim();
+            fmt_bilingual("启动 · {{app}}", "Run · {{app}}", &[("app", short)])
+        }
+        HotCornerActionKind::Shell => {
+            let first = parsed
+                .shell_cmd
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            let short: String = first.chars().take(24).collect();
+            fmt_bilingual("终端 · {{cmd}}", "Shell · {{cmd}}", &[("cmd", short.as_str())])
+        }
+        HotCornerActionKind::Lua => {
+            let first = parsed
+                .lua_script
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("Lua");
+            let short: String = first.chars().take(24).collect();
+            fmt_bilingual("Lua · {{code}}", "Lua · {{code}}", &[("code", short.as_str())])
+        }
+    }
 }
 
 /// 确保目标手势编码对应的 triggerState 在提交 Profile 时已开启（不再处于 disabled）
@@ -1523,6 +2100,26 @@ fn sync_input_from_backend(
     key: &str,
     backend_val: &str,
     input: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    window: &mut Window,
+    cx: &mut Context<SettingsAppView>,
+) {
+    let prev = map.get(key).map(String::as_str).unwrap_or("");
+    if prev != backend_val {
+        let cur = input.read(cx).value().to_string();
+        if cur == prev || (prev.is_empty() && cur.is_empty()) {
+            let owned = backend_val.to_string();
+            input.update(cx, |s, cx| s.set_value(owned, window, cx));
+        }
+        map.insert(key.to_string(), backend_val.to_string());
+    }
+}
+
+/// 同步一次后端多行文本值到非受控 Textarea（仅当后端值变化且用户尚未手改时回刷）
+fn sync_textarea_from_backend(
+    map: &mut std::collections::HashMap<String, String>,
+    key: &str,
+    backend_val: &str,
+    input: &gpui_kit::Entity<gpui_kit::component::input::TextareaState>,
     window: &mut Window,
     cx: &mut Context<SettingsAppView>,
 ) {
@@ -1863,6 +2460,177 @@ impl SettingsAppView {
                     });
                     self.append_entry_to_workspace(ws_id, entry, i18n::tr_zh_fmt_str("已添加文件夹「{{app_name}}」到工作区", &[("app_name", &format!("{}", app_name))]), cx);
                 }
+            } else if tag == "gst_export_profile" {
+                let cancelled = val
+                    .get("cancelled")
+                    .or_else(|| val.get("canceled"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !cancelled {
+                    let ok = val
+                        .get("success")
+                        .or_else(|| val.get("ok"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let err_raw = val
+                        .get("error")
+                        .or_else(|| val.get("errorMessage"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !ok || !err_raw.is_empty() {
+                        self.toast_text = Some((friendly_backend_error(err_raw), true));
+                    } else {
+                        let out_path = val
+                            .get("path")
+                            .or_else(|| val.get("filePath"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        let count = val
+                            .get("exportedCount")
+                            .or_else(|| val.get("ruleCount"))
+                            .or_else(|| val.get("count"))
+                            .and_then(Value::as_u64);
+                        let msg = match (count, out_path.is_empty()) {
+                            (Some(n), false) => {
+                                let ns = n.to_string();
+                                fmt_bilingual(
+                                    "已导出手势配置包（{{count}} 条规则）：{{path}}",
+                                    "Exported gesture pack ({{count}} rules): {{path}}",
+                                    &[("count", ns.as_str()), ("path", out_path)],
+                                )
+                            }
+                            (Some(n), true) => {
+                                let ns = n.to_string();
+                                fmt_bilingual(
+                                    "已导出手势配置包（共 {{count}} 条规则）",
+                                    "Exported gesture pack ({{count}} rules)",
+                                    &[("count", ns.as_str())],
+                                )
+                            }
+                            (None, false) => fmt_bilingual(
+                                "已导出手势配置包：{{path}}",
+                                "Exported gesture pack: {{path}}",
+                                &[("path", out_path)],
+                            ),
+                            (None, true) => i18n::t_or_str(
+                                "",
+                                "已导出手势配置包 (.t3kgesture.json)",
+                                "Exported gesture pack (.t3kgesture.json)",
+                            ),
+                        };
+                        self.toast_text = Some((msg, false));
+                    }
+                }
+            } else if tag == "gst_import_profile" {
+                let cancelled = val
+                    .get("cancelled")
+                    .or_else(|| val.get("canceled"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !cancelled {
+                    let ok = val
+                        .get("success")
+                        .or_else(|| val.get("ok"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let err_raw = val
+                        .get("error")
+                        .or_else(|| val.get("errorMessage"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !ok || !err_raw.is_empty() {
+                        self.toast_text = Some((friendly_backend_error(err_raw), true));
+                    } else {
+                        let imported = val
+                            .get("importedMappings")
+                            .or_else(|| val.get("importedProfiles"))
+                            .or_else(|| val.get("importedCount"))
+                            .or_else(|| val.get("addedCount"))
+                            .or_else(|| val.get("mergedCount"))
+                            .or_else(|| val.get("ruleCount"))
+                            .or_else(|| val.get("count"))
+                            .and_then(Value::as_u64);
+                        let msg = if let Some(n) = imported {
+                            let ns = n.to_string();
+                            fmt_bilingual(
+                                "手势包导入成功：已合并 {{count}} 条手势规则",
+                                "Gesture pack imported: merged {{count}} rules",
+                                &[("count", ns.as_str())],
+                            )
+                        } else {
+                            i18n::t_or_str(
+                                "",
+                                "手势配置包导入成功，规则列表已自动刷新",
+                                "Gesture pack imported; rule list refreshed",
+                            )
+                        };
+                        self.toast_text = Some((msg, false));
+                        self.fetch_domain_for_page("gesture", cx);
+                    }
+                }
+            } else if tag == "gst_sandbox_recognize" {
+                let resp_code = val
+                    .get("code")
+                    .or_else(|| val.get("gestureCode"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let current_matches = self
+                    .gesture_sandbox
+                    .result
+                    .as_ref()
+                    .map(|r| resp_code.is_empty() || r.code.eq_ignore_ascii_case(resp_code))
+                    .unwrap_or(false);
+                if current_matches {
+                    let matched = val
+                        .get("matched")
+                        .or_else(|| val.get("found"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let prof = val
+                        .get("profileName")
+                        .or_else(|| val.get("profileId"))
+                        .or_else(|| val.get("profile"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(String::from)
+                        .unwrap_or_else(|| self.gesture_sandbox.profile_name.clone());
+                    let (aname, adet) = if let Some(act_obj) = val.get("action").filter(|v| v.is_object()) {
+                        let (n, b, d) = format_gesture_action_summary(act_obj, &self.domains);
+                        (n, if d.is_empty() { b } else { d })
+                    } else {
+                        let n = val
+                            .get("actionName")
+                            .or_else(|| val.get("name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let d = val
+                            .get("actionDetail")
+                            .or_else(|| val.get("detail"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        (n, d)
+                    };
+                    if let Some(res) = self.gesture_sandbox.result.as_mut() {
+                        res.matched = matched;
+                        if matched {
+                            if !aname.is_empty() {
+                                res.action_name = aname;
+                            }
+                            res.action_detail = adet;
+                        } else {
+                            res.action_name.clear();
+                            res.action_detail.clear();
+                        }
+                        res.profile_name = prof;
+                        res.backend_verified = true;
+                    }
+                }
             }
         }
 
@@ -1895,11 +2663,22 @@ impl SettingsAppView {
                     window,
                     cx,
                 );
+                let title_inp = self.get_or_create_input(
+                    "gst-scope-wintitle",
+                    &i18n::t_or_str(
+                        "",
+                        "窗口标题匹配（可选，如 *YouTube* / *Figma*）",
+                        "Window title match (optional, e.g. *YouTube* / *Figma*)",
+                    ),
+                    window,
+                    cx,
+                );
                 let v_proc = norm.clone();
                 proc_inp.update(cx, |s, cx| s.set_value(v_proc, window, cx));
                 let v_name = friendly.clone();
                 name_inp.update(cx, |s, cx| s.set_value(v_name, window, cx));
                 cls_inp.update(cx, |s, cx| s.set_value("", window, cx));
+                title_inp.update(cx, |s, cx| s.set_value("", window, cx));
                 self.toast_text = Some((i18n::tr_zh_fmt_str("已锁定目标应用：{{friendly}} ({{norm}})，点击「保存并切换」生效", &[("friendly", &format!("{}", friendly)), ("norm", &format!("{}", norm))]), false));
             }
         }
@@ -5862,6 +6641,18 @@ impl SettingsAppView {
             window,
             cx,
         );
+        let gst_send_text_area = self.get_or_create_textarea(
+            "gst-edit-send-text",
+            &i18n::t_or_str(
+                "",
+                "输入要直接键入的文本内容（模拟按键逐字输出，不占用也不覆盖剪贴板）",
+                "Enter text to type directly (sends Unicode keystrokes without altering clipboard)",
+            ),
+            3,
+            8,
+            window,
+            cx,
+        );
         let cur_lua_perms = extract_lua_permissions(self.ui_values.get("gst_edit_lua_perms"));
 
         let is_screen_recording = self
@@ -5959,6 +6750,13 @@ impl SettingsAppView {
         let cur_code_preview = gst_code_inp.read(cx).value().to_string();
         let (prev_pfx, prev_track) = format_gesture_code_pretty(&cur_code_preview);
         let (cur_edge, cur_btn, cur_mods, cur_bare) = parse_gesture_code_parts(&cur_code_preview);
+        let is_rocker_code = is_rocker_gesture_code(&cur_code_preview);
+        let rocker_globally_enabled = self
+            .domains
+            .get("gesture")
+            .and_then(|v| v.get("enableRockerGestures"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let (exact_conflict, prefix_conflicts) = detect_gesture_conflicts(
             &cur_code_preview,
             &mappings,
@@ -5967,7 +6765,10 @@ impl SettingsAppView {
         );
         let adv_opts_open = *self.ui_flags.get("gst_ed_adv_open").unwrap_or(&false);
         let active_adv_count = usize::from(self.gesture_edit_instant) + usize::from(self.gesture_edit_silent);
-        let track_segs: Vec<String> = if matches!(cur_bare.as_str(), "" | "WHEELUP" | "WHEELDOWN" | "CLICK") {
+        let track_segs: Vec<String> = if matches!(
+            cur_bare.as_str(),
+            "" | "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK"
+        ) {
             Vec::new()
         } else {
             cur_bare
@@ -6001,6 +6802,7 @@ impl SettingsAppView {
         let code_in_3 = gst_code_inp.clone();
         let code_in_pop = gst_code_inp.clone();
         let code_in_preset = gst_code_inp.clone();
+        let code_in_rocker = gst_code_inp.clone();
         let code_in_save = gst_code_inp.clone();
         let name_in_save = gst_name_inp.clone();
         let desc_in_save = gst_desc_inp.clone();
@@ -6018,6 +6820,7 @@ impl SettingsAppView {
         let scmd_in_save = gst_scmd_area.clone();
         let name_in_tpl = gst_name_inp.clone();
         let lua_in_save = gst_lua_area.clone();
+        let send_text_in_save = gst_send_text_area.clone();
         let cur_atype = self.gesture_edit_action_type;
         let is_edit = self.gesture_editing_idx.is_some();
 
@@ -6048,7 +6851,9 @@ impl SettingsAppView {
             ("WheelDown", i18n::tr_zh_str("滚轮下")),
             ("Click", i18n::tr_zh_str("单击")),
         ];
-        let trigger_presets: [(&'static str, String); 6] = [
+        let trigger_presets: [(&'static str, String); 8] = [
+            ("RButton+LClick", i18n::t_or_str("", "右键+点左键", "R-Hold + L-Click")),
+            ("LButton+RClick", i18n::t_or_str("", "左键+点右键", "L-Hold + R-Click")),
             ("TopEdge+WheelUp", i18n::tr_zh_str("上边缘滚轮上")),
             ("TopEdge+WheelDown", i18n::tr_zh_str("上边缘滚轮下")),
             ("LeftEdge+WheelUp", i18n::tr_zh_str("左边缘滚轮上")),
@@ -6056,14 +6861,19 @@ impl SettingsAppView {
             ("TopEdge+Middle+Click", i18n::tr_zh_str("上边缘中键单击")),
             ("Middle+Click", i18n::tr_zh_str("中键单击")),
         ];
+        let rocker_presets: [(&'static str, String); 2] = [
+            ("RButton+LClick", i18n::t_or_str("", "右键+点左键", "R-Hold + L-Click")),
+            ("LButton+RClick", i18n::t_or_str("", "左键+点右键", "L-Hold + R-Click")),
+        ];
         let active_builtin_count = Self::active_builtin_command_count();
         let builtin_card_sub = i18n::tr_zh_fmt_str(
             "截图/锁屏等 {{count}} 项",
             &[("count", &active_builtin_count.to_string())],
         );
-        let action_cards: [(i64, &'static str, String, String); 6] = [
+        let action_cards: [(i64, &'static str, String, String); 7] = [
             (2, "sparkles", i18n::tr_zh_str("内置功能"), builtin_card_sub),
             (0, "keyboard", i18n::tr_zh_str("模拟快捷键"), i18n::tr_zh_str("发送按键或组合键")),
+            (6, "type", i18n::t_or_str("", "键入文本", "Type Text"), i18n::t_or_str("", "直接输入文本，不占剪贴板", "Type text directly without clipboard")),
             (3, "app-window", i18n::tr_zh_str("启动应用"), i18n::tr_zh_str("打开或切换软件")),
             (4, "terminal", i18n::tr_zh_str("终端命令"), "PowerShell / CMD".to_string()),
             (1, "code", i18n::tr_zh_str("Lua 脚本"), i18n::tr_zh_str("自定义本地自动化")),
@@ -6363,6 +7173,111 @@ impl SettingsAppView {
                                                                 cx.notify();
                                                             })),
                                                         ),
+                                                )
+                                                // 双键摇杆手势一键胶囊快捷区
+                                                .child(
+                                                    h_dir()
+                                                        .gap(px(6.0))
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_muted)
+                                                                .child(i18n::t_or_str(
+                                                                    "",
+                                                                    "双键摇杆：",
+                                                                    "Rocker:",
+                                                                )),
+                                                        )
+                                                        .children(rocker_presets.iter().enumerate().map(|(ri, (rcode, rlbl))| {
+                                                            let active = cur_code_preview.trim().eq_ignore_ascii_case(rcode);
+                                                            let cin = code_in_rocker.clone();
+                                                            let rc_val = (*rcode).to_string();
+                                                            h_dir()
+                                                                .id(SharedString::from(format!("gst-rocker-pill-{ri}")))
+                                                                .px(px(9.0))
+                                                                .h(px(26.0))
+                                                                .rounded(px(99.0))
+                                                                .gap(px(5.0))
+                                                                .items_center()
+                                                                .cursor_pointer()
+                                                                .border_1()
+                                                                .when(active, |el| {
+                                                                    el.bg(pal.accent_soft)
+                                                                        .border_color(pal.accent_border)
+                                                                })
+                                                                .when(!active, |el| {
+                                                                    el.bg(pal.surface_elevated)
+                                                                        .border_color(pal.border_hairline)
+                                                                        .hover(move |s| {
+                                                                            s.bg(pal.wash).border_color(pal.border_subtle)
+                                                                        })
+                                                                })
+                                                                .on_click(cx.listener(move |_, _, window, cx| {
+                                                                    cin.update(cx, |s, cx| {
+                                                                        s.set_value(rc_val.clone(), window, cx)
+                                                                    });
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(
+                                                                    lucide_svg("mouse-pointer-click", 12.0)
+                                                                        .text_color(if active {
+                                                                            pal.accent_text
+                                                                        } else {
+                                                                            pal.text_muted
+                                                                        }),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .text_color(if active {
+                                                                            pal.accent_text
+                                                                        } else {
+                                                                            pal.text_secondary
+                                                                        })
+                                                                        .child(rlbl.clone()),
+                                                                )
+                                                        }))
+                                                        .when(is_rocker_code && !rocker_globally_enabled, |r| {
+                                                            r.child(
+                                                                std_button(
+                                                                    "gst-ed-enable-rocker",
+                                                                    i18n::t_or_str(
+                                                                        "",
+                                                                        "开启摇杆总开关",
+                                                                        "Enable Rocker Gestures",
+                                                                    ),
+                                                                    BTN_H_COMPACT,
+                                                                )
+                                                                .ghost()
+                                                                .icon(t3k_btn_icon("check"))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    let dom = this
+                                                                        .domains
+                                                                        .entry("gesture".into())
+                                                                        .or_insert_with(|| json!({}));
+                                                                    write_dotted_value(
+                                                                        dom,
+                                                                        "enableRockerGestures",
+                                                                        json!(true),
+                                                                    );
+                                                                    this.invoke_host_action_and_refresh(
+                                                                        "gesture.updateSettings",
+                                                                        json!({ "enableRockerGestures": true }),
+                                                                        i18n::t_or_str(
+                                                                            "",
+                                                                            "已开启双键摇杆手势支持",
+                                                                            "Enabled rocker gestures",
+                                                                        ),
+                                                                        "gesture",
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                            )
+                                                        }),
                                                 ),
                                         ),
                                 )
@@ -6580,108 +7495,118 @@ impl SettingsAppView {
                                             v_flex()
                                                 .w_full()
                                                 .gap(px(8.0))
-                                                .children(action_cards.chunks(if is_narrow { 2 } else { 3 }).map(|row| {
-                                                    h_dir().w_full().gap(px(8.0)).children(row.iter().map(|(tid, icon_name, title, sub)| {
-                                                        let active = cur_atype == *tid;
-                                                        let next_t = *tid;
-                                                        v_flex()
-                                                            .id(SharedString::from(format!("gst-at-{tid}")))
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .px(px(10.0))
-                                                            .py(px(9.0))
-                                                            .gap(px(4.0))
-                                                            .rounded(px(10.0))
-                                                            .cursor_pointer()
-                                                            .border_1()
-                                                            .border_color(if active {
-                                                                pal.accent_border
-                                                            } else {
-                                                                pal.border_hairline
-                                                            })
-                                                            .bg(if active {
-                                                                pal.accent_soft
-                                                            } else {
-                                                                pal.surface_bg
-                                                            })
-                                                            .hover(move |s| {
-                                                                if active {
-                                                                    s
-                                                                } else {
-                                                                    s.bg(pal.wash).border_color(pal.border_subtle)
-                                                                }
-                                                            })
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.gesture_edit_action_type = next_t;
-                                                                cx.notify();
-                                                            }))
-                                                            .child(
-                                                                h_dir()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap(px(6.0))
+                                                .children(
+                                                    action_cards
+                                                        .chunks(if is_narrow { 2 } else { 4 })
+                                                        .map(|row| {
+                                                            let pad = (if is_narrow { 2usize } else { 4usize })
+                                                                .saturating_sub(row.len());
+                                                        h_dir()
+                                                            .w_full()
+                                                            .gap(px(8.0))
+                                                            .children(row.iter().map(|(tid, icon_name, title, sub)| {
+                                                                let active = cur_atype == *tid;
+                                                                let next_t = *tid;
+                                                                v_flex()
+                                                                    .id(SharedString::from(format!("gst-at-{tid}")))
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .px(px(10.0))
+                                                                    .py(px(9.0))
+                                                                    .gap(px(4.0))
+                                                                    .rounded(px(10.0))
+                                                                    .cursor_pointer()
+                                                                    .border_1()
+                                                                    .border_color(if active {
+                                                                        pal.accent_border
+                                                                    } else {
+                                                                        pal.border_hairline
+                                                                    })
+                                                                    .bg(if active {
+                                                                        pal.accent_soft
+                                                                    } else {
+                                                                        pal.surface_bg
+                                                                    })
+                                                                    .hover(move |s| {
+                                                                        if active {
+                                                                            s
+                                                                        } else {
+                                                                            s.bg(pal.wash).border_color(pal.border_subtle)
+                                                                        }
+                                                                    })
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.gesture_edit_action_type = next_t;
+                                                                        cx.notify();
+                                                                    }))
+                                                                    .child(
+                                                                        h_dir()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap(px(6.0))
+                                                                            .child(
+                                                                                div()
+                                                                                    .size(px(26.0))
+                                                                                    .rounded(px(7.0))
+                                                                                    .bg(if active {
+                                                                                        pal.accent
+                                                                                    } else {
+                                                                                        pal.wash
+                                                                                    })
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .justify_center()
+                                                                                    .child(
+                                                                                        lucide_svg(icon_name, 14.0).text_color(
+                                                                                            if active {
+                                                                                                pal.on_accent
+                                                                                            } else {
+                                                                                                pal.text_secondary
+                                                                                            },
+                                                                                        ),
+                                                                                    ),
+                                                                            )
+                                                                            .when(active, |r| {
+                                                                                r.child(
+                                                                                    div()
+                                                                                        .size(px(16.0))
+                                                                                        .rounded_full()
+                                                                                        .bg(pal.accent)
+                                                                                        .flex()
+                                                                                        .items_center()
+                                                                                        .justify_center()
+                                                                                        .child(
+                                                                                            lucide_svg("check", 10.5)
+                                                                                                .text_color(pal.on_accent),
+                                                                                        ),
+                                                                                )
+                                                                            }),
+                                                                    )
                                                                     .child(
                                                                         div()
-                                                                            .size(px(26.0))
-                                                                            .rounded(px(7.0))
-                                                                            .bg(if active {
-                                                                                pal.accent
+                                                                            .text_size(px(crate::typography::TYPE_BODY))
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .text_color(if active {
+                                                                                pal.accent_text
                                                                             } else {
-                                                                                pal.wash
+                                                                                pal.text_primary
                                                                             })
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .justify_center()
-                                                                            .child(
-                                                                                lucide_svg(icon_name, 14.0).text_color(
-                                                                                    if active {
-                                                                                        pal.on_accent
-                                                                                    } else {
-                                                                                        pal.text_secondary
-                                                                                    },
-                                                                                ),
-                                                                            ),
+                                                                            .truncate()
+                                                                            .child(title.clone()),
                                                                     )
-                                                                    .when(active, |r| {
-                                                                        r.child(
-                                                                            div()
-                                                                                .size(px(16.0))
-                                                                                .rounded_full()
-                                                                                .bg(pal.accent)
-                                                                                .flex()
-                                                                                .items_center()
-                                                                                .justify_center()
-                                                                                .child(
-                                                                                    lucide_svg("check", 10.5)
-                                                                                        .text_color(pal.on_accent),
-                                                                                ),
-                                                                        )
-                                                                    }),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(crate::typography::TYPE_BODY))
-                                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                                    .text_color(if active {
-                                                                        pal.accent_text
-                                                                    } else {
-                                                                        pal.text_primary
-                                                                    })
-                                                                    .truncate()
-                                                                    .child(title.clone()),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                                                    .font_weight(FontWeight::MEDIUM)
-                                                                    .text_color(pal.text_muted)
-                                                                    .truncate()
-                                                                    .child(sub.clone()),
-                                                            )
-                                                    }))
-                                                })),
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                            .text_color(pal.text_muted)
+                                                                            .truncate()
+                                                                            .child(sub.clone()),
+                                                                    )
+                                                            }))
+                                                            .children((0..pad).map(|_| div().flex_1().min_w_0()))
+                                                        }),
+                                                )
                                         )
-                                        // 6 类动作完整参数区
+                                        // 7 类动作完整参数区
                                         .child(match cur_atype {
                                             0 => {
                                                 let quick_ks: &[&'static str] = &[
@@ -7049,6 +7974,22 @@ impl SettingsAppView {
                                                                 .child(i18n::tr_zh_str("在当前应用配置下触发此手势时静默忽略，彻底屏蔽全局默认同名手势且不误弹右键菜单")),
                                                         ),
                                                 )
+                                                .into_any_element(),
+                                            6 => v_flex()
+                                                .w_full()
+                                                .gap(px(7.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_muted)
+                                                        .child(i18n::t_or_str(
+                                                            "",
+                                                            "直接通过系统按键事件输出以下文本（支持中英文与多行，绝不占用或污染剪贴板）",
+                                                            "Types the text directly via Unicode input events (supports multiline text without touching clipboard)",
+                                                        )),
+                                                )
+                                                .child(Textarea::new(&gst_send_text_area))
                                                 .into_any_element(),
                                             _ => {
                                                 let perm_cnt_s = cur_lua_perms.len().to_string();
@@ -7526,6 +8467,44 @@ impl SettingsAppView {
                                                             "description": desc,
                                                         })
                                                     }
+                                                    6 => {
+                                                        let txt = send_text_in_save.read(cx).value().to_string();
+                                                        if txt.is_empty() {
+                                                            this.toast_text = Some((
+                                                                i18n::t_or_str(
+                                                                    "",
+                                                                    "请输入要直接键入的文本内容",
+                                                                    "Please enter the text to type",
+                                                                ),
+                                                                true,
+                                                            ));
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        let nm = if raw_name.is_empty() {
+                                                            let first: String = txt
+                                                                .lines()
+                                                                .map(str::trim)
+                                                                .find(|l| !l.is_empty())
+                                                                .unwrap_or("")
+                                                                .chars()
+                                                                .take(20)
+                                                                .collect();
+                                                            if first.is_empty() {
+                                                                i18n::t_or_str("", "键入文本", "Type Text")
+                                                            } else {
+                                                                first
+                                                            }
+                                                        } else {
+                                                            raw_name
+                                                        };
+                                                        json!({
+                                                            "type": 6,
+                                                            "name": nm,
+                                                            "description": desc,
+                                                            "text": txt,
+                                                        })
+                                                    }
                                                     _ => {
                                                         let scmd = scmd_in_save.read(cx).value().trim().to_string();
                                                         let stype = this
@@ -7680,10 +8659,39 @@ impl SettingsAppView {
             window,
             cx,
         );
+        let _ = self.get_or_create_textarea(
+            "gst-edit-send-text",
+            &i18n::t_or_str(
+                "",
+                "输入要直接键入的文本内容（模拟按键逐字输出，不占用也不覆盖剪贴板）",
+                "Enter text to type directly (sends Unicode keystrokes without altering clipboard)",
+            ),
+            3,
+            8,
+            window,
+            cx,
+        );
     }
 
     /// 打开「新建手势」居中弹窗并清空全部编辑器草稿字段
     fn open_new_gesture_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_gesture_editor_with_code(None, "", window, cx);
+    }
+
+    /// 打开「新建手势」居中弹窗，支持从试画沙盒直接指定目标配置集与预填轨迹编码
+    fn open_new_gesture_editor_with_code(
+        &mut self,
+        target_profile: Option<String>,
+        preset_code: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prof) = target_profile {
+            let trimmed = prof.trim();
+            if !trimmed.is_empty() {
+                self.gesture_active_profile_name = trimmed.to_string();
+            }
+        }
         self.ensure_gesture_editor_inputs(window, cx);
         let inputs_clear = [
             "gst-edit-code",
@@ -7698,11 +8706,18 @@ impl SettingsAppView {
             "gst-edit-shell-workdir",
             "gst-edit-shell-cmd-area",
             "gst-edit-lua-area",
+            "gst-edit-send-text",
             "gst-bcmd-search",
         ];
         for key in inputs_clear {
             if let Some(inp) = self.text_inputs.get(key).cloned() {
                 inp.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+        }
+        if !preset_code.trim().is_empty() {
+            if let Some(code_inp) = self.text_inputs.get("gst-edit-code").cloned() {
+                let code_owned = preset_code.trim().to_string();
+                code_inp.update(cx, |s, cx| s.set_value(code_owned, window, cx));
             }
         }
         if let Some(bcmd) = self.text_inputs.get("gst-edit-builtin-cmd").cloned() {
@@ -7733,6 +8748,95 @@ impl SettingsAppView {
             );
         }
         cx.notify();
+    }
+
+    /// 导出指定手势配置集（.t3kgesture.json）
+    fn trigger_gesture_export_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            self.toast_text = Some((
+                i18n::t_or_str(
+                    "",
+                    "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以导出手势配置包",
+                    "Standalone preview mode. Open via Tools3000.exe to export gesture packs.",
+                ),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        let dirty = self.async_dirty.clone();
+        call_rpc(
+            "settings",
+            "gesture.exportProfile",
+            json!({ "profileId": profile_id }),
+            move |v| {
+                push_control_async("gst_export_profile", v, &dirty);
+            },
+        );
+        self.notify_async_dirty();
+    }
+
+    /// 导入手势配置包（.t3kgesture.json，合并模式并自动刷新列表）
+    fn trigger_gesture_import_profile(&mut self, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            self.toast_text = Some((
+                i18n::t_or_str(
+                    "",
+                    "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以导入手势配置包",
+                    "Standalone preview mode. Open via Tools3000.exe to import gesture packs.",
+                ),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        let dirty = self.async_dirty.clone();
+        call_rpc(
+            "settings",
+            "gesture.importProfile",
+            json!({ "mode": "merge" }),
+            move |v| {
+                push_control_async("gst_import_profile", v, &dirty);
+            },
+        );
+        self.notify_async_dirty();
+    }
+
+    /// 按需启动轻量 1 秒倒计时刷新器（仅定时暂停态活跃，恢复或离页即停，零常驻空转）
+    fn ensure_gesture_pause_countdown_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.gesture_pause_ticker_seq > 0 {
+            return;
+        }
+        self.gesture_pause_ticker_seq = 1;
+        cx.spawn(async move |weak, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let keep_going = weak
+                .update(cx, |this, cx| {
+                    if this.active_page != "gesture" {
+                        this.gesture_pause_ticker_seq = 0;
+                        return false;
+                    }
+                    let (_, rem_secs, _) = resolve_gesture_pause_status(
+                        this.domains.get("gesture"),
+                        this.gesture_state_synced_ms,
+                        now_epoch_ms(),
+                    );
+                    cx.notify();
+                    if rem_secs == 0 {
+                        this.gesture_pause_ticker_seq = 0;
+                        if is_ipc_connected() {
+                            this.fetch_rpc_into("gesture", "gesture.getState", json!({}), cx);
+                        }
+                        return false;
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if !keep_going {
+                break;
+            }
+        })
+        .detach();
     }
 
     /// 打开「编辑手势」居中弹窗并无损回填 5 类动作全部字段（供行尾编辑按钮与整行双击复用）
@@ -7784,7 +8888,7 @@ impl SettingsAppView {
             .and_then(Value::as_i64)
             .map(|n| n.to_string())
             .unwrap_or_else(|| "10".to_string());
-        let pairs: [(&str, String); 13] = [
+        let pairs: [(&str, String); 14] = [
             ("gst-edit-code", code_edit),
             ("gst-edit-name", str_field("name")),
             ("gst-edit-desc", str_field("description")),
@@ -7798,6 +8902,7 @@ impl SettingsAppView {
             ("gst-edit-shell-workdir", str_field("shellWorkingDir")),
             ("gst-edit-shell-cmd-area", str_field("shellCommand")),
             ("gst-edit-lua-area", str_field("luaScript")),
+            ("gst-edit-send-text", str_field("text")),
         ];
         for (k, val) in pairs {
             if let Some(inp) = self.text_inputs.get(k).cloned() {
@@ -7990,6 +9095,16 @@ impl SettingsAppView {
             window,
             cx,
         );
+        let gst_scope_title_inp = self.get_or_create_input(
+            "gst-scope-wintitle",
+            &i18n::t_or_str(
+                "",
+                "窗口标题匹配（可选，如 *YouTube* / *Figma*）",
+                "Window title match (optional, e.g. *YouTube* / *Figma*)",
+            ),
+            window,
+            cx,
+        );
         let gst_scope_name_inp = self.get_or_create_input(
             "gst-scope-name",
             &i18n::tr_zh_str("显示名称（如 Google Chrome，可选）"),
@@ -8003,10 +9118,12 @@ impl SettingsAppView {
         }
 
         let gdom = self.domains.get("gesture");
-        let paused = gdom
-            .and_then(|v| v.get("paused"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let (paused, pause_rem_secs, ignore_next_active) =
+            resolve_gesture_pause_status(gdom, self.gesture_state_synced_ms, now_epoch_ms());
+        if pause_rem_secs > 0 {
+            self.ensure_gesture_pause_countdown_ticker(cx);
+        }
+        let pause_menu_open = *self.ui_flags.get("gst_pause_menu_open").unwrap_or(&false);
 
         // 统计任意 Profile 下的规则条数
         let profile_count_of = |profiles: &[Value], pname: &str| -> Option<usize> {
@@ -8051,22 +9168,46 @@ impl SettingsAppView {
             if let Some((_, ref r)) = selected_rule_pair {
                 let proc_n = r.get("processName").and_then(Value::as_str).unwrap_or("");
                 let win_cls = r.get("windowClass").and_then(Value::as_str).unwrap_or("");
+                let win_title = r
+                    .get("windowTitle")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
                 let rname = r
                     .get("name")
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(if !proc_n.is_empty() { proc_n } else { win_cls });
+                    .unwrap_or(if !proc_n.is_empty() {
+                        proc_n
+                    } else if !win_title.is_empty() {
+                        win_title
+                    } else {
+                        win_cls
+                    });
                 let eff = r.get("effect").and_then(Value::as_i64).unwrap_or(1);
                 let mmode = parse_scope_match_mode(r.get("matchMode"));
                 let prof_ref = r.get("profileName").and_then(Value::as_str).unwrap_or("");
-                let base_sub = if !proc_n.is_empty() && !win_cls.is_empty() {
-                    i18n::tr_zh_fmt_str("{{proc_n}} · 窗口类 {{win_cls}}", &[("proc_n", &format!("{}", proc_n)), ("win_cls", &format!("{}", win_cls))])
-                } else if !proc_n.is_empty() {
-                    proc_n.to_string()
-                } else if !win_cls.is_empty() {
-                    i18n::tr_zh_fmt_str("窗口类 {{win_cls}}", &[("win_cls", &format!("{}", win_cls))])
-                } else {
+                let mut sub_parts: Vec<String> = Vec::new();
+                if !proc_n.is_empty() {
+                    sub_parts.push(proc_n.to_string());
+                }
+                if !win_title.is_empty() {
+                    sub_parts.push(fmt_bilingual(
+                        "标题 {{title}}",
+                        "Title {{title}}",
+                        &[("title", win_title)],
+                    ));
+                }
+                if !win_cls.is_empty() {
+                    sub_parts.push(i18n::tr_zh_fmt_str(
+                        "窗口类 {{win_cls}}",
+                        &[("win_cls", &format!("{}", win_cls))],
+                    ));
+                }
+                let base_sub = if sub_parts.is_empty() {
                     i18n::tr_zh_str("应用专属作用域规则")
+                } else {
+                    sub_parts.join(" · ")
                 };
                 let sub = match mmode {
                     2 => format!("{} · {}", base_sub, i18n::t_or_str("", "正则 (Regex)", "Regex")),
@@ -8309,13 +9450,20 @@ impl SettingsAppView {
 
         let proc_in_open_dnd = gst_scope_proc_inp.clone();
         let cls_in_open_dnd = gst_scope_cls_inp.clone();
+        let title_in_open_dnd = gst_scope_title_inp.clone();
         let name_in_open_dnd = gst_scope_name_inp.clone();
         let proc_in_open_dnd2 = gst_scope_proc_inp.clone();
         let cls_in_open_dnd2 = gst_scope_cls_inp.clone();
+        let title_in_open_dnd2 = gst_scope_title_inp.clone();
         let name_in_open_dnd2 = gst_scope_name_inp.clone();
         let proc_in_open_app = gst_scope_proc_inp.clone();
         let cls_in_open_app = gst_scope_cls_inp.clone();
+        let title_in_open_app = gst_scope_title_inp.clone();
         let name_in_open_app = gst_scope_name_inp.clone();
+        let proc_in_edit_rule = gst_scope_proc_inp.clone();
+        let cls_in_edit_rule = gst_scope_cls_inp.clone();
+        let title_in_edit_rule = gst_scope_title_inp.clone();
+        let name_in_edit_rule = gst_scope_name_inp.clone();
 
         let target_sidebar_card = elevated_card(pal)
             .when(!is_narrow, |d| d.w(px(216.0)).flex_shrink_0())
@@ -8377,10 +9525,12 @@ impl SettingsAppView {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.gesture_add_scope_effect = 1;
                                         this.gesture_add_scope_open = true;
+                                        this.ui_strings.remove("gst_edit_scope_rule_id");
                                         this.ui_flags.insert("gst_scope_adv_open".into(), false);
                                         this.ui_flags.insert("gst_scope_use_regex".into(), false);
                                         proc_in_open_dnd.update(cx, |s, cx| s.set_value("", window, cx));
                                         cls_in_open_dnd.update(cx, |s, cx| s.set_value("", window, cx));
+                                        title_in_open_dnd.update(cx, |s, cx| s.set_value("", window, cx));
                                         name_in_open_dnd.update(cx, |s, cx| s.set_value("", window, cx));
                                         this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
                                         cx.notify();
@@ -8390,19 +9540,41 @@ impl SettingsAppView {
                     .children(disabled_rules.iter().map(|(orig_i, r)| {
                         let rid = r.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                         let proc_n = r.get("processName").and_then(Value::as_str).unwrap_or("").to_string();
+                        let win_title = r
+                            .get("windowTitle")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
                         let mmode = parse_scope_match_mode(r.get("matchMode"));
                         let rname = r
                             .get("name")
                             .and_then(Value::as_str)
                             .filter(|s| !s.trim().is_empty())
-                            .unwrap_or(proc_n.as_str())
+                            .unwrap_or(if !proc_n.is_empty() {
+                                proc_n.as_str()
+                            } else {
+                                win_title.as_str()
+                            })
                             .to_string();
-                        let sub_label = if proc_n.is_empty() {
-                            if mmode == 2 { Some("Regex".to_string()) } else { None }
-                        } else if mmode == 2 {
-                            Some(format!("Regex · {proc_n}"))
+                        let mut parts: Vec<String> = Vec::new();
+                        if mmode == 2 {
+                            parts.push("Regex".to_string());
+                        }
+                        if !proc_n.is_empty() {
+                            parts.push(proc_n.clone());
+                        }
+                        if !win_title.is_empty() {
+                            parts.push(fmt_bilingual(
+                                "标题 {{t}}",
+                                "Title {{t}}",
+                                &[("t", win_title.as_str())],
+                            ));
+                        }
+                        let sub_label = if parts.is_empty() {
+                            None
                         } else {
-                            Some(proc_n)
+                            Some(parts.join(" · "))
                         };
                         let tid = format!("rule:{rid}");
                         let active = selected_target == tid;
@@ -8472,10 +9644,12 @@ impl SettingsAppView {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.gesture_add_scope_effect = 1;
                                     this.gesture_add_scope_open = true;
+                                    this.ui_strings.remove("gst_edit_scope_rule_id");
                                     this.ui_flags.insert("gst_scope_adv_open".into(), false);
                                     this.ui_flags.insert("gst_scope_use_regex".into(), false);
                                     proc_in_open_dnd2.update(cx, |s, cx| s.set_value("", window, cx));
                                     cls_in_open_dnd2.update(cx, |s, cx| s.set_value("", window, cx));
+                                    title_in_open_dnd2.update(cx, |s, cx| s.set_value("", window, cx));
                                     name_in_open_dnd2.update(cx, |s, cx| s.set_value("", window, cx));
                                     this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
                                     cx.notify();
@@ -8517,10 +9691,12 @@ impl SettingsAppView {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.gesture_add_scope_effect = 2;
                                         this.gesture_add_scope_open = true;
+                                        this.ui_strings.remove("gst_edit_scope_rule_id");
                                         this.ui_flags.insert("gst_scope_adv_open".into(), false);
                                         this.ui_flags.insert("gst_scope_use_regex".into(), false);
                                         proc_in_open_app.update(cx, |s, cx| s.set_value("", window, cx));
                                         cls_in_open_app.update(cx, |s, cx| s.set_value("", window, cx));
+                                        title_in_open_app.update(cx, |s, cx| s.set_value("", window, cx));
                                         name_in_open_app.update(cx, |s, cx| s.set_value("", window, cx));
                                         this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
                                         cx.notify();
@@ -8553,20 +9729,42 @@ impl SettingsAppView {
                     .children(custom_app_rules.iter().map(|(orig_i, r)| {
                         let rid = r.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                         let proc_n = r.get("processName").and_then(Value::as_str).unwrap_or("").to_string();
+                        let win_title = r
+                            .get("windowTitle")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
                         let mmode = parse_scope_match_mode(r.get("matchMode"));
                         let prof_ref = r.get("profileName").and_then(Value::as_str).unwrap_or("").to_string();
                         let rname = r
                             .get("name")
                             .and_then(Value::as_str)
                             .filter(|s| !s.trim().is_empty())
-                            .unwrap_or(proc_n.as_str())
+                            .unwrap_or(if !proc_n.is_empty() {
+                                proc_n.as_str()
+                            } else {
+                                win_title.as_str()
+                            })
                             .to_string();
-                        let sub_label = if proc_n.is_empty() {
-                            if mmode == 2 { Some("Regex".to_string()) } else { None }
-                        } else if mmode == 2 {
-                            Some(format!("Regex · {proc_n}"))
+                        let mut parts: Vec<String> = Vec::new();
+                        if mmode == 2 {
+                            parts.push("Regex".to_string());
+                        }
+                        if !proc_n.is_empty() {
+                            parts.push(proc_n.clone());
+                        }
+                        if !win_title.is_empty() {
+                            parts.push(fmt_bilingual(
+                                "标题 {{t}}",
+                                "Title {{t}}",
+                                &[("t", win_title.as_str())],
+                            ));
+                        }
+                        let sub_label = if parts.is_empty() {
+                            None
                         } else {
-                            Some(proc_n.clone())
+                            Some(parts.join(" · "))
                         };
                         let cnt = profile_count_of(&self.gesture_profiles, &prof_ref).unwrap_or(0);
                         let tid = format!("rule:{rid}");
@@ -8706,15 +9904,20 @@ impl SettingsAppView {
                     ),
             );
 
-        // ── 构建右侧「添加应用目标」内联折叠卡（原生屏幕准星抓窗 + 常见软件预设 + 清晰运行中窗口卡片） ──
+        // ── 构建右侧「添加/编辑应用目标」内联折叠卡（原生屏幕准星抓窗 + 常见软件预设 + 窗口标题匹配 + 运行中窗口卡片） ──
         let live_proc = gst_scope_proc_inp.read(cx).value().to_string();
         let live_cls = gst_scope_cls_inp.read(cx).value().to_string();
+        let live_title = gst_scope_title_inp.read(cx).value().to_string();
+        let editing_scope_id = self.ui_strings.get("gst_edit_scope_rule_id").cloned();
+        let is_editing_scope = editing_scope_id.is_some();
         let use_regex_scope = *self.ui_flags.get("gst_scope_use_regex").unwrap_or(&false);
         let has_wildcard = !use_regex_scope
             && (live_proc.contains('*')
                 || live_proc.contains('?')
                 || live_cls.contains('*')
-                || live_cls.contains('?'));
+                || live_cls.contains('?')
+                || live_title.contains('*')
+                || live_title.contains('?'));
         let scope_adv_open =
             *self.ui_flags.get("gst_scope_adv_open").unwrap_or(&false) || !live_cls.trim().is_empty();
         let is_screen_picking = self
@@ -8724,6 +9927,7 @@ impl SettingsAppView {
             .unwrap_or(false);
         let proc_in_save = gst_scope_proc_inp.clone();
         let cls_in_save = gst_scope_cls_inp.clone();
+        let title_in_save = gst_scope_title_inp.clone();
         let name_in_save = gst_scope_name_inp.clone();
         let proc_in_pick = gst_scope_proc_inp.clone();
         let cls_in_pick = gst_scope_cls_inp.clone();
@@ -8756,7 +9960,13 @@ impl SettingsAppView {
                                                 .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
-                                                .child(if self.gesture_add_scope_effect == 1 {
+                                                .child(if is_editing_scope {
+                                                    i18n::t_or_str(
+                                                        "",
+                                                        "编辑应用作用域匹配条件",
+                                                        "Edit Application Scope Rule",
+                                                    )
+                                                } else if self.gesture_add_scope_effect == 1 {
                                                     i18n::tr_zh_str("添加免打扰应用（前台自动禁用手势）")
                                                 } else {
                                                     i18n::tr_zh_str("添加指定应用专属手势配置")
@@ -8773,6 +9983,7 @@ impl SettingsAppView {
                                     icon_button("gst-close-add-scope", "x", i18n::tr_zh_str("收起"), 24.0)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_native_screen_window_pick(cx);
+                                            this.ui_strings.remove("gst_edit_scope_rule_id");
                                             this.gesture_add_scope_open = false;
                                             cx.notify();
                                         })),
@@ -8956,6 +10167,24 @@ impl SettingsAppView {
                                         .child(Input::new(&gst_scope_name_inp).cleanable(true)),
                                 ),
                         )
+                        // 窗口标题匹配（支持通配符如 *YouTube* / *Figma* 或正则表达式）
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_secondary)
+                                        .child(i18n::t_or_str(
+                                            "",
+                                            "窗口标题匹配（可选，如 *YouTube* / *Figma*，留空匹配该软件全部标题）",
+                                            "Window Title Match (optional, e.g. *YouTube* / *Figma*, blank matches all titles)",
+                                        )),
+                                )
+                                .child(Input::new(&gst_scope_title_inp).cleanable(true)),
+                        )
                         .when(scope_adv_open, |box_col| {
                             box_col.child(
                                 v_flex()
@@ -9085,6 +10314,7 @@ impl SettingsAppView {
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             let raw_proc = proc_in_save.read(cx).value().trim().to_string();
                                             let raw_cls = cls_in_save.read(cx).value().trim().to_string();
+                                            let raw_title = title_in_save.read(cx).value().trim().to_string();
                                             let use_regex = *this
                                                 .ui_flags
                                                 .get("gst_scope_use_regex")
@@ -9094,9 +10324,13 @@ impl SettingsAppView {
                                             } else {
                                                 normalize_exe_name(&raw_proc)
                                             };
-                                            if proc_norm.is_empty() && raw_cls.is_empty() {
+                                            if proc_norm.is_empty() && raw_cls.is_empty() && raw_title.is_empty() {
                                                 this.toast_text = Some((
-                                                    i18n::tr_zh_str("请填写目标应用进程名（如 photoshop.exe）或窗口类名"),
+                                                    i18n::t_or_str(
+                                                        "",
+                                                        "请至少填写目标进程名、窗口标题匹配或窗口类名之一",
+                                                        "Please enter at least a process name, window title pattern, or window class",
+                                                    ),
                                                     true,
                                                 ));
                                                 cx.notify();
@@ -9105,22 +10339,53 @@ impl SettingsAppView {
                                             let raw_name = name_in_save.read(cx).value().trim().to_string();
                                             let disp_name = if !raw_name.is_empty() {
                                                 raw_name
+                                            } else if !proc_norm.is_empty() && !raw_title.is_empty() {
+                                                format!("{proc_norm} ({raw_title})")
                                             } else if !proc_norm.is_empty() {
                                                 proc_norm.clone()
+                                            } else if !raw_title.is_empty() {
+                                                raw_title.clone()
                                             } else {
                                                 raw_cls.clone()
                                             };
-                                            let match_mode = resolve_scope_match_mode(
+                                            let match_mode = resolve_scope_match_mode_with_title(
                                                 use_regex,
                                                 &proc_norm,
                                                 &raw_cls,
+                                                &raw_title,
                                             );
                                             let eff = if this.gesture_add_scope_effect == 2 { 2 } else { 1 };
-                                            let key_seed = sanitize_scope_rule_key_seed(
-                                                if !proc_norm.is_empty() { &proc_norm } else { &raw_cls },
-                                            );
+                                            let seed_src = if !proc_norm.is_empty() && !raw_title.is_empty() {
+                                                format!("{proc_norm}_{raw_title}")
+                                            } else if !proc_norm.is_empty() {
+                                                proc_norm.clone()
+                                            } else if !raw_title.is_empty() {
+                                                raw_title.clone()
+                                            } else {
+                                                raw_cls.clone()
+                                            };
+                                            let key_seed = sanitize_scope_rule_key_seed(&seed_src);
+
+                                            let edit_id_opt = this.ui_strings.remove("gst_edit_scope_rule_id");
+                                            let existing_prof_for_edit = edit_id_opt
+                                                .as_deref()
+                                                .and_then(|eid| {
+                                                    rules_for_add.iter().find(|r| {
+                                                        r.get("id").and_then(Value::as_str) == Some(eid)
+                                                    })
+                                                })
+                                                .and_then(|r| r.get("profileName").and_then(Value::as_str))
+                                                .filter(|s| !s.trim().is_empty())
+                                                .map(String::from);
+
                                             let prof_name = if eff == 2 {
-                                                format!("app_{}", if use_regex { key_seed.as_str() } else if !proc_norm.is_empty() { &proc_norm } else { &raw_cls })
+                                                if let Some(ep) = existing_prof_for_edit {
+                                                    ep
+                                                } else if !use_regex && raw_title.is_empty() && !proc_norm.is_empty() {
+                                                    format!("app_{proc_norm}")
+                                                } else {
+                                                    format!("app_{key_seed}")
+                                                }
                                             } else {
                                                 String::new()
                                             };
@@ -9147,21 +10412,35 @@ impl SettingsAppView {
                                                 }
                                             }
                                             let mut next_rules = rules_for_add.clone();
-                                            let new_id = format!("scope_{}_{}", key_seed, next_rules.len() + 1);
+                                            let new_id = edit_id_opt
+                                                .clone()
+                                                .unwrap_or_else(|| format!("scope_{}_{}", key_seed, next_rules.len() + 1));
                                             let new_rule = json!({
                                                 "id": new_id,
                                                 "name": disp_name,
                                                 "enabled": true,
                                                 "processName": proc_norm,
                                                 "windowClass": raw_cls,
+                                                "windowTitle": raw_title,
                                                 "matchMode": match_mode,
                                                 "effect": eff,
                                                 "profileName": prof_name,
                                             });
-                                            let target_rule_id = if !proc_norm.is_empty() {
+                                            let target_rule_id = if let Some(ref eid) = edit_id_opt {
                                                 if let Some(pos) = next_rules.iter().position(|r| {
-                                                    r.get("processName").and_then(Value::as_str).map(|x| x.eq_ignore_ascii_case(&proc_norm)).unwrap_or(false)
+                                                    r.get("id").and_then(Value::as_str) == Some(eid.as_str())
+                                                }) {
+                                                    next_rules[pos] = new_rule;
+                                                    eid.clone()
+                                                } else {
+                                                    next_rules.push(new_rule);
+                                                    new_id
+                                                }
+                                            } else if !proc_norm.is_empty() || !raw_title.is_empty() {
+                                                if let Some(pos) = next_rules.iter().position(|r| {
+                                                    r.get("processName").and_then(Value::as_str).unwrap_or("").eq_ignore_ascii_case(&proc_norm)
                                                         && r.get("windowClass").and_then(Value::as_str).unwrap_or("").eq_ignore_ascii_case(&raw_cls)
+                                                        && r.get("windowTitle").and_then(Value::as_str).unwrap_or("").eq_ignore_ascii_case(&raw_title)
                                                 }) {
                                                     let keep_id = next_rules[pos]
                                                         .get("id")
@@ -9194,11 +10473,18 @@ impl SettingsAppView {
                                             this.ui_flags.insert("gst_scope_use_regex".into(), false);
                                             proc_in_save.update(cx, |s, cx| s.set_value("", window, cx));
                                             cls_in_save.update(cx, |s, cx| s.set_value("", window, cx));
+                                            title_in_save.update(cx, |s, cx| s.set_value("", window, cx));
                                             name_in_save.update(cx, |s, cx| s.set_value("", window, cx));
                                             this.invoke_host_action_and_refresh(
                                                 "gesture.updateScopeRules",
                                                 json!({ "rules": next_rules }),
-                                                if eff == 2 {
+                                                if edit_id_opt.is_some() {
+                                                    fmt_bilingual(
+                                                        "已更新「{{name}}」的作用域匹配规则",
+                                                        "Updated scope rule for {{name}}",
+                                                        &[("name", disp_name.as_str())],
+                                                    )
+                                                } else if eff == 2 {
                                                     i18n::tr_zh_fmt_str("已为 {{disp_name}} 创建专属手势配置", &[("disp_name", &format!("{}", disp_name))])
                                                 } else {
                                                     i18n::tr_zh_fmt_str("已将 {{disp_name}} 加入手势免打扰", &[("disp_name", &format!("{}", disp_name))])
@@ -9287,19 +10573,67 @@ impl SettingsAppView {
                                 let cur_eff = rule_val.get("effect").and_then(Value::as_i64).unwrap_or(1);
                                 let cur_mmode = parse_scope_match_mode(rule_val.get("matchMode"));
                                 let is_regex_rule = cur_mmode == 2;
+                                let rid_edit = rule_val.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                                let rname_edit = rule_val.get("name").and_then(Value::as_str).unwrap_or("").to_string();
                                 let proc_s = rule_val.get("processName").and_then(Value::as_str).unwrap_or("").to_string();
                                 let cls_s = rule_val.get("windowClass").and_then(Value::as_str).unwrap_or("").to_string();
+                                let title_s = rule_val.get("windowTitle").and_then(Value::as_str).unwrap_or("").to_string();
                                 let prof_s = rule_val.get("profileName").and_then(Value::as_str).unwrap_or("").to_string();
                                 let rules_a = rules_for_strat.clone();
                                 let rules_b = rules_for_strat.clone();
                                 let rules_rx = rules_for_strat.clone();
                                 let proc_a = proc_s.clone();
                                 let prof_a = prof_s.clone();
+                                let proc_e = proc_s.clone();
+                                let cls_e = cls_s.clone();
+                                let title_e = title_s.clone();
+                                let prof_export_app = active_profile_name.clone();
 
                                 h_dir()
                                     .gap(px(8.0))
                                     .items_center()
                                     .flex_wrap()
+                                    .child(
+                                        icon_button(
+                                            "gst-tgt-edit-scope",
+                                            "pencil",
+                                            i18n::t_or_str(
+                                                "",
+                                                "编辑此应用作用域匹配条件（进程 / 窗口标题 / 类名）",
+                                                "Edit scope match criteria (process / window title / class)",
+                                            ),
+                                            26.0,
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.gesture_add_scope_effect = if cur_eff == 1 { 1 } else { 2 };
+                                            this.gesture_add_scope_open = true;
+                                            this.ui_strings.insert("gst_edit_scope_rule_id".into(), rid_edit.clone());
+                                            this.ui_flags.insert("gst_scope_use_regex".into(), is_regex_rule);
+                                            this.ui_flags.insert("gst_scope_adv_open".into(), !cls_e.trim().is_empty());
+                                            proc_in_edit_rule.update(cx, |s, cx| s.set_value(proc_e.clone(), window, cx));
+                                            cls_in_edit_rule.update(cx, |s, cx| s.set_value(cls_e.clone(), window, cx));
+                                            title_in_edit_rule.update(cx, |s, cx| s.set_value(title_e.clone(), window, cx));
+                                            name_in_edit_rule.update(cx, |s, cx| s.set_value(rname_edit.clone(), window, cx));
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .when(cur_eff != 1, |r| {
+                                        r.child(
+                                            icon_button(
+                                                "gst-tgt-export-app",
+                                                "upload",
+                                                i18n::t_or_str(
+                                                    "",
+                                                    "导出当前软件手势 (.t3kgesture.json)",
+                                                    "Export current app gestures (.t3kgesture.json)",
+                                                ),
+                                                26.0,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.trigger_gesture_export_profile(prof_export_app.clone(), cx);
+                                            })),
+                                        )
+                                    })
                                     .child(
                                         h_dir()
                                             .gap(px(6.0))
@@ -9314,10 +10648,11 @@ impl SettingsAppView {
                                                 Switch::new("gst-tgt-regex-sw")
                                                     .checked(is_regex_rule)
                                                     .on_change(cx.listener(move |this, checked, _, cx| {
-                                                        let next_mode = resolve_scope_match_mode(
+                                                        let next_mode = resolve_scope_match_mode_with_title(
                                                             *checked,
                                                             &proc_s,
                                                             &cls_s,
+                                                            &title_s,
                                                         );
                                                         let mut next = rules_rx.clone();
                                                         if let Some(obj) = next.get_mut(rule_idx).and_then(Value::as_object_mut) {
@@ -9416,12 +10751,33 @@ impl SettingsAppView {
                                     )
                                     .into_any_element()
                             } else {
-                                std_button("gst-toggle-editor", i18n::tr_zh_str("录制新手势"), BTN_H_COMPACT)
-                                    .primary()
-                                    .icon(t3k_btn_icon("plus"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_new_gesture_editor(window, cx);
-                                    }))
+                                let prof_export_hdr = active_profile_name.clone();
+                                h_dir()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(
+                                        icon_button(
+                                            "gst-hdr-export-prof",
+                                            "upload",
+                                            i18n::t_or_str(
+                                                "",
+                                                "导出当前配置手势 (.t3kgesture.json)",
+                                                "Export current profile gestures (.t3kgesture.json)",
+                                            ),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.trigger_gesture_export_profile(prof_export_hdr.clone(), cx);
+                                        })),
+                                    )
+                                    .child(
+                                        std_button("gst-toggle-editor", i18n::tr_zh_str("录制新手势"), BTN_H_COMPACT)
+                                            .primary()
+                                            .icon(t3k_btn_icon("plus"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_new_gesture_editor(window, cx);
+                                            })),
+                                    )
                                     .into_any_element()
                             }),
                     )
@@ -9807,6 +11163,31 @@ impl SettingsAppView {
                                     .gap(px(6.0))
                                     .items_center()
                                     .child(div().flex_1().min_w_0().child(Input::new(&gst_search_inp).cleanable(true)))
+                                    .child(
+                                        std_button(
+                                            "gst-tbl-import",
+                                            i18n::t_or_str("", "导入", "Import"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .icon(t3k_btn_icon("download"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.trigger_gesture_import_profile(cx);
+                                        })),
+                                    )
+                                    .child({
+                                        let prof_exp = active_profile_name.clone();
+                                        std_button(
+                                            "gst-tbl-export",
+                                            i18n::t_or_str("", "导出", "Export"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .icon(t3k_btn_icon("upload"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.trigger_gesture_export_profile(prof_exp.clone(), cx);
+                                        }))
+                                    })
                                     .when(selected_rule_pair.is_some(), |r| {
                                         r.child(
                                             std_button("gst-toggle-editor-app", i18n::tr_zh_str("录制新手势"), BTN_H_COMPACT)
@@ -9921,6 +11302,7 @@ impl SettingsAppView {
                                     .to_string();
                                 let (pfx, pretty_track) = format_gesture_code_pretty(&code);
                                 let track_badge = compact_gesture_badge(&pfx, &pretty_track);
+                                let row_is_rocker = is_rocker_gesture_code(&code);
 
                                 let prof_sw = active_profile_name.clone();
                                 let maps_sw = mappings.clone();
@@ -10008,14 +11390,35 @@ impl SettingsAppView {
                                                 pal,
                                             ))
                                             .child(
-                                                div()
+                                                h_dir()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .truncate()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(if enabled { pal.text_secondary } else { pal.text_muted })
-                                                    .child(track_badge),
+                                                    .gap(px(4.0))
+                                                    .items_center()
+                                                    .when(row_is_rocker, |r| {
+                                                        r.child(
+                                                            lucide_svg("mouse-pointer-click", 12.0)
+                                                                .text_color(if enabled {
+                                                                    pal.accent_text
+                                                                } else {
+                                                                    pal.text_muted
+                                                                }),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(if enabled {
+                                                                pal.text_secondary
+                                                            } else {
+                                                                pal.text_muted
+                                                            })
+                                                            .child(track_badge),
+                                                    ),
                                             ),
                                     )
                                     // 列 2：动作名称 + 即时/静默徽章 + 简洁描述
@@ -10071,20 +11474,21 @@ impl SettingsAppView {
                                                             0 => pal.accent,
                                                             2 => pal.success,
                                                             3 => pal.warning,
+                                                            6 => pal.text_secondary,
                                                             _ => pal.text_muted,
                                                         },
                                                         pal,
                                                     ))
                                                     .when(show_detail_text, |r| {
                                                         r.child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .truncate()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(pal.text_secondary)
-                                                                .child(adet),
+                                                            truncated_text_with_tooltip(
+                                                                SharedString::from(format!("gst-det-{orig_idx}")),
+                                                                adet,
+                                                                crate::typography::TYPE_CAPTION,
+                                                                FontWeight::MEDIUM,
+                                                                pal.text_secondary,
+                                                            )
+                                                            .flex_1(),
                                                         )
                                                     })
                                                     .into_any_element()
@@ -10232,56 +11636,258 @@ impl SettingsAppView {
                 col.child(trigger_strip_card).child(rules_table_card)
             });
 
+        let prof_export_top = active_profile_name.clone();
         v_flex()
             .gap(px(12.0))
-            // 仅在手动暂停手势时显示温和一键恢复横幅（常态零顶部大卡片噪音）
-            .when(paused, |col| {
-                col.child(
-                    elevated_card(pal)
-                        .px(px(14.0))
-                        .py(px(10.0))
-                        .border_color(pal.warning)
-                        .child(
-                            h_dir()
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .child(
-                                    h_dir()
-                                        .gap(px(8.0))
-                                        .items_center()
-                                        .child(lucide_svg("pause", 15.0).text_color(pal.warning))
-                                        .child(
+            // 顶部紧凑状态与临时控制栏：未暂停时提供低调的「临时暂停 ▾」「忽略下一次」与导入/导出；暂停或单次忽略时升级为清晰语义恢复横幅
+            .child(if paused || ignore_next_active {
+                let is_timed = paused && pause_rem_secs > 0;
+                let is_ignore_only = !paused && ignore_next_active;
+                let accent_c = if is_ignore_only { pal.accent } else { pal.warning };
+                let icon_name = if is_timed {
+                    "alarm-clock"
+                } else if is_ignore_only {
+                    "eye-off"
+                } else {
+                    "pause"
+                };
+                let headline = if is_timed {
+                    i18n::t_or_str("", "鼠标手势已定时暂停", "Mouse gestures are temporarily paused")
+                } else if is_ignore_only {
+                    i18n::t_or_str(
+                        "",
+                        "已开启「忽略下一次手势」",
+                        "Ignoring the next mouse gesture",
+                    )
+                } else {
+                    i18n::tr_zh_str("鼠标手势当前已临时暂停")
+                };
+                let subline = if is_ignore_only {
+                    i18n::t_or_str(
+                        "",
+                        "下一次鼠标操作将原样放行，触发一次后自动恢复正常识别",
+                        "The very next drag passes through natively, then recognition resumes automatically",
+                    )
+                } else {
+                    i18n::tr_zh_str("右键与侧键已恢复为系统原生拖拽")
+                };
+                elevated_card(pal)
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .border_color(accent_c)
+                    .child(
+                        h_dir()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(
+                                h_dir()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(lucide_svg(icon_name, 15.0).text_color(accent_c))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(headline),
+                                    )
+                                    .when(is_timed, |r| {
+                                        r.child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_BODY))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_primary)
-                                                .child(i18n::tr_zh_str("鼠标手势当前已临时暂停")),
-                                        )
-                                        .child(
-                                            div()
+                                                .px(px(8.0))
+                                                .py(px(2.0))
+                                                .rounded(px(99.0))
+                                                .bg(pal.surface_elevated)
+                                                .border_1()
+                                                .border_color(pal.warning)
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .text_color(pal.text_muted)
-                                                .child(i18n::tr_zh_str("右键与侧键已恢复为系统原生拖拽")),
-                                        ),
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .tabular_nums()
+                                                .text_color(pal.text_primary)
+                                                .child(format_countdown_mmss(pause_rem_secs)),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(subline),
+                                    ),
+                            )
+                            .child(
+                                std_button(
+                                    "gst-resume-paused",
+                                    i18n::t_or_str("", "立即恢复", "Resume Now"),
+                                    BTN_H_COMPACT,
                                 )
-                                .child(
-                                    std_button("gst-resume-paused", i18n::tr_zh_str("立即恢复手势"), BTN_H_COMPACT)
-                                        .primary()
-                                        .icon(t3k_btn_icon("play"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.invoke_host_action_and_refresh(
-                                                "gesture.togglePause",
-                                                json!({}),
-                                                i18n::tr_zh_str("已恢复鼠标手势识别"),
-                                                "gesture",
-                                                cx,
-                                            );
+                                .primary()
+                                .icon(t3k_btn_icon("play"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ui_flags.insert("gst_pause_menu_open".into(), false);
+                                    let dom = this
+                                        .domains
+                                        .entry("gesture".into())
+                                        .or_insert_with(|| json!({}));
+                                    write_dotted_value(dom, "paused", json!(false));
+                                    write_dotted_value(dom, "pauseRemainingSec", json!(0));
+                                    write_dotted_value(dom, "pauseRemainingSeconds", json!(0));
+                                    write_dotted_value(dom, "pauseRemainingMs", json!(0));
+                                    write_dotted_value(dom, "pausedUntilMs", json!(0));
+                                    write_dotted_value(dom, "ignoreNext", json!(false));
+                                    this.gesture_state_synced_ms = now_epoch_ms();
+                                    this.invoke_host_action_and_refresh(
+                                        "gesture.pauseForMinutes",
+                                        json!({ "minutes": 0 }),
+                                        i18n::tr_zh_str("已恢复鼠标手势识别"),
+                                        "gesture",
+                                        cx,
+                                    );
+                                })),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
+                h_dir()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(
+                        h_dir()
+                            .gap(px(6.0))
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                std_button(
+                                    "gst-timed-pause-trigger",
+                                    i18n::t_or_str("", "临时暂停 ▾", "Pause Temporarily ▾"),
+                                    BTN_H_COMPACT,
+                                )
+                                .ghost()
+                                .icon(t3k_btn_icon("clock"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let next = !*this
+                                        .ui_flags
+                                        .get("gst_pause_menu_open")
+                                        .unwrap_or(&false);
+                                    this.ui_flags.insert("gst_pause_menu_open".into(), next);
+                                    cx.notify();
+                                })),
+                            )
+                            .when(pause_menu_open, |row| {
+                                row.child(
+                                    h_dir()
+                                        .gap(px(4.0))
+                                        .px(px(6.0))
+                                        .py(px(3.0))
+                                        .rounded(px(99.0))
+                                        .bg(pal.surface_elevated)
+                                        .border_1()
+                                        .border_color(pal.border_subtle)
+                                        .items_center()
+                                        .children([
+                                            (5u64, i18n::t_or_str("", "暂停 5 分钟", "Pause 5 min")),
+                                            (15u64, i18n::t_or_str("", "暂停 15 分钟", "Pause 15 min")),
+                                            (30u64, i18n::t_or_str("", "暂停 30 分钟", "Pause 30 min")),
+                                        ].into_iter().map(|(mins, lbl)| {
+                                            let mins_s = mins.to_string();
+                                            std_button(
+                                                SharedString::from(format!("gst-pause-min-{mins}")),
+                                                lbl,
+                                                22.0,
+                                            )
+                                            .ghost()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.ui_flags.insert("gst_pause_menu_open".into(), false);
+                                                let dom = this
+                                                    .domains
+                                                    .entry("gesture".into())
+                                                    .or_insert_with(|| json!({}));
+                                                write_dotted_value(dom, "paused", json!(true));
+                                                write_dotted_value(dom, "pauseRemainingSec", json!(mins * 60));
+                                                write_dotted_value(dom, "pauseRemainingSeconds", json!(mins * 60));
+                                                write_dotted_value(dom, "ignoreNext", json!(false));
+                                                this.gesture_state_synced_ms = now_epoch_ms();
+                                                this.ensure_gesture_pause_countdown_ticker(cx);
+                                                this.invoke_host_action_and_refresh(
+                                                    "gesture.pauseForMinutes",
+                                                    json!({ "minutes": mins }),
+                                                    fmt_bilingual(
+                                                        "已临时暂停鼠标手势 {{m}} 分钟",
+                                                        "Mouse gestures paused for {{m}} minutes",
+                                                        &[("m", mins_s.as_str())],
+                                                    ),
+                                                    "gesture",
+                                                    cx,
+                                                );
+                                            }))
                                         })),
-                                ),
-                        ),
-                )
+                                )
+                            })
+                            .child(
+                                std_button(
+                                    "gst-ignore-next-btn",
+                                    i18n::t_or_str("", "忽略下一次", "Ignore Next"),
+                                    BTN_H_COMPACT,
+                                )
+                                .ghost()
+                                .icon(t3k_btn_icon("eye-off"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ui_flags.insert("gst_pause_menu_open".into(), false);
+                                    let dom = this
+                                        .domains
+                                        .entry("gesture".into())
+                                        .or_insert_with(|| json!({}));
+                                    write_dotted_value(dom, "ignoreNext", json!(true));
+                                    this.invoke_host_action_and_refresh(
+                                        "gesture.ignoreNext",
+                                        json!({}),
+                                        i18n::t_or_str(
+                                            "",
+                                            "已开启：将自动放行下一次鼠标手势",
+                                            "Next mouse gesture will be ignored",
+                                        ),
+                                        "gesture",
+                                        cx,
+                                    );
+                                })),
+                            ),
+                    )
+                    .child(
+                        h_dir()
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(
+                                std_button(
+                                    "gst-top-import-pack",
+                                    i18n::t_or_str("", "导入手势包", "Import Pack"),
+                                    BTN_H_COMPACT,
+                                )
+                                .ghost()
+                                .icon(t3k_btn_icon("download"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.trigger_gesture_import_profile(cx);
+                                })),
+                            )
+                            .child(
+                                std_button(
+                                    "gst-top-export-pack",
+                                    i18n::t_or_str("", "导出当前", "Export Current"),
+                                    BTN_H_COMPACT,
+                                )
+                                .ghost()
+                                .icon(t3k_btn_icon("upload"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.trigger_gesture_export_profile(prof_export_top.clone(), cx);
+                                })),
+                            ),
+                    )
+                    .into_any_element()
             })
             .when(!self.elevated, |col| {
                 col.child(notice_banner(
@@ -10351,6 +11957,16 @@ impl SettingsAppView {
                 .and_then(|v| v.get("showActionHint"))
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
+            let hud_pos = gdom
+                .and_then(|v| v.get("hudPosition"))
+                .and_then(Value::as_str)
+                .unwrap_or("bottom")
+                .to_string();
+            let min_seg_dist = gdom
+                .and_then(|v| v.get("minSegmentDistance"))
+                .and_then(Value::as_f64)
+                .unwrap_or(24.0)
+                .clamp(12.0, 48.0) as f32;
 
             let accent_spec = find_accent_spec(&self.accent);
             let custom_follows_theme = raw_color.trim().eq_ignore_ascii_case("auto");
@@ -10362,6 +11978,63 @@ impl SettingsAppView {
             let stroke_col = calibrated_rgb(custom_stroke_hex);
             let stroke_glow = hex_alpha(custom_stroke_hex, 0x38);
             let stroke_h = (trail_w * 1.35).clamp(2.0, 14.0);
+
+            // 初始化/校准沙盒背景与目标规则集
+            if !self.ui_flags.contains_key("gst_sandbox_bg_touched") {
+                self.gesture_sandbox.dark_bg = pal.dark;
+            }
+            let sandbox_profiles: Vec<String> = {
+                let mut names: Vec<String> = vec!["default".to_string()];
+                for p in &self.gesture_profiles {
+                    if let Some(n) = p.get("name").and_then(Value::as_str) {
+                        if !n.is_empty() && !names.iter().any(|x| x == n) {
+                            names.push(n.to_string());
+                        }
+                    }
+                }
+                names
+            };
+            if !sandbox_profiles.iter().any(|n| n == &self.gesture_sandbox.profile_name) {
+                self.gesture_sandbox.profile_name = "default".to_string();
+            }
+            let sb_dark = self.gesture_sandbox.dark_bg;
+            let sb_use_adaptive = color_mode == "auto" || custom_follows_theme;
+            let sb_eff_hex = if sb_use_adaptive {
+                if sb_dark {
+                    accent_spec.dark_text_hex
+                } else {
+                    accent_spec.hex
+                }
+            } else {
+                custom_stroke_hex
+            };
+            let sb_stroke_col = calibrated_rgb(sb_eff_hex);
+            let sb_glow_col = hex_alpha(sb_eff_hex, 0x38);
+            let sb_outline_col = gpui_kit::Hsla::from(rgb(if sb_dark { 0x0B0C0Fu32 } else { 0xFFFFFFu32 }));
+            let sb_style = SandboxTrailStyle {
+                show_trail: trail_vis,
+                stroke_color: sb_stroke_col,
+                outline_color: sb_outline_col,
+                glow_color: sb_glow_col,
+                stroke_width: (trail_w * 1.15).clamp(1.6, 12.0),
+                outline_width: outline_w,
+                dark_bg: sb_dark,
+            };
+            let sb_origin_for_paint = self.gesture_sandbox.canvas_origin.clone();
+            let sb_origin_for_down_l = self.gesture_sandbox.canvas_origin.clone();
+            let sb_origin_for_down_r = self.gesture_sandbox.canvas_origin.clone();
+            let sb_origin_for_move = self.gesture_sandbox.canvas_origin.clone();
+            let sb_points_snap = self.gesture_sandbox.points.clone();
+            let sb_is_drawing = self.gesture_sandbox.drawing;
+            let sb_live_code = self.gesture_sandbox.live_code.clone();
+            let sb_result = self.gesture_sandbox.result.clone();
+            let sb_profile_now = self.gesture_sandbox.profile_name.clone();
+            let sb_last_pt = sb_points_snap.last().copied();
+            let hud_pos_label = match hud_pos.as_str() {
+                "center" => i18n::t_or_str("", "浮标：屏幕居中", "HUD: Center"),
+                "cursor" => i18n::t_or_str("", "浮标：跟随光标", "HUD: Near Cursor"),
+                _ => i18n::t_or_str("", "浮标：底部经典", "HUD: Bottom"),
+            };
 
             let guide_items: [(&'static str, String, String); 9] = [
                 ("U", i18n::tr_zh_str("向上"), i18n::tr_zh_str("最大化 / 还原当前窗口")),
@@ -10420,7 +12093,8 @@ impl SettingsAppView {
                                             i18n::tr_zh_fmt_str("线宽 {{trail_w}}px · 描边 {{outline_w}}px", &[("trail_w", &format!("{:.1}", trail_w)), ("outline_w", &format!("{:.1}", outline_w))]),
                                             false,
                                             pal,
-                                        )),
+                                        ))
+                                        .when(show_hint, |r| r.child(micro_tag(hud_pos_label.clone(), false, pal))),
                                 ),
                         )
                         // 深浅双背景对比画布
@@ -10563,40 +12237,563 @@ impl SettingsAppView {
                                                     .child(i18n::tr_zh_str("轨迹绘制已隐藏（静默隐形手势模式）")),
                                             )
                                         })
-                                        // 动作提示 HUD 胶囊
+                                        // 动作提示 HUD 胶囊（随 hudPosition 实时预览停靠位置）
                                         .when(show_hint, |stage| {
-                                            stage.child(
-                                                h_dir()
-                                                    .absolute()
-                                                    .right(px(14.0))
-                                                    .top(px(46.0))
-                                                    .px(px(10.0))
-                                                    .py(px(5.5))
-                                                    .rounded(px(R_CONTROL))
-                                                    .bg(if is_dark_bg { rgb(0x26282F) } else { rgb(0x1E2026) })
-                                                    .border_1()
-                                                    .border_color(hsla(0.0, 0.0, 1.0, 0.14))
-                                                    .shadow(floating_shadows(true))
-                                                    .gap(px(6.0))
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .text_color(eff_stroke)
-                                                            .child(ltr_isolate("↓ →")),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(0xF8FAFC))
-                                                            .child(i18n::tr_zh_str("关闭当前标签页")),
-                                                    ),
-                                            )
+                                            let hud_pill = h_dir()
+                                                .px(px(10.0))
+                                                .py(px(5.5))
+                                                .rounded(px(R_CONTROL))
+                                                .bg(if is_dark_bg { rgb(0x26282F) } else { rgb(0x1E2026) })
+                                                .border_1()
+                                                .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+                                                .shadow(floating_shadows(true))
+                                                .gap(px(6.0))
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(eff_stroke)
+                                                        .child(ltr_isolate("↓ →")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(0xF8FAFC))
+                                                        .child(i18n::tr_zh_str("关闭当前标签页")),
+                                                );
+                                            match hud_pos.as_str() {
+                                                "center" => stage.child(
+                                                    div()
+                                                        .absolute()
+                                                        .inset_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(hud_pill),
+                                                ),
+                                                "cursor" => stage.child(
+                                                    hud_pill.absolute().left(px(154.0)).top(px(68.0)),
+                                                ),
+                                                _ => stage.child(
+                                                    div()
+                                                        .absolute()
+                                                        .left_0()
+                                                        .right_0()
+                                                        .bottom(px(12.0))
+                                                        .flex()
+                                                        .justify_center()
+                                                        .child(hud_pill),
+                                                ),
+                                            }
                                         })
                                 })),
                         ),
+                )
+                // 1.5 交互式「手势练习与命中试画沙盒」（按住左键或右键自由试画，即时调用 gesture.testRecognize 验真）
+                .child(
+                    elevated_card(pal)
+                        .p(px(16.0))
+                        .gap(px(11.0))
+                        .child(
+                            h_dir()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    v_flex()
+                                        .gap(px(2.0))
+                                        .child(
+                                            h_dir()
+                                                .gap(px(7.0))
+                                                .items_center()
+                                                .child(
+                                                    lucide_svg("sparkles", 15.0)
+                                                        .text_color(pal.accent_text),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.text_primary)
+                                                        .child(i18n::t_or_str(
+                                                            "",
+                                                            "手势练习与命中试画沙盒",
+                                                            "Gesture Practice & Recognition Sandbox",
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(i18n::t_or_str(
+                                                    "",
+                                                    "在下方画布内按住左键或右键自由划出轨迹（支持 8 方向与多段拐点），松手即验真命中动作",
+                                                    "Hold left or right mouse button below to draw freely (8 directions & multi-segment turns) and test matched actions",
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    h_dir()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(
+                                            segmented_track(pal)
+                                                .child(
+                                                    segmented_item(
+                                                        "gst-sb-bg-light",
+                                                        i18n::t_or_str("", "浅底", "Light"),
+                                                        !sb_dark,
+                                                        22.0,
+                                                        pal,
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.ui_flags.insert("gst_sandbox_bg_touched".into(), true);
+                                                        this.gesture_sandbox.dark_bg = false;
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    segmented_item(
+                                                        "gst-sb-bg-dark",
+                                                        i18n::t_or_str("", "深底", "Dark"),
+                                                        sb_dark,
+                                                        22.0,
+                                                        pal,
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.ui_flags.insert("gst_sandbox_bg_touched".into(), true);
+                                                        this.gesture_sandbox.dark_bg = true;
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                        )
+                                        .when(!sb_points_snap.is_empty() || sb_result.is_some(), |r| {
+                                            r.child(
+                                                std_button(
+                                                    "gst-sb-clear",
+                                                    i18n::t_or_str("", "清空画布", "Clear"),
+                                                    BTN_H_COMPACT,
+                                                )
+                                                .ghost()
+                                                .icon(t3k_btn_icon("rotate-ccw"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.gesture_sandbox.drawing = false;
+                                                    this.gesture_sandbox.points.clear();
+                                                    this.gesture_sandbox.live_code.clear();
+                                                    this.gesture_sandbox.result = None;
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        }),
+                                ),
+                        )
+                        // 试画测试的目标规则集切换条（当存在多个配置集时呈现）
+                        .when(sandbox_profiles.len() > 1, |card| {
+                            card.child(
+                                h_dir()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::t_or_str("", "试画规则集：", "Test Profile:")),
+                                    )
+                                    .children(sandbox_profiles.iter().take(6).enumerate().map(|(pi, pname)| {
+                                        let active = sb_profile_now == *pname;
+                                        let next_p = pname.clone();
+                                        selectable_chip(
+                                            SharedString::from(format!("gst-sb-prof-{pi}")),
+                                            gesture_profile_display_name(pname),
+                                            active,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.gesture_sandbox.profile_name = next_p.clone();
+                                            if let Some(prev) = this.gesture_sandbox.result.as_ref() {
+                                                let code_re = prev.code.clone();
+                                                let local_hit = lookup_local_gesture_match(
+                                                    &this.gesture_profiles,
+                                                    &this.domains,
+                                                    &next_p,
+                                                    &code_re,
+                                                );
+                                                this.gesture_sandbox.result = Some(local_hit);
+                                                if is_ipc_connected() {
+                                                    let dirty = this.async_dirty.clone();
+                                                    call_rpc(
+                                                        "settings",
+                                                        "gesture.testRecognize",
+                                                        json!({
+                                                            "code": code_re,
+                                                            "profileId": next_p,
+                                                        }),
+                                                        move |v| {
+                                                            push_control_async("gst_sandbox_recognize", v, &dirty);
+                                                        },
+                                                    );
+                                                    this.notify_async_dirty();
+                                                }
+                                            }
+                                            cx.notify();
+                                        }))
+                                    })),
+                            )
+                        })
+                        // 交互式自由绘制画布（支持左键与右键直接划手势）
+                        .child({
+                            let finish_sandbox_stroke =
+                                move |this: &mut SettingsAppView, cx: &mut Context<SettingsAppView>| {
+                                    if !this.gesture_sandbox.drawing {
+                                        return;
+                                    }
+                                    this.gesture_sandbox.drawing = false;
+                                    let code = recognize_sandbox_stroke(
+                                        &this.gesture_sandbox.points,
+                                        min_seg_dist,
+                                    );
+                                    this.gesture_sandbox.live_code = code.clone();
+                                    if code.is_empty() {
+                                        this.gesture_sandbox.result = None;
+                                        cx.notify();
+                                        return;
+                                    }
+                                    let prof = this.gesture_sandbox.profile_name.clone();
+                                    let local_hit = lookup_local_gesture_match(
+                                        &this.gesture_profiles,
+                                        &this.domains,
+                                        &prof,
+                                        &code,
+                                    );
+                                    this.gesture_sandbox.result = Some(local_hit);
+                                    if is_ipc_connected() {
+                                        let dirty = this.async_dirty.clone();
+                                        call_rpc(
+                                            "settings",
+                                            "gesture.testRecognize",
+                                            json!({
+                                                "code": code,
+                                                "profileId": prof,
+                                            }),
+                                            move |v| {
+                                                push_control_async("gst_sandbox_recognize", v, &dirty);
+                                            },
+                                        );
+                                        this.notify_async_dirty();
+                                    }
+                                    cx.notify();
+                                };
+
+                            let sb_canvas_bg = if sb_dark { rgb(0x14161B) } else { rgb(0xF6F7FA) };
+                            let sb_muted_fg = if sb_dark {
+                                hex_alpha(0xF8FAFC, 0x88)
+                            } else {
+                                hex_alpha(0x18181B, 0x7A)
+                            };
+                            let sb_hud_bg = if sb_dark { rgb(0x23262F) } else { rgb(0x1B1D24) };
+
+                            div()
+                                .id("gst-practice-sandbox-canvas")
+                                .relative()
+                                .w_full()
+                                .h(px(216.0))
+                                .rounded(px(R_CARD))
+                                .bg(sb_canvas_bg)
+                                .border_1()
+                                .border_color(if sb_is_drawing {
+                                    pal.accent
+                                } else {
+                                    pal.border_subtle
+                                })
+                                .overflow_hidden()
+                                .cursor_crosshair()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        let (ox, oy) = sb_origin_for_down_l.get();
+                                        let rel = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
+                                        this.gesture_sandbox.drawing = true;
+                                        this.gesture_sandbox.points.clear();
+                                        this.gesture_sandbox.points.push(rel);
+                                        this.gesture_sandbox.live_code.clear();
+                                        this.gesture_sandbox.result = None;
+                                        cx.notify();
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        let (ox, oy) = sb_origin_for_down_r.get();
+                                        let rel = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
+                                        this.gesture_sandbox.drawing = true;
+                                        this.gesture_sandbox.points.clear();
+                                        this.gesture_sandbox.points.push(rel);
+                                        this.gesture_sandbox.live_code.clear();
+                                        this.gesture_sandbox.result = None;
+                                        cx.notify();
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                                    if !this.gesture_sandbox.drawing {
+                                        return;
+                                    }
+                                    let (ox, oy) = sb_origin_for_move.get();
+                                    let rel = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
+                                    if let Some(&last) = this.gesture_sandbox.points.last() {
+                                        let dx = rel.0 - last.0;
+                                        let dy = rel.1 - last.1;
+                                        if dx * dx + dy * dy < 9.0 {
+                                            return;
+                                        }
+                                    }
+                                    if this.gesture_sandbox.points.len() < 420 {
+                                        this.gesture_sandbox.points.push(rel);
+                                    }
+                                    this.gesture_sandbox.live_code = recognize_sandbox_stroke(
+                                        &this.gesture_sandbox.points,
+                                        min_seg_dist,
+                                    );
+                                    cx.notify();
+                                }))
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _ev: &MouseUpEvent, _, cx| {
+                                        finish_sandbox_stroke(this, cx);
+                                    }),
+                                )
+                                .on_mouse_up(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, _ev: &MouseUpEvent, _, cx| {
+                                        finish_sandbox_stroke(this, cx);
+                                    }),
+                                )
+                                .on_mouse_up_out(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _ev: &MouseUpEvent, _, cx| {
+                                        finish_sandbox_stroke(this, cx);
+                                    }),
+                                )
+                                .on_mouse_up_out(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, _ev: &MouseUpEvent, _, cx| {
+                                        finish_sandbox_stroke(this, cx);
+                                    }),
+                                )
+                                // 底层 GPU 自由绘制画布
+                                .child(paint_sandbox_trail_canvas(
+                                    sb_points_snap.clone(),
+                                    sb_style,
+                                    sb_origin_for_paint,
+                                    pal,
+                                ))
+                                // 初始空白温和引导提示
+                                .when(!sb_is_drawing && sb_points_snap.is_empty() && sb_result.is_none(), |stage| {
+                                    stage.child(
+                                        v_flex()
+                                            .absolute()
+                                            .inset_0()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                lucide_svg("mouse", 20.0).text_color(sb_muted_fg),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(sb_muted_fg)
+                                                    .child(i18n::t_or_str(
+                                                        "",
+                                                        "按住左键或右键在此区域自由划出手势",
+                                                        "Hold left or right mouse button and draw a gesture here",
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(sb_muted_fg)
+                                                    .child(i18n::t_or_str(
+                                                        "",
+                                                        "松手即识别方向轨迹并测试当前规则集命中的动作",
+                                                        "Release to recognize the stroke and test matched actions",
+                                                    )),
+                                            ),
+                                    )
+                                })
+                                // 绘制中实时方向浮标（同步按 hudPosition 定位）
+                                .when(sb_is_drawing && show_hint && !sb_live_code.is_empty(), |stage| {
+                                    let (_, pretty_live) = format_gesture_code_pretty(&sb_live_code);
+                                    let live_pill = h_dir()
+                                        .px(px(11.0))
+                                        .py(px(5.0))
+                                        .rounded(px(R_CONTROL))
+                                        .bg(sb_hud_bg)
+                                        .border_1()
+                                        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+                                        .shadow(floating_shadows(true))
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(sb_stroke_col)
+                                                .child(ltr_isolate(&pretty_live)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(0xE2E8F0))
+                                                .child(ltr_isolate(&sb_live_code)),
+                                        );
+                                    match hud_pos.as_str() {
+                                        "center" => stage.child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(live_pill),
+                                        ),
+                                        "cursor" => {
+                                            let (lx, ly) = sb_last_pt.unwrap_or((120.0, 90.0));
+                                            stage.child(
+                                                live_pill
+                                                    .absolute()
+                                                    .left(px((lx + 16.0).clamp(12.0, 420.0)))
+                                                    .top(px((ly - 34.0).clamp(10.0, 168.0))),
+                                            )
+                                        }
+                                        _ => stage.child(
+                                            div()
+                                                .absolute()
+                                                .left_0()
+                                                .right_0()
+                                                .bottom(px(12.0))
+                                                .flex()
+                                                .justify_center()
+                                                .child(live_pill),
+                                        ),
+                                    }
+                                })
+                                // 松手后画布内精致命中结果卡片（未命中一键直达新建手势编辑器）
+                                .when_some(sb_result.filter(|_| !sb_is_drawing), |stage, res| {
+                                    let (_, pretty_arrows) = format_gesture_code_pretty(&res.code);
+                                    let prof_disp = gesture_profile_display_name(&res.profile_name);
+                                    let create_code = res.code.clone();
+                                    let create_prof = sb_profile_now.clone();
+                                    stage.child(
+                                        div()
+                                            .absolute()
+                                            .left(px(12.0))
+                                            .right(px(12.0))
+                                            .bottom(px(12.0))
+                                            .flex()
+                                            .justify_center()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                                            .child(
+                                                h_dir()
+                                                    .max_w_full()
+                                                    .px(px(12.0))
+                                                    .py(px(8.0))
+                                                    .rounded(px(10.0))
+                                                    .bg(pal.overlay_bg)
+                                                    .border_1()
+                                                    .border_color(if res.matched {
+                                                        pal.accent_border
+                                                    } else {
+                                                        pal.border_subtle
+                                                    })
+                                                    .shadow(floating_shadows(pal.dark))
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .flex_wrap()
+                                                    .gap(px(10.0))
+                                                    .child(
+                                                        h_dir()
+                                                            .gap(px(8.0))
+                                                            .items_center()
+                                                            .flex_wrap()
+                                                            .child(
+                                                                div()
+                                                                    .size(px(8.0))
+                                                                    .rounded_full()
+                                                                    .bg(if res.matched {
+                                                                        pal.success
+                                                                    } else {
+                                                                        pal.text_muted
+                                                                    }),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .px(px(7.0))
+                                                                    .py(px(2.0))
+                                                                    .rounded(px(6.0))
+                                                                    .bg(pal.accent_soft)
+                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .text_color(pal.accent_text)
+                                                                    .child(ltr_isolate(&pretty_arrows)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(pal.text_primary)
+                                                                    .child(if res.matched {
+                                                                        res.action_name.clone()
+                                                                    } else {
+                                                                        i18n::t_or_str(
+                                                                            "",
+                                                                            "未绑定动作",
+                                                                            "No action bound",
+                                                                        )
+                                                                    }),
+                                                            )
+                                                            .child(micro_tag(prof_disp, res.matched, pal)),
+                                                    )
+                                                    .when(!res.matched, |row| {
+                                                        row.child(
+                                                            std_button(
+                                                                "gst-sb-create-gesture",
+                                                                i18n::t_or_str(
+                                                                    "",
+                                                                    "为此轨迹新建手势",
+                                                                    "Create Gesture for Stroke",
+                                                                ),
+                                                                BTN_H_COMPACT,
+                                                            )
+                                                            .primary()
+                                                            .icon(t3k_btn_icon("plus"))
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                this.open_new_gesture_editor_with_code(
+                                                                    Some(create_prof.clone()),
+                                                                    &create_code,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                })
+                        }),
                 )
                 // 2. 9 方向手势交互式教学指南卡片
                 .child(
@@ -10707,9 +12904,8 @@ impl SettingsAppView {
     // ═══════════════════════════════════════════════════════════════════════════
     // 3. 屏幕触发角工作台 (hotcorner)
     //    - 升级交互式显示器示意图（带精细屏幕边框 + 底座 + 四角激活点）
-    //    - 内置动作升级为完整 51 项 BUILTIN_COMMANDS + 5 分类筛选 + 中英/拼音搜索
-    //    - 自定义热键接入内联录键器 (begin_inline_hotkey_recording("hc-hotkey", true, cx))
-    //    - 修复切换角落残留脏输入 Bug（非 hotkey 时强制清空输入框）
+    //    - 5 模式极简分段器切换：内置功能 / 模拟快捷键 / 启动应用 (run:) / 终端命令 (shell:) / Lua 脚本 (lua:)
+    //    - 100% 兼容旧 "builtin:<id>" 与 "keys:<combo>" 回显，切换角落同步清空脏输入
     // ═══════════════════════════════════════════════════════════════════════════
     pub(super) fn render_hotcorner_workbench(
         &mut self,
@@ -10726,93 +12922,44 @@ impl SettingsAppView {
             window,
             cx,
         );
-
-        let corner_val = |domains: &std::collections::HashMap<String, Value>, key: &str| -> String {
-            let Some(c) = domains
-                .get("hotcorner")
-                .and_then(|v| v.pointer(&format!("/corners/{key}")))
-            else {
-                return String::new();
-            };
-            if let Some(s) = c.as_str() {
-                return match s.trim() {
-                    "" => String::new(),
-                    "capture" => "10".to_string(),
-                    "search" => "16".to_string(),
-                    "translate" | "quick_translate" => "31".to_string(),
-                    other => other.to_string(),
-                };
-            }
-            if let Some(obj) = c.as_object() {
-                let at = obj.get("actionType").and_then(Value::as_str).unwrap_or("");
-                if at == "none" {
-                    return String::new();
-                }
-                if at == "hotkey" || at == "keystroke" {
-                    let ks = obj
-                        .get("keyStroke")
-                        .or_else(|| obj.get("hotkey"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim();
-                    if !ks.is_empty() {
-                        return format!("hotkey:{ks}");
-                    }
-                    return String::new();
-                }
-                if let Some(idx) = obj.get("commandIndex").and_then(Value::as_i64) {
-                    if idx >= 0 {
-                        return idx.to_string();
-                    }
-                }
-                if let Some(cmd) = obj.get("command").and_then(Value::as_str) {
-                    return match cmd.trim() {
-                        "capture" => "10".to_string(),
-                        "search" => "16".to_string(),
-                        "translate" | "quick_translate" => "31".to_string(),
-                        other => other.to_string(),
-                    };
-                }
-            }
-            String::new()
-        };
-
-        let corner_param = |domains: &std::collections::HashMap<String, Value>, key: &str| -> String {
-            domains
-                .get("hotcorner")
-                .and_then(|v| v.pointer(&format!("/corners/{key}")))
-                .and_then(|c| c.get("commandParam").or_else(|| c.get("builtinParam")))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string()
-        };
-
-        let label_for = |domains: &std::collections::HashMap<String, Value>, raw: &str, param: &str| -> String {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return i18n::tr_zh_str("未配置");
-            }
-            if let Some(ks) = trimmed.strip_prefix("hotkey:") {
-                return if ks.is_empty() {
-                    i18n::tr_zh_str("未配置")
-                } else {
-                    i18n::tr_zh_fmt_str("快捷键 · {{ks}}", &[("ks", &format!("{}", ks))])
-                };
-            }
-            if let Ok(idx) = trimmed.parse::<i64>() {
-                if (0..=MAX_BUILTIN_COMMAND_ID).contains(&idx) {
-                    let base = builtin_command_label(idx);
-                    let resolved = resolve_builtin_param_display(domains, idx, param);
-                    return if resolved.is_empty() {
-                        base.to_string()
-                    } else {
-                        format!("{base} · {resolved}")
-                    };
-                }
-            }
-            trimmed.to_string()
-        };
+        let hc_run_path_inp = self.get_or_create_input(
+            "hc-run-path",
+            &i18n::t_or_str(
+                "",
+                "程序路径或可执行文件名（如 notepad.exe / C:\\Program Files\\...）",
+                "Application path or executable (e.g. notepad.exe / C:\\Program Files\\...)",
+            ),
+            window,
+            cx,
+        );
+        let hc_run_args_inp = self.get_or_create_input(
+            "hc-run-args",
+            &i18n::t_or_str("", "启动参数（可选）", "Launch arguments (optional)"),
+            window,
+            cx,
+        );
+        let hc_shell_inp = self.get_or_create_input(
+            "hc-shell-cmd",
+            &i18n::t_or_str(
+                "",
+                "输入要执行的终端命令（如 wt.exe 或 powershell -Command ...）",
+                "Enter terminal command (e.g. wt.exe or powershell -Command ...)",
+            ),
+            window,
+            cx,
+        );
+        let hc_lua_area = self.get_or_create_textarea(
+            "hc-lua-script",
+            &i18n::t_or_str(
+                "",
+                "-- 触发角 Lua 脚本示例\neasy.ui.toast('Hot corner triggered!')",
+                "-- Hot corner Lua script example\neasy.ui.toast('Hot corner triggered!')",
+            ),
+            4,
+            10,
+            window,
+            cx,
+        );
 
         let active_cmd_cnt = Self::active_builtin_command_count();
         let hc_disabled = self
@@ -10834,18 +12981,74 @@ impl SettingsAppView {
         let sel_title_param = sel_title.clone();
         let sel_title_qhk = sel_title.clone();
         let sel_title_ks = sel_title.clone();
-        let sel_current = corner_val(&self.domains, sel_corner);
-        let sel_param = corner_param(&self.domains, sel_corner);
-        let sel_active_hotkey = sel_current.strip_prefix("hotkey:").map(String::from);
-        let sel_builtin_idx = sel_current.parse::<i64>().unwrap_or(-1);
+        let sel_title_run = sel_title.clone();
+        let sel_title_shell = sel_title.clone();
+        let sel_title_lua = sel_title.clone();
+
+        let sel_parsed = parse_hotcorner_action(&self.domains, sel_corner);
+        let sel_configured = sel_parsed.kind != HotCornerActionKind::None;
+        let sel_active_hotkey = (sel_parsed.kind == HotCornerActionKind::Hotkey)
+            .then(|| sel_parsed.hotkey.clone());
+        let sel_builtin_idx = if sel_parsed.kind == HotCornerActionKind::Builtin {
+            sel_parsed.builtin_idx
+        } else {
+            -1
+        };
         let hk_recording_hc = self.inline_hotkey_target.as_deref() == Some("hc-hotkey");
 
-        // 首次进入或后端刷新时按当前角同步 commandParam 输入框
+        let mode_state_key = format!("hc_mode:{sel_corner}");
+        let active_mode = self
+            .ui_strings
+            .get(&mode_state_key)
+            .cloned()
+            .unwrap_or_else(|| sel_parsed.mode_key().to_string());
+
+        // 按当前选中角落同步各模式输入框（仅在后端值变更或首次加载时水合，不打断用户输入）
         sync_input_from_backend(
             &mut self.text_input_last_backend,
             &format!("hc-cmd-param:{sel_corner}"),
-            &sel_param,
+            if sel_parsed.kind == HotCornerActionKind::Builtin {
+                &sel_parsed.param
+            } else {
+                ""
+            },
             &hc_param_inp,
+            window,
+            cx,
+        );
+        sync_input_from_backend(
+            &mut self.text_input_last_backend,
+            &format!("hc-run-path:{sel_corner}"),
+            &sel_parsed.program_path,
+            &hc_run_path_inp,
+            window,
+            cx,
+        );
+        sync_input_from_backend(
+            &mut self.text_input_last_backend,
+            &format!("hc-run-args:{sel_corner}"),
+            if sel_parsed.kind == HotCornerActionKind::Run {
+                &sel_parsed.param
+            } else {
+                ""
+            },
+            &hc_run_args_inp,
+            window,
+            cx,
+        );
+        sync_input_from_backend(
+            &mut self.text_input_last_backend,
+            &format!("hc-shell-cmd:{sel_corner}"),
+            &sel_parsed.shell_cmd,
+            &hc_shell_inp,
+            window,
+            cx,
+        );
+        sync_textarea_from_backend(
+            &mut self.text_input_last_backend,
+            &format!("hc-lua-script:{sel_corner}"),
+            &sel_parsed.lua_script,
+            &hc_lua_area,
             window,
             cx,
         );
@@ -10856,68 +13059,103 @@ impl SettingsAppView {
         let hc_param_for_pill = hc_param_inp.clone();
         let hc_param_for_qhk = hc_param_inp.clone();
         let hc_param_for_ks = hc_param_inp.clone();
+        let hc_run_path_pill = hc_run_path_inp.clone();
+        let hc_run_args_pill = hc_run_args_inp.clone();
+        let hc_shell_pill = hc_shell_inp.clone();
+        let hc_lua_pill = hc_lua_area.clone();
+        let hc_run_path_dis = hc_run_path_inp.clone();
+        let hc_run_args_dis = hc_run_args_inp.clone();
+        let hc_shell_dis = hc_shell_inp.clone();
+        let hc_lua_dis = hc_lua_area.clone();
+        let hc_run_path_save = hc_run_path_inp.clone();
+        let hc_run_args_save = hc_run_args_inp.clone();
+        let hc_shell_save = hc_shell_inp.clone();
+        let hc_lua_save = hc_lua_area.clone();
 
-        // 预先构建内置功能选择器（透传专用参数输入框，支持分屏布局 / 工作区联动参数选择）
-        let hc_builtin_picker = self.render_builtin_command_picker(
-            "hc",
-            sel_builtin_idx,
-            Some(&hc_param_inp),
-            None,
-            None,
-            None,
-            Some(Box::new(move |this, cid, clbl, window, cx| {
-                this.lazy_input(super::LazyInputSlot::HotcornerKeystroke)
-                    .update(cx, |s, cx| s.set_value("", window, cx));
-                let cur_param = if cid == 39 || cid == 40 || cid == 55 {
-                    hc_param_for_pick.read(cx).value().trim().to_string()
-                } else {
-                    hc_param_for_pick.update(cx, |s, cx| s.set_value("", window, cx));
-                    String::new()
-                };
-                let mut obj = json!({
-                    "actionType": "builtin",
-                    "commandIndex": cid as i64,
-                    "keyStroke": "",
-                });
-                if !cur_param.is_empty() {
-                    if let Some(m) = obj.as_object_mut() {
-                        m.insert("commandParam".into(), json!(cur_param));
+        // 预先构建内置功能选择器（仅在内置功能模式下渲染，避免界面冗余）
+        let hc_builtin_picker = if active_mode == "builtin" {
+            Some(self.render_builtin_command_picker(
+                "hc",
+                sel_builtin_idx,
+                Some(&hc_param_inp),
+                None,
+                None,
+                None,
+                Some(Box::new(move |this, cid, clbl, window, cx| {
+                    this.lazy_input(super::LazyInputSlot::HotcornerKeystroke)
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    let cur_param = if cid == 39 || cid == 40 || cid == 55 {
+                        hc_param_for_pick.read(cx).value().trim().to_string()
+                    } else {
+                        hc_param_for_pick.update(cx, |s, cx| s.set_value("", window, cx));
+                        String::new()
+                    };
+                    let mut obj = json!({
+                        "actionType": "builtin",
+                        "commandIndex": cid as i64,
+                        "keyStroke": "",
+                    });
+                    if !cur_param.is_empty() {
+                        if let Some(m) = obj.as_object_mut() {
+                            m.insert("commandParam".into(), json!(cur_param));
+                        }
                     }
-                }
-                let dom = this
-                    .domains
-                    .entry("hotcorner".to_string())
-                    .or_insert_with(|| json!({}));
-                write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
-                let tip = if (cid == 39 || cid == 40 || cid == 55) && cur_param.is_empty() {
-                    i18n::tr_zh_fmt_str("已选择「{{name}}」，请继续在下方点选或填写目标参数并保存", &[("name", &clbl)])
-                } else {
-                    i18n::tr_zh_fmt_str("已将{{corner}}动作设为：{{action}}", &[("corner", &sel_title_pick), ("action", &clbl)])
-                };
-                this.invoke_host_action_and_refresh(
-                    "hotcorner.updateSettings",
-                    json!({ "corners": { sel_corner: obj } }),
-                    tip,
-                    "hotcorner",
-                    cx,
-                );
-            })),
-            pal,
-            window,
-            cx,
-        );
+                    let dom = this
+                        .domains
+                        .entry("hotcorner".to_string())
+                        .or_insert_with(|| json!({}));
+                    write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
+                    write_dotted_value(dom, &format!("{sel_corner}Param"), json!(cur_param));
+                    let tip = if (cid == 39 || cid == 40 || cid == 55) && cur_param.is_empty() {
+                        i18n::tr_zh_fmt_str("已选择「{{name}}」，请继续在下方点选或填写目标参数并保存", &[("name", &clbl)])
+                    } else {
+                        i18n::tr_zh_fmt_str("已将{{corner}}动作设为：{{action}}", &[("corner", &sel_title_pick), ("action", &clbl)])
+                    };
+                    this.invoke_host_action_and_refresh(
+                        "hotcorner.updateSettings",
+                        json!({ "corners": { sel_corner: obj } }),
+                        tip,
+                        "hotcorner",
+                        cx,
+                    );
+                })),
+                pal,
+                window,
+                cx,
+            ))
+        } else {
+            None
+        };
 
         let domains_snap = self.domains.clone();
-        let sel_current_lbl = label_for(&domains_snap, &sel_current, &sel_param);
+        let sel_current_lbl = format_hotcorner_action_label(&domains_snap, &sel_parsed);
         let render_corner_pill = |cid: &'static str, title: String, cx: &mut Context<Self>| {
             let active = self.selected_hotcorner == cid;
-            let raw_val = corner_val(&domains_snap, cid);
-            let raw_param = corner_param(&domains_snap, cid);
-            let cur_lbl = label_for(&domains_snap, &raw_val, &raw_param);
-            let configured = !raw_val.is_empty();
-            let ks_sync = raw_val.strip_prefix("hotkey:").unwrap_or("").to_string();
-            let param_sync = raw_param.clone();
+            let parsed_c = parse_hotcorner_action(&domains_snap, cid);
+            let cur_lbl = format_hotcorner_action_label(&domains_snap, &parsed_c);
+            let configured = parsed_c.kind != HotCornerActionKind::None;
+            let ks_sync = parsed_c.hotkey.clone();
+            let b_param_sync = if parsed_c.kind == HotCornerActionKind::Builtin {
+                parsed_c.param.clone()
+            } else {
+                String::new()
+            };
+            let run_path_sync = parsed_c.program_path.clone();
+            let run_args_sync = if parsed_c.kind == HotCornerActionKind::Run {
+                parsed_c.param.clone()
+            } else {
+                String::new()
+            };
+            let shell_sync = parsed_c.shell_cmd.clone();
+            let lua_sync = parsed_c.lua_script.clone();
+            let next_mode_key = parsed_c.mode_key().to_string();
+
             let param_inp_click = hc_param_for_pill.clone();
+            let run_p_click = hc_run_path_pill.clone();
+            let run_a_click = hc_run_args_pill.clone();
+            let sh_click = hc_shell_pill.clone();
+            let lua_click = hc_lua_pill.clone();
+
             v_flex()
                 .id(SharedString::from(format!("hc-stage-{cid}")))
                 .flex_1()
@@ -10937,14 +13175,26 @@ impl SettingsAppView {
                 .gap(px(2.0))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.selected_hotcorner = cid;
-                    // 切换角落时同步快捷键输入框与参数输入框，杜绝脏值残留
-                    let next_ks = ks_sync.clone();
+                    this.ui_strings
+                        .insert(format!("hc_mode:{cid}"), next_mode_key.clone());
+                    // 切换角落时全量同步 5 套模式输入，杜绝任何脏值残留
                     this.lazy_input(super::LazyInputSlot::HotcornerKeystroke)
-                        .update(cx, |s, cx| s.set_value(next_ks, window, cx));
-                    let next_param = param_sync.clone();
-                    param_inp_click.update(cx, |s, cx| s.set_value(next_param.clone(), window, cx));
+                        .update(cx, |s, cx| s.set_value(ks_sync.clone(), window, cx));
+                    param_inp_click.update(cx, |s, cx| s.set_value(b_param_sync.clone(), window, cx));
+                    run_p_click.update(cx, |s, cx| s.set_value(run_path_sync.clone(), window, cx));
+                    run_a_click.update(cx, |s, cx| s.set_value(run_args_sync.clone(), window, cx));
+                    sh_click.update(cx, |s, cx| s.set_value(shell_sync.clone(), window, cx));
+                    lua_click.update(cx, |s, cx| s.set_value(lua_sync.clone(), window, cx));
                     this.text_input_last_backend
-                        .insert(format!("hc-cmd-param:{cid}"), next_param);
+                        .insert(format!("hc-cmd-param:{cid}"), b_param_sync.clone());
+                    this.text_input_last_backend
+                        .insert(format!("hc-run-path:{cid}"), run_path_sync.clone());
+                    this.text_input_last_backend
+                        .insert(format!("hc-run-args:{cid}"), run_args_sync.clone());
+                    this.text_input_last_backend
+                        .insert(format!("hc-shell-cmd:{cid}"), shell_sync.clone());
+                    this.text_input_last_backend
+                        .insert(format!("hc-lua-script:{cid}"), lua_sync.clone());
                     cx.notify();
                 }))
                 .child(
@@ -10982,7 +13232,7 @@ impl SettingsAppView {
                     truncated_text_with_tooltip(
                         SharedString::from(format!("hc-stage-lbl-{cid}")),
                         cur_lbl,
-                        12.5,
+                        crate::typography::TYPE_BODY,
                         FontWeight::SEMIBOLD,
                         if configured {
                             pal.text_primary
@@ -10993,6 +13243,14 @@ impl SettingsAppView {
                     .w_full(),
                 )
         };
+
+        let hc_mode_tabs: [(&'static str, String); 5] = [
+            ("builtin", i18n::tr_zh_str("内置功能")),
+            ("hotkey", i18n::tr_zh_str("模拟快捷键")),
+            ("run", i18n::tr_zh_str("启动应用")),
+            ("shell", i18n::tr_zh_str("终端命令")),
+            ("lua", i18n::tr_zh_str("Lua 脚本")),
+        ];
 
         elevated_card(pal)
             .p(px(16.0))
@@ -11013,7 +13271,11 @@ impl SettingsAppView {
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
-                            .child(i18n::tr_zh_fmt_str("点击下方显示器任意角落，从全部 {{active_cmd_cnt}} 项内置能力中挑选或录制自定义系统组合键", &[("active_cmd_cnt", &format!("{}", active_cmd_cnt))])),
+                            .child(fmt_bilingual(
+                                "点击下方显示器任意角落，可自由配置 {{count}} 项内置功能、组合键、启动应用、终端命令或 Lua 脚本",
+                                "Click any corner below to assign one of {{count}} built-in commands, shortcuts, apps, shell commands, or Lua scripts",
+                                &[("count", &active_cmd_cnt.to_string())],
+                            )),
                     ),
             )
             // 总开关未开启时的清晰提示横幅
@@ -11068,7 +13330,7 @@ impl SettingsAppView {
                                 truncated_text_with_tooltip(
                                     "hc-stage-editing-label",
                                     i18n::tr_zh_fmt_str("正在编辑：{{sel_title}} · {{sel_current_lbl}}", &[("sel_title", &format!("{}", sel_title)), ("sel_current_lbl", &format!("{}", sel_current_lbl))]),
-                                    11.8,
+                                    crate::typography::TYPE_CAPTION,
                                     FontWeight::MEDIUM,
                                     pal.text_muted,
                                 )
@@ -11088,7 +13350,7 @@ impl SettingsAppView {
                     .when(hc_disabled, |el| el.opacity(0.58))
             })
             .child(flat_divider(pal))
-            // 选中角落的全量内置动作与自定义热键录键器
+            // 选中角落的 5 模分段器与清爽单模式表单
             .child(
                 v_flex()
                     .w_full()
@@ -11117,7 +13379,7 @@ impl SettingsAppView {
                                     )
                                     .child(micro_tag(
                                         i18n::tr_zh_fmt_str("当前：{{sel_current_lbl}}", &[("sel_current_lbl", &format!("{}", sel_current_lbl))]),
-                                        !sel_current.is_empty(),
+                                        sel_configured,
                                         pal,
                                     )),
                             )
@@ -11131,6 +13393,14 @@ impl SettingsAppView {
                                             .update(cx, |s, cx| s.set_value("", window, cx));
                                         hc_param_for_disable
                                             .update(cx, |s, cx| s.set_value("", window, cx));
+                                        hc_run_path_dis
+                                            .update(cx, |s, cx| s.set_value("", window, cx));
+                                        hc_run_args_dis
+                                            .update(cx, |s, cx| s.set_value("", window, cx));
+                                        hc_shell_dis
+                                            .update(cx, |s, cx| s.set_value("", window, cx));
+                                        hc_lua_dis
+                                            .update(cx, |s, cx| s.set_value("", window, cx));
                                         let obj = json!({
                                             "actionType": "none",
                                             "commandIndex": -1,
@@ -11142,6 +13412,8 @@ impl SettingsAppView {
                                             .entry("hotcorner".to_string())
                                             .or_insert_with(|| json!({}));
                                         write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
+                                        write_dotted_value(dom, sel_corner, json!(""));
+                                        write_dotted_value(dom, &format!("{sel_corner}Param"), json!(""));
                                         this.invoke_host_action_and_refresh(
                                             "hotcorner.updateSettings",
                                             json!({ "corners": { sel_corner: obj } }),
@@ -11152,33 +13424,209 @@ impl SettingsAppView {
                                     })),
                             ),
                     )
-                    // 完整内置命令搜索与 5 分类筛选（支持布局 / 工作区联动）
-                    .child(hc_builtin_picker)
-                    // 当选中「应用指定分屏布局 / 启动指定工作区 / 执行自定义动作流」时，提供专用目标参数输入框与一键保存按钮
-                    .when(sel_builtin_idx == 39 || sel_builtin_idx == 40 || sel_builtin_idx == 55, |col| {
-                        let target_kind = if sel_builtin_idx == 39 {
-                            i18n::tr_zh_str("目标分屏布局参数")
-                        } else if sel_builtin_idx == 40 {
-                            i18n::tr_zh_str("目标工作区参数")
-                        } else {
-                            i18n::t_or_str("", "目标动作流 ID", "Target Workflow ID")
-                        };
+                    // 5 模精致分段器（内置功能 / 模拟快捷键 / 启动应用 / 终端命令 / Lua 脚本）
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .items_center()
+                            .child(
+                                segmented_track(pal).flex_wrap().children(hc_mode_tabs.iter().map(|(mid, mlbl)| {
+                                    let active = active_mode == *mid;
+                                    let next_m = (*mid).to_string();
+                                    let mkey = mode_state_key.clone();
+                                    segmented_item(
+                                        SharedString::from(format!("hc-mode-{sel_corner}-{mid}")),
+                                        mlbl.clone(),
+                                        active,
+                                        26.0,
+                                        pal,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ui_strings.insert(mkey.clone(), next_m.clone());
+                                        cx.notify();
+                                    }))
+                                })),
+                            ),
+                    )
+                    // ── 模式 1：内置功能 ──
+                    .when(active_mode == "builtin", |col| {
+                        col.when_some(hc_builtin_picker, |c, el| c.child(el))
+                            .when(sel_builtin_idx == 39 || sel_builtin_idx == 40 || sel_builtin_idx == 55, |c| {
+                                let target_kind = if sel_builtin_idx == 39 {
+                                    i18n::tr_zh_str("目标分屏布局参数")
+                                } else if sel_builtin_idx == 40 {
+                                    i18n::tr_zh_str("目标工作区参数")
+                                } else {
+                                    i18n::t_or_str("", "目标动作流 ID", "Target Workflow ID")
+                                };
+                                c.child(
+                                    v_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .p(px(10.0))
+                                        .rounded(px(R_CONTROL))
+                                        .bg(pal.surface_bg)
+                                        .border_1()
+                                        .border_color(pal.border_subtle)
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_secondary)
+                                                .child(i18n::tr_zh_fmt_str("{{target_kind}}（点选上方芯片后点击右侧保存生效）", &[("target_kind", &format!("{}", target_kind))])),
+                                        )
+                                        .child(
+                                            h_dir()
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap(px(8.0))
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .child(Input::new(&hc_param_inp).cleanable(true)),
+                                                )
+                                                .child(
+                                                    std_button("hc-save-cmd-param", i18n::tr_zh_str("保存目标参数"), BTN_H_STANDARD)
+                                                        .flex_shrink_0()
+                                                        .primary()
+                                                        .icon(t3k_btn_icon("check"))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let param_val = hc_param_for_save
+                                                                .read(cx)
+                                                                .value()
+                                                                .trim()
+                                                                .to_string();
+                                                            let obj = json!({
+                                                                "actionType": "builtin",
+                                                                "commandIndex": sel_builtin_idx,
+                                                                "keyStroke": "",
+                                                                "commandParam": param_val,
+                                                            });
+                                                            this.text_input_last_backend.insert(
+                                                                format!("hc-cmd-param:{sel_corner}"),
+                                                                param_val.clone(),
+                                                            );
+                                                            let dom = this
+                                                                .domains
+                                                                .entry("hotcorner".to_string())
+                                                                .or_insert_with(|| json!({}));
+                                                            write_dotted_value(
+                                                                dom,
+                                                                &format!("corners.{sel_corner}"),
+                                                                obj.clone(),
+                                                            );
+                                                            let resolved = resolve_builtin_param_display(
+                                                                &this.domains,
+                                                                sel_builtin_idx,
+                                                                &param_val,
+                                                            );
+                                                            let toast_msg = if resolved.is_empty() {
+                                                                i18n::tr_zh_fmt_str("已更新{{corner}}内置命令参数", &[("corner", &sel_title_param)])
+                                                            } else {
+                                                                i18n::tr_zh_fmt_str("已为{{corner}}绑定目标：{{target}}", &[("corner", &sel_title_param), ("target", &resolved)])
+                                                            };
+                                                            this.invoke_host_action_and_refresh(
+                                                                "hotcorner.updateSettings",
+                                                                json!({ "corners": { sel_corner: obj } }),
+                                                                toast_msg,
+                                                                "hotcorner",
+                                                                cx,
+                                                            );
+                                                        })),
+                                                ),
+                                        ),
+                                )
+                            })
+                    })
+                    // ── 模式 2：模拟快捷键 ──
+                    .when(active_mode == "hotkey", |col| {
                         col.child(
                             v_flex()
                                 .w_full()
                                 .min_w_0()
-                                .p(px(10.0))
-                                .rounded(px(R_CONTROL))
-                                .bg(pal.surface_bg)
-                                .border_1()
-                                .border_color(pal.border_subtle)
-                                .gap(px(6.0))
+                                .gap(px(8.0))
                                 .child(
-                                    div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_secondary)
-                                        .child(i18n::tr_zh_fmt_str("{{target_kind}}（点选上方芯片后点击右侧保存生效）", &[("target_kind", &format!("{}", target_kind))])),
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap(px(6.0))
+                                        .flex_wrap()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(i18n::tr_zh_str("高频系统组合键快捷绑定：")),
+                                        )
+                                        .children(HOTCORNER_QUICK_HOTKEYS.iter().enumerate().map(|(qi, (ks, lbl))| {
+                                            let active = sel_active_hotkey
+                                                .as_deref()
+                                                .map(|x| x.eq_ignore_ascii_case(ks))
+                                                .unwrap_or(false);
+                                            let ks_str = *ks;
+                                            let lbl_disp = i18n::tr_zh_str(lbl);
+                                            let lbl_str = lbl_disp.clone();
+                                            let sel_title_qhk_i = sel_title_qhk.clone();
+                                            let p_clr = hc_param_for_qhk.clone();
+                                            let hover_bg = pal.accent_soft;
+                                            let hover_border = pal.accent;
+                                            h_dir()
+                                                .id(SharedString::from(format!("hc-qhk-{sel_corner}-{qi}")))
+                                                .px(px(8.0))
+                                                .py(px(4.0))
+                                                .gap(px(6.0))
+                                                .items_center()
+                                                .rounded(px(8.0))
+                                                .cursor_pointer()
+                                                .bg(if active { pal.accent_soft } else { pal.surface_bg })
+                                                .border_1()
+                                                .border_color(if active { pal.accent } else { pal.border_subtle })
+                                                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.lazy_input(super::LazyInputSlot::HotcornerKeystroke)
+                                                        .update(cx, |s, cx| s.set_value(ks_str, window, cx));
+                                                    p_clr.update(cx, |s, cx| s.set_value("", window, cx));
+                                                    let obj = json!({
+                                                        "actionType": "hotkey",
+                                                        "commandIndex": -1,
+                                                        "keyStroke": ks_str,
+                                                        "commandParam": "",
+                                                    });
+                                                    let dom = this
+                                                        .domains
+                                                        .entry("hotcorner".to_string())
+                                                        .or_insert_with(|| json!({}));
+                                                    write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
+                                                    this.invoke_host_action_and_refresh(
+                                                        "hotcorner.updateSettings",
+                                                        json!({ "corners": { sel_corner: obj } }),
+                                                        i18n::tr_zh_fmt_str("已为{{corner}}绑定组合键 {{hotkey}}（{{label}}）", &[("corner", &sel_title_qhk_i), ("hotkey", ks_str), ("label", &lbl_str)]),
+                                                        "hotcorner",
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(kbd_combo_compact(ks_str, pal))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(if active {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        })
+                                                        .text_color(if active {
+                                                            pal.accent_text
+                                                        } else {
+                                                            pal.text_secondary
+                                                        })
+                                                        .child(lbl_disp),
+                                                )
+                                        })),
                                 )
                                 .child(
                                     h_dir()
@@ -11186,56 +13634,72 @@ impl SettingsAppView {
                                         .min_w_0()
                                         .gap(px(8.0))
                                         .items_center()
+                                        .flex_wrap()
                                         .child(
                                             div()
                                                 .flex_1()
-                                                .min_w_0()
-                                                .child(Input::new(&hc_param_inp).cleanable(true)),
+                                                .min_w(px(200.0))
+                                                .child(Input::new(self.lazy_input(super::LazyInputSlot::HotcornerKeystroke)).cleanable(true)),
                                         )
                                         .child(
-                                            std_button("hc-save-cmd-param", i18n::tr_zh_str("保存目标参数"), BTN_H_STANDARD)
+                                            div()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                .child(
+                                                    std_button(
+                                                        "hc-rec-hk",
+                                                        if hk_recording_hc { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制按键") },
+                                                        BTN_H_STANDARD,
+                                                    )
+                                                    .flex_shrink_0()
+                                                    .when(hk_recording_hc, |b| b.primary())
+                                                    .when(!hk_recording_hc, |b| b.outline())
+                                                    .icon(t3k_btn_icon("keyboard"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if this.inline_hotkey_target.as_deref() == Some("hc-hotkey") {
+                                                            this.cancel_hotkey_recording(cx);
+                                                        } else {
+                                                            this.begin_inline_hotkey_recording("hc-hotkey", true, cx);
+                                                        }
+                                                    })),
+                                                ),
+                                        )
+                                        .child(
+                                            std_button("hc-apply-ks", i18n::tr_zh_str("绑定自定义组合键"), BTN_H_STANDARD)
                                                 .flex_shrink_0()
                                                 .primary()
                                                 .icon(t3k_btn_icon("check"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let param_val = hc_param_for_save
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    let ks = this
+                                                        .lazy_input(super::LazyInputSlot::HotcornerKeystroke)
                                                         .read(cx)
                                                         .value()
                                                         .trim()
                                                         .to_string();
+                                                    if ks.is_empty() {
+                                                        this.toast_text = Some((
+                                                            i18n::tr_zh_str("请先录制或输入要绑定的自定义按键（支持单 Win 键或任意组合键）"),
+                                                            true,
+                                                        ));
+                                                        cx.notify();
+                                                        return;
+                                                    }
+                                                    hc_param_for_ks
+                                                        .update(cx, |s, cx| s.set_value("", window, cx));
                                                     let obj = json!({
-                                                        "actionType": "builtin",
-                                                        "commandIndex": sel_builtin_idx,
-                                                        "keyStroke": "",
-                                                        "commandParam": param_val,
+                                                        "actionType": "hotkey",
+                                                        "commandIndex": -1,
+                                                        "keyStroke": ks,
+                                                        "commandParam": "",
                                                     });
-                                                    this.text_input_last_backend.insert(
-                                                        format!("hc-cmd-param:{sel_corner}"),
-                                                        param_val.clone(),
-                                                    );
                                                     let dom = this
                                                         .domains
                                                         .entry("hotcorner".to_string())
                                                         .or_insert_with(|| json!({}));
-                                                    write_dotted_value(
-                                                        dom,
-                                                        &format!("corners.{sel_corner}"),
-                                                        obj.clone(),
-                                                    );
-                                                    let resolved = resolve_builtin_param_display(
-                                                        &this.domains,
-                                                        sel_builtin_idx,
-                                                        &param_val,
-                                                    );
-                                                    let toast_msg = if resolved.is_empty() {
-                                                        i18n::tr_zh_fmt_str("已更新{{corner}}内置命令参数", &[("corner", &sel_title_param)])
-                                                    } else {
-                                                        i18n::tr_zh_fmt_str("已为{{corner}}绑定目标：{{target}}", &[("corner", &sel_title_param), ("target", &resolved)])
-                                                    };
+                                                    write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
                                                     this.invoke_host_action_and_refresh(
                                                         "hotcorner.updateSettings",
                                                         json!({ "corners": { sel_corner: obj } }),
-                                                        toast_msg,
+                                                        i18n::tr_zh_fmt_str("已为{{corner}}绑定快捷键 {{hotkey}}", &[("corner", &sel_title_ks), ("hotkey", &ks)]),
                                                         "hotcorner",
                                                         cx,
                                                     );
@@ -11244,172 +13708,284 @@ impl SettingsAppView {
                                 ),
                         )
                     })
-                    .child(flat_divider(pal))
-                    // 自定义热键 + 录键器（实体键帽预设 + 单 Win 键或任意组合键）
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(px(8.0))
-                            .child(
-                                h_dir()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_muted)
-                                            .child(i18n::tr_zh_str("高频系统组合键快捷绑定：")),
-                                    )
-                                    .children(HOTCORNER_QUICK_HOTKEYS.iter().enumerate().map(|(qi, (ks, lbl))| {
-                                        let active = sel_active_hotkey
-                                            .as_deref()
-                                            .map(|x| x.eq_ignore_ascii_case(ks))
-                                            .unwrap_or(false);
-                                        let ks_str = *ks;
-                                        let lbl_disp = i18n::tr_zh_str(lbl);
-                                        let lbl_str = lbl_disp.clone();
-                                        let sel_title_qhk_i = sel_title_qhk.clone();
-                                        let p_clr = hc_param_for_qhk.clone();
-                                        let hover_bg = pal.accent_soft;
-                                        let hover_border = pal.accent;
-                                        h_dir()
-                                            .id(SharedString::from(format!("hc-qhk-{sel_corner}-{qi}")))
-                                            .px(px(8.0))
-                                            .py(px(4.0))
-                                            .gap(px(6.0))
-                                            .items_center()
-                                            .rounded(px(8.0))
-                                            .cursor_pointer()
-                                            .bg(if active { pal.accent_soft } else { pal.surface_bg })
-                                            .border_1()
-                                            .border_color(if active { pal.accent } else { pal.border_subtle })
-                                            .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.lazy_input(super::LazyInputSlot::HotcornerKeystroke)
-                                                    .update(cx, |s, cx| s.set_value(ks_str, window, cx));
-                                                p_clr.update(cx, |s, cx| s.set_value("", window, cx));
-                                                let obj = json!({
-                                                    "actionType": "hotkey",
-                                                    "commandIndex": -1,
-                                                    "keyStroke": ks_str,
-                                                    "commandParam": "",
-                                                });
-                                                let dom = this
-                                                    .domains
-                                                    .entry("hotcorner".to_string())
-                                                    .or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
-                                                this.invoke_host_action_and_refresh(
-                                                    "hotcorner.updateSettings",
-                                                    json!({ "corners": { sel_corner: obj } }),
-                                                    i18n::tr_zh_fmt_str("已为{{corner}}绑定组合键 {{hotkey}}（{{label}}）", &[("corner", &sel_title_qhk_i), ("hotkey", ks_str), ("label", &lbl_str)]),
-                                                    "hotcorner",
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(kbd_combo_compact(ks_str, pal))
-                                            .child(
-                                                div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(if active {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::MEDIUM
-                                                    })
-                                                    .text_color(if active {
-                                                        pal.accent_text
-                                                    } else {
-                                                        pal.text_secondary
-                                                    })
-                                                    .child(lbl_disp),
-                                            )
-                                    })),
-                            )
-                            .child(
-                                h_dir()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .flex_wrap()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(200.0))
-                                            .child(Input::new(self.lazy_input(super::LazyInputSlot::HotcornerKeystroke)).cleanable(true)),
-                                    )
-                                    .child(
-                                        div()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                            .child(
-                                                std_button(
-                                                    "hc-rec-hk",
-                                                    if hk_recording_hc { i18n::tr_zh_str("请按键... (Esc取消)") } else { i18n::tr_zh_str("录制按键") },
-                                                    BTN_H_STANDARD,
+                    // ── 模式 3：启动应用（存 "run:<path>" + 参数存 "*Param"） ──
+                    .when(active_mode == "run", |col| {
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .when(is_narrow, |d| d.flex_col())
+                                        .when(!is_narrow, |d| d.flex_row_dir())
+                                        .gap(px(8.0))
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(px(3.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_secondary)
+                                                        .child(i18n::t_or_str("", "应用程序路径或命令", "Application Path")),
                                                 )
-                                                .flex_shrink_0()
-                                                .when(hk_recording_hc, |b| b.primary())
-                                                .when(!hk_recording_hc, |b| b.outline())
-                                                .icon(t3k_btn_icon("keyboard"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if this.inline_hotkey_target.as_deref() == Some("hc-hotkey") {
-                                                        this.cancel_hotkey_recording(cx);
-                                                    } else {
-                                                        this.begin_inline_hotkey_recording("hc-hotkey", true, cx);
-                                                    }
-                                                })),
-                                            ),
-                                    )
-                                    .child(
-                                        std_button("hc-apply-ks", i18n::tr_zh_str("绑定自定义组合键"), BTN_H_STANDARD)
-                                            .flex_shrink_0()
+                                                .child(Input::new(&hc_run_path_inp).cleanable(true)),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(px(3.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_secondary)
+                                                        .child(i18n::t_or_str("", "启动参数（可选）", "Arguments (Optional)")),
+                                                )
+                                                .child(Input::new(&hc_run_args_inp).cleanable(true)),
+                                        ),
+                                )
+                                .child(
+                                    h_dir()
+                                        .justify_between()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(i18n::t_or_str(
+                                                    "",
+                                                    "光标停靠该屏幕角落时直接启动目标软件并附带上述参数",
+                                                    "Launches the target application with optional arguments when reaching this corner",
+                                                )),
+                                        )
+                                        .child(
+                                            std_button(
+                                                "hc-save-run",
+                                                i18n::t_or_str("", "保存启动应用", "Save App Action"),
+                                                BTN_H_STANDARD,
+                                            )
                                             .primary()
                                             .icon(t3k_btn_icon("check"))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                let ks = this
-                                                    .lazy_input(super::LazyInputSlot::HotcornerKeystroke)
-                                                    .read(cx)
-                                                    .value()
-                                                    .trim()
-                                                    .to_string();
-                                                if ks.is_empty() {
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let path = hc_run_path_save.read(cx).value().trim().to_string();
+                                                if path.is_empty() {
                                                     this.toast_text = Some((
-                                                        i18n::tr_zh_str("请先录制或输入要绑定的自定义按键（支持单 Win 键或任意组合键）"),
+                                                        i18n::t_or_str(
+                                                            "",
+                                                            "请填写要启动的程序路径或可执行文件名",
+                                                            "Please enter an application path or executable name",
+                                                        ),
                                                         true,
                                                     ));
                                                     cx.notify();
                                                     return;
                                                 }
-                                                hc_param_for_ks
-                                                    .update(cx, |s, cx| s.set_value("", window, cx));
-                                                let obj = json!({
-                                                    "actionType": "hotkey",
-                                                    "commandIndex": -1,
-                                                    "keyStroke": ks,
-                                                    "commandParam": "",
-                                                });
+                                                let args = hc_run_args_save.read(cx).value().trim().to_string();
+                                                let action_str = format!("run:{path}");
+                                                let param_key = format!("{sel_corner}Param");
+                                                this.text_input_last_backend
+                                                    .insert(format!("hc-run-path:{sel_corner}"), path.clone());
+                                                this.text_input_last_backend
+                                                    .insert(format!("hc-run-args:{sel_corner}"), args.clone());
                                                 let dom = this
                                                     .domains
                                                     .entry("hotcorner".to_string())
                                                     .or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, &format!("corners.{sel_corner}"), obj.clone());
+                                                write_dotted_value(dom, &format!("corners.{sel_corner}"), json!(action_str));
+                                                write_dotted_value(dom, sel_corner, json!(action_str));
+                                                write_dotted_value(dom, &param_key, json!(args));
                                                 this.invoke_host_action_and_refresh(
                                                     "hotcorner.updateSettings",
-                                                    json!({ "corners": { sel_corner: obj } }),
-                                                    i18n::tr_zh_fmt_str("已为{{corner}}绑定快捷键 {{hotkey}}", &[("corner", &sel_title_ks), ("hotkey", &ks)]),
+                                                    json!({
+                                                        sel_corner: action_str,
+                                                        param_key: args,
+                                                    }),
+                                                    fmt_bilingual(
+                                                        "已将{{corner}}设为启动应用：{{app}}",
+                                                        "Bound {{corner}} to launch: {{app}}",
+                                                        &[("corner", sel_title_run.as_str()), ("app", path.as_str())],
+                                                    ),
                                                     "hotcorner",
                                                     cx,
                                                 );
                                             })),
-                                    ),
-                            ),
-                    ),
+                                        ),
+                                ),
+                        )
+                    })
+                    // ── 模式 4：终端命令（存 "shell:<cmd>"） ──
+                    .when(active_mode == "shell", |col| {
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(8.0))
+                                .child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(220.0))
+                                                .child(Input::new(&hc_shell_inp).cleanable(true)),
+                                        )
+                                        .child(
+                                            std_button(
+                                                "hc-save-shell",
+                                                i18n::t_or_str("", "保存终端命令", "Save Shell Command"),
+                                                BTN_H_STANDARD,
+                                            )
+                                            .flex_shrink_0()
+                                            .primary()
+                                            .icon(t3k_btn_icon("check"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let cmd = hc_shell_save.read(cx).value().trim().to_string();
+                                                if cmd.is_empty() {
+                                                    this.toast_text = Some((
+                                                        i18n::t_or_str(
+                                                            "",
+                                                            "请输入要执行的终端命令",
+                                                            "Please enter a shell command",
+                                                        ),
+                                                        true,
+                                                    ));
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                let action_str = format!("shell:{cmd}");
+                                                let param_key = format!("{sel_corner}Param");
+                                                this.text_input_last_backend
+                                                    .insert(format!("hc-shell-cmd:{sel_corner}"), cmd.clone());
+                                                let dom = this
+                                                    .domains
+                                                    .entry("hotcorner".to_string())
+                                                    .or_insert_with(|| json!({}));
+                                                write_dotted_value(dom, &format!("corners.{sel_corner}"), json!(action_str));
+                                                write_dotted_value(dom, sel_corner, json!(action_str));
+                                                write_dotted_value(dom, &param_key, json!(""));
+                                                this.invoke_host_action_and_refresh(
+                                                    "hotcorner.updateSettings",
+                                                    json!({
+                                                        sel_corner: action_str,
+                                                        param_key: "",
+                                                    }),
+                                                    fmt_bilingual(
+                                                        "已为{{corner}}绑定终端命令",
+                                                        "Bound shell command to {{corner}}",
+                                                        &[("corner", sel_title_shell.as_str())],
+                                                    ),
+                                                    "hotcorner",
+                                                    cx,
+                                                );
+                                            })),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(i18n::t_or_str(
+                                            "",
+                                            "支持任意 CMD / PowerShell 命令行指令，到达触发角后静默派发执行",
+                                            "Supports any CMD or PowerShell command dispatched when reaching this corner",
+                                        )),
+                                ),
+                        )
+                    })
+                    // ── 模式 5：Lua 脚本（存 "lua:<script>"） ──
+                    .when(active_mode == "lua", |col| {
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(i18n::t_or_str(
+                                            "",
+                                            "编写可信本地 Lua 自动化脚本（直接调用 easy.* 宿主接口）",
+                                            "Write a trusted local Lua automation script (calls easy.* host APIs)",
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .font_family(cached_mono_font_family())
+                                        .child(Textarea::new(&hc_lua_area)),
+                                )
+                                .child(
+                                    h_dir()
+                                        .justify_end()
+                                        .child(
+                                            std_button(
+                                                "hc-save-lua",
+                                                i18n::t_or_str("", "保存 Lua 脚本", "Save Lua Script"),
+                                                BTN_H_STANDARD,
+                                            )
+                                            .primary()
+                                            .icon(t3k_btn_icon("check"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let script = hc_lua_save.read(cx).value().trim().to_string();
+                                                if script.is_empty() {
+                                                    this.toast_text = Some((
+                                                        i18n::t_or_str(
+                                                            "",
+                                                            "请填写要执行的 Lua 脚本代码",
+                                                            "Please enter Lua script code",
+                                                        ),
+                                                        true,
+                                                    ));
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                let action_str = format!("lua:{script}");
+                                                let param_key = format!("{sel_corner}Param");
+                                                this.text_input_last_backend
+                                                    .insert(format!("hc-lua-script:{sel_corner}"), script.clone());
+                                                let dom = this
+                                                    .domains
+                                                    .entry("hotcorner".to_string())
+                                                    .or_insert_with(|| json!({}));
+                                                write_dotted_value(dom, &format!("corners.{sel_corner}"), json!(action_str));
+                                                write_dotted_value(dom, sel_corner, json!(action_str));
+                                                write_dotted_value(dom, &param_key, json!(""));
+                                                this.invoke_host_action_and_refresh(
+                                                    "hotcorner.updateSettings",
+                                                    json!({
+                                                        sel_corner: action_str,
+                                                        param_key: "",
+                                                    }),
+                                                    fmt_bilingual(
+                                                        "已为{{corner}}绑定 Lua 脚本",
+                                                        "Bound Lua script to {{corner}}",
+                                                        &[("corner", sel_title_lua.as_str())],
+                                                    ),
+                                                    "hotcorner",
+                                                    cx,
+                                                );
+                                            })),
+                                        ),
+                                ),
+                        )
+                    }),
             )
     }
 
@@ -18932,6 +21508,173 @@ mod control_page_tests {
         assert_eq!(resolve_scope_match_mode(false, "*chrome*.exe", ""), 1);
         assert_eq!(resolve_scope_match_mode(false, "chrome.exe", "Chrome_WidgetWin_?"), 1);
         assert_eq!(resolve_scope_match_mode(false, "chrome.exe", ""), 0);
+        assert_eq!(
+            resolve_scope_match_mode_with_title(false, "chrome.exe", "", "*YouTube*"),
+            1
+        );
+        assert_eq!(
+            resolve_scope_match_mode_with_title(true, "chrome.exe", "", "YouTube|Figma"),
+            2
+        );
+        assert_eq!(
+            resolve_scope_match_mode_with_title(false, "chrome.exe", "", "Figma"),
+            0
+        );
         assert_eq!(sanitize_scope_rule_key_seed("^(chrome|msedge)\\.exe$"), "chrome_msedge_exe");
+    }
+
+    #[test]
+    fn rocker_gestures_format_cleanly_without_raw_codes_and_detect_exact_conflicts() {
+        assert!(is_rocker_gesture_code("RButton+LClick"));
+        assert!(is_rocker_gesture_code("LButton+RClick"));
+        assert!(!is_rocker_gesture_code("D-R"));
+
+        let (pfx_rl, track_rl) = format_gesture_code_pretty("RButton+LClick");
+        assert!(pfx_rl.is_empty());
+        assert_eq!(track_rl, "右键+左点");
+        assert!(!track_rl.contains("LClick"));
+
+        let (pfx_lr, track_lr) = format_gesture_code_pretty("LButton+RClick");
+        assert!(pfx_lr.is_empty());
+        assert_eq!(track_lr, "左键+右点");
+        assert!(!track_lr.contains("RClick"));
+
+        let mappings = vec![json!({
+            "enabled": true,
+            "instantExecute": false,
+            "gestureCode": "RButton+LClick",
+            "action": { "type": 0, "name": "浏览器后退", "keyStroke": "Alt+Left" }
+        })];
+        let (exact, prefixes) = detect_gesture_conflicts("RButton+LClick", &mappings, None, false);
+        assert_eq!(exact.as_deref(), Some("浏览器后退"));
+        assert!(prefixes.is_empty());
+    }
+
+    #[test]
+    fn send_text_action_summary_normalizes_multiline_and_handles_empty() {
+        let domains = std::collections::HashMap::new();
+        let action = json!({
+            "type": 6,
+            "name": "签名回复",
+            "text": "Best regards,\nTools3000"
+        });
+        let (name, badge, detail) = format_gesture_action_summary(&action, &domains);
+        assert_eq!(name, "签名回复");
+        assert_eq!(badge, "键入文本");
+        assert_eq!(detail, "Best regards, ↵ Tools3000");
+
+        let empty_act = json!({ "type": 6, "name": "", "text": "" });
+        let (_, badge2, detail2) = format_gesture_action_summary(&empty_act, &domains);
+        assert_eq!(badge2, "键入文本");
+        assert_eq!(detail2, "未配置文本");
+    }
+
+    #[test]
+    fn timed_pause_and_ignore_next_status_and_countdown_format_accurately() {
+        let now = 1_700_000_000_000u64;
+        let dom_sec = json!({ "paused": true, "pauseRemainingSeconds": 860, "ignoreNext": false });
+        let (paused, rem, ign) = resolve_gesture_pause_status(Some(&dom_sec), now - 5_000, now);
+        assert!(paused);
+        assert_eq!(rem, 855);
+        assert!(!ign);
+        assert_eq!(format_countdown_mmss(860), "剩余 14 分 20 秒");
+        assert_eq!(format_countdown_mmss(45), "剩余 45 秒");
+
+        let dom_until = json!({ "paused": true, "pausedUntilMs": now + 90_000 });
+        let (p2, rem2, _) = resolve_gesture_pause_status(Some(&dom_until), now, now);
+        assert!(p2);
+        assert_eq!(rem2, 90);
+
+        let dom_ign = json!({ "paused": false, "ignoreNext": true });
+        let (p3, rem3, ign3) = resolve_gesture_pause_status(Some(&dom_ign), now, now);
+        assert!(!p3);
+        assert_eq!(rem3, 0);
+        assert!(ign3);
+    }
+
+    #[test]
+    fn sandbox_local_match_checks_target_profile_then_falls_back_to_default() {
+        let domains = std::collections::HashMap::new();
+        let profiles = vec![
+            json!({
+                "name": "default",
+                "mappings": [
+                    {
+                        "enabled": true,
+                        "gestureCode": "D-R",
+                        "action": { "type": 0, "name": "关闭标签页", "keyStroke": "Ctrl+W" }
+                    }
+                ]
+            }),
+            json!({
+                "name": "browser",
+                "mappings": [
+                    {
+                        "enabled": true,
+                        "gestureCode": "L",
+                        "action": { "type": 0, "name": "后退", "keyStroke": "Alt+Left" }
+                    }
+                ]
+            }),
+        ];
+
+        let hit_browser = lookup_local_gesture_match(&profiles, &domains, "browser", "L");
+        assert!(hit_browser.matched);
+        assert_eq!(hit_browser.action_name, "后退");
+        assert_eq!(hit_browser.profile_name, "browser");
+
+        let hit_fallback = lookup_local_gesture_match(&profiles, &domains, "browser", "D-R");
+        assert!(hit_fallback.matched);
+        assert_eq!(hit_fallback.action_name, "关闭标签页");
+        assert_eq!(hit_fallback.profile_name, "default");
+
+        let miss = lookup_local_gesture_match(&profiles, &domains, "browser", "U-R-D");
+        assert!(!miss.matched);
+        assert_eq!(miss.code, "U-R-D");
+    }
+
+    #[test]
+    fn hotcorner_action_parser_supports_legacy_and_extended_run_shell_lua_modes() {
+        let mut domains = std::collections::HashMap::new();
+        domains.insert(
+            "hotcorner".to_string(),
+            json!({
+                "corners": {
+                    "topLeft": "builtin:10",
+                    "topRight": "keys:Win+Tab",
+                    "bottomLeft": "run:C:\\Windows\\notepad.exe",
+                    "bottomRight": "shell:wt.exe -w 0"
+                },
+                "bottomLeftParam": "--new-window"
+            }),
+        );
+
+        let tl = parse_hotcorner_action(&domains, "topLeft");
+        assert_eq!(tl.kind, HotCornerActionKind::Builtin);
+        assert_eq!(tl.builtin_idx, 10);
+
+        let tr = parse_hotcorner_action(&domains, "topRight");
+        assert_eq!(tr.kind, HotCornerActionKind::Hotkey);
+        assert_eq!(tr.hotkey, "Win+Tab");
+
+        let bl = parse_hotcorner_action(&domains, "bottomLeft");
+        assert_eq!(bl.kind, HotCornerActionKind::Run);
+        assert_eq!(bl.program_path, "C:\\Windows\\notepad.exe");
+        assert_eq!(bl.param, "--new-window");
+        assert_eq!(format_hotcorner_action_label(&domains, &bl), "启动 · notepad.exe");
+
+        let br = parse_hotcorner_action(&domains, "bottomRight");
+        assert_eq!(br.kind, HotCornerActionKind::Shell);
+        assert_eq!(br.shell_cmd, "wt.exe -w 0");
+        assert!(format_hotcorner_action_label(&domains, &br).contains("wt.exe"));
+
+        domains.insert(
+            "hotcorner".to_string(),
+            json!({ "corners": { "topLeft": "lua:easy.ui.toast('ok')" } }),
+        );
+        let lua_act = parse_hotcorner_action(&domains, "topLeft");
+        assert_eq!(lua_act.kind, HotCornerActionKind::Lua);
+        assert_eq!(lua_act.lua_script, "easy.ui.toast('ok')");
+        assert!(format_hotcorner_action_label(&domains, &lua_act).starts_with("Lua · "));
     }
 }
