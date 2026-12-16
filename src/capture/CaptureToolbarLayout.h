@@ -1,6 +1,7 @@
 #pragma once
 
 #include "capture/CaptureState.h"
+#include <array>
 
 namespace tools3000::capture {
 
@@ -33,7 +34,7 @@ D2D1_RECT_F calculateTooltipRect(const D2D1_RECT_F& buttonRect, float tw, float 
                                  bool isVerticalSideBar = false,
                                  const D2D1_RECT_F* viewportBounds = nullptr);
 
-/// 尺寸仪表舱弹出配置菜单（px / dp 切换、坐标开关、单位开关）单一事实源几何布局
+/// 尺寸仪表舱弹出配置菜单（px / dp 切换、坐标开关、单位开关、常用像素预设与自定义尺寸输入）单一事实源几何布局
 struct SizeMenuLayout {
     D2D1_RECT_F menuRect{};
     D2D1_RECT_F segmentTrackRect{};
@@ -45,6 +46,10 @@ struct SizeMenuLayout {
     D2D1_RECT_F positionSwitchRect{};
     D2D1_RECT_F unitRowRect{};
     D2D1_RECT_F unitSwitchRect{};
+    float presetsDividerY = 0.0f;
+    D2D1_RECT_F presetsHeaderRect{};
+    std::array<D2D1_RECT_F, 5> presetChipRects{};
+    D2D1_RECT_F customSizeRowRect{};
 };
 
 /// 根据已定位的菜单外框计算内部各交互分区精确几何（供绘制与点击命中共享）

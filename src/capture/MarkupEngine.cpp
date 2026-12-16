@@ -423,6 +423,7 @@ bool MarkupEngine::elementEquivalent(const MarkupElement& a, const MarkupElement
         std::abs(a.watermarkAngle - b.watermarkAngle) > 1e-3f ||
         a.watermarkSpacing != b.watermarkSpacing ||
         a.inpaintRadius != b.inpaintRadius ||
+        a.isFreehandMask != b.isFreehandMask ||
         a.penPoints.size() != b.penPoints.size() ||
         a.textSpans.size() != b.textSpans.size()) {
         return false;
@@ -1082,6 +1083,68 @@ MarkupElement* MarkupEngine::applyMosaic(cv::Point p1, cv::Point p2, int blockSi
     return addElement(std::move(elem));
 }
 
+namespace {
+void syncFreehandBounds(MarkupElement& elem) {
+    if (elem.penPoints.empty()) return;
+    int minX = elem.penPoints.front().x;
+    int minY = elem.penPoints.front().y;
+    int maxX = minX;
+    int maxY = minY;
+    for (const auto& p : elem.penPoints) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+    }
+    const int halfR = static_cast<int>(std::ceil(std::clamp(elem.thickness, 2.0f, 96.0f) * 0.5f)) + 2;
+    elem.startPt = cv::Point(minX - halfR, minY - halfR);
+    elem.endPt   = cv::Point(maxX + halfR, maxY + halfR);
+}
+
+uint64_t hashPointVector(const std::vector<cv::Point>& pts) noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    for (const auto& p : pts) {
+        const uint64_t packed = (static_cast<uint64_t>(static_cast<uint32_t>(p.x)) << 32) |
+                                static_cast<uint64_t>(static_cast<uint32_t>(p.y));
+        h ^= packed;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+float pointToSegmentDistSq(cv::Point2f p, cv::Point2f a, cv::Point2f b) noexcept {
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-6f) {
+        const float ex = p.x - a.x;
+        const float ey = p.y - a.y;
+        return ex * ex + ey * ey;
+    }
+    const float t = std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq, 0.0f, 1.0f);
+    const float px = a.x + t * dx;
+    const float py = a.y + t * dy;
+    const float ex = p.x - px;
+    const float ey = p.y - py;
+    return ex * ex + ey * ey;
+}
+} // namespace
+
+MarkupElement* MarkupEngine::applyFreehandMosaic(const std::vector<cv::Point>& points,
+                                                 float brushWidth,
+                                                 int blockSize) {
+    if (points.empty()) return nullptr;
+    blockSize = (std::max)(2, blockSize);
+    auto elem = std::make_unique<MarkupElement>();
+    elem->tool = MarkupTool::Mosaic;
+    elem->isFreehandMask = true;
+    elem->penPoints = points;
+    elem->thickness = std::clamp(brushWidth, 4.0f, 96.0f);
+    elem->mosaicBlockSize = blockSize;
+    syncFreehandBounds(*elem);
+    return addElement(std::move(elem));
+}
+
 MarkupElement* MarkupEngine::applyBlur(cv::Point p1, cv::Point p2, int kernelSize) {
     auto elem = std::make_unique<MarkupElement>();
     elem->tool = MarkupTool::Blur;
@@ -1089,6 +1152,20 @@ MarkupElement* MarkupEngine::applyBlur(cv::Point p1, cv::Point p2, int kernelSiz
     elem->endPt   = cv::Point((std::max)(p1.x, p2.x), (std::max)(p1.y, p2.y));
     elem->mosaicBlockSize = kernelSize;
     elem->thickness = static_cast<float>((std::max)(1, kernelSize / 3));
+    return addElement(std::move(elem));
+}
+
+MarkupElement* MarkupEngine::applyFreehandBlur(const std::vector<cv::Point>& points,
+                                               float brushWidth,
+                                               int kernelSize) {
+    if (points.empty()) return nullptr;
+    auto elem = std::make_unique<MarkupElement>();
+    elem->tool = MarkupTool::Blur;
+    elem->isFreehandMask = true;
+    elem->penPoints = points;
+    elem->thickness = std::clamp(brushWidth, 4.0f, 96.0f);
+    elem->mosaicBlockSize = (std::max)(3, kernelSize);
+    syncFreehandBounds(*elem);
     return addElement(std::move(elem));
 }
 
@@ -1185,6 +1262,200 @@ MarkupElement* MarkupEngine::applyInpaint(cv::Point p1, cv::Point p2, int radius
     LOG_DEBUG("标注引擎: 添加智能消除 ({},{})→({},{}) radius={}",
               p1.x, p1.y, p2.x, p2.y, radius);
     return addElement(std::move(elem));
+}
+
+MarkupElement* MarkupEngine::applyFreehandInpaint(const std::vector<cv::Point>& points,
+                                                  float brushWidth,
+                                                  int radius) {
+    if (points.empty()) return nullptr;
+    radius = std::clamp(radius, 1, 32);
+    auto elem = std::make_unique<MarkupElement>();
+    elem->tool = MarkupTool::Inpaint;
+    elem->isFreehandMask = true;
+    elem->penPoints = points;
+    elem->thickness = std::clamp(brushWidth, 4.0f, 96.0f);
+    elem->inpaintRadius = radius;
+    syncFreehandBounds(*elem);
+    LOG_DEBUG("MarkupEngine: added freehand inpaint points={}, brushWidth={:.1f}, radius={}",
+              points.size(), elem->thickness, radius);
+    return addElement(std::move(elem));
+}
+
+bool MarkupEngine::eraseAtPoint(cv::Point2f pt, float radius, bool recordUndo) {
+    if (radius <= 0.5f || m_elements.empty()) {
+        return false;
+    }
+
+    auto isErasableFreehand = [](const MarkupElement& e) noexcept -> bool {
+        if (e.penPoints.empty()) return false;
+        if (e.tool == MarkupTool::Pen) return true;
+        if (e.tool == MarkupTool::Highlight) return true;
+        if (e.isFreehandMask &&
+            (e.tool == MarkupTool::Mosaic ||
+             e.tool == MarkupTool::Blur ||
+             e.tool == MarkupTool::Inpaint)) {
+            return true;
+        }
+        return false;
+    };
+
+    bool anyChanged = false;
+    MarkupSnapshot beforeSnap;
+    const bool capturedBefore = recordUndo;
+    if (recordUndo) {
+        // 必须在任何 std::move(elemPtr) 掏空 m_elements 之前捕获完整事前快照，
+        // 否则局部擦除命中靠后图元时 Undo 会丢失前序所有图元！
+        beforeSnap = captureSnapshot();
+    }
+
+    std::vector<std::unique_ptr<MarkupElement>> rebuilt;
+    rebuilt.reserve(m_elements.size() + 4);
+
+    for (auto& elemPtr : m_elements) {
+        if (!elemPtr) continue;
+        const MarkupElement& src = *elemPtr;
+        if (!isErasableFreehand(src)) {
+            rebuilt.push_back(std::move(elemPtr));
+            continue;
+        }
+
+        const float effRadius = radius + (std::min)(src.thickness * 0.25f, 3.0f);
+        const float effRadiusSq = effRadius * effRadius;
+
+        // 1. AABB 快速排斥
+        int minX = src.penPoints.front().x;
+        int minY = src.penPoints.front().y;
+        int maxX = minX;
+        int maxY = minY;
+        for (const auto& p : src.penPoints) {
+            if (p.x < minX) minX = p.x;
+            if (p.y < minY) minY = p.y;
+            if (p.x > maxX) maxX = p.x;
+            if (p.y > maxY) maxY = p.y;
+        }
+        const float margin = effRadius + 4.0f;
+        if (pt.x < static_cast<float>(minX) - margin ||
+            pt.x > static_cast<float>(maxX) + margin ||
+            pt.y < static_cast<float>(minY) - margin ||
+            pt.y > static_cast<float>(maxY) + margin) {
+            rebuilt.push_back(std::move(elemPtr));
+            continue;
+        }
+
+        // 2. 单点路径快速判定
+        if (src.penPoints.size() == 1) {
+            const float dx = static_cast<float>(src.penPoints[0].x) - pt.x;
+            const float dy = static_cast<float>(src.penPoints[0].y) - pt.y;
+            if (dx * dx + dy * dy <= effRadiusSq) {
+                anyChanged = true;
+                // 擦除整点，不加入 rebuilt
+            } else {
+                rebuilt.push_back(std::move(elemPtr));
+            }
+            continue;
+        }
+
+        // 3. 局部细分：仅对靠近橡皮擦圆的长线段按 <= 2.5px 步长插值，防止跨段跳跃漏擦
+        std::vector<cv::Point> densified;
+        densified.reserve(src.penPoints.size() + 16);
+        bool anySegmentNear = false;
+        const float nearThreshSq = (effRadius + 3.0f) * (effRadius + 3.0f);
+        densified.push_back(src.penPoints.front());
+        for (size_t i = 1; i < src.penPoints.size(); ++i) {
+            const cv::Point a = src.penPoints[i - 1];
+            const cv::Point b = src.penPoints[i];
+            const cv::Point2f af(static_cast<float>(a.x), static_cast<float>(a.y));
+            const cv::Point2f bf(static_cast<float>(b.x), static_cast<float>(b.y));
+            const float segDistSq = pointToSegmentDistSq(pt, af, bf);
+            if (segDistSq <= nearThreshSq) {
+                anySegmentNear = true;
+                const float segLen = std::hypot(bf.x - af.x, bf.y - af.y);
+                const int steps = static_cast<int>(std::ceil(segLen / 2.5f));
+                if (steps > 1) {
+                    for (int s = 1; s < steps; ++s) {
+                        const float t = static_cast<float>(s) / static_cast<float>(steps);
+                        const cv::Point mid(
+                            static_cast<int>(std::lround(af.x + (bf.x - af.x) * t)),
+                            static_cast<int>(std::lround(af.y + (bf.y - af.y) * t)));
+                        if (mid != densified.back()) {
+                            densified.push_back(mid);
+                        }
+                    }
+                }
+            }
+            if (b != densified.back()) {
+                densified.push_back(b);
+            }
+        }
+
+        if (!anySegmentNear) {
+            rebuilt.push_back(std::move(elemPtr));
+            continue;
+        }
+
+        // 4. 逐点过滤并在断裂处拆分为独立子路径
+        bool erasedAnyPoint = false;
+        std::vector<std::vector<cv::Point>> segments;
+        std::vector<cv::Point> currentSeg;
+        for (const auto& p : densified) {
+            const float dx = static_cast<float>(p.x) - pt.x;
+            const float dy = static_cast<float>(p.y) - pt.y;
+            if (dx * dx + dy * dy <= effRadiusSq) {
+                erasedAnyPoint = true;
+                if (currentSeg.size() >= 2) {
+                    segments.push_back(std::move(currentSeg));
+                }
+                currentSeg.clear();
+            } else {
+                currentSeg.push_back(p);
+            }
+        }
+        if (currentSeg.size() >= 2) {
+            segments.push_back(std::move(currentSeg));
+        }
+
+        if (!erasedAnyPoint) {
+            rebuilt.push_back(std::move(elemPtr));
+            continue;
+        }
+
+        anyChanged = true;
+
+        bool reusedOriginalId = false;
+        for (auto& seg : segments) {
+            auto piece = std::make_unique<MarkupElement>(src);
+            piece->isActive = false;
+            piece->isEditing = false;
+            piece->penPoints = std::move(seg);
+            if (reusedOriginalId) {
+                piece->id = g_elementIdCounter++;
+            } else {
+                reusedOriginalId = true;
+            }
+            if (piece->isFreehandMask) {
+                syncFreehandBounds(*piece);
+            } else {
+                piece->startPt = piece->penPoints.front();
+                piece->endPt = piece->penPoints.back();
+            }
+            rebuilt.push_back(std::move(piece));
+        }
+    }
+
+    if (!anyChanged) {
+        return false;
+    }
+
+    m_elements = std::move(rebuilt);
+    m_filterRoiCache.clear();
+    m_underlayCache.release();
+    m_underlayElements.clear();
+    m_underlayBaseRev = 0;
+
+    if (recordUndo && capturedBefore) {
+        commitUndoSnapshot(std::move(beforeSnap));
+    }
+    return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1675,21 +1946,29 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
     const auto* handler = MarkupToolRegistry::instance().getHandler(elem.tool);
     if (!handler || canvas.empty()) return;
 
-    const int rawX1 = (std::min)(elem.startPt.x, elem.endPt.x);
-    const int rawY1 = (std::min)(elem.startPt.y, elem.endPt.y);
-    const int rawX2 = (std::max)(elem.startPt.x, elem.endPt.x);
-    const int rawY2 = (std::max)(elem.startPt.y, elem.endPt.y);
-    if (rawX2 <= rawX1 || rawY2 <= rawY1) return;
+    const bool isFreehand = elem.isFreehandMask && !elem.penPoints.empty();
+    cv::Rect localBox;
+    if (isFreehand) {
+        localBox = handler->getBoundingBox(elem);
+        if (localBox.width <= 0 || localBox.height <= 0) return;
+    } else {
+        const int rawX1 = (std::min)(elem.startPt.x, elem.endPt.x);
+        const int rawY1 = (std::min)(elem.startPt.y, elem.endPt.y);
+        const int rawX2 = (std::max)(elem.startPt.x, elem.endPt.x);
+        const int rawY2 = (std::max)(elem.startPt.y, elem.endPt.y);
+        if (rawX2 <= rawX1 || rawY2 <= rawY1) return;
+        localBox = cv::Rect(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
+    }
 
-    const cv::Rect localBox(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
     const cv::Rect canvasBounds(0, 0, canvas.cols, canvas.rows);
-    const bool rotated = transform2d::isRotated(elem.rotationDeg);
+    const bool rotated = !isFreehand && transform2d::isRotated(elem.rotationDeg);
     const cv::Rect dstRoi = rotated
         ? (transform2d::computeWorldAabb(localBox, elem.rotationDeg, 2) & canvasBounds)
         : (localBox & canvasBounds);
     if (dstRoi.width <= 0 || dstRoi.height <= 0) return;
 
     const int paramVal = (elem.tool == MarkupTool::Inpaint) ? elem.inpaintRadius : elem.mosaicBlockSize;
+    const uint64_t ptsHash = isFreehand ? hashPointVector(elem.penPoints) : 0ULL;
 
     cv::Rect sampleRoi = dstRoi;
     if (elem.tool == MarkupTool::Inpaint) {
@@ -1708,6 +1987,10 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
         if (it != m_filterRoiCache.end()) {
             const auto& entry = it->second;
             if (entry.tool == elem.tool &&
+                entry.isFreehandMask == isFreehand &&
+                entry.pointCount == (isFreehand ? elem.penPoints.size() : 0u) &&
+                entry.pointsHash == ptsHash &&
+                (!isFreehand || std::abs(entry.brushThickness - elem.thickness) <= 1e-2f) &&
                 entry.dstRoi == dstRoi &&
                 entry.localBox == localBox &&
                 std::abs(entry.rotationDeg - elem.rotationDeg) <= 1e-2f &&
@@ -1742,6 +2025,10 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
         updated.channels = canvas.channels();
         updated.inputChecksum = checksum;
         updated.qualityTier = renderedTier;
+        updated.isFreehandMask = isFreehand;
+        updated.pointCount = isFreehand ? elem.penPoints.size() : 0u;
+        updated.pointsHash = ptsHash;
+        updated.brushThickness = elem.thickness;
         updated.resultPatch = canvas(dstRoi).clone();
         m_filterRoiCache[elem.id] = std::move(updated);
         return;

@@ -29,6 +29,7 @@ enum class CaptureIconId {
     ToolMosaic,
     ToolBlur,
     ToolInpaint,
+    ToolEraser,
     ToolSpotlight,
     
     // 动作与控制
@@ -74,6 +75,7 @@ enum class CaptureIconId {
     TextMarkupUnderline,
     TextReplaceEdit,
     PropStrokeWidth,
+    PropEffectBrush,
     PropCornerRadius,
     PropPadding,
     PropFillOutline,

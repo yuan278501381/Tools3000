@@ -117,9 +117,10 @@ CaptureOptions configuredCaptureOptions() {
     options.autoDetectWindow = config.get<bool>("/capture/autoDetectWindow", true);
     options.showShortcutHints = config.get<bool>("/capture/showShortcutHints", true);
     options.autoBypassFullscreen = config.get<bool>("/capture/autoBypassFullscreen", true);
-    const auto directory = config.get<std::string>(
-        "/capture/saveDirectory", config.get<std::string>("/capture/savePath", ""));
-    options.savePath = timestampedPath(directory, "Tools3000_", imageExtension(options.format));
+    options.filenameTemplate = config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}");
+    options.captureDelaySeconds = std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10);
+    // 留空 savePath，交由 ScreenCapture::generateSavePath 在冻屏采集到真实来源应用与窗口标题后按 filenameTemplate 动态求值并读取 saveDirectory
+    options.savePath.clear();
     CaptureOverlay::instance().setRecordCallback(startRecordingForRegion);
     return options;
 }
@@ -1440,6 +1441,49 @@ public:
             return {{"success", true}};
         });
 
+        mb.registerHandler("capture.triggerDelayed", [runOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            auto opts = configuredCaptureOptions();
+            int delaySeconds = opts.captureDelaySeconds;
+            if (params.is_object() && params.contains("delaySeconds") && params["delaySeconds"].is_number_integer()) {
+                delaySeconds = std::clamp(params["delaySeconds"].get<int>(), 0, 10);
+            }
+            runOnUiThread([opts, delaySeconds]() {
+                g_ocrPending.store(false);
+                if (delaySeconds <= 0) {
+                    tools3000::capture::ScreenCapture::instance().startCapture(opts);
+                } else {
+                    tools3000::capture::ScreenCapture::instance().startDelayedCapture(opts, delaySeconds);
+                }
+            });
+            return {{"success", true}, {"delaySeconds", delaySeconds}};
+        });
+
+        mb.registerHandler("capture.undoClosePin", [callOnUiThread](const nlohmann::json&) -> nlohmann::json {
+            return callOnUiThread([]() -> nlohmann::json {
+                const auto restored = tools3000::capture::PinWindow::undoLastClosed();
+                return {
+                    {"success", true},
+                    {"restored", static_cast<bool>(restored)},
+                    {"remaining", static_cast<uint64_t>(tools3000::capture::PinWindow::closedRecycleCount())}
+                };
+            });
+        });
+
+        mb.registerHandler("capture.pinGifFile", [callOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            if (!params.is_object() || !params.contains("path") || !params["path"].is_string()) {
+                return {{"success", false}, {"error", "path is required"}};
+            }
+            const std::string pathUtf8 = params["path"].get<std::string>();
+            if (pathUtf8.empty()) {
+                return {{"success", false}, {"error", "path is empty"}};
+            }
+            const std::wstring pathW = tools3000::core::WinUtils::utf8ToWstring(pathUtf8);
+            return callOnUiThread([pathW]() -> nlohmann::json {
+                const auto pin = tools3000::capture::PinWindow::createFromGifFile(pathW);
+                return {{"success", static_cast<bool>(pin)}};
+            });
+        });
+
         mb.registerHandler("capture.triggerFullscreen", [callOnUiThread](const nlohmann::json&) -> nlohmann::json {
             return callOnUiThread([]() -> nlohmann::json {
                 g_ocrPending.store(false);
@@ -1602,6 +1646,13 @@ public:
             opts.autoApplyLastRegion = true;
             tools3000::capture::ScreenCapture::instance().startCapture(opts);
         });
+        hotkeys.registerHotkey("Delayed Capture", configuredHotkey("Delayed Capture", {}), []() {
+            g_ocrPending.store(false);
+            const auto opts = configuredCaptureOptions();
+            tools3000::core::MainThreadDispatcher::instance().post([opts]() {
+                tools3000::capture::ScreenCapture::instance().startDelayedCapture(opts, opts.captureDelaySeconds);
+            });
+        });
         hotkeys.registerHotkey("Quick Fullscreen Capture", configuredHotkey("Quick Fullscreen Capture", {}), []() {
             g_ocrPending.store(false);
             tools3000::core::MainThreadDispatcher::instance().post([]() {
@@ -1641,6 +1692,11 @@ public:
             }
             tools3000::capture::PinWindow::pasteNextHistoryOrClipboard();
         });
+        hotkeys.registerHotkey("Pin Undo Close", configuredHotkey("Pin Undo Close", {tools3000::core::ModKey::Shift, VK_F3}), []() {
+            tools3000::core::MainThreadDispatcher::instance().post([]() {
+                (void)tools3000::capture::PinWindow::undoLastClosed();
+            });
+        });
         hotkeys.registerHotkey("Pin Hide All", configuredHotkey("Pin Hide All", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, 'H'}), []() {
             tools3000::capture::PinWindow::toggleHideAll();
         });
@@ -1672,6 +1728,8 @@ public:
                 {"includeCursor", config.get<bool>("/capture/includeCursor", false)},
                 {"saveDirectory", config.get<std::string>(
                     "/capture/saveDirectory", config.get<std::string>("/capture/savePath", ""))},
+                {"filenameTemplate", config.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}")},
+                {"captureDelaySeconds", std::clamp(config.get<int>("/capture/captureDelaySeconds", 3), 1, 10)},
                 {"showCrosshair", config.get<bool>("/capture/showCrosshair", false)},
                 {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
                 {"showShortcutHints", config.get<bool>("/capture/showShortcutHints", true)},
@@ -1918,6 +1976,10 @@ public:
                     return {{"success", false}, {"error", "quality must be between 1 and 100"}};
                 if (key == "saveDirectory" && (!value.is_string() || value.get_ref<const std::string&>().size() > 32767))
                     return {{"success", false}, {"error", "invalid save directory"}};
+                if (key == "filenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
+                    return {{"success", false}, {"error", "invalid filenameTemplate"}};
+                if (key == "captureDelaySeconds" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > 10))
+                    return {{"success", false}, {"error", "captureDelaySeconds must be between 1 and 10"}};
                 if (key == "beautyShellTheme" && (!value.is_string() || !themes.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid beauty shell theme"}};
                 if (key == "beautyShellStyle" && (!value.is_string() || !beautyStyles.contains(value.get<std::string>())))
@@ -1972,6 +2034,7 @@ public:
                 if (boolKeys.contains(key) && !value.is_boolean())
                     return {{"success", false}, {"error", key + " must be boolean"}};
                 if (key != "format" && key != "quality" && key != "saveDirectory" &&
+                    key != "filenameTemplate" && key != "captureDelaySeconds" &&
                     key != "beautyShellTheme" && key != "beautyShellStyle" && key != "beautyShellMacTheme" &&
                     key != "beautyShellPadding" && key != "beautyShellRadius" &&
                     key != "watermarkMode" && key != "watermarkAnchor" && key != "watermarkImagePath" &&
@@ -2217,6 +2280,10 @@ public:
                     return {{"success", false}, {"error", "gifLoopCount must be between -1 and 100"}};
                 if (key == "saveDirectory" && (!value.is_string() || value.get_ref<const std::string&>().size() > 32767))
                     return {{"success", false}, {"error", "invalid save directory"}};
+                if (key == "filenameTemplate" && (!value.is_string() || value.get_ref<const std::string&>().size() > 256))
+                    return {{"success", false}, {"error", "invalid filenameTemplate"}};
+                if (key == "captureDelaySeconds" && (!value.is_number_integer() || value.get<int>() < 1 || value.get<int>() > 10))
+                    return {{"success", false}, {"error", "captureDelaySeconds must be between 1 and 10"}};
                 if ((key == "systemAudioDeviceId" || key == "microphoneDeviceId") &&
                     (!value.is_string() || value.get_ref<const std::string&>().size() > 2048))
                     return {{"success", false}, {"error", "invalid audio device id"}};
@@ -3776,6 +3843,40 @@ public:
             });
         });
 
+        mb.registerHandler("history.setStarred", [](const nlohmann::json& params) -> nlohmann::json {
+            const uint64_t id = params.value("id", static_cast<uint64_t>(0));
+            const bool starred = params.value("starred", false);
+            if (id == 0) {
+                return {{"success", false}, {"error", "history entry id is required"}};
+            }
+            auto& hist = tools3000::capture::CaptureHistory::instance();
+            const bool ok = hist.setStarred(id, starred);
+            if (!ok) {
+                return {{"success", false}, {"error", "history entry not found"}};
+            }
+            tools3000::core::MessageBridge::instance().pushEvent("capture:historyChanged", {
+                {"id", id},
+                {"starred", starred},
+                {"count", hist.count()}
+            });
+            return {{"success", true}, {"id", id}, {"starred", starred}};
+        });
+
+        mb.registerHandler("history.editMarkup", [callOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            const uint64_t id = params.value("id", static_cast<uint64_t>(0));
+            const int index = params.value("index", -1);
+            auto& hist = tools3000::capture::CaptureHistory::instance();
+            const auto entry = (id > 0) ? hist.getById(id) : hist.get(index);
+            if (!entry || entry->image.empty()) {
+                return {{"success", false}, {"error", "history entry not found"}};
+            }
+            return callOnUiThread([entry]() -> nlohmann::json {
+                const bool started = tools3000::capture::CaptureOverlay::instance().startEditHistoryImage(
+                    entry->image, entry->region, entry->sourceApp, entry->windowTitle);
+                return {{"success", started}};
+            });
+        });
+
         for (const char* asyncMethod : {
                  "recording.getCapabilities",
                  "ocr.recognizeImageFile",
@@ -3807,9 +3908,9 @@ public:
         bridge.unregisterHandlersByPrefix("history.");
 
         auto& hotkeys = tools3000::core::HotkeyManager::instance();
-        for (const char* name : {"Screenshot", "Repeat Last Capture", "Quick Fullscreen Capture", "Quick Window Capture",
+        for (const char* name : {"Screenshot", "Repeat Last Capture", "Delayed Capture", "Quick Fullscreen Capture", "Quick Window Capture",
                                  "Record", "Quick Fullscreen Record", "Record Pause", "Record Snapshot", "OCR", "Pin Toggle",
-                                 "Pin Paste", "Pin Hide All", "Pin Arrange",
+                                 "Pin Paste", "Pin Undo Close", "Pin Hide All", "Pin Arrange",
                                  "Mute System Audio", "Mute Microphone"}) {
             hotkeys.unregisterHotkey(name);
         }

@@ -8,6 +8,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/ScreenCapture.h"
+#include "capture/CaptureFilenameTemplate.h"
+#include "capture/MarkupEngine.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/WatermarkRenderer.h"
@@ -23,6 +25,7 @@
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/ThemeUtils.h"
+#include "core/utils/DpiUtils.h"
 #include "core/config/ConfigManager.h"
 #include "ocr/OcrEngine.h"
 #include "ocr/OcrResultWindow.h"
@@ -36,8 +39,13 @@
 #include "capture/CaptureFeedbackSound.h"
 #include <commdlg.h>
 #include <dwmapi.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#pragma comment(lib, "gdiplus.lib")
 #include <array>
 #include <algorithm>
+#include <cmath>
+#include <cwctype>
 #include "capture/ShortcutHintOverlay.h"
 #include "common/AtomicFile.h"
 
@@ -59,7 +67,400 @@ void releaseScrollCaptureWorkingSet() {
 bool useChineseCaptureToast() {
     return tools3000::core::isUiLanguageChinese();
 }
+
+thread_local const ForegroundWindowMeta* t_overrideCaptureSourceMeta = nullptr;
+
+struct ScopedCaptureSourceMeta {
+    const ForegroundWindowMeta* prev = nullptr;
+    explicit ScopedCaptureSourceMeta(const ForegroundWindowMeta* current) noexcept
+        : prev(t_overrideCaptureSourceMeta) {
+        t_overrideCaptureSourceMeta = current;
+    }
+    ~ScopedCaptureSourceMeta() noexcept {
+        t_overrideCaptureSourceMeta = prev;
+    }
+};
+
+CaptureOptions loadDefaultCaptureOptionsFromConfig() {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    CaptureOptions opts;
+    const std::string fmt = cfg.get<std::string>("/capture/format", "png");
+    if (fmt == "jpg" || fmt == "jpeg") opts.format = ImageFormat::JPEG;
+    else if (fmt == "webp") opts.format = ImageFormat::WebP;
+    else if (fmt == "bmp") opts.format = ImageFormat::BMP;
+    else opts.format = ImageFormat::PNG;
+    opts.quality = std::clamp(cfg.get<int>("/capture/quality", 95), 1, 100);
+    opts.copyToClipboard = cfg.get<bool>("/capture/copyToClipboard", true);
+    opts.saveToFile = cfg.get<bool>("/capture/saveToFile", false);
+    opts.savePath.clear(); // 留空以触发文件名模板引擎按实际来源窗口实时求值
+    opts.showCrosshair = cfg.get<bool>("/capture/showCrosshair", false);
+    opts.autoDetectWindow = cfg.get<bool>("/capture/autoDetectWindow", true);
+    opts.showShortcutHints = cfg.get<bool>("/capture/showShortcutHints", true);
+    opts.autoBypassFullscreen = cfg.get<bool>("/capture/autoBypassFullscreen", true);
+    opts.includeCursor = cfg.get<bool>("/capture/includeCursor", false);
+    opts.recordHistory = true;
+    opts.filenameTemplate = cfg.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}");
+    const int configuredDelay = cfg.get<int>(
+        "/capture/captureDelaySeconds", cfg.get<int>("/capture/delaySeconds", 3));
+    opts.captureDelaySeconds = std::clamp(configuredDelay, 1, 10);
+    return opts;
+}
+
+void addRoundedRectPath(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float r) {
+    const float d = (std::min)(r * 2.0f, (std::min)(w, h));
+    if (d <= 0.5f) {
+        path.AddRectangle(Gdiplus::RectF(x, y, w, h));
+        return;
+    }
+    path.AddArc(x, y, d, d, 180.0f, 90.0f);
+    path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+    path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+    path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+    path.CloseFigure();
+}
+
 } // namespace
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 延时静态截图轻量无边框不抢焦圆形倒计时控制器
+// ─────────────────────────────────────────────────────────────────────────────
+
+struct ScreenCapture::DelayedCaptureController {
+    static constexpr wchar_t kClassName[] = L"Tools3000_DelayedCaptureCountdown";
+    static constexpr UINT_PTR kTimerTickId = 0x5D10;
+    static constexpr UINT_PTR kTimerTriggerId = 0x5D11;
+    static constexpr UINT kTickIntervalMs = 33;
+    static constexpr UINT kDwmFlushDelayMs = 20;
+
+    ScreenCapture* owner = nullptr;
+    HWND hwnd = nullptr;
+    uint64_t generation = 0;
+    int totalSeconds = 3;
+    std::chrono::steady_clock::time_point startTime{};
+    CaptureOptions pendingOptions{};
+    float dpiScale = 1.0f;
+    int winWidth = 228;
+    int winHeight = 68;
+    bool awaitingCaptureTrigger = false;
+
+    explicit DelayedCaptureController(ScreenCapture* sc) : owner(sc) {}
+    ~DelayedCaptureController() { destroyWindow(); }
+
+    static void registerWindowClass(HINSTANCE hInst) {
+        static std::atomic<bool> registered{false};
+        if (registered.load(std::memory_order_acquire)) return;
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = &DelayedCaptureController::wndProc;
+        wc.hInstance = hInst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = kClassName;
+        RegisterClassExW(&wc);
+        registered.store(true, std::memory_order_release);
+    }
+
+    void destroyWindow() {
+        if (hwnd) {
+            HWND target = hwnd;
+            hwnd = nullptr;
+            KillTimer(target, kTimerTickId);
+            KillTimer(target, kTimerTriggerId);
+            ShowWindow(target, SW_HIDE);
+            SetWindowLongPtrW(target, GWLP_USERDATA, 0);
+            DestroyWindow(target);
+        }
+        awaitingCaptureTrigger = false;
+    }
+
+    bool start(HINSTANCE hInst, const CaptureOptions& opts, int delaySeconds, uint64_t gen) {
+        destroyWindow();
+        initializeMarkupTextRenderer();
+
+        HINSTANCE inst = hInst ? hInst : GetModuleHandleW(nullptr);
+        registerWindowClass(inst);
+
+        generation = gen;
+        totalSeconds = std::clamp(delaySeconds, 1, 30);
+        pendingOptions = opts;
+        awaitingCaptureTrigger = false;
+        startTime = std::chrono::steady_clock::now();
+
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        HMONITOR hMon = tools3000::core::dpi::monitorAtPoint(cursor);
+        dpiScale = tools3000::core::dpi::scaleForMonitor(hMon);
+        const RECT work = tools3000::core::dpi::workArea(hMon);
+
+        winWidth = tools3000::core::dpi::scaleMetric(232, dpiScale);
+        winHeight = tools3000::core::dpi::scaleMetric(68, dpiScale);
+        const int topMargin = tools3000::core::dpi::scaleMetric(26, dpiScale);
+        const int x = work.left + ((work.right - work.left) - winWidth) / 2;
+        const int y = work.top + topMargin;
+
+        hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+            kClassName,
+            nullptr,
+            WS_POPUP,
+            x, y, winWidth, winHeight,
+            nullptr, nullptr, inst, this);
+        if (!hwnd) {
+            LOG_ERROR("Failed to create delayed capture countdown window, error={}", GetLastError());
+            return false;
+        }
+
+        // 双保险：Win10 2004+ 底层将倒计时窗彻底从屏幕捕获合成中剔除，绝不入画
+        SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+
+        renderFrame(static_cast<double>(totalSeconds) * 1000.0);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetWindowPos(hwnd, HWND_TOPMOST, x, y, winWidth, winHeight,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+        SetTimer(hwnd, kTimerTickId, kTickIntervalMs, nullptr);
+        return true;
+    }
+
+    void renderFrame(double remainingMs) {
+        if (!hwnd || !IsWindow(hwnd)) return;
+
+        const double totalMs = (std::max)(1000.0, static_cast<double>(totalSeconds) * 1000.0);
+        const float progress = std::clamp(static_cast<float>(remainingMs / totalMs), 0.0f, 1.0f);
+        const int displaySec = (std::max)(1, static_cast<int>(std::ceil(remainingMs / 1000.0)));
+
+        HDC screenDc = GetDC(nullptr);
+        if (!screenDc) return;
+        HDC memDc = CreateCompatibleDC(screenDc);
+        if (!memDc) {
+            ReleaseDC(nullptr, screenDc);
+            return;
+        }
+
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = winWidth;
+        bmi.bmiHeader.biHeight = -winHeight;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP bmp = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!bmp || !bits) {
+            if (bmp) DeleteObject(bmp);
+            DeleteDC(memDc);
+            ReleaseDC(nullptr, screenDc);
+            return;
+        }
+        std::memset(bits, 0, static_cast<size_t>(winWidth) * static_cast<size_t>(winHeight) * 4u);
+        HGDIOBJ prevBmp = SelectObject(memDc, bmp);
+
+        {
+            // 使用 PixelFormat32bppPARGB 直接绑定至 32-bit DIBSection 内存，
+            // 输出原生预乘 Alpha 的 BGRA 像素，完美匹配 UpdateLayeredWindow (AC_SRC_ALPHA) 且零暗边
+            Gdiplus::Bitmap targetBmp(
+                winWidth, winHeight, winWidth * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
+            Gdiplus::Graphics g(&targetBmp);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+
+            const bool dark = tools3000::core::NativeThemePalette::isEffectiveDarkMode();
+            const auto accent = tools3000::core::NativeThemePalette::getEffectiveAccentColorRGB();
+            const BYTE ar = static_cast<BYTE>(std::clamp(std::lround(accent.r * 255.0f), 0L, 255L));
+            const BYTE ag = static_cast<BYTE>(std::clamp(std::lround(accent.g * 255.0f), 0L, 255L));
+            const BYTE ab = static_cast<BYTE>(std::clamp(std::lround(accent.b * 255.0f), 0L, 255L));
+
+            const float s = dpiScale;
+            const float pad = 4.0f * s;
+            const float cardX = pad;
+            const float cardY = pad;
+            const float cardW = static_cast<float>(winWidth) - pad * 2.0f;
+            const float cardH = static_cast<float>(winHeight) - pad * 2.0f;
+            const float radius = cardH * 0.5f;
+
+            // 柔和底部投影
+            Gdiplus::GraphicsPath shadowPath;
+            addRoundedRectPath(shadowPath, cardX, cardY + 2.0f * s, cardW, cardH, radius);
+            Gdiplus::SolidBrush shadowBrush(Gdiplus::Color(dark ? 90 : 48, 0, 0, 0));
+            g.FillPath(&shadowBrush, &shadowPath);
+
+            // 微晶玻璃胶囊主体
+            Gdiplus::GraphicsPath cardPath;
+            addRoundedRectPath(cardPath, cardX, cardY, cardW, cardH, radius);
+            Gdiplus::SolidBrush bgBrush(dark
+                ? Gdiplus::Color(236, 20, 24, 34)
+                : Gdiplus::Color(242, 250, 252, 255));
+            g.FillPath(&bgBrush, &cardPath);
+
+            Gdiplus::Pen borderPen(dark
+                ? Gdiplus::Color(68, 255, 255, 255)
+                : Gdiplus::Color(46, 15, 23, 42), 1.0f * s);
+            g.DrawPath(&borderPen, &cardPath);
+
+            // 左侧圆形倒计时进度环
+            const float ringRadius = 18.0f * s;
+            const float ringCx = cardX + 12.0f * s + ringRadius;
+            const float ringCy = cardY + cardH * 0.5f;
+            const Gdiplus::RectF ringRect(
+                ringCx - ringRadius, ringCy - ringRadius,
+                ringRadius * 2.0f, ringRadius * 2.0f);
+
+            Gdiplus::Pen trackPen(dark
+                ? Gdiplus::Color(56, 255, 255, 255)
+                : Gdiplus::Color(36, 15, 23, 42), 3.2f * s);
+            g.DrawEllipse(&trackPen, ringRect);
+
+            Gdiplus::Pen arcPen(Gdiplus::Color(255, ar, ag, ab), 3.4f * s);
+            arcPen.SetStartCap(Gdiplus::LineCapRound);
+            arcPen.SetEndCap(Gdiplus::LineCapRound);
+            const float sweep = (std::max)(4.0f, 360.0f * progress);
+            g.DrawArc(&arcPen, ringRect, -90.0f, sweep);
+
+            // 圆环中央清晰剩余秒数
+            const std::wstring secStr = std::to_wstring(displaySec);
+            Gdiplus::FontFamily sansFamily(L"Segoe UI");
+            Gdiplus::Font secFont(&sansFamily, 15.0f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+            Gdiplus::SolidBrush primaryTextBrush(dark
+                ? Gdiplus::Color(255, 248, 250, 252)
+                : Gdiplus::Color(255, 15, 23, 42));
+            Gdiplus::StringFormat centerFmt;
+            centerFmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+            centerFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            g.DrawString(secStr.c_str(), -1, &secFont, ringRect, &centerFmt, &primaryTextBrush);
+
+            // 右侧主标题与取消提示
+            const float textLeft = ringCx + ringRadius + 12.0f * s;
+            const float textWidth = (std::max)(20.0f, cardX + cardW - 14.0f * s - textLeft);
+            const std::wstring titleText = tools3000::core::trW(L"延时截图", L"Delayed Capture");
+            const std::wstring hintText = tools3000::core::trW(L"按 Esc 取消", L"Press Esc to cancel");
+
+            Gdiplus::FontFamily uiFamily(L"Microsoft YaHei UI");
+            const Gdiplus::FontFamily* activeFamily = uiFamily.IsAvailable() ? &uiFamily : &sansFamily;
+            Gdiplus::Font titleFont(activeFamily, 13.5f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+            Gdiplus::Font hintFont(activeFamily, 11.5f * s, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::SolidBrush secondaryTextBrush(dark
+                ? Gdiplus::Color(196, 203, 213, 225)
+                : Gdiplus::Color(186, 71, 85, 105));
+
+            Gdiplus::StringFormat leftFmt;
+            leftFmt.SetAlignment(Gdiplus::StringAlignmentNear);
+            leftFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            leftFmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+            leftFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+
+            const Gdiplus::RectF titleRect(textLeft, cardY + 10.0f * s, textWidth, 20.0f * s);
+            const Gdiplus::RectF hintRect(textLeft, cardY + 32.0f * s, textWidth, 18.0f * s);
+            g.DrawString(titleText.c_str(), -1, &titleFont, titleRect, &leftFmt, &primaryTextBrush);
+            g.DrawString(hintText.c_str(), -1, &hintFont, hintRect, &leftFmt, &secondaryTextBrush);
+        }
+
+        SIZE wndSize{winWidth, winHeight};
+        POINT srcPt{0, 0};
+        BLENDFUNCTION blend{};
+        blend.BlendOp = AC_SRC_OVER;
+        blend.SourceConstantAlpha = 255;
+        blend.AlphaFormat = AC_SRC_ALPHA;
+        UpdateLayeredWindow(hwnd, screenDc, nullptr, &wndSize, memDc, &srcPt, 0, &blend, ULW_ALPHA);
+
+        SelectObject(memDc, prevBmp);
+        DeleteObject(bmp);
+        DeleteDC(memDc);
+        ReleaseDC(nullptr, screenDc);
+    }
+
+    void handleTick() {
+        if (!owner || owner->m_delayedCaptureGen.load(std::memory_order_acquire) != generation) {
+            destroyWindow();
+            return;
+        }
+        if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
+            LOG_INFO("Delayed capture cancelled via Esc");
+            owner->cancelDelayedCapture();
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                tools3000::core::trWCstr(L"已取消延时截图", L"Delayed capture cancelled")});
+            return;
+        }
+
+        const double elapsedMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - startTime).count();
+        const double totalMs = static_cast<double>(totalSeconds) * 1000.0;
+        const double remainingMs = totalMs - elapsedMs;
+        if (remainingMs > 16.0) {
+            renderFrame(remainingMs);
+            return;
+        }
+
+        // 归零瞬间立刻隐藏倒计时窗并预留约 1 帧 DWM 合成时间，再精准冻屏拉起截图选区
+        if (hwnd) {
+            KillTimer(hwnd, kTimerTickId);
+            ShowWindow(hwnd, SW_HIDE);
+            awaitingCaptureTrigger = true;
+            SetTimer(hwnd, kTimerTriggerId, kDwmFlushDelayMs, nullptr);
+        }
+    }
+
+    void handleTriggerCapture() {
+        if (!owner) {
+            destroyWindow();
+            return;
+        }
+        const bool stillCurrent =
+            (owner->m_delayedCaptureGen.load(std::memory_order_acquire) == generation);
+        CaptureOptions opts = pendingOptions;
+        destroyWindow();
+        if (!stillCurrent) {
+            return;
+        }
+        owner->m_delayedCaptureActive.store(false, std::memory_order_release);
+        LOG_INFO("Delayed capture countdown finished, launching capture overlay");
+        owner->startCapture(opts);
+    }
+
+    static LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+        DelayedCaptureController* self = nullptr;
+        if (msg == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            self = reinterpret_cast<DelayedCaptureController*>(cs->lpCreateParams);
+            SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        } else {
+            self = reinterpret_cast<DelayedCaptureController*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        }
+
+        switch (msg) {
+            case WM_MOUSEACTIVATE:
+                return MA_NOACTIVATEANDEAT;
+            case WM_NCHITTEST:
+                return HTTRANSPARENT;
+            case WM_ERASEBKGND:
+                return 1;
+            case WM_TIMER:
+                if (self) {
+                    if (wp == kTimerTickId) {
+                        self->handleTick();
+                        return 0;
+                    }
+                    if (wp == kTimerTriggerId) {
+                        self->handleTriggerCapture();
+                        return 0;
+                    }
+                }
+                break;
+            case WM_NCDESTROY:
+                if (self && self->hwnd == h) {
+                    self->hwnd = nullptr;
+                }
+                break;
+            default:
+                break;
+        }
+        return DefWindowProcW(h, msg, wp, lp);
+    }
+};
+
+ScreenCapture::ScreenCapture() = default;
+ScreenCapture::~ScreenCapture() {
+    cancelDelayedCapture();
+    m_delayedController.reset();
+}
 
 ScreenCapture& ScreenCapture::instance() {
     static ScreenCapture inst;
@@ -81,7 +482,9 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
         result.imageWidth = markedImage.cols;
         result.imageHeight = markedImage.rows;
 
-        const CaptureOptions activeOpts = m_activeOptions;
+        const CaptureOptions activeOpts = m_capturing.load(std::memory_order_acquire)
+            ? m_activeOptions
+            : loadDefaultCaptureOptionsFromConfig();
         const auto decision = resolveCaptureDeliveryDecision(activeOpts, completion);
         const bool isZh = useChineseCaptureToast();
 
@@ -125,7 +528,7 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                 const std::string path = decision.shouldSaveExplicitly
                     ? completion.filePath
                     : activeOpts.savePath.empty()
-                        ? generateSavePath(saveFormat)
+                        ? generateSavePath(saveFormat, completion.sourceApp, completion.windowTitle)
                         : activeOpts.savePath;
                 const bool flushToDisk = decision.shouldSaveExplicitly;
                 result.filePath = saveToFile(*encodedPtr, path, saveFormat, flushToDisk);
@@ -201,7 +604,9 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
         if (decision.shouldRecordHistory) {
             const std::vector<uint8_t>* historyPreEncoded =
                 (deliverableMatchesMarked && !sharedPngBytes.empty()) ? &sharedPngBytes : nullptr;
-            CaptureHistory::instance().push(markedImage, region, result.filePath, historyPreEncoded);
+            CaptureHistory::instance().push(
+                markedImage, region, result.filePath, historyPreEncoded,
+                completion.sourceApp, completion.windowTitle);
         }
 
         result.success = true;
@@ -638,6 +1043,8 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
 }
 
 void ScreenCapture::shutdown() {
+    cancelDelayedCapture();
+    m_delayedController.reset();
     ScrollCapture::instance().shutdown();
     ScrollCaptureOverlay::instance().hide();
     ScrollCaptureEditorOverlay::instance().hide();
@@ -653,6 +1060,9 @@ void ScreenCapture::shutdown() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void ScreenCapture::startCapture(const CaptureOptions& options) {
+    if (isDelayedCaptureActive()) {
+        cancelDelayedCapture();
+    }
     if (options.autoBypassFullscreen) {
         HWND fg = GetForegroundWindow();
         if (fg && tools3000::core::WinUtils::shouldBypassCaptureForWindow(fg)) {
@@ -678,6 +1088,68 @@ void ScreenCapture::startCapture(const CaptureOptions& options) {
     // 启动区域选择覆盖层
     CaptureOverlay::instance().startSelection(options);
 
+}
+
+void ScreenCapture::startDelayedCapture(int delaySeconds) {
+    CaptureOptions opts = loadDefaultCaptureOptionsFromConfig();
+    const int effectiveDelay = (delaySeconds > 0) ? delaySeconds : opts.captureDelaySeconds;
+    opts.captureDelaySeconds = std::clamp(effectiveDelay, 1, 30);
+    startDelayedCapture(opts, opts.captureDelaySeconds);
+}
+
+void ScreenCapture::startDelayedCapture(const CaptureOptions& options, int delaySeconds) {
+    const int clampedSec = std::clamp(
+        delaySeconds > 0 ? delaySeconds : (options.captureDelaySeconds > 0 ? options.captureDelaySeconds : 3),
+        1, 30);
+    const uint64_t gen = m_delayedCaptureGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    m_delayedCaptureActive.store(true, std::memory_order_release);
+
+    auto launchOnUiThread = [this, opts = options, clampedSec, gen]() {
+        if (m_delayedCaptureGen.load(std::memory_order_acquire) != gen) {
+            return;
+        }
+        // 若已有活跃截图覆盖层，先安全取消避免窗口叠层冲突
+        if (CaptureOverlay::instance().state() != OverlayState::Idle) {
+            CaptureOverlay::instance().cancel();
+        }
+        if (!m_delayedController) {
+            m_delayedController = std::make_unique<DelayedCaptureController>(this);
+        }
+        if (!m_delayedController->start(m_hInstance, opts, clampedSec, gen)) {
+            m_delayedCaptureActive.store(false, std::memory_order_release);
+            return;
+        }
+        LOG_INFO("Delayed capture countdown started: seconds={}", clampedSec);
+    };
+
+    auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+    if (dispatcher.isInitialized() && !dispatcher.isOwnerThread()) {
+        dispatcher.post(std::move(launchOnUiThread));
+    } else {
+        launchOnUiThread();
+    }
+}
+
+void ScreenCapture::cancelDelayedCapture() {
+    m_delayedCaptureGen.fetch_add(1, std::memory_order_acq_rel);
+    m_delayedCaptureActive.store(false, std::memory_order_release);
+
+    auto destroyOnUiThread = [this]() {
+        if (m_delayedController) {
+            m_delayedController->destroyWindow();
+        }
+    };
+
+    auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+    if (dispatcher.isInitialized() && !dispatcher.isOwnerThread()) {
+        dispatcher.post(std::move(destroyOnUiThread));
+    } else {
+        destroyOnUiThread();
+    }
+}
+
+bool ScreenCapture::isDelayedCaptureActive() const noexcept {
+    return m_delayedCaptureActive.load(std::memory_order_acquire);
 }
 
 CaptureResult ScreenCapture::captureFullScreen(const CaptureOptions& options) {
@@ -733,6 +1205,8 @@ CaptureResult ScreenCapture::captureWindow(HWND hwnd, const CaptureOptions& opti
     LOG_INFO("截取窗口: hwnd={}, region=({},{})x{}x{}",
              reinterpret_cast<uintptr_t>(hwnd), region.x, region.y, region.width, region.height);
 
+    const ForegroundWindowMeta sourceMeta = queryCaptureSourceWindowMeta(hwnd);
+    ScopedCaptureSourceMeta scopedMeta(&sourceMeta);
     return captureRegion(region, options);
 }
 
@@ -748,6 +1222,9 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
 
     m_activeOptions = options;
     const bool isZh = useChineseCaptureToast();
+    const ForegroundWindowMeta sourceMeta = t_overrideCaptureSourceMeta
+        ? *t_overrideCaptureSourceMeta
+        : queryCaptureSourceWindowMeta(nullptr);
 
     // 截取屏幕
     tools3000::core::PerfTimer captureTimer("screenshot");
@@ -781,7 +1258,7 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
     // 保存到文件（PNG 格式先写盘到 OS 页缓存再供剪贴板 CF_HDROP 复用，0 重复编码）
     if (options.saveToFile && options.format == ImageFormat::PNG && !sharedPngBytes.empty()) {
         std::string path = options.savePath.empty()
-            ? generateSavePath(options.format)
+            ? generateSavePath(options.format, sourceMeta.appName, sourceMeta.windowTitle)
             : options.savePath;
         result.filePath = saveToFile(sharedPngBytes, path, options.format, /*flushToDisk=*/false);
         if (!result.filePath.empty()) {
@@ -811,7 +1288,7 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
         auto encoded = encodeImage(deliverableImage, options.format, options.quality);
         if (!encoded.empty()) {
             std::string path = options.savePath.empty()
-                ? generateSavePath(options.format)
+                ? generateSavePath(options.format, sourceMeta.appName, sourceMeta.windowTitle)
                 : options.savePath;
             result.filePath = saveToFile(encoded, path, options.format, /*flushToDisk=*/false);
             if (!result.filePath.empty()) {
@@ -827,7 +1304,9 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
     if (options.recordHistory) {
         const std::vector<uint8_t>* historyPreEncoded =
             (deliverableMatchesRaw && !sharedPngBytes.empty()) ? &sharedPngBytes : nullptr;
-        CaptureHistory::instance().push(*image, region, result.filePath, historyPreEncoded);
+        CaptureHistory::instance().push(
+            *image, region, result.filePath, historyPreEncoded,
+            sourceMeta.appName, sourceMeta.windowTitle);
     }
 
     result.success = true;
@@ -1077,28 +1556,47 @@ std::string ScreenCapture::saveCapturedImage(const cv::Mat& image,
     return saveToFile(encoded, targetPath, format);
 }
 
-std::string ScreenCapture::generateSavePath(ImageFormat format) const {
-    auto now = std::chrono::system_clock::now();
-    auto time_t = std::chrono::system_clock::to_time_t(now);
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+std::string ScreenCapture::generateSavePath(ImageFormat format,
+                                            const std::string& sourceApp,
+                                            const std::string& windowTitle) const {
+    const auto now = std::chrono::system_clock::now();
+    const auto time_t = std::chrono::system_clock::to_time_t(now);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         now.time_since_epoch()) % 1000;
 
     std::tm localTime{};
     localtime_s(&localTime, &time_t);
 
-    std::ostringstream oss;
-    oss << "Tools3000_" 
-        << std::put_time(&localTime, "%Y%m%d_%H%M%S")
-        << "_" << std::setfill('0') << std::setw(3) << ms.count()
-        << "." << formatExtension(format);
+    auto& config = tools3000::core::ConfigManager::instance();
+    std::string tmpl = m_activeOptions.filenameTemplate;
+    if (tmpl.empty() || tmpl == "Tools3000_{datetime}") {
+        const std::string cfgTmpl = config.get<std::string>("/capture/filenameTemplate", "");
+        if (!cfgTmpl.empty()) {
+            tmpl = cfgTmpl;
+        }
+    }
+    if (tmpl.empty()) {
+        tmpl = "Tools3000_{datetime}";
+    }
+
+    FilenameTemplateContext ctx;
+    ctx.localTime = localTime;
+    ctx.milliseconds = static_cast<int>(ms.count());
+    ctx.appName = sourceApp;
+    ctx.windowTitle = windowTitle;
+    ctx.sequenceNumber = nextDailySequenceNumber(&localTime);
+    ctx.defaultPrefix = "Tools3000";
+
+    const std::string fileName = formatCaptureFilename(tmpl, ctx, formatExtension(format));
 
     // 优先使用用户在设置中配置的截图保存目录；为空时自动回退至默认 Screenshots 目录
-    auto& config = tools3000::core::ConfigManager::instance();
     const std::string configuredDir = config.get<std::string>("/capture/saveDirectory", "");
     const std::string legacyDir = config.get<std::string>("/capture/savePath", "");
     const std::filesystem::path saveDir = resolveCaptureSaveDirectoryPath(
         configuredDir, legacyDir, tools3000::core::WinUtils::getAppDataDirectory());
-    return tools3000::core::WinUtils::wstringToUtf8((saveDir / oss.str()).wstring());
+    const std::filesystem::path uniquePath = resolveUniqueCaptureFilePath(
+        saveDir, tools3000::core::WinUtils::utf8ToWstring(fileName));
+    return tools3000::core::WinUtils::wstringToUtf8(uniquePath.wstring());
 }
 
 std::filesystem::path resolveConfiguredCaptureSaveDirectory() {

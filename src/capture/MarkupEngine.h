@@ -53,6 +53,7 @@ enum class MarkupTool {
     Inpaint,     // 智能消除（背景重建）
     Blur,        // 平滑高斯模糊
     TextReplace, // 原位无痕改字（背景擦除 + 6 维视觉 DNA 克隆 + DirectWrite 渲染）
+    Eraser,      // 画笔局部橡皮擦（无损劈断自由路径，完全支持 Ctrl+Z 撤销）
 };
 
 /// 文字多行水平对齐方式
@@ -297,6 +298,9 @@ struct MarkupElement {
     // 智能消除（Inpaint）参数
     int inpaintRadius = 5;            // 修复半径
 
+    // 自由画笔涂抹掩码模式（适用于 Mosaic / Blur / Inpaint；false=传统矩形框，true=沿 penPoints + thickness 生成笔刷掩码）
+    bool isFreehandMask = false;
+
     // 原位无痕改字（TextReplace）无损图元参数
     std::string replaceOriginalText;
     cv::Rect replaceSourceRect{0, 0, 0, 0};
@@ -324,15 +328,16 @@ struct MarkupElement {
         switch (tool) {
             case MarkupTool::Rectangle:
             case MarkupTool::Ellipse:
+            case MarkupTool::Spotlight:
+                return true;
             case MarkupTool::Mosaic:
             case MarkupTool::Blur:
-            case MarkupTool::Spotlight:
             case MarkupTool::Inpaint:
-                return true;
+                return !isFreehandMask;
             case MarkupTool::Text:
                 return !isCurvedText;
             case MarkupTool::Highlight:
-                return textSpans.empty();
+                return textSpans.empty() && !isFreehandMask;
             default:
                 return false;
         }
@@ -428,6 +433,7 @@ public:
 /// 通用包围盒标注工具基类 (Default Bounding Box Tool Handler Base)
 class DefaultBoxHandler : public IMarkupToolHandler {
 public:
+    using IMarkupToolHandler::hitTest;
     cv::Rect getBoundingBox(const MarkupElement& element) const override;
     HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding) const override;
     void resize(MarkupElement& element, int dx, int dy, HitArea handle) const override;
@@ -616,8 +622,14 @@ public:
     /// 马赛克区域
     MarkupElement* applyMosaic(cv::Point p1, cv::Point p2, int blockSize = 12);
 
+    /// 自由画笔涂抹马赛克（沿路径笔刷掩码复合）
+    MarkupElement* applyFreehandMosaic(const std::vector<cv::Point>& points, float brushWidth, int blockSize = 12);
+
     /// 平滑高斯模糊区域
     MarkupElement* applyBlur(cv::Point p1, cv::Point p2, int kernelSize = 15);
+
+    /// 自由画笔涂抹高斯模糊（沿路径笔刷掩码复合）
+    MarkupElement* applyFreehandBlur(const std::vector<cv::Point>& points, float brushWidth, int kernelSize = 15);
 
     /// 添加文本
     MarkupElement* addText(cv::Point position, const std::string& text, MarkupColor color, float fontSize = 16.0f,
@@ -645,6 +657,14 @@ public:
     /// 智能消除（利用 cv::inpaint 重建选区背景）
     MarkupElement* applyInpaint(cv::Point p1, cv::Point p2, int radius = 5);
 
+    /// 自由画笔涂抹智能消除（直接将笔刷掩码送入 MarkupInpaintPipeline）
+    MarkupElement* applyFreehandInpaint(const std::vector<cv::Point>& points, float brushWidth, int radius = 5);
+
+    /// 画笔局部无损橡皮擦：在圆 (pt, radius) 内剔除自由路径点并在断裂处自动拆分为独立子路径图元
+    /// @param recordUndo true=自动压入单次撤销快照；false=由外部拖动结束后合并单次 commitUndoSnapshot
+    /// @return 是否产生了路径拆分或图元移除
+    bool eraseAtPoint(cv::Point2f pt, float radius, bool recordUndo = true);
+
     /// 获取指定制式的当前待标序列号（5 种制式各自维护完全独立的递增序列）
     int currentNumber(NumberFormat format = NumberFormat::Arabic) const noexcept;
 
@@ -670,6 +690,10 @@ private:
         int channels = 0;
         uint64_t inputChecksum = 0;
         uint8_t qualityTier = 1;
+        bool isFreehandMask = false;
+        size_t pointCount = 0;
+        uint64_t pointsHash = 0;
+        float brushThickness = 0.0f;
         cv::Mat resultPatch;
     };
 

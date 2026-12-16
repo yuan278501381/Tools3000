@@ -2583,6 +2583,22 @@ public:
                 return cv::Rect(minX, minY, maxX - minX, maxY - minY);
             }
         }
+        if (!element.penPoints.empty()) {
+            int minX = element.penPoints.front().x;
+            int minY = element.penPoints.front().y;
+            int maxX = minX;
+            int maxY = minY;
+            for (const auto& p : element.penPoints) {
+                minX = (std::min)(minX, p.x);
+                minY = (std::min)(minY, p.y);
+                maxX = (std::max)(maxX, p.x);
+                maxY = (std::max)(maxY, p.y);
+            }
+            const int halfR = static_cast<int>(std::ceil((std::max)(8.0f, element.thickness) * 0.5f)) + 2;
+            return cv::Rect(minX - halfR, minY - halfR,
+                            (std::max)(1, (maxX - minX) + halfR * 2),
+                            (std::max)(1, (maxY - minY) + halfR * 2));
+        }
         return DefaultBoxHandler::getBoundingBox(element);
     }
 
@@ -2626,6 +2642,66 @@ public:
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
         if (!element.textSpans.empty()) {
             renderTextSpansHighlightImpl(canvas, element.textSpans, element.color);
+            return;
+        }
+        if (!element.penPoints.empty()) {
+            const cv::Rect canvasBounds(0, 0, canvas.cols, canvas.rows);
+            const cv::Rect aabb = getBoundingBox(element) & canvasBounds;
+            if (aabb.width <= 0 || aabb.height <= 0) return;
+
+            const uchar hr = element.color.r;
+            const uchar hg = element.color.g;
+            const uchar hb = element.color.b;
+            const float alpha = (element.color.a > 0) ? (element.color.a / 255.0f) : 0.85f;
+            const int strokePx = (std::max)(8, static_cast<int>(std::lround(element.thickness)));
+            const int radiusPx = (std::max)(4, strokePx / 2);
+
+            cv::Mat mask = cv::Mat::zeros(aabb.size(), CV_8UC1);
+            if (element.penPoints.size() == 1) {
+                cv::circle(mask, cv::Point(element.penPoints[0].x - aabb.x, element.penPoints[0].y - aabb.y),
+                           radiusPx, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
+            } else {
+                std::vector<cv::Point> localPts;
+                localPts.reserve(element.penPoints.size());
+                for (const auto& p : element.penPoints) {
+                    localPts.emplace_back(p.x - aabb.x, p.y - aabb.y);
+                }
+                cv::polylines(mask, localPts, false, cv::Scalar(255), strokePx, cv::LINE_AA);
+                cv::circle(mask, localPts.front(), radiusPx, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
+                cv::circle(mask, localPts.back(), radiusPx, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
+            }
+
+            cv::Mat roi = canvas(aabb);
+            for (int r = 0; r < roi.rows; ++r) {
+                const uchar* mRow = mask.ptr<uchar>(r);
+                if (roi.channels() == 3) {
+                    cv::Vec3b* ptr = roi.ptr<cv::Vec3b>(r);
+                    for (int c = 0; c < roi.cols; ++c) {
+                        if (mRow[c] == 0) continue;
+                        const float effA = alpha * (static_cast<float>(mRow[c]) / 255.0f);
+                        cv::Vec3b& px = ptr[c];
+                        const int mb = (px[0] * hb) / 255;
+                        const int mg = (px[1] * hg) / 255;
+                        const int mr = (px[2] * hr) / 255;
+                        px[0] = static_cast<uchar>(px[0] * (1.0f - effA) + mb * effA);
+                        px[1] = static_cast<uchar>(px[1] * (1.0f - effA) + mg * effA);
+                        px[2] = static_cast<uchar>(px[2] * (1.0f - effA) + mr * effA);
+                    }
+                } else if (roi.channels() == 4) {
+                    cv::Vec4b* ptr = roi.ptr<cv::Vec4b>(r);
+                    for (int c = 0; c < roi.cols; ++c) {
+                        if (mRow[c] == 0) continue;
+                        const float effA = alpha * (static_cast<float>(mRow[c]) / 255.0f);
+                        cv::Vec4b& px = ptr[c];
+                        const int mb = (px[0] * hb) / 255;
+                        const int mg = (px[1] * hg) / 255;
+                        const int mr = (px[2] * hr) / 255;
+                        px[0] = static_cast<uchar>(px[0] * (1.0f - effA) + mb * effA);
+                        px[1] = static_cast<uchar>(px[1] * (1.0f - effA) + mg * effA);
+                        px[2] = static_cast<uchar>(px[2] * (1.0f - effA) + mr * effA);
+                    }
+                }
+            }
             return;
         }
         const int rawX1 = (std::min)(element.startPt.x, element.endPt.x);

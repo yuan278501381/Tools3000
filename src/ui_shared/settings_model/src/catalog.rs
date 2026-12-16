@@ -61,12 +61,13 @@ pub const HOTKEY_CATALOG: &[HotkeyCatalogEntry] = &[
     HotkeyCatalogEntry { raw_name: "Repeat Last Capture", label_zh: "重复上次选区截图", label_en: "Repeat Last Capture", domain: HotkeyDomainId::Core, rank: 11, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Quick Fullscreen Capture", label_zh: "静默全屏截图", label_en: "Quick Fullscreen Capture", domain: HotkeyDomainId::Core, rank: 12, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Quick Window Capture", label_zh: "静默窗口截图", label_en: "Quick Window Capture", domain: HotkeyDomainId::Core, rank: 13, supports_app_exclusion: true },
-    HotkeyCatalogEntry { raw_name: "Toggle Clipboard", label_zh: "呼出历史剪贴板", label_en: "Toggle Clipboard History", domain: HotkeyDomainId::Core, rank: 14, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Toggle Search", label_zh: "全局快速搜索", label_en: "Toggle Instant Search", domain: HotkeyDomainId::Core, rank: 15, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Search In Current Folder", label_zh: "在当前文件夹中搜索", label_en: "Search In Current Folder", domain: HotkeyDomainId::Core, rank: 16, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Super Panel", label_zh: "呼出超级动作面板", label_en: "Open Super Panel", domain: HotkeyDomainId::Core, rank: 17, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Open To Do", label_zh: "打开待办清单 (To Do)", label_en: "Open To Do", domain: HotkeyDomainId::Core, rank: 18, supports_app_exclusion: true },
-    HotkeyCatalogEntry { raw_name: "Quick Add Todo", label_zh: "极速添加待办任务", label_en: "Quick Add To Do", domain: HotkeyDomainId::Core, rank: 19, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Delayed Capture", label_zh: "延时截图（倒计时截右键菜单）", label_en: "Delayed Capture (Countdown)", domain: HotkeyDomainId::Core, rank: 14, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Toggle Clipboard", label_zh: "呼出历史剪贴板", label_en: "Toggle Clipboard History", domain: HotkeyDomainId::Core, rank: 15, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Toggle Search", label_zh: "全局快速搜索", label_en: "Toggle Instant Search", domain: HotkeyDomainId::Core, rank: 16, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Search In Current Folder", label_zh: "在当前文件夹中搜索", label_en: "Search In Current Folder", domain: HotkeyDomainId::Core, rank: 17, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Super Panel", label_zh: "呼出超级动作面板", label_en: "Open Super Panel", domain: HotkeyDomainId::Core, rank: 18, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Open To Do", label_zh: "打开待办清单 (To Do)", label_en: "Open To Do", domain: HotkeyDomainId::Core, rank: 19, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Quick Add Todo", label_zh: "极速添加待办任务", label_en: "Quick Add To Do", domain: HotkeyDomainId::Core, rank: 20, supports_app_exclusion: true },
     // Paste Queue
     HotkeyCatalogEntry { raw_name: "Paste Queue Next", label_zh: "粘贴队列下一条", label_en: "Paste Queue Next", domain: HotkeyDomainId::PasteQueue, rank: 20, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Toggle Paste Queue Recording", label_zh: "开关粘贴队列连续录制", label_en: "Toggle Queue Recording", domain: HotkeyDomainId::PasteQueue, rank: 21, supports_app_exclusion: false },
@@ -76,9 +77,10 @@ pub const HOTKEY_CATALOG: &[HotkeyCatalogEntry] = &[
     HotkeyCatalogEntry { raw_name: "Pin Toggle", label_zh: "切换贴图鼠标穿透", label_en: "Toggle Pin Click-Through", domain: HotkeyDomainId::PinOcr, rank: 31, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Pin Hide All", label_zh: "一键隐藏 / 恢复全部贴图", label_en: "Hide / Show All Pins", domain: HotkeyDomainId::PinOcr, rank: 32, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Pin Arrange", label_zh: "智能整齐排列全部贴图", label_en: "Arrange All Pins", domain: HotkeyDomainId::PinOcr, rank: 33, supports_app_exclusion: true },
-    HotkeyCatalogEntry { raw_name: "OCR", label_zh: "截屏文字识别 (OCR)", label_en: "Screenshot OCR", domain: HotkeyDomainId::PinOcr, rank: 34, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Translate Selection", label_zh: "划词 / 剪贴板快速翻译", label_en: "Translate Selection", domain: HotkeyDomainId::PinOcr, rank: 35, supports_app_exclusion: true },
-    HotkeyCatalogEntry { raw_name: "Translate In-Place", label_zh: "无弹窗原位翻译替换选中文本", label_en: "Silent In-Place Translate", domain: HotkeyDomainId::PinOcr, rank: 36, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Pin Undo Close", label_zh: "恢复最近关闭的贴图", label_en: "Restore Last Closed Pin", domain: HotkeyDomainId::PinOcr, rank: 34, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "OCR", label_zh: "截屏文字识别 (OCR)", label_en: "Screenshot OCR", domain: HotkeyDomainId::PinOcr, rank: 35, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Translate Selection", label_zh: "划词 / 剪贴板快速翻译", label_en: "Translate Selection", domain: HotkeyDomainId::PinOcr, rank: 36, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Translate In-Place", label_zh: "无弹窗原位翻译替换选中文本", label_en: "Silent In-Place Translate", domain: HotkeyDomainId::PinOcr, rank: 37, supports_app_exclusion: false },
     // Recording
     HotkeyCatalogEntry { raw_name: "Record", label_zh: "区域屏幕录制", label_en: "Screen Recording", domain: HotkeyDomainId::Recording, rank: 40, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Quick Fullscreen Record", label_zh: "一键全屏速录", label_en: "Quick Fullscreen Record", domain: HotkeyDomainId::Recording, rank: 41, supports_app_exclusion: true },
@@ -164,6 +166,30 @@ pub fn hotkey_supports_app_exclusion(raw_name: &str) -> bool {
     // 后端 HotkeyManager::setHotkeyAppExclusions 原生支持全部已注册全局热键的按应用动态避让，
     // 不再人为限制仅 7 条，确保用户在任意热键旁都可按需配置防冲突避让应用。
     !raw_name.trim().is_empty()
+}
+
+/// 截图与贴图域全局快捷键出厂默认绑定对照表（1:1 对齐 C++ `PluginEntry.cpp` 注册契约，供离线/托盘键帽兜底与冲突自检）
+pub const CAPTURE_DEFAULT_HOTKEYS: &[(&str, &str)] = &[
+    ("Screenshot", "F1"),
+    ("Repeat Last Capture", "Shift+F1"),
+    ("Quick Fullscreen Capture", ""),
+    ("Quick Window Capture", ""),
+    ("Delayed Capture", ""),
+    ("Pin Paste", "F3"),
+    ("Pin Undo Close", "Shift+F3"),
+    ("Pin Toggle", "Ctrl+Alt+Shift+X"),
+    ("Pin Hide All", "Ctrl+Alt+Shift+H"),
+    ("Pin Arrange", "Ctrl+Alt+Shift+G"),
+    ("OCR", "Ctrl+Shift+O"),
+    ("Record", "Ctrl+Shift+R"),
+    ("Quick Fullscreen Record", ""),
+];
+
+pub fn default_capture_hotkey(raw_name: &str) -> Option<&'static str> {
+    CAPTURE_DEFAULT_HOTKEYS
+        .iter()
+        .find(|(name, _)| *name == raw_name)
+        .map(|(_, sc)| *sc)
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -525,6 +551,53 @@ mod tests {
         assert_eq!(resolve_hotkey_display_name("Quick Window Capture", false), "Quick Window Capture");
         assert_eq!(classify_hotkey_domain_and_rank("Quick Fullscreen Capture").0, HotkeyDomainId::Core);
         assert_eq!(classify_hotkey_domain_and_rank("Quick Window Capture").0, HotkeyDomainId::Core);
+    }
+
+    #[test]
+    fn delayed_capture_and_pin_undo_hotkeys_registered_without_default_conflicts() {
+        assert_eq!(
+            resolve_hotkey_display_name("Delayed Capture", true),
+            "延时截图（倒计时截右键菜单）"
+        );
+        assert_eq!(
+            resolve_hotkey_display_name("Delayed Capture", false),
+            "Delayed Capture (Countdown)"
+        );
+        assert_eq!(
+            classify_hotkey_domain_and_rank("Delayed Capture").0,
+            HotkeyDomainId::Core
+        );
+        assert_eq!(default_capture_hotkey("Delayed Capture"), Some(""));
+
+        assert_eq!(
+            resolve_hotkey_display_name("Pin Undo Close", true),
+            "恢复最近关闭的贴图"
+        );
+        assert_eq!(
+            resolve_hotkey_display_name("Pin Undo Close", false),
+            "Restore Last Closed Pin"
+        );
+        assert_eq!(
+            classify_hotkey_domain_and_rank("Pin Undo Close").0,
+            HotkeyDomainId::PinOcr
+        );
+        assert_eq!(default_capture_hotkey("Pin Undo Close"), Some("Shift+F3"));
+
+        // 校验全部非空默认截图/贴图快捷键两两无重复（尤其确认 Shift+F3 无冲突）
+        let mut seen_shortcuts = std::collections::HashSet::new();
+        for &(name, shortcut) in CAPTURE_DEFAULT_HOTKEYS {
+            assert!(
+                HOTKEY_CATALOG.iter().any(|e| e.raw_name == name),
+                "default hotkey '{name}' missing from HOTKEY_CATALOG"
+            );
+            let norm = shortcut.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                assert!(
+                    seen_shortcuts.insert(norm.clone()),
+                    "duplicate default capture/pin shortcut '{shortcut}' on '{name}'"
+                );
+            }
+        }
     }
 
     #[test]

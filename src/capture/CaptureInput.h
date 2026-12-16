@@ -61,6 +61,11 @@ private:
     void beginMarkup(POINT point);
     void updateMarkup(POINT point);
     void finishMarkup(POINT point);
+    void applyEraserStrokeStep(POINT screenPt);
+    void applyExactSelectionDimensions(HWND hwnd, int targetW, int targetH);
+    void beginSizeInlineEdit(HWND hwnd);
+    void commitSizeInlineEdit(HWND hwnd);
+    void cancelSizeInlineEdit();
     void finalizeMultiPointLine(bool commit);
     void commitPendingMarkupForDelivery();
     void triggerQuickSave();

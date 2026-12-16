@@ -164,6 +164,9 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
                 case MarkupTool::Inpaint:
                     CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ToolInpaint, rect, brush, scale);
                     return;
+                case MarkupTool::Eraser:
+                    CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ToolEraser, rect, brush, scale);
+                    return;
                 default: break;
             }
             break;
@@ -466,8 +469,17 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
         case ToolbarCommand::CycleStrokeWidth: {
             const auto stepperIcon = (button.tool == MarkupTool::Text)
                 ? CaptureIconId::PropFontSize
-                : CaptureIconId::PropStrokeWidth;
+                : (button.tool == MarkupTool::Eraser)
+                    ? CaptureIconId::ToolEraser
+                    : CaptureIconId::PropStrokeWidth;
             drawStepperIconAndLabel(stepperIcon);
+            return;
+        }
+        case ToolbarCommand::ToggleEffectBrushMode: {
+            CaptureVectorIcons::renderIcon(
+                m_renderTarget.Get(), m_d2dFactory.Get(),
+                button.intParam == 1 ? CaptureIconId::PropEffectBrush : CaptureIconId::ToolRectangle,
+                rect, brush, scale);
             return;
         }
         case ToolbarCommand::ToggleCornerRadius:
@@ -1403,6 +1415,48 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
         case MarkupTool::Blur:
         case MarkupTool::Inpaint:
         case MarkupTool::Watermark: {
+            if (state.currentTool != MarkupTool::Watermark &&
+                state.effectFreehandMode &&
+                !state.penPoints.empty()) {
+                const float brushW = std::clamp(static_cast<float>(state.effectBrushWidth), 8.0f, 64.0f);
+                ComPtr<ID2D1SolidColorBrush> strokeFill, strokeOutline;
+                m_renderTarget->CreateSolidColorBrush(
+                    (state.currentTool == MarkupTool::Inpaint)
+                        ? D2D1::ColorF(0.16f, 0.80f, 0.56f, 0.36f)
+                        : D2D1::ColorF(0.24f, 0.54f, 0.98f, 0.34f),
+                    strokeFill.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(
+                    (state.currentTool == MarkupTool::Inpaint)
+                        ? D2D1::ColorF(0.10f, 0.72f, 0.48f, 0.85f)
+                        : D2D1::ColorF(0.23f, 0.51f, 0.96f, 0.85f),
+                    strokeOutline.GetAddressOf());
+                if (state.penPoints.size() == 1) {
+                    const D2D1_POINT_2F c = D2D1::Point2F(
+                        selectionRect.left + static_cast<float>(state.penPoints[0].x),
+                        selectionRect.top + static_cast<float>(state.penPoints[0].y));
+                    if (strokeFill) m_renderTarget->FillEllipse(D2D1::Ellipse(c, brushW * 0.5f, brushW * 0.5f), strokeFill.Get());
+                    if (strokeOutline) m_renderTarget->DrawEllipse(D2D1::Ellipse(c, brushW * 0.5f, brushW * 0.5f), strokeOutline.Get(), 1.2f);
+                } else if (m_d2dFactory && strokeFill) {
+                    ComPtr<ID2D1PathGeometry> geo;
+                    if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(geo.GetAddressOf())) && geo) {
+                        ComPtr<ID2D1GeometrySink> sink;
+                        if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
+                            sink->BeginFigure(D2D1::Point2F(
+                                selectionRect.left + static_cast<float>(state.penPoints[0].x),
+                                selectionRect.top + static_cast<float>(state.penPoints[0].y)), D2D1_FIGURE_BEGIN_HOLLOW);
+                            for (size_t i = 1; i < state.penPoints.size(); ++i) {
+                                sink->AddLine(D2D1::Point2F(
+                                    selectionRect.left + static_cast<float>(state.penPoints[i].x),
+                                    selectionRect.top + static_cast<float>(state.penPoints[i].y)));
+                            }
+                            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                            sink->Close();
+                            m_renderTarget->DrawGeometry(geo.Get(), strokeFill.Get(), brushW, solidRoundStyle.Get());
+                        }
+                    }
+                }
+                break;
+            }
             ComPtr<ID2D1SolidColorBrush> boxFill;
             m_renderTarget->CreateSolidColorBrush(
                 (state.currentTool == MarkupTool::Inpaint)

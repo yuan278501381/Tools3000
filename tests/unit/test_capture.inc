@@ -25,6 +25,11 @@
 #include "capture/PinImageContextMenu.h"
 #include "capture/StudioSingleLineEditor.h"
 #include "capture/InPlaceTranslateEngine.h"
+#include "capture/CaptureFilenameTemplate.h"
+#include "capture/PinRecycleBin.h"
+#include "capture/PinGifDecoder.h"
+#include "capture/PinOleDragDrop.h"
+#include "capture/PinPasteCoordinator.h"
 
 TEST(CaptureBackendTest, Direct3DAndGdiSmoke) {
     const auto capabilities = tools3000::capture::captureBackendCapabilities();
@@ -759,7 +764,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F desktop150 = D2D1::SizeF(2304.0f, 1440.0f);
     rebuildCaptureToolbar(screenshot, D2D1::RectF(180.0f, 120.0f, 1600.0f, 980.0f),
                           desktop150);
-    EXPECT_EQ(screenshot.toolbarButtons.size(), 21u);
+    EXPECT_EQ(screenshot.toolbarButtons.size(), 22u);
     EXPECT_EQ(screenshot.secondaryToolbarButtons.size(), 8u); // 方案二：4 形状 + 边框/填充独立属性色卡芯片 + 粗细 + 圆角
     EXPECT_EQ(screenshot.selectionSideButtons.size(), 4u);
     bool hasRecordBtn = false;
@@ -796,7 +801,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     wrapped.dpiScale = 2.0f;
     const D2D1_SIZE_F compact = D2D1::SizeF(1000.0f, 700.0f);
     rebuildCaptureToolbar(wrapped, D2D1::RectF(80.0f, 100.0f, 850.0f, 480.0f), compact);
-    EXPECT_EQ(wrapped.toolbarButtons.size(), 21u);
+    EXPECT_EQ(wrapped.toolbarButtons.size(), 22u);
     EXPECT_EQ(wrapped.secondaryToolbarButtons.size(), 8u); // 方案二：4 形状 + 边框/填充独立属性色卡芯片 + 粗细 + 圆角
     EXPECT_EQ(wrapped.selectionSideButtons.size(), 4u);
     check_toolbar_inside_surface(wrapped, compact);
@@ -838,7 +843,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F desktop500 = D2D1::SizeF(7680.0f, 4320.0f);
     rebuildCaptureToolbar(extreme, D2D1::RectF(500.0f, 400.0f, 7000.0f, 3600.0f),
                           desktop500);
-    EXPECT_EQ(extreme.toolbarButtons.size(), 21u);
+    EXPECT_EQ(extreme.toolbarButtons.size(), 22u);
     check_toolbar_inside_surface(extreme, desktop500);
 }
 
@@ -7733,8 +7738,8 @@ TEST(PinPasteCoordinatorTest, HexColorClipboardRendersColorSwatch) {
 
     cv::Mat swatch = PinPasteCoordinator::renderColorSwatch(bgr, label);
     ASSERT_FALSE(swatch.empty());
-    EXPECT_EQ(swatch.cols, 180);
-    EXPECT_EQ(swatch.rows, 130);
+    EXPECT_EQ(swatch.cols, 204);
+    EXPECT_EQ(swatch.rows, 146);
     EXPECT_EQ(swatch.type(), CV_8UC3);
 }
 
@@ -8710,7 +8715,7 @@ TEST(CaptureMagnifierTest, FirstClassToolbarAndOffsetCalloutLoupe) {
     const D2D1_RECT_F sel = D2D1::RectF(160.0f, 120.0f, 1280.0f, 820.0f);
     rebuildCaptureToolbar(state, sel, surface);
 
-    ASSERT_EQ(state.toolbarButtons.size(), 21u);
+    ASSERT_EQ(state.toolbarButtons.size(), 22u);
     ASSERT_FALSE(state.secondaryToolbarButtons.empty());
 
     bool hasShapeToggle = false;
@@ -12967,7 +12972,7 @@ TEST(CaptureUsabilitySemanticsTest, ContextAwareTooltipsAndAccessibilityNamesEli
     EXPECT_NE(tooltipForButton(makeStrokeBtn(MarkupTool::Blur), false).find(L"Blur Strength"), std::wstring::npos);
     EXPECT_EQ(toolbarButtonAccessibleName(makeStrokeBtn(MarkupTool::Blur)), L"调节模糊强度");
 
-    EXPECT_NE(tooltipForButton(makeStrokeBtn(MarkupTool::Inpaint), false).find(L"Brush Size"), std::wstring::npos);
+    EXPECT_NE(tooltipForButton(makeStrokeBtn(MarkupTool::Inpaint), false).find(L"Brush"), std::wstring::npos);
     EXPECT_EQ(toolbarButtonAccessibleName(makeStrokeBtn(MarkupTool::Inpaint)), L"调节涂抹笔刷大小");
 
     EXPECT_NE(tooltipForButton(makeStrokeBtn(MarkupTool::Number), false).find(L"Badge Size"), std::wstring::npos);
@@ -13047,11 +13052,13 @@ TEST(CaptureUsabilitySemanticsTest, ContextAwareTooltipsAndAccessibilityNamesEli
         mosaicState.currentMosaicType = 0;
         mosaicState.toolbarLayoutValid = false;
         rebuildCaptureToolbar(mosaicState, sel, surface);
-        ASSERT_EQ(mosaicState.secondaryToolbarButtons.size(), 3u);
+        ASSERT_EQ(mosaicState.secondaryToolbarButtons.size(), 5u);
         EXPECT_TRUE(isToolbarButtonSelected(mosaicState.secondaryToolbarButtons[0], mosaicState));
         EXPECT_FALSE(isToolbarButtonSelected(mosaicState.secondaryToolbarButtons[1], mosaicState));
-        EXPECT_NE(tooltipForButton(mosaicState.secondaryToolbarButtons[2], false).find(L"Mosaic Size"), std::wstring::npos);
-        EXPECT_EQ(toolbarButtonAccessibleName(mosaicState.secondaryToolbarButtons[2]), L"调节马赛克粒度");
+        EXPECT_EQ(mosaicState.secondaryToolbarButtons[2].command, ToolbarCommand::ToggleEffectBrushMode);
+        EXPECT_EQ(mosaicState.secondaryToolbarButtons[3].command, ToolbarCommand::ToggleEffectBrushMode);
+        EXPECT_NE(tooltipForButton(mosaicState.secondaryToolbarButtons[4], false).find(L"Mosaic Size"), std::wstring::npos);
+        EXPECT_EQ(toolbarButtonAccessibleName(mosaicState.secondaryToolbarButtons[4]), L"调节马赛克粒度");
 
         CaptureState blurState{};
         blurState.mode = OverlayMode::Screenshot;
@@ -13061,12 +13068,12 @@ TEST(CaptureUsabilitySemanticsTest, ContextAwareTooltipsAndAccessibilityNamesEli
         blurState.currentMosaicType = 1;
         blurState.toolbarLayoutValid = false;
         rebuildCaptureToolbar(blurState, sel, surface);
-        ASSERT_EQ(blurState.secondaryToolbarButtons.size(), 3u);
+        ASSERT_EQ(blurState.secondaryToolbarButtons.size(), 5u);
         EXPECT_FALSE(isToolbarButtonSelected(blurState.secondaryToolbarButtons[0], blurState));
         EXPECT_TRUE(isToolbarButtonSelected(blurState.secondaryToolbarButtons[1], blurState));
-        EXPECT_NE(tooltipForButton(blurState.secondaryToolbarButtons[2], false).find(L"Blur Strength"), std::wstring::npos);
-        EXPECT_NE(tooltipForButton(blurState.secondaryToolbarButtons[2], true).find(L"模糊强度"), std::wstring::npos);
-        EXPECT_EQ(toolbarButtonAccessibleName(blurState.secondaryToolbarButtons[2]), L"调节模糊强度");
+        EXPECT_NE(tooltipForButton(blurState.secondaryToolbarButtons[4], false).find(L"Blur Strength"), std::wstring::npos);
+        EXPECT_NE(tooltipForButton(blurState.secondaryToolbarButtons[4], true).find(L"模糊强度"), std::wstring::npos);
+        EXPECT_EQ(toolbarButtonAccessibleName(blurState.secondaryToolbarButtons[4]), L"调节模糊强度");
 
         bool foundPrimaryBlurBtn = false;
         for (const auto& pBtn : blurState.toolbarButtons) {
@@ -17180,7 +17187,7 @@ TEST(CaptureQuickSaveRegressionTest, ToolbarLayoutDpi100And150ContainsZeroOverla
         const D2D1_RECT_F narrowSel = D2D1::RectF(120.0f, 120.0f, 220.0f, 220.0f);
         rebuildCaptureToolbar(state, narrowSel, surface);
 
-        ASSERT_EQ(state.toolbarButtons.size(), 21u);
+        ASSERT_EQ(state.toolbarButtons.size(), 22u);
         check_toolbar_inside_surface(state, surface);
 
         int copyIdx = -1;
@@ -24719,6 +24726,8 @@ TEST(CaptureAndPinRegressionTest, AdaptiveGridTileLayoutZeroOverlapAndSilentQuic
     const auto allHotkeys = tools3000::core::HotkeyManager::instance().getAllHotkeys();
     bool foundQuickFull = false;
     bool foundQuickWin = false;
+    bool foundDelayed = false;
+    bool foundPinUndo = false;
     bool foundMuteSys = false;
     bool foundMuteMic = false;
     for (const auto& entry : allHotkeys) {
@@ -24728,6 +24737,13 @@ TEST(CaptureAndPinRegressionTest, AdaptiveGridTileLayoutZeroOverlapAndSilentQuic
         } else if (entry.name == "Quick Window Capture") {
             foundQuickWin = true;
             EXPECT_TRUE(entry.def.isEmpty());
+        } else if (entry.name == "Delayed Capture") {
+            foundDelayed = true;
+            EXPECT_TRUE(entry.def.isEmpty());
+        } else if (entry.name == "Pin Undo Close") {
+            foundPinUndo = true;
+            EXPECT_EQ(entry.def.virtualKey, static_cast<UINT>(VK_F3));
+            EXPECT_EQ(entry.def.modifiers, tools3000::core::ModKey::Shift);
         } else if (entry.name == "Mute System Audio") {
             foundMuteSys = true;
             EXPECT_EQ(entry.scope, "recording");
@@ -24740,10 +24756,373 @@ TEST(CaptureAndPinRegressionTest, AdaptiveGridTileLayoutZeroOverlapAndSilentQuic
     }
     EXPECT_TRUE(foundQuickFull);
     EXPECT_TRUE(foundQuickWin);
+    EXPECT_TRUE(foundDelayed);
+    EXPECT_TRUE(foundPinUndo);
     EXPECT_TRUE(foundMuteSys);
     EXPECT_TRUE(foundMuteMic);
 
     auto& bridge = tools3000::core::MessageBridge::instance();
     EXPECT_TRUE(bridge.hasHandler("capture.triggerFullscreen"));
     EXPECT_TRUE(bridge.hasHandler("capture.triggerActiveWindow"));
+    EXPECT_TRUE(bridge.hasHandler("capture.triggerDelayed"));
+    EXPECT_TRUE(bridge.hasHandler("capture.undoClosePin"));
+    EXPECT_TRUE(bridge.hasHandler("capture.pinGifFile"));
+    EXPECT_TRUE(bridge.hasHandler("history.setStarred"));
+    EXPECT_TRUE(bridge.hasHandler("history.editMarkup"));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 战役 3：截图/标注/贴图/动图/历史第二梯队回归测试集
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(CaptureTier2Test, FilenameTemplateTokensSanitizationAndUniqueResolution) {
+    using namespace tools3000::capture;
+
+    std::tm fixedTm{};
+    fixedTm.tm_year = 2026 - 1900;
+    fixedTm.tm_mon = 12 - 1;
+    fixedTm.tm_mday = 16;
+    fixedTm.tm_hour = 19;
+    fixedTm.tm_min = 30;
+    fixedTm.tm_sec = 45;
+
+    FilenameTemplateContext ctx;
+    ctx.localTime = fixedTm;
+    ctx.milliseconds = 123;
+    ctx.appName = "Code.exe";
+    ctx.windowTitle = "main.cpp: <Tools3000/src>?*";
+    ctx.sequenceNumber = 7;
+    ctx.defaultPrefix = "Tools3000";
+
+    const std::string formatted = formatCaptureFilename(
+        "{date}_{time}_{app}_{window}_{seq}", ctx, ".png");
+    EXPECT_EQ(formatted.find("20261216_193045_Code_"), 0u);
+    EXPECT_NE(formatted.find("_007.png"), std::string::npos);
+    EXPECT_EQ(formatted.find('/'), std::string::npos);
+    EXPECT_EQ(formatted.find('\\'), std::string::npos);
+    EXPECT_EQ(formatted.find(':'), std::string::npos);
+    EXPECT_EQ(formatted.find('*'), std::string::npos);
+    EXPECT_EQ(formatted.find('?'), std::string::npos);
+
+    // 保留设备名与路径穿越防护
+    EXPECT_NE(sanitizeFilenameToken("CON"), "CON");
+    EXPECT_NE(sanitizeFilenameToken("NUL"), "NUL");
+    const std::string traversal = formatCaptureFilename("../../../{app}/{datetime}.png", ctx, "png");
+    EXPECT_EQ(traversal.find(".."), std::string::npos);
+    EXPECT_EQ(traversal.find('/'), std::string::npos);
+    EXPECT_EQ(traversal.find(".png.png"), std::string::npos);
+
+    // 空模板兜底
+    const std::string fallback = formatCaptureFilename("   ///   ", ctx, "jpg");
+    EXPECT_EQ(fallback, "Tools3000_20261216_193045.jpg");
+
+    // 重名路径自动追加 _2
+    const auto tempDir = std::filesystem::temp_directory_path() / L"Tools3000_CaptureFilenameTemplateTest";
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    {
+        std::ofstream(tempDir / L"sample.png") << "x";
+    }
+    const auto uniquePath = resolveUniqueCaptureFilePath(tempDir, L"sample.png");
+    EXPECT_EQ(uniquePath.filename().wstring(), L"sample_2.png");
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(CaptureTier2Test, ExactSelectionSizeParsingPresetsAndCanvasClamping) {
+    using namespace tools3000::capture::CaptureSelectionGeometry;
+
+    int w = 0, h = 0;
+    EXPECT_TRUE(parseExactSizeExpression(L"1200x800", w, h));
+    EXPECT_EQ(w, 1200);
+    EXPECT_EQ(h, 800);
+
+    EXPECT_TRUE(parseExactSizeExpression(L" 1920 * 1080 ", w, h));
+    EXPECT_EQ(w, 1920);
+    EXPECT_EQ(h, 1080);
+
+    EXPECT_TRUE(parseExactSizeExpression(L"800 600", w, h));
+    EXPECT_EQ(w, 800);
+    EXPECT_EQ(h, 600);
+
+    EXPECT_TRUE(parseExactSizeExpression(L"1080\u00D71080", w, h));
+    EXPECT_EQ(w, 1080);
+    EXPECT_EQ(h, 1080);
+
+    EXPECT_FALSE(parseExactSizeExpression(L"0x800", w, h));
+    EXPECT_FALSE(parseExactSizeExpression(L"abc", w, h));
+    EXPECT_GE(kCommonSizePresets.size(), 5u);
+
+    const RECT canvas{0, 0, 1920, 1080};
+    // 保留左上角锚点
+    const RECT anchored = applyExactSelectionSize(RECT{100, 120, 300, 320}, 800, 600, canvas);
+    EXPECT_EQ(anchored.left, 100);
+    EXPECT_EQ(anchored.top, 120);
+    EXPECT_EQ(anchored.right - anchored.left, 800);
+    EXPECT_EQ(anchored.bottom - anchored.top, 600);
+
+    // 靠近右下边界时自动向内回拉夹紧不越界
+    const RECT clamped = applyExactSelectionSize(RECT{1600, 900, 1700, 950}, 800, 600, canvas);
+    EXPECT_GE(clamped.left, canvas.left);
+    EXPECT_GE(clamped.top, canvas.top);
+    EXPECT_LE(clamped.right, canvas.right);
+    EXPECT_LE(clamped.bottom, canvas.bottom);
+    EXPECT_EQ(clamped.right - clamped.left, 800);
+    EXPECT_EQ(clamped.bottom - clamped.top, 600);
+
+    // 目标大于整张画布时安全封顶至画布尺寸
+    const RECT oversize = applyExactSelectionSize(RECT{50, 50, 100, 100}, 4000, 3000, canvas);
+    EXPECT_EQ(oversize.right - oversize.left, 1920);
+    EXPECT_EQ(oversize.bottom - oversize.top, 1080);
+}
+
+TEST(CaptureTier2Test, CaptureHistorySourceAppStarredMetadataAndEvictionExemption) {
+    using namespace tools3000::capture;
+
+    auto& hist = CaptureHistory::instance();
+    const bool prevPersist = hist.isPersistEnabled();
+    const int prevMax = hist.maxSize();
+    hist.setPersistEnabled(false);
+    hist.clear(true);
+    hist.setMaxSize(3);
+
+    cv::Mat img1(40, 40, CV_8UC3, cv::Scalar(10, 20, 30));
+    cv::Mat img2(40, 40, CV_8UC3, cv::Scalar(40, 50, 60));
+    cv::Mat img3(40, 40, CV_8UC3, cv::Scalar(70, 80, 90));
+    cv::Mat img4(40, 40, CV_8UC3, cv::Scalar(100, 110, 120));
+    CaptureRegion reg{0, 0, 40, 40};
+
+    hist.push(img1, reg, "", nullptr, "Code.exe", "main.cpp - VS Code");
+    const uint64_t id1 = hist.getMetadata(0).value().id;
+    hist.push(img2, reg, "", nullptr, "chrome.exe", "Docs");
+    const uint64_t id2 = hist.getMetadata(0).value().id;
+    hist.push(img3, reg, "", nullptr, "notepad.exe", "notes.txt");
+    const uint64_t id3 = hist.getMetadata(0).value().id;
+    ASSERT_GT(id1, 0u);
+    ASSERT_TRUE(hist.setStarred(id1, true));
+    EXPECT_TRUE(hist.isStarred(id1));
+
+    // 推入第 4 条触发淘汰：必须保护星标条目 id1，淘汰最旧的非星标条目 id2
+    hist.push(img4, reg, "", nullptr, "explorer.exe", "Downloads");
+    const uint64_t id4 = hist.getMetadata(0).value().id;
+    EXPECT_GT(id4, 0u);
+    EXPECT_TRUE(hist.getById(id1).has_value());
+    EXPECT_FALSE(hist.getById(id2).has_value());
+    EXPECT_TRUE(hist.getById(id3).has_value());
+    EXPECT_TRUE(hist.getById(id4).has_value());
+
+    const auto metaJson = nlohmann::json::parse(hist.toMetadataJson());
+    bool verifiedStarredMeta = false;
+    for (const auto& item : metaJson) {
+        if (item.value("id", static_cast<uint64_t>(0)) == id1) {
+            EXPECT_EQ(item.value("sourceApp", ""), "Code.exe");
+            EXPECT_EQ(item.value("windowTitle", ""), "main.cpp - VS Code");
+            EXPECT_TRUE(item.value("starred", false));
+            verifiedStarredMeta = true;
+        }
+    }
+    EXPECT_TRUE(verifiedStarredMeta);
+
+    hist.clear(true);
+    hist.setMaxSize(prevMax);
+    hist.setPersistEnabled(prevPersist);
+}
+
+TEST(CaptureTier2Test, FreehandEffectBrushAndLocalStrokeEraserUndo) {
+    using namespace tools3000::capture;
+
+    cv::Mat base(120, 160, CV_8UC3, cv::Scalar(240, 240, 240));
+    // 画彩色纹理确保马赛克/模糊有可观察变化
+    cv::rectangle(base, cv::Rect(10, 10, 140, 100), cv::Scalar(30, 80, 220), cv::FILLED);
+    cv::line(base, cv::Point(10, 10), cv::Point(150, 110), cv::Scalar(20, 240, 40), 5);
+
+    MarkupEngine engine;
+    engine.setBaseImage(base);
+
+    // 1. 自由画笔马赛克与模糊应设置 isFreehandMask=true 并正确渲染
+    std::vector<cv::Point> stroke = {{20, 30}, {40, 30}, {60, 30}, {80, 30}, {100, 30}, {120, 30}};
+    auto* mElem = engine.applyFreehandMosaic(stroke, 14.0f, 10);
+    ASSERT_NE(mElem, nullptr);
+    EXPECT_TRUE(mElem->isFreehandMask);
+    EXPECT_EQ(mElem->tool, MarkupTool::Mosaic);
+
+    auto* bElem = engine.applyFreehandBlur({{20, 70}, {60, 70}, {100, 70}}, 14.0f, 13);
+    ASSERT_NE(bElem, nullptr);
+    EXPECT_TRUE(bElem->isFreehandMask);
+    EXPECT_EQ(bElem->tool, MarkupTool::Blur);
+
+    // 2. 普通画笔在中央点被局部橡皮擦劈断为两段子路径，并可一键撤销复原
+    std::vector<cv::Point> penLine;
+    for (int x = 10; x <= 150; x += 5) {
+        penLine.emplace_back(x, 95);
+    }
+    auto penEl = std::make_unique<MarkupElement>();
+    penEl->tool = MarkupTool::Pen;
+    penEl->penPoints = penLine;
+    penEl->color = MarkupColor{255, 0, 0, 255};
+    penEl->thickness = 3;
+    engine.addElement(std::move(penEl));
+    const size_t beforeCount = engine.elements().size();
+    ASSERT_EQ(beforeCount, 3u);
+
+    const bool erased = engine.eraseAtPoint(cv::Point2f(80.0f, 95.0f), 12.0f, /*recordUndo=*/true);
+    EXPECT_TRUE(erased);
+    // 原画笔从中间被劈成左右两段，总图元数从 3 变为 4
+    EXPECT_EQ(engine.elements().size(), 4u);
+
+    // Undo 必须完整还原为劈断前的 3 个图元
+    EXPECT_TRUE(engine.undo());
+    EXPECT_EQ(engine.elements().size(), 3u);
+    EXPECT_TRUE(engine.redo());
+    EXPECT_EQ(engine.elements().size(), 4u);
+}
+
+TEST(CaptureTier2Test, PinRecycleBinCapacityByteBudgetAndLifoOrder) {
+    using namespace tools3000::capture;
+
+    PinRecycleBin bin(/*maxItems=*/3, /*maxBytes=*/1024 * 1024);
+    for (int i = 1; i <= 4; ++i) {
+        ClosedPinSnapshot snap;
+        snap.compressedImagePng.assign(128, static_cast<uint8_t>(i));
+        snap.x = i * 100;
+        snap.y = i * 50;
+        snap.scale = 1.0f + 0.1f * static_cast<float>(i);
+        snap.opacity = 0.85f;
+        snap.groupId = i;
+        bin.push(std::move(snap));
+    }
+
+    // 上限 3：最旧的 1 已被淘汰，栈顶按 LIFO 依次弹出 4 -> 3 -> 2
+    EXPECT_EQ(bin.count(), 3u);
+    auto top4 = bin.popLatest();
+    ASSERT_TRUE(top4.has_value());
+    EXPECT_EQ(top4->x, 400);
+    EXPECT_EQ(top4->groupId, 4);
+    EXPECT_FLOAT_EQ(top4->opacity, 0.85f);
+
+    auto top3 = bin.popLatest();
+    ASSERT_TRUE(top3.has_value());
+    EXPECT_EQ(top3->x, 300);
+
+    auto top2 = bin.popLatest();
+    ASSERT_TRUE(top2.has_value());
+    EXPECT_EQ(top2->x, 200);
+
+    EXPECT_FALSE(bin.popLatest().has_value());
+    EXPECT_EQ(bin.count(), 0u);
+}
+
+TEST(CaptureTier2Test, PinColorStringParsesHexRgbRgbaHslHsla) {
+    using namespace tools3000::capture;
+
+    cv::Scalar bgr;
+    std::wstring label;
+
+    ASSERT_TRUE(PinPasteCoordinator::parseColorString(L"#3B82F6", bgr, label));
+    EXPECT_NEAR(bgr[2], 0x3B, 1.0);
+    EXPECT_NEAR(bgr[1], 0x82, 1.0);
+    EXPECT_NEAR(bgr[0], 0xF6, 1.0);
+
+    ASSERT_TRUE(PinPasteCoordinator::parseColorString(L"rgb(255, 128, 0)", bgr, label));
+    EXPECT_NEAR(bgr[2], 255.0, 1.0);
+    EXPECT_NEAR(bgr[1], 128.0, 1.0);
+    EXPECT_NEAR(bgr[0], 0.0, 1.0);
+
+    ASSERT_TRUE(PinPasteCoordinator::parseColorString(L"rgba(16 185 129 / 80%)", bgr, label));
+    EXPECT_NEAR(bgr[2], 16.0, 1.0);
+    EXPECT_NEAR(bgr[1], 185.0, 1.0);
+    EXPECT_NEAR(bgr[0], 129.0, 1.0);
+
+    // hsl(120, 100%, 50%) == 纯绿 RGB(0, 255, 0)
+    ASSERT_TRUE(PinPasteCoordinator::parseColorString(L"hsl(120, 100%, 50%)", bgr, label));
+    EXPECT_NEAR(bgr[2], 0.0, 2.0);
+    EXPECT_NEAR(bgr[1], 255.0, 2.0);
+    EXPECT_NEAR(bgr[0], 0.0, 2.0);
+
+    EXPECT_FALSE(PinPasteCoordinator::parseColorString(L"rgb(999, 0, 0)", bgr, label));
+    EXPECT_FALSE(PinPasteCoordinator::parseColorString(L"not-a-color", bgr, label));
+}
+
+TEST(CaptureTier2Test, PinGifDecoderDecodesMultiFrameAnimatedGif) {
+    using namespace tools3000::capture;
+
+    // 合法最小 2x2 双帧 GIF89a 动图（帧 1 全红 delay=80ms，帧 2 全蓝 delay=120ms）
+    static constexpr uint8_t kTwoFrameGif[] = {
+        'G','I','F','8','9','a',
+        0x02,0x00, 0x02,0x00,  // 2x2
+        0x91, 0x00, 0x00,      // GCT 4 colors
+        0xFF,0x00,0x00,        // color 0: Red
+        0x00,0x00,0xFF,        // color 1: Blue
+        0x00,0xFF,0x00,        // color 2: Green
+        0x00,0x00,0x00,        // color 3: Black
+        // Frame 1 GCE (delay = 8 * 10ms = 80ms)
+        0x21,0xF9,0x04,0x00, 0x08,0x00, 0x00,0x00,
+        // Frame 1 Image Descriptor (0,0,2x2)
+        0x2C, 0x00,0x00, 0x00,0x00, 0x02,0x00, 0x02,0x00, 0x00,
+        0x02, 0x02, 0x44, 0x01, 0x00, // LZW: 4 pixels of color 0
+        // Frame 2 GCE (delay = 12 * 10ms = 120ms)
+        0x21,0xF9,0x04,0x00, 0x0C,0x00, 0x00,0x00,
+        // Frame 2 Image Descriptor (0,0,2x2)
+        0x2C, 0x00,0x00, 0x00,0x00, 0x02,0x00, 0x02,0x00, 0x00,
+        0x02, 0x02, 0x4C, 0x01, 0x00, // LZW: 4 pixels of color 1
+        0x3B
+    };
+
+    const auto gifPath = std::filesystem::temp_directory_path() / L"Tools3000_TestTwoFrame.gif";
+    {
+        std::ofstream ofs(gifPath, std::ios::binary);
+        ofs.write(reinterpret_cast<const char*>(kTwoFrameGif), sizeof(kTwoFrameGif));
+    }
+
+    EXPECT_TRUE(PinGifDecoder::isAnimatedGifFile(gifPath.wstring()));
+    const auto decoded = PinGifDecoder::decodeGifFile(gifPath.wstring());
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_TRUE(decoded->isValid());
+    EXPECT_EQ(decoded->frames.size(), 2u);
+    EXPECT_EQ(decoded->canvasWidth, 2);
+    EXPECT_EQ(decoded->canvasHeight, 2);
+    EXPECT_EQ(decoded->delaysMs[0], 80);
+    EXPECT_EQ(decoded->delaysMs[1], 120);
+    // Frame 0 BGRA = (0, 0, 255, 255) Red; Frame 1 BGRA = (255, 0, 0, 255) Blue
+    const auto px0 = decoded->frames[0].at<cv::Vec4b>(0, 0);
+    const auto px1 = decoded->frames[1].at<cv::Vec4b>(0, 0);
+    EXPECT_EQ(px0[2], 255);
+    EXPECT_EQ(px0[0], 0);
+    EXPECT_EQ(px1[0], 255);
+    EXPECT_EQ(px1[2], 0);
+
+    std::error_code ec;
+    std::filesystem::remove(gifPath, ec);
+}
+
+TEST(CaptureTier2Test, PinOleDragDropWritesTempPngAndProvidesCfHdrop) {
+    using namespace tools3000::capture;
+
+    cv::Mat sample(32, 48, CV_8UC3, cv::Scalar(200, 120, 40));
+    const std::wstring outPath = PinOleDragDrop::writeTempPinDragFile(sample);
+    ASSERT_FALSE(outPath.empty());
+    ASSERT_TRUE(std::filesystem::exists(outPath));
+
+    auto* dataObj = new PinFileDataObject(outPath);
+    FORMATETC fmt{};
+    fmt.cfFormat = CF_HDROP;
+    fmt.dwAspect = DVASPECT_CONTENT;
+    fmt.lindex = -1;
+    fmt.tymed = TYMED_HGLOBAL;
+    EXPECT_EQ(dataObj->QueryGetData(&fmt), S_OK);
+
+    STGMEDIUM med{};
+    ASSERT_EQ(dataObj->GetData(&fmt, &med), S_OK);
+    ASSERT_EQ(med.tymed, TYMED_HGLOBAL);
+    ASSERT_NE(med.hGlobal, nullptr);
+    const UINT fileCount = DragQueryFileW(static_cast<HDROP>(med.hGlobal), 0xFFFFFFFFu, nullptr, 0);
+    EXPECT_EQ(fileCount, 1u);
+    wchar_t extracted[MAX_PATH]{};
+    DragQueryFileW(static_cast<HDROP>(med.hGlobal), 0, extracted, MAX_PATH);
+    EXPECT_EQ(std::wstring(extracted), outPath);
+    ReleaseStgMedium(&med);
+    dataObj->Release();
+
+    std::error_code ec;
+    std::filesystem::remove(outPath, ec);
 }

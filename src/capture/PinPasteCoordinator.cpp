@@ -5,6 +5,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/PinPasteCoordinator.h"
+#include "capture/PinGifDecoder.h"
 #include "capture/PinSpawnCalculator.h"
 #include "capture/CaptureHistory.h"
 #include "capture/ClipboardUtils.h"
@@ -14,9 +15,12 @@
 #include "core/utils/WinUtils.h"
 #include <d2d1.h>
 #include <dwrite.h>
+#include <shellapi.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <cwctype>
 #include <format>
@@ -367,6 +371,201 @@ bool renderD2DBitmapToMat(int w, int h, const std::function<void(ID2D1DCRenderTa
     return ok && !outBgr.empty();
 }
 
+/// 剥离首尾空白视图
+std::wstring_view trimWsView(std::wstring_view s) noexcept {
+    size_t a = 0;
+    while (a < s.size() && std::iswspace(s[a])) ++a;
+    size_t b = s.size();
+    while (b > a && std::iswspace(s[b - 1])) --b;
+    return s.substr(a, b - a);
+}
+
+/// 解析非空有限浮点数（拒绝尾随垃圾与 NaN/Inf）
+bool parseStrictDouble(std::wstring_view tok, double& outVal) noexcept {
+    tok = trimWsView(tok);
+    if (tok.empty()) return false;
+    std::string ascii;
+    ascii.reserve(tok.size());
+    for (wchar_t ch : tok) {
+        if (ch < 0x20 || ch > 0x7E) return false;
+        ascii.push_back(static_cast<char>(ch));
+    }
+    char* endPtr = nullptr;
+    errno = 0;
+    const double val = std::strtod(ascii.c_str(), &endPtr);
+    if (errno == ERANGE || endPtr != ascii.c_str() + ascii.size() || !std::isfinite(val)) {
+        return false;
+    }
+    outVal = val;
+    return true;
+}
+
+/// 解析 alpha 参数：支持 0..1 小数或 0%..100% 百分比
+bool parseAlphaComponent(std::wstring_view tok, int& outAlpha255) noexcept {
+    tok = trimWsView(tok);
+    if (tok.empty()) return false;
+    bool isPercent = false;
+    if (tok.back() == L'%') {
+        isPercent = true;
+        tok.remove_suffix(1);
+    }
+    double val = 0.0;
+    if (!parseStrictDouble(tok, val)) return false;
+    if (isPercent) {
+        if (val < 0.0 || val > 100.0) return false;
+        outAlpha255 = std::clamp(static_cast<int>(std::lround(val * 2.55)), 0, 255);
+    } else {
+        if (val < 0.0 || val > 1.0) return false;
+        outAlpha255 = std::clamp(static_cast<int>(std::lround(val * 255.0)), 0, 255);
+    }
+    return true;
+}
+
+/// 拆分 CSS 颜色函数括号内的 3~4 个参数，同时支持逗号语法、空格语法及 "/ alpha" 语法
+bool splitCssColorArgs(std::wstring_view body,
+                       std::wstring_view& arg0,
+                       std::wstring_view& arg1,
+                       std::wstring_view& arg2,
+                       std::wstring_view& arg3,
+                       bool& hasAlpha) noexcept {
+    body = trimWsView(body);
+    if (body.empty()) return false;
+
+    hasAlpha = false;
+    arg3 = {};
+    std::wstring_view mainPart = body;
+
+    const size_t slashPos = body.find(L'/');
+    if (slashPos != std::wstring_view::npos) {
+        // 拒绝出现多个 '/'
+        if (body.find(L'/', slashPos + 1) != std::wstring_view::npos) {
+            return false;
+        }
+        mainPart = trimWsView(body.substr(0, slashPos));
+        arg3 = trimWsView(body.substr(slashPos + 1));
+        if (arg3.empty()) return false;
+        hasAlpha = true;
+    }
+
+    std::vector<std::wstring_view> tokens;
+    tokens.reserve(4);
+    const bool usesComma = (mainPart.find(L',') != std::wstring_view::npos);
+    if (usesComma) {
+        size_t pos = 0;
+        while (pos <= mainPart.size()) {
+            const size_t comma = mainPart.find(L',', pos);
+            const std::wstring_view seg = (comma == std::wstring_view::npos)
+                ? mainPart.substr(pos)
+                : mainPart.substr(pos, comma - pos);
+            const std::wstring_view trimmed = trimWsView(seg);
+            if (trimmed.empty()) return false;
+            tokens.push_back(trimmed);
+            if (comma == std::wstring_view::npos) break;
+            pos = comma + 1;
+        }
+    } else {
+        size_t i = 0;
+        while (i < mainPart.size()) {
+            while (i < mainPart.size() && std::iswspace(mainPart[i])) ++i;
+            if (i >= mainPart.size()) break;
+            const size_t start = i;
+            while (i < mainPart.size() && !std::iswspace(mainPart[i])) ++i;
+            tokens.push_back(mainPart.substr(start, i - start));
+        }
+    }
+
+    if (hasAlpha) {
+        if (tokens.size() != 3) return false;
+        arg0 = tokens[0];
+        arg1 = tokens[1];
+        arg2 = tokens[2];
+        return true;
+    }
+    if (tokens.size() == 3) {
+        arg0 = tokens[0];
+        arg1 = tokens[1];
+        arg2 = tokens[2];
+        return true;
+    }
+    if (tokens.size() == 4 && usesComma) {
+        arg0 = tokens[0];
+        arg1 = tokens[1];
+        arg2 = tokens[2];
+        arg3 = tokens[3];
+        hasAlpha = true;
+        return true;
+    }
+    return false;
+}
+
+/// 标准 RGB (0..255) -> HSL (H: 0..360, S: 0..100, L: 0..100)
+void rgbToHslInt(int r, int g, int b, int& outH, int& outS, int& outL) noexcept {
+    const double rf = std::clamp(r, 0, 255) / 255.0;
+    const double gf = std::clamp(g, 0, 255) / 255.0;
+    const double bf = std::clamp(b, 0, 255) / 255.0;
+    const double maxC = (std::max)({rf, gf, bf});
+    const double minC = (std::min)({rf, gf, bf});
+    const double delta = maxC - minC;
+    const double l = (maxC + minC) * 0.5;
+    double h = 0.0;
+    double s = 0.0;
+    if (delta > 1e-9) {
+        s = delta / (1.0 - std::fabs(2.0 * l - 1.0));
+        if (maxC == rf) {
+            h = 60.0 * std::fmod((gf - bf) / delta, 6.0);
+        } else if (maxC == gf) {
+            h = 60.0 * (((bf - rf) / delta) + 2.0);
+        } else {
+            h = 60.0 * (((rf - gf) / delta) + 4.0);
+        }
+        if (h < 0.0) h += 360.0;
+    }
+    outH = static_cast<int>(std::lround(h)) % 360;
+    if (outH < 0) outH += 360;
+    outS = std::clamp(static_cast<int>(std::lround(s * 100.0)), 0, 100);
+    outL = std::clamp(static_cast<int>(std::lround(l * 100.0)), 0, 100);
+}
+
+/// 读取剪贴板 CF_HDROP 中存在的多帧动画 GIF 路径（短暂持锁即释放，WIC 检查在锁外执行）
+std::vector<std::wstring> readClipboardAnimatedGifPaths() {
+    std::vector<std::wstring> rawDropPaths;
+    bool opened = false;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (::OpenClipboard(nullptr)) {
+            opened = true;
+            break;
+        }
+        ::Sleep(8);
+    }
+    if (opened) {
+        if (HANDLE hDropHandle = ::GetClipboardData(CF_HDROP)) {
+            auto hDrop = static_cast<HDROP>(hDropHandle);
+            const UINT count = ::DragQueryFileW(hDrop, 0xFFFFFFFFu, nullptr, 0);
+            constexpr UINT kMaxInspect = 16;
+            const UINT limit = (std::min)(count, kMaxInspect);
+            for (UINT i = 0; i < limit; ++i) {
+                const UINT chars = ::DragQueryFileW(hDrop, i, nullptr, 0);
+                if (chars == 0 || chars > 32767) continue;
+                std::wstring path(chars, L'\0');
+                if (::DragQueryFileW(hDrop, i, path.data(), chars + 1) > 0) {
+                    if (PinGifDecoder::hasGifExtension(path)) {
+                        rawDropPaths.push_back(std::move(path));
+                    }
+                }
+            }
+        }
+        ::CloseClipboard();
+    }
+
+    std::vector<std::wstring> animatedPaths;
+    for (auto& path : rawDropPaths) {
+        if (PinGifDecoder::isAnimatedGifFile(path)) {
+            animatedPaths.push_back(std::move(path));
+        }
+    }
+    return animatedPaths;
+}
+
 } // namespace
 
 bool PinPasteCoordinator::parseHexColor(const std::wstring& in, cv::Scalar& bgr, std::wstring& label) {
@@ -376,34 +575,216 @@ bool PinPasteCoordinator::parseHexColor(const std::wstring& in, cv::Scalar& bgr,
     std::wstring s = in.substr(a, b - a + 1);
     if (s.size() < 4 || s[0] != L'#') return false;
     std::wstring hex = s.substr(1);
-    if (hex.size() != 3 && hex.size() != 6) return false;
+    if (hex.size() != 3 && hex.size() != 6 && hex.size() != 8) return false;
     for (wchar_t c : hex) if (!std::iswxdigit(c)) return false;
 
     auto hv = [](wchar_t c) -> int {
         c = std::towlower(c);
         return (c <= L'9') ? (c - L'0') : (c - L'a' + 10);
     };
-    int r, g, bl;
-    if (hex.size() == 3) { r = hv(hex[0]) * 17; g = hv(hex[1]) * 17; bl = hv(hex[2]) * 17; }
-    else { r = hv(hex[0]) * 16 + hv(hex[1]); g = hv(hex[2]) * 16 + hv(hex[3]); bl = hv(hex[4]) * 16 + hv(hex[5]); }
-    bgr = cv::Scalar(bl, g, r);
+    int r = 0, g = 0, bl = 0;
+    if (hex.size() == 3) {
+        r = hv(hex[0]) * 17;
+        g = hv(hex[1]) * 17;
+        bl = hv(hex[2]) * 17;
+        bgr = cv::Scalar(bl, g, r);
+    } else if (hex.size() == 6) {
+        r = hv(hex[0]) * 16 + hv(hex[1]);
+        g = hv(hex[2]) * 16 + hv(hex[3]);
+        bl = hv(hex[4]) * 16 + hv(hex[5]);
+        bgr = cv::Scalar(bl, g, r);
+    } else {
+        r = hv(hex[0]) * 16 + hv(hex[1]);
+        g = hv(hex[2]) * 16 + hv(hex[3]);
+        bl = hv(hex[4]) * 16 + hv(hex[5]);
+        const int alpha = hv(hex[6]) * 16 + hv(hex[7]);
+        bgr = cv::Scalar(bl, g, r, alpha);
+    }
     label = s;
     return true;
+}
+
+bool PinPasteCoordinator::parseColorString(const std::wstring& in, cv::Scalar& bgr, std::wstring& label) {
+    const std::wstring_view trimmed = trimWsView(in);
+    if (trimmed.empty()) return false;
+
+    // 1. #RGB / #RRGGBB / #RRGGBBAA
+    if (trimmed[0] == L'#') {
+        std::wstring rawLabel;
+        if (!parseHexColor(std::wstring(trimmed), bgr, rawLabel)) {
+            return false;
+        }
+        const int bVal = std::clamp(static_cast<int>(std::lround(bgr[0])), 0, 255);
+        const int gVal = std::clamp(static_cast<int>(std::lround(bgr[1])), 0, 255);
+        const int rVal = std::clamp(static_cast<int>(std::lround(bgr[2])), 0, 255);
+        if (rawLabel.size() == 9) {
+            const int aVal = std::clamp(static_cast<int>(std::lround(bgr[3])), 0, 255);
+            label = std::format(L"#{:02X}{:02X}{:02X}{:02X}", rVal, gVal, bVal, aVal);
+        } else {
+            label = std::format(L"#{:02X}{:02X}{:02X}", rVal, gVal, bVal);
+        }
+        return true;
+    }
+
+    // 2. 函数式语法：rgb(...) / rgba(...) / hsl(...) / hsla(...)
+    const size_t openParen = trimmed.find(L'(');
+    if (openParen == std::wstring_view::npos || trimmed.back() != L')') {
+        return false;
+    }
+
+    std::wstring fnName;
+    fnName.reserve(openParen);
+    for (size_t i = 0; i < openParen; ++i) {
+        if (std::iswspace(trimmed[i])) return false;
+        fnName.push_back(static_cast<wchar_t>(std::towlower(trimmed[i])));
+    }
+
+    const std::wstring_view body = trimmed.substr(openParen + 1, trimmed.size() - openParen - 2);
+    std::wstring_view a0, a1, a2, a3;
+    bool hasAlpha = false;
+    if (!splitCssColorArgs(body, a0, a1, a2, a3, hasAlpha)) {
+        return false;
+    }
+
+    int alpha255 = 255;
+    if (hasAlpha) {
+        if (!parseAlphaComponent(a3, alpha255)) {
+            return false;
+        }
+    }
+
+    if (fnName == L"rgb" || fnName == L"rgba") {
+        auto parseChannel = [](std::wstring_view tok, int& outCh) -> bool {
+            tok = trimWsView(tok);
+            if (tok.empty()) return false;
+            if (tok.back() == L'%') {
+                tok.remove_suffix(1);
+                double pct = 0.0;
+                if (!parseStrictDouble(tok, pct) || pct < 0.0 || pct > 100.0) return false;
+                outCh = std::clamp(static_cast<int>(std::lround(pct * 2.55)), 0, 255);
+                return true;
+            }
+            double val = 0.0;
+            if (!parseStrictDouble(tok, val) || val < 0.0 || val > 255.0) return false;
+            outCh = std::clamp(static_cast<int>(std::lround(val)), 0, 255);
+            return true;
+        };
+
+        int r = 0, g = 0, b = 0;
+        if (!parseChannel(a0, r) || !parseChannel(a1, g) || !parseChannel(a2, b)) {
+            return false;
+        }
+
+        if (hasAlpha && alpha255 < 255) {
+            bgr = cv::Scalar(b, g, r, alpha255);
+            label = std::format(L"#{:02X}{:02X}{:02X}{:02X}", r, g, b, alpha255);
+        } else {
+            bgr = cv::Scalar(b, g, r);
+            label = std::format(L"#{:02X}{:02X}{:02X}", r, g, b);
+        }
+        return true;
+    }
+
+    if (fnName == L"hsl" || fnName == L"hsla") {
+        // 解析色相角 h（支持可选 deg 后缀与任意实数，归一化至 [0, 360)）
+        std::wstring_view hTok = trimWsView(a0);
+        if (hTok.size() >= 3) {
+            std::wstring tail;
+            for (size_t i = hTok.size() - 3; i < hTok.size(); ++i) {
+                tail.push_back(static_cast<wchar_t>(std::towlower(hTok[i])));
+            }
+            if (tail == L"deg") {
+                hTok.remove_suffix(3);
+            }
+        }
+        double hDeg = 0.0;
+        if (!parseStrictDouble(hTok, hDeg)) return false;
+
+        auto parsePercent = [](std::wstring_view tok, double& outPct) -> bool {
+            tok = trimWsView(tok);
+            if (tok.size() < 2 || tok.back() != L'%') return false;
+            tok.remove_suffix(1);
+            double v = 0.0;
+            if (!parseStrictDouble(tok, v) || v < 0.0 || v > 100.0) return false;
+            outPct = v;
+            return true;
+        };
+
+        double sPct = 0.0, lPct = 0.0;
+        if (!parsePercent(a1, sPct) || !parsePercent(a2, lPct)) {
+            return false;
+        }
+
+        double h = std::fmod(hDeg, 360.0);
+        if (h < 0.0) h += 360.0;
+        const double s = sPct / 100.0;
+        const double l = lPct / 100.0;
+        const double c = (1.0 - std::fabs(2.0 * l - 1.0)) * s;
+        const double x = c * (1.0 - std::fabs(std::fmod(h / 60.0, 2.0) - 1.0));
+        const double m = l - c * 0.5;
+
+        double r1 = 0.0, g1 = 0.0, b1 = 0.0;
+        if (h < 60.0) {
+            r1 = c; g1 = x; b1 = 0.0;
+        } else if (h < 120.0) {
+            r1 = x; g1 = c; b1 = 0.0;
+        } else if (h < 180.0) {
+            r1 = 0.0; g1 = c; b1 = x;
+        } else if (h < 240.0) {
+            r1 = 0.0; g1 = x; b1 = c;
+        } else if (h < 300.0) {
+            r1 = x; g1 = 0.0; b1 = c;
+        } else {
+            r1 = c; g1 = 0.0; b1 = x;
+        }
+
+        const int r = std::clamp(static_cast<int>(std::lround((r1 + m) * 255.0)), 0, 255);
+        const int g = std::clamp(static_cast<int>(std::lround((g1 + m) * 255.0)), 0, 255);
+        const int b = std::clamp(static_cast<int>(std::lround((b1 + m) * 255.0)), 0, 255);
+
+        if (hasAlpha && alpha255 < 255) {
+            bgr = cv::Scalar(b, g, r, alpha255);
+            label = std::format(L"#{:02X}{:02X}{:02X}{:02X}", r, g, b, alpha255);
+        } else {
+            bgr = cv::Scalar(b, g, r);
+            label = std::format(L"#{:02X}{:02X}{:02X}", r, g, b);
+        }
+        return true;
+    }
+
+    return false;
 }
 
 cv::Mat PinPasteCoordinator::renderColorSwatch(const cv::Scalar& bgr, const std::wstring& label, float dpiScaleOverride) {
     const float s = (dpiScaleOverride > 0.05f)
         ? std::clamp(dpiScaleOverride, 1.0f, 3.5f)
         : queryActiveMonitorScale();
-    const int w = (std::max)(1, static_cast<int>(std::lround(180.0f * s)));
-    const int h = (std::max)(1, static_cast<int>(std::lround(130.0f * s)));
-    const int bVal = std::clamp(static_cast<int>( std::lround(bgr[0]) ), 0, 255);
-    const int gVal = std::clamp(static_cast<int>( std::lround(bgr[1]) ), 0, 255);
-    const int rVal = std::clamp(static_cast<int>( std::lround(bgr[2]) ), 0, 255);
+    const int w = (std::max)(1, static_cast<int>(std::lround(204.0f * s)));
+    const int h = (std::max)(1, static_cast<int>(std::lround(146.0f * s)));
+    const int bVal = std::clamp(static_cast<int>(std::lround(bgr[0])), 0, 255);
+    const int gVal = std::clamp(static_cast<int>(std::lround(bgr[1])), 0, 255);
+    const int rVal = std::clamp(static_cast<int>(std::lround(bgr[2])), 0, 255);
 
     std::wstring upperHex = label;
     for (auto& ch : upperHex) ch = static_cast<wchar_t>(std::towupper(ch));
+    const bool hasExplicitAlpha = (upperHex.size() == 9 && upperHex[0] == L'#');
+    const int alphaVal = hasExplicitAlpha
+        ? std::clamp(static_cast<int>(std::lround(bgr[3])), 0, 255)
+        : 255;
+    const float alphaNorm = alphaVal / 255.0f;
+
+    if (upperHex.empty() || upperHex[0] != L'#') {
+        upperHex = std::format(L"#{:02X}{:02X}{:02X}", rVal, gVal, bVal);
+    }
+
+    int hslH = 0, hslS = 0, hslL = 0;
+    rgbToHslInt(rVal, gVal, bVal, hslH, hslS, hslL);
+
+    const std::wstring hexHeading = hasExplicitAlpha
+        ? std::format(L"#{} ({}%)", upperHex.substr(1, 6), static_cast<int>(std::lround(alphaNorm * 100.0f)))
+        : upperHex;
     const std::wstring rgbSub = std::format(L"RGB {}, {}, {}", rVal, gVal, bVal);
+    const std::wstring hslSub = std::format(L"HSL {}\x00B0, {}%, {}%", hslH, hslS, hslL);
 
     ComPtr<IDWriteFactory> dwFactory;
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
@@ -413,12 +794,16 @@ cv::Mat PinPasteCoordinator::renderColorSwatch(const cv::Scalar& bgr, const std:
     const bool rendered = renderD2DBitmapToMat(w, h, [&](ID2D1DCRenderTarget* rt, [[maybe_unused]] ID2D1Factory* factory) {
         const float fw = static_cast<float>(w);
         const float fh = static_cast<float>(h);
-        const float footerTop = std::round(82.0f * s);
+        const float footerTop = std::round(80.0f * s);
 
-        // 1. 纯净瓷白微晶底座
-        ComPtr<ID2D1SolidColorBrush> baseBrush, swatchBrush, dividerBrush, borderBrush, dotRingBrush, hexBrush, subBrush;
+        // 1. 纯净瓷白微晶底座与顶部色块（含透明棋盘格衬底以直观展示 RGBA/HSLA 透明度）
+        ComPtr<ID2D1SolidColorBrush> baseBrush, swatchBrush, opaqueSwatchBrush, checkerLight, checkerDark;
+        ComPtr<ID2D1SolidColorBrush> dividerBrush, borderBrush, dotRingBrush, hexBrush, subBrush;
         rt->CreateSolidColorBrush(D2D1::ColorF(0.988f, 0.992f, 0.996f, 1.0f), baseBrush.GetAddressOf());
-        rt->CreateSolidColorBrush(D2D1::ColorF(rVal / 255.0f, gVal / 255.0f, bVal / 255.0f, 1.0f), swatchBrush.GetAddressOf());
+        rt->CreateSolidColorBrush(D2D1::ColorF(rVal / 255.0f, gVal / 255.0f, bVal / 255.0f, alphaNorm), swatchBrush.GetAddressOf());
+        rt->CreateSolidColorBrush(D2D1::ColorF(rVal / 255.0f, gVal / 255.0f, bVal / 255.0f, 1.0f), opaqueSwatchBrush.GetAddressOf());
+        rt->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.96f, 0.98f, 1.0f), checkerLight.GetAddressOf());
+        rt->CreateSolidColorBrush(D2D1::ColorF(0.84f, 0.87f, 0.91f, 1.0f), checkerDark.GetAddressOf());
         rt->CreateSolidColorBrush(D2D1::ColorF(0.796f, 0.835f, 0.882f, 0.85f), dividerBrush.GetAddressOf());
         rt->CreateSolidColorBrush(D2D1::ColorF(0.750f, 0.796f, 0.855f, 0.92f), borderBrush.GetAddressOf());
         rt->CreateSolidColorBrush(D2D1::ColorF(0.710f, 0.761f, 0.831f, 0.90f), dotRingBrush.GetAddressOf());
@@ -427,12 +812,25 @@ cv::Mat PinPasteCoordinator::renderColorSwatch(const cv::Scalar& bgr, const std:
 
         const D2D1_RECT_F fullRc = D2D1::RectF(0.0f, 0.0f, fw, fh);
         if (baseBrush) rt->FillRectangle(fullRc, baseBrush.Get());
+        if (hasExplicitAlpha && alphaVal < 255 && checkerLight && checkerDark) {
+            const float cell = (std::max)(4.0f, std::round(8.0f * s));
+            for (float cy = 0.0f; cy < footerTop; cy += cell) {
+                for (float cx = 0.0f; cx < fw; cx += cell) {
+                    const int ix = static_cast<int>(cx / cell);
+                    const int iy = static_cast<int>(cy / cell);
+                    const bool darkCell = ((ix + iy) & 1) != 0;
+                    rt->FillRectangle(
+                        D2D1::RectF(cx, cy, (std::min)(fw, cx + cell), (std::min)(footerTop, cy + cell)),
+                        darkCell ? checkerDark.Get() : checkerLight.Get());
+                }
+            }
+        }
         if (swatchBrush) rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, fw, footerTop), swatchBrush.Get());
         if (dividerBrush) rt->DrawLine(D2D1::Point2F(0.0f, footerTop), D2D1::Point2F(fw, footerTop), dividerBrush.Get(), 1.0f * s);
 
-        // 2. 底座左侧精致双环色珠 + 右侧 HEX / RGB 双行等宽铭牌
-        const D2D1_ELLIPSE dot = D2D1::Ellipse(D2D1::Point2F(20.0f * s, footerTop + 24.0f * s), 7.0f * s, 7.0f * s);
-        if (swatchBrush) rt->FillEllipse(dot, swatchBrush.Get());
+        // 2. 底座左侧精致双环色珠 + 右侧 HEX / RGB / HSL 三行清晰等宽铭牌
+        const D2D1_ELLIPSE dot = D2D1::Ellipse(D2D1::Point2F(20.0f * s, footerTop + 32.0f * s), 7.5f * s, 7.5f * s);
+        if (opaqueSwatchBrush) rt->FillEllipse(dot, opaqueSwatchBrush.Get());
         if (dotRingBrush) rt->DrawEllipse(dot, dotRingBrush.Get(), 1.4f * s);
 
         if (dwFactory) {
@@ -441,24 +839,27 @@ cv::Mat PinPasteCoordinator::renderColorSwatch(const cv::Scalar& bgr, const std:
             if (SUCCEEDED(dwFactory->CreateTextFormat(
                     monoFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                    13.5f * s, L"en-US", hexFmt.GetAddressOf())) && hexFmt) {
+                    13.0f * s, L"en-US", hexFmt.GetAddressOf())) && hexFmt) {
                 hexFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 hexFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 if (hexBrush) {
-                    rt->DrawTextW(upperHex.c_str(), static_cast<UINT32>(upperHex.size()),
-                                  hexFmt.Get(), D2D1::RectF(35.0f * s, footerTop + 5.0f * s, fw - 10.0f * s, footerTop + 25.0f * s),
+                    rt->DrawTextW(hexHeading.c_str(), static_cast<UINT32>(hexHeading.size()),
+                                  hexFmt.Get(), D2D1::RectF(35.0f * s, footerTop + 5.0f * s, fw - 8.0f * s, footerTop + 24.0f * s),
                                   hexBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
             }
             if (SUCCEEDED(dwFactory->CreateTextFormat(
                     monoFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
                     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                    11.0f * s, L"en-US", subFmt.GetAddressOf())) && subFmt) {
+                    10.8f * s, L"en-US", subFmt.GetAddressOf())) && subFmt) {
                 subFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 subFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 if (subBrush) {
                     rt->DrawTextW(rgbSub.c_str(), static_cast<UINT32>(rgbSub.size()),
-                                  subFmt.Get(), D2D1::RectF(35.0f * s, footerTop + 25.0f * s, fw - 8.0f * s, fh - 5.0f * s),
+                                  subFmt.Get(), D2D1::RectF(35.0f * s, footerTop + 24.0f * s, fw - 8.0f * s, footerTop + 42.0f * s),
+                                  subBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    rt->DrawTextW(hslSub.c_str(), static_cast<UINT32>(hslSub.size()),
+                                  subFmt.Get(), D2D1::RectF(35.0f * s, footerTop + 42.0f * s, fw - 8.0f * s, fh - 4.0f * s),
                                   subBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
             }
@@ -839,12 +1240,12 @@ cv::Mat renderClipboardTextOrColor(const std::wstring& clipText,
 
     const float scale = queryActiveMonitorScale();
     cv::Scalar c;
-    std::wstring hexLabel;
-    if (PinPasteCoordinator::parseHexColor(clipText, c, hexLabel)) {
-        cv::Mat swatch = PinPasteCoordinator::renderColorSwatch(c, hexLabel, scale);
+    std::wstring colorLabel;
+    if (PinPasteCoordinator::parseColorString(clipText, c, colorLabel)) {
+        cv::Mat swatch = PinPasteCoordinator::renderColorSwatch(c, colorLabel, scale);
         if (!swatch.empty()) {
             outCornerRadius = 8.0f * scale;
-            outCleanSource = hexLabel;
+            outCleanSource = colorLabel;
         }
         return swatch;
     }
@@ -926,6 +1327,7 @@ std::vector<PinPasteCandidate> PinPasteCoordinator::resolveCandidates([[maybe_un
     Tools3000PinMetadata meta{};
     meta.magic = 0;
     std::vector<cv::Mat> clipImages;
+    std::vector<std::wstring> clipGifPaths;
     bool clipFromTextOrColor = false;
     float generatedCornerRadius = 0.0f;
     std::wstring generatedSourceText;
@@ -936,6 +1338,17 @@ std::vector<PinPasteCandidate> PinPasteCoordinator::resolveCandidates([[maybe_un
         if (!card.empty()) {
             clipImages.push_back(std::move(card));
             clipFromTextOrColor = true;
+        }
+    }
+
+    if (clipImages.empty() && probe.hasImageDropFiles) {
+        auto animGifs = readClipboardAnimatedGifPaths();
+        for (auto& gifPath : animGifs) {
+            cv::Mat firstFrame = PinGifDecoder::decodeGifFirstFrame(gifPath);
+            if (!firstFrame.empty()) {
+                clipImages.push_back(std::move(firstFrame));
+                clipGifPaths.push_back(std::move(gifPath));
+            }
         }
     }
 
@@ -962,25 +1375,29 @@ std::vector<PinPasteCandidate> PinPasteCoordinator::resolveCandidates([[maybe_un
     }
 
     // 检查单图剪贴板是否与 CaptureHistory[0] 像素内容完全一致（用 64-bit 像素指纹精准判重，
-    // 绝不因两张不同截图恰好同尺寸而误吞新图；微晶字签/色卡绝不与历史截图判重）
+    // 绝不因两张不同截图恰好同尺寸而误吞新图；微晶字签/色卡/动图 GIF 绝不与历史截图判重）
     const bool clipboardMatchesHistory0 =
-        (clipImages.size() == 1 && !clipFromTextOrColor && latestHistoryFp != 0ULL &&
+        (clipImages.size() == 1 && !clipFromTextOrColor && clipGifPaths.empty() && latestHistoryFp != 0ULL &&
          computeContentFingerprint(clipImages[0]) == latestHistoryFp);
 
-    // 3. 构造候选列表（支持单图、多选 CF_HDROP 图片文件队列与微晶字签/色卡）
+    // 3. 构造候选列表（支持单图、多选 CF_HDROP 图片文件队列、动画 GIF 与微晶字签/色卡）
     std::unordered_set<uint64_t> seenClipFingerprints;
     if (!clipImages.empty() && !clipboardMatchesHistory0) {
         for (size_t i = 0; i < clipImages.size(); ++i) {
             const cv::Mat& img = clipImages[i];
             if (img.empty()) continue;
-            const uint64_t fp = computeContentFingerprint(
-                img, clipFromTextOrColor ? generatedSourceText : std::wstring{});
+            const std::wstring gifPath = (i < clipGifPaths.size()) ? clipGifPaths[i] : std::wstring{};
+            const std::wstring fpText = !gifPath.empty()
+                ? (L"GIF:" + gifPath)
+                : (clipFromTextOrColor ? generatedSourceText : std::wstring{});
+            const uint64_t fp = computeContentFingerprint(img, fpText);
             if (fp != 0ULL && !seenClipFingerprints.insert(fp).second) {
                 continue;
             }
             PinPasteCandidate clipCand;
             clipCand.image = img;
-            if (i == 0 && !clipFromTextOrColor && meta.magic == 0x54333030 && meta.regionW > 0 && meta.regionH > 0) {
+            clipCand.gifFilePath = gifPath;
+            if (i == 0 && !clipFromTextOrColor && gifPath.empty() && meta.magic == 0x54333030 && meta.regionW > 0 && meta.regionH > 0) {
                 clipCand.region = CaptureRegion{meta.regionX, meta.regionY, meta.regionW, meta.regionH, meta.cornerRadius};
                 clipCand.padX = meta.padX;
                 clipCand.padY = meta.padY;
@@ -1020,10 +1437,14 @@ std::vector<PinPasteCandidate> PinPasteCoordinator::resolveCandidates([[maybe_un
 
     if (candidates.empty() && !clipImages.empty()) {
         const cv::Mat& img = clipImages[0];
-        const uint64_t fp = computeContentFingerprint(
-            img, clipFromTextOrColor ? generatedSourceText : std::wstring{});
+        const std::wstring gifPath = !clipGifPaths.empty() ? clipGifPaths[0] : std::wstring{};
+        const std::wstring fpText = !gifPath.empty()
+            ? (L"GIF:" + gifPath)
+            : (clipFromTextOrColor ? generatedSourceText : std::wstring{});
+        const uint64_t fp = computeContentFingerprint(img, fpText);
         PinPasteCandidate clipCand;
         clipCand.image = img;
+        clipCand.gifFilePath = gifPath;
         clipCand.isFromClipboard = true;
         clipCand.isGeneratedCard = clipFromTextOrColor;
         clipCand.cardCornerRadius = generatedCornerRadius;
@@ -1090,6 +1511,7 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
     Tools3000PinMetadata meta{};
     meta.magic = 0;
     std::vector<cv::Mat> clipImages;
+    std::vector<std::wstring> clipGifPaths;
     bool clipFromTextOrColor = false;
     float generatedCornerRadius = 0.0f;
     std::wstring generatedSourceText;
@@ -1100,6 +1522,16 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
         if (!card.empty()) {
             clipImages.push_back(std::move(card));
             clipFromTextOrColor = true;
+        }
+    }
+    if (clipImages.empty() && probe.hasImageDropFiles) {
+        auto animGifs = readClipboardAnimatedGifPaths();
+        for (auto& gifPath : animGifs) {
+            cv::Mat firstFrame = PinGifDecoder::decodeGifFirstFrame(gifPath);
+            if (!firstFrame.empty()) {
+                clipImages.push_back(std::move(firstFrame));
+                clipGifPaths.push_back(std::move(gifPath));
+            }
         }
     }
     if (clipImages.empty()) {
@@ -1114,7 +1546,7 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
     }
 
     const bool clipboardMatchesHistory0 =
-        (clipImages.size() == 1 && !clipFromTextOrColor && latestHistoryFp != 0ULL &&
+        (clipImages.size() == 1 && !clipFromTextOrColor && clipGifPaths.empty() && latestHistoryFp != 0ULL &&
          computeContentFingerprint(clipImages[0]) == latestHistoryFp);
 
     std::unordered_set<uint64_t> seenClipFingerprints;
@@ -1122,8 +1554,11 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
         for (size_t i = 0; i < clipImages.size(); ++i) {
             const cv::Mat& img = clipImages[i];
             if (img.empty()) continue;
-            const uint64_t fp = computeContentFingerprint(
-                img, clipFromTextOrColor ? generatedSourceText : std::wstring{});
+            const std::wstring gifPath = (i < clipGifPaths.size()) ? clipGifPaths[i] : std::wstring{};
+            const std::wstring fpText = !gifPath.empty()
+                ? (L"GIF:" + gifPath)
+                : (clipFromTextOrColor ? generatedSourceText : std::wstring{});
+            const uint64_t fp = computeContentFingerprint(img, fpText);
             if (fp != 0ULL && !seenClipFingerprints.insert(fp).second) {
                 continue;
             }
@@ -1131,7 +1566,8 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
             slot.isFromClipboard = true;
             slot.contentFingerprint = fp;
             slot.clipCandidate.image = img;
-            if (i == 0 && !clipFromTextOrColor && meta.magic == 0x54333030 && meta.regionW > 0 && meta.regionH > 0) {
+            slot.clipCandidate.gifFilePath = gifPath;
+            if (i == 0 && !clipFromTextOrColor && gifPath.empty() && meta.magic == 0x54333030 && meta.regionW > 0 && meta.regionH > 0) {
                 slot.clipCandidate.region = CaptureRegion{meta.regionX, meta.regionY, meta.regionW, meta.regionH, meta.cornerRadius};
                 slot.clipCandidate.padX = meta.padX;
                 slot.clipCandidate.padY = meta.padY;
@@ -1162,12 +1598,16 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
     // 兜底：若历史为空但剪贴板有图（例如历史在判定瞬间被清空）
     if (slots.empty() && !clipImages.empty()) {
         const cv::Mat& img = clipImages[0];
-        const uint64_t fp = computeContentFingerprint(
-            img, clipFromTextOrColor ? generatedSourceText : std::wstring{});
+        const std::wstring gifPath = !clipGifPaths.empty() ? clipGifPaths[0] : std::wstring{};
+        const std::wstring fpText = !gifPath.empty()
+            ? (L"GIF:" + gifPath)
+            : (clipFromTextOrColor ? generatedSourceText : std::wstring{});
+        const uint64_t fp = computeContentFingerprint(img, fpText);
         LazySlot slot;
         slot.isFromClipboard = true;
         slot.contentFingerprint = fp;
         slot.clipCandidate.image = img;
+        slot.clipCandidate.gifFilePath = gifPath;
         slot.clipCandidate.isFromClipboard = true;
         slot.clipCandidate.isGeneratedCard = clipFromTextOrColor;
         slot.clipCandidate.cardCornerRadius = generatedCornerRadius;
@@ -1260,8 +1700,13 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
 
     // 极端兜底：如果历史磁盘文件全部被外部手动清空且剪贴板仍有原图
     if (!candidateOpt.has_value() && !clipImages.empty() && !clipImages[0].empty()) {
+        const std::wstring gifPath = !clipGifPaths.empty() ? clipGifPaths[0] : std::wstring{};
+        const std::wstring fpText = !gifPath.empty()
+            ? (L"GIF:" + gifPath)
+            : (clipFromTextOrColor ? generatedSourceText : std::wstring{});
         PinPasteCandidate fallback;
         fallback.image = clipImages[0];
+        fallback.gifFilePath = gifPath;
         fallback.isFromClipboard = true;
         fallback.isGeneratedCard = clipFromTextOrColor;
         fallback.cardCornerRadius = generatedCornerRadius;
@@ -1269,8 +1714,7 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
         if (clipFromTextOrColor) {
             fallback.precomputedTextBlocks = generatedTextBlocks;
         }
-        fallback.contentFingerprint = computeContentFingerprint(
-            clipImages[0], clipFromTextOrColor ? generatedSourceText : std::wstring{});
+        fallback.contentFingerprint = computeContentFingerprint(clipImages[0], fpText);
         candidateOpt = std::move(fallback);
         targetIndex = 0;
     }

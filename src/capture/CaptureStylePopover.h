@@ -48,6 +48,9 @@ enum class StylePopoverCommitResult {
 /// 提交用户点击微面板内某一项的操作（保持微面板打开以便连续试色微调；支持防双关隐形保护与撤销快照）
 StylePopoverCommitResult applyStylePopoverItem(CaptureState& state, int hitIndex, bool& outMarkupDirty);
 
+/// 根据鼠标 X 坐标实时拖动/点击更新微面板连续滑块（如自由涂抹笔刷宽 8..64px、橡皮擦半径 8..60px）
+bool applyStylePopoverSliderAtX(CaptureState& state, float x, bool& outMarkupDirty);
+
 }  // namespace tools3000::capture
 
 #endif  // TOOLS3000_CAPTURE_CAPTURE_STYLE_POPOVER_H

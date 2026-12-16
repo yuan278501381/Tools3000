@@ -379,6 +379,31 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
 
+                // 0.5 原地精确尺寸输入模式点击路由（切换宽/高输入框，点击外部退出输入）
+                if (m_state->sizeInlineEdit.active) {
+                    const auto inEditR = [&](const D2D1_RECT_F& r) {
+                        return r.right > r.left && px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
+                    };
+                    if (inEditR(m_state->sizeInlineEdit.widthBoxRect)) {
+                        m_state->sizeInlineEdit.editingHeight = false;
+                        m_state->sizeInlineEdit.replaceOnFirstDigit = false;
+                        m_state->sizeInlineEdit.lastInputTick = GetTickCount();
+                        m_renderer->invalidate();
+                        return 0;
+                    }
+                    if (inEditR(m_state->sizeInlineEdit.heightBoxRect)) {
+                        m_state->sizeInlineEdit.editingHeight = true;
+                        m_state->sizeInlineEdit.replaceOnFirstDigit = false;
+                        m_state->sizeInlineEdit.lastInputTick = GetTickCount();
+                        m_renderer->invalidate();
+                        return 0;
+                    }
+                    if (inEditR(m_state->sizeHudRect)) {
+                        return 0;
+                    }
+                    cancelSizeInlineEdit();
+                }
+
                 // 1. 严格按渲染 Z 序自顶向下检测已展开弹出层（尺寸菜单 / 下拉菜单 / 样式子菜单），优先级高于底层 HUD 与二维码胶囊
                 if (m_state->isSizeMenuOpen) {
                     auto mr = m_state->sizeMenuRect;
@@ -405,6 +430,17 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             m_state->showUnitInHud = !m_state->showUnitInHud;
                             tools3000::core::ConfigManager::instance().set<bool>(
                                 "/capture/showSizeUnit", m_state->showUnitInHud);
+                        } else if (inR(lay.customSizeRowRect)) {
+                            beginSizeInlineEdit(hwnd);
+                            return 0;
+                        } else {
+                            for (size_t i = 0; i < CaptureSelectionGeometry::kCommonSizePresets.size(); ++i) {
+                                if (inR(lay.presetChipRects[i])) {
+                                    const auto& preset = CaptureSelectionGeometry::kCommonSizePresets[i];
+                                    applyExactSelectionDimensions(hwnd, preset.width, preset.height);
+                                    return 0;
+                                }
+                            }
                         }
                         m_renderer->invalidate();
                         return 0;
@@ -419,10 +455,26 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
 
-                // 1.1 方案二独立属性微面板（边框 / 填充 / 字色 / 描边 / 外框 / 背景填充）点击路由
+                // 1.1 方案二独立属性微面板（边框 / 填充 / 字色 / 描边 / 外框 / 背景填充 / 形态与笔刷 / 橡皮擦）点击路由
                 if (m_state->stylePopover.type != StylePopoverType::None) {
                     const int hitIdx = hitTestStylePopover(*m_state, px, py);
                     if (hitIdx >= 0) {
+                        if (m_state->stylePopover.hitItems[hitIdx].kind == StylePopoverHitKind::SliderTrack) {
+                            m_state->stylePopover.isDraggingSlider = true;
+                            if (m_state->stylePopover.type == StylePopoverType::EffectBrushStyle &&
+                                m_state->activeElement &&
+                                (m_state->activeElement->tool == MarkupTool::Mosaic ||
+                                 m_state->activeElement->tool == MarkupTool::Blur ||
+                                 m_state->activeElement->tool == MarkupTool::Inpaint)) {
+                                m_state->markup.pushUndoSnapshot();
+                            }
+                            bool markupDirty = false;
+                            if (applyStylePopoverSliderAtX(*m_state, px, markupDirty) && markupDirty) {
+                                m_renderer->markMarkupDirty();
+                            }
+                            m_renderer->invalidate();
+                            return 0;
+                        }
                         bool markupDirty = false;
                         const auto res = applyStylePopoverItem(*m_state, hitIdx, markupDirty);
                         if (res == StylePopoverCommitResult::RequestCustomColor) {
@@ -1087,8 +1139,29 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
 
-                // 5. 选区内部点击流转：未激活元素选中 vs 空白区域开始绘制
+                // 5. 选区内部点击流转：画笔橡皮擦直达 vs 未激活元素选中 vs 空白区域开始绘制
                 if (inSelection) {
+                    if (m_state->isMarkupToolActive && m_state->currentTool == MarkupTool::Eraser) {
+                        if (m_state->activeElement) {
+                            m_state->activeElement->isActive = false;
+                            m_state->activeElement->isEditing = false;
+                            if (m_state->activeElement->tool == MarkupTool::Text && m_state->activeElement->text.empty()) {
+                                m_state->markup.removeElement(m_state->activeElement->id);
+                            }
+                            m_state->activeElement = nullptr;
+                        }
+                        prepareMarkupBase();
+                        if (m_state->markupBaseReady) {
+                            m_state->eraserStartSnapshot = m_state->markup.captureSnapshot();
+                            m_state->hasEraserSnapshot = true;
+                            m_state->eraserMutated = false;
+                            m_state->isErasingStroke = true;
+                            m_state->hasLastEraserPt = false;
+                            applyEraserStrokeStep(point);
+                        }
+                        return 0;
+                    }
+
                     // 测试是否命中画布上的其他标注元素（空心未填充矩形只命中描边轮廓，不遮挡内部绘制）
                     HitResult hit = m_state->markup.getElementAtEx(local, 5, markupHandleScale);
                     if (hit.element) {
@@ -1108,6 +1181,15 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_state->saveCurrentToToolFamily(m_state->currentTool);
                         m_state->isMarkupToolActive = true;
                         m_state->currentTool = hit.element->tool;
+                        if (hit.element->tool == MarkupTool::Mosaic ||
+                            hit.element->tool == MarkupTool::Blur ||
+                            hit.element->tool == MarkupTool::Inpaint) {
+                            m_state->effectFreehandMode = hit.element->isFreehandMask;
+                            if (hit.element->isFreehandMask) {
+                                m_state->effectBrushWidth = std::clamp(
+                                    static_cast<int>(std::lround(hit.element->thickness)), 8, 64);
+                            }
+                        }
                         m_state->isEditingOutlineColor = false;
                         m_state->currentShapeColorChannel = 0;
                         m_state->currentStrokeWidth = static_cast<int>(std::round(hit.element->thickness));
@@ -1692,6 +1774,22 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_renderer->invalidate();
             }
 
+            if (m_state->stylePopover.isDraggingSlider) {
+                bool markupDirty = false;
+                if (applyStylePopoverSliderAtX(*m_state, static_cast<float>(m_state->currentCursor.x), markupDirty) &&
+                    markupDirty) {
+                    m_renderer->markMarkupDirty();
+                }
+                m_renderer->invalidate();
+                return 0;
+            }
+
+            if (m_state->isErasingStroke) {
+                applyEraserStrokeStep(m_state->currentCursor);
+                m_state->lastMousePos = m_state->currentCursor;
+                return 0;
+            }
+
             if (m_state->sliderPopup.isDragging) {
                 float px = static_cast<float>(m_state->currentCursor.x);
                 auto tr = m_state->sliderPopup.trackRect;
@@ -2269,6 +2367,31 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 return 0;
             }
 
+            if (m_state->stylePopover.isDraggingSlider) {
+                m_state->stylePopover.isDraggingSlider = false;
+                saveUserMarkupPreferences(*m_state);
+                updateHoverMenuStateOnMouseMove(hwnd, m_state->currentCursor, false);
+                m_renderer->invalidate();
+                updateHoverCursor(m_state->currentCursor);
+                return 0;
+            }
+
+            if (m_state->isErasingStroke) {
+                m_state->isErasingStroke = false;
+                m_state->hasLastEraserPt = false;
+                if (m_state->hasEraserSnapshot) {
+                    m_state->hasEraserSnapshot = false;
+                    if (m_state->eraserMutated) {
+                        m_state->markup.commitUndoSnapshot(std::move(m_state->eraserStartSnapshot));
+                        m_renderer->markMarkupDirty();
+                    }
+                }
+                m_state->eraserMutated = false;
+                m_renderer->invalidate();
+                updateHoverCursor(m_state->currentCursor);
+                return 0;
+            }
+
             if (m_state->sliderPopup.isDragging) {
                 m_state->sliderPopup.isDragging = false;
                 saveUserMarkupPreferences(*m_state);
@@ -2597,6 +2720,14 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
                 rebuildToolbarButtons(currentSelectionRect());
+                // 双击顶部尺寸胶囊：原地激活精确像素尺寸 (W × H) 行内输入，绝不误触发双击确认截图
+                if (m_state->sizeHudRect.right > m_state->sizeHudRect.left &&
+                    pt.x >= m_state->sizeHudRect.left && pt.x <= m_state->sizeHudRect.right &&
+                    pt.y >= m_state->sizeHudRect.top && pt.y <= m_state->sizeHudRect.bottom) {
+                    beginSizeInlineEdit(hwnd);
+                    updateHoverCursor(pt);
+                    return 0;
+                }
                 if (m_state->toolbarGripRect.right > m_state->toolbarGripRect.left &&
                     pt.x >= m_state->toolbarGripRect.left && pt.x <= m_state->toolbarGripRect.right &&
                     pt.y >= m_state->toolbarGripRect.top && pt.y <= m_state->toolbarGripRect.bottom) {

@@ -27,14 +27,16 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{v_flex, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, img, px, relative, AppContext as _, ClipboardItem, Context, Div, ElementId, FontWeight,
-    Image, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    div, img, px, relative, rgb, AppContext as _, ClipboardItem, Context, Div, ElementId,
+    FontWeight, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, MouseButton,
+    ObjectFit, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
 use tools3000_settings_model::{
-    write_dotted_value, SettingsViewMode, REAL_PICASA_FORMAT_GROUPS, REAL_TEXT_EXPANDER_MACROS,
+    write_dotted_value, SettingDef, SettingsViewMode, REAL_PICASA_FORMAT_GROUPS,
+    REAL_TEXT_EXPANDER_MACROS,
 };
 use tools3000_todo_engine::{LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED};
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
@@ -83,6 +85,266 @@ fn media_flat_trash_button(
 // ═════════════════════════════════════════════════════════════════════════════
 // 静态权威常量表（100% 对齐 C++ 后端与权威配置）
 // ═════════════════════════════════════════════════════════════════════════════
+
+/// 截图自动保存默认文件名模板与 6 枚支持占位符（1:1 对齐 C++ 后端命名模板引擎）
+pub(super) const DEFAULT_CAPTURE_FILENAME_TEMPLATE: &str = "Tools3000_{datetime}";
+
+const CAPTURE_FILENAME_TOKENS: &[(&str, &str, &str)] = &[
+    ("{datetime}", "日期时间", "Date & Time"),
+    ("{date}", "日期", "Date"),
+    ("{time}", "时间", "Time"),
+    ("{app}", "来源应用", "Source App"),
+    ("{window}", "窗口标题", "Window Title"),
+    ("{seq}", "序号", "Sequence"),
+];
+
+/// 智能向文件名模板末尾追加占位符（按需自动补 `_` 分隔，避免黏连或多余下划线）
+pub(super) fn append_capture_filename_token(current: &str, token: &str) -> String {
+    let trimmed = current.trim_end();
+    if trimmed.is_empty() {
+        return token.to_string();
+    }
+    if trimmed.ends_with(['_', '-', ' ', '.', '/']) {
+        format!("{trimmed}{token}")
+    } else {
+        format!("{trimmed}_{token}")
+    }
+}
+
+/// 清洗 Windows 非法文件名字符并防范保留设备名与超长主干
+fn sanitize_capture_filename_stem(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let forbidden = matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            || (ch as u32) < 0x20
+            || ch == '\x7F';
+        cleaned.push(if forbidden { '_' } else { ch });
+    }
+    let mut stem: String = cleaned
+        .trim()
+        .trim_end_matches(|c| c == '.' || c == ' ')
+        .chars()
+        .take(120)
+        .collect();
+    while stem.ends_with(['.', ' ']) {
+        stem.pop();
+    }
+    if stem.is_empty() || stem.chars().all(|c| c == '_' || c == '.') {
+        return "Tools3000_20261216_193045".to_string();
+    }
+    let upper_base = stem
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let is_reserved = matches!(
+        upper_base.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        stem.push_str("_capture");
+    }
+    stem
+}
+
+/// 实时渲染截图自动保存文件名模板预览（模拟 20261216_193045 / Code / main.cpp / 001 并按 Windows 规则清洗非法字符）
+pub(super) fn preview_capture_filename_template(tmpl: &str, ext: &str) -> String {
+    let source = if tmpl.trim().is_empty() {
+        DEFAULT_CAPTURE_FILENAME_TEMPLATE
+    } else {
+        tmpl.trim()
+    };
+
+    let mut expanded = String::with_capacity(source.len() + 32);
+    let bytes = source.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            if let Some(rel_end) = source[i + 1..].find('}') {
+                if rel_end > 0 && rel_end <= 16 {
+                    let key = &source[i + 1..i + 1 + rel_end];
+                    let replacement = match key.to_ascii_lowercase().as_str() {
+                        "datetime" => Some("20261216_193045"),
+                        "date" => Some("20261216"),
+                        "time" => Some("193045"),
+                        "app" => Some("Code"),
+                        "window" => Some("main.cpp"),
+                        "seq" => Some("001"),
+                        _ => None,
+                    };
+                    if let Some(val) = replacement {
+                        expanded.push_str(val);
+                        i = i + 1 + rel_end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = source[i..].chars().next().unwrap_or('_');
+        expanded.push(ch);
+        i += ch.len_utf8();
+    }
+
+    let norm_ext: String = ext
+        .trim()
+        .trim_start_matches('.')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let final_ext = if norm_ext.is_empty() {
+        "png".to_string()
+    } else {
+        norm_ext
+    };
+
+    let stem = sanitize_capture_filename_stem(&expanded);
+    let dot_ext = format!(".{final_ext}");
+    if stem.to_ascii_lowercase().ends_with(&dot_ext) {
+        stem
+    } else {
+        format!("{stem}{dot_ext}")
+    }
+}
+
+/// 截图历史条目元数据视图（统一解析 id / 尺寸 / 路径 / 来源应用 / 窗口标题 / 收藏态）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HistoryEntryMeta {
+    pub id: u64,
+    pub index: i64,
+    pub width: i64,
+    pub height: i64,
+    pub timestamp: String,
+    pub file_path: String,
+    pub source_app: String,
+    pub window_title: String,
+    pub starred: bool,
+}
+
+pub(super) fn parse_history_entry_meta(item: &Value, orig_pos: usize) -> HistoryEntryMeta {
+    let id = item.get("id").and_then(Value::as_u64).unwrap_or(0);
+    let index = item
+        .get("index")
+        .and_then(Value::as_i64)
+        .unwrap_or(orig_pos as i64);
+    let width = item.get("width").and_then(Value::as_i64).unwrap_or(0);
+    let height = item.get("height").and_then(Value::as_i64).unwrap_or(0);
+    let timestamp = item
+        .get("timestamp")
+        .or_else(|| item.get("createdAt"))
+        .and_then(Value::as_str)
+        .map(|s| s.replace('T', " "))
+        .unwrap_or_default();
+    let file_path = item
+        .get("filePath")
+        .or_else(|| item.get("path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let source_app = item
+        .get("sourceApp")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let window_title = item
+        .get("windowTitle")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let starred = item
+        .get("starred")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    HistoryEntryMeta {
+        id,
+        index,
+        width,
+        height,
+        timestamp,
+        file_path,
+        source_app,
+        window_title,
+        starred,
+    }
+}
+
+/// 统计截图历史中所有非空来源应用（忽略大小写去重并保留首个规范大小写，按频次降序/名称升序稳定排列）
+pub(super) fn collect_history_source_apps(items: &[Value]) -> Vec<(String, usize)> {
+    let mut buckets: HashMap<String, (String, usize)> = HashMap::new();
+    for (pos, it) in items.iter().enumerate() {
+        let meta = parse_history_entry_meta(it, pos);
+        if meta.source_app.is_empty() {
+            continue;
+        }
+        let key = meta.source_app.to_ascii_lowercase();
+        buckets
+            .entry(key)
+            .and_modify(|e| e.1 += 1)
+            .or_insert((meta.source_app, 1));
+    }
+    let mut list: Vec<(String, usize)> = buckets.into_values().collect();
+    list.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
+    });
+    list
+}
+
+/// 截图历史多维复合过滤：支持仅看收藏 + 来源应用精确筛选 + 关键字模糊匹配（路径/时间/来源应用/窗口标题）
+pub(super) fn filter_history_indices(
+    items: &[Value],
+    query: &str,
+    starred_only: bool,
+    source_app_filter: &str,
+) -> Vec<usize> {
+    let q = query.trim().to_ascii_lowercase();
+    let app_q = source_app_filter.trim().to_ascii_lowercase();
+    items
+        .iter()
+        .enumerate()
+        .filter(|(pos, it)| {
+            let meta = parse_history_entry_meta(it, *pos);
+            if starred_only && !meta.starred {
+                return false;
+            }
+            if !app_q.is_empty() && !meta.source_app.eq_ignore_ascii_case(&app_q) {
+                return false;
+            }
+            if q.is_empty() {
+                return true;
+            }
+            meta.file_path.to_ascii_lowercase().contains(&q)
+                || meta.timestamp.to_ascii_lowercase().contains(&q)
+                || meta.source_app.to_ascii_lowercase().contains(&q)
+                || meta.window_title.to_ascii_lowercase().contains(&q)
+        })
+        .map(|(pos, _)| pos)
+        .collect()
+}
 
 /// 截图界面内 5 项动作默认快捷键（对齐 src/capture/CaptureShortcutPolicy.h）
 const DEFAULT_CAPTURE_ACTION_SHORTCUTS: &[(&str, &str, &str, &str)] = &[
@@ -1775,7 +2037,7 @@ impl SettingsAppView {
         }
     }
 
-    /// Tab 1 (`screenshot`): 截图实时状态与一键恢复默认动作键条（零重复展示下方实体键帽槽）
+    /// Tab 1 (`screenshot`): 截图实时状态、延时截图快捷直达与一键恢复默认动作键条
     fn render_capture_screenshot_quickbar(
         &mut self,
         pal: GpuiPalette,
@@ -1803,6 +2065,11 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .unwrap_or("png")
             .to_ascii_uppercase();
+        let delay_secs = cap_dom
+            .and_then(|v| v.get("captureDelaySeconds"))
+            .and_then(Value::as_i64)
+            .unwrap_or(3)
+            .clamp(1, 10);
 
         let mut custom_count = 0usize;
         for &(field, _, _, dft) in DEFAULT_CAPTURE_ACTION_SHORTCUTS {
@@ -1815,9 +2082,11 @@ impl SettingsAppView {
             }
         }
         let any_custom = custom_count > 0;
+        let show_custom_delay_btn = delay_secs != 3 && delay_secs != 5;
 
         elevated_card(pal)
             .p(px(14.0))
+            .gap(px(10.0))
             .child(
                 h_dir()
                     .w_full()
@@ -1936,6 +2205,322 @@ impl SettingsAppView {
                                     cx.notify();
                                 })),
                             ),
+                    ),
+            )
+            .child(flat_divider(pal))
+            // 延时截图快捷直达条：一键启动 3s / 5s（及自定义默认秒数）倒计时截图
+            .child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        h_dir()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(lucide_svg("alarm-clock", 14.5).text_color(pal.accent_text))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_start_dir()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "延时截图直达（截取右键菜单与悬浮窗）",
+                                                "Delayed Capture (Context Menus & Popups)",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "倒计时结束瞬间冻结屏幕，留出时间展开菜单或将光标移至目标位置",
+                                                "Freezes the screen after a short countdown so you can open menus or hover targets",
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_dir()
+                            .flex_shrink_0()
+                            .gap(px(6.0))
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                std_button(
+                                    "cap-delayed-trigger-3s",
+                                    i18n::t_or("", "立即 3s 延时截图", "3s Delayed Capture"),
+                                    BTN_H_COMPACT,
+                                )
+                                .outline()
+                                .flex_shrink_0()
+                                .icon(t3k_btn_icon("alarm-clock"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.invoke_host_action(
+                                        "capture.triggerDelayed",
+                                        json!({ "delaySeconds": 3 }),
+                                        i18n::t_or_str(
+                                            "",
+                                            "已启动 3 秒延时截图倒计时",
+                                            "Started 3s delayed capture countdown",
+                                        ),
+                                        cx,
+                                    );
+                                })),
+                            )
+                            .child(
+                                std_button(
+                                    "cap-delayed-trigger-5s",
+                                    i18n::t_or("", "立即 5s 延时截图", "5s Delayed Capture"),
+                                    BTN_H_COMPACT,
+                                )
+                                .outline()
+                                .flex_shrink_0()
+                                .icon(t3k_btn_icon("clock"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.invoke_host_action(
+                                        "capture.triggerDelayed",
+                                        json!({ "delaySeconds": 5 }),
+                                        i18n::t_or_str(
+                                            "",
+                                            "已启动 5 秒延时截图倒计时",
+                                            "Started 5s delayed capture countdown",
+                                        ),
+                                        cx,
+                                    );
+                                })),
+                            )
+                            .when(show_custom_delay_btn, |row| {
+                                let sec_str = delay_secs.to_string();
+                                let btn_lbl = fmt_bilingual(
+                                    "按默认 {{sec}}s 延时截图",
+                                    "{{sec}}s Default Delay",
+                                    &[("sec", sec_str.as_str())],
+                                );
+                                let toast_lbl = fmt_bilingual(
+                                    "已启动 {{sec}} 秒延时截图倒计时",
+                                    "Started {{sec}}s delayed capture countdown",
+                                    &[("sec", sec_str.as_str())],
+                                );
+                                row.child(
+                                    std_button(
+                                        "cap-delayed-trigger-custom",
+                                        btn_lbl,
+                                        BTN_H_COMPACT,
+                                    )
+                                    .outline()
+                                    .flex_shrink_0()
+                                    .icon(t3k_btn_icon("alarm-clock"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.invoke_host_action(
+                                            "capture.triggerDelayed",
+                                            json!({ "delaySeconds": delay_secs }),
+                                            toast_lbl.clone(),
+                                            cx,
+                                        );
+                                    })),
+                                )
+                            }),
+                    ),
+            )
+    }
+
+    /// 截图自动保存文件名模板专属高定编辑器（输入框实时双向同步 + 6 枚微晶占位符芯片 + 实时等宽预览 + 一键重置默认）
+    pub(super) fn render_capture_filename_template_editor(
+        &mut self,
+        def: &'static SettingDef,
+        cur_str: &str,
+        pal: GpuiPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let inp_entity = self.ensure_setting_input(def, cur_str, window, cx);
+        let live_tmpl = inp_entity.read(cx).value().to_string();
+        let cur_fmt = self
+            .domains
+            .get("capture")
+            .and_then(|c| c.get("format"))
+            .and_then(Value::as_str)
+            .unwrap_or("png")
+            .to_string();
+        let preview_file = preview_capture_filename_template(&live_tmpl, &cur_fmt);
+        let is_default = live_tmpl.trim() == DEFAULT_CAPTURE_FILENAME_TEMPLATE;
+        let mono_font = cached_mono_font_family();
+        let inp_for_reset = inp_entity.clone();
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(8.0))
+            // 1. 模板输入框 + 一键重置默认
+            .child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&inp_entity).cleanable(true)),
+                    )
+                    .child(
+                        std_button(
+                            "cap-tmpl-reset-default",
+                            i18n::t_or("", "重置默认", "Reset Default"),
+                            BTN_H_STANDARD,
+                        )
+                        .outline()
+                        .flex_shrink_0()
+                        .disabled(is_default)
+                        .icon(t3k_btn_icon("rotate-ccw"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let dft = DEFAULT_CAPTURE_FILENAME_TEMPLATE.to_string();
+                            this.cap_tmpl_debounce_seq =
+                                this.cap_tmpl_debounce_seq.wrapping_add(1);
+                            this.text_input_last_backend
+                                .insert(def.id.to_string(), dft.clone());
+                            inp_for_reset.update(cx, |st, cx| st.set_value(dft.clone(), window, cx));
+                            this.commit_setting(def, json!(dft), cx);
+                        })),
+                    ),
+            )
+            // 2. 6 枚可点击微晶占位符芯片（点击即追加并立即保存）
+            .child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(5.5))
+                    .flex_wrap()
+                    .items_center()
+                    .children(CAPTURE_FILENAME_TOKENS.iter().enumerate().map(
+                        |(ti, &(tok, zh_lbl, en_lbl))| {
+                            let inp_chip = inp_entity.clone();
+                            let mono = mono_font.clone();
+                            let chip_desc = i18n::t_or("", zh_lbl, en_lbl);
+                            let chip_tip = fmt_bilingual(
+                                "点击追加 {{token}}（{{desc}}）并立即保存",
+                                "Click to append {{token}} ({{desc}}) and save immediately",
+                                &[("token", tok), ("desc", chip_desc.as_ref())],
+                            );
+                            h_dir()
+                                .id(SharedString::from(format!("cap-tmpl-tok-{ti}")))
+                                .h(px(BTN_H_COMPACT))
+                                .px(px(8.0))
+                                .rounded(px(R_CHIP))
+                                .gap(px(5.0))
+                                .items_center()
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .bg(pal.surface_elevated)
+                                .border_1()
+                                .border_color(pal.border_hairline)
+                                .hover(move |s| s.bg(pal.wash).border_color(pal.accent))
+                                .tooltip(move |w, cx| Tooltip::new(chip_tip.clone()).build(w, cx))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let cur = inp_chip.read(cx).value().to_string();
+                                    let next = append_capture_filename_token(&cur, tok);
+                                    this.cap_tmpl_debounce_seq =
+                                        this.cap_tmpl_debounce_seq.wrapping_add(1);
+                                    this.text_input_last_backend
+                                        .insert(def.id.to_string(), next.clone());
+                                    inp_chip.update(cx, |st, cx| {
+                                        st.set_value(next.clone(), window, cx)
+                                    });
+                                    this.commit_setting(def, json!(next), cx);
+                                }))
+                                .child(
+                                    div()
+                                        .font_family(mono)
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.accent_text)
+                                        .child(ltr_isolate(tok)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(chip_desc),
+                                )
+                        },
+                    )),
+            )
+            // 3. 实时等宽预览微晶条
+            .child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(10.0))
+                    .py(px(6.5))
+                    .rounded(px(R_CONTROL))
+                    .bg(pal.surface_elevated)
+                    .border_1()
+                    .border_color(pal.border_hairline)
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        h_dir()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(lucide_svg("file-text", 13.0).text_color(pal.text_muted))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_muted)
+                                    .child(i18n::t_or("", "预览：", "Preview:")),
+                            )
+                            .child({
+                                let preview_tip = SharedString::from(preview_file.clone());
+                                div()
+                                    .id("cap-tmpl-live-preview")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .truncate()
+                                    .font_family(mono_font)
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .tabular_nums()
+                                    .text_color(pal.text_primary)
+                                    .tooltip(move |w, cx| {
+                                        Tooltip::new(preview_tip.clone()).build(w, cx)
+                                    })
+                                    .child(ltr_isolate(&preview_file))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(1.5))
+                            .flex_shrink_0()
+                            .rounded(px(R_CHIP))
+                            .bg(pal.accent_soft)
+                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.accent_text)
+                            .child(ltr_isolate(&cur_fmt.to_ascii_uppercase())),
                     ),
             )
     }
@@ -4954,36 +5539,53 @@ impl SettingsAppView {
             .and_then(Value::as_bool)
             == Some(false);
 
-        let q = self.history_filter.trim().to_ascii_lowercase();
         let total_cnt = self.history_items.len();
-        let filtered: Vec<(usize, Value)> = self
+        let starred_cnt = self
             .history_items
             .iter()
-            .enumerate()
-            .filter(|(_, it)| {
-                if q.is_empty() {
-                    return true;
-                }
-                let path = it
-                    .get("filePath")
-                    .or_else(|| it.get("path"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let ts = it
-                    .get("timestamp")
-                    .or_else(|| it.get("createdAt"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                path.to_ascii_lowercase().contains(&q) || ts.to_ascii_lowercase().contains(&q)
-            })
-            .map(|(i, v)| (i, v.clone()))
-            .collect();
+            .filter(|it| it.get("starred").and_then(Value::as_bool).unwrap_or(false))
+            .count();
+        let source_apps = collect_history_source_apps(&self.history_items);
+        let effective_app_filter = if !self.history_app_filter.is_empty()
+            && source_apps
+                .iter()
+                .any(|(app, _)| app.eq_ignore_ascii_case(&self.history_app_filter))
+        {
+            self.history_app_filter.clone()
+        } else {
+            String::new()
+        };
+        let has_active_filter = !self.history_filter.trim().is_empty()
+            || self.history_starred_only
+            || !effective_app_filter.is_empty();
+
+        let filtered: Vec<(usize, Value)> = filter_history_indices(
+            &self.history_items,
+            &self.history_filter,
+            self.history_starred_only,
+            &effective_app_filter,
+        )
+        .into_iter()
+        .filter_map(|pos| self.history_items.get(pos).cloned().map(|v| (pos, v)))
+        .collect();
 
         let cols: usize = if is_narrow { 2 } else { 3 };
+        let total_cnt_s = total_cnt.to_string();
+        let starred_cnt_s = starred_cnt.to_string();
+        let tab_all_lbl = fmt_bilingual(
+            "全部 ({{count}})",
+            "All ({{count}})",
+            &[("count", total_cnt_s.as_str())],
+        );
+        let tab_starred_lbl = fmt_bilingual(
+            "仅收藏 ({{count}})",
+            "Starred ({{count}})",
+            &[("count", starred_cnt_s.as_str())],
+        );
 
         v_flex()
-            .gap(px(14.0))
-            // 顶部工具栏
+            .gap(px(12.0))
+            // 顶部高级筛选工具栏：搜索 + 全部/仅收藏分段切换 + 刷新/清空
             .child(
                 h_dir()
                     .w_full()
@@ -4994,18 +5596,43 @@ impl SettingsAppView {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(220.0))
+                            .min_w(px(210.0))
                             .child(Input::new(self.lazy_input(super::LazyInputSlot::HistorySearch)).cleanable(true)),
                     )
-                    .child(status_pill(
-                        if total_cnt > 0 {
-                            pal.accent
-                        } else {
-                            pal.text_muted
-                        },
-                        i18n::tr_zh_fmt_str("共 {{total_cnt}} 条记录", &[("total_cnt", &format!("{}", total_cnt))]),
-                        pal,
-                    ))
+                    .child(
+                        segmented_track(pal)
+                            .flex_shrink_0()
+                            .child(
+                                segmented_item(
+                                    "hist-seg-all",
+                                    tab_all_lbl,
+                                    !self.history_starred_only,
+                                    26.0,
+                                    pal,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.history_starred_only {
+                                        this.history_starred_only = false;
+                                        cx.notify();
+                                    }
+                                })),
+                            )
+                            .child(
+                                segmented_item(
+                                    "hist-seg-starred",
+                                    tab_starred_lbl,
+                                    self.history_starred_only,
+                                    26.0,
+                                    pal,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.history_starred_only {
+                                        this.history_starred_only = true;
+                                        cx.notify();
+                                    }
+                                })),
+                            ),
+                    )
                     .child(
                         std_button("hist-refresh", i18n::tr_zh_str("刷新历史"), BTN_H_STANDARD)
                             .outline()
@@ -5036,6 +5663,66 @@ impl SettingsAppView {
                             })),
                     ),
             )
+            // 来源应用动态过滤芯片条（仅当历史中存在至少 1 条非空 sourceApp 时显现）
+            .when(!source_apps.is_empty(), |col| {
+                let all_apps_active = effective_app_filter.is_empty();
+                col.child(
+                    h_dir()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(6.0))
+                        .flex_wrap()
+                        .items_center()
+                        .child(
+                            h_dir()
+                                .flex_shrink_0()
+                                .gap(px(4.5))
+                                .items_center()
+                                .child(lucide_svg("app-window", 12.5).text_color(pal.text_muted))
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(i18n::t_or("", "来源应用", "Source App")),
+                                ),
+                        )
+                        .child(
+                            selectable_chip(
+                                "hist-app-all",
+                                i18n::t_or_str("", "全部应用", "All Apps"),
+                                all_apps_active,
+                                pal,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if !this.history_app_filter.is_empty() {
+                                    this.history_app_filter.clear();
+                                    cx.notify();
+                                }
+                            })),
+                        )
+                        .children(source_apps.iter().enumerate().map(|(ai, (app_name, cnt))| {
+                            let active = !all_apps_active
+                                && effective_app_filter.eq_ignore_ascii_case(app_name);
+                            let app_target = app_name.clone();
+                            let chip_lbl = format!("{app_name} ({cnt})");
+                            selectable_chip(
+                                SharedString::from(format!("hist-app-{ai}")),
+                                chip_lbl,
+                                active,
+                                pal,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.history_app_filter.eq_ignore_ascii_case(&app_target) {
+                                    this.history_app_filter.clear();
+                                } else {
+                                    this.history_app_filter = app_target.clone();
+                                }
+                                cx.notify();
+                            }))
+                        })),
+                )
+            })
             // 方案 B2 因果引导卡：
             // 1) 当「自动复制」与「自动保存」均关闭且历史为空时：说明常规确认截图不会记入历史，提供一键开启；
             // 2) 当至少开启一项输出但关闭了「重启后保留截图历史」时：说明当前为纯内存暂存模式（退出不留磁盘缓存），提供一键开启持久化。
@@ -5167,6 +5854,27 @@ impl SettingsAppView {
                                 })),
                         )
                     })
+                    .when(total_cnt > 0 && has_active_filter, |c| {
+                        c.child(
+                            std_button(
+                                "hist-reset-filters",
+                                i18n::t_or("", "重置筛选条件", "Reset Filters"),
+                                BTN_H_COMPACT,
+                            )
+                            .outline()
+                            .flex_shrink_0()
+                            .icon(t3k_btn_icon("rotate-ccw"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.history_filter.clear();
+                                this.history_starred_only = false;
+                                this.history_app_filter.clear();
+                                let search_inp =
+                                    this.lazy_input(super::LazyInputSlot::HistorySearch).clone();
+                                search_inp.update(cx, |s, cx| s.set_value("", window, cx));
+                                cx.notify();
+                            })),
+                        )
+                    })
                     .into_any_element()
             } else {
                 v_flex()
@@ -5180,26 +5888,21 @@ impl SettingsAppView {
                             .items_stretch()
                             .children(row_slice.iter().enumerate().map(|(col_i, (orig_pos, item))| {
                                 let card_idx = row_i * cols + col_i;
-                                let id = item.get("id").and_then(Value::as_u64).unwrap_or(0);
-                                let orig_idx = item
-                                    .get("index")
-                                    .and_then(Value::as_i64)
-                                    .unwrap_or(*orig_pos as i64);
-                                let w = item.get("width").and_then(Value::as_i64).unwrap_or(0);
-                                let h = item.get("height").and_then(Value::as_i64).unwrap_or(0);
-                                let ts = item
-                                    .get("timestamp")
-                                    .or_else(|| item.get("createdAt"))
-                                    .and_then(Value::as_str)
-                                    .map(|s| s.replace('T', " "))
-                                    .unwrap_or_else(|| i18n::tr_zh_str("近期截图"));
-                                let fpath = item
-                                    .get("filePath")
-                                    .or_else(|| item.get("path"))
-                                    .and_then(Value::as_str)
-                                    .map(str::trim)
-                                    .unwrap_or("")
-                                    .to_string();
+                                let orig_pos_val = *orig_pos;
+                                let meta = parse_history_entry_meta(item, orig_pos_val);
+                                let id = meta.id;
+                                let orig_idx = meta.index;
+                                let w = meta.width;
+                                let h = meta.height;
+                                let ts = if meta.timestamp.is_empty() {
+                                    i18n::tr_zh_str("近期截图")
+                                } else {
+                                    meta.timestamp.clone()
+                                };
+                                let fpath = meta.file_path.clone();
+                                let source_app = meta.source_app.clone();
+                                let window_title = meta.window_title.clone();
+                                let is_starred = meta.starred;
                                 let has_file_path = !fpath.is_empty();
                                 let fname = if !has_file_path {
                                     i18n::tr_zh_str("内存暂存")
@@ -5245,6 +5948,11 @@ impl SettingsAppView {
                                 } else {
                                     json!({ "index": orig_idx, "path": fpath })
                                 };
+                                let edit_markup_payload = if id > 0 {
+                                    json!({ "id": id })
+                                } else {
+                                    json!({ "id": 0, "index": orig_idx })
+                                };
 
                                 let p_open_thumb = open_payload.clone();
                                 let p_open_btn = open_payload.clone();
@@ -5260,11 +5968,52 @@ impl SettingsAppView {
                                 } else {
                                     i18n::tr_zh("内存暂存截图：单击恢复原坐标桌面贴图")
                                 };
+                                let star_tip: SharedString = if is_starred {
+                                    i18n::t_or(
+                                        "",
+                                        "已收藏 · 免自动清理（点击取消收藏）",
+                                        "Starred · Exempt from auto-pruning (click to unstar)",
+                                    )
+                                } else {
+                                    i18n::t_or(
+                                        "",
+                                        "星标收藏（免自动清理）",
+                                        "Star to keep (exempt from auto-pruning)",
+                                    )
+                                };
+                                let star_amber = Hsla::from(rgb(0xF59E0B));
+                                let star_text_col = if pal.dark {
+                                    Hsla::from(rgb(0xFBBF24))
+                                } else {
+                                    Hsla::from(rgb(0xB45309))
+                                };
+                                let star_bg = if is_starred {
+                                    if pal.dark {
+                                        hex_alpha(0xF59E0B, 0x30)
+                                    } else {
+                                        hex_alpha(0xFEF3C7, 0xF4)
+                                    }
+                                } else {
+                                    pal.surface_bg
+                                };
+                                let star_bd = if is_starred {
+                                    hex_alpha(0xF59E0B, if pal.dark { 0x82 } else { 0x99 })
+                                } else {
+                                    pal.border_subtle
+                                };
+                                let has_context_meta =
+                                    !source_app.is_empty() || !window_title.is_empty();
 
                                 elevated_card(pal)
                                     .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()
+                                    .when(is_starred, |card| {
+                                        card.border_color(hex_alpha(
+                                            0xF59E0B,
+                                            if pal.dark { 0x62 } else { 0x70 },
+                                        ))
+                                    })
                                     // 顶部真实缩略图画布（单击直呼原生 GPUI QuickLook 大图预览，纯内存条目回退原坐标贴图）
                                     .child(
                                         div()
@@ -5333,36 +6082,205 @@ impl SettingsAppView {
                                                     )
                                                     .into_any_element()
                                             })
+                                            // 顶部双向悬浮叠层：起始端星标收藏胶囊 + 末端分辨率胶囊（自动适配 RTL 且互不遮挡）
                                             .child(
                                                 h_dir()
                                                     .absolute()
                                                     .top(px(7.0))
+                                                    .left(px(7.0))
                                                     .right(px(7.0))
-                                                    .px(px(7.0))
-                                                    .py(px(2.0))
-                                                    .rounded(px(99.0))
-                                                    .bg(pal.surface_bg)
-                                                    .border_1()
-                                                    .border_color(pal.border_subtle)
-                                                    .gap(px(4.0))
                                                     .items_center()
+                                                    .justify_between()
+                                                    .gap(px(6.0))
                                                     .child(
-                                                        lucide_svg(
-                                                            if has_file_path { "eye" } else { "pin" },
-                                                            11.0,
-                                                        )
-                                                        .text_color(pal.accent_text),
+                                                        h_dir()
+                                                            .id(SharedString::from(format!(
+                                                                "h-star-{card_idx}"
+                                                            )))
+                                                            .h(px(23.0))
+                                                            .px(px(if is_starred { 7.5 } else { 6.5 }))
+                                                            .rounded(px(99.0))
+                                                            .bg(star_bg)
+                                                            .border_1()
+                                                            .border_color(star_bd)
+                                                            .gap(px(4.0))
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .cursor_pointer()
+                                                            .hover(move |s| {
+                                                                s.border_color(star_amber)
+                                                                    .bg(if pal.dark {
+                                                                        hex_alpha(0xF59E0B, 0x38)
+                                                                    } else {
+                                                                        hex_alpha(0xFEF3C7, 0xFA)
+                                                                    })
+                                                            })
+                                                            .tooltip(move |w, cx| {
+                                                                Tooltip::new(star_tip.clone())
+                                                                    .build(w, cx)
+                                                            })
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                |_, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                },
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    let next_starred = !is_starred;
+                                                                    // 1. 乐观更新本地列表，确保点击瞬间零延迟切换星标态
+                                                                    let target_slot = if id > 0 {
+                                                                        this.history_items
+                                                                            .iter_mut()
+                                                                            .find(|entry| {
+                                                                                entry
+                                                                                    .get("id")
+                                                                                    .and_then(
+                                                                                        Value::as_u64,
+                                                                                    )
+                                                                                    == Some(id)
+                                                                            })
+                                                                    } else {
+                                                                        this.history_items
+                                                                            .get_mut(orig_pos_val)
+                                                                    };
+                                                                    if let Some(Value::Object(obj)) =
+                                                                        target_slot
+                                                                    {
+                                                                        obj.insert(
+                                                                            "starred".to_string(),
+                                                                            json!(next_starred),
+                                                                        );
+                                                                    }
+                                                                    cx.notify();
+
+                                                                    // 2. 异步持久化至 C++ 后端，失败则精确回滚
+                                                                    if id > 0 {
+                                                                        this.call_rpc_media_cb(
+                                                                            "history.setStarred",
+                                                                            json!({
+                                                                                "id": id,
+                                                                                "starred": next_starred
+                                                                            }),
+                                                                            6_000,
+                                                                            window,
+                                                                            cx,
+                                                                            move |view, resp, _, _| {
+                                                                                let ok = resp
+                                                                                    .get("success")
+                                                                                    .and_then(
+                                                                                        Value::as_bool,
+                                                                                    )
+                                                                                    .unwrap_or(true);
+                                                                                if !ok {
+                                                                                    if let Some(
+                                                                                        Value::Object(
+                                                                                            obj,
+                                                                                        ),
+                                                                                    ) = view
+                                                                                        .history_items
+                                                                                        .iter_mut()
+                                                                                        .find(|e| {
+                                                                                            e.get("id")
+                                                                                                .and_then(Value::as_u64)
+                                                                                                == Some(id)
+                                                                                        })
+                                                                                    {
+                                                                                        obj.insert(
+                                                                                            "starred".to_string(),
+                                                                                            json!(!next_starred),
+                                                                                        );
+                                                                                    }
+                                                                                    let err = resp
+                                                                                        .get("error")
+                                                                                        .and_then(
+                                                                                            Value::as_str,
+                                                                                        )
+                                                                                        .map(friendly_backend_error)
+                                                                                        .unwrap_or_else(|| {
+                                                                                            i18n::t_or_str(
+                                                                                                "",
+                                                                                                "更新星标收藏状态失败",
+                                                                                                "Failed to update starred state",
+                                                                                            )
+                                                                                        });
+                                                                                    view.toast_text =
+                                                                                        Some((err, true));
+                                                                                } else {
+                                                                                    view.toast_text = Some((
+                                                                                        if next_starred {
+                                                                                            i18n::t_or_str(
+                                                                                                "",
+                                                                                                "已星标收藏（免自动清理）",
+                                                                                                "Starred (exempt from auto-pruning)",
+                                                                                            )
+                                                                                        } else {
+                                                                                            i18n::t_or_str(
+                                                                                                "",
+                                                                                                "已取消星标收藏",
+                                                                                                "Removed from starred",
+                                                                                            )
+                                                                                        },
+                                                                                        false,
+                                                                                    ));
+                                                                                }
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                lucide_svg("star", 12.5).text_color(
+                                                                    if is_starred {
+                                                                        star_amber
+                                                                    } else {
+                                                                        pal.text_muted
+                                                                    },
+                                                                ),
+                                                            )
+                                                            .when(is_starred, |badge| {
+                                                                badge.child(
+                                                                    div()
+                                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                                        .text_color(star_text_col)
+                                                                        .child(i18n::t_or(
+                                                                            "",
+                                                                            "已收藏",
+                                                                            "Starred",
+                                                                        )),
+                                                                )
+                                                            }),
                                                     )
                                                     .child(
-                                                        div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(pal.text_primary)
-                                                            .child(format!("{w}×{h}")),
+                                                        h_dir()
+                                                            .px(px(7.0))
+                                                            .py(px(2.0))
+                                                            .rounded(px(99.0))
+                                                            .bg(pal.surface_bg)
+                                                            .border_1()
+                                                            .border_color(pal.border_subtle)
+                                                            .gap(px(4.0))
+                                                            .items_center()
+                                                            .child(
+                                                                lucide_svg(
+                                                                    if has_file_path { "eye" } else { "pin" },
+                                                                    11.0,
+                                                                )
+                                                                .text_color(pal.accent_text),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .tabular_nums()
+                                                                    .text_color(pal.text_primary)
+                                                                    .child(format!("{w}×{h}")),
+                                                            ),
                                                     ),
                                             ),
                                     )
-                                    // 下半部元数据（含完整文件路径 Tooltip）与 5 项操作
+                                    // 下半部元数据（含来源应用、完整窗口标题 Tooltip、文件路径）与 6 项快捷操作
                                     .child(
                                         v_flex()
                                             .w_full()
@@ -5382,7 +6300,7 @@ impl SettingsAppView {
                                                                 "h-ts-{card_idx}"
                                                             )),
                                                             ts,
-                                                            11.8,
+                                                            crate::typography::TYPE_CAPTION,
                                                             FontWeight::MEDIUM,
                                                             pal.text_secondary,
                                                         )
@@ -5401,12 +6319,68 @@ impl SettingsAppView {
                                                                     "h-fn-{card_idx}"
                                                                 )),
                                                                 fname,
-                                                                11.8,
+                                                                crate::typography::TYPE_CAPTION,
                                                                 FontWeight::MEDIUM,
                                                                 pal.text_muted,
                                                             )),
                                                     ),
                                             )
+                                            // 来源应用微晶徽章 + 窗口标题（悬浮完整展示）
+                                            .when(has_context_meta, |meta_col| {
+                                                meta_col.child(
+                                                    h_dir()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .gap(px(5.5))
+                                                        .items_center()
+                                                        .when(!source_app.is_empty(), |r| {
+                                                            r.child(
+                                                                h_dir()
+                                                                    .max_w(px(136.0))
+                                                                    .min_w_0()
+                                                                    .flex_shrink_0()
+                                                                    .px(px(6.0))
+                                                                    .py(px(1.5))
+                                                                    .rounded(px(R_CHIP))
+                                                                    .bg(pal.control_track)
+                                                                    .border_1()
+                                                                    .border_color(pal.border_hairline)
+                                                                    .gap(px(4.0))
+                                                                    .items_center()
+                                                                    .child(
+                                                                        lucide_svg("app-window", 11.0)
+                                                                            .text_color(pal.accent_text),
+                                                                    )
+                                                                    .child(
+                                                                        truncated_text_with_tooltip(
+                                                                            SharedString::from(format!(
+                                                                                "h-app-{card_idx}"
+                                                                            )),
+                                                                            source_app.clone(),
+                                                                            crate::typography::TYPE_CAPTION,
+                                                                            FontWeight::SEMIBOLD,
+                                                                            pal.text_primary,
+                                                                        )
+                                                                        .flex_1(),
+                                                                    ),
+                                                            )
+                                                        })
+                                                        .when(!window_title.is_empty(), |r| {
+                                                            r.child(
+                                                                truncated_text_with_tooltip(
+                                                                    SharedString::from(format!(
+                                                                        "h-wtitle-{card_idx}"
+                                                                    )),
+                                                                    window_title.clone(),
+                                                                    crate::typography::TYPE_CAPTION,
+                                                                    FontWeight::MEDIUM,
+                                                                    pal.text_secondary,
+                                                                )
+                                                                .flex_1(),
+                                                            )
+                                                        }),
+                                                )
+                                            })
                                             .child(
                                                 h_dir()
                                                     .w_full()
@@ -5427,7 +6401,7 @@ impl SettingsAppView {
                                                             } else {
                                                                 i18n::tr_zh_str("仅内存暂存（尚未自动落盘）")
                                                             },
-                                                            11.8,
+                                                            crate::typography::TYPE_CAPTION,
                                                             FontWeight::MEDIUM,
                                                             pal.text_muted,
                                                         )
@@ -5440,38 +6414,76 @@ impl SettingsAppView {
                                                     .min_w_0()
                                                     .items_center()
                                                     .justify_between()
+                                                    .flex_wrap()
                                                     .gap(px(4.0))
                                                     .child(
-                                                        std_button(
-                                                            SharedString::from(format!(
-                                                                "h-pin-{card_idx}"
-                                                            )),
-                                                            i18n::tr_zh_str("贴图"),
-                                                            BTN_H_COMPACT,
-                                                        )
-                                                        .outline()
-                                                        .flex_shrink_0()
-                                                        .icon(t3k_btn_icon("pin"))
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                if has_open_key {
-                                                                    this.invoke_host_action(
-                                                                        "history.open",
-                                                                        p_open_btn.clone(),
-                                                                        i18n::tr_zh_str("已在原坐标恢复桌面贴图"),
-                                                                        cx,
-                                                                    );
-                                                                } else if !fpath_pin_fb2.is_empty()
-                                                                {
-                                                                    this.invoke_host_action(
-                                                                        "capture.pinImageFile",
-                                                                        json!({ "path": fpath_pin_fb2 }),
-                                                                        i18n::tr_zh_str("已将历史截图贴到屏幕"),
-                                                                        cx,
-                                                                    );
-                                                                }
-                                                            },
-                                                        )),
+                                                        h_dir()
+                                                            .flex_shrink_0()
+                                                            .gap(px(4.0))
+                                                            .items_center()
+                                                            .child(
+                                                                std_button(
+                                                                    SharedString::from(format!(
+                                                                        "h-pin-{card_idx}"
+                                                                    )),
+                                                                    i18n::tr_zh_str("贴图"),
+                                                                    BTN_H_COMPACT,
+                                                                )
+                                                                .outline()
+                                                                .flex_shrink_0()
+                                                                .icon(t3k_btn_icon("pin"))
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        if has_open_key {
+                                                                            this.invoke_host_action(
+                                                                                "history.open",
+                                                                                p_open_btn.clone(),
+                                                                                i18n::tr_zh_str("已在原坐标恢复桌面贴图"),
+                                                                                cx,
+                                                                            );
+                                                                        } else if !fpath_pin_fb2.is_empty()
+                                                                        {
+                                                                            this.invoke_host_action(
+                                                                                "capture.pinImageFile",
+                                                                                json!({ "path": fpath_pin_fb2 }),
+                                                                                i18n::tr_zh_str("已将历史截图贴到屏幕"),
+                                                                                cx,
+                                                                            );
+                                                                        }
+                                                                    },
+                                                                )),
+                                                            )
+                                                            .child(
+                                                                std_button(
+                                                                    SharedString::from(format!(
+                                                                        "h-edit-{card_idx}"
+                                                                    )),
+                                                                    i18n::t_or("", "再次标注", "Annotate"),
+                                                                    BTN_H_COMPACT,
+                                                                )
+                                                                .outline()
+                                                                .flex_shrink_0()
+                                                                .icon(t3k_btn_icon("pencil"))
+                                                                .tooltip(i18n::t_or(
+                                                                    "",
+                                                                    "一键打开该历史截图进入标注编辑器",
+                                                                    "Reopen this screenshot in the annotation editor",
+                                                                ))
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.invoke_host_action(
+                                                                            "history.editMarkup",
+                                                                            edit_markup_payload.clone(),
+                                                                            i18n::t_or_str(
+                                                                                "",
+                                                                                "已拉起该历史截图进入标注编辑",
+                                                                                "Opened screenshot in annotation editor",
+                                                                            ),
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                            ),
                                                     )
                                                     .child(
                                                         h_dir()
@@ -12116,5 +13128,135 @@ mod tests {
         assert!(clipboard_exe_same("KeePass.exe", "keepass"));
         assert!(clipboard_exe_same("1Password.exe", "1password.exe"));
         assert!(!clipboard_exe_same("KeePass.exe", "KeePassXC.exe"));
+    }
+
+    #[test]
+    fn preview_capture_filename_template_expands_tokens_falls_back_and_sanitizes() {
+        // 1. 完整占位符展开与样例对齐
+        assert_eq!(
+            preview_capture_filename_template("Tools3000_{datetime}_{app}_{seq}", "png"),
+            "Tools3000_20261216_193045_Code_001.png"
+        );
+        assert_eq!(
+            preview_capture_filename_template("{date}-{time}-{window}", "JPG"),
+            "20261216-193045-main.cpp.jpg"
+        );
+
+        // 2. 空模板与纯空白兜底默认模板
+        assert_eq!(
+            preview_capture_filename_template("", "webp"),
+            "Tools3000_20261216_193045.webp"
+        );
+        assert_eq!(
+            preview_capture_filename_template("   ", ".PNG"),
+            "Tools3000_20261216_193045.png"
+        );
+
+        // 3. 非法路径字符与控制字符自动清洗，且无残留禁用字符
+        let sanitized = preview_capture_filename_template(
+            "Shot:{date}/sub\\<bad>*?\"|{app}\t{seq}...",
+            "png",
+        );
+        assert!(sanitized.ends_with(".png"));
+        for bad in ['\\', '/', ':', '*', '?', '"', '<', '>', '|', '\t'] {
+            assert!(
+                !sanitized.contains(bad),
+                "sanitized filename '{sanitized}' must not contain '{bad:?}'"
+            );
+        }
+        assert!(sanitized.contains("20261216"));
+        assert!(sanitized.contains("Code"));
+        assert!(sanitized.contains("001"));
+
+        // 4. Windows 保留设备名防护 & 避免重复追加后缀
+        assert_eq!(
+            preview_capture_filename_template("CON", "png"),
+            "CON_capture.png"
+        );
+        assert_eq!(
+            preview_capture_filename_template("Tools3000_{datetime}.png", "png"),
+            "Tools3000_20261216_193045.png"
+        );
+
+        // 5. 智能追加占位符芯片
+        assert_eq!(
+            append_capture_filename_token("Tools3000_{datetime}", "{app}"),
+            "Tools3000_{datetime}_{app}"
+        );
+        assert_eq!(
+            append_capture_filename_token("Tools3000_", "{seq}"),
+            "Tools3000_{seq}"
+        );
+        assert_eq!(append_capture_filename_token("", "{date}"), "{date}");
+    }
+
+    #[test]
+    fn history_composite_filter_supports_starred_source_app_and_window_title() {
+        let items = vec![
+            json!({
+                "id": 101,
+                "width": 1920,
+                "height": 1080,
+                "timestamp": "2026-12-16 19:30:00",
+                "filePath": "C:\\Captures\\Tools3000_20261216_193000.png",
+                "sourceApp": "Code.exe",
+                "windowTitle": "main.cpp - Tools3000 - Visual Studio Code",
+                "starred": true
+            }),
+            json!({
+                "id": 102,
+                "width": 1280,
+                "height": 720,
+                "timestamp": "2026-12-16 19:31:00",
+                "filePath": "C:\\Captures\\Tools3000_20261216_193100.png",
+                "sourceApp": "chrome.exe",
+                "windowTitle": "GitHub Pull Request #420",
+                "starred": false
+            }),
+            json!({
+                "id": 103,
+                "width": 800,
+                "height": 600,
+                "timestamp": "2026-12-16 19:32:00",
+                "filePath": "",
+                "sourceApp": "code.exe",
+                "windowTitle": "settings_pages_media.rs - Visual Studio Code",
+                "starred": false
+            }),
+            json!({
+                "id": 104,
+                "width": 640,
+                "height": 480,
+                "timestamp": "2026-12-16 19:33:00",
+                "filePath": "C:\\Captures\\note.png",
+                "sourceApp": "",
+                "windowTitle": "",
+                "starred": true
+            }),
+        ];
+
+        // 1. 来源应用去重计数（忽略大小写归并 Code.exe + code.exe = 2，按频次降序排列）
+        let apps = collect_history_source_apps(&items);
+        assert_eq!(apps, vec![("Code.exe".to_string(), 2), ("chrome.exe".to_string(), 1)]);
+
+        // 2. 仅收藏筛选
+        assert_eq!(filter_history_indices(&items, "", true, ""), vec![0, 3]);
+
+        // 3. 按来源应用筛选（忽略大小写）
+        assert_eq!(filter_history_indices(&items, "", false, "CODE.EXE"), vec![0, 2]);
+
+        // 4. 按窗口标题关键字筛选
+        assert_eq!(filter_history_indices(&items, "pull request", false, ""), vec![1]);
+        assert_eq!(
+            filter_history_indices(&items, "settings_pages_media.rs", false, ""),
+            vec![2]
+        );
+
+        // 5. 三维复合筛选：仅收藏 + 来源应用 + 窗口标题关键字
+        assert_eq!(
+            filter_history_indices(&items, "main.cpp", true, "Code.exe"),
+            vec![0]
+        );
+        assert!(filter_history_indices(&items, "settings_pages_media", true, "Code.exe").is_empty());
     }
 }

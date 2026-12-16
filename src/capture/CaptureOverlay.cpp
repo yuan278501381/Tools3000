@@ -279,10 +279,21 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.sizeHudAspectBadgeRect = {0, 0, 0, 0};
     m_state.lastSizeHudEdge = -1;
     m_state.isSizeMenuOpen = false;
+    m_state.sizeInlineEdit.reset();
     m_state.openSubmenu = SubmenuType::None;
+    m_state.stylePopover.type = StylePopoverType::None;
+    m_state.stylePopover.isDraggingSlider = false;
+    m_state.stylePopover.sliderTrackRect = {};
     m_state.sliderPopup.type = SliderPopupType::None;
     m_state.sliderPopup.isDragging = false;
     m_state.dropdownMenu.type = DropdownType::None;
+    m_state.isErasingStroke = false;
+    m_state.eraserStartSnapshot = {};
+    m_state.hasEraserSnapshot = false;
+    m_state.eraserMutated = false;
+    m_state.hasLastEraserPt = false;
+    m_state.sourceApp.clear();
+    m_state.sourceWindowTitle.clear();
     m_state.toolbarLayoutValid = false;
     m_state.toolbarLayoutLongImage = false;
     m_state.toolbarLayoutViewport = {};
@@ -435,6 +446,9 @@ void CaptureOverlay::startSelection(
         capturedPrevFg = m_prevForegroundHwnd;
     }
 
+    // 在覆盖层接管前台与冻屏前采集真实来源前台窗口进程名与标题（自动跳过 Tools3000 自身窗口）
+    const ForegroundWindowMeta capturedSourceMeta = queryCaptureSourceWindowMeta(capturedPrevFg);
+
     // 防御性安全重置：若上次截图/录屏覆盖层未正常清理，先执行全量复位
     if (m_hwnd || m_state.state.load() != OverlayState::Idle) {
         realCancel();
@@ -472,6 +486,8 @@ void CaptureOverlay::startSelection(
     m_editPinnedCallback = nullptr;
     m_editLongImageCallback = nullptr;
     resetTransientOverlayState();
+    m_state.sourceApp = capturedSourceMeta.appName;
+    m_state.sourceWindowTitle = capturedSourceMeta.windowTitle;
     CaptureRegionHistory::instance().resetCursor();
     m_state.state = OverlayState::Selecting;
     m_state.dragStart = {0, 0};
@@ -1139,6 +1155,194 @@ bool CaptureOverlay::startEditLongImage(
     return true;
 }
 
+bool CaptureOverlay::startEditHistoryImage(
+    const cv::Mat& image,
+    const CaptureRegion& region,
+    const std::string& sourceApp,
+    const std::string& windowTitle) {
+    tools3000::core::TraceId::Scope scope;
+    if (image.empty() || image.cols <= 0 || image.rows <= 0) {
+        return false;
+    }
+
+    if (m_hwnd || m_state.state.load() != OverlayState::Idle) {
+        realCancel();
+    }
+
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    const int imgW = image.cols;
+    const int imgH = image.rows;
+
+    auto buildHistoryEditOptions = []() {
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        CaptureOptions opts;
+        const std::string fmt = cfg.get<std::string>("/capture/format", "png");
+        if (fmt == "jpg" || fmt == "jpeg") opts.format = ImageFormat::JPEG;
+        else if (fmt == "webp") opts.format = ImageFormat::WebP;
+        else if (fmt == "bmp") opts.format = ImageFormat::BMP;
+        else opts.format = ImageFormat::PNG;
+        opts.quality = std::clamp(cfg.get<int>("/capture/quality", 95), 1, 100);
+        opts.copyToClipboard = cfg.get<bool>("/capture/copyToClipboard", true);
+        opts.saveToFile = cfg.get<bool>("/capture/saveToFile", false);
+        opts.savePath.clear();
+        opts.autoDetectWindow = false;
+        opts.showShortcutHints = cfg.get<bool>("/capture/showShortcutHints", true);
+        opts.recordHistory = true;
+        opts.filenameTemplate = cfg.get<std::string>("/capture/filenameTemplate", "Tools3000_{datetime}");
+        return opts;
+    };
+
+    // 若历史图像超出当前虚拟桌面尺寸（如历史中的长截图），自动无缝切入长画布模式，同时保持标准截图交付管线
+    if (vw > 0 && vh > 0 && (imgW > vw || imgH > vh)) {
+        if (!startEditLongImage(image, 1, nullptr)) {
+            return false;
+        }
+        m_editLongImageCallback = nullptr;
+        m_state.options = buildHistoryEditOptions();
+        m_state.sourceApp = sourceApp;
+        m_state.sourceWindowTitle = windowTitle;
+        return true;
+    }
+
+    POINT cursorScreen{};
+    GetCursorPos(&cursorScreen);
+    m_state.options = buildHistoryEditOptions();
+    m_state.mode = OverlayMode::Screenshot;
+    m_state.dpiScale = dpiScaleAt(cursorScreen);
+    m_state.currentCursor = {cursorScreen.x - vx, cursorScreen.y - vy};
+
+    HINSTANCE hInst = m_hInstance ? m_hInstance : GetModuleHandleW(nullptr);
+    if (!m_hwnd && (!hInst || !createOverlayWindow(hInst))) {
+        LOG_ERROR("Failed to initialize overlay window for history image editing");
+        return false;
+    }
+
+    m_editPinnedCallback = nullptr;
+    m_editPinnedMarkupCallback = nullptr;
+    m_editPinnedOriginalCleanBase.release();
+    m_editPinnedInitialRect = {};
+    m_editLongImageCallback = nullptr;
+    resetTransientOverlayState();
+    m_state.sourceApp = sourceApp;
+    m_state.sourceWindowTitle = windowTitle;
+    m_state.state = OverlayState::Selected;
+    m_state.overlayShowTick = GetTickCount();
+    loadUserMarkupPreferences(false);
+
+    // 优先尝试在当前光标所在显示器工作区居中 1:1 展开，若原选区完全位于当前工作区内也可自然复用原位置
+    HMONITOR hMon = MonitorFromPoint(cursorScreen, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    RECT workRect{vx, vy, vx + vw, vy + vh};
+    if (hMon && GetMonitorInfoW(hMon, &mi)) {
+        workRect = mi.rcWork;
+    }
+    const int workW = (std::max)(1, static_cast<int>(workRect.right - workRect.left));
+    const int workH = (std::max)(1, static_cast<int>(workRect.bottom - workRect.top));
+
+    int screenLeft = workRect.left + (workW - imgW) / 2;
+    int screenTop = workRect.top + (workH - imgH) / 2;
+    const bool regionFitsVirtually =
+        region.isValid() &&
+        region.width == imgW &&
+        region.height == imgH &&
+        region.x >= vx &&
+        region.y >= vy &&
+        region.x + imgW <= vx + vw &&
+        region.y + imgH <= vy + vh;
+    if (regionFitsVirtually) {
+        screenLeft = region.x;
+        screenTop = region.y;
+    } else if (imgW <= workW && imgH <= workH) {
+        screenLeft = std::clamp(screenLeft, static_cast<int>(workRect.left), static_cast<int>(workRect.right - imgW));
+        screenTop = std::clamp(screenTop, static_cast<int>(workRect.top), static_cast<int>(workRect.bottom - imgH));
+    }
+    screenLeft = std::clamp(screenLeft, vx, vx + (std::max)(0, vw - imgW));
+    screenTop = std::clamp(screenTop, vy, vy + (std::max)(0, vh - imgH));
+
+    m_state.dragStart = {screenLeft - vx, screenTop - vy};
+    m_state.dragEnd = {m_state.dragStart.x + imgW, m_state.dragStart.y + imgH};
+
+    if (!freezeScreen()) {
+        LOG_ERROR("Failed to freeze screen for history image editing");
+        realCancel();
+        return false;
+    }
+
+    const cv::Rect roi(m_state.dragStart.x, m_state.dragStart.y, imgW, imgH);
+    const cv::Rect clippedRoi = roi & cv::Rect(0, 0, m_state.frozenScreen.cols, m_state.frozenScreen.rows);
+    if (clippedRoi.width > 0 && clippedRoi.height > 0 && !m_state.frozenScreen.empty()) {
+        try {
+            cv::Mat targetImage = image;
+            if (targetImage.cols != clippedRoi.width || targetImage.rows != clippedRoi.height) {
+                cv::resize(targetImage, targetImage, clippedRoi.size(), 0, 0, cv::INTER_AREA);
+            }
+            const int targetChannels = m_state.frozenScreen.channels();
+            if (targetChannels == 4 && targetImage.channels() == 3) {
+                cv::cvtColor(targetImage, targetImage, cv::COLOR_BGR2BGRA);
+            } else if (targetChannels == 3 && targetImage.channels() == 4) {
+                cv::cvtColor(targetImage, targetImage, cv::COLOR_BGRA2BGR);
+            } else if (targetChannels == 1 && targetImage.channels() != 1) {
+                cv::cvtColor(targetImage, targetImage, cv::COLOR_BGR2GRAY);
+            }
+            if (targetImage.type() == m_state.frozenScreen.type()) {
+                targetImage.copyTo(m_state.frozenScreen(clippedRoi));
+            } else {
+                targetImage.convertTo(targetImage, m_state.frozenScreen.type());
+                targetImage.copyTo(m_state.frozenScreen(clippedRoi));
+            }
+        } catch (const std::exception& ex) {
+            LOG_ERROR("History image base copy failed: {}", ex.what());
+        }
+    }
+
+    syncMarkupBase(
+        m_state.frozenScreen,
+        clippedRoi,
+        m_state.markupBaseReady,
+        m_state.markupBaseRect,
+        m_state.markup);
+    m_renderer.markMarkupDirty();
+
+    if (!m_renderer.updateScreenBitmap(m_state.frozenScreen)) {
+        LOG_ERROR("Failed to upload frozen screen bitmap for history image editing");
+        realCancel();
+        return false;
+    }
+
+    m_renderer.invalidate();
+    m_input.endDetectionSession();
+
+    SetWindowPos(m_hwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_SHOWWINDOW);
+    refreshMonitorCanvasRects();
+    setOverlayInputIsolation(true);
+
+    if (m_state.options.showShortcutHints) {
+        ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
+    } else {
+        ShortcutHintOverlay::instance().hide();
+    }
+
+    SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
+    RedrawWindow(m_hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    SetCapture(m_hwnd);
+    SetForegroundWindow(m_hwnd);
+    SetActiveWindow(m_hwnd);
+    SetFocus(m_hwnd);
+    CaptureInput::ensureCursorVisible();
+    m_input.updateHoverCursor(m_state.currentCursor);
+    tools3000::core::accessibility::announceOverlay(
+        m_hwnd,
+        tools3000::core::trWCstr(L"截图标注。使用工具栏完成标注；Enter 确认；Esc 取消。", L"Capture annotation. Use the toolbar to annotate; Enter to confirm; Esc to cancel.")
+    );
+    LOG_INFO("History image annotation opened: {}x{}, sourceApp={}", imgW, imgH, sourceApp);
+    return true;
+}
+
 bool CaptureOverlay::freezeScreen() {
     releaseFrozenSurface();
     int x = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -1514,6 +1718,12 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         offsetY = winRc.top;
     }
     CaptureRegion region{x1 + offsetX, y1 + offsetY, w, h, m_state.cornerRadius};
+    if (completion.sourceApp.empty()) {
+        completion.sourceApp = m_state.sourceApp;
+    }
+    if (completion.windowTitle.empty()) {
+        completion.windowTitle = m_state.sourceWindowTitle;
+    }
 
     auto editPinnedCb = std::move(m_editPinnedCallback);
     m_editPinnedCallback = nullptr;
