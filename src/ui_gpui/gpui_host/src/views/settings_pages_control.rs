@@ -33,9 +33,10 @@ use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
 use tools3000_settings_model::{
     builtin_command_label as catalog_builtin_command_label, builtin_content_format_count,
-    filter_builtin_commands, is_window_management_command, write_dotted_value, BuiltinCmdGroup,
-    BUILTIN_COMMANDS, BUILTIN_CMD_GROUP_ORDER, COMMON_APP_PRESETS,
-    SEARCH_CONTENT_FORMAT_CATEGORIES,
+    filter_builtin_commands, is_window_management_command, rocker_quick_actions_for,
+    write_dotted_value, BuiltinCmdGroup, RockerActionTemplate, RockerPresetRule,
+    RockerScenarioPreset, BUILTIN_COMMANDS, BUILTIN_CMD_GROUP_ORDER, COMMON_APP_PRESETS,
+    ROCKER_SCENARIO_PRESETS, SEARCH_CONTENT_FORMAT_CATEGORIES,
 };
 
 use super::gesture_studio::{
@@ -801,10 +802,10 @@ fn parse_gesture_code_parts(code: &str) -> (Option<&'static str>, &'static str, 
     (edge, btn, mods, upper)
 }
 
-/// 判断手势编码是否为双键摇杆手势（如 `RButton+LClick` / `LButton+RClick`）
+/// 判断手势编码是否为双键摇杆手势（`RButton+LClick` / `LButton+RClick` / `RButton+MClick`）
 fn is_rocker_gesture_code(code: &str) -> bool {
     let (_, _, _, bare) = parse_gesture_code_parts(code);
-    matches!(bare.as_str(), "LCLICK" | "RCLICK")
+    matches!(bare.as_str(), "LCLICK" | "RCLICK" | "MCLICK")
 }
 
 /// 将手势编码美化为 (前缀徽章文本, 可视方向箭头轨迹) — 零彩色 Emoji，优雅格式化摇杆手势
@@ -824,17 +825,23 @@ fn format_gesture_code_pretty(code: &str) -> (String, String) {
         prefix_parts.push(m.to_string());
     }
 
-    // 双键摇杆手势专属人性化呈现（杜绝裸露 RButton+LClick / LButton+RClick 英文编码）
+    // 双键摇杆手势专属人性化呈现（杜绝裸露 RButton+LClick / LButton+RClick / RButton+MClick 英文编码）
     if bare == "LCLICK" {
         return (
             prefix_parts.join(" + "),
-            i18n::t_or_str("", "右键+左点", "R-Hold + L-Click"),
+            i18n::t_or_str("gesture.rocker.shortRightLeft", "右键+左点", "R-Hold + L-Click"),
         );
     }
     if bare == "RCLICK" {
         return (
             prefix_parts.join(" + "),
-            i18n::t_or_str("", "左键+右点", "L-Hold + R-Click"),
+            i18n::t_or_str("gesture.rocker.shortLeftRight", "左键+右点", "L-Hold + R-Click"),
+        );
+    }
+    if bare == "MCLICK" {
+        return (
+            prefix_parts.join(" + "),
+            i18n::t_or_str("gesture.rocker.shortRightMiddle", "右键+中点", "R-Hold + M-Click"),
         );
     }
 
@@ -878,18 +885,25 @@ fn format_gesture_code_pretty(code: &str) -> (String, String) {
     (prefix_parts.join(" + "), track)
 }
 
-/// 判断手势编码是否命中分类筛选 ("all" | "right" | "middle" | "xbutton" | "edge" | "wheel")
+/// 判断手势编码是否命中分类筛选 ("all" | "right" | "rocker" | "middle" | "xbutton" | "edge" | "wheel")
 fn gesture_mapping_matches_category(code: &str, cat: &str) -> bool {
     if cat == "all" {
         return true;
     }
     let (edge, btn, _mods, bare) = parse_gesture_code_parts(code);
     match cat {
+        "rocker" => is_rocker_gesture_code(code),
         "wheel" => bare == "WHEELUP" || bare == "WHEELDOWN",
         "edge" => edge.is_some(),
         "middle" => btn == "middle",
         "xbutton" => btn == "x1" || btn == "x2",
-        "right" => edge.is_none() && btn == "right" && bare != "WHEELUP" && bare != "WHEELDOWN",
+        "right" => {
+            edge.is_none()
+                && btn == "right"
+                && bare != "WHEELUP"
+                && bare != "WHEELDOWN"
+                && !is_rocker_gesture_code(code)
+        }
         _ => true,
     }
 }
@@ -1183,7 +1197,7 @@ fn append_gesture_direction(current: &str, token: &str) -> Result<String, String
     if bare.is_empty()
         || matches!(
             bare_up.as_str(),
-            "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK"
+            "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK" | "MCLICK"
         )
     {
         return Ok(format!("{prefix}{token}"));
@@ -1231,7 +1245,7 @@ fn detect_gesture_conflicts(
     let mut prefix_hits: Vec<String> = Vec::new();
     let is_dir_track = !matches!(
         bare.as_str(),
-        "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK"
+        "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK" | "MCLICK"
     );
     for (idx, m) in mappings.iter().enumerate() {
         if editing_idx == Some(idx) {
@@ -1256,7 +1270,7 @@ fn detect_gesture_conflicts(
         } else if is_dir_track
             && !matches!(
                 obare.as_str(),
-                "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK"
+                "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK" | "MCLICK"
             )
         {
             let other_instant = m
@@ -1323,7 +1337,7 @@ fn set_gesture_code_prefix(
             }
         }
         _ => {
-            if bare_up == "LCLICK" {
+            if bare_up == "LCLICK" || bare_up == "MCLICK" {
                 out.push_str("RButton+");
             }
         }
@@ -1334,6 +1348,7 @@ fn set_gesture_code_prefix(
         "CLICK" => "Click".to_string(),
         "LCLICK" => "LClick".to_string(),
         "RCLICK" => "RClick".to_string(),
+        "MCLICK" => "MClick".to_string(),
         other => other.to_string(),
     };
     out.push_str(&bare_pretty);
@@ -1835,7 +1850,25 @@ fn format_hotcorner_action_label(
 }
 
 /// 确保目标手势编码对应的 triggerState 在提交 Profile 时已开启（不再处于 disabled）
+/// 确保右键触发器未被显式禁用（摇杆方案套用/启用时保护右键通道，同时绝不误开左键拖拽触发）
+fn ensure_right_trigger_not_disabled(trigger_states: &Value) -> Value {
+    let mut next = if trigger_states.is_object() {
+        trigger_states.clone()
+    } else {
+        json!({})
+    };
+    if let Some(obj) = next.as_object_mut() {
+        if obj.get("right").and_then(Value::as_str) == Some("disabled") {
+            obj.insert("right".to_string(), json!("enabled"));
+        }
+    }
+    next
+}
+
 fn ensure_trigger_enabled_for_code(trigger_states: &Value, code: &str) -> Value {
+    if is_rocker_gesture_code(code) {
+        return ensure_right_trigger_not_disabled(trigger_states);
+    }
     let mut next = if trigger_states.is_object() {
         trigger_states.clone()
     } else {
@@ -1849,6 +1882,139 @@ fn ensure_trigger_enabled_for_code(trigger_states: &Value, code: &str) -> Value 
         }
     }
     next
+}
+
+/// 判断单条手势映射是否与预设中的摇杆规则语义等价
+fn rocker_rule_matches_mapping(rule: &RockerPresetRule, mapping: &Value) -> bool {
+    let enabled = mapping.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    if !rule.enabled {
+        return !enabled;
+    }
+    if !enabled {
+        return false;
+    }
+    let Some(action) = mapping.get("action") else {
+        return false;
+    };
+    let atype = action.get("type").and_then(Value::as_i64).unwrap_or(-1);
+    match rule.action {
+        RockerActionTemplate::SendKeys(ks) => {
+            atype == 0
+                && action
+                    .get("keyStroke")
+                    .and_then(Value::as_str)
+                    .map(|v| v.trim().eq_ignore_ascii_case(ks))
+                    .unwrap_or(false)
+        }
+        RockerActionTemplate::BuiltinCommand(idx) => {
+            atype == 2 && action.get("builtinCmd").and_then(Value::as_i64) == Some(idx as i64)
+        }
+    }
+}
+
+/// 判断当前 Profile 映射集是否完整匹配某套经典摇杆场景预设
+fn matches_rocker_scenario_preset(mappings: &[Value], preset: &RockerScenarioPreset) -> bool {
+    for rule in preset.rules {
+        let found = mappings.iter().find(|m| {
+            m.get("gestureCode")
+                .and_then(Value::as_str)
+                .map(|c| c.trim().eq_ignore_ascii_case(rule.gesture_code))
+                .unwrap_or(false)
+        });
+        match found {
+            Some(m) => {
+                if !rocker_rule_matches_mapping(rule, m) {
+                    return false;
+                }
+            }
+            None => {
+                if rule.enabled {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// 将经典摇杆场景预设以 upsert 方式合入当前 Profile 映射表（零影响任何非摇杆手势）
+fn apply_rocker_scenario_preset_to_mappings(
+    mappings: &[Value],
+    preset: &RockerScenarioPreset,
+) -> (Vec<Value>, bool) {
+    let mut next = mappings.to_vec();
+    let mut has_enabled = false;
+    for rule in preset.rules {
+        if rule.enabled {
+            has_enabled = true;
+        }
+        let name = i18n::t_or_str(rule.name_i18n_key, rule.name_zh, rule.name_en);
+        let desc = i18n::t_or_str(rule.desc_i18n_key, rule.desc_zh, rule.desc_en);
+        let action_obj = match rule.action {
+            RockerActionTemplate::SendKeys(ks) => json!({
+                "type": 0,
+                "name": name,
+                "description": desc,
+                "keyStroke": ks,
+            }),
+            RockerActionTemplate::BuiltinCommand(idx) => json!({
+                "type": 2,
+                "name": name,
+                "description": desc,
+                "builtinCmd": idx,
+            }),
+        };
+        if let Some(pos) = next.iter().position(|m| {
+            m.get("gestureCode")
+                .and_then(Value::as_str)
+                .map(|c| c.trim().eq_ignore_ascii_case(rule.gesture_code))
+                .unwrap_or(false)
+        }) {
+            let instant = next[pos]
+                .get("instantExecute")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let silent = next[pos]
+                .get("silentToast")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            next[pos] = json!({
+                "enabled": rule.enabled,
+                "instantExecute": instant,
+                "silentToast": silent,
+                "gestureCode": rule.gesture_code,
+                "action": action_obj,
+            });
+        } else {
+            next.push(json!({
+                "enabled": rule.enabled,
+                "instantExecute": false,
+                "silentToast": false,
+                "gestureCode": rule.gesture_code,
+                "action": action_obj,
+            }));
+        }
+    }
+    (next, has_enabled)
+}
+
+/// 批量停用当前 Profile 中的全部摇杆手势规则（非摇杆手势 100% 保持原样）
+fn disable_all_rocker_mappings(mappings: &[Value]) -> (Vec<Value>, usize) {
+    let mut next = mappings.to_vec();
+    let mut disabled_count = 0usize;
+    for m in &mut next {
+        let code = m.get("gestureCode").and_then(Value::as_str).unwrap_or("");
+        if is_rocker_gesture_code(code) {
+            let was_enabled = m.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            if was_enabled {
+                if let Some(obj) = m.as_object_mut() {
+                    obj.insert("enabled".into(), json!(false));
+                }
+                disabled_count += 1;
+            }
+        }
+    }
+    (next, disabled_count)
 }
 
 /// 键盘映射目标类型中文徽章文案
@@ -6768,7 +6934,7 @@ impl SettingsAppView {
         let active_adv_count = usize::from(self.gesture_edit_instant) + usize::from(self.gesture_edit_silent);
         let track_segs: Vec<String> = if matches!(
             cur_bare.as_str(),
-            "" | "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK"
+            "" | "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK" | "MCLICK"
         ) {
             Vec::new()
         } else {
@@ -6804,6 +6970,12 @@ impl SettingsAppView {
         let code_in_pop = gst_code_inp.clone();
         let code_in_preset = gst_code_inp.clone();
         let code_in_rocker = gst_code_inp.clone();
+        let ks_in_rocker_qa = gst_ks_inp.clone();
+        let bcmd_in_rocker_qa = gst_bcmd_inp.clone();
+        let name_in_rocker_qa = gst_name_inp.clone();
+        let desc_in_rocker_qa = gst_desc_inp.clone();
+        let cur_ks_preview = gst_ks_inp.read(cx).value().trim().to_string();
+        let rocker_quick_actions = rocker_quick_actions_for(&cur_code_preview);
         let code_in_save = gst_code_inp.clone();
         let name_in_save = gst_name_inp.clone();
         let desc_in_save = gst_desc_inp.clone();
@@ -6853,9 +7025,19 @@ impl SettingsAppView {
             ("WheelDown", i18n::tr_zh_str("滚轮下")),
             ("Click", i18n::tr_zh_str("单击")),
         ];
-        let trigger_presets: [(&'static str, String); 8] = [
-            ("RButton+LClick", i18n::t_or_str("", "右键+点左键", "R-Hold + L-Click")),
-            ("LButton+RClick", i18n::t_or_str("", "左键+点右键", "L-Hold + R-Click")),
+        let trigger_presets: [(&'static str, String); 9] = [
+            (
+                "RButton+LClick",
+                i18n::t_or_str("gesture.rocker.shortRightLeft", "右键+左点", "R-Hold + L-Click"),
+            ),
+            (
+                "LButton+RClick",
+                i18n::t_or_str("gesture.rocker.shortLeftRight", "左键+右点", "L-Hold + R-Click"),
+            ),
+            (
+                "RButton+MClick",
+                i18n::t_or_str("gesture.rocker.shortRightMiddle", "右键+中点", "R-Hold + M-Click"),
+            ),
             ("TopEdge+WheelUp", i18n::tr_zh_str("上边缘滚轮上")),
             ("TopEdge+WheelDown", i18n::tr_zh_str("上边缘滚轮下")),
             ("LeftEdge+WheelUp", i18n::tr_zh_str("左边缘滚轮上")),
@@ -6863,7 +7045,7 @@ impl SettingsAppView {
             ("TopEdge+Middle+Click", i18n::tr_zh_str("上边缘中键单击")),
             ("Middle+Click", i18n::tr_zh_str("中键单击")),
         ];
-        let rocker_presets: [(&'static str, String, String); 2] = [
+        let rocker_presets: [(&'static str, String, String); 3] = [
             (
                 "RButton+LClick",
                 i18n::t_or_str(
@@ -6888,6 +7070,19 @@ impl SettingsAppView {
                     "gesture.rocker.leftStep",
                     "按住左键不松（勿拖动）→ 轻点右键",
                     "Hold Left button (no drag) -> Tap Right click",
+                ),
+            ),
+            (
+                "RButton+MClick",
+                i18n::t_or_str(
+                    "gesture.rocker.middleTitle",
+                    "右中摇杆",
+                    "Right-Middle Rocker",
+                ),
+                i18n::t_or_str(
+                    "gesture.rocker.middleStep",
+                    "按住右键不松 → 轻点中键",
+                    "Hold Right button -> Tap Middle click",
                 ),
             ),
         ];
@@ -7028,9 +7223,9 @@ impl SettingsAppView {
                                 .overflow_y_scrollbar()
                                 .p(px(18.0))
                                 .gap(px(14.0))
-                                // ── 第 1 步：手势轨迹绘制与实时动态预览舞台 ──
+                                // ── 第 1 步：手势轨迹绘制与实时动态预览舞台（上方演播室 + 下方全宽三摇杆与推荐动作快填） ──
                                 .child(
-                                    div()
+                                    v_flex()
                                         .w_full()
                                         .flex_shrink_0()
                                         .p(px(13.0))
@@ -7042,300 +7237,489 @@ impl SettingsAppView {
                                         } else {
                                             pal.border_hairline
                                         })
-                                        .flex()
-                                        .when(is_narrow, |d| d.flex_col())
-                                        .when(!is_narrow, |d| d.flex_row_dir().items_center())
-                                        .gap(px(14.0))
-                                        // 左侧：192×100 GPU 演播室动态手势预览舞台
-                                        .child(render_gesture_stroke_preview(
-                                            SharedString::from(format!(
-                                                "gst-ed-stage-{}",
-                                                cur_code_preview
-                                            )),
-                                            &cur_code_preview,
-                                            GesturePreviewOptions {
-                                                width: 192.0,
-                                                height: 100.0,
-                                                animate: true,
-                                                dimmed: false,
-                                                highlighted: is_screen_recording,
-                                                show_studio_grid: true,
-                                            },
-                                            pal,
-                                        ))
-                                        // 右侧：屏幕直接绘制主控区
+                                        .gap(px(12.0))
+                                        // 上半区：左侧 192×100 GPU 演播室动态预览 + 右侧屏幕直录主控区
                                         .child(
-                                            v_flex()
-                                                .flex_1()
+                                            div()
+                                                .w_full()
                                                 .min_w_0()
-                                                .gap(px(8.0))
+                                                .flex()
+                                                .when(is_narrow, |d| d.flex_col())
+                                                .when(!is_narrow, |d| d.flex_row_dir().items_center())
+                                                .gap(px(14.0))
+                                                .child(render_gesture_stroke_preview(
+                                                    SharedString::from(format!(
+                                                        "gst-ed-stage-{}",
+                                                        cur_code_preview
+                                                    )),
+                                                    &cur_code_preview,
+                                                    GesturePreviewOptions {
+                                                        width: 192.0,
+                                                        height: 100.0,
+                                                        animate: true,
+                                                        dimmed: false,
+                                                        highlighted: is_screen_recording,
+                                                        show_studio_grid: true,
+                                                    },
+                                                    pal,
+                                                ))
                                                 .child(
                                                     v_flex()
-                                                        .gap(px(3.0))
-                                                        .child(
-                                                            h_dir()
-                                                                .gap(px(8.0))
-                                                                .items_center()
-                                                                .child(
-                                                                    div()
-                                                                        .text_size(px(crate::typography::TYPE_BODY))
-                                                                        .font_weight(
-                                                                            FontWeight::SEMIBOLD,
-                                                                        )
-                                                                        .text_color(pal.text_primary)
-                                                                        .child(i18n::tr_zh_str("1. 录制手势轨迹")),
-                                                                )
-                                                                .when(is_screen_recording, |r| {
-                                                                    r.child(pulsing_status_pill(
-                                                                        "gst-scr-rec-pill",
-                                                                        pal.accent,
-                                                                        i18n::tr_zh_str("等待屏幕绘制"),
-                                                                        pal,
-                                                                    ))
-                                                                }),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                                .line_height(px(18.0))
-                                                                .text_color(pal.text_muted)
-                                                                .child(if is_screen_recording {
-                                                                    i18n::t_or_str(
-                                                                        "gesture.rocker.recordingHint",
-                                                                        "请在屏幕任意位置划出轨迹、边缘滚轮/单击，或直接按一遍双键摇杆（按住右键不松 → 轻点左键 / 按住左键不松勿拖动 → 轻点右键；按 Esc 取消）",
-                                                                        "Draw a stroke anywhere, scroll/click on screen edges, or perform a rocker gesture (hold Right -> tap Left, or hold Left without dragging -> tap Right; Esc to cancel)",
-                                                                    )
-                                                                } else {
-                                                                    i18n::t_or_str(
-                                                                        "gesture.rocker.idleHint",
-                                                                        "点击下方按钮后，可在屏幕任意位置直接划出轨迹、触发边缘手势或按一遍双键摇杆即录即得",
-                                                                        "Click below to record strokes, edge triggers, or rocker gestures directly on screen",
-                                                                    )
-                                                                }),
-                                                        ),
-                                                )
-                                                .child(
-                                                    h_dir()
-                                                        .gap(px(8.0))
-                                                        .flex_wrap()
-                                                        .items_center()
-                                                        .child(if is_screen_recording {
-                                                            std_button(
-                                                                "gst-cancel-screen-rec",
-                                                                i18n::tr_zh_str("取消屏幕录制 (Esc)"),
-                                                                BTN_H_STANDARD,
-                                                            )
-                                                            .outline()
-                                                            .icon(t3k_btn_icon("x"))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.ui_flags.insert(
-                                                                    "gst_screen_recording".into(),
-                                                                    false,
-                                                                );
-                                                                if is_ipc_connected() {
-                                                                    call_rpc_fire_and_forget(
-                                                                        "settings",
-                                                                        "gesture.cancelScreenRecord",
-                                                                        json!({}),
-                                                                    );
-                                                                }
-                                                                cx.notify();
-                                                            }))
-                                                        } else {
-                                                            std_button(
-                                                                "gst-start-screen-rec",
-                                                                i18n::tr_zh_str("在屏幕上直接绘制手势"),
-                                                                BTN_H_STANDARD,
-                                                            )
-                                                            .primary()
-                                                            .icon(t3k_btn_icon("mouse"))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                if !is_ipc_connected() {
-                                                                    this.toast_text = Some((
-                                                                        i18n::tr_zh_str("请从主程序启动以使用屏幕原生手势录制；当前可展开下方手动微调"),
-                                                                        true,
-                                                                    ));
-                                                                    this.ui_flags.insert(
-                                                                        "gst_manual_tweak_open".into(),
-                                                                        true,
-                                                                    );
-                                                                    cx.notify();
-                                                                    return;
-                                                                }
-                                                                this.ui_flags.insert(
-                                                                    "gst_screen_recording".into(),
-                                                                    true,
-                                                                );
-                                                                call_rpc_fire_and_forget(
-                                                                    "settings",
-                                                                    "gesture.startScreenRecord",
-                                                                    json!({}),
-                                                                );
-                                                                this.toast_text = Some((
-                                                                    i18n::tr_zh_str("已开启屏幕录制：请直接在屏幕任意位置或边缘划出手势 / 滚轮（Esc 取消）"),
-                                                                    false,
-                                                                ));
-                                                                cx.notify();
-                                                            }))
-                                                        })
-                                                        .child(
-                                                            std_button(
-                                                                "gst-toggle-manual-tweak",
-                                                                if manual_tweak_open {
-                                                                    i18n::tr_zh_str("收起手动微调")
-                                                                } else {
-                                                                    i18n::tr_zh_str("手动微调按键 / 边缘 / 方向")
-                                                                },
-                                                                BTN_H_STANDARD,
-                                                            )
-                                                            .ghost()
-                                                            .icon(t3k_btn_icon(if manual_tweak_open {
-                                                                "chevron-up"
-                                                            } else {
-                                                                "sliders-horizontal"
-                                                            }))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                let cur = this
-                                                                    .ui_flags
-                                                                    .get("gst_manual_tweak_open")
-                                                                    .copied()
-                                                                    .unwrap_or(false);
-                                                                this.ui_flags.insert(
-                                                                    "gst_manual_tweak_open".into(),
-                                                                    !cur,
-                                                                );
-                                                                cx.notify();
-                                                            })),
-                                                        ),
-                                                )
-                                                // 双键摇杆手势傻瓜化指引卡（一步点选 + 动作要领 + 屏幕直录联动 + 保存自动激活）
-                                                .child(
-                                                    v_flex()
-                                                        .w_full()
+                                                        .flex_1()
                                                         .min_w_0()
-                                                        .mt(px(2.0))
-                                                        .p(px(10.0))
-                                                        .rounded(px(R_CONTROL))
-                                                        .bg(pal.surface_elevated)
-                                                        .border_1()
-                                                        .border_color(if is_rocker_code {
-                                                            pal.accent_border
-                                                        } else {
-                                                            pal.border_hairline
-                                                        })
-                                                        .gap(px(7.0))
+                                                        .gap(px(8.0))
                                                         .child(
-                                                            h_dir()
-                                                                .w_full()
-                                                                .min_w_0()
-                                                                .items_center()
-                                                                .justify_between()
-                                                                .flex_wrap()
-                                                                .gap(px(6.0))
+                                                            v_flex()
+                                                                .gap(px(3.0))
                                                                 .child(
                                                                     h_dir()
-                                                                        .gap(px(6.0))
+                                                                        .gap(px(8.0))
                                                                         .items_center()
                                                                         .child(
-                                                                            lucide_svg("mouse-pointer-click", 13.0)
-                                                                                .flex_shrink_0()
-                                                                                .text_color(pal.accent_text),
-                                                                        )
-                                                                        .child(
                                                                             div()
-                                                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                                                .font_weight(
+                                                                                    FontWeight::SEMIBOLD,
+                                                                                )
                                                                                 .text_color(pal.text_primary)
-                                                                                .child(i18n::t_or(
-                                                                                    "gesture.rocker.guideTitle",
-                                                                                    "双键摇杆手势（点选卡片或上方「屏幕直录」按一遍即可录入）",
-                                                                                    "Rocker Gestures (Click a card or press it during on-screen recording)",
-                                                                                )),
-                                                                        ),
-                                                                )
-                                                                .when(is_rocker_code && !rocker_globally_enabled, |r| {
-                                                                    r.child(
-                                                                        std_button(
-                                                                            "gst-ed-enable-rocker",
-                                                                            i18n::t_or_str(
-                                                                                "",
-                                                                                "开启摇杆总开关",
-                                                                                "Enable Rocker Gestures",
-                                                                            ),
-                                                                            BTN_H_COMPACT,
+                                                                                .child(i18n::tr_zh_str("1. 录制手势轨迹")),
                                                                         )
-                                                                        .ghost()
-                                                                        .icon(t3k_btn_icon("check"))
-                                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                                            let dom = this
-                                                                                .domains
-                                                                                .entry("gesture".into())
-                                                                                .or_insert_with(|| json!({}));
-                                                                            write_dotted_value(
-                                                                                dom,
-                                                                                "enableRockerGestures",
-                                                                                json!(true),
-                                                                            );
-                                                                            this.invoke_host_action_and_refresh(
-                                                                                "gesture.updateSettings",
-                                                                                json!({ "enableRockerGestures": true }),
-                                                                                i18n::t_or_str(
-                                                                                    "",
-                                                                                    "已开启双键摇杆手势支持",
-                                                                                    "Enabled rocker gestures",
-                                                                                ),
-                                                                                "gesture",
-                                                                                cx,
-                                                                            );
-                                                                        })),
-                                                                    )
-                                                                }),
+                                                                        .when(is_screen_recording, |r| {
+                                                                            r.child(pulsing_status_pill(
+                                                                                "gst-scr-rec-pill",
+                                                                                pal.accent,
+                                                                                i18n::tr_zh_str("等待屏幕绘制"),
+                                                                                pal,
+                                                                            ))
+                                                                        }),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                        .line_height(px(18.0))
+                                                                        .text_color(pal.text_muted)
+                                                                        .child(if is_screen_recording {
+                                                                            i18n::t_or_str(
+                                                                                "gesture.rocker.recordingHint",
+                                                                                "请在屏幕任意位置划出轨迹、边缘滚轮/单击，或直接按一遍双键摇杆（按住右键点左键 / 按住左键勿拖点右键 / 按住右键点中键；按 Esc 取消）",
+                                                                                "Draw a stroke anywhere, scroll/click on screen edges, or perform a rocker gesture (hold Right -> tap Left/Middle, or hold Left without dragging -> tap Right; Esc to cancel)",
+                                                                            )
+                                                                        } else {
+                                                                            i18n::t_or_str(
+                                                                                "gesture.rocker.idleHint",
+                                                                                "点击下方按钮后，可在屏幕任意位置直接划出轨迹、触发边缘手势或按一遍双键摇杆即录即得",
+                                                                                "Click below to record strokes, edge triggers, or rocker gestures directly on screen",
+                                                                            )
+                                                                        }),
+                                                                ),
                                                         )
                                                         .child(
-                                                            div()
-                                                                .w_full()
-                                                                .min_w_0()
-                                                                .flex()
-                                                                .when(is_narrow, |d| d.flex_col())
-                                                                .when(!is_narrow, |d| d.flex_row_dir())
+                                                            h_dir()
                                                                 .gap(px(8.0))
-                                                                .children(rocker_presets.iter().enumerate().map(
-                                                                    |(ri, (rcode, rtitle, rstep))| {
-                                                                        let active = cur_code_preview
-                                                                            .trim()
-                                                                            .eq_ignore_ascii_case(rcode);
-                                                                        let cin = code_in_rocker.clone();
-                                                                        let rc_val = (*rcode).to_string();
-                                                                        v_flex()
-                                                                            .id(SharedString::from(format!(
-                                                                                "gst-rocker-pill-{ri}"
-                                                                            )))
-                                                                            .flex_1()
+                                                                .flex_wrap()
+                                                                .items_center()
+                                                                .child(if is_screen_recording {
+                                                                    std_button(
+                                                                        "gst-cancel-screen-rec",
+                                                                        i18n::tr_zh_str("取消屏幕录制 (Esc)"),
+                                                                        BTN_H_STANDARD,
+                                                                    )
+                                                                    .outline()
+                                                                    .icon(t3k_btn_icon("x"))
+                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                        this.ui_flags.insert(
+                                                                            "gst_screen_recording".into(),
+                                                                            false,
+                                                                        );
+                                                                        if is_ipc_connected() {
+                                                                            call_rpc_fire_and_forget(
+                                                                                "settings",
+                                                                                "gesture.cancelScreenRecord",
+                                                                                json!({}),
+                                                                            );
+                                                                        }
+                                                                        cx.notify();
+                                                                    }))
+                                                                } else {
+                                                                    std_button(
+                                                                        "gst-start-screen-rec",
+                                                                        i18n::tr_zh_str("在屏幕上直接绘制手势"),
+                                                                        BTN_H_STANDARD,
+                                                                    )
+                                                                    .primary()
+                                                                    .icon(t3k_btn_icon("mouse"))
+                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                        if !is_ipc_connected() {
+                                                                            this.toast_text = Some((
+                                                                                i18n::tr_zh_str("请从主程序启动以使用屏幕原生手势录制；当前可展开下方手动微调"),
+                                                                                true,
+                                                                            ));
+                                                                            this.ui_flags.insert(
+                                                                                "gst_manual_tweak_open".into(),
+                                                                                true,
+                                                                            );
+                                                                            cx.notify();
+                                                                            return;
+                                                                        }
+                                                                        this.ui_flags.insert(
+                                                                            "gst_screen_recording".into(),
+                                                                            true,
+                                                                        );
+                                                                        call_rpc_fire_and_forget(
+                                                                            "settings",
+                                                                            "gesture.startScreenRecord",
+                                                                            json!({}),
+                                                                        );
+                                                                        this.toast_text = Some((
+                                                                            i18n::tr_zh_str("已开启屏幕录制：请直接在屏幕任意位置或边缘划出手势 / 滚轮（Esc 取消）"),
+                                                                            false,
+                                                                        ));
+                                                                        cx.notify();
+                                                                    }))
+                                                                })
+                                                                .child(
+                                                                    std_button(
+                                                                        "gst-toggle-manual-tweak",
+                                                                        if manual_tweak_open {
+                                                                            i18n::tr_zh_str("收起手动微调")
+                                                                        } else {
+                                                                            i18n::tr_zh_str("手动微调按键 / 边缘 / 方向")
+                                                                        },
+                                                                        BTN_H_STANDARD,
+                                                                    )
+                                                                    .ghost()
+                                                                    .icon(t3k_btn_icon(if manual_tweak_open {
+                                                                        "chevron-up"
+                                                                    } else {
+                                                                        "sliders-horizontal"
+                                                                    }))
+                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                        let cur = this
+                                                                            .ui_flags
+                                                                            .get("gst_manual_tweak_open")
+                                                                            .copied()
+                                                                            .unwrap_or(false);
+                                                                        this.ui_flags.insert(
+                                                                            "gst_manual_tweak_open".into(),
+                                                                            !cur,
+                                                                        );
+                                                                        cx.notify();
+                                                                    })),
+                                                                ),
+                                                        ),
+                                                ),
+                                        )
+                                        // 下半区：全宽三摇杆指引卡（3 张清晰卡片 + 推荐高频动作一键快填）
+                                        .child(
+                                            v_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .p(px(11.0))
+                                                .rounded(px(R_CONTROL))
+                                                .bg(pal.surface_elevated)
+                                                .border_1()
+                                                .border_color(if is_rocker_code {
+                                                    pal.accent_border
+                                                } else {
+                                                    pal.border_hairline
+                                                })
+                                                .gap(px(8.0))
+                                                .child(
+                                                    h_dir()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .flex_wrap()
+                                                        .gap(px(6.0))
+                                                        .child(
+                                                            h_dir()
+                                                                .gap(px(6.0))
+                                                                .items_center()
+                                                                .child(
+                                                                    lucide_svg("mouse-pointer-click", 13.5)
+                                                                        .flex_shrink_0()
+                                                                        .text_color(pal.accent_text),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                                        .text_color(pal.text_primary)
+                                                                        .child(i18n::t_or(
+                                                                            "gesture.rocker.guideTitle",
+                                                                            "双键摇杆手势（点选卡片或上方「屏幕直录」按一遍即可录入）",
+                                                                            "Rocker Gestures (Click a card or press it during on-screen recording)",
+                                                                        )),
+                                                                ),
+                                                        )
+                                                        .when(is_rocker_code && !rocker_globally_enabled, |r| {
+                                                            r.child(
+                                                                std_button(
+                                                                    "gst-ed-enable-rocker",
+                                                                    i18n::t_or_str(
+                                                                        "",
+                                                                        "开启摇杆总开关",
+                                                                        "Enable Rocker Gestures",
+                                                                    ),
+                                                                    BTN_H_COMPACT,
+                                                                )
+                                                                .ghost()
+                                                                .icon(t3k_btn_icon("check"))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    let dom = this
+                                                                        .domains
+                                                                        .entry("gesture".into())
+                                                                        .or_insert_with(|| json!({}));
+                                                                    write_dotted_value(
+                                                                        dom,
+                                                                        "enableRockerGestures",
+                                                                        json!(true),
+                                                                    );
+                                                                    this.invoke_host_action_and_refresh(
+                                                                        "gesture.updateSettings",
+                                                                        json!({ "enableRockerGestures": true }),
+                                                                        i18n::t_or_str(
+                                                                            "",
+                                                                            "已开启双键摇杆手势支持",
+                                                                            "Enabled rocker gestures",
+                                                                        ),
+                                                                        "gesture",
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                            )
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .when(is_narrow, |d| d.flex_col())
+                                                        .when(!is_narrow, |d| d.flex_row_dir())
+                                                        .gap(px(8.0))
+                                                        .children(rocker_presets.iter().enumerate().map(
+                                                            |(ri, (rcode, rtitle, rstep))| {
+                                                                let active = cur_code_preview
+                                                                    .trim()
+                                                                    .eq_ignore_ascii_case(rcode);
+                                                                let cin = code_in_rocker.clone();
+                                                                let rc_val = (*rcode).to_string();
+                                                                v_flex()
+                                                                    .id(SharedString::from(format!(
+                                                                        "gst-rocker-pill-{ri}"
+                                                                    )))
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .px(px(10.0))
+                                                                    .py(px(8.0))
+                                                                    .rounded(px(R_CONTROL))
+                                                                    .gap(px(4.0))
+                                                                    .cursor_pointer()
+                                                                    .border_1()
+                                                                    .when(active, |el| {
+                                                                        el.bg(pal.accent_soft)
+                                                                            .border_color(pal.accent_border)
+                                                                    })
+                                                                    .when(!active, |el| {
+                                                                        el.bg(pal.surface_bg)
+                                                                            .border_color(pal.border_hairline)
+                                                                            .hover(move |s| {
+                                                                                s.bg(pal.wash).border_color(
+                                                                                    pal.border_subtle,
+                                                                                )
+                                                                            })
+                                                                    })
+                                                                    .on_click(cx.listener(
+                                                                        move |_, _, window, cx| {
+                                                                            cin.update(cx, |s, cx| {
+                                                                                s.set_value(
+                                                                                    rc_val.clone(),
+                                                                                    window,
+                                                                                    cx,
+                                                                                )
+                                                                            });
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child(
+                                                                        h_dir()
+                                                                            .w_full()
                                                                             .min_w_0()
-                                                                            .px(px(10.0))
-                                                                            .py(px(7.0))
-                                                                            .rounded(px(R_CONTROL))
-                                                                            .gap(px(3.0))
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .flex_wrap()
+                                                                            .gap(px(5.0))
+                                                                            .child(
+                                                                                div()
+                                                                                    .whitespace_normal()
+                                                                                    .text_start_dir()
+                                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                                    .text_color(if active {
+                                                                                        pal.accent_text
+                                                                                    } else {
+                                                                                        pal.text_primary
+                                                                                    })
+                                                                                    .child(rtitle.clone()),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_shrink_0()
+                                                                                    .px(px(6.0))
+                                                                                    .py(px(1.5))
+                                                                                    .rounded(px(R_CHIP))
+                                                                                    .bg(pal.control_track)
+                                                                                    .font_family(cached_mono_font_family())
+                                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                                    .text_color(pal.text_muted)
+                                                                                    .child(ltr_isolate(rcode)),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .w_full()
+                                                                            .min_w_0()
+                                                                            .whitespace_normal()
+                                                                            .line_height(px(17.0))
+                                                                            .text_start_dir()
+                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                            .text_color(if active {
+                                                                                pal.accent_text
+                                                                            } else {
+                                                                                pal.text_secondary
+                                                                            })
+                                                                            .child(rstep.clone()),
+                                                                    )
+                                                            },
+                                                        )),
+                                                )
+                                                // 选中摇杆时立即展开：单键位推荐高频动作一键快填微晶胶囊行
+                                                .when(is_rocker_code && !rocker_quick_actions.is_empty(), |card| {
+                                                    card.child(flat_divider(pal)).child(
+                                                        v_flex()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .gap(px(6.0))
+                                                            .child(
+                                                                h_dir()
+                                                                    .items_center()
+                                                                    .gap(px(5.0))
+                                                                    .child(
+                                                                        lucide_svg("sparkles", 12.5)
+                                                                            .text_color(pal.accent_text),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .text_color(pal.text_primary)
+                                                                            .child(i18n::t_or(
+                                                                                "gesture.rocker.quickActionsTitle",
+                                                                                "推荐高频动作 · 点选即填",
+                                                                                "Recommended Actions · One-Click Fill",
+                                                                            )),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                h_dir()
+                                                                    .w_full()
+                                                                    .min_w_0()
+                                                                    .flex_wrap()
+                                                                    .gap(px(6.0))
+                                                                    .children(rocker_quick_actions.iter().map(|qa| {
+                                                                        let is_sel = match qa.action {
+                                                                            RockerActionTemplate::SendKeys(ks) => {
+                                                                                cur_atype == 0
+                                                                                    && cur_ks_preview.eq_ignore_ascii_case(ks)
+                                                                            }
+                                                                            RockerActionTemplate::BuiltinCommand(idx) => {
+                                                                                cur_atype == 2 && cur_bcmd_id == idx as i64
+                                                                            }
+                                                                        };
+                                                                        let label_txt = i18n::t_or_str(
+                                                                            qa.label_i18n_key,
+                                                                            qa.label_zh,
+                                                                            qa.label_en,
+                                                                        );
+                                                                        let desc_txt = i18n::t_or_str(
+                                                                            qa.desc_i18n_key,
+                                                                            qa.desc_zh,
+                                                                            qa.desc_en,
+                                                                        );
+                                                                        let name_fill = label_txt.clone();
+                                                                        let desc_fill = desc_txt;
+                                                                        let ks_in = ks_in_rocker_qa.clone();
+                                                                        let bcmd_in = bcmd_in_rocker_qa.clone();
+                                                                        let name_in = name_in_rocker_qa.clone();
+                                                                        let desc_in = desc_in_rocker_qa.clone();
+                                                                        let act_tpl = qa.action;
+                                                                        let sub_badge = match qa.action {
+                                                                            RockerActionTemplate::SendKeys(ks) => Some(ks),
+                                                                            RockerActionTemplate::BuiltinCommand(_) => None,
+                                                                        };
+                                                                        h_dir()
+                                                                            .id(SharedString::from(format!(
+                                                                                "gst-rocker-qa-{}",
+                                                                                qa.id
+                                                                            )))
+                                                                            .px(px(9.0))
+                                                                            .py(px(4.5))
+                                                                            .rounded(px(R_CHIP + 2.0))
+                                                                            .gap(px(5.0))
+                                                                            .items_center()
                                                                             .cursor_pointer()
                                                                             .border_1()
-                                                                            .when(active, |el| {
+                                                                            .when(is_sel, |el| {
                                                                                 el.bg(pal.accent_soft)
                                                                                     .border_color(pal.accent_border)
                                                                             })
-                                                                            .when(!active, |el| {
+                                                                            .when(!is_sel, |el| {
                                                                                 el.bg(pal.surface_bg)
                                                                                     .border_color(pal.border_hairline)
                                                                                     .hover(move |s| {
                                                                                         s.bg(pal.wash).border_color(
-                                                                                            pal.border_subtle,
+                                                                                            pal.accent_border,
                                                                                         )
                                                                                     })
                                                                             })
                                                                             .on_click(cx.listener(
-                                                                                move |_, _, window, cx| {
-                                                                                    cin.update(cx, |s, cx| {
+                                                                                move |this, _, window, cx| {
+                                                                                    match act_tpl {
+                                                                                        RockerActionTemplate::SendKeys(ks) => {
+                                                                                            this.gesture_edit_action_type = 0;
+                                                                                            ks_in.update(cx, |s, cx| {
+                                                                                                s.set_value(
+                                                                                                    ks.to_string(),
+                                                                                                    window,
+                                                                                                    cx,
+                                                                                                )
+                                                                                            });
+                                                                                        }
+                                                                                        RockerActionTemplate::BuiltinCommand(idx) => {
+                                                                                            this.gesture_edit_action_type = 2;
+                                                                                            bcmd_in.update(cx, |s, cx| {
+                                                                                                s.set_value(
+                                                                                                    idx.to_string(),
+                                                                                                    window,
+                                                                                                    cx,
+                                                                                                )
+                                                                                            });
+                                                                                        }
+                                                                                    }
+                                                                                    name_in.update(cx, |s, cx| {
                                                                                         s.set_value(
-                                                                                            rc_val.clone(),
+                                                                                            name_fill.clone(),
+                                                                                            window,
+                                                                                            cx,
+                                                                                        )
+                                                                                    });
+                                                                                    desc_in.update(cx, |s, cx| {
+                                                                                        s.set_value(
+                                                                                            desc_fill.clone(),
                                                                                             window,
                                                                                             cx,
                                                                                         )
@@ -7343,75 +7727,59 @@ impl SettingsAppView {
                                                                                     cx.notify();
                                                                                 },
                                                                             ))
-                                                                            .child(
-                                                                                h_dir()
-                                                                                    .w_full()
-                                                                                    .min_w_0()
-                                                                                    .items_center()
-                                                                                    .justify_between()
-                                                                                    .flex_wrap()
-                                                                                    .gap(px(6.0))
-                                                                                    .child(
-                                                                                        div()
-                                                                                            .flex_shrink_0()
-                                                                                            .whitespace_nowrap()
-                                                                                            .text_size(px(crate::typography::TYPE_BODY))
-                                                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                                                            .text_color(if active {
-                                                                                                pal.accent_text
-                                                                                            } else {
-                                                                                                pal.text_primary
-                                                                                            })
-                                                                                            .child(rtitle.clone()),
-                                                                                    )
-                                                                                    .child(
-                                                                                        div()
-                                                                                            .flex_shrink_0()
-                                                                                            .px(px(6.0))
-                                                                                            .py(px(1.5))
-                                                                                            .rounded(px(R_CHIP))
-                                                                                            .bg(pal.control_track)
-                                                                                            .font_family(cached_mono_font_family())
-                                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                                                                            .font_weight(FontWeight::MEDIUM)
-                                                                                            .text_color(pal.text_muted)
-                                                                                            .child(ltr_isolate(rcode)),
-                                                                                    ),
-                                                                            )
+                                                                            .when(sub_badge.is_none(), |r| {
+                                                                                r.child(
+                                                                                    lucide_svg("sparkles", 11.5)
+                                                                                        .text_color(if is_sel {
+                                                                                            pal.accent_text
+                                                                                        } else {
+                                                                                            pal.text_muted
+                                                                                        }),
+                                                                                )
+                                                                            })
                                                                             .child(
                                                                                 div()
-                                                                                    .w_full()
-                                                                                    .min_w_0()
-                                                                                    .whitespace_normal()
-                                                                                    .line_height(px(17.0))
-                                                                                    .text_start_dir()
                                                                                     .text_size(px(crate::typography::TYPE_CAPTION))
-                                                                                    .font_weight(FontWeight::MEDIUM)
-                                                                                    .text_color(if active {
+                                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                                    .text_color(if is_sel {
                                                                                         pal.accent_text
                                                                                     } else {
-                                                                                        pal.text_secondary
+                                                                                        pal.text_primary
                                                                                     })
-                                                                                    .child(rstep.clone()),
+                                                                                    .child(label_txt),
                                                                             )
-                                                                    },
-                                                                )),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .w_full()
-                                                                .min_w_0()
-                                                                .text_start_dir()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .line_height(px(17.0))
-                                                                .text_color(pal.text_muted)
-                                                                .child(i18n::t_or(
-                                                                    "gesture.rocker.autoEnableNote",
-                                                                    "保存并启用摇杆手势规则后，系统将自动开启「双键摇杆手势」总开关，开箱即用无需额外配置。",
-                                                                    "Saving an enabled rocker rule automatically turns on the global Rocker Gestures switch for immediate use.",
-                                                                )),
-                                                        ),
+                                                                            .when_some(sub_badge, |r, ks_str| {
+                                                                                r.child(
+                                                                                    div()
+                                                                                        .px(px(5.0))
+                                                                                        .py(px(1.0))
+                                                                                        .rounded(px(4.0))
+                                                                                        .bg(pal.control_track)
+                                                                                        .font_family(cached_mono_font_family())
+                                                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                                        .text_color(pal.text_muted)
+                                                                                        .child(ltr_isolate(ks_str)),
+                                                                                )
+                                                                            })
+                                                                    })),
+                                                            ),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .text_start_dir()
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .line_height(px(17.0))
+                                                        .text_color(pal.text_muted)
+                                                        .child(i18n::t_or(
+                                                            "gesture.rocker.autoEnableNote",
+                                                            "保存并启用摇杆手势规则后，系统将自动开启「双键摇杆手势」总开关，开箱即用无需额外配置。",
+                                                            "Saving an enabled rocker rule automatically turns on the global Rocker Gestures switch for immediate use.",
+                                                        )),
                                                 ),
                                         ),
                                 )
@@ -8804,7 +9172,13 @@ impl SettingsAppView {
                                                 let saved_enabled_rocker =
                                                     keep_enabled && is_rocker_gesture_code(&code);
                                                 if saved_enabled_rocker {
-                                                    // 与后端自动激活完全同步：前端立即乐观回显 enableRockerGestures = true
+                                                    let was_rocker_on = this
+                                                        .domains
+                                                        .get("gesture")
+                                                        .and_then(|v| v.get("enableRockerGestures"))
+                                                        .and_then(Value::as_bool)
+                                                        .unwrap_or(false);
+                                                    // 与后端自动激活完全同步：前端立即乐观回显并在原关闭态下主动确保开启
                                                     let dom = this
                                                         .domains
                                                         .entry("gesture".into())
@@ -8814,6 +9188,13 @@ impl SettingsAppView {
                                                         "enableRockerGestures",
                                                         json!(true),
                                                     );
+                                                    if !was_rocker_on && is_ipc_connected() {
+                                                        call_rpc_fire_and_forget(
+                                                            "settings",
+                                                            "gesture.updateSettings",
+                                                            json!({ "enableRockerGestures": true }),
+                                                        );
+                                                    }
                                                 }
 
                                                 this.close_gesture_editor(cx);
@@ -9589,14 +9970,28 @@ impl SettingsAppView {
         let desktop_cnt = profile_count_of(&self.gesture_profiles, "special_desktop");
         let taskbar_cnt = profile_count_of(&self.gesture_profiles, "special_taskbar");
 
-        let cat_specs: [(&'static str, String); 6] = [
+        let cat_specs: [(&'static str, String); 7] = [
             ("all", i18n::tr_zh_str("全部")),
             ("right", i18n::tr_zh_str("右键")),
+            ("rocker", i18n::t_or_str("gesture.category.rocker", "摇杆", "Rocker")),
             ("middle", i18n::tr_zh_str("中键")),
             ("xbutton", i18n::tr_zh_str("侧键")),
             ("edge", i18n::tr_zh_str("边缘")),
             ("wheel", i18n::tr_zh_str("滚轮")),
         ];
+        let rocker_globally_enabled = self
+            .domains
+            .get("gesture")
+            .and_then(|v| v.get("enableRockerGestures"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let has_any_enabled_rocker = mappings.iter().any(|m| {
+            m.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+                && m.get("gestureCode")
+                    .and_then(Value::as_str)
+                    .map(is_rocker_gesture_code)
+                    .unwrap_or(false)
+        });
 
         // ── 构建左侧「作用目标」导航树卡片（支持自定义真实软件图标原语） ──
         let nav_item_with_icon = |id: SharedString,
@@ -11472,6 +11867,365 @@ impl SettingsAppView {
                                     }),
                             ),
                     )
+                    // 仅在「摇杆」分类视图下展开：经典鼠标摇杆方案一键套用卡片区（其他分类零噪点）
+                    .when(self.gesture_filter_cat == "rocker", |card| {
+                        let prof_dis = active_profile_name.clone();
+                        let maps_dis = mappings.clone();
+                        let trigs_dis = active_trigger_states.clone();
+                        let prof_for_presets = active_profile_name.clone();
+                        let maps_for_presets = mappings.clone();
+                        let trigs_for_presets = active_trigger_states.clone();
+                        let cols = if is_narrow { 1usize } else { 2usize };
+
+                        card.child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .p(px(13.0))
+                                .rounded(px(R_CARD))
+                                .bg(pal.surface_bg)
+                                .border_1()
+                                .border_color(pal.border_hairline)
+                                .gap(px(10.0))
+                                // 标题行：左图标 + 标题 + 简明说明；右柔和「停用全部摇杆」按钮
+                                .child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .flex_wrap()
+                                        .gap(px(8.0))
+                                        .child(
+                                            h_dir()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap(px(9.0))
+                                                .child(
+                                                    div()
+                                                        .size(px(30.0))
+                                                        .flex_shrink_0()
+                                                        .rounded(px(8.0))
+                                                        .bg(pal.accent_soft)
+                                                        .border_1()
+                                                        .border_color(pal.accent_border)
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(
+                                                            lucide_svg("mouse-pointer-click", 15.0)
+                                                                .text_color(pal.accent_text),
+                                                        ),
+                                                )
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(1.5))
+                                                        .child(
+                                                            div()
+                                                                .text_start_dir()
+                                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(pal.text_primary)
+                                                                .child(i18n::t_or(
+                                                                    "gesture.rocker.presetsPanelTitle",
+                                                                    "经典鼠标摇杆方案 · 一键套用至当前配置",
+                                                                    "Classic Rocker Presets · One-Click Apply",
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_start_dir()
+                                                                .whitespace_normal()
+                                                                .line_height(px(17.0))
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_muted)
+                                                                .child(i18n::t_or(
+                                                                    "gesture.rocker.presetsPanelSubtitle",
+                                                                    "支持按住不松连续轻点；不同应用或浏览器可分别套用独立方案，不影响其他手势",
+                                                                    "Supports repeated clicks while held; apply distinct presets per app without altering other gestures",
+                                                                )),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            std_button(
+                                                "gst-rocker-disable-all",
+                                                i18n::t_or_str(
+                                                    "gesture.rocker.disableAllBtn",
+                                                    "停用全部摇杆",
+                                                    "Disable All Rockers",
+                                                ),
+                                                BTN_H_COMPACT,
+                                            )
+                                            .outline()
+                                            .icon(t3k_btn_icon("ban"))
+                                            .disabled(!has_any_enabled_rocker)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let (next_maps, changed) =
+                                                    disable_all_rocker_mappings(&maps_dis);
+                                                if changed == 0 {
+                                                    return;
+                                                }
+                                                if let Some(prof) =
+                                                    this.gesture_profiles.iter_mut().find(|p| {
+                                                        p.get("name").and_then(Value::as_str)
+                                                            == Some(prof_dis.as_str())
+                                                    })
+                                                {
+                                                    if let Some(obj) = prof.as_object_mut() {
+                                                        obj.insert(
+                                                            "mappings".into(),
+                                                            Value::Array(next_maps.clone()),
+                                                        );
+                                                    }
+                                                }
+                                                this.invoke_host_action_and_refresh(
+                                                    "gesture.updateProfile",
+                                                    json!({
+                                                        "name": prof_dis,
+                                                        "mappings": next_maps,
+                                                        "triggerStates": trigs_dis,
+                                                    }),
+                                                    i18n::t_or_str(
+                                                        "gesture.rocker.disabledAllToast",
+                                                        "已停用当前配置中的全部摇杆手势",
+                                                        "Disabled all rocker gestures in the current profile",
+                                                    ),
+                                                    "gesture",
+                                                    cx,
+                                                );
+                                            })),
+                                        ),
+                                )
+                                // 响应式 2 列（窄屏单列）经典摇杆方案卡片网格
+                                .child(
+                                    v_flex().w_full().min_w_0().gap(px(8.0)).children(
+                                        ROCKER_SCENARIO_PRESETS.chunks(cols).map(|row| {
+                                            let pad = cols.saturating_sub(row.len());
+                                            h_dir()
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap(px(8.0))
+                                                .children(row.iter().map(|preset| {
+                                                    let is_matched = rocker_globally_enabled
+                                                        && matches_rocker_scenario_preset(
+                                                            &maps_for_presets,
+                                                            preset,
+                                                        );
+                                                    let title_txt = i18n::t_or_str(
+                                                        preset.title_i18n_key,
+                                                        preset.title_zh,
+                                                        preset.title_en,
+                                                    );
+                                                    let summary_txt = i18n::t_or_str(
+                                                        preset.summary_i18n_key,
+                                                        preset.summary_zh,
+                                                        preset.summary_en,
+                                                    );
+                                                    let title_for_toast = title_txt.clone();
+                                                    let prof_p = prof_for_presets.clone();
+                                                    let maps_p = maps_for_presets.clone();
+                                                    let trigs_p = trigs_for_presets.clone();
+                                                    let preset_ref = *preset;
+
+                                                    v_flex()
+                                                        .id(SharedString::from(format!(
+                                                            "gst-rocker-preset-{}",
+                                                            preset.id
+                                                        )))
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .px(px(12.0))
+                                                        .py(px(10.0))
+                                                        .rounded(px(10.0))
+                                                        .gap(px(6.0))
+                                                        .cursor_pointer()
+                                                        .border_1()
+                                                        .when(is_matched, |el| {
+                                                            el.bg(pal.accent_soft)
+                                                                .border_color(pal.accent_border)
+                                                        })
+                                                        .when(!is_matched, |el| {
+                                                            el.bg(pal.surface_elevated)
+                                                                .border_color(pal.border_hairline)
+                                                                .hover(move |s| {
+                                                                    s.bg(pal.wash)
+                                                                        .border_color(pal.border_subtle)
+                                                                })
+                                                        })
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let (next_maps, has_enabled_rule) =
+                                                                apply_rocker_scenario_preset_to_mappings(
+                                                                    &maps_p,
+                                                                    &preset_ref,
+                                                                );
+                                                            let next_trigs =
+                                                                ensure_right_trigger_not_disabled(
+                                                                    &trigs_p,
+                                                                );
+                                                            let was_rocker_on = this
+                                                                .domains
+                                                                .get("gesture")
+                                                                .and_then(|v| {
+                                                                    v.get("enableRockerGestures")
+                                                                })
+                                                                .and_then(Value::as_bool)
+                                                                .unwrap_or(false);
+                                                            if has_enabled_rule {
+                                                                let dom = this
+                                                                    .domains
+                                                                    .entry("gesture".into())
+                                                                    .or_insert_with(|| json!({}));
+                                                                write_dotted_value(
+                                                                    dom,
+                                                                    "enableRockerGestures",
+                                                                    json!(true),
+                                                                );
+                                                                if !was_rocker_on
+                                                                    && is_ipc_connected()
+                                                                {
+                                                                    call_rpc_fire_and_forget(
+                                                                        "settings",
+                                                                        "gesture.updateSettings",
+                                                                        json!({ "enableRockerGestures": true }),
+                                                                    );
+                                                                }
+                                                            }
+                                                            if let Some(prof) = this
+                                                                .gesture_profiles
+                                                                .iter_mut()
+                                                                .find(|p| {
+                                                                    p.get("name")
+                                                                        .and_then(Value::as_str)
+                                                                        == Some(prof_p.as_str())
+                                                                })
+                                                            {
+                                                                if let Some(obj) =
+                                                                    prof.as_object_mut()
+                                                                {
+                                                                    obj.insert(
+                                                                        "mappings".into(),
+                                                                        Value::Array(
+                                                                            next_maps.clone(),
+                                                                        ),
+                                                                    );
+                                                                    obj.insert(
+                                                                        "triggerStates".into(),
+                                                                        next_trigs.clone(),
+                                                                    );
+                                                                }
+                                                            }
+                                                            let toast_msg = i18n::tf_str(
+                                                                "gesture.rocker.presetAppliedToast",
+                                                                &[("name", title_for_toast.as_str())],
+                                                            );
+                                                            this.invoke_host_action_and_refresh(
+                                                                "gesture.updateProfile",
+                                                                json!({
+                                                                    "name": prof_p,
+                                                                    "mappings": next_maps,
+                                                                    "triggerStates": next_trigs,
+                                                                }),
+                                                                toast_msg,
+                                                                "gesture",
+                                                                cx,
+                                                            );
+                                                        }))
+                                                        .child(
+                                                            h_dir()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .gap(px(6.0))
+                                                                .child(
+                                                                    h_dir()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .items_center()
+                                                                        .gap(px(7.5))
+                                                                        .child(
+                                                                            div()
+                                                                                .size(px(26.0))
+                                                                                .flex_shrink_0()
+                                                                                .rounded(px(7.0))
+                                                                                .bg(if is_matched {
+                                                                                    pal.accent
+                                                                                } else {
+                                                                                    pal.wash
+                                                                                })
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .justify_center()
+                                                                                .child(
+                                                                                    lucide_svg(
+                                                                                        preset.icon,
+                                                                                        14.0,
+                                                                                    )
+                                                                                    .text_color(
+                                                                                        if is_matched {
+                                                                                            pal.on_accent
+                                                                                        } else {
+                                                                                            pal.text_secondary
+                                                                                        },
+                                                                                    ),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_1()
+                                                                                .min_w_0()
+                                                                                .whitespace_normal()
+                                                                                .text_start_dir()
+                                                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                                .text_color(if is_matched {
+                                                                                    pal.accent_text
+                                                                                } else {
+                                                                                    pal.text_primary
+                                                                                })
+                                                                                .child(title_txt),
+                                                                        ),
+                                                                )
+                                                                .when(is_matched, |r| {
+                                                                    r.child(calm_dot_badge(
+                                                                        i18n::t_or_str(
+                                                                            "gesture.rocker.presetActiveBadge",
+                                                                            "当前生效",
+                                                                            "Active",
+                                                                        ),
+                                                                        pal.accent,
+                                                                        pal,
+                                                                    ))
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .whitespace_normal()
+                                                                .line_height(px(17.5))
+                                                                .text_start_dir()
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(if is_matched {
+                                                                    pal.accent_text
+                                                                } else {
+                                                                    pal.text_secondary
+                                                                })
+                                                                .child(summary_txt),
+                                                        )
+                                                }))
+                                                .children((0..pad).map(|_| div().flex_1().min_w_0()))
+                                        }),
+                                    ),
+                                ),
+                        )
+                    })
                     // 宽屏列头锚点
                     .when(!is_narrow && !filtered_mappings.is_empty(), |card| {
                         card.child(
@@ -11788,6 +12542,14 @@ impl SettingsAppView {
                                                         let enabled_rocker =
                                                             *next_en && is_rocker_gesture_code(&code_sw);
                                                         if enabled_rocker {
+                                                            let was_rocker_on = this
+                                                                .domains
+                                                                .get("gesture")
+                                                                .and_then(|v| {
+                                                                    v.get("enableRockerGestures")
+                                                                })
+                                                                .and_then(Value::as_bool)
+                                                                .unwrap_or(false);
                                                             let dom = this
                                                                 .domains
                                                                 .entry("gesture".into())
@@ -11797,6 +12559,13 @@ impl SettingsAppView {
                                                                 "enableRockerGestures",
                                                                 json!(true),
                                                             );
+                                                            if !was_rocker_on && is_ipc_connected() {
+                                                                call_rpc_fire_and_forget(
+                                                                    "settings",
+                                                                    "gesture.updateSettings",
+                                                                    json!({ "enableRockerGestures": true }),
+                                                                );
+                                                            }
                                                         }
                                                         this.invoke_host_action_and_refresh(
                                                             "gesture.updateProfile",
@@ -22076,7 +22845,9 @@ mod control_page_tests {
     fn rocker_gestures_format_cleanly_without_raw_codes_and_detect_exact_conflicts() {
         assert!(is_rocker_gesture_code("RButton+LClick"));
         assert!(is_rocker_gesture_code("LButton+RClick"));
+        assert!(is_rocker_gesture_code("RButton+MClick"));
         assert!(!is_rocker_gesture_code("D-R"));
+        assert!(!is_rocker_gesture_code("Middle+Click"));
 
         let (pfx_rl, track_rl) = format_gesture_code_pretty("RButton+LClick");
         assert!(pfx_rl.is_empty());
@@ -22088,15 +22859,175 @@ mod control_page_tests {
         assert_eq!(track_lr, "左键+右点");
         assert!(!track_lr.contains("RClick"));
 
-        let mappings = vec![json!({
-            "enabled": true,
-            "instantExecute": false,
-            "gestureCode": "RButton+LClick",
-            "action": { "type": 0, "name": "浏览器后退", "keyStroke": "Alt+Left" }
-        })];
+        let (pfx_rm, track_rm) = format_gesture_code_pretty("RButton+MClick");
+        assert!(pfx_rm.is_empty());
+        assert_eq!(track_rm, "右键+中点");
+        assert!(!track_rm.contains("MClick"));
+
+        // set_gesture_code_prefix 对三摇杆无损保留正确按键前缀与大小写
+        assert_eq!(
+            set_gesture_code_prefix("RButton+MClick", None, None, None),
+            "RButton+MClick"
+        );
+        assert_eq!(
+            set_gesture_code_prefix("RButton+LClick", None, None, None),
+            "RButton+LClick"
+        );
+        assert_eq!(
+            set_gesture_code_prefix("LButton+RClick", None, None, None),
+            "LButton+RClick"
+        );
+
+        let mappings = vec![
+            json!({
+                "enabled": true,
+                "instantExecute": false,
+                "gestureCode": "RButton+LClick",
+                "action": { "type": 0, "name": "浏览器后退", "keyStroke": "Alt+Left" }
+            }),
+            json!({
+                "enabled": true,
+                "instantExecute": false,
+                "gestureCode": "RButton+MClick",
+                "action": { "type": 0, "name": "关闭标签页", "keyStroke": "Ctrl+W" }
+            }),
+        ];
         let (exact, prefixes) = detect_gesture_conflicts("RButton+LClick", &mappings, None, false);
         assert_eq!(exact.as_deref(), Some("浏览器后退"));
         assert!(prefixes.is_empty());
+
+        let (exact_rm, prefixes_rm) =
+            detect_gesture_conflicts("RButton+MClick", &mappings, None, false);
+        assert_eq!(exact_rm.as_deref(), Some("关闭标签页"));
+        assert!(prefixes_rm.is_empty());
+    }
+
+    #[test]
+    fn rocker_category_filter_is_disjoint_from_right_drag_and_covers_all_three_rockers() {
+        for code in ["RButton+LClick", "LButton+RClick", "RButton+MClick"] {
+            assert!(gesture_mapping_matches_category(code, "all"));
+            assert!(
+                gesture_mapping_matches_category(code, "rocker"),
+                "{code} must match rocker category"
+            );
+            assert!(
+                !gesture_mapping_matches_category(code, "right"),
+                "{code} must not overlap with right-drag category"
+            );
+            assert!(!gesture_mapping_matches_category(code, "wheel"));
+            assert!(!gesture_mapping_matches_category(code, "edge"));
+        }
+
+        // 普通右键轨迹属于 right 而非 rocker
+        assert!(gesture_mapping_matches_category("D-R", "right"));
+        assert!(!gesture_mapping_matches_category("D-R", "rocker"));
+        assert!(gesture_mapping_matches_category("Right+WheelUp", "wheel"));
+        assert!(!gesture_mapping_matches_category("Right+WheelUp", "rocker"));
+        assert!(!gesture_mapping_matches_category("Right+WheelUp", "right"));
+    }
+
+    #[test]
+    fn rocker_scenario_preset_upsert_preserves_non_rocker_mappings_and_matches_accurately() {
+        use crate::assets_icons::{t3k_icon_path, Tools3000Assets};
+        use gpui_kit::AssetSource as _;
+
+        // 校验全部 4 套场景预设图标均已内嵌于 Tools3000Assets
+        for preset in ROCKER_SCENARIO_PRESETS {
+            let path = t3k_icon_path(preset.icon);
+            assert!(
+                Tools3000Assets.load(path.as_ref()).expect("load ok").is_some(),
+                "rocker preset '{}' icon '{}' missing from Tools3000Assets",
+                preset.id,
+                preset.icon
+            );
+        }
+
+        // 原始映射包含普通右键手势、边缘手势和 1 条旧摇杆规则
+        let initial = vec![
+            json!({
+                "enabled": true,
+                "instantExecute": false,
+                "silentToast": false,
+                "gestureCode": "D-R",
+                "action": { "type": 0, "name": "关闭标签页", "keyStroke": "Ctrl+W" }
+            }),
+            json!({
+                "enabled": true,
+                "instantExecute": true,
+                "silentToast": true,
+                "gestureCode": "RButton+LClick",
+                "action": { "type": 0, "name": "旧动作", "keyStroke": "Ctrl+A" }
+            }),
+            json!({
+                "enabled": true,
+                "instantExecute": false,
+                "silentToast": false,
+                "gestureCode": "TopEdge+WheelUp",
+                "action": { "type": 2, "name": "调高音量", "builtinCmd": 22 }
+            }),
+        ];
+
+        // 1. 套用「经典导航流」：upsert 现有 RButton+LClick、新增 LButton+RClick & RButton+MClick，非摇杆条目纹丝不动
+        let nav = ROCKER_SCENARIO_PRESETS
+            .iter()
+            .find(|p| p.id == "navigation")
+            .expect("navigation preset");
+        let (after_nav, has_enabled_nav) =
+            apply_rocker_scenario_preset_to_mappings(&initial, nav);
+        assert!(has_enabled_nav);
+        assert_eq!(after_nav.len(), 5);
+        assert_eq!(after_nav[0], initial[0], "non-rocker D-R must remain intact");
+        assert_eq!(after_nav[2], initial[2], "non-rocker TopEdge+WheelUp must remain intact");
+        assert_eq!(after_nav[1]["gestureCode"], "RButton+LClick");
+        assert_eq!(after_nav[1]["action"]["keyStroke"], "Alt+Left");
+        assert_eq!(after_nav[1]["instantExecute"], true, "existing per-rule flags preserved");
+        assert_eq!(after_nav[1]["silentToast"], true);
+        assert!(matches_rocker_scenario_preset(&after_nav, nav));
+
+        // 2. 切换为「零误触单边流」：原地更新 3 个摇杆位，不重复追加，且禁用左摇杆并绑定内置全局搜索 #16
+        let right_only = ROCKER_SCENARIO_PRESETS
+            .iter()
+            .find(|p| p.id == "right_only")
+            .expect("right_only preset");
+        let (after_ro, has_enabled_ro) =
+            apply_rocker_scenario_preset_to_mappings(&after_nav, right_only);
+        assert!(has_enabled_ro);
+        assert_eq!(after_ro.len(), 5, "upsert must not duplicate existing rocker slots");
+        assert_eq!(after_ro[0], initial[0]);
+        assert_eq!(after_ro[2], initial[2]);
+        assert!(matches_rocker_scenario_preset(&after_ro, right_only));
+        assert!(!matches_rocker_scenario_preset(&after_ro, nav));
+        let left_rocker = after_ro
+            .iter()
+            .find(|m| m["gestureCode"] == "LButton+RClick")
+            .expect("left rocker entry");
+        assert_eq!(left_rocker["enabled"], false);
+        let mid_rocker = after_ro
+            .iter()
+            .find(|m| m["gestureCode"] == "RButton+MClick")
+            .expect("mid rocker entry");
+        assert_eq!(mid_rocker["action"]["type"], 2);
+        assert_eq!(mid_rocker["action"]["builtinCmd"], 16);
+
+        // 3. 停用全部摇杆：仅停用启用的摇杆规则，非摇杆规则继续保持启用
+        let (after_dis, disabled_cnt) = disable_all_rocker_mappings(&after_ro);
+        assert_eq!(disabled_cnt, 2);
+        assert_eq!(after_dis[0]["enabled"], true);
+        assert_eq!(after_dis[2]["enabled"], true);
+        for m in &after_dis {
+            let c = m["gestureCode"].as_str().unwrap_or("");
+            if is_rocker_gesture_code(c) {
+                assert_eq!(m["enabled"], false);
+            }
+        }
+
+        // 4. ensure_right_trigger_not_disabled 恢复被关的 right，同时绝不误开 left 拖拽触发
+        let trigs = json!({ "right": "disabled", "left": "default" });
+        let fixed_trigs = ensure_right_trigger_not_disabled(&trigs);
+        assert_eq!(fixed_trigs["right"], "enabled");
+        assert_eq!(fixed_trigs["left"], "default");
+        let rock_trigs = ensure_trigger_enabled_for_code(&json!({ "left": "default" }), "LButton+RClick");
+        assert_eq!(rock_trigs["left"], "default");
     }
 
     #[test]

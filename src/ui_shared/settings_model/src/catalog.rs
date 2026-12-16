@@ -520,6 +520,468 @@ pub fn group_hotkey_names<'a, T>(
     out
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// 6. 鼠标摇杆手势场景预设与单键位推荐高频动作 (SSOT)
+// ═════════════════════════════════════════════════════════════════════════════
+
+/// 全部受支持的规范摇杆手势编码（右左 / 左右 / 右中）
+pub const ROCKER_GESTURE_CODES: &[&str] = &[
+    "RButton+LClick",
+    "LButton+RClick",
+    "RButton+MClick",
+];
+
+/// 判断手势编码是否为合法的标准双键摇杆编码
+pub fn is_valid_rocker_gesture_code(code: &str) -> bool {
+    let trimmed = code.trim();
+    ROCKER_GESTURE_CODES
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(trimmed))
+}
+
+/// 摇杆预设/推荐动作模板（纯净零 UI 耦合，精确对齐 GestureAction type 0/2）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RockerActionTemplate {
+    /// 模拟快捷键（type = 0, keyStroke）
+    SendKeys(&'static str),
+    /// 内置命令（type = 2, builtinCmd — 精确对应 BUILTIN_COMMANDS 非废弃索引）
+    BuiltinCommand(usize),
+}
+
+/// 摇杆场景预设中的单条规则模板
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RockerPresetRule {
+    pub gesture_code: &'static str,
+    pub enabled: bool,
+    pub name_i18n_key: &'static str,
+    pub name_zh: &'static str,
+    pub name_en: &'static str,
+    pub desc_i18n_key: &'static str,
+    pub desc_zh: &'static str,
+    pub desc_en: &'static str,
+    pub action: RockerActionTemplate,
+}
+
+/// 摇杆经典场景一键预设
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RockerScenarioPreset {
+    pub id: &'static str,
+    pub title_i18n_key: &'static str,
+    pub title_zh: &'static str,
+    pub title_en: &'static str,
+    pub summary_i18n_key: &'static str,
+    pub summary_zh: &'static str,
+    pub summary_en: &'static str,
+    pub icon: &'static str,
+    pub rules: &'static [RockerPresetRule],
+}
+
+const ROCKER_RULES_NAVIGATION: &[RockerPresetRule] = &[
+    RockerPresetRule {
+        gesture_code: "RButton+LClick",
+        enabled: true,
+        name_i18n_key: "gesture.rocker.actionBack",
+        name_zh: "后退",
+        name_en: "Back",
+        desc_i18n_key: "gesture.rocker.actionBackDesc",
+        desc_zh: "返回上一页（Opera / Vivaldi 经典摇杆）",
+        desc_en: "Go back to previous page (classic Opera / Vivaldi rocker)",
+        action: RockerActionTemplate::SendKeys("Alt+Left"),
+    },
+    RockerPresetRule {
+        gesture_code: "LButton+RClick",
+        enabled: true,
+        name_i18n_key: "gesture.rocker.actionForward",
+        name_zh: "前进",
+        name_en: "Forward",
+        desc_i18n_key: "gesture.rocker.actionForwardDesc",
+        desc_zh: "前进至下一页",
+        desc_en: "Go forward to next page",
+        action: RockerActionTemplate::SendKeys("Alt+Right"),
+    },
+    RockerPresetRule {
+        gesture_code: "RButton+MClick",
+        enabled: true,
+        name_i18n_key: "gesture.rocker.actionCloseTab",
+        name_zh: "关闭标签页",
+        name_en: "Close Tab",
+        desc_i18n_key: "gesture.rocker.actionCloseTabDesc",
+        desc_zh: "关闭当前标签页",
+        desc_en: "Close current tab",
+        action: RockerActionTemplate::SendKeys("Ctrl+W"),
+    },
+];
+
+const ROCKER_RULES_TABS: &[RockerPresetRule] = &[
+    RockerPresetRule {
+        gesture_code: "RButton+LClick",
+        enabled: true,
+        name_i18n_key: "gesture.rocker.actionPrevTab",
+        name_zh: "上一个标签页",
+        name_en: "Previous Tab",
+        desc_i18n_key: "gesture.rocker.actionPrevTabDesc",
+        desc_zh: "切换到左侧相邻标签页（与右键滚轮零冲突）",
+        desc_en: "Switch to previous tab (zero conflict with right-wheel)",
+        action: RockerActionTemplate::SendKeys("Ctrl+Shift+Tab"),
+    },
+    RockerPresetRule {
+        gesture_code: "LButton+RClick",
+        enabled: true,
+        name_i18n_key: "gesture.rocker.actionNextTab",
+        name_zh: "下一个标签页",
+        name_en: "Next Tab",
+        desc_i18n_key: "gesture.rocker.actionNextTabDesc",
+        desc_zh: "切换到右侧相邻标签页",
+        desc_en: "Switch to next tab",
+        action: RockerActionTemplate::SendKeys("Ctrl+Tab"),
+    },
+    RockerPresetRule {
+        gesture_code: "RButton+MClick",
+        enabled: true,
+        name_i18n_key: "gesture.rocker.actionReopenTab",
+        name_zh: "恢复关闭的标签页",
+        name_en: "Reopen Closed Tab",
+        desc_i18n_key: "gesture.rocker.actionReopenTabDesc",
+        desc_zh: "重新打开刚关闭的标签页",
+        desc_en: "Reopen the most recently closed tab",
+        action: RockerActionTemplate::SendKeys("Ctrl+Shift+T"),
+    },
+];
+
+const ROCKER_RULES_EDITING: &[RockerPresetRule] = &[
+    RockerPresetRule {
+        gesture_code: "RButton+LClick",
+        enabled: true,
+        name_i18n_key: "gesture.rocker.actionUndo",
+        name_zh: "撤销",
+        name_en: "Undo",
+        desc_i18n_key: "gesture.rocker.actionUndoDesc",
+        desc_zh: "单手快速撤销上一步操作",
+        desc_en: "Quickly undo the last action with one hand",
+        action: RockerActionTemplate::SendKeys("Ctrl+Z"),
+    },
+    RockerPresetRule {
+        gesture_code: "LButton+RClick",
+        enabled: true,
+        name_i18n_key: "gesture.rocker.actionRedo",
+        name_zh: "重做",
+        name_en: "Redo",
+        desc_i18n_key: "gesture.rocker.actionRedoDesc",
+        desc_zh: "单手重做已撤销的操作",
+        desc_en: "Redo the previously undone action",
+        action: RockerActionTemplate::SendKeys("Ctrl+Y"),
+    },
+    RockerPresetRule {
+        gesture_code: "RButton+MClick",
+        enabled: true,
+        name_i18n_key: "gesture.rocker.actionPaste",
+        name_zh: "粘贴",
+        name_en: "Paste",
+        desc_i18n_key: "gesture.rocker.actionPasteDesc",
+        desc_zh: "直接粘贴剪贴板内容",
+        desc_en: "Paste clipboard content directly",
+        action: RockerActionTemplate::SendKeys("Ctrl+V"),
+    },
+];
+
+const ROCKER_RULES_RIGHT_ONLY: &[RockerPresetRule] = &[
+    RockerPresetRule {
+        gesture_code: "RButton+LClick",
+        enabled: true,
+        name_i18n_key: "gesture.rocker.actionCloseTab",
+        name_zh: "关闭标签页",
+        name_en: "Close Tab",
+        desc_i18n_key: "gesture.rocker.actionCloseTabDesc",
+        desc_zh: "关闭当前标签页",
+        desc_en: "Close current tab",
+        action: RockerActionTemplate::SendKeys("Ctrl+W"),
+    },
+    RockerPresetRule {
+        gesture_code: "RButton+MClick",
+        enabled: true,
+        name_i18n_key: "gesture.rocker.actionInstantSearch",
+        name_zh: "呼出全局搜索",
+        name_en: "Instant Search",
+        desc_i18n_key: "gesture.rocker.actionInstantSearchDesc",
+        desc_zh: "随时一键呼出 Tools3000 全局快速搜索",
+        desc_en: "Open Tools3000 Instant Search anytime",
+        action: RockerActionTemplate::BuiltinCommand(16),
+    },
+    RockerPresetRule {
+        gesture_code: "LButton+RClick",
+        enabled: false,
+        name_i18n_key: "gesture.rocker.actionForward",
+        name_zh: "前进",
+        name_en: "Forward",
+        desc_i18n_key: "gesture.rocker.actionLeftDisabledDesc",
+        desc_zh: "已停用左摇杆，彻底避免拖拽、游戏或设计误触",
+        desc_en: "Left rocker disabled to avoid accidental drag, gaming, or design triggers",
+        action: RockerActionTemplate::SendKeys("Alt+Right"),
+    },
+];
+
+/// 4 套经典鼠标摇杆场景一键预设（纯净数据层单一事实源）
+pub const ROCKER_SCENARIO_PRESETS: &[RockerScenarioPreset] = &[
+    RockerScenarioPreset {
+        id: "navigation",
+        title_i18n_key: "gesture.rocker.presetNavigationTitle",
+        title_zh: "经典导航流",
+        title_en: "Classic Navigation",
+        summary_i18n_key: "gesture.rocker.presetNavigationSummary",
+        summary_zh: "右键+左点 后退 · 左键+右点 前进 · 右键+中点 关标签",
+        summary_en: "R+L Back · L+R Forward · R+M Close Tab",
+        icon: "navigation",
+        rules: ROCKER_RULES_NAVIGATION,
+    },
+    RockerScenarioPreset {
+        id: "tabs",
+        title_i18n_key: "gesture.rocker.presetTabsTitle",
+        title_zh: "多标签切换流",
+        title_en: "Multi-Tab Flow",
+        summary_i18n_key: "gesture.rocker.presetTabsSummary",
+        summary_zh: "右键+左点 上一标签 · 左键+右点 下一标签 · 右键+中点 恢复标签",
+        summary_en: "R+L Prev Tab · L+R Next Tab · R+M Reopen Tab",
+        icon: "layers",
+        rules: ROCKER_RULES_TABS,
+    },
+    RockerScenarioPreset {
+        id: "editing",
+        title_i18n_key: "gesture.rocker.presetEditingTitle",
+        title_zh: "单手办公编辑流",
+        title_en: "One-Hand Editing",
+        summary_i18n_key: "gesture.rocker.presetEditingSummary",
+        summary_zh: "右键+左点 撤销 · 左键+右点 重做 · 右键+中点 粘贴",
+        summary_en: "R+L Undo · L+R Redo · R+M Paste",
+        icon: "pencil",
+        rules: ROCKER_RULES_EDITING,
+    },
+    RockerScenarioPreset {
+        id: "right_only",
+        title_i18n_key: "gesture.rocker.presetRightOnlyTitle",
+        title_zh: "零误触单边流",
+        title_en: "Right-Only Safe",
+        summary_i18n_key: "gesture.rocker.presetRightOnlySummary",
+        summary_zh: "右键+左点 关标签 · 右键+中点 全局搜索 · 关闭左摇杆",
+        summary_en: "R+L Close Tab · R+M Instant Search · Left Rocker Off",
+        icon: "shield-check",
+        rules: ROCKER_RULES_RIGHT_ONLY,
+    },
+];
+
+/// 单摇杆键位的推荐高频动作条目（用于新建/编辑手势弹窗一键快填）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RockerQuickActionSpec {
+    pub id: &'static str,
+    pub label_i18n_key: &'static str,
+    pub label_zh: &'static str,
+    pub label_en: &'static str,
+    pub desc_i18n_key: &'static str,
+    pub desc_zh: &'static str,
+    pub desc_en: &'static str,
+    pub action: RockerActionTemplate,
+}
+
+/// 按摇杆手势编码分组的推荐高频动作集合
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RockerQuickActionGroup {
+    pub gesture_code: &'static str,
+    pub actions: &'static [RockerQuickActionSpec],
+}
+
+const ROCKER_QUICK_RL: &[RockerQuickActionSpec] = &[
+    RockerQuickActionSpec {
+        id: "rl_back",
+        label_i18n_key: "gesture.rocker.actionBack",
+        label_zh: "后退",
+        label_en: "Back",
+        desc_i18n_key: "gesture.rocker.actionBackDesc",
+        desc_zh: "返回上一页（Opera / Vivaldi 经典摇杆）",
+        desc_en: "Go back to previous page (classic Opera / Vivaldi rocker)",
+        action: RockerActionTemplate::SendKeys("Alt+Left"),
+    },
+    RockerQuickActionSpec {
+        id: "rl_prev_tab",
+        label_i18n_key: "gesture.rocker.actionPrevTab",
+        label_zh: "上一个标签页",
+        label_en: "Previous Tab",
+        desc_i18n_key: "gesture.rocker.actionPrevTabDesc",
+        desc_zh: "切换到左侧相邻标签页（与右键滚轮零冲突）",
+        desc_en: "Switch to previous tab (zero conflict with right-wheel)",
+        action: RockerActionTemplate::SendKeys("Ctrl+Shift+Tab"),
+    },
+    RockerQuickActionSpec {
+        id: "rl_undo",
+        label_i18n_key: "gesture.rocker.actionUndo",
+        label_zh: "撤销",
+        label_en: "Undo",
+        desc_i18n_key: "gesture.rocker.actionUndoDesc",
+        desc_zh: "单手快速撤销上一步操作",
+        desc_en: "Quickly undo the last action with one hand",
+        action: RockerActionTemplate::SendKeys("Ctrl+Z"),
+    },
+    RockerQuickActionSpec {
+        id: "rl_close_tab",
+        label_i18n_key: "gesture.rocker.actionCloseTab",
+        label_zh: "关闭标签页",
+        label_en: "Close Tab",
+        desc_i18n_key: "gesture.rocker.actionCloseTabDesc",
+        desc_zh: "关闭当前标签页",
+        desc_en: "Close current tab",
+        action: RockerActionTemplate::SendKeys("Ctrl+W"),
+    },
+    RockerQuickActionSpec {
+        id: "rl_paste",
+        label_i18n_key: "gesture.rocker.actionPaste",
+        label_zh: "粘贴",
+        label_en: "Paste",
+        desc_i18n_key: "gesture.rocker.actionPasteDesc",
+        desc_zh: "直接粘贴剪贴板内容",
+        desc_en: "Paste clipboard content directly",
+        action: RockerActionTemplate::SendKeys("Ctrl+V"),
+    },
+];
+
+const ROCKER_QUICK_LR: &[RockerQuickActionSpec] = &[
+    RockerQuickActionSpec {
+        id: "lr_forward",
+        label_i18n_key: "gesture.rocker.actionForward",
+        label_zh: "前进",
+        label_en: "Forward",
+        desc_i18n_key: "gesture.rocker.actionForwardDesc",
+        desc_zh: "前进至下一页",
+        desc_en: "Go forward to next page",
+        action: RockerActionTemplate::SendKeys("Alt+Right"),
+    },
+    RockerQuickActionSpec {
+        id: "lr_next_tab",
+        label_i18n_key: "gesture.rocker.actionNextTab",
+        label_zh: "下一个标签页",
+        label_en: "Next Tab",
+        desc_i18n_key: "gesture.rocker.actionNextTabDesc",
+        desc_zh: "切换到右侧相邻标签页",
+        desc_en: "Switch to next tab",
+        action: RockerActionTemplate::SendKeys("Ctrl+Tab"),
+    },
+    RockerQuickActionSpec {
+        id: "lr_redo",
+        label_i18n_key: "gesture.rocker.actionRedo",
+        label_zh: "重做",
+        label_en: "Redo",
+        desc_i18n_key: "gesture.rocker.actionRedoDesc",
+        desc_zh: "单手重做已撤销的操作",
+        desc_en: "Redo the previously undone action",
+        action: RockerActionTemplate::SendKeys("Ctrl+Y"),
+    },
+    RockerQuickActionSpec {
+        id: "lr_new_tab",
+        label_i18n_key: "gesture.rocker.actionNewTab",
+        label_zh: "新建标签页",
+        label_en: "New Tab",
+        desc_i18n_key: "gesture.rocker.actionNewTabDesc",
+        desc_zh: "新建一个空白标签页",
+        desc_en: "Open a new blank tab",
+        action: RockerActionTemplate::SendKeys("Ctrl+T"),
+    },
+    RockerQuickActionSpec {
+        id: "lr_copy",
+        label_i18n_key: "gesture.rocker.actionCopy",
+        label_zh: "复制",
+        label_en: "Copy",
+        desc_i18n_key: "gesture.rocker.actionCopyDesc",
+        desc_zh: "复制当前选中内容",
+        desc_en: "Copy current selection",
+        action: RockerActionTemplate::SendKeys("Ctrl+C"),
+    },
+];
+
+const ROCKER_QUICK_RM: &[RockerQuickActionSpec] = &[
+    RockerQuickActionSpec {
+        id: "rm_close_tab",
+        label_i18n_key: "gesture.rocker.actionCloseTab",
+        label_zh: "关闭标签页",
+        label_en: "Close Tab",
+        desc_i18n_key: "gesture.rocker.actionCloseTabDesc",
+        desc_zh: "关闭当前标签页",
+        desc_en: "Close current tab",
+        action: RockerActionTemplate::SendKeys("Ctrl+W"),
+    },
+    RockerQuickActionSpec {
+        id: "rm_reopen_tab",
+        label_i18n_key: "gesture.rocker.actionReopenTab",
+        label_zh: "恢复关闭的标签页",
+        label_en: "Reopen Closed Tab",
+        desc_i18n_key: "gesture.rocker.actionReopenTabDesc",
+        desc_zh: "重新打开刚关闭的标签页",
+        desc_en: "Reopen the most recently closed tab",
+        action: RockerActionTemplate::SendKeys("Ctrl+Shift+T"),
+    },
+    RockerQuickActionSpec {
+        id: "rm_topmost",
+        label_i18n_key: "gesture.rocker.actionToggleTopmost",
+        label_zh: "切换窗口置顶",
+        label_en: "Toggle Always on Top",
+        desc_i18n_key: "gesture.rocker.actionToggleTopmostDesc",
+        desc_zh: "将当前窗口固定在最前端或取消置顶",
+        desc_en: "Pin or unpin the active window on top",
+        action: RockerActionTemplate::BuiltinCommand(13),
+    },
+    RockerQuickActionSpec {
+        id: "rm_search",
+        label_i18n_key: "gesture.rocker.actionInstantSearch",
+        label_zh: "呼出全局搜索",
+        label_en: "Instant Search",
+        desc_i18n_key: "gesture.rocker.actionInstantSearchDesc",
+        desc_zh: "随时一键呼出 Tools3000 全局快速搜索",
+        desc_en: "Open Tools3000 Instant Search anytime",
+        action: RockerActionTemplate::BuiltinCommand(16),
+    },
+    RockerQuickActionSpec {
+        id: "rm_mute",
+        label_i18n_key: "gesture.rocker.actionVolumeMute",
+        label_zh: "系统静音切换",
+        label_en: "Volume Mute",
+        desc_i18n_key: "gesture.rocker.actionVolumeMuteDesc",
+        desc_zh: "一键静音或恢复系统音量",
+        desc_en: "Mute or unmute system volume",
+        action: RockerActionTemplate::BuiltinCommand(24),
+    },
+];
+
+/// 按摇杆编码分组的单键位高频推荐动作 SSOT
+pub const ROCKER_QUICK_ACTIONS: &[RockerQuickActionGroup] = &[
+    RockerQuickActionGroup {
+        gesture_code: "RButton+LClick",
+        actions: ROCKER_QUICK_RL,
+    },
+    RockerQuickActionGroup {
+        gesture_code: "LButton+RClick",
+        actions: ROCKER_QUICK_LR,
+    },
+    RockerQuickActionGroup {
+        gesture_code: "RButton+MClick",
+        actions: ROCKER_QUICK_RM,
+    },
+];
+
+/// 根据当前手势编码（忽略大小写及前缀差异）查询对应的推荐高频动作列表
+pub fn rocker_quick_actions_for(code: &str) -> &'static [RockerQuickActionSpec] {
+    let upper = code.trim().to_ascii_uppercase();
+    let canonical = if upper.ends_with("LCLICK") {
+        "RButton+LClick"
+    } else if upper.ends_with("RCLICK") {
+        "LButton+RClick"
+    } else if upper.ends_with("MCLICK") {
+        "RButton+MClick"
+    } else {
+        return &[];
+    };
+    ROCKER_QUICK_ACTIONS
+        .iter()
+        .find(|g| g.gesture_code == canonical)
+        .map(|g| g.actions)
+        .unwrap_or(&[])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,6 +1080,153 @@ mod tests {
                 !REAL_TEXT_EXPANDER_MACROS.iter().any(|m| m.token == fake),
                 "fake macro {fake} must not exist"
             );
+        }
+    }
+
+    #[test]
+    fn rocker_scenario_presets_and_quick_actions_are_valid_and_unique() {
+        // 1. 核验核心摇杆常用内置命令索引全部在范围内且非废弃
+        for &idx in &[1usize, 12, 13, 16, 24, 31, 37, 52] {
+            let cmd = BUILTIN_COMMANDS
+                .get(idx)
+                .unwrap_or_else(|| panic!("builtin cmd #{idx} out of range"));
+            assert!(!cmd.deprecated, "builtin cmd #{idx} must not be deprecated");
+        }
+
+        // 2. 校验 4 套经典摇杆场景预设：ID 唯一、gesture_code 合法且同方案不重复、动作模板全部有效
+        assert_eq!(ROCKER_SCENARIO_PRESETS.len(), 4);
+        let mut preset_ids = std::collections::HashSet::new();
+        for preset in ROCKER_SCENARIO_PRESETS {
+            assert!(!preset.id.is_empty());
+            assert!(
+                preset_ids.insert(preset.id),
+                "duplicate rocker scenario preset id: {}",
+                preset.id
+            );
+            assert!(!preset.rules.is_empty());
+            let mut rule_codes = std::collections::HashSet::new();
+            for rule in preset.rules {
+                assert!(
+                    is_valid_rocker_gesture_code(rule.gesture_code),
+                    "invalid rocker gesture_code '{}' in preset '{}'",
+                    rule.gesture_code,
+                    preset.id
+                );
+                assert!(
+                    rule_codes.insert(rule.gesture_code.to_ascii_uppercase()),
+                    "duplicate gesture_code '{}' inside preset '{}'",
+                    rule.gesture_code,
+                    preset.id
+                );
+                match rule.action {
+                    RockerActionTemplate::SendKeys(ks) => {
+                        assert!(!ks.trim().is_empty(), "empty SendKeys in preset '{}'", preset.id);
+                    }
+                    RockerActionTemplate::BuiltinCommand(idx) => {
+                        let cmd = BUILTIN_COMMANDS.get(idx).unwrap_or_else(|| {
+                            panic!("builtin cmd #{idx} out of range in preset '{}'", preset.id)
+                        });
+                        assert!(
+                            !cmd.deprecated,
+                            "deprecated builtin cmd #{idx} in preset '{}'",
+                            preset.id
+                        );
+                    }
+                }
+            }
+        }
+
+        // 3. 校验 3 组单键位高频推荐动作：分组代码唯一、动作 ID 全局唯一、动作模板合法
+        assert_eq!(ROCKER_QUICK_ACTIONS.len(), 3);
+        let mut group_codes = std::collections::HashSet::new();
+        let mut quick_ids = std::collections::HashSet::new();
+        for group in ROCKER_QUICK_ACTIONS {
+            assert!(
+                is_valid_rocker_gesture_code(group.gesture_code),
+                "invalid rocker quick action group code '{}'",
+                group.gesture_code
+            );
+            assert!(
+                group_codes.insert(group.gesture_code.to_ascii_uppercase()),
+                "duplicate rocker quick action group '{}'",
+                group.gesture_code
+            );
+            assert_eq!(group.actions.len(), 5);
+            for item in group.actions {
+                assert!(
+                    quick_ids.insert(item.id),
+                    "duplicate rocker quick action id '{}'",
+                    item.id
+                );
+                match item.action {
+                    RockerActionTemplate::SendKeys(ks) => assert!(!ks.trim().is_empty()),
+                    RockerActionTemplate::BuiltinCommand(idx) => {
+                        let cmd = BUILTIN_COMMANDS
+                            .get(idx)
+                            .unwrap_or_else(|| panic!("builtin cmd #{idx} out of range"));
+                        assert!(!cmd.deprecated, "deprecated builtin cmd #{idx}");
+                    }
+                }
+            }
+        }
+
+        assert_eq!(rocker_quick_actions_for("RButton+LClick").len(), 5);
+        assert_eq!(rocker_quick_actions_for("lbutton+rclick").len(), 5);
+        assert_eq!(rocker_quick_actions_for("RButton+MClick").len(), 5);
+        assert!(rocker_quick_actions_for("D-R").is_empty());
+
+        // 4. 校验全部摇杆预设与推荐动作声明的 i18n key 在全 16 语种词典均非空存在
+        const ALL_LOCALES: &[&str] = &[
+            "zh", "zh-TW", "en", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "it", "pl", "tr",
+            "vi", "id", "ar",
+        ];
+        for preset in ROCKER_SCENARIO_PRESETS {
+            for &loc in ALL_LOCALES {
+                assert!(
+                    !crate::i18n::lookup_builtin(loc, preset.title_i18n_key).is_empty(),
+                    "missing i18n '{}' for locale '{}'",
+                    preset.title_i18n_key,
+                    loc
+                );
+                assert!(
+                    !crate::i18n::lookup_builtin(loc, preset.summary_i18n_key).is_empty(),
+                    "missing i18n '{}' for locale '{}'",
+                    preset.summary_i18n_key,
+                    loc
+                );
+                for rule in preset.rules {
+                    assert!(
+                        !crate::i18n::lookup_builtin(loc, rule.name_i18n_key).is_empty(),
+                        "missing i18n '{}' for locale '{}'",
+                        rule.name_i18n_key,
+                        loc
+                    );
+                    assert!(
+                        !crate::i18n::lookup_builtin(loc, rule.desc_i18n_key).is_empty(),
+                        "missing i18n '{}' for locale '{}'",
+                        rule.desc_i18n_key,
+                        loc
+                    );
+                }
+            }
+        }
+        for group in ROCKER_QUICK_ACTIONS {
+            for item in group.actions {
+                for &loc in ALL_LOCALES {
+                    assert!(
+                        !crate::i18n::lookup_builtin(loc, item.label_i18n_key).is_empty(),
+                        "missing i18n '{}' for locale '{}'",
+                        item.label_i18n_key,
+                        loc
+                    );
+                    assert!(
+                        !crate::i18n::lookup_builtin(loc, item.desc_i18n_key).is_empty(),
+                        "missing i18n '{}' for locale '{}'",
+                        item.desc_i18n_key,
+                        loc
+                    );
+                }
+            }
         }
     }
 }

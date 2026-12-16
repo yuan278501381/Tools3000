@@ -221,9 +221,11 @@ GestureProfile GestureProfile::createDefaultGlobal() {
     const bool zh = tools3000::core::isUiLanguageChinese();
 
     auto addKeys = [&](const std::string& code, const std::string& name,
-                       const std::string& keys, const std::string& desc = "") {
+                       const std::string& keys, const std::string& desc = "",
+                       bool enabled = true) {
         GestureMapping mapping;
         mapping.gestureCode = code;
+        mapping.enabled = enabled;
         mapping.action.type = ActionType::SendKeys;
         mapping.action.name = name;
         mapping.action.description = desc;
@@ -276,6 +278,22 @@ GestureProfile GestureProfile::createDefaultGlobal() {
     addBuiltin("RightEdge+WheelUp",   tools3000::core::trUtf8CstrFor(zh, "调高当前应用音量", "Active App Volume Up"),   BuiltinCommand::AppVolumeUp,   tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向上滚动滚轮，独立调高当前应用音量", "Scroll up at the right screen edge to raise active app volume"), false);
     addBuiltin("RightEdge+WheelDown", tools3000::core::trUtf8CstrFor(zh, "调低当前应用音量", "Active App Volume Down"), BuiltinCommand::AppVolumeDown, tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向下滚动滚轮，独立调低当前应用音量", "Scroll down at the right screen edge to lower active app volume"), false);
     addBuiltin("RightEdge+L",         tools3000::core::trUtf8CstrFor(zh, "静音当前应用", "Mute Active App"),            BuiltinCommand::AppVolumeMute, tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向左滑动，一键静音或恢复当前应用音量", "Swipe left from the right screen edge to mute or unmute the active app"), false);
+    // 黄金双键摇杆手势预置（后退 / 前进 / 关闭标签页）：默认关闭零误触，在规则表一键拨开即自动激活摇杆总开关
+    addKeys("RButton+LClick",
+            tools3000::core::trUtf8CstrFor(zh, "后退", "Back"),
+            "Alt+Left",
+            tools3000::core::trUtf8CstrFor(zh, "按住右键不松轻点左键快速后退（支持连点）", "Hold Right button and tap Left click to go back (supports repeated taps)"),
+            false);
+    addKeys("LButton+RClick",
+            tools3000::core::trUtf8CstrFor(zh, "前进", "Forward"),
+            "Alt+Right",
+            tools3000::core::trUtf8CstrFor(zh, "按住左键不拖动轻点右键快速前进", "Hold Left button without dragging and tap Right click to go forward"),
+            false);
+    addKeys("RButton+MClick",
+            tools3000::core::trUtf8CstrFor(zh, "关闭标签页", "Close Tab"),
+            "Ctrl+W",
+            tools3000::core::trUtf8CstrFor(zh, "按住右键不松轻点中键快速关闭当前标签页或文档", "Hold Right button and tap Middle click to close the active tab or document"),
+            false);
 
     LOG_INFO("创建默认全局手势配置集, 手势数量={}", profile.getMappings().size());
     return profile;
@@ -310,9 +328,11 @@ GestureProfile GestureProfile::createDesktopProfile() {
     const bool zh = tools3000::core::isUiLanguageChinese();
 
     auto addKeys = [&](const std::string& code, const std::string& name,
-                       const std::string& keys, const std::string& desc = "") {
+                       const std::string& keys, const std::string& desc = "",
+                       bool enabled = true) {
         GestureMapping mapping;
         mapping.gestureCode = code;
+        mapping.enabled = enabled;
         mapping.action.type = ActionType::SendKeys;
         mapping.action.name = name;
         mapping.action.description = desc;

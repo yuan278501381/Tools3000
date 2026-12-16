@@ -186,7 +186,7 @@ public:
     void setShapeMatchThreshold(int percent);
     int shapeMatchThreshold() const { return m_shapeMatchThreshold.load(); }
 
-    /// 双键摇杆手势开关 (RButton+LClick / LButton+RClick；默认 false，新增或启用摇杆规则时自动激活，手动关闭后尊重用户选择)
+    /// 双键摇杆手势开关 (RButton+LClick / LButton+RClick / RButton+MClick；默认 false，新增或启用摇杆规则时自动激活，手动关闭后尊重用户选择)
     void setEnableRockerGestures(bool enable);
     bool enableRockerGestures() const { return m_enableRockerGestures.load(std::memory_order_acquire); }
 
@@ -391,6 +391,11 @@ private:
     /// 处理按住触发键期间的滚轮手势 (RButton + WheelUp/Down)
     bool handleWheelGesture(const MouseEvent& event);
 
+    /// 处理按住右键追踪期间的摇杆副键按下 (RButton+LClick / RButton+MClick，调用方须持 m_mutex)
+    bool handleRightHoldRockerDownLocked(const MouseEvent& event,
+                                         const char* rockerCode,
+                                         bool& swallowUpFlag);
+
     /// 执行匹配到的手势动作
     void executeActionInternal(
         const GestureAction& action,
@@ -485,7 +490,7 @@ private:
     std::vector<CompiledShapeTemplate> m_compiledBareShapes;
     bool m_profileResolvedLocally = false;
     bool m_wheelExecutedDuringTracking = false;    // 按住触发键期间是否执行过滚轮手势
-    bool m_rockerExecutedDuringTracking = false;   // 按住右键期间是否执行过 RButton+LClick 摇杆手势
+    bool m_rockerExecutedDuringTracking = false;   // 按住右键期间是否执行过 RButton+LClick / RButton+MClick 摇杆手势
     bool m_instantExecutedDuringTracking = false;  // 按住触发键划动期间是否已触发 instantExecute
     bool m_leftHoldActive = false;                 // 摇杆用：左键按住状态
     bool m_leftHoldMovedTooFar = false;            // 摇杆用：左键按住期间位移已 >= 6px（防误伤拖拽与框选）
@@ -494,6 +499,7 @@ private:
     HWND m_leftHoldPrevFg = nullptr;               // 摇杆用：左键按下前台窗
     bool m_leftRockerSwallowRightUp = false;       // 摇杆用：LButton+RClick 消费右键后抑制配对右键抬起
     bool m_rightRockerSwallowLeftUp = false;       // 摇杆用：RButton+LClick 消费左键后抑制配对左键抬起
+    bool m_rightRockerSwallowMiddleUp = false;     // 摇杆用：RButton+MClick 消费中键后抑制配对中键抬起
     bool m_pauseCanceledDuringTracking = false;    // 本次追踪是否已因划动中途停顿超时自动取消
     bool m_speechlessShownDuringTracking = false;  // 本次追踪是否已触发 10 秒乱画红底三白点无语彩蛋
     POINT m_pauseAnchorPt{0, 0};                   // 停顿检测抗抖锚点坐标 (位移平方 >= 36px^2 时刷新)

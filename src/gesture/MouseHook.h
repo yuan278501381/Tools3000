@@ -347,11 +347,13 @@ public:
         return m_ignoreNext.exchange(false, std::memory_order_acq_rel);
     }
 
-    /// 双键摇杆手势 (RButton+LClick / LButton+RClick) 无锁原子配置同步
-    void setRockerConfig(bool enabled, bool rightLeftBound, bool leftRightBound, int dragThresholdPx = 24) noexcept {
+    /// 双键摇杆手势 (RButton+LClick / LButton+RClick / RButton+MClick) 无锁原子配置同步
+    void setRockerConfig(bool enabled, bool rightLeftBound, bool leftRightBound,
+                         int dragThresholdPx = 24, bool rightMiddleBound = false) noexcept {
         m_rockerDragThresholdPx.store(dragThresholdPx > 0 ? dragThresholdPx : 24, std::memory_order_relaxed);
         m_rockerRightLeftBound.store(rightLeftBound, std::memory_order_release);
         m_rockerLeftRightBound.store(leftRightBound, std::memory_order_release);
+        m_rockerRightMiddleBound.store(rightMiddleBound, std::memory_order_release);
         m_rockerEnabled.store(enabled, std::memory_order_release);
         if (!enabled) {
             m_leftHoldActive.store(false, std::memory_order_release);
@@ -364,6 +366,7 @@ public:
     bool isRockerEnabled() const noexcept { return m_rockerEnabled.load(std::memory_order_acquire); }
     bool isRockerRightLeftBound() const noexcept { return m_rockerRightLeftBound.load(std::memory_order_acquire); }
     bool isRockerLeftRightBound() const noexcept { return m_rockerLeftRightBound.load(std::memory_order_acquire); }
+    bool isRockerRightMiddleBound() const noexcept { return m_rockerRightMiddleBound.load(std::memory_order_acquire); }
 
     /// 屏幕录制模式同步（录制态屏蔽 bypassModifier / ignoreNext 干扰，并开放双键摇杆实时录制）
     void setScreenRecordActive(bool active) noexcept {
@@ -379,6 +382,7 @@ public:
     void resetRockerStateForTesting() noexcept {
         m_rockerSwallowLeftUp.store(false, std::memory_order_release);
         m_rockerSwallowRightUp.store(false, std::memory_order_release);
+        m_rockerSwallowMiddleUp.store(false, std::memory_order_release);
         m_leftHoldActive.store(false, std::memory_order_release);
         m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
         m_rightMovedBeyondStroke.store(false, std::memory_order_release);
@@ -432,9 +436,11 @@ private:
     std::atomic<bool> m_rockerEnabled{false};
     std::atomic<bool> m_rockerRightLeftBound{false};
     std::atomic<bool> m_rockerLeftRightBound{false};
+    std::atomic<bool> m_rockerRightMiddleBound{false};
     std::atomic<int> m_rockerDragThresholdPx{24};
     std::atomic<bool> m_rockerSwallowLeftUp{false};
     std::atomic<bool> m_rockerSwallowRightUp{false};
+    std::atomic<bool> m_rockerSwallowMiddleUp{false};
     std::atomic<bool> m_leftHoldActive{false};
     std::atomic<bool> m_leftHoldMovedBeyondLimit{false};
     std::atomic<int32_t> m_leftHoldStartX{0};

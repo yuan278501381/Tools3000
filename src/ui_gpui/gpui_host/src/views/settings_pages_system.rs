@@ -53,7 +53,8 @@ use crate::theme_bridge::{
 use tools3000_win32_shell::probe_backdrop_capabilities;
 use crate::ui_primitives::{
     app_icon_badge, closing_motto_banner, elevated_card, flat_divider, get_cached_process_icon,
-    gradient_hero_card, hotkey_recorder_slot, inset_nav_row, kbd_cap, kbd_combo,
+    gradient_hero_card, hotkey_exclusion_trigger, hotkey_recorder_slot, inset_nav_row, kbd_cap,
+    kbd_combo, HOTKEY_EXCLUSION_RAIL_WIDTH_PX,
     material_preview_swatch, notice_banner, section_heading, segmented_item, segmented_track,
     status_pill, t3k_btn_icon, tools3000_brand_logo_framed, truncated_text_with_tooltip,
     TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
@@ -5109,20 +5110,23 @@ impl SettingsAppView {
                                 let clr_name = raw_name.clone();
                                 let excl_name = raw_name.clone();
                                 let is_recording = self.recording_hotkey.as_deref() == Some(raw_name.as_str());
-                                let excl_count = self
+                                let excl_apps: Vec<String> = self
                                     .per_hotkey_exclusions
                                     .get(&raw_name)
-                                    .map(Vec::len)
-                                    .unwrap_or(0);
+                                    .cloned()
+                                    .unwrap_or_default();
                                 let supports_excl = hotkey_supports_app_exclusion(&raw_name);
+                                let row_group = SharedString::from(format!("hk-row-{raw_name}"));
 
                                 h_dir()
+                                    .group(row_group.clone())
                                     .w_full()
                                     .min_w_0()
                                     .min_h(px(52.0))
                                     .px(px(16.0))
                                     .py(px(8.0))
                                     .when(i > 0, |r| r.border_t_1().border_color(pal.divider))
+                                    .hover(move |s| s.bg(pal.wash))
                                     .items_center()
                                     .justify_between()
                                     .flex_wrap()
@@ -5179,26 +5183,6 @@ impl SettingsAppView {
                                             .gap(px(6.0))
                                             .items_center()
                                             .flex_wrap()
-                                            .when(supports_excl, |r| {
-                                                let lbl = if excl_count > 0 {
-                                                    i18n::tr_zh_fmt_str("避让应用 ({{excl_count}})", &[("excl_count", &format!("{}", excl_count))])
-                                                } else {
-                                                    i18n::tr_zh_str("避让应用")
-                                                };
-                                                r.child(
-                                                    std_button(
-                                                        SharedString::from(format!("hk-excl-{raw_name}")),
-                                                        lbl,
-                                                        BTN_H_COMPACT,
-                                                    )
-                                                    .outline()
-                                                    .flex_shrink_0()
-                                                    .icon(t3k_btn_icon("shield"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.open_hotkey_exclusion_modal(excl_name.clone(), cx);
-                                                    })),
-                                                )
-                                            })
                                             .child(
                                                 div()
                                                     .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
@@ -5231,6 +5215,27 @@ impl SettingsAppView {
                                                             kbd_combo(&row.shortcut, pal).into_any_element()
                                                         }),
                                                     ),
+                                            )
+                                            // 右对齐固定宽度「避让应用」操作轨（方案 B：空态仅整行悬停浮现，已配置常驻柔和微胶囊）
+                                            .child(
+                                                h_dir()
+                                                    .w(px(HOTKEY_EXCLUSION_RAIL_WIDTH_PX))
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .when(supports_excl, |slot| {
+                                                        slot.child(
+                                                            hotkey_exclusion_trigger(
+                                                                SharedString::from(format!("hk-excl-{raw_name}")),
+                                                                row_group.clone(),
+                                                                &excl_apps,
+                                                                pal,
+                                                            )
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.open_hotkey_exclusion_modal(excl_name.clone(), cx);
+                                                            })),
+                                                        )
+                                                    }),
                                             )
                                             .child(if !row.shortcut.is_empty() {
                                                 sys_flat_trash_button(

@@ -44,13 +44,23 @@ pub enum GestureTriggerBtn {
     X2,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RockerVisualKind {
+    /// 按住右键点左键 (`RButton+LClick`)
+    RightLeft,
+    /// 按住左键点右键 (`LButton+RClick`)
+    LeftRight,
+    /// 按住右键点中键 (`RButton+MClick`)
+    RightMiddle,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum GestureVisualKind {
     Stroke(Vec<(f32, f32)>),
     Wheel { up: bool },
     Click,
-    /// 双键摇杆手势：`hold_right == true` 为按住右键点左键 (`RButton+LClick`)，否则为按住左键点右键 (`LButton+RClick`)
-    Rocker { hold_right: bool },
+    /// 双键摇杆手势：向右摇杆 (`RButton+LClick`) / 向左摇杆 (`LButton+RClick`) / 右中摇杆 (`RButton+MClick`)
+    Rocker(RockerVisualKind),
     Empty,
 }
 
@@ -286,8 +296,9 @@ pub fn parse_gesture_visual_spec(raw_code: &str) -> GestureVisualSpec {
         "WHEELUP" => GestureVisualKind::Wheel { up: true },
         "WHEELDOWN" => GestureVisualKind::Wheel { up: false },
         "CLICK" => GestureVisualKind::Click,
-        "LCLICK" => GestureVisualKind::Rocker { hold_right: true },
-        "RCLICK" => GestureVisualKind::Rocker { hold_right: false },
+        "LCLICK" => GestureVisualKind::Rocker(RockerVisualKind::RightLeft),
+        "RCLICK" => GestureVisualKind::Rocker(RockerVisualKind::LeftRight),
+        "MCLICK" => GestureVisualKind::Rocker(RockerVisualKind::RightMiddle),
         _ => {
             let mut dirs: Vec<(f32, f32)> = Vec::new();
             for seg in bare_upper.split('-').filter(|s| !s.is_empty()) {
@@ -1137,16 +1148,17 @@ fn paint_gesture_canvas_frame(
                         paint_circle_fill(window, cx_p, cy_p, 2.3 * scale, primary);
                     }
                 }
-                GestureVisualKind::Rocker { hold_right } => {
+                GestureVisualKind::Rocker(rk) => {
                     let scale = if is_large { 1.85 } else { 1.0 };
                     let mw = 14.8 * scale;
                     let mh = 22.8 * scale;
                     let ox = x0 + w * 0.34 - mw * 0.5;
                     let oy = y0 + (h - mh) * 0.5;
-                    let hold_btn = if *hold_right {
-                        GestureTriggerBtn::Right
-                    } else {
-                        GestureTriggerBtn::Left
+                    let hold_btn = match rk {
+                        RockerVisualKind::RightLeft | RockerVisualKind::RightMiddle => {
+                            GestureTriggerBtn::Right
+                        }
+                        RockerVisualKind::LeftRight => GestureTriggerBtn::Left,
                     };
                     paint_sleek_mouse_glyph(
                         window,
@@ -1160,67 +1172,169 @@ fn paint_gesture_canvas_frame(
                         pal,
                     );
 
-                    // 在被轻点的另一侧按键上方叠加精致点击锚点与脉冲涟漪环
-                    let tap_x = if *hold_right {
-                        ox + mw * 0.25
-                    } else {
-                        ox + mw * 0.75
+                    let hold_x = match rk {
+                        RockerVisualKind::RightLeft | RockerVisualKind::RightMiddle => {
+                            ox + mw * 0.75
+                        }
+                        RockerVisualKind::LeftRight => ox + mw * 0.25,
                     };
-                    let tap_y = oy + mh * 0.26;
-                    let hold_x = if *hold_right {
-                        ox + mw * 0.75
-                    } else {
-                        ox + mw * 0.25
-                    };
-                    if !animate {
-                        paint_ring_smooth(
-                            window,
-                            tap_x,
-                            tap_y,
-                            3.6 * scale,
-                            (1.25 * scale).clamp(1.1, 2.0),
-                            with_alpha(primary, 0.78),
-                        );
-                        paint_circle_fill(window, tap_x, tap_y, 1.55 * scale, primary);
-                    } else {
-                        let p = delta % 1.0;
-                        let r = (1.8 + ease_out_cubic(p) * 4.8) * scale;
-                        let a = (p * std::f32::consts::PI).sin() * 0.86;
-                        paint_ring_smooth(
-                            window,
-                            tap_x,
-                            tap_y,
-                            r,
-                            (1.25 * scale).clamp(1.1, 2.0),
-                            with_alpha(primary, a),
-                        );
-                        paint_circle_fill(window, tap_x, tap_y, 1.75 * scale, primary);
+
+                    match rk {
+                        RockerVisualKind::RightLeft | RockerVisualKind::LeftRight => {
+                            let hold_right = matches!(rk, RockerVisualKind::RightLeft);
+                            // 在被轻点的另一侧按键上方叠加精致点击锚点与脉冲涟漪环
+                            let tap_x = if hold_right {
+                                ox + mw * 0.25
+                            } else {
+                                ox + mw * 0.75
+                            };
+                            let tap_y = oy + mh * 0.26;
+                            if !animate {
+                                paint_ring_smooth(
+                                    window,
+                                    tap_x,
+                                    tap_y,
+                                    3.6 * scale,
+                                    (1.25 * scale).clamp(1.1, 2.0),
+                                    with_alpha(primary, 0.78),
+                                );
+                                paint_circle_fill(window, tap_x, tap_y, 1.55 * scale, primary);
+                            } else {
+                                let p = delta % 1.0;
+                                let r = (1.8 + ease_out_cubic(p) * 4.8) * scale;
+                                let a = (p * std::f32::consts::PI).sin() * 0.86;
+                                paint_ring_smooth(
+                                    window,
+                                    tap_x,
+                                    tap_y,
+                                    r,
+                                    (1.25 * scale).clamp(1.1, 2.0),
+                                    with_alpha(primary, a),
+                                );
+                                paint_circle_fill(window, tap_x, tap_y, 1.75 * scale, primary);
+                            }
+
+                            // 右侧精致双向摇杆指向弧（清晰区分 R+L 与 L+R）
+                            let ax = x0 + w * 0.73;
+                            let ay = y0 + h * 0.5;
+                            let dir_sign = if hold_right { -1.0f32 } else { 1.0f32 };
+                            let span = 6.2 * scale;
+                            let start_x = ax - dir_sign * span * 0.55;
+                            let end_x = ax + dir_sign * span * 0.55;
+                            let sw = (1.85 * scale).clamp(1.6, 2.6);
+                            let mut arc_pb = stroke_round(sw);
+                            arc_pb.move_to(point(px(start_x), px(ay + 2.2 * scale)));
+                            arc_pb.line_to(point(px(ax), px(ay - 2.6 * scale)));
+                            arc_pb.line_to(point(px(end_x), px(ay + 1.2 * scale)));
+                            if let Ok(path) = arc_pb.build() {
+                                window.paint_path(path, with_alpha(primary, 0.88));
+                            }
+                            paint_directional_arrowhead(
+                                window,
+                                end_x,
+                                ay + 1.2 * scale,
+                                (dir_sign * 0.82, 0.57),
+                                3.6 * scale,
+                                sw,
+                                with_alpha(primary, 0.96),
+                            );
+                        }
+                        RockerVisualKind::RightMiddle => {
+                            // 在中键滚轮位置绘制高对比脉冲涟漪环与实心点
+                            let tap_x = ox + mw * 0.5;
+                            let tap_y = oy + mh * 0.25;
+                            if !animate {
+                                paint_ring_smooth(
+                                    window,
+                                    tap_x,
+                                    tap_y,
+                                    4.0 * scale,
+                                    (1.35 * scale).clamp(1.15, 2.2),
+                                    with_alpha(primary, 0.86),
+                                );
+                                paint_circle_fill(
+                                    window,
+                                    tap_x,
+                                    tap_y,
+                                    2.15 * scale,
+                                    anchor_core_bg,
+                                );
+                                paint_circle_fill(window, tap_x, tap_y, 1.65 * scale, primary);
+                            } else {
+                                for wave in 0..2 {
+                                    let p = (delta + wave as f32 * 0.5) % 1.0;
+                                    let r = (2.1 + ease_out_cubic(p) * 5.0) * scale;
+                                    let a = (p * std::f32::consts::PI).sin() * 0.90;
+                                    paint_ring_smooth(
+                                        window,
+                                        tap_x,
+                                        tap_y,
+                                        r,
+                                        (1.35 * scale).clamp(1.15, 2.2),
+                                        with_alpha(primary, a),
+                                    );
+                                }
+                                paint_circle_fill(
+                                    window,
+                                    tap_x,
+                                    tap_y,
+                                    2.25 * scale,
+                                    anchor_core_bg,
+                                );
+                                paint_circle_fill(window, tap_x, tap_y, 1.75 * scale, primary);
+                            }
+
+                            // 右侧清晰绘制「按住右键指向中键滚轮」的矢量弧线箭头 + 中键锚点胶囊
+                            let ax = x0 + w * 0.73;
+                            let ay = y0 + h * 0.5;
+                            let span = 6.2 * scale;
+                            let start_x = ax + span * 0.58;
+                            let start_y = ay + 2.4 * scale;
+                            let ctrl_x = ax + span * 0.28;
+                            let ctrl_y = ay - 3.6 * scale;
+                            let end_x = ax - span * 0.16;
+                            let end_y = ay - 0.1 * scale;
+                            let sw = (1.85 * scale).clamp(1.6, 2.6);
+
+                            // 中键滚轮示意微胶囊（位于弧线箭头落点左下方，一目了然指向中键）
+                            let mid_x = ax - span * 0.44;
+                            let mut mid_bar = stroke_round((2.4 * scale).clamp(2.0, 3.6));
+                            mid_bar.move_to(point(px(mid_x), px(ay - 2.3 * scale)));
+                            mid_bar.line_to(point(px(mid_x), px(ay + 2.3 * scale)));
+                            if let Ok(path) = mid_bar.build() {
+                                window.paint_path(path, with_alpha(primary, 0.36));
+                            }
+                            paint_circle_fill(
+                                window,
+                                mid_x,
+                                ay,
+                                1.25 * scale,
+                                with_alpha(primary, 0.92),
+                            );
+
+                            // 从右侧按住点平滑弯向中键的矢量弧线箭头
+                            let mut arc_pb = stroke_round(sw);
+                            arc_pb.move_to(point(px(start_x), px(start_y)));
+                            arc_pb.cubic_bezier_to(
+                                point(px(end_x), px(end_y)),
+                                point(px(start_x - 0.6 * scale), px(ctrl_y)),
+                                point(px(ctrl_x), px(ctrl_y)),
+                            );
+                            if let Ok(path) = arc_pb.build() {
+                                window.paint_path(path, with_alpha(primary, 0.92));
+                            }
+                            paint_directional_arrowhead(
+                                window,
+                                end_x,
+                                end_y,
+                                (-0.82, 0.57),
+                                3.5 * scale,
+                                sw,
+                                with_alpha(primary, 0.98),
+                            );
+                        }
                     }
 
-                    // 右侧精致双向摇杆指向弧（清晰区分 R+L 与 L+R）
-                    let ax = x0 + w * 0.73;
-                    let ay = y0 + h * 0.5;
-                    let dir_sign = if *hold_right { -1.0f32 } else { 1.0f32 };
-                    let span = 6.2 * scale;
-                    let start_x = ax - dir_sign * span * 0.55;
-                    let end_x = ax + dir_sign * span * 0.55;
-                    let sw = (1.85 * scale).clamp(1.6, 2.6);
-                    let mut arc_pb = stroke_round(sw);
-                    arc_pb.move_to(point(px(start_x), px(ay + 2.2 * scale)));
-                    arc_pb.line_to(point(px(ax), px(ay - 2.6 * scale)));
-                    arc_pb.line_to(point(px(end_x), px(ay + 1.2 * scale)));
-                    if let Ok(path) = arc_pb.build() {
-                        window.paint_path(path, with_alpha(primary, 0.88));
-                    }
-                    paint_directional_arrowhead(
-                        window,
-                        end_x,
-                        ay + 1.2 * scale,
-                        (dir_sign * 0.82, 0.57),
-                        3.6 * scale,
-                        sw,
-                        with_alpha(primary, 0.96),
-                    );
                     // 按住侧小实心标点
                     paint_circle_fill(
                         window,
@@ -1625,11 +1739,15 @@ mod tests {
 
         let r1 = parse_gesture_visual_spec("RButton+LClick");
         assert_eq!(r1.trigger_button, GestureTriggerBtn::Right);
-        assert_eq!(r1.kind, GestureVisualKind::Rocker { hold_right: true });
+        assert_eq!(r1.kind, GestureVisualKind::Rocker(RockerVisualKind::RightLeft));
 
         let r2 = parse_gesture_visual_spec("LButton+RClick");
         assert_eq!(r2.trigger_button, GestureTriggerBtn::Left);
-        assert_eq!(r2.kind, GestureVisualKind::Rocker { hold_right: false });
+        assert_eq!(r2.kind, GestureVisualKind::Rocker(RockerVisualKind::LeftRight));
+
+        let r3 = parse_gesture_visual_spec("RButton+MClick");
+        assert_eq!(r3.trigger_button, GestureTriggerBtn::Right);
+        assert_eq!(r3.kind, GestureVisualKind::Rocker(RockerVisualKind::RightMiddle));
     }
 
     #[test]

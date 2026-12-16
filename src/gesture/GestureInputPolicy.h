@@ -1600,6 +1600,7 @@ inline bool isBypassModifierPhysicallyPressed(GestureBypassModifier mod) noexcep
 /// 规范双键摇杆手势编码与防误伤移动阈值 (< 6px)
 inline constexpr const char* kRockerCodeRightLeft = "RButton+LClick";
 inline constexpr const char* kRockerCodeLeftRight = "LButton+RClick";
+inline constexpr const char* kRockerCodeRightMiddle = "RButton+MClick";
 inline constexpr int kRockerLeftDragMaxDistancePx = 6;
 inline constexpr int kRockerLeftDragMaxDistanceSq = kRockerLeftDragMaxDistancePx * kRockerLeftDragMaxDistancePx;
 
@@ -1619,6 +1620,17 @@ inline constexpr bool canTriggerRightLeftRocker(
     bool hasMovedBeyondStrokeThreshold,
     bool bypassActive) noexcept {
     return rockerEnabled && rightLeftBound && rightTriggerTracking &&
+           !hasMovedBeyondStrokeThreshold && !bypassActive;
+}
+
+/// 纯策略判定：按住右键点中键摇杆 (RButton+MClick) 是否应当被拦截触发
+inline constexpr bool canTriggerRightMiddleRocker(
+    bool rockerEnabled,
+    bool rightMiddleBound,
+    bool rightTriggerTracking,
+    bool hasMovedBeyondStrokeThreshold,
+    bool bypassActive) noexcept {
+    return rockerEnabled && rightMiddleBound && rightTriggerTracking &&
            !hasMovedBeyondStrokeThreshold && !bypassActive;
 }
 

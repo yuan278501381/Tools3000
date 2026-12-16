@@ -61,7 +61,8 @@ use crate::theme_bridge::{
 use crate::ui_primitives::{
     animated_page_enter, cache_process_icon_uri, clear_app_icon_cache, clear_search_capsule,
     desktop_status_bar, elevated_card, flat_divider, floating_shadows, get_cached_process_icon,
-    hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt, kbd_combo,
+    hotkey_empty_prompt, hotkey_exclusion_trigger, hotkey_recorder_slot, hotkey_recording_prompt,
+    kbd_combo,
     kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading, segmented_item,
     segmented_track, t3k_btn_icon, t3k_button, truncated_text_with_tooltip, T3kButton,
     TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, TAB_H_STANDARD,
@@ -2147,8 +2148,10 @@ impl SettingsAppView {
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                let is_rocker = captured_code.to_ascii_uppercase().contains("LCLICK")
-                    || captured_code.to_ascii_uppercase().contains("RCLICK");
+                let captured_upper = captured_code.to_ascii_uppercase();
+                let is_rocker = captured_upper.contains("LCLICK")
+                    || captured_upper.contains("RCLICK")
+                    || captured_upper.contains("MCLICK");
                 self.ui_values.insert("gst_screen_record_captured".into(), payload);
                 self.gesture_editor_open = true;
                 self.toast_text = Some((
@@ -5921,11 +5924,12 @@ impl SettingsAppView {
                 let is_rec = self.recording_hotkey.as_deref() == Some(hk_name);
                 let conflict = self.hotkey_conflicts.get(hk_name).cloned();
                 let supports_excl = hotkey_supports_app_exclusion(hk_name);
-                let excl_cnt = self
+                let excl_apps: Vec<String> = self
                     .per_hotkey_exclusions
                     .get(hk_name)
-                    .map(Vec::len)
-                    .unwrap_or(0);
+                    .cloned()
+                    .unwrap_or_default();
+                let setting_row_group = SharedString::from(format!("setting-row-{}", def.id));
                 let hk_start = hk_name.to_string();
                 let hk_clear = hk_name.to_string();
                 let hk_excl_name = hk_name.to_string();
@@ -5945,24 +5949,13 @@ impl SettingsAppView {
                             .items_center()
                             .flex_wrap()
                             .when(supports_excl, |row| {
-                                let excl_cnt_s = excl_cnt.to_string();
-                                let lbl = if excl_cnt > 0 {
-                                    fmt_bilingual(
-                                        "避让 ({{count}})",
-                                        "Excluded ({{count}})",
-                                        &[("count", excl_cnt_s.as_str())],
-                                    )
-                                } else {
-                                    i18n::t_or_str("", "避让应用", "Exclude Apps")
-                                };
                                 row.child(
-                                    std_button(
+                                    hotkey_exclusion_trigger(
                                         SharedString::from(format!("hk-excl-{}", def.id)),
-                                        lbl,
-                                        BTN_H_COMPACT,
+                                        setting_row_group.clone(),
+                                        &excl_apps,
+                                        pal,
                                     )
-                                    .outline()
-                                    .icon(t3k_btn_icon("shield"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_hotkey_exclusion_modal(hk_excl_name.clone(), cx);
                                     })),
@@ -6244,9 +6237,12 @@ impl SettingsAppView {
         };
 
         let start_pad = if is_child_row { 26.0 } else { 16.0 };
+        let row_group = SharedString::from(format!("setting-row-{}", def.id));
+        let hover_highlight = matches!(def.kind, ControlKind::HotkeyRow) && !is_row_disabled;
 
         if stacked_control {
             v_flex()
+                .group(row_group)
                 .w_full()
                 .min_w_0()
                 .relative()
@@ -6255,6 +6251,7 @@ impl SettingsAppView {
                 .py(px(12.0))
                 .when(!is_first, |row| row.border_t_1().border_color(pal.divider))
                 .when(is_row_disabled, |row| row.bg(pal.wash))
+                .when(hover_highlight, |row| row.hover(move |s| s.bg(pal.wash)))
                 .gap(px(9.0))
                 .when(is_child_row, |row| {
                     row.child(
@@ -6274,6 +6271,7 @@ impl SettingsAppView {
                 .into_any_element()
         } else {
             h_dir()
+                .group(row_group)
                 .w_full()
                 .min_w_0()
                 .relative()
@@ -6282,6 +6280,7 @@ impl SettingsAppView {
                 .py(px(12.0))
                 .when(!is_first, |row| row.border_t_1().border_color(pal.divider))
                 .when(is_row_disabled, |row| row.bg(pal.wash))
+                .when(hover_highlight, |row| row.hover(move |s| s.bg(pal.wash)))
                 .items_center()
                 .justify_between()
                 .gap(px(16.0))
