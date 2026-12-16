@@ -1,8 +1,159 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 89,
+  "totalKnownReleases": 90,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.0",
+      "tag": "v1.7.0",
+      "kind": "minor",
+      "publishedAt": "2026-12-16T14:45:55+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.0**（以已正式发布的 **v1.6.45** 为对比基线）。这是 Tools3000 的里程碑大版本：全套桌面界面彻底告别 WebView2 全面迈入**纯原生 C++20 + Rust GPUI 架构**，新增原生**待办清单（To Do）**与长截图全景卷轴控制台，重塑全局搜索、QuickLook、托盘菜单与 16 国语言（含阿拉伯语 RTL 镜像）体系，并集中闭环解决了 20 项社区高优反馈：",
+        "counts": {
+          "feature": 1,
+          "improvement": 5,
+          "fix": 0,
+          "total": 6
+        },
+        "sections": [
+          {
+            "title": "纯原生 GPUI 0.3 桌面底座：彻底告别 WebView2，极速启动与极低内存",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 233,
+              "label": "感谢 @KrisShin 反馈 #233"
+            },
+            "items": [
+              "**零 WebView2 依赖**：设置中心、文件搜索、空格预览（QuickLook）、托盘菜单、超级面板与待办清单全部升级为 Rust GPUI 纯原生 GPU 渲染，冷启秒开、常驻内存显著降低，并支持「智能退场归零」等四级内存策略（`设置 -> 洞察与关于 -> 内存策略`）。安装包自动清理旧版 WebView2 残留文件。",
+              "**全站 5 档原生材质与 6 色宝石主题**：统一支持 **云母轻透 / 深层云母 / 磨砂亚克力（针对浅色模式校准为清透乳白磨砂，压在深色壁纸或终端上不发灰发脏）/ 护眼暖纸 / 纯净瓷纸**，支持跨多屏 ICC 色彩管理与全窗口深浅色/强调色/材质实时同步。",
+              "**彻底修复旧系统切窗蓝条**：全面根治 Windows 10、Windows Server 及远程桌面环境下 Alt+Tab 快速切窗、历史剪贴板、布局中心与工作区窗口偶现顶部蓝色标题栏条的问题。"
+            ]
+          },
+          {
+            "title": "全新原生待办清单（To Do）与 Microsoft To Do 同步",
+            "category": "feature",
+            "items": [
+              "新增独立原生**待办清单**模块（`Alt+Shift+D`），支持「我的一天 / 重要 / 已计划 / 自定义清单」、子步骤拆解、截止日期与后台准点提醒、窄窗紧凑抽屉模式，以及 Microsoft To Do 原序无损导入与同步。"
+            ]
+          },
+          {
+            "title": "Everything 级全局搜索、网页搜索与拖拽排序",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 232,
+              "label": "感谢 @didiboom #232、@tqtxk #249、@yimingqiu #234、@dsyrock #227"
+            },
+            "items": [
+              "**交互与能力全面升维**：支持完整 Everything 检索语法、内置及自定义**浏览器网页搜索**、**6 类搜索结果原生拖拽排序**（应用程序 / 系统设置与命令 / 文件夹 / 文件 / 浏览器书签 / 网页搜索）、按需显式全文检索防卡顿，以及清晰的「空输入行为（显示全盘文件 / 空态启动页）」分段设置。",
+              "**热键与缓存深度修复**：根治连续快按 `Alt+Space` / `Ctrl+Space` 触发白屏或与输入法冲突的问题；兼容 oink 等跨机键鼠软件的双击 Ctrl 呼出；加固便携版与服务版索引缓存落盘与增量恢复，搜索服务继续严格保持按需启动。"
+            ]
+          },
+          {
+            "title": "截图稳态、HDR 校色、长截图全景卷轴与截图历史持久化",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 248,
+              "label": "感谢 @wenfazheng #248、@sky9639 #221、@chenxulanyu #230、@fiveiiii #240、@USERBAIPENG #247"
+            },
+            "items": [
+              "**全景滚动长截图**：新增锤子式实时全景预览卷轴与零切屏原位首尾裁切控制台。",
+              "**四大高频痛点根治**：彻底修复在 Excel / 表格软件中按 `F1` 截图闪退的问题；新增 **HDR 屏幕与 HDR 视频自动色调映射**，告别截图发白刺眼；修复多张贴图相互遮挡与悬停层级错乱；新增独立**贴图阴影开关**（全局设置及单张贴图右键菜单均可独立控制）。",
+              "**透明可控的截图历史持久化**：新增「重启后保留截图历史」（上限 120MB 内部 LRU 缓存，关闭时立即清理磁盘缓存做到零残留），并与「自动复制到剪贴板 / 同时自动保存到本地文件夹」严格联动——当两项输出均关闭时，常规确认截图不会私自写入历史或落盘。"
+            ]
+          },
+          {
+            "title": "OCR 提速自愈、全仓离线模型直链导入、静默识字与划词翻译",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 250,
+              "label": "感谢 @Yafine #250、@swsungit #228、@VioletPR3080 #245、@justinzhuying #220"
+            },
+            "items": [
+              "**OCR 引擎提速与防锁死**：优化离线模型缓存与超时心跳，将旧版永久回退 CPU 锁死升级为 10 分钟自动冷却恢复（支持设置页一键复位 GPU）。",
+              "**离线直链与本地导入**：在「文本识别与翻译 -> 离线模型管理」全面提供 OCR 与 AI 消除模型官方直链复制与本地 `.onnx` / 目录 / `.zip` 一键导入。",
+              "**静默识字与划词翻译**：完善「识别后静默直接复制到剪贴板」体验（支持截图栏 `Shift+左键` 单次静默识字复制）；修复浏览器划词翻译失效及英译中误判问题。"
+            ]
+          },
+          {
+            "title": "剪贴板去重置顶、QuickLook、WinRAR 同步、手势与 16 国语言全球化",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 246,
+              "label": "感谢 @its-lis #246、@VioletPR3080 #244、@Toum1n #243、@Pneuma-X #236、@jasonz3157 #229、@Yafine #218"
+            },
+            "items": [
+              "**历史剪贴板**：默认保留上限提升至 5,000 条，新增**去重**与**粘贴后置顶**开关。",
+              "**QuickLook 空格预览**：纯原生 GPUI 重构，修复 PPTX / Office 原生排版预览缺失问题，全面兼容**酷呆桌面（Coodesker）**选中项实时预览。",
+              "**对话框助手、手势与工作台**：新增 **WinRAR** 解压目录切窗自动同步；鼠标手势新增「禁用 / 无动作」以便在特定软件中精准屏蔽全局手势，并升级全系统原生屏幕准星抓窗器；重塑 Bento 托盘右键菜单、3D 实体键帽、物理机械键盘热力图与工作区吸顶预览舞台。",
+              "**在线更新与 16 语种生态**：修复同时存在安装痕迹与便携标记时在线更新异常问题，升级便携版两阶段原子备份回滚；全套界面完成 16 国语言深度校对与阿拉伯语原生 RTL 逻辑镜像，并支持导入/导出自定义语言包。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.0** (compared against **v1.6.45**). This milestone release transitions the entire Tools3000 desktop interface to a **100% pure-native C++20 + Rust GPUI architecture** with zero WebView2 runtime overhead, introduces a native **To Do** manager with Microsoft To Do sync, overhauls **File Search**, **Scrolling Capture**, **QuickLook**, **Tray Menu**, and **16-language localization (with full Arabic RTL layout)**, and resolves 20 high-priority community issues:",
+        "counts": {
+          "feature": 2,
+          "improvement": 4,
+          "fix": 0,
+          "total": 6
+        },
+        "sections": [
+          {
+            "title": "**Pure-Native GPUI 0.3 Desktop Architecture (Zero WebView2 Runtime)** *(Thanks to @KrisShin in #233)*",
+            "category": "improvement",
+            "items": [
+              "Completely retired Microsoft Edge WebView2 across Settings, File Search, QuickLook, Tray Menu, Super Panel, and To Do, delivering instant GPU-accelerated launch, lower steady-state memory usage, and automatic idle memory reclaim (`Settings -> Insights -> Memory Policy`).",
+              "Unified all 6 desktop surfaces under 5 Windows 11 native materials (**Mica**, **Mica Alt**, **Acrylic** with calibrated luminous light frost, **Warm Paper**, and **Solid Porcelain**), 6 gemstone accent colors, per-monitor ICC color management, and real-time cross-window theme synchronization.",
+              "Eliminated occasional blue title-bar artifacts across Alt+Tab Quick Switch, Clipboard History, Layout Hub, and Workspace Manager on Windows 10, Windows Server, and RDP sessions."
+            ]
+          },
+          {
+            "title": "Built-In Native To Do & Microsoft To Do Sync",
+            "category": "feature",
+            "items": [
+              "Added a fast, standalone native **To Do** workspace (`Alt+Shift+D`) featuring My Day, Important, Planned, custom lists, steps/subtasks, due dates & reminder alerts, compact drawer layout, and lossless Microsoft To Do import/sync."
+            ]
+          },
+          {
+            "title": "**Everything-Grade File Search, Web Search & Drag-to-Reorder Ranking** *(Thanks to @didiboom in #232, @tqtxk in #249, @yimingqiu in #234, and @dsyrock in #227)*",
+            "category": "improvement",
+            "items": [
+              "Upgraded File Search with full Everything-style query syntax, customizable **Web Search** engines (built-in + custom URL templates), **drag-to-reorder** 6-category result priority (Apps, System Settings & Commands, Folders, Files, Bookmarks, Web Search), explicit on-demand full-text mode, and a clean **Empty Input** selector (`All Files` vs `Start Page`).",
+              "Fixed rapid consecutive search hotkey toggling (`Alt+Space` / `Ctrl+Space` without IME interference), supported external cross-PC keyboard/mouse injection tools such as oink for double-Ctrl activation, and hardened portable/service index cache persistence across restarts."
+            ]
+          },
+          {
+            "title": "**Screen Capture, Scrolling Capture, Pin Windows & Persistent Capture History** *(Thanks to @wenfazheng in #248, @sky9639 in #221, @chenxulanyu in #230, @fiveiiii in #240, and @USERBAIPENG in #247)*",
+            "category": "feature",
+            "items": [
+              "Introduced a live panoramic **Scrolling Capture** scroll-strip console with in-place top/bottom trimming and direct delivery.",
+              "Fixed crash when pressing `F1` to capture inside Excel/spreadsheets, added automatic **HDR-to-SDR tone mapping** so HDR monitors and videos no longer wash out, fixed multi-pin Z-order stacking, and added an independent **Pin Shadow** toggle (global and per-pin right-click menu).",
+              "Added bounded **Persist Capture History Across Restarts** (up to 120 MB internal cache, immediately cleared on disable) properly coordinated with **Auto-Copy** and **Auto-Save** policies so plain confirmations never secretly store history when both output toggles are turned off."
+            ]
+          },
+          {
+            "title": "**OCR Speed & Offline Model Direct Import, Silent Copy & Browser Translation** *(Thanks to @Yafine in #250, @swsungit in #228, @VioletPR3080 in #245, and @justinzhuying in #220)*",
+            "category": "improvement",
+            "items": [
+              "Improved offline OCR throughput and replaced permanent CPU lockout with automatic 10-minute cooldown recovery and one-click GPU reset.",
+              "Added a unified **Offline Model Direct Links & Local Import** panel (`.onnx`, folder, or `.zip`) for all OCR and AI inpaint models, enhanced **Silent Copy OCR** (including `Shift+Click` on the capture OCR button), and fixed browser selection translation and English-to-Chinese detection."
+            ]
+          },
+          {
+            "title": "**Clipboard, QuickLook, Dialog Enhancer, Gestures, Workflows & 16-Language Localization** *(Thanks to @its-lis in #246, @VioletPR3080 in #244, @Toum1n in #243, @Pneuma-X in #236, @jasonz3157 in #229, and @Yafine in #218)*",
+            "category": "improvement",
+            "items": [
+              "**Clipboard History**: Raised default retention to 5,000 items and added optional **Deduplication** and **Promote on Paste** settings.",
+              "**QuickLook**: Rebuilt in pure native GPUI, restored native Office/PPTX preview handler rendering, and added full **Coodesker** desktop selection compatibility.",
+              "**Dialog Enhancer & Gestures**: Added **WinRAR** extract path auto-sync, added a native **Screen Crosshair Window Picker**, added a **Disabled / No Action** gesture option to suppress global gestures in specific apps, and redesigned the **Bento Tray Menu** and **Mechanical Keyboard Heatmap**.",
+              "**Updater & Localization**: Hardened portable vs. installer auto-update rollback safety, and delivered complete 16-language localization including native **Arabic (RTL)** layout mirroring and custom language pack support."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.45",
       "tag": "v1.6.45",
@@ -4904,105 +5055,6 @@
             "items": [
               "Fixed an issue where pressing `Ctrl+Shift+Esc` failed to open Windows Task Manager (and could trigger bare `Esc` in WeChat or Chrome's browser task manager instead) (#38, @zmj159809).",
               "Fixed Scoop installations failing to save configuration or failing to detect bundled binaries behind Scoop's `current` and `.tools3000` directory junctions — now works cleanly out of the box with no environment variable workarounds (#37, @zmj159809)."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.5.5",
-      "tag": "v1.5.5",
-      "kind": "patch",
-      "publishedAt": "2026-11-27T20:05:33+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.5.5**。本版本以已正式发布的 **v1.5.4** 为对比基线，带来全新进化的 **窗口管理套件 v2.0**（延续出厂默认全关闭设计，未开启时零进程、零钩子、零内存占用），全面重构分屏布局、工作区一键快照与增强 `Alt+Tab` 切换体验，并针对多显示器热插拔、虚拟桌面及 Windows 10 / Windows 11 / Windows Server 2019–2025 全场景做了系统级加固：",
-        "counts": {
-          "feature": 1,
-          "improvement": 3,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "分屏布局 v2（SnapZones）：双层共视布局管理器与 6 大参数化模板",
-            "category": "feature",
-            "items": [
-              "全新上线 **双层共视布局管理器**（支持从 `设置 -> 窗口管理` 或全局热键一键唤起）：底层直接全屏实时透视当前分屏分区，顶层悬浮卡片控制台实时切换布局、增减分区数量或开关分区间距，所见即所得；",
-              "内置 **6 套参数化模板**（无布局、焦点、列、行、网格、优先级网格），支持自定义布局复制与 1:1 全屏精细编辑、**0–9 数字布局快捷键**一键切换与冲突自动消解，以及横屏/竖屏默认布局自适应；",
-              "新增**多屏与虚拟桌面拓扑自愈**：外接显示器拔出时自动保留历史绑定配置（插回即恢复），已删除的虚拟桌面绑定支持在设置页一键扫描并安全清理。"
-            ]
-          },
-          {
-            "title": "工作区 v2（Workspaces）：正红边框实时摆拍、双层微缩预览舞台与桌面快捷方式",
-            "category": "improvement",
-            "items": [
-              "点击 **创建工作区** 后，系统将在所有活动显示器外缘拉起清晰的 `4px` 正红取景细边，方便你先将桌面窗口摆放到理想位置再一键捕获，精准记录当前虚拟桌面内所有窗口的真实彩色图标、启动参数、管理员权限标识、最小化窗还原位置及所属分屏槽位；",
-              "捕获与编辑界面全面升级为 **双层交互式桌面与任务栏微缩舞台**：鼠标悬停在应用列表或微缩预览窗口上可实时双向高亮联动，展开手风琴面板即可逐项精调管理员启动、命令行参数、窗口状态、精确坐标、分屏槽位、置顶与透明度；",
-              "支持为任意工作区一键生成 **桌面快捷方式 (`.lnk`)** 双击直达启动；从多屏桌面切回单屏笔记本时，自动按比例折叠落位至主屏绝不丢窗，并配备轻量原生启动进度浮窗。"
-            ]
-          },
-          {
-            "title": "窗口速切器 v2（`Alt+Tab`，参考开源项目 AltTabio）：自由拖缩双栏中枢与独立同应用 `Alt+\\``",
-            "category": "improvement",
-            "items": [
-              "核心交互与窗口控制思路参考自 GitHub 开源项目 **vibeslop/AltTabio**（MIT 开源协议），并结合 Tools3000 架构完成原生融合与功能扩展；",
-              "增强 `Alt+Tab` 切换器升级为可自由掌控的双栏中枢，支持 **8 方向边角自由缩放、顶栏拖动定位、列表与预览分割线调宽，以及跨屏位置记忆**（拔掉外接屏时自动安全拉回主屏）；",
-              "新增 **桌面原位投影预览**、中文拼音首字母与模糊秒搜、完整窗口操作快捷键（`F4`–`F9` 窗口控制、`P` 置顶、`Z` 最大化/还原、`T` 收纳托盘及系统托盘窗捞回）；",
-              "新增 **独立同应用切窗（`Alt+\\``）轨道**：即使不接管 Windows 原生 `Alt+Tab`，也可以单独开启 `Alt+\\`` 在同一软件的多个窗口间极速切换。"
-            ]
-          },
-          {
-            "title": "鼠标手势联动与全版本 Windows 轻量守护",
-            "category": "improvement",
-            "items": [
-              "在鼠标手势内置命令中新增 **6 项窗口管理专属动作**（打开双层布局管理器、启动/摆拍工作区、呼出窗口速切器、切换置顶与循环透明度），与手势流无缝衔接；",
-              "全链路兼容 **Windows 10 (1809+)、Windows 11、Windows Server 2019 / 2022 / 2025 及远程桌面（RDP）**，实测冷启动仅约 `50 ms`，闲置冷路径回收后物理工作集回落至 **`0.5 MB` 以内**。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.5.5** (compared against **v1.5.4**). This release delivers a comprehensive **Window Manager v2** upgrade — still **completely disabled by default** (zero background processes, zero hooks, zero RAM until you opt in) — bringing a dual-layer visual layout manager, red-frame workspace capture with interactive desktop & taskbar previews, a freely resizable `Alt+Tab` switcher plus standalone same-app `Alt+\\`` switching, and seamless multi-monitor / virtual-desktop resilience across Windows 10, Windows 11, and Windows Server 2019–2025:",
-        "counts": {
-          "feature": 1,
-          "improvement": 3,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "SnapZones v2: Dual-Layer Visual Layout Hub & 6 Parametric Templates",
-            "category": "improvement",
-            "items": [
-              "Launch the new **Dual-Layer Layout Manager** directly from `Settings -> Window Manager` or via hotkey (`Win+Shift+~`): see semi-transparent snap zones live across your full desktop while adjusting templates, zone counts, and spacing right on top.",
-              "Ships with **6 built-in parametric templates** (No Layout, Focus, Columns, Rows, Grid, and Priority Grid), custom layout duplication & 1:1 fullscreen visual editing, **0–9 instant layout hotkeys** with conflict protection, and automatic landscape/portrait defaults per monitor.",
-              "Offline monitors are safely preserved instead of lost when docking/undocking, and bindings for deleted virtual desktops can be audited and cleaned up in one click."
-            ]
-          },
-          {
-            "title": "Workspaces v2: Red-Frame Capture, Interactive Preview Stage & One-Click Desktop Shortcuts",
-            "category": "improvement",
-            "items": [
-              "Clicking **Create Workspace** now frames every active monitor with a crisp `4px` crimson capture border so you can arrange your real desktop live and capture your current virtual desktop snapshot (with real app icons, launch arguments, administrator elevation flags, minimized window positions, and matched SnapZones).",
-              "Inspect and fine-tune workspaces in the new **interactive miniature desktop & taskbar preview stage** — hovering any app row or preview tile highlights it live, with accordion controls for launch arguments, elevation, window state, exact bounds, SnapZone slot, always-on-top, and opacity.",
-              "Generate standalone **Desktop Shortcuts (`.lnk`)** to launch any workspace in one double-click, with automatic multi-monitor collapse fallback when switching from multi-screen desks to a single laptop screen and a lightweight floating launch progress card."
-            ]
-          },
-          {
-            "title": "Quick Switch v2 (`Alt+Tab`, inspired by vibeslop/AltTabio): Freely Resizable Hub & Standalone Same-App `Alt+\\``",
-            "category": "improvement",
-            "items": [
-              "Interaction design and core window-switching ideas are credited to the open-source GitHub project **vibeslop/AltTabio** (MIT License), natively integrated and extended for Tools3000.",
-              "The enhanced `Alt+Tab` switcher now opens in a roomy dual-pane layout that supports **8-direction edge/corner resizing, titlebar dragging, adjustable list/preview split ratio, and cross-monitor position memory** (with automatic rescue if a remembered monitor is disconnected).",
-              "Added **in-place desktop position preview**, Chinese Pinyin initial & fuzzy filtering, full keyboard/button window controls (`F4`–`F9`, `P` pin, `Z` maximize/restore, `T` minimize to tray, plus tray-window recovery), and a **standalone `Alt+\\`` same-app window switcher** that works independently even if you prefer to keep Windows' built-in `Alt+Tab`."
-            ]
-          },
-          {
-            "title": "Window Management Mouse Gestures & Broad Windows Compatibility",
-            "category": "feature",
-            "items": [
-              "Added **6 built-in mouse gesture commands** for Window Manager (Dual-Layer Layout Hub, Capture Workspace, Launch Workspace, Quick Switch, Toggle Always-on-Top, and Cycle Opacity).",
-              "Engineered and verified across **Windows 10 (1809+), Windows 11, Windows Server 2019 / 2022 / 2025, RDP, x64, and ARM64**, with cold-path memory trimming returning idle working set to under `1 MB`."
             ]
           }
         ]
