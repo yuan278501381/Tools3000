@@ -1549,5 +1549,7 @@
   "高刷||Smooth": "高フレーム",
   "高精度||Medium": "高精度",
   "默认||Default": "デフォルト",
-  "鼠标自动运镜||Auto Zoom": "マウス自動ズーム"
+  "鼠标自动运镜||Auto Zoom": "マウス自動ズーム",
+  "Tools3000 Backup & Config (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)": "Tools3000 バックアップと設定 (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)",
+  "Import Tools3000 Config or Backup Package": "Tools3000 設定またはバックアップパッケージをインポート"
 }

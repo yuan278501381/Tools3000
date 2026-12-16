@@ -6,6 +6,23 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-17] v1.7.0 终局架构与体验大升级：深色亚克力与零跳动重开根治、R2 双源竞速、统一 `.t3kpack` v2 全量备份、`MODULE_CATALOG v4`、搜服退出联动、巨石拆分 + 反依赖门禁与全仓文档瘦身 FAQ (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 深色磨砂亚克力灰白惨雾与设置窗关闭重开「跳一下」彻底根治 (`win32_shell/src/chrome.rs`, `theme_bridge.rs`, `window_shell.rs`, `main.rs`)**：
+  - *深色亚克力双重根因与修复*：① Windows 句柄池复用旧 HWND + GPUI `open_window` 初始化收尾按浅色系统覆写 DWM，而 `DWM_BACKDROP_CACHE` 未在关窗时清理导致 `diff.is_noop()` 跳过写入 `DWMWA_USE_IMMERSIVE_DARK_MODE=1`；② 深色 `Acrylic` 的 `window_bg` 原仅 `0x0A` (3.9%)，遇到纯白网页即冲白。新增 `apply_dwm_surface_backdrop_force` 并在全 7 窗 `on_window_should_close` 清理 DWM 缓存、建窗/重开时强制重写 DWM + 从 `theme_bridge` 进程级 SSOT (`ACTIVE_DARK_MODE`/`ACTIVE_ACCENT_ID`) 读取实时主题；深色 `Acrylic` 对齐 WinUI 3 Fluent 2 曜石压暗配方（`window_bg = 0x12151E @ 0x9E` ~62%，`floating_glass_bg = 0x141822 @ 0xB8` ~72%，`text_secondary/muted` 提亮至 WCAG AA > 7:1），新增防回退单测锁定；
+  - *设置窗关闭重开零跳动*：`build_settings_window_options` 升级为 `show: false` 隐身构建 + 建窗即按 `settings_window_placement.json` 算准目标坐标（`resolve_settings_target_rect_phys` 首次严格居中、同屏 1:1 像素复原）；`on_window_should_close` 趁 `HWND` 鲜活持久化位置与最大化态；`open_or_focus_settings` 在隐藏态完成两阶段落位 + 强制 DWM 对齐后，经 `window.on_next_frame` (+ 140ms 兜底) 首帧原地一次性揭幕，彻底消灭先居中闪现再拽回的跳动。
+- **2. Cloudflare R2 国内加速镜像 + 客户端双源竞速与零信任双验真 (`UpdateChecker.{h,cpp}`, `infra/update-worker/*`, `scripts/upload-r2-release.mjs`, `scripts/release.ps1`, `schema.rs`)**：
+  - 网关支持配置 `R2_PUBLIC_ORIGIN=https://dl.tools3000.org` 透传 `mirror_download_url`（旧 `browser_download_url` 仍锚定官方 GitHub 100% 兼容）；新增零第三方依赖 `scripts/upload-r2-release.mjs`（S3 SigV4 PUT + Wrangler 双策略，无凭据优雅跳过）并接入 `release.ps1`（覆盖正式版与 `-PreRelease`）；
+  - 客户端默认开启 `/general/updateMirrorEnabled`（可在设置页关闭），并发短超时（2500ms）`HEAD` 探测竞速择优，**权威 `SHA256SUMS.txt` 恒锚定官方 GitHub 并强制校验 SHA-256 + `.exe` Authenticode 双验真**，镜像下载或验真失败即删脏 `.part` 自动无缝回退官方 GitHub 重下。
+- **3. 统一 `.t3kpack` v2 全量可配置备份与本地导入导出 (`src/core/backup/*`, `rust_clipboard`, `ClipboardManager`, `todo_engine`, `MessageBridgeBackupHandlers.cpp`, `views/settings_system/backup.rs`, 全 16 语种)**：
+  - 彻底打通云备份（同步盘 / WebDAV / S3）与本地导出/导入为单一容器格式 `.t3kpack` / `.enc.t3kpack`（100% 向下兼容旧 `.t3kbak` 与裸 `config.json`），严格遵循 DIP 通过 `ClipboardBackupProvider` 与 `TodoReloadCallback` 注入零反向依赖；
+  - 支持自由勾选 4 大作用域（设置与热键 / 手势 Lua 脚本 / To Do 含 9 类 WAL 全量压实还原并通知热重载 / 历史剪贴板）及剪贴板 4 类 MECE 子开关（文本 / 颜色 / 图片[单张 64KB~16MB & 总量 1~48MB 护栏自动跳过] / 文件路径元数据），新增导入前包内容预览与选择性还原卡片。
+- **4. 细粒度子功能真实月活 (`MODULE_CATALOG v4`) 与搜索服务退出联动 (`StatsManager.{h,cpp}`, `UpdateChecker.cpp`, `infra/update-worker/*`, `SearchPlugin.cpp`, `src/service/main.cpp`, `src/main.cpp`, `schema.rs`)**：
+  - `StatsManager` 复用既有防抖落盘按 UTC 月份记录 6 项零隐私白名单子功能月活（`use_cap`/`use_rec`/`use_ocr`/`use_tr`/`use_pq`/`use_fm_3p`），远端升级 `CURRENT_MODULE_CATALOG_REV = 4` 并支持 `mod_cat:<month>:4` 独立分母防稀释与 `cu=1` 同月补报，同步更新 `PRIVACY.md` 与 `stats.html`；
+  - 新增 `/search/stopServiceOnExit`（默认 `false` 严守既有 `DEMAND_START` 会话常驻契约，开启后彻底退出主程序平滑停止索引服务/便携进程），同步将全链路 `idleStopMinutes`（`schema.rs` / `SearchPlugin.cpp` / `src/service/main.cpp`）下限统一放宽至 `1..=1440` 分钟。
+- **5. 全仓巨石模块化拆分 + 7 重反依赖 CI 门禁 + 文档同步瘦身 FAQ (`check-architecture-boundaries.mjs`, `WinUtils*.cpp`, `MessageBridge*.cpp`, `views/{settings_control,settings_media,settings_system,settings_modals,search}/*`, `README.md`, `docs/*`)**：
+  - 拆分 `WinUtils.cpp`（6,390 -> 5 单元 <=1,799 行）、`MessageBridge.cpp`（5,506 -> 4 单元 <=1,769 行）及 5 大 GPUI 巨石视图（合计 72,143 行 -> 50 个高内聚子模块，43 个 <=2,500 行、全员 <=3,337 行）；新增 `check-architecture-boundaries.mjs` 纳入 7 重静态门禁（锁死 `src/core/` 与 `src/ui_shared/` 0 反向依赖 + 全仓单文件行数单向棘轮）；
+  - 同步清理 `DEVELOPER.md`、`ARCHITECTURE_V2_NATIVE.md`、`BENCHMARK_AND_COMPARISON.md`、`compare.html`、`performance-tuning.md`、`CODE_SIGNING_AND_MULTI_SESSION.md` 旧 WebView2 现行残留；中英主 README 瘦身逾 50%（386 -> 187 行），下沉明细至 `docs/FEATURES.md` 并新增直击 5 大信任疑虑的核心 FAQ。
+
 ### [2026-12-17] v1.7.0 社区 5 大高优 Issue 闭环（#252/#254/#256/#257/#264）+ 世界级长截屏与超级面板动作流重构 (`fix/light-acrylic-and-capture-history-policy`)
 - **1. PixPin 空心渐变锥形尖尾箭头 (`#252`) 与世界级长截屏胶片舱重塑 (`#257` 延伸) (`src/capture/*`, `tests/unit/test_capture.inc`, 14 套原生词典)**：
   - 新增 `ArrowStyle::HollowTapered = 6` + `buildHollowTaperedArrowGeometry` 6 顶点闭合对称纯函数，Direct2D 120Hz 预览与 GDI+ 离屏导出 100% 一致镂空透明，支持投影/外描边/橡皮擦与 7 项下拉矢量预览；

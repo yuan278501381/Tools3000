@@ -1549,5 +1549,7 @@
   "高刷||Smooth": "Высокий FPS",
   "高精度||Medium": "Высокая точность",
   "默认||Default": "По умолчанию",
-  "鼠标自动运镜||Auto Zoom": "Автозум мыши"
+  "鼠标自动运镜||Auto Zoom": "Автозум мыши",
+  "Tools3000 Backup & Config (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)": "Резервные копии и настройки Tools3000 (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)",
+  "Import Tools3000 Config or Backup Package": "Импорт настроек или пакета резервной копии Tools3000"
 }

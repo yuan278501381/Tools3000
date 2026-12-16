@@ -65,13 +65,37 @@ export const MODULE_CATALOG = Object.freeze({
   wm_drag: { since: 2, parent: 'wm', zh: 'Alt 随处拖移与缩放', en: 'Alt-Drag Move & Resize' },
   wm_fb:   { since: 2, parent: 'wm', zh: '焦点窗口高亮边框', en: 'Focus Border' },
   wm_mm:   { since: 2, parent: 'wm', zh: '多屏与新窗自动居中', en: 'Multi-Monitor & Auto-Center' },
+  // 细粒度子功能真实月活分布（since: 4，按 c>=4 样本独立计算分母，仅记录当月是否真实触发过）
+  use_cap:   { since: 4, kind: 'usage', zh: '截图 (区域/窗口/长截屏/贴图)', en: 'Screenshot & Pin' },
+  use_rec:   { since: 4, kind: 'usage', zh: '屏幕录制 (视频/GIF)', en: 'Screen Recording' },
+  use_ocr:   { since: 4, kind: 'usage', zh: 'OCR 文字识别', en: 'OCR Text Recognition' },
+  use_tr:    { since: 4, kind: 'usage', zh: '划词与截屏原位翻译', en: 'In-Place & Capture Translate' },
+  use_pq:    { since: 4, kind: 'usage', zh: '剪贴板粘贴队列', en: 'Clipboard Paste Queue' },
+  use_fm_3p: { since: 4, kind: 'usage', zh: '第三方文件管理器适配', en: '3rd-Party File Manager Integration' },
 });
-export const CURRENT_MODULE_CATALOG_REV = 3;
+export const CURRENT_MODULE_CATALOG_REV = 4;
 export const ALLOWED_MODULES = new Set(Object.keys(MODULE_CATALOG));
 export const ALLOWED_OCR = new Set(['none', 'winml_gpu', 'winml_cpu', 'opencv']);
 export const ALLOWED_INDEX = new Set(['off', 'lt500k', '500k_2m', 'gt2m']);
 const MAX_MODULES_PER_REQUEST = 48;
 const MAX_MODULE_CATALOG_REV = 99;
+
+// Cloudflare R2 官方加速下载域名白名单（严禁透传任意未授权第三方镜像源）
+export const ALLOWED_R2_PUBLIC_ORIGINS = new Set(['https://dl.tools3000.org']);
+
+/**
+ * 校验并标准化可信的 R2 公开加速镜像源（仅放行白名单官方域 https://dl.tools3000.org）。
+ */
+export function resolveTrustedR2PublicOrigin(rawOrEnv) {
+  const raw = typeof rawOrEnv === 'string'
+    ? rawOrEnv
+    : (rawOrEnv && typeof rawOrEnv === 'object' ? rawOrEnv.R2_PUBLIC_ORIGIN : '');
+  const normalized = String(raw || '').trim().replace(/\/+$/, '').toLowerCase();
+  if (!normalized || !ALLOWED_R2_PUBLIC_ORIGINS.has(normalized)) {
+    return '';
+  }
+  return normalized;
+}
 
 const SEMVER_RE = /^\d{1,2}\.\d{1,3}\.\d{1,3}$/;
 const MAX_PLAUSIBLE_MAJOR_VERSION = 20;
@@ -333,15 +357,37 @@ export function extractModIncrements(searchParams, now = new Date()) {
 }
 
 /**
- * Strictly sanitize GitHub Release JSON: keep only trusted fields & official download URLs.
+ * 校验 Release tag 路径段是否安全（杜绝路径穿越与异常控制字符）。
  */
-export function sanitizeReleasePayload(raw, owner = DEFAULT_OWNER, repo = DEFAULT_REPO) {
+function isSafeReleasePathSegment(seg) {
+  if (typeof seg !== 'string') return false;
+  const trimmed = seg.trim();
+  if (!trimmed || trimmed.length > 160) return false;
+  if (trimmed.includes('..') || trimmed.includes('/') || trimmed.includes('\\')) return false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f || trimmed[i] === '?' || trimmed[i] === '#') {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Strictly sanitize GitHub Release JSON: keep only trusted fields & official download URLs.
+ * When a whitelisted r2PublicOrigin (https://dl.tools3000.org) is provided, also attach
+ * mirror_download_url per trusted asset and top-level mirror_origin while keeping
+ * browser_download_url permanently pinned to official GitHub Releases.
+ */
+export function sanitizeReleasePayload(raw, owner = DEFAULT_OWNER, repo = DEFAULT_REPO, r2PublicOrigin = '') {
   if (!raw || typeof raw !== 'object') return null;
   const tagName = typeof raw.tag_name === 'string' ? raw.tag_name.trim() : '';
   if (!tagName) return null;
 
   const expectedDownloadPrefix = `https://github.com/${owner}/${repo}/releases/download/`.toLowerCase();
   const expectedHtmlPrefix = `https://github.com/${owner}/${repo}/releases`.toLowerCase();
+  const trustedMirrorOrigin = resolveTrustedR2PublicOrigin(r2PublicOrigin);
+  const canBuildMirrorUrls = Boolean(trustedMirrorOrigin) && isSafeReleasePathSegment(tagName);
 
   let htmlUrl = typeof raw.html_url === 'string' ? raw.html_url.trim() : '';
   if (!htmlUrl.toLowerCase().startsWith(expectedHtmlPrefix)) {
@@ -360,17 +406,21 @@ export function sanitizeReleasePayload(raw, owner = DEFAULT_OWNER, repo = DEFAUL
       const name = typeof a.name === 'string' ? a.name.trim() : '';
       const dlUrl = typeof a.browser_download_url === 'string' ? a.browser_download_url.trim() : '';
       const size = Number.isFinite(a.size) && a.size >= 0 ? Math.floor(a.size) : 0;
-      if (!name || name.length > 160 || name.includes('..') || name.includes('/') || name.includes('\\')) {
+      if (!isSafeReleasePathSegment(name)) {
         continue;
       }
       if (!dlUrl.toLowerCase().startsWith(expectedDownloadPrefix)) {
         continue;
       }
-      assets.push({ name, size, browser_download_url: dlUrl });
+      const assetObj = { name, size, browser_download_url: dlUrl };
+      if (canBuildMirrorUrls) {
+        assetObj.mirror_download_url = `${trustedMirrorOrigin}/releases/${tagName}/${name}`;
+      }
+      assets.push(assetObj);
     }
   }
 
-  return {
+  const sanitized = {
     tag_name: tagName,
     name: typeof raw.name === 'string' ? raw.name.trim() : tagName,
     html_url: htmlUrl,
@@ -379,6 +429,10 @@ export function sanitizeReleasePayload(raw, owner = DEFAULT_OWNER, repo = DEFAUL
     assets,
     gateway: 'tools3000-api',
   };
+  if (canBuildMirrorUrls) {
+    sanitized.mirror_origin = trustedMirrorOrigin;
+  }
+  return sanitized;
 }
 
 /**
@@ -396,7 +450,13 @@ export function parseTagFromReleaseRedirect(location) {
 /**
  * Build trusted official release payload from a release tag + SHA256SUMS.txt manifest (zero GitHub API quota cost).
  */
-export function buildReleasePayloadFromChecksums(tagName, sha256SumsText, owner = DEFAULT_OWNER, repo = DEFAULT_REPO) {
+export function buildReleasePayloadFromChecksums(
+  tagName,
+  sha256SumsText,
+  owner = DEFAULT_OWNER,
+  repo = DEFAULT_REPO,
+  r2PublicOrigin = ''
+) {
   const ver = String(tagName || '').trim().replace(/^v/i, '');
   if (!SEMVER_RE.test(ver)) return null;
   const tag = `v${ver}`;
@@ -412,7 +472,7 @@ export function buildReleasePayloadFromChecksums(tagName, sha256SumsText, owner 
       const m = line.match(/^[0-9a-fA-F]{64}\s+\*?(.+)$/);
       if (!m) continue;
       const name = m[1].trim();
-      if (!name || name.length > 160 || name.includes('..') || name.includes('/') || name.includes('\\')) continue;
+      if (!isSafeReleasePathSegment(name)) continue;
       if (seen.has(name)) continue;
       seen.add(name);
       assets.push({
@@ -447,7 +507,7 @@ export function buildReleasePayloadFromChecksums(tagName, sha256SumsText, owner 
     body: '',
     published_at: '',
     assets,
-  }, owner, repo);
+  }, owner, repo, r2PublicOrigin);
 }
 
 /**
@@ -577,6 +637,7 @@ export function aggregateStatsRows(rows, now = new Date()) {
       count: item.count,
       since,
       parent: meta?.parent || null,
+      kind: meta?.kind || 'module',
       eligibleSamples: since <= 1
         ? (eligibleSamples > 0 ? eligibleSamples : modSamplesThisMonth)
         : eligibleSamples,
@@ -590,6 +651,7 @@ export function aggregateStatsRows(rows, now = new Date()) {
       en: meta.en,
       since: meta.since,
       parent: meta.parent || null,
+      kind: meta.kind || 'module',
       eligibleSamples: computeEligibleSamples(meta.since),
     };
   }
@@ -828,8 +890,10 @@ function renderModuleAdoptionCard(title, items, sampleDenominator, moduleMeta = 
   if (sampleDenominator <= 0 || items.length === 0) {
     return `<section class="card"><h3>${escapeHtml(title)}</h3>${subHtml}<p class="empty">暂无本月稳态模块数据</p></section>`;
   }
-  const topItems = items.filter((it) => !(it.parent || moduleMeta?.[it.label]?.parent));
+  const getKind = (it) => it.kind || moduleMeta?.[it.label]?.kind || 'module';
+  const topItems = items.filter((it) => !(it.parent || moduleMeta?.[it.label]?.parent) && getKind(it) !== 'usage');
   const wmItems = items.filter((it) => (it.parent || moduleMeta?.[it.label]?.parent) === 'wm');
+  const usageItems = items.filter((it) => getKind(it) === 'usage');
 
   const renderRows = (list, fallbackDenom) => list.map((it) => {
     const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : fallbackDenom;
@@ -862,7 +926,27 @@ function renderModuleAdoptionCard(title, items, sampleDenominator, moduleMeta = 
       <div class="mod-grid">${renderRows(fullWmRows, wmEligible)}</div>
     </div>`;
   }
-  return `<section class="card"><h3>${escapeHtml(title)}</h3>${subHtml}${topHtml}${wmSubHtml}</section>`;
+
+  const usageEligible = Number(moduleMeta?.use_cap?.eligibleSamples || 0);
+  let usageSubHtml = '';
+  if (usageEligible > 0 || usageItems.length > 0) {
+    const usageCountMap = new Map(usageItems.map((it) => [it.label, it.count]));
+    const fullUsageRows = Object.entries(MODULE_CATALOG)
+      .filter(([, meta]) => meta.kind === 'usage')
+      .map(([code, meta]) => ({
+        label: code,
+        count: usageCountMap.get(code) || 0,
+        eligibleSamples: usageEligible,
+        since: meta.since,
+        kind: 'usage',
+      }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    usageSubHtml = `<div class="bd-subgroup bd-subgroup--sep">
+      <div class="bd-subhead">细粒度子功能真实月活分布 (c>=4 · 有效稳态基数: ${usageEligible} 台，仅记录当月真实触发过的内置功能)</div>
+      <div class="mod-grid">${renderRows(fullUsageRows, usageEligible)}</div>
+    </div>`;
+  }
+  return `<section class="card"><h3>${escapeHtml(title)}</h3>${subHtml}${topHtml}${wmSubHtml}${usageSubHtml}</section>`;
 }
 
 /**
@@ -1118,19 +1202,41 @@ async function incrementCountersInD1(db, keys) {
   await applyStatMutationsInD1(db, { increments: keys, decrements: [] });
 }
 
+function applyMirrorOriginToSerializedPayload(payloadText, owner, repo, r2PublicOrigin) {
+  if (!payloadText) return payloadText;
+  const trustedMirror = resolveTrustedR2PublicOrigin(r2PublicOrigin);
+  try {
+    const parsed = JSON.parse(payloadText);
+    const currentMirror = typeof parsed?.mirror_origin === 'string' ? parsed.mirror_origin : '';
+    if (currentMirror === trustedMirror) {
+      return payloadText;
+    }
+    const resanitized = sanitizeReleasePayload(parsed, owner, repo, trustedMirror);
+    if (!resanitized) return payloadText;
+    if (typeof parsed.cached_at === 'string' && parsed.cached_at) {
+      resanitized.cached_at = parsed.cached_at;
+    }
+    return JSON.stringify(resanitized);
+  } catch {
+    return payloadText;
+  }
+}
+
 async function fetchLatestReleaseWithCache(env, ctx) {
   const owner = env.GITHUB_OWNER || DEFAULT_OWNER;
   const repo = env.GITHUB_REPO || DEFAULT_REPO;
+  const r2PublicOrigin = resolveTrustedR2PublicOrigin(env);
   const ttlSec = Math.max(60, Number.parseInt(env.CACHE_TTL_SECONDS || String(DEFAULT_CACHE_TTL_SEC), 10) || DEFAULT_CACHE_TTL_SEC);
   const nowSec = Math.floor(Date.now() / 1000);
 
-  // 1. Cloudflare Edge Cache（内存级零 D1 读取开销）
+  // 1. Cloudflare Edge Cache（内存级零 D1 读取开销，按镜像开关隔离键）
   const edgeCache = typeof caches !== 'undefined' ? caches.default : null;
-  const cacheReq = new Request(`https://api.tools3000.org/__internal/release-cache/${owner}/${repo}`);
+  const cacheSuffix = r2PublicOrigin ? '/r2' : '';
+  const cacheReq = new Request(`https://api.tools3000.org/__internal/release-cache/${owner}/${repo}${cacheSuffix}`);
   if (edgeCache) {
     const hit = await edgeCache.match(cacheReq);
     if (hit) {
-      return await hit.text();
+      return applyMirrorOriginToSerializedPayload(await hit.text(), owner, repo, r2PublicOrigin);
     }
   }
 
@@ -1143,18 +1249,19 @@ async function fetchLatestReleaseWithCache(env, ctx) {
         .bind(RELEASE_CACHE_KEY)
         .first();
       if (d1Row && d1Row.payload && (nowSec - Number(d1Row.updated_at || 0)) < ttlSec) {
+        const adapted = applyMirrorOriginToSerializedPayload(d1Row.payload, owner, repo, r2PublicOrigin);
         if (edgeCache) {
           const ttlLeft = Math.max(30, ttlSec - (nowSec - Number(d1Row.updated_at || 0)));
           ctx.waitUntil(
             edgeCache.put(
               cacheReq,
-              new Response(d1Row.payload, {
+              new Response(adapted, {
                 headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': `public, max-age=${ttlLeft}` },
               })
             )
           );
         }
-        return d1Row.payload;
+        return adapted;
       }
     } catch {
       // D1 暂不可用时继续尝试上游 GitHub
@@ -1181,10 +1288,10 @@ async function fetchLatestReleaseWithCache(env, ctx) {
   try {
     const resp = await fetch(upstreamUrl, { headers });
     if (resp.status === 304 && d1Row?.payload) {
-      payloadText = d1Row.payload;
+      payloadText = applyMirrorOriginToSerializedPayload(d1Row.payload, owner, repo, r2PublicOrigin);
     } else if (resp.status === 200) {
       const rawJson = await resp.json();
-      const sanitized = sanitizeReleasePayload(rawJson, owner, repo);
+      const sanitized = sanitizeReleasePayload(rawJson, owner, repo, r2PublicOrigin);
       if (sanitized) {
         sanitized.cached_at = new Date().toISOString();
         payloadText = JSON.stringify(sanitized);
@@ -1217,7 +1324,7 @@ async function fetchLatestReleaseWithCache(env, ctx) {
         } catch {
           // 即使校验文件暂不可达，仍由标准文件名保底
         }
-        const built = buildReleasePayloadFromChecksums(resolvedTag, sumsText, owner, repo);
+        const built = buildReleasePayloadFromChecksums(resolvedTag, sumsText, owner, repo, r2PublicOrigin);
         if (built) {
           built.cached_at = new Date().toISOString();
           payloadText = JSON.stringify(built);
@@ -1239,7 +1346,7 @@ async function fetchLatestReleaseWithCache(env, ctx) {
       if (scoopResp.status === 200) {
         const manifest = await scoopResp.json();
         const ver = typeof manifest?.version === 'string' ? manifest.version.trim() : '';
-        const built = buildReleasePayloadFromChecksums(ver, '', owner, repo);
+        const built = buildReleasePayloadFromChecksums(ver, '', owner, repo, r2PublicOrigin);
         if (built) {
           built.cached_at = new Date().toISOString();
           payloadText = JSON.stringify(built);
@@ -1252,7 +1359,7 @@ async function fetchLatestReleaseWithCache(env, ctx) {
   }
 
   if (!payloadText && d1Row?.payload) {
-    return d1Row.payload;
+    return applyMirrorOriginToSerializedPayload(d1Row.payload, owner, repo, r2PublicOrigin);
   }
   if (!payloadText) {
     return null;

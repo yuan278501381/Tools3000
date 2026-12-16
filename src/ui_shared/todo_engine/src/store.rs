@@ -1083,6 +1083,33 @@ impl TodoStore {
         self.compact_snapshot()
     }
 
+    /// 从磁盘重新加载 todo.db.json 并重放未压实的 todo.wal.jsonl（供外部备份还原后无缝热重载）
+    pub fn reload_from_disk(&mut self) -> Result<(), String> {
+        let fresh = Self::open(&self.data_dir)?;
+        self.db = fresh.db;
+        self.wal_entries_since_compact = fresh.wal_entries_since_compact;
+        Ok(())
+    }
+
+    /// 导出当前完整已压实内存态的统一稳定 TodoDatabase JSON（供 .t3kpack v2 备份无缝嵌入）
+    pub fn export_snapshot_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(&self.db)
+            .map_err(|e| format!("serialize todo snapshot failed: {e}"))
+    }
+
+    /// 从统一 TodoDatabase JSON 恢复整库并立即压实落盘，返回恢复的任务总数
+    pub fn restore_from_snapshot_json(&mut self, snapshot_json: &str) -> Result<usize, String> {
+        let mut parsed: TodoDatabase = serde_json::from_str(snapshot_json)
+            .map_err(|e| format!("parse todo snapshot failed: {e}"))?;
+        for task in &mut parsed.tasks {
+            task.title = normalize_line_breaks(&task.title);
+            task.note = normalize_line_breaks(&task.note);
+        }
+        let count = parsed.tasks.len();
+        self.replace_all_and_compact(parsed)?;
+        Ok(count)
+    }
+
     pub fn get_task(&self, task_id: &str) -> Option<&TodoTask> {
         self.db.tasks.iter().find(|t| t.id == task_id)
     }

@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import worker, {
   ALLOWED_LANG,
   ALLOWED_OS_LANG,
+  CURRENT_MODULE_CATALOG_REV,
+  MODULE_CATALOG,
   FEEDBACK_ASSET_CHUNK_CHARS,
   FEEDBACK_MAX_ISSUE_BODY_CHARS,
   getUtcCalendarBuckets,
@@ -15,6 +17,7 @@ import worker, {
   extractEnvIncrements,
   extractModIncrements,
   applyStatMutationsInD1,
+  resolveTrustedR2PublicOrigin,
   sanitizeReleasePayload,
   parseTagFromReleaseRedirect,
   buildReleasePayloadFromChecksums,
@@ -1479,4 +1482,206 @@ test('POST /v1/feedback preserves per-log quotas so oversized service logs never
   assert.ok(capturedBody.includes('MAIN_LOG_TAIL_SURVIVED'), 'Main log tail must NOT be crowded out by service log');
   assert.ok(capturedBody.includes('WINDOW_KIT_TAIL_SURVIVED'), 'WindowKit log tail must be preserved');
   assert.ok(capturedBody.includes('SERVICE_LOG_TAIL_SURVIVED'), 'Service log tail must be preserved');
+});
+
+test('R2 public origin whitelist attaches mirror_download_url while pinning browser_download_url to GitHub', () => {
+  assert.equal(resolveTrustedR2PublicOrigin('https://dl.tools3000.org'), 'https://dl.tools3000.org');
+  assert.equal(resolveTrustedR2PublicOrigin('  HTTPS://DL.TOOLS3000.ORG/  '), 'https://dl.tools3000.org');
+  assert.equal(resolveTrustedR2PublicOrigin({ R2_PUBLIC_ORIGIN: 'https://dl.tools3000.org' }), 'https://dl.tools3000.org');
+  assert.equal(resolveTrustedR2PublicOrigin('http://dl.tools3000.org'), '');
+  assert.equal(resolveTrustedR2PublicOrigin('https://dl.tools3000.org.evil.com'), '');
+  assert.equal(resolveTrustedR2PublicOrigin('https://evil.example'), '');
+  assert.equal(resolveTrustedR2PublicOrigin(''), '');
+
+  const rawRelease = {
+    tag_name: 'v1.8.0',
+    name: 'Tools3000 v1.8.0',
+    html_url: 'https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0',
+    assets: [
+      {
+        name: 'Tools3000-v1.8.0-Setup.exe',
+        size: 18500000,
+        browser_download_url: 'https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe',
+      },
+      {
+        name: 'SHA256SUMS.txt',
+        size: 512,
+        browser_download_url: 'https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/SHA256SUMS.txt',
+      },
+      {
+        name: 'Evil.exe',
+        size: 123,
+        browser_download_url: 'https://evil.example/Evil.exe',
+      },
+    ],
+  };
+
+  // Without mirror origin: fully backward-compatible (no mirror fields)
+  const noMirror = sanitizeReleasePayload(rawRelease);
+  assert.equal(noMirror.mirror_origin, undefined);
+  assert.equal(noMirror.assets.length, 2);
+  assert.equal(noMirror.assets[0].mirror_download_url, undefined);
+
+  // Untrusted mirror origin: silently ignored
+  const badMirror = sanitizeReleasePayload(rawRelease, 'yuan278501381', 'Tools3000', 'https://evil.example');
+  assert.equal(badMirror.mirror_origin, undefined);
+  assert.equal(badMirror.assets[0].mirror_download_url, undefined);
+
+  // Official whitelisted R2 origin: adds mirror_origin & mirror_download_url while preserving GitHub URL
+  const withMirror = sanitizeReleasePayload(rawRelease, 'yuan278501381', 'Tools3000', 'https://dl.tools3000.org/');
+  assert.equal(withMirror.mirror_origin, 'https://dl.tools3000.org');
+  assert.equal(withMirror.assets.length, 2);
+  assert.equal(
+    withMirror.assets[0].browser_download_url,
+    'https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe'
+  );
+  assert.equal(
+    withMirror.assets[0].mirror_download_url,
+    'https://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe'
+  );
+  assert.equal(
+    withMirror.assets[1].mirror_download_url,
+    'https://dl.tools3000.org/releases/v1.8.0/SHA256SUMS.txt'
+  );
+
+  // Checksum fallback builder also attaches trusted R2 mirror URLs
+  const built = buildReleasePayloadFromChecksums(
+    'v1.8.0',
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Tools3000-v1.8.0-Setup.exe\n',
+    'yuan278501381',
+    'Tools3000',
+    'https://dl.tools3000.org'
+  );
+  assert.equal(built.mirror_origin, 'https://dl.tools3000.org');
+  const setupAsset = built.assets.find((a) => a.name === 'Tools3000-v1.8.0-Setup.exe');
+  assert.ok(setupAsset);
+  assert.equal(
+    setupAsset.browser_download_url,
+    'https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe'
+  );
+  assert.equal(
+    setupAsset.mirror_download_url,
+    'https://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe'
+  );
+});
+
+test('GET /v1/latest dynamically enriches cached release payload when R2_PUBLIC_ORIGIN is configured', async () => {
+  const cachedWithoutMirror = JSON.stringify({
+    tag_name: 'v1.8.1',
+    name: 'Tools3000 v1.8.1',
+    html_url: 'https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.1',
+    body: 'Notes',
+    published_at: '2026-12-17T00:00:00Z',
+    gateway: 'tools3000-api',
+    assets: [
+      {
+        name: 'Tools3000-v1.8.1-Setup.exe',
+        size: 19000000,
+        browser_download_url: 'https://github.com/yuan278501381/Tools3000/releases/download/v1.8.1/Tools3000-v1.8.1-Setup.exe',
+      },
+    ],
+  });
+  const nowSec = Math.floor(Date.now() / 1000);
+  const mockDb = {
+    prepare(sql) {
+      return {
+        bind() {
+          return {
+            async first() {
+              if (sql.includes('FROM release_cache')) {
+                return { payload: cachedWithoutMirror, etag: '"e1"', updated_at: nowSec };
+              }
+              return null;
+            },
+            async run() { return { success: true }; },
+          };
+        },
+      };
+    },
+    async batch() { return []; },
+  };
+  const pending = [];
+  const ctx = { waitUntil(p) { pending.push(p); } };
+
+  const resp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/latest'),
+    { STATS_DB: mockDb, R2_PUBLIC_ORIGIN: 'https://dl.tools3000.org' },
+    ctx
+  );
+  await Promise.all(pending);
+  assert.equal(resp.status, 200);
+  const body = await resp.json();
+  assert.equal(body.mirror_origin, 'https://dl.tools3000.org');
+  assert.equal(
+    body.assets[0].browser_download_url,
+    'https://github.com/yuan278501381/Tools3000/releases/download/v1.8.1/Tools3000-v1.8.1-Setup.exe'
+  );
+  assert.equal(
+    body.assets[0].mirror_download_url,
+    'https://dl.tools3000.org/releases/v1.8.1/Tools3000-v1.8.1-Setup.exe'
+  );
+});
+
+test('MODULE_CATALOG v4 isolates granular feature-usage denominators (c>=4), supports cu=1 delta, and renders zero-Emoji section', () => {
+  assert.equal(CURRENT_MODULE_CATALOG_REV, 4);
+  const usageCodes = ['use_cap', 'use_rec', 'use_ocr', 'use_tr', 'use_pq', 'use_fm_3p'];
+  for (const code of usageCodes) {
+    assert.ok(MODULE_CATALOG[code], `Missing MODULE_CATALOG entry for ${code}`);
+    assert.equal(MODULE_CATALOG[code].since, 4);
+    assert.equal(MODULE_CATALOG[code].kind, 'usage');
+  }
+
+  const now = new Date('2026-12-17T08:00:00Z');
+  // 1. Regular monthly c=4 report increments mod_sample, mod_cat:4, core modules & use_* codes
+  const fullKeys = extractModIncrements(
+    new URLSearchParams('f=cap,sch,use_cap,use_ocr,use_fm_3p,invalid_code&ocr=winml_gpu&idx=lt500k&c=4'),
+    now
+  );
+  assert.ok(fullKeys.includes('mod_sample:2026-12'));
+  assert.ok(fullKeys.includes('mod_cat:2026-12:4'));
+  assert.ok(fullKeys.includes('mod:2026-12:cap'));
+  assert.ok(fullKeys.includes('mod:2026-12:use_cap'));
+  assert.ok(fullKeys.includes('mod:2026-12:use_ocr'));
+  assert.ok(fullKeys.includes('mod:2026-12:use_fm_3p'));
+  assert.equal(fullKeys.includes('mod:2026-12:invalid_code'), false);
+
+  // 2. Same-month catalog upgrade delta (c=4&cu=1) increments ONLY mod_cat:4 and since===4 items
+  const deltaKeys = extractModIncrements(
+    new URLSearchParams('f=cap,wm,wm_sz,td,use_cap,use_pq&ocr=winml_gpu&idx=lt500k&c=4&cu=1'),
+    now
+  );
+  assert.deepEqual(deltaKeys, [
+    'mod_cat:2026-12:4',
+    'mod:2026-12:use_cap',
+    'mod:2026-12:use_pq',
+  ]);
+
+  // 3. Aggregation isolates c>=4 eligibleSamples from legacy c=1/c=3 samples
+  const stats = aggregateStatsRows(
+    [
+      { bucket_key: 'mod_sample:2026-12', count: 100 },
+      { bucket_key: 'mod_cat:2026-12:3', count: 80 },
+      { bucket_key: 'mod_cat:2026-12:4', count: 20 },
+      { bucket_key: 'mod:2026-12:cap', count: 90 },
+      { bucket_key: 'mod:2026-12:use_cap', count: 16 },
+      { bucket_key: 'mod:2026-12:use_ocr', count: 10 },
+      { bucket_key: 'mod:2026-12:use_fm_3p', count: 4 },
+    ],
+    now
+  );
+  const useCapRow = stats.insights.modules.find((m) => m.label === 'use_cap');
+  assert.ok(useCapRow);
+  assert.equal(useCapRow.kind, 'usage');
+  assert.equal(useCapRow.since, 4);
+  assert.equal(useCapRow.eligibleSamples, 20);
+  assert.equal(stats.moduleMeta.use_rec.eligibleSamples, 20);
+  assert.equal(stats.moduleMeta.use_rec.kind, 'usage');
+
+  // 4. Private /stats HTML renders dedicated c>=4 feature-usage block with zero Unicode Emoji
+  const html = renderDashboardHtml(stats);
+  assert.ok(html.includes('细粒度子功能真实月活分布 (c>=4'));
+  assert.ok(html.includes('16/20 (80.0%)'));
+  assert.ok(html.includes('10/20 (50.0%)'));
+  assert.ok(html.includes('4/20 (20.0%)'));
+  assert.equal(/\p{Extended_Pictographic}/u.test(html), false);
 });

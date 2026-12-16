@@ -1549,5 +1549,7 @@
   "高刷||Smooth": "سلس (معدل تحديث عالٍ)",
   "高精度||Medium": "دقة عالية",
   "默认||Default": "افتراضي",
-  "鼠标自动运镜||Auto Zoom": "تكبير تلقائي يتبع المؤشر"
+  "鼠标自动运镜||Auto Zoom": "تكبير تلقائي يتبع المؤشر",
+  "Tools3000 Backup & Config (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)": "النسخ الاحتياطي وإعدادات Tools3000 (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)",
+  "Import Tools3000 Config or Backup Package": "استيراد إعدادات أو حزمة النسخ الاحتياطي لـ Tools3000"
 }

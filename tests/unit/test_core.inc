@@ -14208,3 +14208,245 @@ TEST(ActionPipelineWorkflowTest, DryRunTextStepsPdfNewlinesUrlExtractAndBase64) 
     EXPECT_FALSE(badB64Res.success);
     EXPECT_EQ(badB64Res.error, "invalid_base64");
 }
+
+TEST(UpdateCheckerTest, R2MirrorWhitelistCandidateRankingAndZeroTrustIntegrityVerification) {
+    using tools3000::core::DownloadSourceProbe;
+    using tools3000::core::UpdateChecker;
+
+    // 1. 官方 R2 下载域名白名单与严格 /releases/<tag>/<asset> 路径校验
+    const std::string officialUrl =
+        "https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe";
+    const std::string validMirrorUrl =
+        "https://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe";
+    const std::string validBetaMirrorUrl =
+        "https://dl.tools3000.org/releases/v1.8.0-beta.1/Tools3000-v1.8.0-beta.1-win-x64-portable.zip";
+
+    EXPECT_TRUE(UpdateChecker::isTrustedMirrorDownloadUrl(validMirrorUrl));
+    EXPECT_TRUE(UpdateChecker::isTrustedMirrorDownloadUrl(validBetaMirrorUrl));
+    EXPECT_TRUE(UpdateChecker::isTrustedReleaseDownloadUrl(validMirrorUrl));
+    EXPECT_TRUE(UpdateChecker::isTrustedReleaseDownloadUrl(officialUrl));
+
+    // 非法协议、路径穿越、越界目录、开放重定向与仿冒域名一律拦截
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("http://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org/Tools3000-v1.8.0-Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org/releases/v1.8.0/sub/Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org/releases/v1.8.0/../Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org/releases/v1.8.0/Setup.exe?redirect=evil"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org.evil.com/releases/v1.8.0/Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org/releases/latest/Tools3000-v1.8.0-Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedReleaseDownloadUrl("https://dl.tools3000.org/arbitrary/file.exe"));
+
+    // 2. 合法 tag 与资产名推导 R2 加速候选地址
+    EXPECT_EQ(
+        UpdateChecker::buildCandidateMirrorDownloadUrl("v1.8.0", "Tools3000-v1.8.0-Setup.exe"),
+        validMirrorUrl);
+    EXPECT_EQ(
+        UpdateChecker::buildCandidateMirrorDownloadUrl("1.8.0-beta.1", "Tools3000-v1.8.0-beta.1-win-x64-portable.zip"),
+        validBetaMirrorUrl);
+    EXPECT_TRUE(UpdateChecker::buildCandidateMirrorDownloadUrl("not-semver", "Tools3000-v1.8.0-Setup.exe").empty());
+    EXPECT_TRUE(UpdateChecker::buildCandidateMirrorDownloadUrl("v1.8.0", "../evil.exe").empty());
+
+    // 3. 双源竞速排序与镜像开关/故障回退策略
+    {
+        // 关闭镜像时仅走官方 GitHub
+        const auto disabled = UpdateChecker::rankDownloadCandidates(officialUrl, validMirrorUrl, false);
+        ASSERT_EQ(disabled.size(), 1u);
+        EXPECT_EQ(disabled[0].url, officialUrl);
+        EXPECT_FALSE(disabled[0].isMirror);
+
+        // 无探测数据时镜像优先、官方兜底
+        const auto defaultOrder = UpdateChecker::rankDownloadCandidates(officialUrl, validMirrorUrl, true);
+        ASSERT_EQ(defaultOrder.size(), 2u);
+        EXPECT_EQ(defaultOrder[0].url, validMirrorUrl);
+        EXPECT_TRUE(defaultOrder[0].isMirror);
+        EXPECT_EQ(defaultOrder[1].url, officialUrl);
+        EXPECT_FALSE(defaultOrder[1].isMirror);
+
+        // 镜像更快 (45ms vs 280ms) -> 镜像排第一，官方兜底排第二
+        const auto mirrorFaster = UpdateChecker::rankDownloadCandidates(
+            officialUrl,
+            validMirrorUrl,
+            true,
+            {
+                DownloadSourceProbe{validMirrorUrl, true, true, 200, 18000000, 45},
+                DownloadSourceProbe{officialUrl, false, true, 200, 18000000, 280},
+            });
+        ASSERT_EQ(mirrorFaster.size(), 2u);
+        EXPECT_TRUE(mirrorFaster[0].isMirror);
+        EXPECT_FALSE(mirrorFaster[1].isMirror);
+
+        // 官方更快 (55ms vs 320ms) -> 官方排第一
+        const auto officialFaster = UpdateChecker::rankDownloadCandidates(
+            officialUrl,
+            validMirrorUrl,
+            true,
+            {
+                DownloadSourceProbe{validMirrorUrl, true, true, 200, 18000000, 320},
+                DownloadSourceProbe{officialUrl, false, true, 200, 18000000, 55},
+            });
+        ASSERT_EQ(officialFaster.size(), 2u);
+        EXPECT_FALSE(officialFaster[0].isMirror);
+        EXPECT_TRUE(officialFaster[1].isMirror);
+
+        // 镜像返回 404（尚未同步）-> 自动剔除 404 镜像，直接官方 GitHub
+        const auto mirror404 = UpdateChecker::rankDownloadCandidates(
+            officialUrl,
+            validMirrorUrl,
+            true,
+            {
+                DownloadSourceProbe{validMirrorUrl, true, false, 404, 0, 30},
+                DownloadSourceProbe{officialUrl, false, true, 200, 18000000, 180},
+            });
+        ASSERT_EQ(mirror404.size(), 1u);
+        EXPECT_EQ(mirror404[0].url, officialUrl);
+        EXPECT_FALSE(mirror404[0].isMirror);
+    }
+
+    // 4. 网关响应载荷镜像字段强信任校验
+    const std::string validMirrorGatewayJson = R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.8.0",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0",
+        "mirror_origin": "https://dl.tools3000.org",
+        "assets": [
+            {
+                "name": "Tools3000-v1.8.0-Setup.exe",
+                "size": 18500000,
+                "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe",
+                "mirror_download_url": "https://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe"
+            }
+        ]
+    })";
+    EXPECT_TRUE(UpdateChecker::isTrustedGatewayReleasePayload(validMirrorGatewayJson));
+
+    // 篡改 mirror_origin 或 mirror_download_url，或把 browser_download_url 偷换为镜像，一律拒绝
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload(R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.8.0",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0",
+        "mirror_origin": "https://evil.example",
+        "assets": []
+    })"));
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload(R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.8.0",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0",
+        "assets": [{
+            "name": "Tools3000-v1.8.0-Setup.exe",
+            "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe",
+            "mirror_download_url": "https://evil.example/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe"
+        }]
+    })"));
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload(R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.8.0",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0",
+        "assets": [{
+            "name": "Tools3000-v1.8.0-Setup.exe",
+            "browser_download_url": "https://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe"
+        }]
+    })"));
+
+    // 5. 零信任下载包完整性双验真（SHA-256 哈希 + .exe Authenticode 签名）
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_r2_verify_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempDir, ec);
+    struct TempDirCleanup {
+        std::filesystem::path dir;
+        ~TempDirCleanup() {
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{tempDir};
+
+    // 标准 SHA-256("hello") = 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+    constexpr const char* kHelloSha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    const auto fakeZip = tempDir / L"Tools3000-v1.8.0-win-x64-portable.zip";
+    {
+        std::ofstream ofs(fakeZip, std::ios::binary | std::ios::trunc);
+        ofs.write("hello", 5);
+    }
+    std::string failReason;
+    EXPECT_TRUE(UpdateChecker::verifyDownloadedAssetIntegrity(
+        fakeZip, "Tools3000-v1.8.0-win-x64-portable.zip", kHelloSha256, true, failReason))
+        << failReason;
+    EXPECT_FALSE(UpdateChecker::verifyDownloadedAssetIntegrity(
+        fakeZip, "Tools3000-v1.8.0-win-x64-portable.zip",
+        "0000000000000000000000000000000000000000000000000000000000000000", true, failReason));
+    EXPECT_EQ(failReason, "checksumMismatch");
+
+    // 伪造未签名 .exe 即便哈希通过，启用 Authenticode 强校验也必须拦截（触发镜像回退官方源）
+    const auto fakeExe = tempDir / L"Tools3000-v1.8.0-Setup.exe";
+    {
+        std::ofstream ofs(fakeExe, std::ios::binary | std::ios::trunc);
+        ofs.write("hello", 5);
+    }
+    EXPECT_FALSE(UpdateChecker::verifyDownloadedAssetIntegrity(
+        fakeExe, "Tools3000-v1.8.0-Setup.exe", kHelloSha256, true, failReason));
+    EXPECT_EQ(failReason, "signatureInvalid");
+}
+
+TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serialization) {
+    using tools3000::core::ModInsightSnapshot;
+    using tools3000::core::StatsManager;
+    using tools3000::core::UpdateChecker;
+
+    StatsDataRootSandbox sandbox;
+    auto& stats = StatsManager::instance();
+    stats.clearFeatureUsage();
+
+    // 1. 严格白名单验证（6 项合法，任意非法/隐私输入零接纳）
+    for (const char* validCode : {"use_cap", "use_rec", "use_ocr", "use_tr", "use_pq", "use_fm_3p"}) {
+        EXPECT_TRUE(StatsManager::isWhitelistedFeatureUsageCode(validCode)) << validCode;
+    }
+    for (const char* invalidCode : {"", "cap", "USE_CAP", "use_unknown", "C:\\Users\\Alice\\file.txt", "evil,use_cap"}) {
+        EXPECT_FALSE(StatsManager::isWhitelistedFeatureUsageCode(invalidCode)) << invalidCode;
+    }
+
+    // 2. 按自然月隔离记录与计数，非法月份/非法短码静默丢弃
+    stats.recordFeatureUsageForMonth("use_ocr", "2026-12");
+    stats.recordFeatureUsageForMonth("use_cap", "2026-12");
+    stats.recordFeatureUsageForMonth("use_cap", "2026-12");
+    stats.recordFeatureUsageForMonth("use_fm_3p", "2026-12");
+    stats.recordFeatureUsageForMonth("evil_injected", "2026-12");
+    stats.recordFeatureUsageForMonth("use_rec", "2026-11");
+    stats.recordFeatureUsageForMonth("use_pq", "invalid-month");
+
+    const auto decFeatures = stats.getMonthlyUsedFeatures("2026-12");
+    EXPECT_EQ(decFeatures, (std::vector<std::string>{"use_cap", "use_fm_3p", "use_ocr"}));
+
+    const auto novFeatures = stats.getMonthlyUsedFeatures("2026-11");
+    EXPECT_EQ(novFeatures, (std::vector<std::string>{"use_rec"}));
+
+    const auto decCounts = stats.getAllFeatureUsageCounts("2026-12");
+    EXPECT_EQ(decCounts.size(), 3u);
+    EXPECT_EQ(decCounts.at("use_cap"), 2u);
+    EXPECT_EQ(decCounts.at("use_ocr"), 1u);
+    EXPECT_EQ(decCounts.at("use_fm_3p"), 1u);
+
+    // 3. 持久化往返（shutdown 刷盘 -> initialize 重载）且不污染 getTotalStats()
+    stats.shutdown();
+    stats.initialize();
+    EXPECT_EQ(stats.getMonthlyUsedFeatures("2026-12"),
+              (std::vector<std::string>{"use_cap", "use_fm_3p", "use_ocr"}));
+    const auto totals = stats.getTotalStats();
+    EXPECT_TRUE(totals.contains("totalKeystrokes"));
+
+    // 4. MODULE_CATALOG v4 序列化与同月增量补报 (cu=1) 断言
+    EXPECT_EQ(UpdateChecker::BuiltinModuleCatalogRev, 4);
+    ModInsightSnapshot modV4{};
+    modV4.enabledModuleCodes = {"cap", "sch", "use_ocr", "use_cap", "use_fm_3p", "use_pq", "use_rec", "use_tr", "evil_code"};
+    modV4.ocrBackend = "winml_gpu";
+    modV4.indexScale = "lt500k";
+    modV4.catalogRev = UpdateChecker::BuiltinModuleCatalogRev;
+    EXPECT_EQ(
+        UpdateChecker::buildGatewayModRequest(modV4, true, false),
+        "/v1/mod?f=cap,sch,use_cap,use_fm_3p,use_ocr,use_pq,use_rec,use_tr&ocr=winml_gpu&idx=lt500k&c=4");
+    EXPECT_EQ(
+        UpdateChecker::buildGatewayModRequest(modV4, true, true),
+        "/v1/mod?f=cap,sch,use_cap,use_fm_3p,use_ocr,use_pq,use_rec,use_tr&ocr=winml_gpu&idx=lt500k&c=4&cu=1");
+
+    stats.clearFeatureUsage();
+    EXPECT_TRUE(stats.getMonthlyUsedFeatures("2026-12").empty());
+}

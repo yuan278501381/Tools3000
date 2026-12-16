@@ -70,19 +70,19 @@ use crate::ui_primitives::{
 };
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 
-#[path = "settings_modals.rs"]
+#[path = "settings_modals/mod.rs"]
 mod settings_modals;
 #[path = "settings_topbar.rs"]
 mod settings_topbar;
 #[path = "gesture_studio.rs"]
 pub(super) mod gesture_studio;
-#[path = "settings_pages_system.rs"]
+#[path = "settings_system/mod.rs"]
 mod pages_system;
 #[path = "stats_studio.rs"]
 mod stats_studio;
-#[path = "settings_pages_media.rs"]
+#[path = "settings_media/mod.rs"]
 mod pages_media;
-#[path = "settings_pages_control.rs"]
+#[path = "settings_control/mod.rs"]
 mod pages_control;
 #[path = "settings_pages_wm_tabs.rs"]
 mod pages_wm_tabs;
@@ -835,6 +835,7 @@ pub(super) enum LazyInputSlot {
     BackupS3Ak,
     BackupS3Sk,
     BackupPassphrase,
+    BackupRestorePass,
     GlobalExcl,
     TodoQuickAdd,
     WfName,
@@ -872,6 +873,7 @@ impl LazyInputSlot {
             Self::BackupS3Ak => ("Access Key ID", false),
             Self::BackupS3Sk => ("Secret Access Key", true),
             Self::BackupPassphrase => ("AES-256-GCM 端到端加密口令", true),
+            Self::BackupRestorePass => ("输入该备份包的 AES-256 解密口令", true),
             Self::GlobalExcl => ("输入进程名（如 valorant.exe）按回车或点击添加", false),
             Self::TodoQuickAdd => ("快速添加一条待办至「我的一天」，支持 #标签，回车即存...", false),
             Self::WfName => ("动作流名称（如：净化文本并翻译）", false),
@@ -910,6 +912,7 @@ impl LazyInputSlot {
             Self::BackupS3Ak => "Access Key ID",
             Self::BackupS3Sk => "Secret Access Key",
             Self::BackupPassphrase => "AES-256-GCM end-to-end encryption passphrase",
+            Self::BackupRestorePass => "Enter AES-256 passphrase for this backup package",
             Self::GlobalExcl => "Enter process name (e.g. valorant.exe) and press Enter",
             Self::TodoQuickAdd => "Quick add task to My Day, supports #tags, press Enter...",
             Self::WfName => "Workflow name (e.g. Clean text & translate)",
@@ -1073,6 +1076,22 @@ pub struct SettingsAppView {
     pub(super) backup_detected_folders: Vec<Value>,
     pub(super) backup_hydrated: bool,
     pub(super) backup_last_status: Option<String>,
+    pub(super) backup_scope_settings: bool,
+    pub(super) backup_scope_gesture_scripts: bool,
+    pub(super) backup_scope_todo: bool,
+    pub(super) backup_scope_clipboard: bool,
+    pub(super) backup_scope_clip_text: bool,
+    pub(super) backup_scope_clip_color: bool,
+    pub(super) backup_scope_clip_image: bool,
+    pub(super) backup_scope_clip_file: bool,
+    pub(super) backup_scope_clip_max_img_kb: i32,
+    pub(super) backup_scope_clip_max_total_mb: i32,
+    pub(super) backup_scope_clip_max_items: i32,
+    pub(super) backup_local_inspect_path: Option<String>,
+    pub(super) backup_local_inspect_summary: Option<Value>,
+    pub(super) backup_local_requires_passphrase: bool,
+    pub(super) backup_local_export_encrypt: bool,
+    pub(super) backup_local_busy: bool,
 
     // ── 动作流工作台 ──
     pub(super) workflows_catalog: Vec<Value>,
@@ -1480,6 +1499,22 @@ impl SettingsAppView {
             backup_detected_folders: Vec::new(),
             backup_hydrated: false,
             backup_last_status: None,
+            backup_scope_settings: true,
+            backup_scope_gesture_scripts: true,
+            backup_scope_todo: true,
+            backup_scope_clipboard: false,
+            backup_scope_clip_text: true,
+            backup_scope_clip_color: true,
+            backup_scope_clip_image: false,
+            backup_scope_clip_file: false,
+            backup_scope_clip_max_img_kb: 2048,
+            backup_scope_clip_max_total_mb: 16,
+            backup_scope_clip_max_items: 500,
+            backup_local_inspect_path: None,
+            backup_local_inspect_summary: None,
+            backup_local_requires_passphrase: false,
+            backup_local_export_encrypt: false,
+            backup_local_busy: false,
             workflows_catalog: Vec::new(),
             wf_create_open: false,
             wf_new_input: "selected_text",
@@ -1875,6 +1910,7 @@ impl SettingsAppView {
                         LazyInputSlot::BackupS3Ak,
                         LazyInputSlot::BackupS3Sk,
                         LazyInputSlot::BackupPassphrase,
+                        LazyInputSlot::BackupRestorePass,
                     ]);
                 }
                 if open_excl {
@@ -3326,6 +3362,7 @@ impl SettingsAppView {
                     if let Some(s) = v.get("settings") {
                         self.hydrate_backup_form(s, window, cx);
                     }
+                    self.ui_values.insert("backup_meta".into(), v);
                 }
                 "_backup_snapshots" => {
                     if let Some(arr) = v.get("snapshots").and_then(Value::as_array) {
@@ -3617,6 +3654,11 @@ impl SettingsAppView {
                         }
                     }
                 }
+            } else if matches!(
+                tag.as_str(),
+                "_backup_export_local" | "_backup_inspect_local" | "_backup_import_local"
+            ) {
+                self.handle_backup_async_action(&tag, &val, window, cx);
             } else if tag == "_backup_browse_folder" {
                 if let Some(p) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     let owned = p.to_string();
@@ -3942,6 +3984,7 @@ impl SettingsAppView {
         if let Some(ps) = s.get("s3ForcePathStyle").and_then(Value::as_bool) {
             self.backup_s3_path_style = ps;
         }
+        self.hydrate_backup_scope(s);
         if let Some(last) = s
             .get("lastBackupAtIso")
             .or_else(|| s.get("lastBackupTime"))

@@ -37,6 +37,16 @@ impl ClipKind {
             ClipKind::Color => "color",
         }
     }
+
+    pub fn from_str_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "text" => Some(ClipKind::Text),
+            "image" => Some(ClipKind::Image),
+            "files" | "file" => Some(ClipKind::Files),
+            "color" => Some(ClipKind::Color),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -349,4 +359,464 @@ pub fn sanitize_blob_filename(raw: &str) -> String {
         return String::new();
     }
     base.to_string()
+}
+
+/// 严格白名单校验图片扩展名（彻底杜绝路径穿越与可执行后缀伪造）
+pub fn sanitize_image_ext(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    let clean = trimmed.strip_prefix('.').unwrap_or(trimmed);
+    if clean.contains('.') || !clean.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    match clean.to_ascii_lowercase().as_str() {
+        "png" => Some("png"),
+        "jpg" => Some("jpg"),
+        "jpeg" => Some("jpeg"),
+        "webp" => Some("webp"),
+        "bmp" => Some("bmp"),
+        "gif" => Some("gif"),
+        _ => None,
+    }
+}
+
+/// 从安全 blob 文件名提取受支持的图片扩展名（失败默认回退 "png"）
+pub fn extract_safe_image_ext_from_filename(filename: &str) -> &'static str {
+    let safe = sanitize_blob_filename(filename);
+    if let Some((_, ext)) = safe.rsplit_once('.') {
+        if let Some(valid) = sanitize_image_ext(ext) {
+            return valid;
+        }
+    }
+    "png"
+}
+
+/// 判断原始文件名是否存在路径穿越或非法字符（严格用于导入态安全拦截）
+pub fn has_path_traversal_or_invalid_blob_name(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains(':')
+    {
+        return true;
+    }
+    sanitize_blob_filename(trimmed) != trimmed
+}
+
+/// 零外部依赖标准 RFC 4648 Base64 编码器
+pub fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if data.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    let mut i = 0usize;
+    while i + 2 < data.len() {
+        let v = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8) | (data[i + 2] as u32);
+        out.push(TABLE[((v >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((v >> 12) & 0x3F) as usize] as char);
+        out.push(TABLE[((v >> 6) & 0x3F) as usize] as char);
+        out.push(TABLE[(v & 0x3F) as usize] as char);
+        i += 3;
+    }
+    let rem = data.len() - i;
+    if rem == 1 {
+        let b0 = data[i] as u32;
+        out.push(TABLE[((b0 >> 2) & 0x3F) as usize] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rem == 2 {
+        let b0 = data[i] as u32;
+        let b1 = data[i + 1] as u32;
+        out.push(TABLE[((b0 >> 2) & 0x3F) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0F)) as usize] as char);
+        out.push(TABLE[((b1 & 0x0F) << 2) as usize] as char);
+        out.push('=');
+    }
+    out
+}
+
+/// 零外部依赖严格 Base64 解码器（拒绝非法字符、畸形填充与超限输出）
+pub fn base64_decode(input: &str, max_decoded_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut filtered = Vec::with_capacity(input.len());
+    for b in input.bytes() {
+        if matches!(b, b' ' | b'\r' | b'\n' | b'\t') {
+            continue;
+        }
+        filtered.push(b);
+    }
+    if filtered.is_empty() {
+        return Ok(Vec::new());
+    }
+    if filtered.len() % 4 == 1 {
+        return Err("invalid_base64_length".to_string());
+    }
+
+    let estimated = (filtered.len() / 4 + 1) * 3;
+    if estimated > max_decoded_bytes.saturating_add(4) {
+        return Err("base64_payload_too_large".to_string());
+    }
+
+    let decode_val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+
+    let mut out = Vec::with_capacity(estimated.min(max_decoded_bytes));
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    let mut saw_pad = false;
+    for &b in &filtered {
+        if b == b'=' {
+            saw_pad = true;
+            continue;
+        }
+        if saw_pad {
+            return Err("invalid_base64_padding".to_string());
+        }
+        let Some(val) = decode_val(b) else {
+            return Err("invalid_base64_char".to_string());
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            if out.len() >= max_decoded_bytes {
+                return Err("base64_payload_too_large".to_string());
+            }
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// 零外部依赖轻量 RFC 8259 JSON AST（专供剪贴板备份安全反序列化，带最大嵌套深度护栏）
+#[derive(Debug, Clone)]
+pub enum JsonValue {
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    Array(Vec<JsonValue>),
+    Object(Vec<(String, JsonValue)>),
+}
+
+impl JsonValue {
+    pub fn as_object(&self) -> Option<&[(String, JsonValue)]> {
+        match self {
+            JsonValue::Object(pairs) => Some(pairs),
+            _ => None,
+        }
+    }
+
+    pub fn as_array(&self) -> Option<&[JsonValue]> {
+        match self {
+            JsonValue::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            JsonValue::String(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            JsonValue::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn as_u64(&self) -> Option<u64> {
+        match self {
+            JsonValue::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n as u64),
+            _ => None,
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&JsonValue> {
+        let pairs = self.as_object()?;
+        pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    const MAX_DEPTH: usize = 64;
+
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Result<JsonValue, String> {
+        if depth > Self::MAX_DEPTH {
+            return Err("json_depth_exceeded".to_string());
+        }
+        self.skip_ws();
+        let Some(b) = self.peek() else {
+            return Err("json_unexpected_eof".to_string());
+        };
+        match b {
+            b'{' => self.parse_object(depth + 1),
+            b'[' => self.parse_array(depth + 1),
+            b'"' => self.parse_string().map(JsonValue::String),
+            b't' => self.parse_literal(b"true", JsonValue::Bool(true)),
+            b'f' => self.parse_literal(b"false", JsonValue::Bool(false)),
+            b'n' => self.parse_literal(b"null", JsonValue::Null),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            _ => Err("json_unexpected_token".to_string()),
+        }
+    }
+
+    fn parse_literal(&mut self, expected: &[u8], val: JsonValue) -> Result<JsonValue, String> {
+        if self.bytes.get(self.pos..self.pos + expected.len()) == Some(expected) {
+            self.pos += expected.len();
+            Ok(val)
+        } else {
+            Err("json_invalid_literal".to_string())
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Result<JsonValue, String> {
+        self.pos += 1; // '{'
+        self.skip_ws();
+        let mut pairs = Vec::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(JsonValue::Object(pairs));
+        }
+        loop {
+            self.skip_ws();
+            if self.peek() != Some(b'"') {
+                return Err("json_expected_key".to_string());
+            }
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err("json_expected_colon".to_string());
+            }
+            self.pos += 1;
+            let val = self.parse_value(depth)?;
+            pairs.push((key, val));
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Object(pairs));
+                }
+                _ => return Err("json_expected_comma_or_rbrace".to_string()),
+            }
+        }
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<JsonValue, String> {
+        self.pos += 1; // '['
+        self.skip_ws();
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(JsonValue::Array(items));
+        }
+        loop {
+            let val = self.parse_value(depth)?;
+            items.push(val);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Array(items));
+                }
+                _ => return Err("json_expected_comma_or_rbracket".to_string()),
+            }
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        let Some(slice) = self.bytes.get(self.pos..self.pos + 4) else {
+            return Err("json_invalid_unicode_escape".to_string());
+        };
+        let mut val: u16 = 0;
+        for &b in slice {
+            let digit = match b {
+                b'0'..=b'9' => (b - b'0') as u16,
+                b'a'..=b'f' => (b - b'a' + 10) as u16,
+                b'A'..=b'F' => (b - b'A' + 10) as u16,
+                _ => return Err("json_invalid_unicode_escape".to_string()),
+            };
+            val = (val << 4) | digit;
+        }
+        self.pos += 4;
+        Ok(val)
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        self.pos += 1; // '"'
+        let mut out = String::new();
+        let mut chunk_start = self.pos;
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                if self.pos > chunk_start {
+                    let s = std::str::from_utf8(&self.bytes[chunk_start..self.pos])
+                        .map_err(|_| "json_invalid_utf8".to_string())?;
+                    out.push_str(s);
+                }
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b == b'\\' {
+                if self.pos > chunk_start {
+                    let s = std::str::from_utf8(&self.bytes[chunk_start..self.pos])
+                        .map_err(|_| "json_invalid_utf8".to_string())?;
+                    out.push_str(s);
+                }
+                self.pos += 1;
+                let Some(esc) = self.peek() else {
+                    return Err("json_unterminated_escape".to_string());
+                };
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\x08'),
+                    b'f' => out.push('\x0C'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                return Err("json_invalid_surrogate".to_string());
+                            }
+                            self.pos += 2;
+                            let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("json_invalid_surrogate".to_string());
+                            }
+                            let cp = 0x10000
+                                + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                            let ch = char::from_u32(cp)
+                                .ok_or_else(|| "json_invalid_codepoint".to_string())?;
+                            out.push(ch);
+                        } else {
+                            let ch = char::from_u32(code as u32)
+                                .ok_or_else(|| "json_invalid_codepoint".to_string())?;
+                            out.push(ch);
+                        }
+                    }
+                    _ => return Err("json_invalid_escape".to_string()),
+                }
+                chunk_start = self.pos;
+                continue;
+            }
+            if b < 0x20 {
+                return Err("json_unescaped_control".to_string());
+            }
+            self.pos += 1;
+        }
+        Err("json_unterminated_string".to_string())
+    }
+
+    fn parse_number(&mut self) -> Result<JsonValue, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        let digits_start = self.pos;
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+            self.pos += 1;
+        }
+        if self.pos == digits_start {
+            return Err("json_invalid_number".to_string());
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            let frac_start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.pos += 1;
+            }
+            if self.pos == frac_start {
+                return Err("json_invalid_number".to_string());
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let exp_start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Err("json_invalid_number".to_string());
+            }
+        }
+        let num_str = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| "json_invalid_number".to_string())?;
+        let num = num_str
+            .parse::<f64>()
+            .map_err(|_| "json_invalid_number".to_string())?;
+        if !num.is_finite() {
+            return Err("json_non_finite_number".to_string());
+        }
+        Ok(JsonValue::Number(num))
+    }
+}
+
+pub fn parse_json(input: &str) -> Result<JsonValue, String> {
+    let mut parser = JsonParser::new(input);
+    let val = parser.parse_value(0)?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err("json_trailing_tokens".to_string());
+    }
+    Ok(val)
 }

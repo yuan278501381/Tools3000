@@ -1871,7 +1871,7 @@ nlohmann::json ProcessSearchQuery(
                         (reqJson["idleStopMinutes"].is_number_integer() || reqJson["idleStopMinutes"].is_number_unsigned())) {
                         const int64_t v = reqJson["idleStopMinutes"].get<int64_t>();
                         g_IdleStopMinutes.store(
-                            static_cast<uint32_t>(std::clamp<int64_t>(v, 5, 720)),
+                            static_cast<uint32_t>(std::clamp<int64_t>(v, 1, 1440)),
                             std::memory_order_release);
                     }
                     const auto activeMode = static_cast<ServiceMemoryMode>(g_MemoryMode.load(std::memory_order_acquire));

@@ -995,6 +995,25 @@ if (-not $LocalOnly -and -not $SkipGitHubPublish) {
         }
     }
     Write-Host "[OK] GitHub Release 原子发布并验真成功！" -ForegroundColor Green
+
+    # 11.5 Cloudflare R2 国内高速镜像自动同步（同步支持正式版与 -PreRelease 测试版；未配 R2 凭据自动优雅跳过）
+    $R2Uploader = Join-Path $ScriptDir "scripts\upload-r2-release.mjs"
+    if ((Test-Path -LiteralPath $R2Uploader -PathType Leaf) -and (Get-Command "node" -ErrorAction SilentlyContinue)) {
+        Write-Host "[R2] 检测 Cloudflare R2 镜像同步配置 ($TargetTag)..." -ForegroundColor Cyan
+        $R2UploadArgs = @(
+            $R2Uploader,
+            "--tag", $TargetTag,
+            "--asset", $TargetSetup,
+            "--asset", $TargetZip,
+            "--asset", $ChecksumFile
+        )
+        & node @R2UploadArgs
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[WARN] Cloudflare R2 镜像同步失败（退出码: $LASTEXITCODE），不影响已发布的 GitHub Release；可稍后手动执行 scripts/upload-r2-release.mjs 补传。" -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host "[INFO] 未检测到 Node.js 或 R2 同步脚本，跳过 Cloudflare R2 镜像同步" -ForegroundColor Yellow
+    }
 } elseif ($LocalOnly) {
     Write-Host "[INFO] [LocalOnly] 跳过 GitHub Release 官方发布" -ForegroundColor Yellow
 }

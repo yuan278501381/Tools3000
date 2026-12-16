@@ -54,15 +54,15 @@ GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1
 剥离版本与所有硬件信息；仅在客户端首次使用满 **72 小时**后每月最多发送 1 次，避免首日默认配置污染：
 
 ```http
-GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,te&ocr=winml_gpu&idx=500k_2m&c=1
+GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,te,use_cap,use_ocr&ocr=winml_gpu&idx=500k_2m&c=4
 ```
 
 | 参数 | 含义 | 允许白名单 |
 | :--- | :--- | :--- |
-| `f` | 当前已开启的内置主模块短码（逗号分隔去重） | `cap`, `sch`, `clp`, `gst`, `dlg`, `kc`, `sp`, `rb`, `te`, `pv`, `wm`, `cl`, `fl`, `ql` |
+| `f` | 当前已开启的内置主模块、窗口子模块与当月真实触发过的子功能短码（逗号分隔去重） | 核心 15 项（含 `td`）+ 窗口 8 子模块（`wm_*`）+ 子功能真实月活 6 项（`use_cap`, `use_rec`, `use_ocr`, `use_tr`, `use_pq`, `use_fm_3p`） |
 | `ocr` | 离线 OCR 最近实际运行的推理后端（绝不主动加载模型） | `none`, `winml_gpu`, `winml_cpu`, `opencv` |
 | `idx` | 搜索快照索引条数粗桶（只读头部，绝不唤醒搜索服务） | `off`, `lt500k`, `500k_2m`, `gt2m` |
-| `c` | 内置模块目录修订代号（用于新增功能分母隔离，非版本号） | 整数 `1`..`99` |
+| `c` | 内置模块目录修订代号（用于新增功能分母隔离，非版本号） | 整数 `1`..`99`（当前 `c=4`） |
 
 ## 本地测试
 
@@ -96,6 +96,37 @@ npx wrangler secret put STATS_TOKEN
 # 7. 发布上线（自动绑定自定义域 https://api.tools3000.org 并签发 HTTPS 证书）
 npx wrangler deploy
 ```
+
+## Cloudflare R2 国内高速下载镜像接入（`dl.tools3000.org` · 零出口流量费）
+
+Cloudflare R2 对公开自定义域（`dl.tools3000.org`）出站流量永久 **$0/GB**（免费层含 10 GB 存储与千万级读操作），结合客户端**双源并发竞速 + 官方 `SHA256SUMS.txt` 哈希与 Authenticode 零信任双验真**，可在不信任任何镜像节点的前提下显著加速国内安装包下载：
+
+1. **创建 R2 存储桶**：
+   ```powershell
+   npx wrangler r2 bucket create tools3000-releases
+   ```
+2. **绑定官方公开自定义域名 `dl.tools3000.org`**：
+   - 进入 Cloudflare Dashboard -> `R2 Object Storage` -> `tools3000-releases` -> `Settings` -> `Custom Domains`；
+   - 点击 `Connect Domain`，填写 `dl.tools3000.org`（自动完成 DNS 解析与全链路 HTTPS 证书签发）。
+3. **在网关启用镜像下发**：
+   - 在 `infra/update-worker/wrangler.toml` 中取消注释：
+     ```toml
+     [vars]
+     R2_PUBLIC_ORIGIN = "https://dl.tools3000.org"
+     ```
+   - 重新执行 `npx wrangler deploy`。网关仅放行白名单官方域 `https://dl.tools3000.org`，在保留 `browser_download_url` 永久指向官方 GitHub Releases 的同时，为每个受信任资产附加 `mirror_download_url: "https://dl.tools3000.org/releases/<tag>/<filename>"` 与顶层 `mirror_origin`。
+4. **配置发版自动同步凭据**：
+   - 在 Cloudflare Dashboard -> `R2` -> `Manage R2 API Tokens` 创建仅限 `tools3000-releases` 桶的 `Object Read & Write` Token；
+   - 在本地发布环境或 CI Secrets 中配置以下环境变量（未配置时 `scripts/release.ps1` 自动 `[INFO]` 优雅跳过，绝不阻断 GitHub Release 正常发版）：
+     - `T3K_R2_ACCOUNT_ID`：Cloudflare Account ID
+     - `T3K_R2_ACCESS_KEY_ID`：R2 S3 Access Key ID
+     - `T3K_R2_SECRET_ACCESS_KEY`：R2 S3 Secret Access Key
+     - `T3K_R2_BUCKET`：目标存储桶名称（可选，默认 `tools3000-releases`）
+   - 若本地已登录 `wrangler` 且希望免 S3 密钥上传，也可单独设置 `T3K_R2_USE_WRANGLER=1`（脚本自动走 `wrangler r2 object put --remote` 双策略回退）。
+   - 手动补传示例：
+     ```powershell
+     node scripts/upload-r2-release.mjs --tag v1.8.0 --asset release_assets/Tools3000-v1.8.0-Setup.exe --asset release_assets/Tools3000-v1.8.0-win-x64-portable.zip --asset release_assets/SHA256SUMS.txt
+     ```
 
 ## 应用内免登录反馈边缘直提网关（`POST /v1/feedback` & `GET /v1/feedback/asset/:id`）
 

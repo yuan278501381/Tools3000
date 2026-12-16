@@ -1,0 +1,1007 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// settings_system/hotkeys.rs — 快捷键中心与功能内上下文快捷键工作台 (hotkeys)
+// ─────────────────────────────────────────────────────────────────────────────
+
+use super::*;
+
+/// 将 HotkeyDomainSpec.icon 映射为 assets_icons.rs 真实内置图标名
+fn hotkey_domain_icon(raw_icon: &str) -> &'static str {
+    match raw_icon {
+        "clipboard" => "clipboard-list",
+        "zap" => "zap",
+        "scan-text" => "scan-text",
+        "video" => "video",
+        "folder-open" => "folder-open",
+        "layout-grid" => "layout-grid",
+        "mouse" => "mouse",
+        _ => "command",
+    }
+}
+
+fn hotkey_domain_key(id: HotkeyDomainId) -> &'static str {
+    match id {
+        HotkeyDomainId::Core => "core",
+        HotkeyDomainId::PasteQueue => "paste_queue",
+        HotkeyDomainId::PinOcr => "pin_ocr",
+        HotkeyDomainId::Recording => "recording",
+        HotkeyDomainId::Dialog => "dialog",
+        HotkeyDomainId::WindowManager => "window_manager",
+        HotkeyDomainId::Input => "input",
+    }
+}
+
+
+impl SettingsAppView {
+    // ═══════════════════════════════════════════════════════════════════════════
+    // 3. 快捷键中心工作台 (hotkeys) — 全中文译名 + 7 域 + 7 维筛选 + 单热键排除 + 7 项上下文快捷键
+    // ═══════════════════════════════════════════════════════════════════════════
+    pub(in crate::views::settings_view) fn render_hotkeys_page(
+        &mut self,
+        pal: GpuiPalette,
+        _is_narrow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let search_inp = self.get_or_create_input(
+            "hk-search",
+            &i18n::tr_zh_str("搜索中文功能名、快捷键组合（如 Alt+Q）或英文键名..."),
+            window,
+            cx,
+        );
+        let query = search_inp.read(cx).value().trim().to_ascii_lowercase();
+        let health_filter = self
+            .ui_strings
+            .get("hk_health_filter")
+            .cloned()
+            .unwrap_or_else(|| "all".to_string());
+
+        // 结构化热键列表（离线时降级读取 domains["hotkeys"]）
+        #[derive(Clone)]
+        struct HotkeyRowData {
+            raw_name: String,
+            display_name: String,
+            shortcut: String,
+            conflict: bool,
+            conflict_internal: bool,
+            conflict_with: String,
+            session_only: bool,
+        }
+
+        let raw_items: Vec<Value> = if !self.hotkeys_list.is_empty() {
+            self.hotkeys_list.clone()
+        } else if let Some(obj) = self.domains.get("hotkeys").and_then(Value::as_object) {
+            obj.iter()
+                .map(|(k, v)| json!({ "name": k, "shortcut": v.as_str().unwrap_or("") }))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let all_hk_rows: Vec<HotkeyRowData> = raw_items
+            .iter()
+            .filter_map(|item| {
+                let raw_name = item.get("name").and_then(Value::as_str)?.trim().to_string();
+                if raw_name.is_empty() {
+                    return None;
+                }
+                let shortcut = item
+                    .get("shortcut")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let registered = item.get("registered").and_then(Value::as_bool);
+                let armed = item.get("armed").and_then(Value::as_bool).unwrap_or(true);
+                let raw_conflict = item.get("conflict").and_then(Value::as_bool).unwrap_or(false)
+                    || self.hotkey_conflicts.contains_key(&raw_name);
+                let conflict_type = item
+                    .get("conflictType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let conflict_internal = conflict_type.eq_ignore_ascii_case("internal");
+                let unregistered_external = registered == Some(false) && !shortcut.is_empty() && armed;
+                let conflict_external = conflict_type.eq_ignore_ascii_case("external")
+                    || (!conflict_internal && (unregistered_external || raw_conflict));
+                let conflict = conflict_internal || conflict_external;
+                let mut conflict_with = item
+                    .get("conflictWith")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .or_else(|| self.hotkey_conflicts.get(&raw_name).cloned())
+                    .unwrap_or_default();
+                if conflict_external && conflict_with.trim().is_empty() {
+                    conflict_with = i18n::tr_zh_str("已被其他系统或第三方程序占用");
+                }
+                let session_only_flag = item.get("sessionOnly").and_then(Value::as_bool).unwrap_or(false);
+                let session_only = !shortcut.is_empty() && !conflict && (!armed || session_only_flag);
+                let display_name = i18n::t_or_str(
+                    "",
+                    &resolve_hotkey_display_name(&raw_name, true),
+                    &resolve_hotkey_display_name(&raw_name, false),
+                );
+                Some(HotkeyRowData {
+                    raw_name,
+                    display_name,
+                    shortcut,
+                    conflict,
+                    conflict_internal,
+                    conflict_with,
+                    session_only,
+                })
+            })
+            .collect();
+
+        // 7 维健康统计计数
+        let cnt_all_global = all_hk_rows.len();
+        let cnt_active = all_hk_rows
+            .iter()
+            .filter(|r| !r.shortcut.is_empty() && !r.conflict && !r.session_only)
+            .count();
+        let cnt_session = all_hk_rows.iter().filter(|r| r.session_only).count();
+        let cnt_conf_int = all_hk_rows.iter().filter(|r| r.conflict && r.conflict_internal).count();
+        let cnt_conf_ext = all_hk_rows.iter().filter(|r| r.conflict && !r.conflict_internal).count();
+        let cnt_unbound = all_hk_rows.iter().filter(|r| r.shortcut.is_empty()).count();
+        let cnt_contextual = 7usize;
+
+        let health_pills: Vec<(&'static str, String, Hsla)> = vec![
+            ("all", i18n::tr_zh_fmt_str("全部 ({{count}})", &[("count", &format!("{}", cnt_all_global + cnt_contextual))]), pal.accent),
+            ("active", i18n::tr_zh_fmt_str("生效中 ({{cnt_active}})", &[("cnt_active", &format!("{}", cnt_active))]), pal.success),
+            ("session_only", i18n::tr_zh_fmt_str("仅会话生效 ({{cnt_session}})", &[("cnt_session", &format!("{}", cnt_session))]), pal.warning),
+            ("conflict_internal", i18n::tr_zh_fmt_str("内部冲突 ({{cnt_conf_int}})", &[("cnt_conf_int", &format!("{}", cnt_conf_int))]), pal.danger),
+            ("conflict_external", i18n::tr_zh_fmt_str("外部冲突 ({{cnt_conf_ext}})", &[("cnt_conf_ext", &format!("{}", cnt_conf_ext))]), pal.danger),
+            ("unbound", i18n::tr_zh_fmt_str("未绑定 ({{cnt_unbound}})", &[("cnt_unbound", &format!("{}", cnt_unbound))]), pal.text_muted),
+            ("contextual", i18n::tr_zh_fmt_str("功能内快捷键 ({{cnt_contextual}})", &[("cnt_contextual", &format!("{}", cnt_contextual))]), pal.accent),
+        ];
+
+        // 过滤全局热键并按 SSOT 7 域分组
+        let filtered_hk: Vec<HotkeyRowData> = all_hk_rows
+            .into_iter()
+            .filter(|r| match health_filter.as_str() {
+                "active" => !r.shortcut.is_empty() && !r.conflict && !r.session_only,
+                "session_only" => r.session_only,
+                "conflict_internal" => r.conflict && r.conflict_internal,
+                "conflict_external" => r.conflict && !r.conflict_internal,
+                "unbound" => r.shortcut.is_empty(),
+                "contextual" => false,
+                _ => true,
+            })
+            .filter(|r| {
+                if query.is_empty() {
+                    return true;
+                }
+                r.display_name.to_ascii_lowercase().contains(&query)
+                    || r.raw_name.to_ascii_lowercase().contains(&query)
+                    || r.shortcut.to_ascii_lowercase().contains(&query)
+            })
+            .collect();
+
+        let grouped = group_hotkey_names(&filtered_hk, |r| &r.raw_name);
+        let show_contextual = health_filter == "all" || health_filter == "contextual";
+
+        let mut root = v_flex()
+            .gap(px(14.0))
+            // 1. 顶部搜索与全局操作条
+            .child(
+                h_dir()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(220.0))
+                            .max_w(px(380.0))
+                            .child(Input::new(&search_inp).cleanable(true)),
+                    )
+                    .child(
+                        h_dir()
+                            .gap(px(6.0))
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                std_button("hk-reload-btn", i18n::tr_zh_str("重新检测冲突"), BTN_H_COMPACT)
+                                    .outline()
+                                    .icon(t3k_btn_icon("refresh-cw"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.fetch_domain_for_page("hotkeys", cx);
+                                        this.toast_text = Some((i18n::tr_zh_str("已重新扫描全部全局热键注册状态"), false));
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                std_button("hk-open-gexcl-pick", i18n::tr_zh_str("从屏幕抓取 / 排除应用"), BTN_H_COMPACT)
+                                    .outline()
+                                    .icon(t3k_btn_icon("crosshair"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_window_picker_modal(
+                                            "global_excl",
+                                            i18n::tr_zh_str("选择全局热键免打扰进程"),
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    ),
+            )
+            // 2. 7 维可点击健康统计筛选胶囊条
+            .child(
+                h_dir()
+                    .gap(px(6.0))
+                    .flex_wrap()
+                    .children(health_pills.into_iter().map(|(fid, lbl, dot_col)| {
+                        let active = health_filter == fid;
+                        let next_f = fid.to_string();
+                        h_dir()
+                            .id(SharedString::from(format!("hk-health-{fid}")))
+                            .h(px(BTN_H_COMPACT))
+                            .px(px(10.0))
+                            .rounded(px(R_CHIP))
+                            .gap(px(6.0))
+                            .items_center()
+                            .cursor_pointer()
+                            .bg(if active { pal.surface_bg } else { pal.surface_elevated })
+                            .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
+                            .when(!active, |el| {
+                                el.border_1()
+                                    .border_color(pal.border_hairline)
+                                    .hover(move |s| s.bg(pal.wash))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ui_strings.insert("hk_health_filter".into(), next_f.clone());
+                                cx.notify();
+                            }))
+                            .child(div().size(px(6.5)).rounded(px(99.0)).bg(dot_col))
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(if active { pal.accent_text } else { pal.text_secondary })
+                                    .child(lbl),
+                            )
+                    })),
+            );
+
+        // 3. 7 域快速跳转分段条（同步联动全局快捷键与下方功能内上下文快捷键）
+        root = root.child(
+            h_dir()
+                .gap(px(5.0))
+                .flex_wrap()
+                .child(
+                    selectable_chip(
+                        "hk-dom-all",
+                        i18n::tr_zh_str("全部 7 域"),
+                        self.hotkey_filter_domain == "all",
+                        pal,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.hotkey_filter_domain = "all";
+                        cx.notify();
+                    })),
+                )
+                .children(HOTKEY_DOMAIN_SPECS.iter().map(|spec| {
+                    let dk = hotkey_domain_key(spec.id);
+                    let active = self.hotkey_filter_domain == dk;
+                    selectable_chip(
+                        SharedString::from(format!("hk-dom-{dk}")),
+                        i18n::t_or_str("", spec.title_zh, spec.title_en),
+                        active,
+                        pal,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.hotkey_filter_domain = dk;
+                        cx.notify();
+                    }))
+                })),
+        );
+
+        // 4. 7 域有序分组全局热键卡片（自然流式随外层主页面滚动，无固定高度二次滚动框）
+        if health_filter != "contextual" {
+            let mut rendered_groups = 0usize;
+            for (dom_spec, rows) in grouped {
+                let dk = hotkey_domain_key(dom_spec.id);
+                if self.hotkey_filter_domain != "all" && self.hotkey_filter_domain != dk {
+                    continue;
+                }
+                rendered_groups += 1;
+                let dom_icon = hotkey_domain_icon(dom_spec.icon);
+
+                root = root
+                    .child(
+                        h_dir()
+                            .pt(px(4.0))
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(lucide_svg(dom_icon, 13.5).text_color(pal.text_muted))
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_muted)
+                                    .child(format!("{} ({})", i18n::t_or_str("", dom_spec.title_zh, dom_spec.title_en), rows.len())),
+                            ),
+                    )
+                    .child(
+                        elevated_card(pal)
+                            .overflow_hidden()
+                            .children(rows.into_iter().enumerate().map(|(i, row)| {
+                                let raw_name = row.raw_name.clone();
+                                let rec_name = raw_name.clone();
+                                let clr_name = raw_name.clone();
+                                let excl_name = raw_name.clone();
+                                let is_recording = self.recording_hotkey.as_deref() == Some(raw_name.as_str());
+                                let excl_apps: Vec<String> = self
+                                    .per_hotkey_exclusions
+                                    .get(&raw_name)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let supports_excl = hotkey_supports_app_exclusion(&raw_name);
+                                let row_group = SharedString::from(format!("hk-row-{raw_name}"));
+
+                                h_dir()
+                                    .group(row_group.clone())
+                                    .w_full()
+                                    .min_w_0()
+                                    .min_h(px(52.0))
+                                    .px(px(16.0))
+                                    .py(px(8.0))
+                                    .when(i > 0, |r| r.border_t_1().border_color(pal.divider))
+                                    .hover(move |s| s.bg(pal.wash))
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(10.0))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w(px(200.0))
+                                            .gap(px(3.0))
+                                            .child(
+                                                h_dir()
+                                                    .min_w_0()
+                                                    .gap(px(7.0))
+                                                    .items_center()
+                                                    .flex_wrap()
+                                                    .child(truncated_text_with_tooltip(
+                                                        SharedString::from(format!("hk-name-{raw_name}")),
+                                                        row.display_name.clone(),
+                                                        13.0,
+                                                        FontWeight::MEDIUM,
+                                                        pal.text_primary,
+                                                    ))
+                                                    .when(row.session_only, |r| {
+                                                        r.child(status_pill(pal.warning, i18n::tr_zh_str("仅会话生效"), pal))
+                                                    })
+                                                    .when(row.conflict, |r| {
+                                                        r.child(status_pill(
+                                                            pal.danger,
+                                                            if row.conflict_internal {
+                                                                i18n::tr_zh_str("内部冲突")
+                                                            } else {
+                                                                i18n::tr_zh_str("外部占用")
+                                                            },
+                                                            pal,
+                                                        ))
+                                                    }),
+                                            )
+                                            .when(row.conflict && !row.conflict_with.is_empty(), |c| {
+                                                c.child(
+                                                    truncated_text_with_tooltip(
+                                                        SharedString::from(format!("hk-conf-{raw_name}")),
+                                                        i18n::tr_zh_fmt_str("冲突对象：{{v1}}", &[("v1", &format!("{}", row.conflict_with))]),
+                                                        11.8,
+                                                        FontWeight::MEDIUM,
+                                                        pal.danger,
+                                                    )
+                                                    .w_full(),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        h_dir()
+                                            .flex_shrink_0()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .flex_wrap()
+                                            .child(
+                                                div()
+                                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                    })
+                                                    .child(
+                                                        hotkey_recorder_slot(
+                                                            SharedString::from(format!("hk-rec-{raw_name}")),
+                                                            is_recording,
+                                                            row.conflict,
+                                                            pal,
+                                                        )
+                                                        .tooltip(|w, cx| {
+                                                            Tooltip::new(i18n::tr_zh_str("点击录制或修改全局快捷键")).build(w, cx)
+                                                        })
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            if is_recording {
+                                                                this.cancel_hotkey_recording(cx);
+                                                            } else {
+                                                                this.begin_hotkey_recording(rec_name.clone(), cx);
+                                                            }
+                                                        }))
+                                                        .child(if is_recording {
+                                                            sys_hotkey_recording_prompt(i18n::tr_zh_str("请按下组合键..."), pal)
+                                                                .into_any_element()
+                                                        } else if row.shortcut.is_empty() {
+                                                            sys_hotkey_empty_prompt(i18n::tr_zh_str("未绑定 · 点击录制"), pal)
+                                                                .into_any_element()
+                                                        } else {
+                                                            kbd_combo(&row.shortcut, pal).into_any_element()
+                                                        }),
+                                                    ),
+                                            )
+                                            // 右对齐固定宽度「避让应用」操作轨（方案 B：空态仅整行悬停浮现，已配置常驻柔和微胶囊）
+                                            .child(
+                                                h_dir()
+                                                    .w(px(HOTKEY_EXCLUSION_RAIL_WIDTH_PX))
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .when(supports_excl, |slot| {
+                                                        slot.child(
+                                                            hotkey_exclusion_trigger(
+                                                                SharedString::from(format!("hk-excl-{raw_name}")),
+                                                                row_group.clone(),
+                                                                &excl_apps,
+                                                                pal,
+                                                            )
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.open_hotkey_exclusion_modal(excl_name.clone(), cx);
+                                                            })),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(if !row.shortcut.is_empty() {
+                                                sys_flat_trash_button(
+                                                    SharedString::from(format!("hk-clr-{raw_name}")),
+                                                    i18n::tr_zh_str("清空此快捷键"),
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.apply_hotkey_binding(&clr_name, "", cx);
+                                                }))
+                                                .into_any_element()
+                                            } else {
+                                                div().w(px(26.0)).flex_shrink_0().into_any_element()
+                                            }),
+                                    )
+                            })),
+                    );
+            }
+
+            if rendered_groups == 0 {
+                root = root.child(
+                    elevated_card(pal)
+                        .p(px(24.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(crate::typography::TYPE_BODY))
+                                .text_color(pal.text_muted)
+                                .child(i18n::tr_zh_str("当前筛选条件下暂无匹配的全局快捷键")),
+                        ),
+                );
+            }
+        }
+
+        // 5. 独立功能内上下文快捷键卡片（与上方 7 域筛选联动过滤）
+        if show_contextual {
+            if let Some(ctx_el) = self.render_contextual_hotkeys_card(
+                pal,
+                &query,
+                self.hotkey_filter_domain,
+                health_filter == "contextual",
+                cx,
+            ) {
+                root = root.child(ctx_el);
+            }
+        }
+
+        // 6. 单层精致折叠式全局免打扰排除应用名单（消除双层套娃卡片）
+        root.child(
+            elevated_card(pal)
+                .p(px(14.0))
+                .gap(px(10.0))
+                .child(
+                    h_dir()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            h_dir()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(lucide_svg("shield", 14.5).text_color(pal.text_secondary))
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(i18n::tr_zh_str("全局免打扰排除应用名单")),
+                                )
+                                .child(status_pill(
+                                    pal.text_muted,
+                                    i18n::tr_zh_fmt_str("{{count}} 个进程", &[("count", &format!("{}", self.global_exclusions.len()))]),
+                                    pal,
+                                )),
+                        )
+                        .child(
+                            std_button(
+                                "hk-toggle-gexcl",
+                                if self.hotkey_exclusions_open { i18n::tr_zh_str("收起名单") } else { i18n::tr_zh_str("展开编辑") },
+                                BTN_H_COMPACT,
+                            )
+                            .ghost()
+                            .flex_shrink_0()
+                            .icon(t3k_btn_icon(if self.hotkey_exclusions_open {
+                                "chevron-down"
+                            } else {
+                                icon_chevron_forward()
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.hotkey_exclusions_open = !this.hotkey_exclusions_open;
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .when(self.hotkey_exclusions_open, |col| {
+                    col.child(flat_divider(pal))
+                        .child(self.render_global_exclusions_body(pal, true, cx))
+                }),
+        )
+    }
+
+    /// 独立渲染 7 项功能内上下文快捷键（与 7 域筛选严格联动过滤）
+    fn render_contextual_hotkeys_card(
+        &self,
+        pal: GpuiPalette,
+        query: &str,
+        domain_filter: &str,
+        show_empty_placeholder: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        struct InlineCtxKey {
+            setting_id: &'static str,
+            title: String,
+            desc: String,
+            badge: String,
+            domains: &'static [&'static str],
+        }
+
+        let inline_specs = [
+            InlineCtxKey {
+                setting_id: "cap-sc-pin",
+                title: i18n::tr_zh_str("截图选区内 · 贴图置顶"),
+                desc: i18n::tr_zh_str("在拉起截图框选状态中直接将选区生成桌面置顶贴图"),
+                badge: i18n::tr_zh_str("截图选区"),
+                domains: &["core", "pin_ocr"],
+            },
+            InlineCtxKey {
+                setting_id: "cap-sc-ocr",
+                title: i18n::tr_zh_str("截图选区内 · 离线 OCR 识字"),
+                desc: i18n::tr_zh_str("在截图选区中一键拉起离线文本识别并复制结果"),
+                badge: i18n::tr_zh_str("截图选区"),
+                domains: &["core", "pin_ocr"],
+            },
+            InlineCtxKey {
+                setting_id: "cap-sc-translate",
+                title: i18n::tr_zh_str("截图选区内 · 划区翻译"),
+                desc: i18n::tr_zh_str("在截图选区中对选中文字实时进行双语对照翻译"),
+                badge: i18n::tr_zh_str("截图选区"),
+                domains: &["core", "pin_ocr"],
+            },
+            InlineCtxKey {
+                setting_id: "cap-sc-qrcode",
+                title: i18n::tr_zh_str("截图选区内 · 二维码识别"),
+                desc: i18n::tr_zh_str("直接解码截图选区内的二维码 / 条码内容"),
+                badge: i18n::tr_zh_str("截图选区"),
+                domains: &["core", "pin_ocr"],
+            },
+            InlineCtxKey {
+                setting_id: "cap-sc-scroll",
+                title: i18n::tr_zh_str("截图选区内 · 滚动长截图"),
+                desc: i18n::tr_zh_str("在截图选区中直接切入自动滚动长图拼接模式"),
+                badge: i18n::tr_zh_str("截图选区"),
+                domains: &["core"],
+            },
+        ];
+
+        let domain_matches = |doms: &[&str]| -> bool {
+            domain_filter == "all" || doms.contains(&domain_filter)
+        };
+
+        // 单一事实源 (SSOT)：严格从 settings_model::schema `cap-reg-key` 读取与 C++ CaptureRegionHistory
+        // 100% 对齐的 5 项合法选项（R / ` / F2 / F4 / ""禁用），彻底杜绝手写伪选项导致点击无效或禁用不高亮
+        let reg_history_def = find_setting_by_id("cap-reg-key");
+        let reg_history_choices = reg_history_def.map(|d| d.choices).unwrap_or(&[]);
+
+        let cur_setting_str = |setting_id: &str| -> (String, String) {
+            if let Some(def) = find_setting_by_id(setting_id) {
+                let dft = default_value(def)
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_default();
+                let resolved = resolve_domain_value(&self.domains, def);
+                let cur = resolved
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| dft.clone());
+                (cur, dft)
+            } else {
+                (String::new(), String::new())
+            }
+        };
+
+        let (reg_cur, _) = cur_setting_str("cap-reg-key");
+        let (srch_prev_cur, srch_prev_dft) = cur_setting_str("srch-preview-sc");
+        let srch_target = "setting:srch-preview-sc".to_string();
+        let srch_recording = self.inline_hotkey_target.as_deref() == Some(srch_target.as_str());
+
+        let matches_query = |t: &str, d: &str, sc: &str| -> bool {
+            query.is_empty()
+                || t.to_ascii_lowercase().contains(query)
+                || d.to_ascii_lowercase().contains(query)
+                || sc.to_ascii_lowercase().contains(query)
+        };
+
+        let mut rows: Vec<gpui_kit::AnyElement> = Vec::new();
+        for spec in inline_specs {
+            if !domain_matches(spec.domains) {
+                continue;
+            }
+            let (cur, dft) = cur_setting_str(spec.setting_id);
+            if !matches_query(&spec.title, &spec.desc, &cur) {
+                continue;
+            }
+            let target_key = format!("setting:{}", spec.setting_id);
+            let is_rec = self.inline_hotkey_target.as_deref() == Some(target_key.as_str());
+            let sid = spec.setting_id;
+            let dft_reset = dft.clone();
+            let modified = !dft.is_empty() && cur != dft;
+            let idx = rows.len();
+
+            rows.push(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(48.0))
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .when(idx > 0, |r| r.border_t_1().border_color(pal.divider))
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(210.0))
+                            .gap(px(2.0))
+                            .child(
+                                h_dir()
+                                    .min_w_0()
+                                    .gap(px(7.0))
+                                    .items_center()
+                                    .child(truncated_text_with_tooltip(
+                                        SharedString::from(format!("ctx-title-{sid}")),
+                                        spec.title.clone(),
+                                        13.0,
+                                        FontWeight::MEDIUM,
+                                        pal.text_primary,
+                                    ))
+                                    .child(status_pill(pal.accent, spec.badge.clone(), pal)),
+                            )
+                            .child(
+                                truncated_text_with_tooltip(
+                                    SharedString::from(format!("ctx-desc-{sid}")),
+                                    spec.desc.clone(),
+                                    12.0,
+                                    FontWeight::MEDIUM,
+                                    pal.text_muted,
+                                )
+                                .w_full(),
+                            ),
+                    )
+                    .child(
+                        h_dir()
+                            .flex_shrink_0()
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        hotkey_recorder_slot(
+                                            SharedString::from(format!("ctx-hk-{sid}")),
+                                            is_rec,
+                                            false,
+                                            pal,
+                                        )
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n::tr_zh_str("点击录制单键或组合键")).build(w, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if is_rec {
+                                                this.cancel_hotkey_recording(cx);
+                                            } else {
+                                                this.begin_inline_hotkey_recording(target_key.clone(), true, cx);
+                                            }
+                                        }))
+                                        .child(if is_rec {
+                                            sys_hotkey_recording_prompt(i18n::tr_zh_str("请按单键或组合键..."), pal)
+                                                .into_any_element()
+                                        } else if cur.is_empty() {
+                                            sys_hotkey_empty_prompt(i18n::tr_zh_str("未设置 · 点击录制"), pal).into_any_element()
+                                        } else {
+                                            kbd_combo(&cur, pal).into_any_element()
+                                        }),
+                                    ),
+                            )
+                            .when(modified, |r| {
+                                r.child(
+                                    std_button(
+                                        SharedString::from(format!("ctx-rst-{sid}")),
+                                        i18n::tr_zh_str("恢复默认"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .ghost()
+                                    .flex_shrink_0()
+                                    .icon(t3k_btn_icon("rotate-ccw"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(def) = find_setting_by_id(sid) {
+                                            this.commit_setting(def, json!(dft_reset), cx);
+                                        }
+                                    })),
+                                )
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        // 第 6 项：历史选区轮换键 (cap-reg-key · 归属 core)
+        if domain_matches(&["core"])
+            && matches_query(&i18n::tr_zh_str("截图选区内 · 历史选区轮换键"), &i18n::tr_zh_str("快速循环调用最近保存的截图选区几何范围"), &reg_cur)
+        {
+            let idx = rows.len();
+            rows.push(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(48.0))
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .when(idx > 0, |r| r.border_t_1().border_color(pal.divider))
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(210.0))
+                            .gap(px(2.0))
+                            .child(
+                                h_dir()
+                                    .min_w_0()
+                                    .gap(px(7.0))
+                                    .items_center()
+                                    .child(truncated_text_with_tooltip(
+                                        "ctx-title-cap-reg",
+                                        i18n::tr_zh_str("截图选区内 · 历史选区轮换键"),
+                                        13.0,
+                                        FontWeight::MEDIUM,
+                                        pal.text_primary,
+                                    ))
+                                    .child(status_pill(pal.accent, i18n::tr_zh_str("截图选区"), pal)),
+                            )
+                            .child(
+                                truncated_text_with_tooltip(
+                                    "ctx-desc-cap-reg",
+                                    i18n::tr_zh_str("在拉起截图遮罩时按此键快速循环切换历史保存的选区范围"),
+                                    12.0,
+                                    FontWeight::MEDIUM,
+                                    pal.text_muted,
+                                )
+                                .w_full(),
+                            ),
+                    )
+                    .child(
+                        h_dir()
+                            .flex_shrink_0()
+                            .gap(px(5.0))
+                            .flex_wrap()
+                            .children(reg_history_choices.iter().enumerate().map(|(ci, opt)| {
+                                let val = opt.value;
+                                let lbl = i18n::t_or(opt.label_key, opt.fallback_zh, opt.fallback_en);
+                                let active = if val.is_empty() {
+                                    reg_cur.is_empty() || reg_cur.eq_ignore_ascii_case("disabled")
+                                } else {
+                                    reg_cur.eq_ignore_ascii_case(val)
+                                };
+                                let next_v = val.to_string();
+                                selectable_chip(
+                                    SharedString::from(format!("ctx-reg-{ci}")),
+                                    lbl,
+                                    active,
+                                    pal,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(def) = find_setting_by_id("cap-reg-key") {
+                                        this.commit_setting(def, json!(next_v), cx);
+                                    }
+                                }))
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        // 第 7 项：搜索窗口内快速预览键 (srch-preview-sc · 归属 core)
+        if domain_matches(&["core"])
+            && matches_query(
+                &i18n::tr_zh_str("搜索窗口内 · 快速预览键 (QuickLook)"),
+                &i18n::tr_zh_str("在全局搜索结果列表选中条目时快速唤起悬浮预览"),
+                &srch_prev_cur,
+            )
+        {
+            let idx = rows.len();
+            let modified = !srch_prev_dft.is_empty() && srch_prev_cur != srch_prev_dft;
+            rows.push(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(48.0))
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .when(idx > 0, |r| r.border_t_1().border_color(pal.divider))
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(210.0))
+                            .gap(px(2.0))
+                            .child(
+                                h_dir()
+                                    .min_w_0()
+                                    .gap(px(7.0))
+                                    .items_center()
+                                    .child(truncated_text_with_tooltip(
+                                        "ctx-title-srch-preview",
+                                        i18n::tr_zh_str("搜索窗口内 · 快速预览键 (QuickLook)"),
+                                        13.0,
+                                        FontWeight::MEDIUM,
+                                        pal.text_primary,
+                                    ))
+                                    .child(status_pill(pal.success, i18n::tr_zh_str("全局搜索"), pal)),
+                            )
+                            .child(
+                                truncated_text_with_tooltip(
+                                    "ctx-desc-srch-preview",
+                                    i18n::tr_zh_str("在搜索窗口选中文件时即时预览；保留键提醒：请勿绑定 Enter / Esc / 方向键"),
+                                    12.0,
+                                    FontWeight::MEDIUM,
+                                    pal.text_muted,
+                                )
+                                .w_full(),
+                            ),
+                    )
+                    .child(
+                        h_dir()
+                            .flex_shrink_0()
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        hotkey_recorder_slot(
+                                            "ctx-hk-srch-preview",
+                                            srch_recording,
+                                            false,
+                                            pal,
+                                        )
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n::tr_zh_str("点击录制快速预览快捷键")).build(w, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if srch_recording {
+                                                this.cancel_hotkey_recording(cx);
+                                            } else {
+                                                this.begin_inline_hotkey_recording(srch_target.clone(), true, cx);
+                                            }
+                                        }))
+                                        .child(if srch_recording {
+                                            sys_hotkey_recording_prompt(i18n::tr_zh_str("请按下快捷键..."), pal)
+                                                .into_any_element()
+                                        } else if srch_prev_cur.is_empty() {
+                                            sys_hotkey_empty_prompt(i18n::tr_zh_str("未设置 · 点击录制"), pal).into_any_element()
+                                        } else {
+                                            kbd_combo(&srch_prev_cur, pal).into_any_element()
+                                        }),
+                                    ),
+                            )
+                            .when(modified, |r| {
+                                r.child(
+                                    std_button("ctx-rst-srch-preview", i18n::tr_zh_str("恢复默认"), BTN_H_COMPACT)
+                                        .ghost()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("rotate-ccw"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(def) = find_setting_by_id("srch-preview-sc") {
+                                                this.commit_setting(def, json!(srch_prev_dft), cx);
+                                            }
+                                        })),
+                                )
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if rows.is_empty() && !show_empty_placeholder {
+            return None;
+        }
+
+        let heading_text = if domain_filter == "all" {
+            i18n::tr_zh_fmt_str("功能内上下文快捷键 ({{count}} / 7)", &[("count", &format!("{}", rows.len()))])
+        } else {
+            i18n::tr_zh_fmt_str("功能内上下文快捷键（当前域匹配 {{count}} 项）", &[("count", &format!("{}", rows.len()))])
+        };
+
+        Some(
+            v_flex()
+                .gap(px(8.0))
+                .child(
+                    h_dir()
+                        .pt(px(4.0))
+                        .gap(px(6.0))
+                        .items_center()
+                        .child(lucide_svg("keyboard", 13.5).text_color(pal.text_muted))
+                        .child(
+                            div()
+                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_muted)
+                                .child(heading_text),
+                        ),
+                )
+                .child(if rows.is_empty() {
+                    elevated_card(pal)
+                        .p(px(18.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_color(pal.text_muted)
+                                .child(i18n::tr_zh_str("当前筛选域或关键词下暂无匹配的功能内上下文快捷键")),
+                        )
+                        .into_any_element()
+                } else {
+                    elevated_card(pal)
+                        .overflow_hidden()
+                        .children(rows)
+                        .into_any_element()
+                })
+                .into_any_element(),
+        )
+    }
+
+}

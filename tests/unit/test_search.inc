@@ -8322,5 +8322,132 @@ TEST(ViewportSessionTest, RespectsExcludeFoldersFilesAndMaxResultsCap) {
     vpStore.clearAll();
 }
 
+TEST(SearchServiceExitLinkageAndIdleStopBoundsTest, StopServiceOnExitDefaultsFalseAndIdleStopAllowsOneMinute) {
+    namespace fs = std::filesystem;
+
+    // 1. 静态源码防回退契约：默认关闭 stopServiceOnExit 严格守卫 DEMAND_START，main.cpp 未开启时 0 触服
+    {
+        const fs::path repoRoot = fs::path(__FILE__).parent_path().parent_path().parent_path();
+        const fs::path pluginSrcPath = repoRoot / "src" / "search" / "SearchPlugin.cpp";
+        const fs::path mainSrcPath = repoRoot / "src" / "main.cpp";
+        ASSERT_TRUE(fs::exists(pluginSrcPath));
+        ASSERT_TRUE(fs::exists(mainSrcPath));
+
+        std::ifstream pluginIfs(pluginSrcPath, std::ios::binary);
+        const std::string pluginSrc((std::istreambuf_iterator<char>(pluginIfs)), std::istreambuf_iterator<char>());
+        EXPECT_NE(pluginSrc.find("bool stopServiceOnExit = false;"), std::string::npos);
+        EXPECT_NE(pluginSrc.find("(std::clamp)(minutes, 1, 1440)"), std::string::npos);
+        EXPECT_NE(pluginSrc.find("stopRunningSearchServiceGracefullyForExit"), std::string::npos);
+
+        std::ifstream mainIfs(mainSrcPath, std::ios::binary);
+        const std::string mainSrc((std::istreambuf_iterator<char>(mainIfs)), std::istreambuf_iterator<char>());
+        EXPECT_NE(mainSrc.find("stopSearchServiceOnExitIfConfigured"), std::string::npos);
+        EXPECT_NE(mainSrc.find("\"/search/stopServiceOnExit\", false"), std::string::npos);
+    }
+
+    // 2. 加载真实 Plugin_Search.dll 验证 getSettings/saveSettings 默认值、idleStopMinutes=1 边界与安全退出
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = fs::path(executablePath.data()).parent_path();
+    fs::path pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Search.dll";
+    if (!fs::exists(pluginDllPath)) {
+        pluginDllPath = executableDir / L"plugins" / L"Plugin_Search.dll";
+    }
+    ASSERT_TRUE(fs::exists(pluginDllPath));
+
+    const auto tempCfgDir = fs::temp_directory_path() /
+        (L"Tools3000_SearchStopOnExit_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    fs::create_directories(tempCfgDir, ec);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "search_stop_on_exit_test.json"));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (hMod == nullptr) {
+        cfg.shutdown();
+        fs::remove_all(tempCfgDir, ec);
+    }
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    if (createPlugin == nullptr) {
+        FreeLibrary(hMod);
+        cfg.shutdown();
+        fs::remove_all(tempCfgDir, ec);
+    }
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* searchPlugin = createPlugin();
+    if (searchPlugin == nullptr) {
+        FreeLibrary(hMod);
+        cfg.shutdown();
+        fs::remove_all(tempCfgDir, ec);
+    }
+    ASSERT_NE(searchPlugin, nullptr);
+
+    struct ScopedPluginCleanup {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        fs::path tempDir;
+        bool shutdownCalled = false;
+        ~ScopedPluginCleanup() {
+            if (plugin && !shutdownCalled) plugin->shutdown();
+            tools3000::core::ConfigManager::instance().clearCallbacks();
+            if (mod) FreeLibrary(mod);
+            tools3000::core::ConfigManager::instance().reset();
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code cleanupEc;
+            fs::remove_all(tempDir, cleanupEc);
+        }
+    } cleanupGuard{hMod, searchPlugin, tempCfgDir, false};
+
+    ASSERT_TRUE(searchPlugin->initialize());
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    const auto callSync = [&](const char* method, const nlohmann::json& params) -> nlohmann::json {
+        nlohmann::json req = {
+            {"id", 909},
+            {"method", method},
+            {"params", params}
+        };
+        const std::string rawResp = bridge.handleMessage(req.dump());
+        const auto parsed = nlohmann::json::parse(rawResp);
+        return parsed.value("result", nlohmann::json::object());
+    };
+
+    // 默认契约：stopServiceOnExit=false（不破坏 DEMAND_START 会话常驻），idleStopMinutes=30
+    const auto initial = callSync("search.getSettings", nlohmann::json::object());
+    EXPECT_FALSE(initial.value("stopServiceOnExit", true));
+    EXPECT_EQ(initial.value("idleStopMinutes", 0), 30);
+
+    // idleStopMinutes 下限放宽至 1 分钟，<=0 钳制为 1，>1440 钳制为 1440
+    EXPECT_TRUE(callSync("search.saveSettings", {{"idleStopMinutes", 1}}).value("success", false));
+    EXPECT_EQ(callSync("search.getSettings", nlohmann::json::object()).value("idleStopMinutes", 0), 1);
+
+    EXPECT_TRUE(callSync("search.saveSettings", {{"idleStopMinutes", 0}}).value("success", false));
+    EXPECT_EQ(callSync("search.getSettings", nlohmann::json::object()).value("idleStopMinutes", 0), 1);
+
+    EXPECT_TRUE(callSync("search.saveSettings", {{"idleStopMinutes", 2000}}).value("success", false));
+    EXPECT_EQ(callSync("search.getSettings", nlohmann::json::object()).value("idleStopMinutes", 0), 1440);
+
+    // 显式开启与关闭 stopServiceOnExit 完整持久化
+    EXPECT_TRUE(callSync("search.saveSettings", {{"stopServiceOnExit", true}}).value("success", false));
+    EXPECT_TRUE(callSync("search.getSettings", nlohmann::json::object()).value("stopServiceOnExit", false));
+    EXPECT_TRUE(cfg.get<bool>("/search/stopServiceOnExit", false));
+
+    // 开启 stopServiceOnExit 时在未启动服务的测试环境中 shutdown 必须零唤醒、零阻塞干净返回
+    searchPlugin->shutdown();
+    cleanupGuard.shutdownCalled = true;
+}
+
 
 
