@@ -13549,9 +13549,16 @@ TEST(PinWindowDragFirstAndZeroOcclusionTest, SmallPinZeroToolbarOcclusionAndDrag
 
         HWND pinHwnd = FindWindowW(L"Tools3000_PinWindow", nullptr);
         ASSERT_NE(pinHwnd, nullptr);
-        SetWindowPos(pinHwnd, nullptr, 300, 300, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(pinHwnd, HWND_TOPMOST, 300, 300, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
         UpdateWindow(pinHwnd);
-        Sleep(32);
+        {
+            MSG drain{};
+            while (PeekMessageW(&drain, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&drain);
+                DispatchMessageW(&drain);
+            }
+        }
+        Sleep(24);
 
         const auto hoverState = invokeRpc(2105, "capture.inspectPinOcrState", {
             {"forceHover", true},
@@ -13560,6 +13567,14 @@ TEST(PinWindowDragFirstAndZeroOcclusionTest, SmallPinZeroToolbarOcclusionAndDrag
             })}
         });
         ASSERT_TRUE(hoverState.value("success", false));
+        {
+            MSG drain{};
+            while (PeekMessageW(&drain, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&drain);
+                DispatchMessageW(&drain);
+            }
+        }
+        Sleep(24);
         // 新架构：大贴图同样 100% 净空画布内部，工具栏与分组入口统一停靠在贴图外侧正上方
         EXPECT_FALSE(hoverState.value("inCanvasToolbarVisible", true));
         EXPECT_TRUE(hoverState.value("externalToolbarVisible", false));
