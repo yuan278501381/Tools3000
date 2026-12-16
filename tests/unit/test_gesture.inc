@@ -3623,7 +3623,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 56);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 57);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3651,13 +3651,14 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionTranslate), 54);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ExecuteWorkflow), 55);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::OpenTodo), 56);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ToggleScreenAnnotator), 57);
 
-    for (int idx = 0; idx <= 56; ++idx) {
+    for (int idx = 0; idx <= 57; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(57));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(58));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 

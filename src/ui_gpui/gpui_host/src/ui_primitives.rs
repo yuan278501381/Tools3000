@@ -609,6 +609,43 @@ pub fn floating_shadows(dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
+/// 同窗口悬浮下拉/弹出菜单的单一事实源实底外壳原语（零透字重影 + 防锚点漂移）
+///
+/// 架构铁律：
+///   1. GPUI 同 HWND 内半透 `pal.surface_bg` 无局部高斯模糊，叠在文字上必产生重影，
+///      因此一切下拉菜单/上下文浮层强制使用 100% 不透明 `pal.popover_bg` + `pal.overlay_border` + `.occlude()`；
+///   2. 严禁在本原语返回的 `.absolute()` 外壳上直接链式调用 `.overflow_*_scrollbar()`
+///      （`gpui-component` 滚动包装盒会吞掉绝对定位坐标导致菜单飞至左边界）；
+///      若内容需滚动，必须通过 `.child(div().w_full().h(px(body_h)).overflow_y_scrollbar()...)` 物理分层挂载。
+pub fn opaque_popover_shell(id: impl Into<ElementId>, pal: GpuiPalette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .rounded(px(R_OVERLAY))
+        .bg(pal.popover_bg)
+        .border_1()
+        .border_color(pal.overlay_border)
+        .shadow(floating_shadows(pal.dark))
+        .overflow_hidden()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// 计算不透明下拉列表的确定外框高度（含 2px 上下边框，供外层定位壳与内层定高滚动区协同使用）
+pub fn compute_popover_list_height(
+    item_count: usize,
+    row_h: f32,
+    gap: f32,
+    pad_y: f32,
+    max_h: f32,
+) -> f32 {
+    if item_count == 0 {
+        return (pad_y + 2.0).min(max_h);
+    }
+    let rows_h = item_count as f32 * row_h + (item_count.saturating_sub(1)) as f32 * gap;
+    (rows_h + pad_y + 2.0).min(max_h)
+}
+
 /// Tools3000 官方 3D 折带 T 标志 (T-Ribbon Color Vector · 1:1 复刻 resources/logo.svg)
 ///
 /// 采用 GPUI 原生 GPU 矢量 `PathBuilder::fill` 在 64×64 坐标系按画家顺序精确绘制 3 枚折面：

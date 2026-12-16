@@ -2446,4 +2446,35 @@ mod tests {
         let _ = fs::remove_dir_all(&dir_src);
         let _ = fs::remove_dir_all(&dir_dst);
     }
+
+    #[test]
+    fn reverse_touch_batch_preserves_original_relative_order_at_top() {
+        // Discussion #226 防回退：批量粘贴开启 promoteOnPaste 时按逆序调用 touch_item(id, 0)，
+        // 即使全部落在同一微秒内，单调 updated_ms 也必须保证批量选中条目浮顶后保持原有相对顺序！
+        let dir = make_temp_dir("batch_promote_reverse_order");
+        let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+
+        let id_a = store.add_item(0, "Alpha", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
+        let id_b = store.add_item(0, "Bravo", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
+        let id_c = store.add_item(0, "Charlie", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
+        let id_d = store.add_item(0, "Delta", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
+        let id_e = store.add_item(0, "Echo", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
+
+        // 模拟用户多选了 [Alpha, Charlie, Echo] 并批量粘贴，调用方按逆序 [Echo, Charlie, Alpha] 依次 touch
+        let selected_in_order = [id_a, id_c, id_e];
+        for &id in selected_in_order.iter().rev() {
+            assert!(store.touch_item(id, 0), "touch_item({}) should succeed", id);
+        }
+
+        let q = store.query_json("", "all", "", 10, 0);
+        let parsed = parse_json(&q).unwrap();
+        let items = parsed.get("items").and_then(|v| v.as_array()).unwrap();
+        let got_ids: Vec<u64> = items
+            .iter()
+            .filter_map(|it| it.get("id").and_then(|v| v.as_u64()))
+            .collect();
+        assert_eq!(got_ids, vec![id_a, id_c, id_e, id_d, id_b]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

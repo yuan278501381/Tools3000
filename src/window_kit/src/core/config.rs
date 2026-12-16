@@ -1036,6 +1036,7 @@ pub struct AltDragConfig {
     pub bring_to_front: bool,
     pub require_ctrl: bool,
     pub snap_to_zones: bool,
+    pub snap_to_edges: bool,
     pub excluded_apps: Vec<String>,
 }
 
@@ -1047,6 +1048,7 @@ impl Default for AltDragConfig {
             bring_to_front: true,
             require_ctrl: false,
             snap_to_zones: true,
+            snap_to_edges: true,
             excluded_apps: Vec::new(),
         }
     }
@@ -1535,6 +1537,7 @@ impl WindowKitConfig {
             cfg.alt_drag.require_ctrl = modifier_raw.eq_ignore_ascii_case("ctrl_alt")
                 || modifier_raw.eq_ignore_ascii_case("ctrl+alt");
             cfg.alt_drag.snap_to_zones = ad.get_bool("snapToZones", true);
+            cfg.alt_drag.snap_to_edges = ad.get_bool("snapToEdges", true);
             if let Some(arr) = ad.get("excludedApps").and_then(|v| v.as_array()) {
                 cfg.alt_drag.excluded_apps = parse_lowercase_str_list(arr);
             }

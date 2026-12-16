@@ -148,9 +148,25 @@ public:
         m_StopHydration.store(false, std::memory_order_release);
     }
 
-    // USN Journal Monitoring
+    // USN Journal Monitoring & Safe Eject Handle Control (Issue #260)
     void StartListening();
     void StopListening();
+    /// 在 <50ms 内中断本卷 I/O 与监听并彻底关闭持久卷句柄，放行 Windows 安全弹出（绝不 join 线程，可在 SCM 回调中调用）
+    bool releaseVolumeHandleForRemoval() noexcept;
+    /// 安全弹出被其他进程取消 (DBT_DEVICEQUERYREMOVEFAILED) 后，异步重开卷句柄并恢复 USN 监听
+    bool reopenVolumeHandleAndResume();
+    HANDLE getVolumeHandle() const noexcept;
+    bool isVolumeRemoved() const noexcept {
+        return m_VolumeRemoved.load(std::memory_order_acquire);
+    }
+    /// 卷级独立就绪判定：仅当本卷已完成初始扫描/快照载入且未被移除时，方允许查询安全读取
+    bool isReadyForQuery() const noexcept {
+        return m_InitialScanDone.load(std::memory_order_acquire) &&
+               !m_VolumeRemoved.load(std::memory_order_acquire);
+    }
+    uint64_t getScanStartTickMs() const noexcept {
+        return m_ScanStartTickMs.load(std::memory_order_acquire);
+    }
 
     // 冷态 USN 增量延迟合并缓冲（避免服务闲置修剪后，后台高频写盘瞬间将 180MB 主索引页全部 Fault 回工作集）
     static constexpr size_t kDefaultPendingUsnFlushLimit = 4096u;
@@ -341,13 +357,19 @@ public:
     void setRealTimeValidation(bool enable) noexcept { m_ValidateExistence.store(enable, std::memory_order_release); }
     bool isRealTimeValidationEnabled() const noexcept {
         return m_ValidateExistence.load(std::memory_order_acquire) ||
-               (m_IsListening.load(std::memory_order_acquire) && m_hVolume != INVALID_HANDLE_VALUE);
+               (m_IsListening.load(std::memory_order_acquire) &&
+                m_RawVolumeHandleForCancel.load(std::memory_order_acquire) != INVALID_HANDLE_VALUE);
     }
 
 private:
     char m_DriveLetter = 0;
     UINT m_DriveType = DRIVE_UNKNOWN;
+    mutable std::shared_mutex m_VolumeHandleMutex;
     HANDLE m_hVolume = INVALID_HANDLE_VALUE;
+    std::atomic<HANDLE> m_RawVolumeHandleForCancel{INVALID_HANDLE_VALUE};
+    std::atomic<HANDLE> m_ActiveDirHandleForCancel{INVALID_HANDLE_VALUE};
+    std::atomic<bool> m_VolumeRemoved{false};
+    std::atomic<uint64_t> m_ScanStartTickMs{0};
     mutable std::mutex m_UsnMutex;
     USN_JOURNAL_DATA_V0 m_UsnJournalData{};
     std::atomic<uint64_t> m_CurrentUsn{0};

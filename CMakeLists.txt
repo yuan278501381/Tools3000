@@ -399,6 +399,7 @@ set(UI_OBJECT_SOURCES
     src/ui/SpotlightOverlay.cpp
     src/ui/SpotlightOverlayInputController.cpp
     src/ui/SpotlightOverlayRenderer.cpp
+    src/ui/ScreenAnnotatorOverlay.cpp
     src/ui/QuickLookPreviewHost.cpp
     src/ui/TodoReminderService.cpp
     src/tray/TrayIcon.cpp
@@ -884,6 +885,7 @@ if(BUILD_TESTING)
         OWNED_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote
         TEST_SOURCES
             tests/unit/test_ui_lifecycle.inc
+            tests/unit/test_screen_annotator.inc
             tests/unit/test_remote.inc
             tests/unit/test_keycast_translator.inc
             tests/unit/test_text_expander.inc

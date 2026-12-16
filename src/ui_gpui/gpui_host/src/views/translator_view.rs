@@ -42,9 +42,10 @@ use crate::typography::{
     TypographyExt, LH_CAPTION, TYPE_BODY, TYPE_CAPTION, TYPE_DISPLAY, TYPE_SUBHEAD,
 };
 use crate::ui_primitives::{
-    elevated_card, flat_divider, floating_shadows, pill_shadows, segmented_item, segmented_track,
-    t3k_btn_icon, titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
-    R_CHIP, R_CONTROL, R_OVERLAY, TITLEBAR_H,
+    compute_popover_list_height, elevated_card, flat_divider, floating_shadows,
+    opaque_popover_shell, pill_shadows, segmented_item, segmented_track, t3k_btn_icon,
+    titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT, BTN_H_STANDARD, R_CHIP,
+    R_CONTROL, R_OVERLAY, TITLEBAR_H,
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, set_own_window_topmost,
@@ -2344,12 +2345,14 @@ impl TranslatorAppView {
             .filter(|opt| is_src || opt.code != "auto")
             .collect();
         let rtl = is_rtl();
-        let align_right = (is_src && rtl) || (!is_src && !rtl);
+        let align_right = compute_lang_dropdown_align_right(target, rtl);
+        let (panel_h, body_h) = compute_lang_dropdown_heights(options.len());
 
         div()
             .id("tr-lang-dropdown-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -2357,76 +2360,95 @@ impl TranslatorAppView {
                     cx.notify();
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.lang_dropdown = None;
+                    cx.notify();
+                }),
+            )
             .child(
-                v_flex()
-                    .id("tr-lang-dropdown-panel")
-                    .absolute()
+                // 外层绝对定位实底壳与内层定高 overflow_y_scrollbar 严格物理分层：
+                // 杜绝 gpui-component 滚动包装吞掉 .right() 坐标飞至窗口左侧及半透透字重影
+                opaque_popover_shell("tr-lang-dropdown-panel", pal)
                     .top(px(46.0))
                     .when(!align_right, |el| el.left(px(14.0)))
                     .when(align_right, |el| el.right(px(14.0)))
-                    .w(px(210.0))
-                    .max_h(px(300.0))
-                    .p(px(5.0))
-                    .rounded(px(R_CARD))
-                    .bg(pal.surface_bg)
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .shadow(floating_shadows(pal.dark))
-                    .overflow_y_scrollbar()
-                    .gap(px(2.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .children(options.into_iter().map(|opt| {
-                        let selected = current.eq_ignore_ascii_case(opt.code);
-                        let code = opt.code;
-                        h_dir()
-                            .id(SharedString::from(format!("tr-lang-opt-{code}")))
+                    .w(px(236.0))
+                    .h(px(panel_h))
+                    .child(
+                        div()
                             .w_full()
-                            .h(px(29.0))
-                            .px(px(9.0))
-                            .rounded(px(R_CONTROL))
-                            .items_center()
-                            .justify_between()
-                            .cursor_pointer()
-                            .bg(if selected {
-                                pal.accent_soft
-                            } else {
-                                gpui_kit::transparent_black()
-                            })
-                            .hover(|s| s.bg(pal.wash_strong))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if is_src {
-                                    this.source_lang = code.to_string();
-                                } else {
-                                    this.target_lang = code.to_string();
-                                }
-                                this.lang_dropdown = None;
-                                if !this.source_text_cache.trim().is_empty() {
-                                    this.trigger_translate_now(cx);
-                                } else {
-                                    cx.notify();
-                                }
-                            }))
+                            .h(px(body_h))
+                            .overflow_y_scrollbar()
                             .child(
-                                div()
-                                    .text_size(px(TYPE_BODY))
-                                    .font_weight(if selected {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(if selected {
-                                        pal.accent_text
-                                    } else {
-                                        pal.text_primary
-                                    })
-                                    .child(i18n::t_or("", opt.label_zh, opt.label_en)),
-                            )
-                            .when(selected, |row| {
-                                row.child(lucide_svg("check", 13.0).text_color(pal.accent_text))
-                            })
-                    })),
+                                v_flex()
+                                    .w_full()
+                                    .p(px(5.0))
+                                    .pr(px(12.0))
+                                    .gap(px(2.0))
+                                    .children(options.into_iter().map(|opt| {
+                                        let selected = current.eq_ignore_ascii_case(opt.code);
+                                        let code = opt.code;
+                                        h_dir()
+                                            .id(SharedString::from(format!("tr-lang-opt-{code}")))
+                                            .w_full()
+                                            .h(px(29.0))
+                                            .px(px(9.0))
+                                            .rounded(px(R_CONTROL))
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .bg(if selected {
+                                                pal.accent_soft
+                                            } else {
+                                                gpui_kit::transparent_black()
+                                            })
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if is_src {
+                                                    this.source_lang = code.to_string();
+                                                } else {
+                                                    this.target_lang = code.to_string();
+                                                }
+                                                this.lang_dropdown = None;
+                                                if !this.source_text_cache.trim().is_empty() {
+                                                    this.trigger_translate_now(cx);
+                                                } else {
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .truncate()
+                                                    .text_size(px(TYPE_BODY))
+                                                    .font_weight(if selected {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(if selected {
+                                                        pal.accent_text
+                                                    } else {
+                                                        pal.text_primary
+                                                    })
+                                                    .child(i18n::t_or(
+                                                        "",
+                                                        opt.label_zh,
+                                                        opt.label_en,
+                                                    )),
+                                            )
+                                            .when(selected, |row| {
+                                                row.child(
+                                                    lucide_svg("check", 13.0)
+                                                        .text_color(pal.accent_text),
+                                                )
+                                            })
+                                    })),
+                            ),
+                    ),
             )
     }
 
@@ -3705,10 +3727,15 @@ impl TranslatorAppView {
                         .px(px(12.0))
                         .py(px(7.0))
                         .rounded(px(R_OVERLAY))
-                        .bg(pal.surface_bg)
+                        .bg(pal.popover_bg)
                         .border_1()
-                        .border_color(if *is_err { pal.danger } else { pal.accent })
+                        .border_color(if *is_err {
+                            pal.danger
+                        } else {
+                            pal.overlay_border
+                        })
                         .shadow(floating_shadows(pal.dark))
+                        .occlude()
                         .items_center()
                         .gap(px(6.0))
                         .child(
@@ -3991,4 +4018,43 @@ mod tests {
         assert!(!is_word_saved_in_vocab(&vocab, "resilient"));
         assert_eq!(filter_vocab_entries(&vocab, "gre").len(), 1);
     }
+
+    #[test]
+    fn lang_dropdown_geometry_alignment_and_opaque_surface_contract() {
+        // LTR：源语种靠左、目标语种靠右；RTL：逻辑镜像
+        assert!(!compute_lang_dropdown_align_right(LangDropdownTarget::Source, false));
+        assert!(compute_lang_dropdown_align_right(LangDropdownTarget::Target, false));
+        assert!(compute_lang_dropdown_align_right(LangDropdownTarget::Source, true));
+        assert!(!compute_lang_dropdown_align_right(LangDropdownTarget::Target, true));
+
+        // 选项较少时高度紧凑贴合内容，选项多时封顶 300px 且内层滚动画布留出 2px 边框余量
+        let (small_panel_h, small_body_h) = compute_lang_dropdown_heights(3);
+        assert!((small_panel_h - (3.0 * 29.0 + 2.0 * 2.0 + 10.0 + 2.0)).abs() < 0.01);
+        assert!((small_body_h - (small_panel_h - 2.0)).abs() < 0.01);
+
+        let (full_panel_h, full_body_h) = compute_lang_dropdown_heights(SOURCE_LANG_OPTIONS.len());
+        assert!((full_panel_h - 300.0).abs() < 0.01);
+        assert!((full_body_h - 298.0).abs() < 0.01);
+
+        // 全深浅主题下 popover_bg 强制 100% 不透明，杜绝半透浮层背后透字重影
+        for dark in [false, true] {
+            let pal = GpuiPalette::from_tokens(dark, "cobalt");
+            assert!(
+                (pal.popover_bg.a - 1.0).abs() < 0.001,
+                "dark={dark} 下 popover_bg 必须 100% 不透明，当前 alpha={}",
+                pal.popover_bg.a
+            );
+        }
+    }
+}
+
+fn compute_lang_dropdown_align_right(target: LangDropdownTarget, rtl: bool) -> bool {
+    let is_src = target == LangDropdownTarget::Source;
+    (is_src && rtl) || (!is_src && !rtl)
+}
+
+fn compute_lang_dropdown_heights(option_count: usize) -> (f32, f32) {
+    let panel_h = compute_popover_list_height(option_count, 29.0, 2.0, 10.0, 300.0);
+    let body_h = (panel_h - 2.0).max(60.0);
+    (panel_h, body_h)
 }

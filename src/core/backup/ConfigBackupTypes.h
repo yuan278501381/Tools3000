@@ -30,6 +30,9 @@ inline constexpr const char* kLegacyEncryptedBackupFileExtension = ".enc.t3kbak"
 
 inline constexpr const char* kPreRestoreFilePrefix = "config.pre-restore-";
 inline constexpr const char* kPreRestoreTodoFilePrefix = "todo.db.pre-restore-";
+inline constexpr const char* kPreRestoreTextExpanderFilePrefix = "text_expander_rules.pre_restore_";
+inline constexpr const char* kPreRestoreTranslateHistoryFilePrefix = "translate_history.pre_restore_";
+inline constexpr const char* kPreRestoreTranslateVocabFilePrefix = "translate_vocab.pre_restore_";
 inline constexpr const char* kDpapiPrefix = "dpapi:v1:";
 
 inline constexpr int kDefaultKeepCount = 10;
@@ -60,7 +63,7 @@ enum class BackupProviderType {
 
 /// 统一备份/导入/恢复作用域配置（云备份与本地 .t3kpack 导入导出 100% 共享）
 struct BackupScope {
-    bool includeSettings = true;          // 基础设置、快捷键、手势规则、动作流、WindowKit 等 (config.json)
+    bool includeSettings = true;          // 基础设置、快捷键、手势规则、动作流、超级面板、文本扩展短语、翻译历史/生词本与 WindowKit
     bool includeGestureScripts = true;    // 自定义手势 Lua 脚本 (gestures/scripts/*.lua)
     bool includeTodo = true;              // To Do 待办数据库快照 (todo.db.json + 已重放 WAL)
     bool includeClipboard = false;        // 历史剪贴板总开关（默认关闭，用户可按类型精细勾选）
@@ -93,6 +96,10 @@ struct BackupPackageSummary {
     std::string machineName;
     BackupScope scope;
     bool hasSettings = false;
+    int workflowCount = 0;
+    int textExpanderRuleCount = 0;
+    int translateHistoryCount = 0;
+    int translateVocabCount = 0;
     int gestureScriptCount = 0;
     bool hasTodo = false;
     int todoTaskCount = 0;
@@ -106,6 +113,9 @@ struct BackupPackageSummary {
 struct ExtractedBackupPackage {
     BackupPackageSummary summary;
     nlohmann::json configJson = nlohmann::json::object();
+    nlohmann::json textExpanderRulesJson;
+    nlohmann::json translateHistoryJson;
+    nlohmann::json translateVocabJson;
     nlohmann::json customScriptsJson = nlohmann::json::object();
     nlohmann::json todoDbJson = nlohmann::json::object();
     nlohmann::json clipboardJson = nlohmann::json::object();
@@ -184,11 +194,16 @@ struct BackupOperationResult {
     std::string snapshotName;
     std::string preRestoreBackupPath;
     std::string preRestoreTodoBackupPath;
+    std::string preRestoreTextExpanderBackupPath;
+    std::string preRestoreTranslateHistoryBackupPath;
     uint64_t bytesTransferred = 0;
     int prunedCount = 0;
     int restoredGestureScripts = 0;
     int restoredTodoTasks = 0;
     int restoredClipboardItems = 0;
+    int restoredTextExpanderRules = 0;
+    int restoredTranslateHistory = 0;
+    int restoredTranslateVocab = 0;
     bool hasSummary = false;
     BackupPackageSummary summary;
     std::vector<BackupSnapshotEntry> snapshots;

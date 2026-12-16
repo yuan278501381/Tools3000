@@ -244,6 +244,8 @@ void syncRuntimeSettingsFromConfig(const char* source) {
         config.get<bool>("/general/checkUpdates", true),
         config.get<bool>("/general/autoDownloadUpdates", true));
     syncFullscreenRuntimeState();
+    // 通过依赖倒置 (DIP) 回调通知宿主热重载动作流热键、超级面板热键与文本扩展器短语库
+    tools3000::core::backup::ConfigBackupService::instance().notifyPostConfigSync(source);
 }
 
 void registerConfigHandlers(MessageBridge& bridge) {
@@ -487,7 +489,13 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 restoreScope.includeClipboard = false;
             }
             const auto res = svc.importLocalPackageNow(importPath, restoreScope, effectivePassphrase);
-            if (res.success && restoreScope.includeSettings && res.hasSummary && res.summary.hasSettings) {
+            const bool restoredSettings = res.success &&
+                restoreScope.includeSettings &&
+                ((res.hasSummary && res.summary.hasSettings) ||
+                 res.restoredTextExpanderRules > 0 ||
+                 res.restoredTranslateHistory > 0 ||
+                 res.restoredTranslateVocab > 0);
+            if (restoredSettings) {
                 syncRuntimeSettingsFromConfig("import");
             } else if (res.success && res.restoredGestureScripts > 0) {
                 MessageBridge::instance().pushEvent("config:changed", {{"source", "import"}});

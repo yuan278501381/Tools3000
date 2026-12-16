@@ -6,6 +6,7 @@
 #include "service/PathExclusionMatcher.h"
 #include "service/SearchHistoryProtocol.h"
 #include "service/SensitivePathGuard.h"
+#include "service/VolumeIndexPolicy.h"
 
 TEST(StringArenaTest, OversizedSideBlockPreservesActiveBlockCapacity) {
     tools3000::service::StringArena arena;
@@ -8447,6 +8448,353 @@ TEST(SearchServiceExitLinkageAndIdleStopBoundsTest, StopServiceOnExitDefaultsFal
     // 开启 stopServiceOnExit 时在未启动服务的测试环境中 shutdown 必须零唤醒、零阻塞干净返回
     searchPlugin->shutdown();
     cleanupGuard.shutdownCalled = true;
+}
+
+TEST(VolumeSafeEjectPolicyTest, ClassifiesDeviceEventsAndResolvesHandleOrVolumeBroadcasts) {
+    namespace vp = tools3000::service::volume_policy;
+    namespace lc = tools3000::service::lifecycle;
+
+    // 1. SCM 控制码与 PnP 设备事件分类矩阵
+    EXPECT_TRUE(lc::isDeviceEventControl(SERVICE_CONTROL_DEVICEEVENT));
+    EXPECT_FALSE(lc::isDeviceEventControl(SERVICE_CONTROL_STOP));
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVICEQUERYREMOVE), vp::DeviceRemovalAction::ReleaseHandleForQueryRemove);
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVICEQUERYREMOVEFAILED), vp::DeviceRemovalAction::RestoreAfterQueryRemoveFailed);
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVICEREMOVECOMPLETE), vp::DeviceRemovalAction::UnloadRemovedVolume);
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVICEREMOVEPENDING), vp::DeviceRemovalAction::UnloadRemovedVolume);
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVICEARRIVAL), vp::DeviceRemovalAction::HotplugRefresh);
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVNODES_CHANGED), vp::DeviceRemovalAction::HotplugRefresh);
+    EXPECT_EQ(vp::classifyDeviceEvent(0x9999u), vp::DeviceRemovalAction::Ignore);
+
+    // 2. DEV_BROADCAST_VOLUME 盘符位掩码解析（含高位保留位忽略）
+    EXPECT_TRUE(vp::extractDrivesFromUnitMask(0u).empty());
+    const DWORD maskCEZ = (1u << ('C' - 'A')) | (1u << ('E' - 'A')) | (1u << ('Z' - 'A')) | (1u << 28);
+    EXPECT_EQ(vp::extractDrivesFromUnitMask(maskCEZ), (std::vector<char>{'C', 'E', 'Z'}));
+
+    // 3. VolumeNotifyRegistry: DBT_DEVTYP_HANDLE（hdevnotify / handle）与释放后短期反查恢复
+    vp::VolumeNotifyRegistry registry;
+    const auto fakeNotifyE = reinterpret_cast<HDEVNOTIFY>(static_cast<uintptr_t>(0x1001));
+    const auto fakeVolE = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0x2001));
+    registry.trackMappingForTest('e', fakeNotifyE, fakeVolE);
+    EXPECT_EQ(registry.activeCount(), 1u);
+
+    DEV_BROADCAST_HANDLE evByNotify{};
+    evByNotify.dbch_size = sizeof(evByNotify);
+    evByNotify.dbch_devicetype = DBT_DEVTYP_HANDLE;
+    evByNotify.dbch_hdevnotify = fakeNotifyE;
+    EXPECT_EQ(registry.resolveDrivesFromBroadcast(reinterpret_cast<const DEV_BROADCAST_HDR*>(&evByNotify)),
+              (std::vector<char>{'E'}));
+
+    DEV_BROADCAST_HANDLE evByHandle{};
+    evByHandle.dbch_size = sizeof(evByHandle);
+    evByHandle.dbch_devicetype = DBT_DEVTYP_HANDLE;
+    evByHandle.dbch_handle = fakeVolE;
+    EXPECT_EQ(registry.resolveDrivesFromBroadcast(reinterpret_cast<const DEV_BROADCAST_HDR*>(&evByHandle)),
+              (std::vector<char>{'E'}));
+
+    // 模拟 DBT_DEVICEQUERYREMOVE 注销后，DBT_DEVICEQUERYREMOVEFAILED / DBT_DEVICEREMOVECOMPLETE 仍能反查到 E
+    registry.markReleasedForQueryRemoveForTest('E');
+    EXPECT_EQ(registry.activeCount(), 0u);
+    EXPECT_EQ(registry.resolveDrivesFromBroadcast(reinterpret_cast<const DEV_BROADCAST_HDR*>(&evByNotify)),
+              (std::vector<char>{'E'}));
+
+    DEV_BROADCAST_VOLUME volEv{};
+    volEv.dbcv_size = sizeof(volEv);
+    volEv.dbcv_devicetype = DBT_DEVTYP_VOLUME;
+    volEv.dbcv_unitmask = (1u << ('D' - 'A')) | (1u << ('F' - 'A'));
+    EXPECT_EQ(registry.resolveDrivesFromBroadcast(reinterpret_cast<const DEV_BROADCAST_HDR*>(&volEv)),
+              (std::vector<char>{'D', 'F'}));
+    registry.clearForTest();
+
+    // 4. MftParser::releaseVolumeHandleForRemoval() 幂等并立刻撤销就绪态
+    MftParser parser;
+    std::vector<FileRecordInit> seed(1);
+    seed[0].fileReferenceNumber = 100;
+    seed[0].fileName = L"usb_doc.txt";
+    ASSERT_TRUE(parser.importSnapshot(std::move(seed), 10, 0));
+    EXPECT_TRUE(parser.isReadyForQuery());
+    EXPECT_FALSE(parser.releaseVolumeHandleForRemoval());
+    EXPECT_TRUE(parser.isVolumeRemoved());
+    EXPECT_FALSE(parser.isReadyForQuery());
+
+    // 5. 静态源码防回退：确认服务主循环保留 SCM 设备通知与安全弹出三态处理
+    namespace fs = std::filesystem;
+    const fs::path repoRoot = fs::path(__FILE__).parent_path().parent_path().parent_path();
+    std::ifstream ifs(repoRoot / "src" / "service" / "main.cpp", std::ios::binary);
+    ASSERT_TRUE(ifs.is_open());
+    const std::string src((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    EXPECT_NE(src.find("DEVICE_NOTIFY_SERVICE_HANDLE"), std::string::npos);
+    EXPECT_NE(src.find("isDeviceEventControl"), std::string::npos);
+    EXPECT_NE(src.find("DBT_DEVICEQUERYREMOVE"), std::string::npos);
+    EXPECT_NE(src.find("DBT_DEVICEQUERYREMOVEFAILED"), std::string::npos);
+    EXPECT_NE(src.find("DBT_DEVICEREMOVECOMPLETE"), std::string::npos);
+}
+
+TEST(PartialVolumeReadinessTest, AllowsQueriesWhenAtLeastOneTargetVolumeReadyAndReportsIndexingDrives) {
+    namespace vp = tools3000::service::volume_policy;
+
+    const std::vector<vp::VolumeReadinessInfo> mixedVols = {
+        {'C', true, false},
+        {'D', false, true},
+        {'E', false, true},
+    };
+
+    // 1. 解析器尚未装配完毕：必须拦截
+    {
+        const auto r = vp::evaluateQueryReadiness(false, mixedVols, {}, true);
+        EXPECT_FALSE(r.allowQuery);
+        EXPECT_TRUE(r.partialIndex);
+        EXPECT_EQ(r.indexingDrives, (std::vector<char>{'D', 'E'}));
+    }
+
+    // 2. 全局查询：C 已就绪、D/E 坏盘仍在扫 -> 立即可搜且标注 partialIndex + indexingDrives
+    {
+        const auto r = vp::evaluateQueryReadiness(true, mixedVols, {}, true);
+        EXPECT_TRUE(r.allowQuery);
+        EXPECT_TRUE(r.partialIndex);
+        EXPECT_EQ(r.readyVolumeCount, 1u);
+        EXPECT_EQ(r.targetVolumeCount, 3u);
+        EXPECT_EQ(r.indexingDrives, (std::vector<char>{'D', 'E'}));
+    }
+
+    // 3. 指定仅查 C 盘 -> 放行且 C 盘已完备 (partialIndex=false)
+    {
+        const auto r = vp::evaluateQueryReadiness(true, mixedVols, {'C'}, true);
+        EXPECT_TRUE(r.allowQuery);
+        EXPECT_FALSE(r.partialIndex);
+        EXPECT_TRUE(r.indexingDrives.empty());
+    }
+
+    // 4. 指定查 C+D -> 至少 1 个目标卷就绪 -> 放行并告知 D 仍在扫描
+    {
+        const auto r = vp::evaluateQueryReadiness(true, mixedVols, {'C', 'D'}, true);
+        EXPECT_TRUE(r.allowQuery);
+        EXPECT_TRUE(r.partialIndex);
+        EXPECT_EQ(r.indexingDrives, (std::vector<char>{'D'}));
+    }
+
+    // 5. 指定仅查 D 盘 -> 所有目标卷均未就绪 -> 拦截返回 initializing
+    {
+        const auto r = vp::evaluateQueryReadiness(true, mixedVols, {'D'}, true);
+        EXPECT_FALSE(r.allowQuery);
+        EXPECT_TRUE(r.partialIndex);
+        EXPECT_EQ(r.indexingDrives, (std::vector<char>{'D'}));
+    }
+
+    // 6. 全部卷就绪 -> 放行且 partialIndex=false
+    {
+        const std::vector<vp::VolumeReadinessInfo> allReady = {{'C', true, false}, {'D', true, false}};
+        const auto r = vp::evaluateQueryReadiness(true, allReady, {}, false);
+        EXPECT_TRUE(r.allowQuery);
+        EXPECT_FALSE(r.partialIndex);
+        EXPECT_TRUE(r.indexingDrives.empty());
+    }
+
+    // 7. 所有本地卷均被排除（0 卷且无初始 worker）-> 放行返回空结果，不死卡 initializing
+    {
+        const auto r = vp::evaluateQueryReadiness(true, {}, {}, false);
+        EXPECT_TRUE(r.allowQuery);
+        EXPECT_FALSE(r.partialIndex);
+    }
+}
+
+TEST(IndexExcludeAndScanRateEtaTest, NormalizesPersistsAtomicallyAndComputesRateEta) {
+    namespace vp = tools3000::service::volume_policy;
+    namespace fs = std::filesystem;
+
+    // 1. 盘符规范化与去重
+    EXPECT_EQ(vp::normalizeDriveLetters({"e:", "D:\\", "d", "Desktop", "", "1:", "c/"}),
+              (std::vector<char>{'C', 'D', 'E'}));
+    EXPECT_EQ(vp::normalizeDriveString(" f:, d; D:\\  z "), (std::vector<char>{'D', 'F', 'Z'}));
+    EXPECT_EQ(vp::normalizeDriveJson(nlohmann::json::array({"g:", "E", "g"})),
+              (std::vector<char>{'E', 'G'}));
+
+    // 2. index_policy.json 原子落盘、重启加载、增量 diff 与损坏容错
+    const fs::path tempDir = fs::temp_directory_path() /
+        (L"Tools3000_IndexExcludePolicy_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    fs::create_directories(tempDir, ec);
+    const std::wstring fakeDbPath = (tempDir / L"Tools3000.db").wstring();
+
+    {
+        vp::IndexExcludeStore store;
+        ASSERT_TRUE(store.initAndLoad(fakeDbPath));
+        EXPECT_TRUE(store.getExcludedDrives().empty());
+
+        const auto d1 = store.update({'d', 'E', 'D'});
+        EXPECT_TRUE(d1.persisted);
+        EXPECT_EQ(d1.current, (std::vector<char>{'D', 'E'}));
+        EXPECT_EQ(d1.added, (std::vector<char>{'D', 'E'}));
+        EXPECT_TRUE(d1.removed.empty());
+        EXPECT_TRUE(store.isExcluded('d'));
+        EXPECT_FALSE(store.isExcluded('C'));
+
+        const auto d2 = store.update({'E', 'F'});
+        EXPECT_TRUE(d2.persisted);
+        EXPECT_EQ(d2.current, (std::vector<char>{'E', 'F'}));
+        EXPECT_EQ(d2.added, (std::vector<char>{'F'}));
+        EXPECT_EQ(d2.removed, (std::vector<char>{'D'}));
+    }
+
+    // 重新加载持久化文件
+    {
+        vp::IndexExcludeStore reloaded;
+        ASSERT_TRUE(reloaded.initAndLoad(fakeDbPath));
+        EXPECT_EQ(reloaded.getExcludedDrives(), (std::vector<char>{'E', 'F'}));
+        EXPECT_TRUE(reloaded.isExcluded('E'));
+        EXPECT_FALSE(reloaded.isExcluded('D'));
+    }
+
+    // 损坏 JSON 文件容错回退为空集
+    {
+        std::ofstream ofs(tempDir / L"index_policy.json", std::ios::binary | std::ios::trunc);
+        ofs << "{corrupted json";
+    }
+    {
+        vp::IndexExcludeStore broken;
+        ASSERT_TRUE(broken.initAndLoad(fakeDbPath));
+        EXPECT_TRUE(broken.getExcludedDrives().empty());
+    }
+    fs::remove_all(tempDir, ec);
+
+    // 3. 扫描速率与 ETA 纯函数边界矩阵
+    {
+        const auto doneRes = vp::computeScanRateAndEta(500000, 500000, 5000, true, false);
+        EXPECT_EQ(doneRes.recordsPerSec, 0u);
+        EXPECT_EQ(doneRes.etaSeconds, 0u);
+
+        const auto warmRes = vp::computeScanRateAndEta(1000, 100000, 100, false, false);
+        EXPECT_EQ(warmRes.recordsPerSec, 0u);
+        EXPECT_EQ(warmRes.etaSeconds, 0u);
+
+        // 2 秒扫了 100,000 条 -> 50,000 rec/s；剩余 200,000 条 -> eta = 4 秒
+        const auto normalRes = vp::computeScanRateAndEta(100000, 300000, 2000, false, false);
+        EXPECT_EQ(normalRes.recordsPerSec, 50000u);
+        EXPECT_EQ(normalRes.etaSeconds, 4u);
+
+        // 建层级阶段：eta = 1
+        const auto buildRes = vp::computeScanRateAndEta(300000, 300000, 6000, false, true);
+        EXPECT_EQ(buildRes.recordsPerSec, 50000u);
+        EXPECT_EQ(buildRes.etaSeconds, 1u);
+
+        // 目录遍历未知总量 (estimated==0)：仅报告速率，eta=0
+        const auto walkRes = vp::computeScanRateAndEta(20000, 0, 2000, false, false);
+        EXPECT_EQ(walkRes.recordsPerSec, 10000u);
+        EXPECT_EQ(walkRes.etaSeconds, 0u);
+
+        // 坏盘极慢速率 ETA 钳制上限
+        const auto badDiskRes = vp::computeScanRateAndEta(1, 50000000, 10000, false, false);
+        EXPECT_EQ(badDiskRes.recordsPerSec, 1u);
+        EXPECT_EQ(badDiskRes.etaSeconds, vp::kMaxReportedEtaSeconds);
+    }
+
+    // 4. 遥测聚合：已排除盘不计入 totalVolumes / indexedVolumes 但输出 excluded=true
+    {
+        std::vector<vp::VolumeTelemetrySample> samples = {
+            {'C', "System", 0, 200000, 200000, 200000, 1000, true, false},
+            {'D', "Data", 1, 50000, 50000, 250000, 1000, false, false},
+        };
+        const auto agg = vp::aggregateVolumeTelemetry(samples, {'E'}, 3000, true);
+        EXPECT_EQ(agg.totalVolumes, 2u);
+        EXPECT_EQ(agg.indexedVolumes, 1u);
+        EXPECT_EQ(agg.indexingDrives, (std::vector<char>{'D'}));
+        ASSERT_EQ(agg.volumesJson.size(), 3u);
+        EXPECT_EQ(agg.volumesJson[1]["recordsPerSec"].get<uint64_t>(), 25000u);
+        EXPECT_EQ(agg.volumesJson[1]["etaSeconds"].get<uint64_t>(), 8u);
+        EXPECT_FALSE(agg.volumesJson[1]["excluded"].get<bool>());
+        EXPECT_EQ(agg.volumesJson[2]["drive"].get<std::string>(), "E");
+        EXPECT_TRUE(agg.volumesJson[2]["excluded"].get<bool>());
+    }
+}
+
+TEST(SearchPluginIndexExcludeDrivesTest, PersistsViaSettingsAndSetIndexExcludeDrivesWithoutWakingService) {
+    namespace fs = std::filesystem;
+
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = fs::path(executablePath.data()).parent_path();
+    fs::path pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Search.dll";
+    if (!fs::exists(pluginDllPath)) {
+        pluginDllPath = executableDir / L"plugins" / L"Plugin_Search.dll";
+    }
+    ASSERT_TRUE(fs::exists(pluginDllPath));
+
+    const auto tempCfgDir = fs::temp_directory_path() /
+        (L"Tools3000_SearchExcludeDrives_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    fs::create_directories(tempCfgDir, ec);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "search_exclude_drives_test.json"));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (hMod == nullptr) {
+        cfg.shutdown();
+        fs::remove_all(tempCfgDir, ec);
+    }
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* searchPlugin = createPlugin();
+    ASSERT_NE(searchPlugin, nullptr);
+
+    struct ScopedCleanup {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        fs::path tempDir;
+        ~ScopedCleanup() {
+            if (plugin) plugin->shutdown();
+            tools3000::core::ConfigManager::instance().clearCallbacks();
+            if (mod) FreeLibrary(mod);
+            tools3000::core::ConfigManager::instance().reset();
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code cleanEc;
+            fs::remove_all(tempDir, cleanEc);
+        }
+    } guard{hMod, searchPlugin, tempCfgDir};
+
+    ASSERT_TRUE(searchPlugin->initialize());
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    const auto callSync = [&](const char* method, const nlohmann::json& params) -> nlohmann::json {
+        nlohmann::json req = {{"id", 910}, {"method", method}, {"params", params}};
+        const auto parsed = nlohmann::json::parse(bridge.handleMessage(req.dump()));
+        return parsed.value("result", nlohmann::json::object());
+    };
+
+    const auto initSettings = callSync("search.getSettings", nlohmann::json::object());
+    ASSERT_TRUE(initSettings.contains("indexExcludeDrives"));
+    EXPECT_TRUE(initSettings["indexExcludeDrives"].is_array());
+    EXPECT_TRUE(initSettings["indexExcludeDrives"].empty());
+
+    // 通过专用 RPC search.setIndexExcludeDrives 规范化持久化（不唤醒未运行服务）
+    const auto setRes = callSync("search.setIndexExcludeDrives", {
+        {"indexExcludeDrives", nlohmann::json::array({"e:", "D:\\", "d", "NotADrive"})}
+    });
+    EXPECT_TRUE(setRes.value("success", false));
+    EXPECT_EQ(setRes["indexExcludeDrives"], nlohmann::json::array({"D", "E"}));
+    EXPECT_EQ(cfg.get<nlohmann::json>("/search/indexExcludeDrives", nlohmann::json::array()),
+              nlohmann::json::array({"D", "E"}));
+
+    // 通过 search.updateSettings 别名也可持久化更新
+    const auto updRes = callSync("search.updateSettings", {{"indexExcludeDrives", "f:, C"}});
+    EXPECT_TRUE(updRes.value("success", false));
+    const auto afterUpd = callSync("search.getSettings", nlohmann::json::object());
+    EXPECT_EQ(afterUpd["indexExcludeDrives"], nlohmann::json::array({"C", "F"}));
+
+    // 离线态 search.getServiceStatus 透传 excludedDrives（严禁拉起服务）
+    const auto stRes = callSync("search.getServiceStatus", nlohmann::json::object());
+    EXPECT_EQ(stRes["excludedDrives"], nlohmann::json::array({"C", "F"}));
 }
 
 

@@ -201,6 +201,13 @@ impl SettingsAppView {
                         .filter(|s| !s.is_empty())
                         .collect()
                 };
+                let excluded_index_drives: Vec<String> = search_dom
+                    .and_then(|v| v.get("indexExcludeDrives"))
+                    .or_else(|| st.get("excludedDrives"))
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(|s| s.trim().trim_end_matches([':', '\\']).to_ascii_uppercase()).filter(|s| !s.is_empty()).collect())
+                    .unwrap_or_default();
+                let vol_stats_slice: &[Value] = st.get("volumes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
 
                 let exclude_hidden = search_dom
                     .and_then(|v| {
@@ -603,11 +610,7 @@ impl SettingsAppView {
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
-                                                    .child(i18n::t_or(
-                                                        "",
-                                                        "勾选需要参与检索的磁盘分区；取消勾选可立即屏蔽指定盘符",
-                                                        "Select drives included in search; uncheck to exclude a drive immediately",
-                                                    )),
+                                                    .child(i18n::tr_zh_str("左侧勾选控制搜索查询范围；右侧按钮可一键排除底层索引并释放坏道盘/冷盘句柄")),
                                             ),
                                     )
                                     .when(!self.search_drives.is_empty(), |r| {
@@ -694,63 +697,85 @@ impl SettingsAppView {
                                         let checked = enabled_drive_set
                                             .iter()
                                             .any(|e| e.eq_ignore_ascii_case(&letter));
+                                        let vol_info = vol_stats_slice.iter().find(|v| {
+                                            v.get("drive").and_then(Value::as_str).map(|s| s.eq_ignore_ascii_case(&letter)).unwrap_or(false)
+                                        });
+                                        let is_index_excluded = excluded_index_drives.iter().any(|e| e.eq_ignore_ascii_case(&letter))
+                                            || vol_info.and_then(|v| v.get("excluded")).and_then(Value::as_bool).unwrap_or(false);
+                                        let scan_status_text: Option<String> = if !is_index_excluded && running {
+                                            vol_info.and_then(|v| {
+                                                let done = v.get("done").and_then(Value::as_bool).unwrap_or(true);
+                                                let ph = v.get("phase").and_then(Value::as_str).unwrap_or("idle");
+                                                if done || ph == "idle" || ph == "excluded" { return None; }
+                                                let rate = v.get("recordsPerSec").and_then(Value::as_u64).unwrap_or(0);
+                                                let eta = v.get("etaSeconds").and_then(Value::as_u64).unwrap_or(0);
+                                                if rate > 0 && eta > 0 {
+                                                    let rate_s = if rate >= 1000 { format!("{:.1}k", rate as f64 / 1000.0) } else { format!("{rate}") };
+                                                    let eta_s = if eta >= 60 { format!("{}m {}s", eta / 60, eta % 60) } else { format!("{eta}s") };
+                                                    Some(i18n::tr_zh_fmt_str("扫描中 · {{rate}}/s · 约 {{eta}}", &[("rate", &rate_s), ("eta", &eta_s)]))
+                                                } else if rate > 0 {
+                                                    let rate_s = if rate >= 1000 { format!("{:.1}k", rate as f64 / 1000.0) } else { format!("{rate}") };
+                                                    Some(i18n::tr_zh_fmt_str("扫描中 · {{rate}}/s", &[("rate", &rate_s)]))
+                                                } else {
+                                                    Some(i18n::tr_zh_str("扫描索引中..."))
+                                                }
+                                            })
+                                        } else {
+                                            None
+                                        };
                                         let letter_clk = letter.clone();
+                                        let letter_idx_clk = letter.clone();
                                         let set_clk = enabled_drive_set.clone();
                                         let all_clk = all_drive_letters.clone();
+                                        let excl_clk = excluded_index_drives.clone();
 
                                         h_dir()
-                                            .id(SharedString::from(format!("srch-drv-row-{di}")))
                                             .min_h(px(46.0))
                                             .px(px(16.0))
                                             .py(px(8.0))
                                             .border_t_1()
                                             .border_color(pal.divider)
-                                            .cursor_pointer()
                                             .hover(move |s| s.bg(pal.wash))
                                             .items_center()
                                             .justify_between()
                                             .flex_wrap()
                                             .gap(px(10.0))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut next = set_clk.clone();
-                                                if checked {
-                                                    if next.len() <= 1 {
-                                                        this.toast_text = Some((i18n::tr_zh_str("至少需保留 1 个驱动器参与索引"), true));
-                                                        cx.notify();
-                                                        return;
-                                                    }
-                                                    next.retain(|x| !x.eq_ignore_ascii_case(&letter_clk));
-                                                } else if !next.iter().any(|x| x.eq_ignore_ascii_case(&letter_clk)) {
-                                                    next.push(letter_clk.clone());
-                                                }
-                                                // 按盘符顺序整理
-                                                next.sort_by_key(|l| {
-                                                    all_clk
-                                                        .iter()
-                                                        .position(|a| a.eq_ignore_ascii_case(l))
-                                                        .unwrap_or(99)
-                                                });
-                                                let joined = next.join(",");
-                                                let dom = this.domains.entry("search".into()).or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, "enabledDrives", json!(joined));
-                                                this.invoke_host_action_and_refresh(
-                                                    "search.saveSettings",
-                                                    json!({ "enabledDrives": joined }),
-                                                    if checked {
-                                                        i18n::tr_zh_fmt_str("已取消索引驱动器 {{letter_clk}}:", &[("letter_clk", &format!("{}", letter_clk))])
-                                                    } else {
-                                                        i18n::tr_zh_fmt_str("已启用索引驱动器 {{letter_clk}}:", &[("letter_clk", &format!("{}", letter_clk))])
-                                                    },
-                                                    "search",
-                                                    cx,
-                                                );
-                                            }))
                                             .child(
                                                 h_dir()
+                                                    .id(SharedString::from(format!("srch-drv-row-{di}")))
                                                     .flex_1()
                                                     .min_w_0()
                                                     .gap(px(10.0))
                                                     .items_center()
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut next = set_clk.clone();
+                                                        if checked {
+                                                            if next.len() <= 1 {
+                                                                this.toast_text = Some((i18n::tr_zh_str("至少需保留 1 个驱动器参与索引"), true));
+                                                                cx.notify();
+                                                                return;
+                                                            }
+                                                            next.retain(|x| !x.eq_ignore_ascii_case(&letter_clk));
+                                                        } else if !next.iter().any(|x| x.eq_ignore_ascii_case(&letter_clk)) {
+                                                            next.push(letter_clk.clone());
+                                                        }
+                                                        next.sort_by_key(|l| all_clk.iter().position(|a| a.eq_ignore_ascii_case(l)).unwrap_or(99));
+                                                        let joined = next.join(",");
+                                                        let dom = this.domains.entry("search".into()).or_insert_with(|| json!({}));
+                                                        write_dotted_value(dom, "enabledDrives", json!(joined));
+                                                        this.invoke_host_action_and_refresh(
+                                                            "search.saveSettings",
+                                                            json!({ "enabledDrives": joined }),
+                                                            if checked {
+                                                                i18n::tr_zh_fmt_str("已取消索引驱动器 {{letter_clk}}:", &[("letter_clk", &format!("{}", letter_clk))])
+                                                            } else {
+                                                                i18n::tr_zh_fmt_str("已启用索引驱动器 {{letter_clk}}:", &[("letter_clk", &format!("{}", letter_clk))])
+                                                            },
+                                                            "search",
+                                                            cx,
+                                                        );
+                                                    }))
                                                     .child(
                                                         div()
                                                             .size(px(18.0))
@@ -762,18 +787,12 @@ impl SettingsAppView {
                                                             .bg(if checked { pal.accent } else { pal.surface_bg })
                                                             .border_1()
                                                             .border_color(if checked { pal.accent } else { pal.border_strong })
-                                                            .when(checked, |b| {
-                                                                b.child(lucide_svg("check", 12.0).text_color(pal.on_accent))
-                                                            }),
+                                                            .when(checked, |b| b.child(lucide_svg("check", 12.0).text_color(pal.on_accent))),
                                                     )
                                                     .child(
                                                         lucide_svg("hard-drive", 15.0)
                                                             .flex_shrink_0()
-                                                            .text_color(if checked {
-                                                                pal.accent_text
-                                                            } else {
-                                                                pal.text_muted
-                                                            }),
+                                                            .text_color(if is_index_excluded { pal.warning } else if checked { pal.accent_text } else { pal.text_muted }),
                                                     )
                                                     .child(
                                                         v_flex()
@@ -786,21 +805,22 @@ impl SettingsAppView {
                                                                     .min_w_0()
                                                                     .gap(px(6.0))
                                                                     .items_center()
+                                                                    .flex_wrap()
                                                                     .child(
                                                                         truncated_text_with_tooltip(
                                                                             SharedString::from(format!("srch-drv-lbl-{di}")),
-                                                                            if label.is_empty() {
-                                                                                path.to_string()
-                                                                            } else {
-                                                                                format!("{path} ({label})")
-                                                                            },
+                                                                            if label.is_empty() { path.to_string() } else { format!("{path} ({label})") },
                                                                             12.8,
                                                                             FontWeight::SEMIBOLD,
-                                                                            if checked { pal.text_primary } else { pal.text_muted },
+                                                                            if checked && !is_index_excluded { pal.text_primary } else { pal.text_muted },
                                                                         )
-                                                                        .max_w(px(320.0)),
+                                                                        .max_w(px(300.0)),
                                                                     )
-                                                                    .child(micro_tag(fs, fs.eq_ignore_ascii_case("NTFS"), pal)),
+                                                                    .child(micro_tag(fs, fs.eq_ignore_ascii_case("NTFS"), pal))
+                                                                    .when(is_index_excluded, |r| r.child(micro_tag(i18n::tr_zh_str("已排除索引"), false, pal)))
+                                                                    .when_some(scan_status_text, |r, txt| {
+                                                                        r.child(div().text_size(px(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).tabular_nums().text_color(pal.accent_text).child(txt))
+                                                                    }),
                                                             )
                                                             .child(
                                                                 div()
@@ -813,35 +833,67 @@ impl SettingsAppView {
                                                                         div()
                                                                             .h_full()
                                                                             .w(px((150.0 * used_ratio).max(4.0)))
-                                                                            .bg(if used_ratio > 0.90 {
-                                                                                pal.danger
-                                                                            } else if checked {
-                                                                                pal.accent
-                                                                            } else {
-                                                                                pal.text_muted
-                                                                            }),
+                                                                            .bg(if used_ratio > 0.90 { pal.danger } else if checked && !is_index_excluded { pal.accent } else { pal.text_muted }),
                                                                     ),
                                                             ),
                                                     ),
                                             )
                                             .child(
-                                                v_flex()
+                                                h_dir()
                                                     .flex_shrink_0()
-                                                    .items_end()
-                                                    .gap(px(1.5))
+                                                    .items_center()
+                                                    .gap(px(10.0))
                                                     .child(
-                                                        div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(pal.text_primary)
-                                                            .child(i18n::tr_zh_fmt_str("剩余 {{size}}", &[("size", &format!("{}", format_bytes_human(free_b)))])),
+                                                        v_flex()
+                                                            .flex_shrink_0()
+                                                            .items_end()
+                                                            .gap(px(1.5))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(pal.text_primary)
+                                                                    .child(i18n::tr_zh_fmt_str("剩余 {{size}}", &[("size", &format!("{}", format_bytes_human(free_b)))])),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_muted)
+                                                                    .child(i18n::tr_zh_fmt_str("总容量 {{size}}", &[("size", &format!("{}", format_bytes_human(total_b)))])),
+                                                            ),
                                                     )
                                                     .child(
-                                                        div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(pal.text_muted)
-                                                            .child(i18n::tr_zh_fmt_str("总容量 {{size}}", &[("size", &format!("{}", format_bytes_human(total_b)))])),
+                                                        std_button(
+                                                            SharedString::from(format!("srch-drv-idx-{di}")),
+                                                            if is_index_excluded { i18n::tr_zh_str("恢复索引") } else { i18n::tr_zh_str("排除索引") },
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .when(is_index_excluded, |b| b.primary())
+                                                        .when(!is_index_excluded, |b| b.outline())
+                                                        .icon(t3k_btn_icon(if is_index_excluded { "play" } else { "ban" }))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut next_excl = excl_clk.clone();
+                                                            if is_index_excluded {
+                                                                next_excl.retain(|x| !x.eq_ignore_ascii_case(&letter_idx_clk));
+                                                            } else if !next_excl.iter().any(|x| x.eq_ignore_ascii_case(&letter_idx_clk)) {
+                                                                next_excl.push(letter_idx_clk.clone());
+                                                            }
+                                                            next_excl.sort();
+                                                            let dom = this.domains.entry("search".into()).or_insert_with(|| json!({}));
+                                                            write_dotted_value(dom, "indexExcludeDrives", json!(next_excl));
+                                                            this.invoke_host_action_and_refresh(
+                                                                "search.setIndexExcludeDrives",
+                                                                json!({ "indexExcludeDrives": next_excl }),
+                                                                if is_index_excluded {
+                                                                    i18n::tr_zh_fmt_str("已恢复驱动器 {{letter}}: 的底层索引", &[("letter", &letter_idx_clk)])
+                                                                } else {
+                                                                    i18n::tr_zh_fmt_str("已排除驱动器 {{letter}}: 的底层索引并释放句柄", &[("letter", &letter_idx_clk)])
+                                                                },
+                                                                "search",
+                                                                cx,
+                                                            );
+                                                        })),
                                                     ),
                                             )
                                     }))

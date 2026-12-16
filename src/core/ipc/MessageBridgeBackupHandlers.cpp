@@ -235,6 +235,10 @@ json handleInspectLocalBackupFile(const json& params) {
         {"filePath", utf8Path},
         {"path", utf8Path},
         {"summary", ConfigBackupService::summaryToJson(summary)},
+        {"workflowCount", summary.workflowCount},
+        {"textExpanderRuleCount", summary.textExpanderRuleCount},
+        {"translateHistoryCount", summary.translateHistoryCount},
+        {"translateVocabCount", summary.translateVocabCount},
         {"requiresPassphrase", summary.requiresPassphrase},
         {"encrypted", summary.encrypted},
     };
@@ -562,6 +566,10 @@ void registerBackupHandlers(MessageBridge& bridge) {
         if (res.hasSummary) {
             out["encrypted"] = res.summary.encrypted;
             out["requiresPassphrase"] = res.summary.requiresPassphrase;
+            out["workflowCount"] = res.summary.workflowCount;
+            out["textExpanderRuleCount"] = res.summary.textExpanderRuleCount;
+            out["translateHistoryCount"] = res.summary.translateHistoryCount;
+            out["translateVocabCount"] = res.summary.translateVocabCount;
         }
         return out;
     });
@@ -588,7 +596,10 @@ void registerBackupHandlers(MessageBridge& bridge) {
             restoreScopeOverride ? &(*restoreScopeOverride) : nullptr);
         const bool restoredSettings = res.success &&
             (!restoreScopeOverride || restoreScopeOverride->includeSettings) &&
-            res.hasSummary && res.summary.hasSettings;
+            ((res.hasSummary && res.summary.hasSettings) ||
+             res.restoredTextExpanderRules > 0 ||
+             res.restoredTranslateHistory > 0 ||
+             res.restoredTranslateVocab > 0);
         if (restoredSettings) {
             syncRuntimeSettingsFromConfig("backup_restore");
         } else if (res.success && res.restoredGestureScripts > 0) {
@@ -746,7 +757,10 @@ void registerBackupHandlers(MessageBridge& bridge) {
         const auto res = svc.importLocalPackageNow(sourcePath, restoreScope, passphrase);
         const bool restoredSettings = res.success &&
             restoreScope.includeSettings &&
-            res.hasSummary && res.summary.hasSettings;
+            ((res.hasSummary && res.summary.hasSettings) ||
+             res.restoredTextExpanderRules > 0 ||
+             res.restoredTranslateHistory > 0 ||
+             res.restoredTranslateVocab > 0);
         if (restoredSettings) {
             syncRuntimeSettingsFromConfig("backup_import");
         } else if (res.success && res.restoredGestureScripts > 0) {

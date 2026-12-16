@@ -1843,6 +1843,7 @@ void HotkeyManager::handleHotkeyMessage(WPARAM wParam) {
     }
     int id = static_cast<int>(wParam);
     std::string name;
+    HotkeyDef def;
     HotkeyCallback callback;
 
     {
@@ -1856,7 +1857,17 @@ void HotkeyManager::handleHotkeyMessage(WPARAM wParam) {
         if (!entryIt->second.featureEnabled || entryIt->second.suspendedByApp ||
             entryIt->second.suspendedByCaptureModal) return;
 
+        def = entryIt->second.def;
         callback = entryIt->second.callback;
+    }
+
+    // Issue #153 防线 1：RegisterHotKey(WM_HOTKEY) 触发含 Alt（非 Win）热键（如 Alt+V）后，
+    // 当用户松开 Alt 时，Chrome/Edge/Electron/Office 会将未伴随其他窗内键的 Alt 抬起判定为
+    // 激活顶部三点菜单栏并强行劫走 <textarea> 焦点；立即注入 0xFC (VK_NONAME) 中和脉冲彻底阻断。
+    const UINT effectiveMods = static_cast<UINT>(def.modifiers) & ~(static_cast<UINT>(MOD_NOREPEAT));
+    if ((effectiveMods & static_cast<UINT>(MOD_ALT)) != 0 &&
+        (effectiveMods & static_cast<UINT>(MOD_WIN)) == 0) {
+        KeyboardHook::suppressAltMenuActivation();
     }
 
     LOG_DEBUG("快捷键触发: name={}", name);

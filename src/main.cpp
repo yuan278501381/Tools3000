@@ -108,6 +108,7 @@
 #include "ui/PasteQueueOverlay.h"
 #include "ui/CinemaZoomEngine.h"
 #include "ui/SpotlightOverlay.h"
+#include "ui/ScreenAnnotatorOverlay.h"
 #include "ui/SelectionTranslateTrigger.h"
 #include "core/translate/TranslationService.h"
 #include "core/translate/TranslateDictionaryAndTts.h"
@@ -2039,6 +2040,9 @@ void initializeSubsystems(HWND hwnd) {
                     (void)gpui.sendCommand("todo", "show", nlohmann::json::object());
                 }
             }
+        });
+        cmdBus.registerHandler(BuiltinCommand::ToggleScreenAnnotator, []() {
+            tools3000::ui::ScreenAnnotatorOverlay::instance().toggle();
         });
     }
 
@@ -4076,6 +4080,73 @@ void initializeSubsystems(HWND hwnd) {
         return {{"success", true}, {"triggerHotkey", s.triggerHotkey}};
     });
 
+    // 5.2. 屏幕实时画图 / 标注子系统 (ScreenAnnotatorOverlay) 初始化、全局热键与 IPC 注册
+    {
+        auto& annot = tools3000::ui::ScreenAnnotatorOverlay::instance();
+        annot.initialize(GetModuleHandleW(nullptr));
+        const auto annotSettings = annot.getSettings();
+        auto& hm = tools3000::core::HotkeyManager::instance();
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        const std::string hkCfgPath = std::string("/hotkeys/") + tools3000::ui::kScreenAnnotatorHotkeyName;
+        tools3000::core::HotkeyDef initialDef{};
+        if (cfg.has(hkCfgPath)) {
+            const std::string saved = cfg.get<std::string>(hkCfgPath, "");
+            if (!saved.empty()) {
+                if (auto parsed = tools3000::core::HotkeyDef::fromString(saved)) {
+                    initialDef = *parsed;
+                }
+            }
+        } else if (auto parsed = tools3000::core::HotkeyDef::fromString(tools3000::ui::kDefaultScreenAnnotatorHotkey)) {
+            const auto conflict = hm.checkConflict(*parsed, tools3000::ui::kScreenAnnotatorHotkeyName);
+            if (!conflict.hasConflict || conflict.conflictType != "internal") {
+                initialDef = *parsed;
+            } else {
+                LOG_WARN("[ScreenAnnotator] Default hotkey '{}' conflicts with '{}'; leaving unbound",
+                         parsed->toString(), conflict.conflictWith);
+            }
+        }
+        hm.setHotkeyFeatureEnabled(tools3000::ui::kScreenAnnotatorHotkeyName, annotSettings.enabled);
+        hm.registerHotkey(tools3000::ui::kScreenAnnotatorHotkeyName, initialDef, []() {
+            if (!tools3000::ui::ScreenAnnotatorOverlay::instance().getSettings().enabled) return;
+            tools3000::ui::ScreenAnnotatorOverlay::instance().toggle();
+        });
+        hm.setHotkeyScope(tools3000::ui::kScreenAnnotatorHotkeyName, "global");
+        hm.setHotkeyArmed(tools3000::ui::kScreenAnnotatorHotkeyName, annotSettings.enabled && !initialDef.isEmpty());
+    }
+    tools3000::core::MessageBridge::instance().registerHostHandler("screenAnnotator.toggle", [](const nlohmann::json&) -> nlohmann::json {
+        auto& annot = tools3000::ui::ScreenAnnotatorOverlay::instance();
+        annot.toggle();
+        nlohmann::json res = annot.getStateJson();
+        res["success"] = true;
+        return res;
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("screenAnnotator.clear", [](const nlohmann::json&) -> nlohmann::json {
+        tools3000::ui::ScreenAnnotatorOverlay::instance().clearAll();
+        return {{"success", true}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("screenAnnotator.getSettings", [](const nlohmann::json&) -> nlohmann::json {
+        return tools3000::ui::ScreenAnnotatorOverlay::instance().getStateJson();
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("screenAnnotator.updateSettings", [](const nlohmann::json& params) -> nlohmann::json {
+        auto& annot = tools3000::ui::ScreenAnnotatorOverlay::instance();
+        annot.updateSettingsFromJson(params);
+        const auto cur = annot.getSettings();
+        auto& hm = tools3000::core::HotkeyManager::instance();
+        const auto hkDef = hm.getHotkeyDef(tools3000::ui::kScreenAnnotatorHotkeyName);
+        const bool armed = cur.enabled && hkDef.has_value() && !hkDef->isEmpty();
+        hm.setHotkeyFeatureEnabled(tools3000::ui::kScreenAnnotatorHotkeyName, cur.enabled);
+        hm.setHotkeyArmed(tools3000::ui::kScreenAnnotatorHotkeyName, armed);
+        if (params.contains("enabled")) {
+            tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {
+                {"name", tools3000::ui::kScreenAnnotatorHotkeyName},
+                {"armed", armed},
+            });
+        }
+        nlohmann::json res = annot.getStateJson();
+        res["success"] = true;
+        return res;
+    });
+
     // 5.5. 远程协助主控单边增强引擎 (沉浸热键直通、修饰键急救冲刷、输入法智能脱敏)
     try {
         tools3000::core::RemoteMasterEngine::instance().initialize();
@@ -5274,6 +5345,62 @@ void initializeSubsystems(HWND hwnd) {
     };
     tools3000::core::backup::ConfigBackupService::instance().setTodoReloadCallback(std::move(todoReloadCb));
 
+    // 注册配置恢复/导入/重置后置热重载回调 (DIP)：
+    // 无需重启即可立刻同步超级面板热键、全部动作流热键以及文本扩展器短语库与钩子状态。
+    tools3000::core::backup::PostConfigSyncCallback postConfigSyncCb{};
+    postConfigSyncCb.onPostConfigSync = [](const char* source) {
+        const std::string srcTag = (source && source[0] != '\0') ? std::string(source) : std::string("config_sync");
+
+        // 1. 同步超级面板热键（兼容配置缺省回退默认 Alt+Shift+Space 与显式清空解绑），并在可见时收起刷新
+        const tools3000::core::HotkeyDef superPanelFallback{
+            tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, VK_SPACE};
+        const std::string superPanelText = tools3000::core::ConfigManager::instance().get<std::string>(
+            "/hotkeys/Super Panel", superPanelFallback.toString());
+        auto& hm = tools3000::core::HotkeyManager::instance();
+        if (superPanelText.empty()) {
+            (void)hm.clearHotkey("Super Panel");
+        } else {
+            const auto targetDef =
+                tools3000::core::HotkeyDef::fromString(superPanelText).value_or(superPanelFallback);
+            const auto currentDef = hm.getHotkeyDef("Super Panel");
+            if (!currentDef.has_value() || !(*currentDef == targetDef)) {
+                (void)hm.rebindHotkey("Super Panel", targetDef);
+            }
+        }
+        if (tools3000::ui::NativeSuperPanelHost::instance().isVisible()) {
+            tools3000::ui::NativeSuperPanelHost::instance().hide();
+        }
+
+        // 2. 同步全部用户动作流与预设热键（新增注册 / 修改重绑 / 删除清理）
+        syncWorkflowHotkeys();
+
+        // 3. 热重载文本扩展器配置与磁盘短语库 (config/text_expander_rules.json) 并按启用态同步钩子
+        tools3000::text_expander::TextExpanderManager::instance().reloadFromConfigAndDisk();
+
+        // 4. 热重载屏幕实时画图配置与全局热键状态
+        tools3000::ui::ScreenAnnotatorOverlay::instance().reloadFromConfig();
+        const auto annotCur = tools3000::ui::ScreenAnnotatorOverlay::instance().getSettings();
+        const std::string annotHkPath = std::string("/hotkeys/") + tools3000::ui::kScreenAnnotatorHotkeyName;
+        const std::string annotHkText = tools3000::core::ConfigManager::instance().get<std::string>(
+            annotHkPath, tools3000::ui::kDefaultScreenAnnotatorHotkey);
+        bool annotHasKey = false;
+        if (annotHkText.empty()) {
+            (void)hm.clearHotkey(tools3000::ui::kScreenAnnotatorHotkeyName);
+        } else if (const auto targetAnnot = tools3000::core::HotkeyDef::fromString(annotHkText)) {
+            const auto curAnnot = hm.getHotkeyDef(tools3000::ui::kScreenAnnotatorHotkeyName);
+            if (!curAnnot.has_value() || !(*curAnnot == *targetAnnot)) {
+                (void)hm.rebindHotkey(tools3000::ui::kScreenAnnotatorHotkeyName, *targetAnnot);
+            }
+            annotHasKey = true;
+        }
+        hm.setHotkeyFeatureEnabled(tools3000::ui::kScreenAnnotatorHotkeyName, annotCur.enabled);
+        hm.setHotkeyArmed(tools3000::ui::kScreenAnnotatorHotkeyName, annotCur.enabled && annotHasKey);
+
+        tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", srcTag}});
+        LOG_INFO("Main: post-config-sync reloaded super panel, workflows, and text expander (source={})", srcTag);
+    };
+    tools3000::core::backup::ConfigBackupService::instance().setPostConfigSyncCallback(std::move(postConfigSyncCb));
+
     // 9. 更新检查与升级后离线更新日志（What's New）状态初始化：
     //    全新安装静默锚定当前版本绝不弹窗，仅真实跨版升级后按偏好准备展示。
     tools3000::core::UpdateChecker::instance().initializeStartupChangelogState();
@@ -5408,6 +5535,7 @@ void shutdownSubsystems() {
     // retain a clickable-looking icon for an instance already shutting down.
     tools3000::tray::TrayIcon::instance().destroy();
     tools3000::core::backup::ConfigBackupService::instance().setTodoReloadCallback({});
+    tools3000::core::backup::ConfigBackupService::instance().setPostConfigSyncCallback({});
     tools3000::ui::TodoReminderService::instance().shutdown();
     tools3000::core::UpdateChecker::instance().shutdown();
     // 先关闭原生 UI 宿主与浮层入口并卸下全局输入钩子，阻止新的 IPC 请求或高频输入回调进入即将卸载的插件 DLL。
@@ -5440,6 +5568,7 @@ void shutdownSubsystems() {
     tools3000::ui::PasteQueueOverlay::instance().shutdown();
     tools3000::ui::ToastOverlay::instance().shutdown();
     tools3000::ui::SpotlightOverlay::instance().shutdown();
+    tools3000::ui::ScreenAnnotatorOverlay::instance().shutdown();
     tools3000::core::RemoteMasterEngine::instance().shutdown();
     tools3000::core::WinUtils::emergencyFlushInputState();
     tools3000::core::StatsManager::instance().shutdown();
@@ -5542,6 +5671,7 @@ static bool isAnyHostSurfaceActive() noexcept {
     return tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() ||
            tools3000::core::KeyboardHook::instance().isRecordingMode() ||
            tools3000::ui::SpotlightOverlay::instance().isActive() ||
+           tools3000::ui::ScreenAnnotatorOverlay::instance().isActive() ||
            gpuiSettingsVisible ||
            tools3000::ui::QuickLookWindow::instance().isGpuiSearchVisible() ||
            tools3000::ui::isAnyClipboardPopupVisible() ||
@@ -5565,7 +5695,8 @@ static void cleanupQuietIdleWorkingSet(HWND hwnd) {
     const bool overlayBusy =
         tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() ||
         tools3000::core::KeyboardHook::instance().isRecordingMode() ||
-        tools3000::ui::SpotlightOverlay::instance().isActive();
+        tools3000::ui::SpotlightOverlay::instance().isActive() ||
+        tools3000::ui::ScreenAnnotatorOverlay::instance().isActive();
     if (mousePressed || overlayBusy) {
         if (hwnd && IsWindow(hwnd)) {
             SetTimer(hwnd, TIMER_ID_QUIET_IDLE_CLEANUP, 3000, nullptr);
@@ -5931,6 +6062,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
             tools3000::ui::CinemaZoomEngine::instance().handleSystemInterruption("session_lock_or_logoff");
             tools3000::ui::SpotlightOverlay::instance().dismiss();
+            tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();
             tools3000::core::WinUtils::trimWorkingSet();
         } else if (wParam == WTS_SESSION_UNLOCK) {
             LOG_INFO("检测到 Windows 系统会话解锁，恢复正常工作状态");
@@ -5949,6 +6081,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
             tools3000::ui::CinemaZoomEngine::instance().handleSystemInterruption("power_suspend");
             tools3000::ui::SpotlightOverlay::instance().dismiss();
+            tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();
             tools3000::core::WinUtils::trimWorkingSet();
         } else if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
             LOG_INFO("检测到系统从休眠或睡眠中唤醒 (0x{:X})，防御性重置输入拦截状态", wParam);

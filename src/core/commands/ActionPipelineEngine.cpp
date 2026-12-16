@@ -7,6 +7,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/lua/LuaEngine.h"
+#include "core/stats/StatsManager.h"
 #include "core/translate/TranslationService.h"
 #include "core/utils/WinUtils.h"
 
@@ -698,7 +699,11 @@ bool ActionPipelineEngine::dispatchWorkflow(
         LOG_WARN("ActionPipelineEngine: dispatch sink not registered");
         return false;
     }
-    return sink(wf, ctx);
+    const bool dispatched = sink(wf, ctx);
+    if (dispatched) {
+        StatsManager::instance().recordFeatureUsage("use_wf");
+    }
+    return dispatched;
 }
 
 ActionContextKind ActionPipelineEngine::classifyContext(const DetectedContextSnapshot& ctx) noexcept {

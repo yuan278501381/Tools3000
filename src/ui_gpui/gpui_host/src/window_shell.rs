@@ -1206,22 +1206,6 @@ pub fn restore_settings_window_placement_and_check_maximized(expected_title: &st
     (saved.is_some(), want_maximized)
 }
 
-/// 恢复设置中心窗口上次保存的位置与尺寸（若首次打开则保留屏幕居中 1120x820）
-pub fn restore_settings_window_placement(expected_title: &str) -> bool {
-    let (ok, want_max) = restore_settings_window_placement_and_check_maximized(expected_title);
-    if ok && want_max {
-        if let Some(hwnd) = find_own_window_by_title(expected_title) {
-            unsafe {
-                let _ = ShowWindow(
-                    hwnd,
-                    windows::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED,
-                );
-            }
-        }
-    }
-    ok
-}
-
 /// 纯几何目标矩形计算（跨多显示器 + 混合 DPI + 拔屏兜底，完整单元测试覆盖）
 pub fn resolve_search_target_rect_phys(
     saved: Option<&SearchWindowPlacement>,

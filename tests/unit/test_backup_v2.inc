@@ -664,3 +664,191 @@ TEST(BackupPackV2Test, RealRustClipboardFfiEndToEndEncryptedPackAndRestore) {
     ASSERT_TRUE(impAgain.success) << impAgain.errorCode;
     EXPECT_EQ(impAgain.restoredClipboardItems, 0);
 }
+
+TEST(BackupPackV2Test, WorkflowsSuperPanelTextExpanderAndTranslateHistoryRoundtrip) {
+    using namespace tools3000::core::backup;
+
+    const auto root = makeBackupV2TempDir(L"wf_te_tr_roundtrip");
+    ScopedTempDirCleanup cleanup{root};
+
+    const auto dataDir = root / L"app_data";
+    const auto cfgFile = dataDir / L"config" / L"config.json";
+    const auto teFile = dataDir / L"config" / L"text_expander_rules.json";
+    const auto trHistFile = dataDir / L"translate" / L"history.json";
+    const auto trVocabFile = dataDir / L"translate" / L"vocab.json";
+
+    std::error_code ec;
+    std::filesystem::create_directories(cfgFile.parent_path(), ec);
+    std::filesystem::create_directories(trHistFile.parent_path(), ec);
+
+    const nlohmann::json originalCfg = {
+        {"general", {{"language", "zh-CN"}, {"theme", "dark"}}},
+        {"hotkeys", {{"Super Panel", "Ctrl+Alt+Space"}}},
+        {"textExpander", {{"enabled", true}, {"restoreClipboard", true}}},
+        {"workflows", {
+            {"items", nlohmann::json::array({
+                {{"id", "wf_1"}, {"name", "Clean PDF"}, {"enabled", true}, {"hotkey", "Ctrl+Shift+1"}},
+                {{"id", "wf_2"}, {"name", "Decode URL"}, {"enabled", true}, {"hotkey", "Ctrl+Shift+2"}},
+            })},
+        }},
+        {"backup", {{"s3SecretKeyEnc", "dpapi:v1:MUST_NOT_LEAK_AUX"}}},
+    };
+    const nlohmann::json originalTeRules = {
+        {"version", 1},
+        {"rules", nlohmann::json::array({
+            {{"id", "r_1"}, {"trigger", ";mail"}, {"replacement", "dev@tools3000.local"}, {"enabled", true}},
+            {{"id", "r_2"}, {"trigger", ";sig"}, {"replacement", "Best regards, Tools3000"}, {"enabled", true}},
+        })},
+    };
+    const nlohmann::json originalTrHistory = {
+        {"schemaVersion", 1},
+        {"items", nlohmann::json::array({
+            {{"id", 1}, {"timestampUnix", 1760000001}, {"sourceText", "hello"}, {"translatedText", "你好"}, {"sourceLang", "en"}, {"targetLang", "zh"}},
+            {{"id", 2}, {"timestampUnix", 1760000002}, {"sourceText", "backup"}, {"translatedText", "备份"}, {"sourceLang", "en"}, {"targetLang", "zh"}},
+        })},
+    };
+    const nlohmann::json originalTrVocab = {
+        {"schemaVersion", 1},
+        {"items", nlohmann::json::array({
+            {{"id", 10}, {"createdAtUnix", 1760000003}, {"word", "resilient"}, {"phonetic", "/rɪˈzɪljənt/"}, {"translation", "有韧性的"}},
+        })},
+    };
+
+    { std::ofstream(cfgFile, std::ios::binary) << originalCfg.dump(2); }
+    { std::ofstream(teFile, std::ios::binary) << originalTeRules.dump(2); }
+    { std::ofstream(trHistFile, std::ios::binary) << originalTrHistory.dump(2); }
+    { std::ofstream(trVocabFile, std::ios::binary) << originalTrVocab.dump(2); }
+
+    BackupScope scope{};
+    scope.includeSettings = true;
+    scope.includeGestureScripts = false;
+    scope.includeTodo = false;
+    scope.includeClipboard = false;
+
+    // 1. 明文 .t3kpack v2 导出 -> 预览摘要校验 -> 篡改原文件 -> 还原并验证 pre_restore 与无损复原
+    const auto plainPack = root / L"plain_full_settings.t3kpack";
+    const auto plainExp = ConfigBackupService::exportLocalPackage(
+        plainPack, scope, false, "", originalCfg, dataDir);
+    ASSERT_TRUE(plainExp.success) << plainExp.errorCode;
+
+    BackupPackageSummary plainSum{};
+    std::string err;
+    ASSERT_TRUE(ConfigBackupService::inspectLocalPackageFile(plainPack, "", plainSum, err)) << err;
+    EXPECT_TRUE(plainSum.hasSettings);
+    EXPECT_EQ(plainSum.workflowCount, 2);
+    EXPECT_EQ(plainSum.textExpanderRuleCount, 2);
+    EXPECT_EQ(plainSum.translateHistoryCount, 2);
+    EXPECT_EQ(plainSum.translateVocabCount, 1);
+
+    const auto sumJson = ConfigBackupService::summaryToJson(plainSum);
+    EXPECT_EQ(sumJson.value("workflowCount", -1), 2);
+    EXPECT_EQ(sumJson.value("textExpanderRuleCount", -1), 2);
+    EXPECT_EQ(sumJson.value("translateHistoryCount", -1), 2);
+    EXPECT_EQ(sumJson.value("translateVocabCount", -1), 1);
+
+    { std::ofstream(cfgFile, std::ios::binary | std::ios::trunc) << R"({"hotkeys":{"Super Panel":"Alt+F12"},"workflows":{"items":[]}})"; }
+    { std::ofstream(teFile, std::ios::binary | std::ios::trunc) << R"({"version":1,"rules":[{"id":"dirty","trigger":";x","replacement":"y"}]})"; }
+    { std::ofstream(trHistFile, std::ios::binary | std::ios::trunc) << R"({"schemaVersion":1,"items":[{"id":99,"sourceText":"dirty","translatedText":"脏"}]})"; }
+    { std::ofstream(trVocabFile, std::ios::binary | std::ios::trunc) << R"({"schemaVersion":1,"items":[]})"; }
+
+    const auto plainImp = ConfigBackupService::importLocalPackage(
+        plainPack, scope, "", cfgFile, dataDir, nlohmann::json::object());
+    ASSERT_TRUE(plainImp.success) << plainImp.errorCode;
+    EXPECT_EQ(plainImp.restoredTextExpanderRules, 2);
+    EXPECT_EQ(plainImp.restoredTranslateHistory, 2);
+    EXPECT_EQ(plainImp.restoredTranslateVocab, 1);
+    EXPECT_NE(plainImp.preRestoreTextExpanderBackupPath.find("text_expander_rules.pre_restore_"), std::string::npos);
+    EXPECT_NE(plainImp.preRestoreTranslateHistoryBackupPath.find("translate_history.pre_restore_"), std::string::npos);
+    EXPECT_TRUE(std::filesystem::exists(
+        tools3000::core::WinUtils::utf8ToWstring(plainImp.preRestoreTextExpanderBackupPath), ec));
+    EXPECT_TRUE(std::filesystem::exists(
+        tools3000::core::WinUtils::utf8ToWstring(plainImp.preRestoreTranslateHistoryBackupPath), ec));
+
+    const auto restoredCfgPlain = nlohmann::json::parse(readTextFileAll(cfgFile));
+    EXPECT_EQ(restoredCfgPlain["hotkeys"]["Super Panel"].get<std::string>(), "Ctrl+Alt+Space");
+    ASSERT_EQ(restoredCfgPlain["workflows"]["items"].size(), 2u);
+    EXPECT_EQ(restoredCfgPlain["workflows"]["items"][0]["id"].get<std::string>(), "wf_1");
+    EXPECT_EQ(nlohmann::json::parse(readTextFileAll(teFile)), originalTeRules);
+    EXPECT_EQ(nlohmann::json::parse(readTextFileAll(trHistFile)), originalTrHistory);
+    EXPECT_EQ(nlohmann::json::parse(readTextFileAll(trVocabFile)), originalTrVocab);
+
+    // 2. 加密 .enc.t3kpack v2 导出 -> 删除原文件 -> 解密还原 -> 字节/JSON 级校验
+    const auto encPack = root / L"enc_full_settings.enc.t3kpack";
+    const auto encExp = ConfigBackupService::exportLocalPackage(
+        encPack, scope, true, "AuxSecret#2026", originalCfg, dataDir);
+    ASSERT_TRUE(encExp.success) << encExp.errorCode;
+
+    BackupPackageSummary encSum{};
+    ASSERT_TRUE(ConfigBackupService::inspectLocalPackageFile(encPack, "AuxSecret#2026", encSum, err)) << err;
+    EXPECT_TRUE(encSum.encrypted);
+    EXPECT_EQ(encSum.workflowCount, 2);
+    EXPECT_EQ(encSum.textExpanderRuleCount, 2);
+    EXPECT_EQ(encSum.translateHistoryCount, 2);
+    EXPECT_EQ(encSum.translateVocabCount, 1);
+
+    std::filesystem::remove(cfgFile, ec);
+    std::filesystem::remove(teFile, ec);
+    std::filesystem::remove(trHistFile, ec);
+    std::filesystem::remove(trVocabFile, ec);
+
+    const auto encImp = ConfigBackupService::importLocalPackage(
+        encPack, scope, "AuxSecret#2026", cfgFile, dataDir, nlohmann::json::object());
+    ASSERT_TRUE(encImp.success) << encImp.errorCode;
+    EXPECT_EQ(nlohmann::json::parse(readTextFileAll(teFile)), originalTeRules);
+    EXPECT_EQ(nlohmann::json::parse(readTextFileAll(trHistFile)), originalTrHistory);
+    EXPECT_EQ(nlohmann::json::parse(readTextFileAll(trVocabFile)), originalTrVocab);
+    EXPECT_EQ(nlohmann::json::parse(readTextFileAll(cfgFile))["hotkeys"]["Super Panel"].get<std::string>(),
+              "Ctrl+Alt+Space");
+
+    // 3. 向后兼容：不含 textExpanderRules / translateHistory / translateVocab 的旧版 v2 包不得覆盖现有文件
+    const nlohmann::json oldV2Payload = {
+        {"config", {{"general", {{"theme", "legacy_v2_light"}}}}},
+    };
+    const nlohmann::json oldV2Doc = {
+        {"format", kBackupFormatV2},
+        {"schemaVersion", kBackupSchemaVersion},
+        {"encrypted", false},
+        {"appVersion", "1.9.0"},
+        {"exportedAt", "2026-10-01T00:00:00Z"},
+        {"machineName", "OldV2PC"},
+        {"scope", ConfigBackupService::scopeToJson(scope)},
+        {"sha256", BackupCrypto::sha256Hex(oldV2Payload.dump())},
+        {"payload", oldV2Payload},
+    };
+    const auto oldV2Pack = root / L"old_v2_without_aux.t3kpack";
+    { std::ofstream(oldV2Pack, std::ios::binary) << oldV2Doc.dump(2); }
+
+    const auto oldImp = ConfigBackupService::importLocalPackage(
+        oldV2Pack, scope, "", cfgFile, dataDir, nlohmann::json::object());
+    ASSERT_TRUE(oldImp.success) << oldImp.errorCode;
+    EXPECT_EQ(oldImp.restoredTextExpanderRules, 0);
+    EXPECT_EQ(oldImp.restoredTranslateHistory, 0);
+    EXPECT_EQ(oldImp.restoredTranslateVocab, 0);
+    EXPECT_EQ(nlohmann::json::parse(readTextFileAll(cfgFile))["general"]["theme"].get<std::string>(),
+              "legacy_v2_light");
+    // 现有短语库、翻译历史与生词本 100% 完好保留，绝不被旧包抹除
+    EXPECT_EQ(nlohmann::json::parse(readTextFileAll(teFile)), originalTeRules);
+    EXPECT_EQ(nlohmann::json::parse(readTextFileAll(trHistFile)), originalTrHistory);
+    EXPECT_EQ(nlohmann::json::parse(readTextFileAll(trVocabFile)), originalTrVocab);
+
+    // 4. 仅含 workflows 顶层键的裸 JSON 可正确识别并统计工作流条数
+    const nlohmann::json workflowsOnlyLegacy = {
+        {"workflows", {{"items", nlohmann::json::array({{{"id", "wf_only"}, {"name", "Only"}}})}}},
+    };
+    ExtractedBackupPackage legacyWfPkg{};
+    ASSERT_TRUE(ConfigBackupService::verifyAndExtractPackage(
+        workflowsOnlyLegacy.dump(), "", legacyWfPkg, err)) << err;
+    EXPECT_EQ(legacyWfPkg.summary.format, kLegacyConfigJsonFormat);
+    EXPECT_EQ(legacyWfPkg.summary.workflowCount, 1);
+
+    // 5. DIP 后置配置同步回调注册、通知与注销闭环校验
+    std::string observedSource;
+    auto& svc = ConfigBackupService::instance();
+    const auto prevCb = svc.getPostConfigSyncCallback();
+    svc.setPostConfigSyncCallback({[&observedSource](const char* src) {
+        observedSource = src ? src : "";
+    }});
+    svc.notifyPostConfigSync("backup_restore");
+    EXPECT_EQ(observedSource, "backup_restore");
+    svc.setPostConfigSyncCallback(prevCb);
+}

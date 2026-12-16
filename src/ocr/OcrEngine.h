@@ -225,9 +225,28 @@ public:
         const tools3000::core::translate::CustomVlmConfig& cfg)>;
     void setCustomVlmInvokerForTesting(CustomVlmInvoker invoker);
 
+    /// OCR 文本换行处理策略单一事实源配置键与合法值（默认 "preserve" 100% 向下兼容）
+    static constexpr const char* kLineBreakModeConfigKey = "/ocr/lineBreakMode";
+    static constexpr const char* kLineBreakModePreserve = "preserve";
+    static constexpr const char* kLineBreakModeSmartMerge = "smart_merge";
+    static constexpr const char* kLineBreakModeSingleLine = "single_line";
+
+    /// 校验换行模式标识是否为受支持的精确枚举值（"preserve" | "smart_merge" | "single_line"）
+    static bool isValidLineBreakMode(std::string_view raw) noexcept;
+
+    /// 将任意输入规范化为合法的 OCR 换行模式标识（未知/空值安全回退 "preserve"）
+    static std::string normalizeLineBreakMode(std::string_view raw);
+
+    /// 从配置中枢读取当前生效的 OCR 换行处理模式（单一事实源，自动规范化）
+    static std::string loadConfiguredLineBreakMode();
+
     /// 智能合并段落内因版面宽度产生的硬换行，保留真实段落/列表/代码块换行
     static std::wstring smartMergeParagraphs(const std::wstring& rawMultiLineText);
     static std::string smartMergeParagraphsUtf8(const std::string& rawMultiLineUtf8);
+
+    /// 按指定换行处理模式格式化 OCR 多行文本（preserve 原样保留 / smart_merge 智能合并段落 / single_line 全部折叠为单行）
+    static std::wstring formatTextForLineBreakMode(const std::wstring& rawMultiLineText, std::string_view mode);
+    static std::string formatTextForLineBreakModeUtf8(const std::string& rawMultiLineUtf8, std::string_view mode);
 
 private:
     OcrEngine() = default;

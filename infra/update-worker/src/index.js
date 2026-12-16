@@ -72,6 +72,8 @@ export const MODULE_CATALOG = Object.freeze({
   use_tr:    { since: 4, kind: 'usage', zh: '划词与截屏原位翻译', en: 'In-Place & Capture Translate' },
   use_pq:    { since: 4, kind: 'usage', zh: '剪贴板粘贴队列', en: 'Clipboard Paste Queue' },
   use_fm_3p: { since: 4, kind: 'usage', zh: '第三方文件管理器适配', en: '3rd-Party File Manager Integration' },
+  use_draw:  { since: 4, kind: 'usage', zh: '屏幕实时画图与标注', en: 'Screen Drawing & Annotation' },
+  use_wf:    { since: 4, kind: 'usage', zh: '动作流与超级面板', en: 'Workflows & Super Panel' },
 });
 export const CURRENT_MODULE_CATALOG_REV = 4;
 export const ALLOWED_MODULES = new Set(Object.keys(MODULE_CATALOG));

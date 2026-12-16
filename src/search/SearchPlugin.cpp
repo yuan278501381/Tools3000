@@ -1015,28 +1015,54 @@ std::vector<std::string> readPortableAppDirsFromConfig() {
     return out;
 }
 
+nlohmann::json normalizeDriveLettersJson(const nlohmann::json& raw) {
+    std::array<bool, 26> seen{};
+    auto addTok = [&seen](std::string_view tok) {
+        while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.front()))) tok.remove_prefix(1);
+        while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.back()))) tok.remove_suffix(1);
+        if (tok.empty() || !std::isalpha(static_cast<unsigned char>(tok.front()))) return;
+        if (tok.size() >= 2 && tok[1] != ':' && tok[1] != '\\' && tok[1] != '/') return;
+        seen[static_cast<size_t>(std::toupper(static_cast<unsigned char>(tok.front())) - 'A')] = true;
+    };
+    if (raw.is_string()) {
+        const std::string_view sv = raw.get_ref<const std::string&>();
+        for (size_t pos = 0; pos < sv.size();) {
+            const size_t sep = sv.find_first_of(",; \t\r\n", pos);
+            addTok(sep == std::string_view::npos ? sv.substr(pos) : sv.substr(pos, sep - pos));
+            if (sep == std::string_view::npos) break;
+            pos = sep + 1;
+        }
+    } else if (raw.is_array()) {
+        for (const auto& item : raw) if (item.is_string()) addTok(item.get_ref<const std::string&>());
+    }
+    nlohmann::json out = nlohmann::json::array();
+    for (size_t i = 0; i < 26u; ++i) if (seen[i]) out.push_back(std::string(1, static_cast<char>('A' + i)));
+    return out;
+}
+nlohmann::json readIndexExcludeDrivesFromConfig() {
+    return normalizeDriveLettersJson(tools3000::core::ConfigManager::instance().get<nlohmann::json>("/search/indexExcludeDrives", nlohmann::json::array()));
+}
+bool pushIndexExcludeDrivesToRunningService(bool onlyIfConfigured) {
+    if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) return false;
+    if (onlyIfConfigured && !tools3000::core::ConfigManager::instance().has("/search/indexExcludeDrives")) return true;
+    nlohmann::json req = {{"action", "updateIndexExcludeDrives"}, {"excludeDrives", readIndexExcludeDrivesFromConfig()}};
+    DWORD err = ERROR_SUCCESS;
+    auto resp = querySearchService(req.dump(), err, /*autoStart=*/false, 2500);
+    return resp && !resp->empty();
+}
 // 严格遵守 DEMAND_START：绝不拉起未运行的服务，仅向当前已在线服务推送策略。
 bool pushMemoryPolicyToRunningService(bool force) {
-    if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) {
-        return false;
-    }
-    if (!force && g_memoryPolicySynced.load(std::memory_order_acquire)) {
-        return true;
-    }
+    if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) return false;
+    if (!force && g_memoryPolicySynced.load(std::memory_order_acquire)) return true;
     const auto policy = readMemoryPolicyFromConfig();
-    nlohmann::json req = {
-        {"action", "updateMemoryPolicy"},
-        {"memoryMode", policy.memoryMode},
-        {"idleTrimMinutes", policy.idleTrimMinutes},
-        {"idleStopMinutes", policy.idleStopMinutes}
-    };
+    nlohmann::json req = {{"action", "updateMemoryPolicy"}, {"memoryMode", policy.memoryMode},
+                          {"idleTrimMinutes", policy.idleTrimMinutes}, {"idleStopMinutes", policy.idleStopMinutes}};
     DWORD err = ERROR_SUCCESS;
     auto resp = querySearchService(req.dump(), err, /*autoStart=*/false, 2000);
-    if (resp && !resp->empty()) {
-        g_memoryPolicySynced.store(true, std::memory_order_release);
-        return true;
-    }
-    return false;
+    if (!resp || resp->empty()) return false;
+    (void)pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/true);
+    g_memoryPolicySynced.store(true, std::memory_order_release);
+    return true;
 }
 
 bool isNonFileLauncherUri(std::string_view path) noexcept {
@@ -2496,8 +2522,8 @@ public:
                 {"fallbackDriveCount", 0u},
                 {"scmServiceInstalled", scmState.installed},
                 {"scmBinaryMatches", scmState.binaryPathMatches},
-                {"isPortableMode", isPortable},
-                {"isElevated", isElevated},
+                {"isPortableMode", isPortable}, {"isElevated", isElevated}, {"indexing", false},
+                {"excludedDrives", readIndexExcludeDrivesFromConfig()}, {"volumes", nlohmann::json::array()},
                 {"everythingIpc", ipcJson}
             };
             if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) {
@@ -2524,6 +2550,9 @@ public:
                 onlineResp["indexBackend"] = stats.value("indexBackend", std::string("mft_usn"));
                 onlineResp["mftDriveCount"] = stats.value("mftDriveCount", uint32_t{0});
                 onlineResp["fallbackDriveCount"] = stats.value("fallbackDriveCount", uint32_t{0});
+                onlineResp["indexing"] = stats.value("indexing", false);
+                if (stats.contains("excludedDrives") && stats["excludedDrives"].is_array()) onlineResp["excludedDrives"] = stats["excludedDrives"];
+                if (stats.contains("volumes") && stats["volumes"].is_array()) onlineResp["volumes"] = stats["volumes"];
                 return onlineResp;
             } catch (...) {
                 return offlineResp;
@@ -2831,6 +2860,7 @@ public:
                 {"matchPath", matchPath},
                 {"pinyinEnabled", pinyinEnabled},
                 {"enabledDrives", enabledDrives},
+                {"indexExcludeDrives", readIndexExcludeDrivesFromConfig()},
                 {"excludePatterns", excludePatterns},
                 {"customExcludedPaths", customExcludedPaths},
                 {"excludeHidden", excludeHidden},
@@ -2862,7 +2892,7 @@ public:
             };
         });
 
-        mb.registerHandler("search.saveSettings", [](const nlohmann::json& params) -> nlohmann::json {
+        auto saveSearchSettingsHandler = [](const nlohmann::json& params) -> nlohmann::json {
             if (!params.is_object()) {
                 return {{"success", false}, {"error", "params must be an object"}};
             }
@@ -2871,6 +2901,7 @@ public:
             nlohmann::json searchPatch = nlohmann::json::object();
             nlohmann::json uiPrefPatch = nlohmann::json::object();
             bool hasEnabledDrivesUpdate = false;
+            bool hasIndexExcludeDrivesUpdate = false;
             bool hasMemoryPolicyUpdate = false;
             bool hasPortableDirsUpdate = false;
             bool hasPreviewShortcutUpdate = false;
@@ -3085,6 +3116,10 @@ public:
                 updatedEnabledDrives = params["enabledDrives"].get<std::string>();
                 searchPatch["enabledDrives"] = updatedEnabledDrives;
                 hasEnabledDrivesUpdate = true;
+            }
+            if (params.contains("indexExcludeDrives")) {
+                searchPatch["indexExcludeDrives"] = normalizeDriveLettersJson(params["indexExcludeDrives"]);
+                hasIndexExcludeDrivesUpdate = true;
             }
             if (params.contains("excludePatterns") && params["excludePatterns"].is_string()) {
                 searchPatch["excludePatterns"] = params["excludePatterns"].get<std::string>();
@@ -3377,43 +3412,21 @@ public:
                 });
             }
 
+            if (hasIndexExcludeDrivesUpdate) (void)pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/false);
             if (hasEnabledDrivesUpdate) {
-                nlohmann::json drivesArr = nlohmann::json::array();
-                std::unordered_set<char> seenDrives;
-                for (std::size_t idx = 0; idx < updatedEnabledDrives.size(); ++idx) {
-                    const unsigned char ch = static_cast<unsigned char>(updatedEnabledDrives[idx]);
-                    if (std::isalpha(ch) &&
-                        (idx == 0 || updatedEnabledDrives[idx - 1] == ',' || updatedEnabledDrives[idx - 1] == ' ')) {
-                        const char up = static_cast<char>(std::toupper(ch));
-                        if (seenDrives.insert(up).second) {
-                            drivesArr.push_back(std::string(1, up));
-                        }
-                    }
-                }
-                const bool isBlankDrivesSpec = std::all_of(
-                    updatedEnabledDrives.begin(), updatedEnabledDrives.end(),
-                    [](unsigned char c) { return std::isspace(c) != 0; });
-                if (drivesArr.empty() && isBlankDrivesSpec) {
-                    // 空串代表全选所有本地固定可索引驱动器（复用 WinUtils::getSystemDrives）
-                    const auto sysDrives = tools3000::core::WinUtils::getSystemDrives();
-                    for (const auto& d : sysDrives) {
+                nlohmann::json drivesArr = normalizeDriveLettersJson(updatedEnabledDrives);
+                if (drivesArr.empty() && std::all_of(updatedEnabledDrives.begin(), updatedEnabledDrives.end(),
+                        [](unsigned char c) { return std::isspace(c) != 0; })) {
+                    std::unordered_set<char> seenDrives;
+                    for (const auto& d : tools3000::core::WinUtils::getSystemDrives()) {
                         const unsigned char lch = static_cast<unsigned char>(d.letter);
-                        if (d.typeStr == L"fixed" && std::isalpha(lch)) {
-                            const char up = static_cast<char>(std::toupper(lch));
-                            if (seenDrives.insert(up).second) {
-                                drivesArr.push_back(std::string(1, up));
-                            }
-                        }
+                        if (d.typeStr == L"fixed" && std::isalpha(lch) && seenDrives.insert(static_cast<char>(std::toupper(lch))).second)
+                            drivesArr.push_back(std::string(1, static_cast<char>(std::toupper(lch))));
                     }
                 }
                 if (!drivesArr.empty()) {
-                    nlohmann::json syncReq = {
-                        {"action", "syncVolumes"},
-                        {"drives", std::move(drivesArr)}
-                    };
                     DWORD syncErr = ERROR_SUCCESS;
-                    // autoStart=false: strictly obey DEMAND_START service lifecycle contract.
-                    (void)querySearchService(syncReq.dump(), syncErr, /*autoStart=*/false, 2500);
+                    (void)querySearchService(nlohmann::json({{"action", "syncVolumes"}, {"drives", std::move(drivesArr)}}).dump(), syncErr, false, 2500);
                 }
             }
 
@@ -3444,6 +3457,22 @@ public:
             }
 
             return {{"success", true}};
+        };
+        mb.registerHandler("search.saveSettings", saveSearchSettingsHandler);
+        mb.registerHandler("search.updateSettings", saveSearchSettingsHandler);
+        mb.registerHandler("search.setIndexExcludeDrives", [](const nlohmann::json& params) -> nlohmann::json {
+            const nlohmann::json raw = params.is_object()
+                ? (params.contains("indexExcludeDrives") ? params["indexExcludeDrives"]
+                   : (params.contains("excludeDrives") ? params["excludeDrives"]
+                      : (params.contains("drives") ? params["drives"] : nlohmann::json::array())))
+                : nlohmann::json::array();
+            const nlohmann::json clean = normalizeDriveLettersJson(raw);
+            if (!tools3000::core::ConfigManager::instance().mergePatch({{"search", {{"indexExcludeDrives", clean}}}})) {
+                return {{"success", false}, {"error", "failed to persist indexExcludeDrives"}};
+            }
+            const bool synced = pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/false);
+            tools3000::core::MessageBridge::instance().pushEvent("search:settingsChanged", {{"indexExcludeDrives", clean}});
+            return {{"success", true}, {"indexExcludeDrives", clean}, {"serviceSynced", synced}};
         });
 
         mb.registerHandler("search.getExternalCliInfo", [](const nlohmann::json&) -> nlohmann::json {
@@ -3666,6 +3695,8 @@ public:
                  "search.queryLocalInstant",
                  "search.getIndexGeneration",
                  "search.getSettings",
+                 "search.updateSettings",
+                 "search.setIndexExcludeDrives",
                  "search.sync",
                  "search.rebuildIndex",
                  "search.getServiceStatus",

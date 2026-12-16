@@ -865,6 +865,7 @@ void OcrResultWindow::showWorkbenchLoading(const cv::Mat& previewImage,
     m_rawUnmergedWide = tools3000::core::WinUtils::utf8ToWstring(loadingLabel);
     m_text = m_rawUnmergedText;
     m_wideText = m_rawUnmergedWide;
+    m_mergeParagraphs = false;
     m_statusBadge = statusBadge;
     m_statusDetail.clear();
     m_isLoadingState = true;
@@ -1010,11 +1011,7 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
     m_isLoadingState = false;
     KillTimer(m_hwnd, LoadingAnimTimerIdWb);
     m_loadingStartTick = 0;
-    m_mergeParagraphs = false;
-    m_editedSinceModeSwitch = false;
-    m_editUndoStack.clear();
-    m_text = m_rawUnmergedText;
-    m_wideText = m_rawUnmergedWide;
+    applyDefaultLineBreakMode(/*isLoadingOrPlaceholder=*/false);
     m_scrollY = 0.0f;
     m_maxScroll = 0.0f;
     m_totalContentHeight = 0.0f;
@@ -1633,20 +1630,21 @@ bool OcrResultWindow::triggerRoiReRecognize(const cv::Rect& imageRoi) {
                 }
             }
             if (ok && !finalText.empty()) {
-                tools3000::core::WinUtils::copyToClipboard(finalText);
+                const std::wstring rawAppendW = tools3000::core::WinUtils::utf8ToWstring(finalText);
+                const std::wstring appendW = m_mergeParagraphs ? formatMergedWideText(rawAppendW) : rawAppendW;
+                const std::string copyText = m_mergeParagraphs
+                    ? tools3000::core::WinUtils::wstringToUtf8(appendW)
+                    : finalText;
+                tools3000::core::WinUtils::copyToClipboard(copyText);
                 pushEditUndo();
                 m_editedSinceModeSwitch = true;
-                const std::wstring appendW = tools3000::core::WinUtils::utf8ToWstring(finalText);
                 const int prevLineCount = static_cast<int>(m_lines.size());
-                if (!m_wideText.empty()) {
-                    m_wideText += L"\n";
-                }
+                if (!m_wideText.empty()) m_wideText += L"\n";
                 m_wideText += appendW;
                 m_text = tools3000::core::WinUtils::wstringToUtf8(m_wideText);
-                if (!m_mergeParagraphs) {
-                    m_rawUnmergedText = m_text;
-                    m_rawUnmergedWide = m_wideText;
-                }
+                if (!m_rawUnmergedWide.empty()) m_rawUnmergedWide += L"\n";
+                m_rawUnmergedWide += rawAppendW;
+                m_rawUnmergedText = tools3000::core::WinUtils::wstringToUtf8(m_rawUnmergedWide);
                 rebuildTextLayout();
                 if (!m_lines.empty()) {
                     const int startLine = std::clamp(prevLineCount, 0, static_cast<int>(m_lines.size()) - 1);
@@ -1702,12 +1700,10 @@ bool OcrResultWindow::triggerVlmOcr(int vlmMode) {
             const bool chinese = tools3000::core::isUiLanguageChinese();
             if (ok && !md.empty()) {
                 pushEditUndo();
+                m_rawUnmergedText = md;
+                m_rawUnmergedWide = tools3000::core::WinUtils::utf8ToWstring(md);
+                applyDefaultLineBreakMode(/*isLoadingOrPlaceholder=*/false, /*clearUndoStack=*/false);
                 m_editedSinceModeSwitch = true;
-                m_text = md;
-                m_wideText = tools3000::core::WinUtils::utf8ToWstring(m_text);
-                m_rawUnmergedText = m_text;
-                m_rawUnmergedWide = m_wideText;
-                m_mergeParagraphs = false;
                 if (m_viewMode == OcrViewMode::InPlace) {
                     m_viewMode = OcrViewMode::Split;
                     updatePlacement();

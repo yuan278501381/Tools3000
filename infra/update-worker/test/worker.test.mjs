@@ -1624,7 +1624,7 @@ test('GET /v1/latest dynamically enriches cached release payload when R2_PUBLIC_
 
 test('MODULE_CATALOG v4 isolates granular feature-usage denominators (c>=4), supports cu=1 delta, and renders zero-Emoji section', () => {
   assert.equal(CURRENT_MODULE_CATALOG_REV, 4);
-  const usageCodes = ['use_cap', 'use_rec', 'use_ocr', 'use_tr', 'use_pq', 'use_fm_3p'];
+  const usageCodes = ['use_cap', 'use_rec', 'use_ocr', 'use_tr', 'use_pq', 'use_fm_3p', 'use_draw', 'use_wf'];
   for (const code of usageCodes) {
     assert.ok(MODULE_CATALOG[code], `Missing MODULE_CATALOG entry for ${code}`);
     assert.equal(MODULE_CATALOG[code].since, 4);
@@ -1634,7 +1634,7 @@ test('MODULE_CATALOG v4 isolates granular feature-usage denominators (c>=4), sup
   const now = new Date('2026-12-17T08:00:00Z');
   // 1. Regular monthly c=4 report increments mod_sample, mod_cat:4, core modules & use_* codes
   const fullKeys = extractModIncrements(
-    new URLSearchParams('f=cap,sch,use_cap,use_ocr,use_fm_3p,invalid_code&ocr=winml_gpu&idx=lt500k&c=4'),
+    new URLSearchParams('f=cap,sch,use_cap,use_ocr,use_fm_3p,use_draw,use_wf,invalid_code&ocr=winml_gpu&idx=lt500k&c=4'),
     now
   );
   assert.ok(fullKeys.includes('mod_sample:2026-12'));
@@ -1643,17 +1643,21 @@ test('MODULE_CATALOG v4 isolates granular feature-usage denominators (c>=4), sup
   assert.ok(fullKeys.includes('mod:2026-12:use_cap'));
   assert.ok(fullKeys.includes('mod:2026-12:use_ocr'));
   assert.ok(fullKeys.includes('mod:2026-12:use_fm_3p'));
+  assert.ok(fullKeys.includes('mod:2026-12:use_draw'));
+  assert.ok(fullKeys.includes('mod:2026-12:use_wf'));
   assert.equal(fullKeys.includes('mod:2026-12:invalid_code'), false);
 
   // 2. Same-month catalog upgrade delta (c=4&cu=1) increments ONLY mod_cat:4 and since===4 items
   const deltaKeys = extractModIncrements(
-    new URLSearchParams('f=cap,wm,wm_sz,td,use_cap,use_pq&ocr=winml_gpu&idx=lt500k&c=4&cu=1'),
+    new URLSearchParams('f=cap,wm,wm_sz,td,use_cap,use_pq,use_draw,use_wf&ocr=winml_gpu&idx=lt500k&c=4&cu=1'),
     now
   );
   assert.deepEqual(deltaKeys, [
     'mod_cat:2026-12:4',
     'mod:2026-12:use_cap',
     'mod:2026-12:use_pq',
+    'mod:2026-12:use_draw',
+    'mod:2026-12:use_wf',
   ]);
 
   // 3. Aggregation isolates c>=4 eligibleSamples from legacy c=1/c=3 samples

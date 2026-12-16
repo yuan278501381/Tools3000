@@ -109,9 +109,10 @@ pub const HOTKEY_CATALOG: &[HotkeyCatalogEntry] = &[
     HotkeyCatalogEntry { raw_name: "WindowKit: Opacity Reset", label_zh: "恢复窗口 100% 不透明", label_en: "Reset Window Opacity", domain: HotkeyDomainId::WindowManager, rank: 73, supports_app_exclusion: false },
     // Input & Gesture
     HotkeyCatalogEntry { raw_name: "Toggle Spotlight", label_zh: "聚光灯 / 平滑放大触发键", label_en: "Toggle Spotlight / Zoom", domain: HotkeyDomainId::Input, rank: 80, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Toggle Keycast", label_zh: "快速开关按键回显", label_en: "Toggle Keycast HUD", domain: HotkeyDomainId::Input, rank: 81, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Pause Gestures", label_zh: "暂停 / 恢复鼠标手势", label_en: "Pause / Resume Gestures", domain: HotkeyDomainId::Input, rank: 82, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Toggle Gestures", label_zh: "暂停 / 恢复鼠标手势", label_en: "Toggle Mouse Gestures", domain: HotkeyDomainId::Input, rank: 83, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Toggle Screen Annotator", label_zh: "屏幕实时画图 / 标注", label_en: "Toggle Screen Drawing", domain: HotkeyDomainId::Input, rank: 81, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Toggle Keycast", label_zh: "快速开关按键回显", label_en: "Toggle Keycast HUD", domain: HotkeyDomainId::Input, rank: 82, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Pause Gestures", label_zh: "暂停 / 恢复鼠标手势", label_en: "Pause / Resume Gestures", domain: HotkeyDomainId::Input, rank: 83, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Toggle Gestures", label_zh: "暂停 / 恢复鼠标手势", label_en: "Toggle Mouse Gestures", domain: HotkeyDomainId::Input, rank: 84, supports_app_exclusion: false },
 ];
 
 pub fn resolve_hotkey_display_name(raw_name: &str, is_zh: bool) -> String {
@@ -195,7 +196,7 @@ pub fn default_capture_hotkey(raw_name: &str) -> Option<&'static str> {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 2. 全量 57 项内置命令目录 (严格 1:1 对齐 BuiltinCommandBus.h 索引 0..56)
+// 2. 全量 58 项内置命令目录 (严格 1:1 对齐 BuiltinCommandBus.h 索引 0..57)
 // ═════════════════════════════════════════════════════════════════════════════
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +301,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCmdSpec] = &[
     BuiltinCmdSpec { index: 54, group: BuiltinCmdGroup::Tools, label_zh: "框选区域原位译图", label_en: "Region Translate", keywords: "translate region capture image yitu fanyi", deprecated: false },
     BuiltinCmdSpec { index: 55, group: BuiltinCmdGroup::Tools, label_zh: "执行自定义动作流", label_en: "Execute Workflow", keywords: "workflow pipeline action dongzuoliu", deprecated: false },
     BuiltinCmdSpec { index: 56, group: BuiltinCmdGroup::Tools, label_zh: "打开待办清单", label_en: "Open To Do", keywords: "todo task list daiban qingdan", deprecated: false },
+    BuiltinCmdSpec { index: 57, group: BuiltinCmdGroup::Tools, label_zh: "屏幕实时画图与标注", label_en: "Screen Drawing & Live Annotation", keywords: "screen draw annotator whiteboard huatu biaozhu huaban", deprecated: false },
 ];
 
 pub fn builtin_command_label(index: usize, is_zh: bool) -> &'static str {
@@ -993,8 +995,8 @@ mod tests {
     }
 
     #[test]
-    fn builtin_commands_cover_all_57_indices_in_order() {
-        assert_eq!(BUILTIN_COMMANDS.len(), 57);
+    fn builtin_commands_cover_all_58_indices_in_order() {
+        assert_eq!(BUILTIN_COMMANDS.len(), 58);
         for (i, c) in BUILTIN_COMMANDS.iter().enumerate() {
             assert_eq!(c.index, i);
         }
@@ -1005,6 +1007,8 @@ mod tests {
         assert!(filter_builtin_commands("yitu", None).iter().any(|c| c.index == 54));
         assert!(filter_builtin_commands("dongzuoliu", None).iter().any(|c| c.index == 55));
         assert!(filter_builtin_commands("daiban", None).iter().any(|c| c.index == 56));
+        assert!(filter_builtin_commands("huatu", None).iter().any(|c| c.index == 57));
+        assert_eq!(resolve_hotkey_display_name("Toggle Screen Annotator", true), "屏幕实时画图 / 标注");
     }
 
     #[test]

@@ -2456,6 +2456,11 @@ impl SettingsAppView {
                     self.fetch_rpc_into("spotlight", "spotlight.getSettings", json!({}), cx);
                 }
             }
+            "screenAnnotator:stateChanged" => {
+                if self.active_page == "spotlight" {
+                    self.fetch_rpc_into("screenAnnotator", "screenAnnotator.getSettings", json!({}), cx);
+                }
+            }
             "remote:stateChanged" => {
                 if self.active_page == "remote_boost" {
                     self.fetch_rpc_into("remote", "remote.getSettings", json!({}), cx);
@@ -2981,6 +2986,7 @@ impl SettingsAppView {
             }
             "spotlight" => {
                 self.fetch_rpc_into("spotlight", "spotlight.getSettings", json!({}), cx);
+                self.fetch_rpc_into("screenAnnotator", "screenAnnotator.getSettings", json!({}), cx);
                 self.fetch_rpc_into("_hotkeys", "hotkey.getAll", json!({}), cx);
             }
             "remote_boost" => {
@@ -7720,10 +7726,11 @@ impl Render for SettingsAppView {
                                         .px(px(12.0))
                                         .py(px(9.0))
                                         .rounded(px(R_CARD))
-                                        .bg(pal.surface_bg)
+                                        .bg(pal.popover_bg)
                                         .border_1()
-                                        .border_color(if is_err { pal.danger } else { pal.border_strong })
+                                        .border_color(if is_err { pal.danger } else { pal.overlay_border })
                                         .shadow(floating_shadows(pal.dark))
+                                        .occlude()
                                         .gap(px(9.0))
                                         .items_center()
                                         .child(

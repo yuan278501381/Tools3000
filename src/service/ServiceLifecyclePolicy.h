@@ -146,9 +146,15 @@ struct SessionDescriptor {
 };
 
 /// SCM 注册可接受控制码：
-/// 注意依据 MSDN 规范，绝不同时声明 SERVICE_ACCEPT_SHUTDOWN 与 SERVICE_ACCEPT_PRESHUTDOWN。
+/// 注意依据 MSDN 规范，绝不同时声明 SERVICE_ACCEPT_SHUTDOWN 与 SERVICE_ACCEPT_PRESHUTDOWN；
+/// SERVICE_CONTROL_DEVICEEVENT 经由 RegisterDeviceNotificationW(DEVICE_NOTIFY_SERVICE_HANDLE) 自动启用投递。
 [[nodiscard]] constexpr DWORD acceptedServiceControls() noexcept {
     return SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE;
+}
+
+/// 判断 SCM 控制码是否属于 PnP 设备通知事件（安全弹出 / 热插拔）
+[[nodiscard]] constexpr bool isDeviceEventControl(DWORD ctrlCode) noexcept {
+    return ctrlCode == SERVICE_CONTROL_DEVICEEVENT;
 }
 
 /// 判断 SCM 控制码是否要求立即触发优雅落盘停服

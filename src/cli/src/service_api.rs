@@ -188,6 +188,14 @@ pub fn execute_file_search(
     if let Some(ms) = raw.get("elapsedMs").and_then(|v| v.as_i64()) {
         out.insert("elapsedMs", JsonValue::Int(ms));
     }
+    if let Some(partial) = raw.get("partialIndex").and_then(|v| v.as_bool()) {
+        if partial {
+            out.insert("partialIndex", JsonValue::Bool(true));
+            if let Some(drives) = raw.get("indexingDrives") {
+                out.insert("indexingDrives", drives.clone());
+            }
+        }
+    }
     out.insert("results", JsonValue::Array(clean_items));
     Ok(out)
 }
@@ -290,6 +298,14 @@ pub fn execute_content_search(
     if let Some(ms) = raw.get("elapsedMs").and_then(|v| v.as_i64()) {
         out.insert("elapsedMs", JsonValue::Int(ms));
     }
+    if let Some(partial) = raw.get("partialIndex").and_then(|v| v.as_bool()) {
+        if partial {
+            out.insert("partialIndex", JsonValue::Bool(true));
+            if let Some(drives) = raw.get("indexingDrives") {
+                out.insert("indexingDrives", drives.clone());
+            }
+        }
+    }
     out.insert("results", JsonValue::Array(clean_items));
     Ok(out)
 }
@@ -344,6 +360,9 @@ pub fn execute_index_status(
         "indexedVolumes",
         "totalVolumes",
         "indexing",
+        "partialIndex",
+        "indexingDrives",
+        "excludedDrives",
         "phase",
         "progressPercent",
         "volumes",
