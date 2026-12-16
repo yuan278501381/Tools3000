@@ -34,6 +34,7 @@ use crate::ui_primitives::{
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, should_auto_dismiss_popup,
+    sync_own_popup_backdrop_by_title,
 };
 
 pub const SUPERPANEL_WINDOW_TITLE: &str = "Tools3000 超级面板";
@@ -492,6 +493,7 @@ impl SuperPanelView {
         self.dark = dark;
         self.accent = accent;
         self.surface_material = material;
+        let _ = sync_own_popup_backdrop_by_title(SUPERPANEL_WINDOW_TITLE, dark, material);
         cx.notify();
     }
 
@@ -626,7 +628,7 @@ impl Render for SuperPanelView {
             .id("superpanel-shell")
             .size_full()
             .rounded(px(if win11_hw_chrome { 8.0 } else { R_OVERLAY }))
-            .bg(pal.window_bg)
+            .bg(pal.floating_glass_bg)
             .when(!win11_hw_chrome, |el| {
                 el.border_1()
                     .border_color(pal.border_subtle)

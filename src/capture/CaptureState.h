@@ -356,7 +356,62 @@ inline CaptureDeliveryDecision resolveCaptureDeliveryDecision(
         d.shouldCopyToClipboard = options.copyToClipboard;
     }
 
-    d.shouldRecordHistory = options.recordHistory;
+    // 规则 A（方案 B2）：若用户同时关闭「自动复制」与「自动保存」且未做任何显式复制/保存动作，
+    // 常规确认仅静默关闭，绝不偷偷记入历史或落盘内部缓存；显式复制/保存或开启任一输出开关时正常记录历史。
+    const bool hasOutputDelivery =
+        d.shouldCopyToClipboard ||
+        d.shouldSaveExplicitly ||
+        d.shouldSaveAutomatically;
+    d.shouldRecordHistory = options.recordHistory && hasOutputDelivery;
+    return d;
+}
+
+/// 滚动长截图完成交付意图（纯策略枚举，避免 CaptureState.h 与 ScrollCapture.h 产生反向循环依赖）
+enum class ScrollDeliveryIntent {
+    Confirm,    // 默认确认完成（严格遵循 copyToClipboard / saveToFile，双关不记历史）
+    Copy,       // 显式强制复制（Ctrl+C）
+    QuickSave,  // 显式一键直存默认目录（Ctrl+Shift+S）
+    Pin,        // 贴图到屏幕（对齐常规贴图：按 copyToClipboard 决定是否复制、不自动另存、双关不记历史）
+    SaveAs,     // 显式另存为对话框（先按 copyToClipboard 决定是否复制；待用户确认落盘成功后再记入历史）
+};
+
+/// 滚动长截图完成交付决策单一事实源（与常规截图 100% 同构对齐，供 ScreenCapture 与回归单测复用）
+inline CaptureDeliveryDecision resolveScrollCaptureDeliveryDecision(
+    const CaptureOptions& options,
+    ScrollDeliveryIntent intent) noexcept {
+    CaptureDeliveryDecision d;
+    switch (intent) {
+        case ScrollDeliveryIntent::Copy:
+            d.shouldCopyToClipboard = true;
+            d.shouldSaveAutomatically = options.saveToFile;
+            d.shouldRecordHistory = options.recordHistory;
+            break;
+        case ScrollDeliveryIntent::QuickSave:
+            d.shouldCopyToClipboard = options.copyToClipboard;
+            d.shouldSaveAutomatically = true;
+            d.shouldRecordHistory = options.recordHistory;
+            break;
+        case ScrollDeliveryIntent::Pin:
+            d.shouldCopyToClipboard = options.copyToClipboard;
+            d.shouldSaveAutomatically = false;
+            d.shouldRecordHistory =
+                options.recordHistory && (options.copyToClipboard || options.saveToFile);
+            break;
+        case ScrollDeliveryIntent::SaveAs:
+            d.shouldCopyToClipboard = options.copyToClipboard;
+            d.shouldSaveAutomatically = false;
+            d.shouldSaveExplicitly = true;
+            // 若已同步复制则当即记入历史；否则待 SaveAs 对话框确认落盘成功后再记入，取消对话框零残留
+            d.shouldRecordHistory = options.recordHistory && d.shouldCopyToClipboard;
+            break;
+        case ScrollDeliveryIntent::Confirm:
+        default:
+            d.shouldCopyToClipboard = options.copyToClipboard;
+            d.shouldSaveAutomatically = options.saveToFile;
+            d.shouldRecordHistory =
+                options.recordHistory && (d.shouldCopyToClipboard || d.shouldSaveAutomatically);
+            break;
+    }
     return d;
 }
 

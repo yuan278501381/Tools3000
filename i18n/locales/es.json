@@ -5321,7 +5321,7 @@
     "schema_0273": "Directorio de Guardado de Capturas de Pantalla",
     "schema_0274": "Carpeta de destino para las capturas guardadas",
     "schema_0275": "Mantener Historial de Capturas tras Reinicios",
-    "schema_0276": "Guardar localmente el historial reciente de capturas para que los elementos sobrevivan a los reinicios y puedan ser fijados nuevamente con un solo clic",
+    "schema_0276": "Guarda el historial reciente en caché local (hasta 120 MB) para recuperarlo y fijarlo tras reiniciar; al desactivarlo se limpia el caché al instante (si Copiar y Guardar automáticamente están desactivados, las confirmaciones simples no se registran)",
     "schema_0277": "Formato de Imagen",
     "schema_0278": "Formato de codificación de la imagen",
     "schema_0279": "Calidad de Compresión",
@@ -8352,10 +8352,10 @@
     "media_0247": "¿Está seguro de que desea borrar todo el historial de capturas de pantalla?",
     "media_0248": "Todos los cachés de memoria y los índices de la lista de historial de capturas de pantalla se eliminarán (los archivos de imagen originales guardados en carpetas locales no se eliminarán). Esta acción no se puede deshacer.",
     "media_0249": "Todo el historial de capturas de pantalla ha sido borrado",
-    "media_0250": "El guardado automático de capturas de pantalla está actualmente desactivado",
-    "media_0251": "Si actualmente desactiva \"Guardar automáticamente las capturas de pantalla en una carpeta local\", las capturas de pantalla no se guardarán en esta biblioteca de historial.",
-    "media_0252": "Activar guardado automático ahora",
-    "media_0253": "\"Guardar automáticamente las capturas de pantalla en una carpeta local al mismo tiempo\" está activado",
+    "media_0250": "Copiado y guardado automáticos desactivados",
+    "media_0251": "Las confirmaciones simples de captura no se guardan en el historial (las copias explícitas con Ctrl+C o Guardar como sí se registran). Activa cualquier salida para recopilar capturas aquí.",
+    "media_0252": "Activar copiado automático",
+    "media_0253": "Se activó «Copiar automáticamente al portapapeles»",
     "media_0254": "Aún no hay historial de capturas de pantalla",
     "media_0255": "No hay capturas de pantalla que coincidan con los criterios de filtro actuales",
     "media_0256": "Después de que {{shot_trigger_phrase}} complete la captura de pantalla del área, aparecerá automáticamente aquí. Admite vista previa de imagen grande con un solo clic de QuickLook, mapeo de coordenadas originales con un clic, copiar, guardar y localizar la carpeta.",
@@ -9579,6 +9579,10 @@
     "search_0496": "Entrada vacía",
     "search_0497": "Todos los archivos",
     "search_0498": "Página de inicio",
-    "search_0499": "Arrastra para cambiar la prioridad (Carpetas y Archivos también ordenan globalmente). Los interruptores controlan si aparecen en Todo."
+    "search_0499": "Arrastra para cambiar la prioridad (Carpetas y Archivos también ordenan globalmente). Los interruptores controlan si aparecen en Todo.",
+    "media_0526": "El historial solo se conserva en la memoria de sesión",
+    "media_0527": "«Conservar historial de capturas tras reiniciar» está desactivado, así que no queda caché en disco al salir. Actívalo en cualquier momento para restaurar capturas.",
+    "media_0528": "Activar persistencia",
+    "media_0529": "Se activó «Conservar historial de capturas tras reiniciar»"
   }
 }

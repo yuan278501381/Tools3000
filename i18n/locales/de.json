@@ -5321,7 +5321,7 @@
     "schema_0273": "Screenshot-Speicherverzeichnis",
     "schema_0274": "Zielordner für gespeicherte Screenshots",
     "schema_0275": "Erfassungshistorie nach Neustarts beibehalten",
-    "schema_0276": "Kürzliche Screenshot-Historie lokal speichern, sodass die Elemente Neustarts überdauern und mit einem Klick wieder angeheftet werden können",
+    "schema_0276": "Speichert den aktuellen Aufnahmeverlauf lokal im Cache (bis 120 MB) zum Wiederherstellen und Anheften nach Neustarts; beim Deaktivieren wird der Disk-Cache sofort geleert (sind Auto-Kopieren und Auto-Speichern aus, werden normale Bestätigungen nicht erfasst)",
     "schema_0277": "Bildformat",
     "schema_0278": "Bildcodierungsformat",
     "schema_0279": "Kompressionsqualität",
@@ -8352,10 +8352,10 @@
     "media_0247": "Sind Sie sicher, dass Sie den gesamten Screenshot-Verlauf löschen möchten?",
     "media_0248": "Alle Speicher-Caches und Screenshot-Verlauf-Listenindexe werden entfernt (die Originalbilddateien, die in lokalen Ordnern gespeichert sind, werden nicht gelöscht). Diese Aktion kann nicht rückgängig gemacht werden.",
     "media_0249": "Der gesamte Screenshot-Verlauf wurde gelöscht",
-    "media_0250": "Automatisches Speichern von Screenshots ist derzeit deaktiviert",
-    "media_0251": "Wenn Sie derzeit \"Screenshots automatisch in einem lokalen Ordner speichern\" deaktivieren, werden Screenshots nicht in dieser Verlaufsliste gespeichert.",
-    "media_0252": "Automatisches Speichern jetzt einschalten",
-    "media_0253": "\"Screenshots gleichzeitig automatisch in einem lokalen Ordner speichern\" ist aktiviert",
+    "media_0250": "Auto-Kopieren und Auto-Speichern sind aus",
+    "media_0251": "Normale Aufnahmebestätigungen werden derzeit nicht im Verlauf gespeichert (explizites Kopieren per Ctrl+C oder Speichern unter schon). Aktiviere eine Ausgabeoption, um Aufnahmen hier zu sammeln.",
+    "media_0252": "Auto-Kopieren aktivieren",
+    "media_0253": "„Automatisch in Zwischenablage kopieren“ aktiviert",
     "media_0254": "Noch kein Screenshot-Verlauf",
     "media_0255": "Es gibt keine Screenshots, die den aktuellen Filterkriterien entsprechen",
     "media_0256": "Nachdem {{shot_trigger_phrase}} den Bereichs-Screenshot abgeschlossen hat, wird er hier automatisch erscheinen. Es unterstützt Einzelklick-QuickLook-Großbild-Vorschau, Ein-Klick-Zuordnung der Originalkoordinaten, Kopieren, Speichern und Ordner lokalisieren.",
@@ -9579,6 +9579,10 @@
     "search_0496": "Leere Eingabe",
     "search_0497": "Alle Dateien",
     "search_0498": "Startseite",
-    "search_0499": "Zum Sortieren ziehen (Ordner und Dateien steuern auch die globale Sortierung). Schalter rechts regeln die Anzeige in Alle."
+    "search_0499": "Zum Sortieren ziehen (Ordner und Dateien steuern auch die globale Sortierung). Schalter rechts regeln die Anzeige in Alle.",
+    "media_0526": "Verlauf wird nur im Sitzungsspeicher gehalten",
+    "media_0527": "„Aufnahmeverlauf über Neustarts behalten“ ist deaktiviert; beim Beenden bleibt kein interner Disk-Cache zurück. Aktiviere es jederzeit für das Wiederherstellen nach Neustarts.",
+    "media_0528": "Beibehaltung aktivieren",
+    "media_0529": "„Aufnahmeverlauf über Neustarts behalten“ aktiviert"
   }
 }

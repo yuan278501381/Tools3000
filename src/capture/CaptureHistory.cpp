@@ -755,6 +755,7 @@ std::string CaptureHistory::toMetadataJson() const {
 
 void CaptureHistory::setPersistEnabled(bool enabled) {
     bool triggerSave = false;
+    bool triggerClearCache = false;
     {
         std::lock_guard lock(m_mutex);
         if (m_persistEnabled == enabled) {
@@ -762,10 +763,30 @@ void CaptureHistory::setPersistEnabled(bool enabled) {
         }
         m_persistEnabled = enabled;
         triggerSave = (enabled && !m_entries.empty());
+        triggerClearCache = !enabled;
     }
     LOG_INFO("CaptureHistory: persistence {}", enabled ? "enabled" : "disabled");
     if (triggerSave) {
         saveToDiskAsync();
+    } else if (triggerClearCache) {
+        // 方案 B2：关闭「重启后保留截图历史」立即清扫内部磁盘缓存目录，做到零残留；
+        // 同步剔除仅依赖被删缓存文件背书（已无内存数据与正式用户落盘文件）的历史项，防止 UI 出现破损空白卡。
+        clearPersistedCache();
+        {
+            std::lock_guard lock(m_mutex);
+            m_entries.erase(
+                std::remove_if(m_entries.begin(), m_entries.end(), [](const HistoryEntry& e) {
+                    return e.image.empty() &&
+                           e.compressedPng.empty() &&
+                           !hasReadableBackingFile(e.filePath);
+                }),
+                m_entries.end());
+            size_t total = 0;
+            for (const auto& e : m_entries) {
+                total += computeResidentEntryBytes(e);
+            }
+            m_totalBytes = total;
+        }
     }
 }
 

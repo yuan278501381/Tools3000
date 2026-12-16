@@ -5321,7 +5321,7 @@
     "schema_0273": "Katalog zapisywania zrzutów ekranu",
     "schema_0274": "Docelowy folder dla zapisanych zrzutów ekranu",
     "schema_0275": "Zachowaj historię przechwytywania po ponownym uruchomieniu",
-    "schema_0276": "Pamiętaj lokalnie historię ostatnich zrzutów ekranu, aby elementy przetrwały ponowne uruchomienia i mogły być przypięte jednym kliknięciem",
+    "schema_0276": "Buforuje ostatnią historię zrzutów lokalnie (do 120 MB), aby przywracać je po restarcie; wyłączenie natychmiast usuwa pamięć podręczną z dysku (gdy auto-kopiowanie i auto-zapis są wyłączone, zwykłe potwierdzenia nie są zapisywane)",
     "schema_0277": "Format obrazu",
     "schema_0278": "Format kodowania obrazu",
     "schema_0279": "Jakość kompresji",
@@ -8352,10 +8352,10 @@
     "media_0247": "Czy na pewno chcesz wyczyścić całą historię zrzutów ekranu?",
     "media_0248": "Wszystkie pamięci podręczne i indeksy list historii zrzutów ekranu zostaną usunięte (oryginalne pliki obrazów zapisane w folderach lokalnych nie zostaną usunięte). Tej akcji nie można cofnąć.",
     "media_0249": "Cała historia zrzutów ekranu została wyczyszczona",
-    "media_0250": "Automatyczne zapisywanie zrzutów ekranu jest obecnie wyłączone",
-    "media_0251": "Jeśli teraz wyłączysz „Automatycznie zapisuj zrzuty ekranu do lokalnego folderu”, zrzuty ekranu nie będą zapisywane w tej bibliotece historii.",
-    "media_0252": "Włącz automatyczne zapisywanie teraz",
-    "media_0253": "„Automatycznie zapisz zrzuty ekranu do lokalnego folderu jednocześnie” jest włączone",
+    "media_0250": "Auto-kopiowanie i auto-zapis są wyłączone",
+    "media_0251": "Zwykłe potwierdzenia zrzutów nie są zapisywane w historii (jawne Ctrl+C lub Zapisz jako nadal są). Włącz dowolną opcję wyjścia, aby automatycznie gromadzić tu zrzuty.",
+    "media_0252": "Włącz auto-kopiowanie",
+    "media_0253": "Włączono „Automatyczne kopiowanie do schowka”",
     "media_0254": "Brak historii zrzutów ekranu",
     "media_0255": "Nie ma zrzutów ekranu spełniających aktualne kryteria filtra",
     "media_0256": "Po zakończeniu przez {{shot_trigger_phrase}} wykonywania zrzutu ekranu obszaru, pojawi się on tutaj automatycznie. Obsługuje jednokrotne kliknięcie podglądu dużego obrazu QuickLook, jednorazowe mapowanie oryginalnych współrzędnych, kopiowanie, zapisywanie i lokalizowanie folderu.",
@@ -9579,6 +9579,10 @@
     "search_0496": "Puste pole",
     "search_0497": "Wszystkie pliki",
     "search_0498": "Strona startowa",
-    "search_0499": "Przeciągnij, aby zmienić priorytet (Foldery i Pliki sterują też sortowaniem globalnym). Przełączniki decydują o widoczności w Wszystko."
+    "search_0499": "Przeciągnij, aby zmienić priorytet (Foldery i Pliki sterują też sortowaniem globalnym). Przełączniki decydują o widoczności w Wszystko.",
+    "media_0526": "Historia przechowywana tylko w pamięci sesji",
+    "media_0527": "Opcja „Zachowuj historię zrzutów po restarcie” jest wyłączona, więc po zamknięciu nie pozostaje żaden cache na dysku. Włącz ją w dowolnej chwili, aby przywracać zrzuty.",
+    "media_0528": "Włącz zachowywanie",
+    "media_0529": "Włączono „Zachowuj historię zrzutów po restarcie”"
   }
 }

@@ -1227,6 +1227,7 @@ impl TrayMenuView {
         self.dark = dark;
         self.accent = accent;
         self.surface_material = material;
+        let _ = sync_own_popup_backdrop_by_title(TRAY_WINDOW_TITLE, dark, material);
         cx.notify();
     }
 
@@ -1408,12 +1409,14 @@ impl TrayMenuView {
                 } => {
                     self.elevated = elevated;
                     self.elevating = false;
+                    let mut need_backdrop_sync = false;
                     if let Some(th) = theme {
                         self.dark = match th.as_str() {
                             "dark" => true,
                             "light" => false,
                             _ => detect_system_dark_mode(),
                         };
+                        need_backdrop_sync = true;
                     }
                     if let Some(ac) = accent_color {
                         if !ac.trim().is_empty() {
@@ -1424,7 +1427,14 @@ impl TrayMenuView {
                         let parsed = SurfaceMaterial::from_id(&mat);
                         self.surface_material = parsed;
                         set_current_surface_material(parsed);
-                        let _ = sync_own_popup_backdrop_by_title(TRAY_WINDOW_TITLE, self.dark, parsed);
+                        need_backdrop_sync = true;
+                    }
+                    if need_backdrop_sync {
+                        let _ = sync_own_popup_backdrop_by_title(
+                            TRAY_WINDOW_TITLE,
+                            self.dark,
+                            self.surface_material,
+                        );
                     }
                 }
                 TrayAsyncPatch::UpdateState(banner) => {
@@ -3732,10 +3742,10 @@ impl Render for TrayMenuView {
         let exit_label = i18n::t("tray.exit");
         let exit_tip = exit_label.clone();
 
-        // 全站统一 5 档材质：半透态仅涂唯一一层 pal.window_bg 释放真 Win11 DWM 云母/深层云母/磨砂亚克力；
+        // 全站统一 5 档材质：半透态使用 pal.floating_glass_bg 释放真 Win11 DWM 云母/深层云母/Fluent 2 乳白磨砂亚克力；
         // 实体态（纯净瓷纸 / 护眼暖纸）100% 实底覆盖零透底。
         let win11_hw_chrome = probe_backdrop_capabilities().supports_win11_backdrop;
-        let tray_bg = pal.window_bg;
+        let tray_bg = pal.floating_glass_bg;
         let footer_well_bg = if pal.translucent_active {
             pal.surface_bg
         } else if pal.dark {

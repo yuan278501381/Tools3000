@@ -2028,9 +2028,14 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             int padX = (cropped.cols > reg.width && reg.width > 0) ? (cropped.cols - reg.width) / 2 : 0;
             int padY = (cropped.rows > reg.height && reg.height > 0) ? (cropped.rows - reg.height) / 2 : 0;
 
+            const bool cfgCopyToClipboard =
+                tools3000::core::ConfigManager::instance().get<bool>("/capture/copyToClipboard", true);
+            const bool cfgSaveToFile =
+                tools3000::core::ConfigManager::instance().get<bool>("/capture/saveToFile", true);
+
             // 若用户开启「自动复制到剪贴板」，优先写入剪贴板并复用单次极速 PNG 字节流给历史记录，避免二次编码卡顿
             std::vector<uint8_t> pinSharedPng;
-            if (tools3000::core::ConfigManager::instance().get<bool>("/capture/copyToClipboard", true)) {
+            if (cfgCopyToClipboard) {
                 const cv::Mat clipboardCopy = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(cropped);
                 if (!clipboardCopy.empty()) {
                     cv::imencode(".png", clipboardCopy, pinSharedPng, {cv::IMWRITE_PNG_COMPRESSION, 1});
@@ -2041,7 +2046,10 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                     pinSharedPng.clear();
                 }
             }
-            CaptureHistory::instance().push(cropped, reg, "", pinSharedPng.empty() ? nullptr : &pinSharedPng);
+            // 规则 A（方案 B2）：当「自动复制」与「自动保存」双关时，桌面贴图保持临时悬浮态，不偷偷记入截图历史
+            if (cfgCopyToClipboard || cfgSaveToFile) {
+                CaptureHistory::instance().push(cropped, reg, "", pinSharedPng.empty() ? nullptr : &pinSharedPng);
+            }
 
             // 计算智能贴图坐标（原位对齐并避让重叠）
             POINT spawnPos = PinWindow::calculateSmartSpawnPosition(cropped.cols, cropped.rows, nullptr, &reg, padX, padY);

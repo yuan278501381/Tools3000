@@ -236,7 +236,11 @@ inline void dispatchTranslatedCapture(const CaptureRegion& region, const cv::Mat
     if (cropped.empty()) return;
     cv::Mat img = cropped.clone();
     CaptureRegion capturedReg = region;
-    CaptureHistory::instance().push(img, capturedReg);
+    const auto& captureCfg = tools3000::core::ConfigManager::instance();
+    if (captureCfg.get<bool>("/capture/copyToClipboard", true) ||
+        captureCfg.get<bool>("/capture/saveToFile", true)) {
+        CaptureHistory::instance().push(img, capturedReg);
+    }
 
     const RECT anchorRc{
         capturedReg.x,

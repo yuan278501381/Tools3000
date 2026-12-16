@@ -5321,7 +5321,7 @@
     "schema_0273": "Répertoire de sauvegarde des captures d'écran",
     "schema_0274": "Dossier cible pour les captures d'écran sauvegardées",
     "schema_0275": "Conserver l'historique des captures entre les redémarrages",
-    "schema_0276": "Mettez en cache l'historique des captures récentes localement afin que les éléments survivent aux redémarrages et puissent être réépinglés en un clic",
+    "schema_0276": "Met en cache l’historique récent localement (jusqu’à 120 Mo) pour le retrouver et le réépingler après redémarrage ; la désactivation efface aussitôt le cache disque (si copie et enregistrement automatiques sont désactivés, les validations simples ne sont pas enregistrées)",
     "schema_0277": "Format de l'image",
     "schema_0278": "Format d'encodage de l'image",
     "schema_0279": "Qualité de compression",
@@ -8352,10 +8352,10 @@
     "media_0247": "Êtes-vous sûr de vouloir effacer tout l'historique des captures d'écran ?",
     "media_0248": "Tous les caches mémoire et les index de la liste de l'historique des captures d'écran seront supprimés (les fichiers d'images originaux enregistrés dans les dossiers locaux ne seront pas supprimés). Cette action est irréversible.",
     "media_0249": "Tout l'historique des captures d'écran a été effacé",
-    "media_0250": "L'enregistrement automatique des captures d'écran est actuellement désactivé",
-    "media_0251": "Si vous désactivez actuellement « Enregistrer automatiquement les captures d'écran dans un dossier local », les captures d'écran ne seront pas enregistrées dans cette bibliothèque d'historique.",
-    "media_0252": "Activer l'enregistrement automatique maintenant",
-    "media_0253": "« Enregistrer automatiquement les captures d'écran dans un dossier local en même temps » est activé",
+    "media_0250": "Copie et enregistrement automatiques désactivés",
+    "media_0251": "Les validations simples de capture ne sont pas enregistrées dans l’historique (Ctrl+C ou Enregistrer sous le restent). Activez l’une des sorties pour collecter les captures ici.",
+    "media_0252": "Activer la copie auto",
+    "media_0253": "« Copie automatique dans le presse-papiers » activée",
     "media_0254": "Pas encore d'historique de captures d'écran",
     "media_0255": "Aucune capture d'écran ne correspond aux critères de filtre actuels",
     "media_0256": "Après que {{shot_trigger_phrase}} a terminé la capture d'écran de la zone, elle apparaîtra automatiquement ici. Il prend en charge l'aperçu en grande taille de QuickLook en un seul clic, le mappage des coordonnées d'origine en un clic, la copie, l'enregistrement et la localisation du dossier.",
@@ -9579,6 +9579,10 @@
     "search_0496": "Entrée vide",
     "search_0497": "Tous les fichiers",
     "search_0498": "Page d'accueil",
-    "search_0499": "Faites glisser pour réorganiser la priorité (Dossiers et Fichiers pilotent le tri global). Les interrupteurs contrôlent l'inclusion dans Tout."
+    "search_0499": "Faites glisser pour réorganiser la priorité (Dossiers et Fichiers pilotent le tri global). Les interrupteurs contrôlent l'inclusion dans Tout.",
+    "media_0526": "Historique conservé uniquement en mémoire de session",
+    "media_0527": "« Conserver l’historique après redémarrage » est désactivé : aucun cache disque interne ne reste après fermeture. Activez-le à tout moment pour retrouver vos captures.",
+    "media_0528": "Activer la persistance",
+    "media_0529": "« Conserver l’historique après redémarrage » activé"
   }
 }
