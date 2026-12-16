@@ -49,7 +49,7 @@ use crate::window_shell::{
 
 pub const TRAY_WINDOW_TITLE: &str = "Tools3000 托盘菜单";
 pub const TRAY_DEFAULT_WIDTH_DIP: f32 = 356.0;
-pub const TRAY_DEFAULT_HEIGHT_DIP: f32 = 564.0;
+pub const TRAY_DEFAULT_HEIGHT_DIP: f32 = 624.0;
 const WATCHDOG_INTERVAL_MS: u64 = 80;
 const AUTO_DISMISS_GRACE_MS: u64 = 300;
 
@@ -208,15 +208,33 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
     },
 ];
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct TrayShortcuts {
     todo: String,
     screenshot: String,
+    delayed_capture: String,
     recording: String,
     pin_paste: String,
+    pin_undo_close: String,
     search: String,
     clipboard: String,
     emergency_flush: String,
+}
+
+impl Default for TrayShortcuts {
+    fn default() -> Self {
+        Self {
+            todo: String::new(),
+            screenshot: String::new(),
+            delayed_capture: String::new(),
+            recording: String::new(),
+            pin_paste: String::new(),
+            pin_undo_close: "Shift+F3".to_string(),
+            search: String::new(),
+            clipboard: String::new(),
+            emergency_flush: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1064,7 +1082,7 @@ impl TrayMenuView {
             action_rows += 1;
         }
         if capture_active {
-            action_rows += 3;
+            action_rows += 5;
         }
         if search_active {
             action_rows += 1;
@@ -1447,11 +1465,17 @@ impl TrayMenuView {
                     if let Some(s) = map.get("Screenshot") {
                         self.shortcuts.screenshot = s.clone();
                     }
+                    if let Some(s) = map.get("Delayed Capture") {
+                        self.shortcuts.delayed_capture = s.clone();
+                    }
                     if let Some(s) = map.get("Record") {
                         self.shortcuts.recording = s.clone();
                     }
                     if let Some(s) = map.get("Pin Paste") {
                         self.shortcuts.pin_paste = s.clone();
+                    }
+                    if let Some(s) = map.get("Pin Undo Close") {
+                        self.shortcuts.pin_undo_close = s.clone();
                     }
                     if let Some(s) = map.get("Toggle Search") {
                         self.shortcuts.search = s.clone();
@@ -1836,6 +1860,27 @@ impl TrayMenuView {
         hide_own_window_by_title(TRAY_WINDOW_TITLE);
         if is_ipc_connected() {
             call_rpc("tray", "capture.pasteAsPin", json!({}), |_| {});
+        }
+        cx.notify();
+    }
+
+    fn run_delayed_capture(&mut self, delay_seconds: i64, cx: &mut Context<Self>) {
+        hide_own_window_by_title(TRAY_WINDOW_TITLE);
+        if is_ipc_connected() {
+            call_rpc(
+                "tray",
+                "capture.triggerDelayed",
+                json!({ "delaySeconds": delay_seconds }),
+                |_| {},
+            );
+        }
+        cx.notify();
+    }
+
+    fn run_undo_close_pin(&mut self, cx: &mut Context<Self>) {
+        hide_own_window_by_title(TRAY_WINDOW_TITLE);
+        if is_ipc_connected() {
+            call_rpc("tray", "capture.undoClosePin", json!({}), |_| {});
         }
         cx.notify();
     }
@@ -3891,6 +3936,15 @@ impl Render for TrayMenuView {
                                     cx,
                                 ))
                                 .child(self.render_action_row(
+                                    "delayed-capture",
+                                    "alarm-clock",
+                                    i18n::t_or("", "延时截图 (3秒)", "Delayed Capture (3s)"),
+                                    &self.shortcuts.delayed_capture,
+                                    pal,
+                                    |this, _, _, cx| this.run_delayed_capture(3, cx),
+                                    cx,
+                                ))
+                                .child(self.render_action_row(
                                     "recording",
                                     "video",
                                     i18n::t("tray.recording"),
@@ -3906,6 +3960,15 @@ impl Render for TrayMenuView {
                                     &self.shortcuts.pin_paste,
                                     pal,
                                     |this, _, _, cx| this.run_pin_paste(cx),
+                                    cx,
+                                ))
+                                .child(self.render_action_row(
+                                    "pin-undo-close",
+                                    "undo-2",
+                                    i18n::t_or("", "恢复误关贴图", "Restore Closed Pin"),
+                                    &self.shortcuts.pin_undo_close,
+                                    pal,
+                                    |this, _, _, cx| this.run_undo_close_pin(cx),
                                     cx,
                                 ))
                             })
@@ -4179,5 +4242,25 @@ mod tests {
         assert!(parse_tray_snapshot_patches(&json!({ "error": "unknown method" })).is_none());
         assert!(parse_tray_snapshot_patches(&json!({ "success": false })).is_none());
         assert!(parse_tray_snapshot_patches(&json!({})).is_none());
+    }
+
+    #[test]
+    fn tray_shortcuts_default_and_hotkey_patch_cover_delayed_capture_and_pin_undo() {
+        let dft = TrayShortcuts::default();
+        assert_eq!(dft.pin_undo_close, "Shift+F3");
+        assert!(dft.delayed_capture.is_empty());
+
+        let patch = parse_hotkeys_patch(&json!([
+            { "name": "Delayed Capture", "shortcut": "Ctrl+Shift+F1" },
+            { "name": "Pin Undo Close", "shortcut": "Shift+F3" }
+        ]))
+        .expect("hotkeys patch parsed");
+        match patch {
+            TrayAsyncPatch::Hotkeys(map) => {
+                assert_eq!(map.get("Delayed Capture").map(String::as_str), Some("Ctrl+Shift+F1"));
+                assert_eq!(map.get("Pin Undo Close").map(String::as_str), Some("Shift+F3"));
+            }
+            _ => panic!("expected Hotkeys patch"),
+        }
     }
 }

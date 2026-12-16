@@ -45,6 +45,12 @@ public:
         const cv::Mat& stitchedImage,
         int frameCount,
         std::function<void(const cv::Mat& finalImage, ScrollFinishAction action, int frameCount)> onFinished);
+    /// 从截图历史一键再次拉起全功能标注编辑器（支持标注后正常复制、保存、快速保存或贴图）
+    bool startEditHistoryImage(
+        const cv::Mat& image,
+        const CaptureRegion& region,
+        const std::string& sourceApp = "",
+        const std::string& windowTitle = "");
     bool isLongImageEditing() const noexcept { return m_state.isLongImageMode(); }
     void cancel();
     void reloadThemeColors() { m_renderer.applyThemeColors(); m_renderer.invalidate(); }

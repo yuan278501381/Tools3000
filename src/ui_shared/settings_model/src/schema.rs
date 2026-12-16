@@ -1031,6 +1031,8 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_hotkey!("cap-hk-repeat", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Repeat Last Capture", "重复上次选区截图", "Repeat Last Capture", "按上一次框选的精确像素区域瞬间复截", "Re-capture the exact last selection", "repeat capture region"),
     def_hotkey!("cap-hk-quick-fullscreen", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Quick Fullscreen Capture", "静默全屏截图", "Quick Fullscreen Capture", "跳过框选界面，直接将当前屏幕画面静默写入剪贴板或保存目录", "Silently capture the full screen directly without selection overlay", "quick fullscreen capture screenshot quanping jietu"),
     def_hotkey!("cap-hk-quick-window", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Quick Window Capture", "静默窗口截图", "Quick Window Capture", "跳过框选界面，直接静默截取当前活动窗口画面", "Silently capture the active window directly without selection overlay", "quick window capture screenshot chuangkou jietu"),
+    def_hotkey!("cap-hk-delayed", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Delayed Capture", "延时截图（倒计时截右键菜单）", "Delayed Capture (Countdown)", "按下后进入倒计时再冻结屏幕，便于截取右键菜单、下拉面板与悬停提示（默认未绑定）", "Start a countdown before freezing the screen to capture context menus, dropdowns, and tooltips (unbound by default)", "delayed capture countdown timer menu yanshi daojishi youjian caidan jietu"),
+    def_int!("cap-delay-secs", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "capture", "captureDelaySeconds", "capture.updateSettings", "3", 1, 10, 1, "s", "默认延时截图时长", "Default Delayed Capture Countdown", "触发延时截图时的默认倒计时秒数（1~10 秒），倒计时结束瞬间冻结画面", "Default countdown duration (1-10 seconds) before freezing the screen for delayed capture", "captureDelaySeconds delay countdown seconds timer yanshi daojishi miaoshu"),
     def_action!("cap-act-try", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Essential, "立即体验截图", "", false, "快速测试截图与标注", "Try Screenshot Now", "即刻拉起原生 Direct2D 截图选区与标注工具栏", "Launch native screenshot overlay immediately", "try screenshot"),
     def_toggle!("cap-bypass-fs", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "capture", "autoBypassFullscreen", "capture.updateSettings", "true", "全屏独占应用自动避让截图热键", "Bypass in Fullscreen Apps", "防止全屏游戏内误触截图热键", "Avoid triggering inside fullscreen games", "capture fullscreen bypass"),
 
@@ -1043,6 +1045,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("cap-copy-clip", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "copyToClipboard", "capture.updateSettings", "true", "截图完成自动复制到剪贴板", "Auto-Copy to Clipboard", "确认或双击选区后立即写入系统剪贴板", "Copy captured image to clipboard on confirm", "copyToClipboard copy clipboard fuzhi"),
     def_toggle!("cap-save-file", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "saveToFile", "capture.updateSettings", "true", "同时自动保存到本地文件夹", "Auto-Save to Disk", "每次确认截图时自动按时间戳落盘一份图片", "Automatically save every capture to folder", "saveToFile auto save baocun"),
     def_path!("cap-save-dir", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "saveDirectory", "capture.updateSettings", "打开目录", "截图默认保存目录", "Screenshot Save Directory", "自动保存与快捷保存图片的默认目标文件夹", "Target folder for saved screenshots", "saveDirectory folder path mulu"),
+    def_text!("cap-filename-tmpl", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "filenameTemplate", "capture.updateSettings", "\"Tools3000_{datetime}\"", "自动保存文件名模板", "Auto-Save Filename Template", "自定义截图自动落盘与快捷保存的文件名规则，支持 {datetime}、{date}、{time}、{app}、{window}、{seq} 占位符", "Customize auto-saved screenshot filenames using {datetime}, {date}, {time}, {app}, {window}, and {seq} tokens", "filenameTemplate filename template naming pattern wenjianming moban zidongbaocun"),
     def_toggle!("cap-persist-history", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "persistHistory", "capture.updateSettings", "true", "重启后保留截图历史", "Persist Capture History Across Restarts", "本地内部缓存近期截图历史（上限 120MB），退出或重启仍可找回并一键贴图；关闭后立即清理磁盘缓存且退出不留痕（若自动复制与自动保存均关闭，常规确认截图不记入历史）", "Cache recent capture history locally (up to 120 MB) across restarts for one-click re-pinning; turning off clears cached files immediately with zero disk trace (plain confirms are not recorded when both Auto-Copy and Auto-Save are off)", "persistHistory history capture restart chongqi jietulishi"),
     def_choice!("cap-format", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "format", "capture.updateSettings", "\"png\"", CAP_FORMAT_CHOICES, "默认图片格式", "Image Format", "无损 PNG 或高压缩 JPG / WebP", "Image encoding format", "format png jpg webp bmp"),
     def_int!("cap-quality", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "quality", "capture.updateSettings", "90", 70, 100, 5, "%", "JPG / WebP 压缩质量", "Compression Quality", "数值越高画质越清晰，体积略增（仅 JPG / WebP 生效）", "Lossy compression quality", "quality jpg webp")
@@ -1079,6 +1082,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_hotkey!("cap-hk-pin-toggle", "capture", "pin_region", "贴图全局快捷键", "Pin Global Shortcuts", SettingLevel::Standard, "Pin Toggle", "切换贴图鼠标穿透 / 冻结", "Toggle Pin Click-Through", "一键让贴图开启或取消鼠标点击穿透，边照抄边操作下层窗口", "Toggle click-through mode on active pins", "pin toggle passthrough"),
     def_hotkey!("cap-hk-pin-hide", "capture", "pin_region", "贴图全局快捷键", "Pin Global Shortcuts", SettingLevel::Standard, "Pin Hide All", "一键隐藏/恢复全部贴图", "Hide / Show All Pins", "临时隐藏屏幕全部贴图，再次按下原位恢复", "Toggle visibility of all pinned windows", "pin hide all"),
     def_hotkey!("cap-hk-pin-arrange", "capture", "pin_region", "贴图全局快捷键", "Pin Global Shortcuts", SettingLevel::Advanced, "Pin Arrange", "智能整齐排列贴图", "Arrange Pins", "按网格自动整理散落的多张贴图", "Auto-arrange all pinned images", "pin arrange"),
+    def_hotkey!("cap-hk-pin-undo", "capture", "pin_region", "贴图全局快捷键", "Pin Global Shortcuts", SettingLevel::Standard, "Pin Undo Close", "恢复最近关闭的贴图", "Restore Last Closed Pin", "误关桌面贴图后一键按原坐标找回（默认 Shift+F3）", "Restore the most recently closed pin back to its original position (default Shift+F3)", "pin undo close restore huifu wuguan tietu shift f3"),
     def_toggle!("cap-pin-livetext", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Essential, "ocr", "liveTextOnPin", "ocr.updateSettings", "true", "贴图原位实况文本选字 (Live Text)", "Live Text Selection on Pins", "直接在贴图画面上像网页一样划选复制文字与识别二维码", "Select and copy text directly on pinned screenshots", "liveText pin ocr xuanzi"),
     def_choice!("cap-pin-mode", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "pinInteractionMode", "capture.updateSettings", "\"text_first\"", PIN_INTERACT_CHOICES, "贴图左键交互优先模式", "Pin Interaction Mode", "选字优先（边缘拖拽移动）或整图拖动优先", "Choose text selection first or window drag first", "pin interaction mode"),
     def_toggle!("cap-pin-border", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "pinShowBorder", "capture.updateSettings", "true", "显示贴图分组流光边框", "Show Pin Group Border", "按所属分组配色在贴图边缘渲染识别边框", "Render subtle color border by pin group", "pin border"),
@@ -2777,5 +2781,58 @@ mod tests {
         assert_eq!(mod_vals, vec!["none", "alt", "shift", "ctrl"]);
         let (m, p) = build_domain_update_rpc(bypass_mod, json!("alt")).unwrap();
         assert_eq!((m.as_str(), p), ("gesture.updateSettings", json!({ "bypassModifier": "alt" })));
+    }
+
+    #[test]
+    fn capture_campaign3_schema_contracts_match_cpp_backend() {
+        let delay = find_setting_by_id("cap-delay-secs").expect("cap-delay-secs must exist");
+        assert_eq!(delay.page_id, "capture");
+        assert_eq!(delay.tab_id, "screenshot");
+        assert_eq!(delay.level, SettingLevel::Standard);
+        assert_eq!(delay.kind, ControlKind::IntStepper);
+        assert_eq!(delay.domain, "capture");
+        assert_eq!(delay.field_path, "captureDelaySeconds");
+        assert_eq!(delay.rpc_method, "capture.updateSettings");
+        assert_eq!((delay.min_val, delay.max_val, delay.step_val), (1, 10, 1));
+        assert_eq!(default_value(delay), json!(3));
+        let (m, p) = build_domain_update_rpc(delay, json!(5)).unwrap();
+        assert_eq!((m.as_str(), p), ("capture.updateSettings", json!({ "captureDelaySeconds": 5 })));
+
+        let tmpl = find_setting_by_id("cap-filename-tmpl").expect("cap-filename-tmpl must exist");
+        assert_eq!(tmpl.page_id, "capture");
+        assert_eq!(tmpl.tab_id, "screenshot");
+        assert_eq!(tmpl.level, SettingLevel::Standard);
+        assert_eq!(tmpl.kind, ControlKind::TextInput);
+        assert_eq!(tmpl.domain, "capture");
+        assert_eq!(tmpl.field_path, "filenameTemplate");
+        assert_eq!(tmpl.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(tmpl), json!("Tools3000_{datetime}"));
+        let (m, p) = build_domain_update_rpc(tmpl, json!("Shot_{date}_{app}_{seq}")).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            ("capture.updateSettings", json!({ "filenameTemplate": "Shot_{date}_{app}_{seq}" }))
+        );
+
+        let hk_delayed = find_setting_by_id("cap-hk-delayed").expect("cap-hk-delayed must exist");
+        assert_eq!(hk_delayed.page_id, "capture");
+        assert_eq!(hk_delayed.tab_id, "screenshot");
+        assert_eq!(hk_delayed.kind, ControlKind::HotkeyRow);
+        assert_eq!(hk_delayed.hotkey_or_action, "Delayed Capture");
+        let (m, p) = build_domain_update_rpc(hk_delayed, json!("Ctrl+Shift+F1")).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            ("hotkey.rebind", json!({ "name": "Delayed Capture", "hotkey": "Ctrl+Shift+F1" }))
+        );
+
+        let hk_undo = find_setting_by_id("cap-hk-pin-undo").expect("cap-hk-pin-undo must exist");
+        assert_eq!(hk_undo.page_id, "capture");
+        assert_eq!(hk_undo.tab_id, "pin_region");
+        assert_eq!(hk_undo.kind, ControlKind::HotkeyRow);
+        assert_eq!(hk_undo.hotkey_or_action, "Pin Undo Close");
+        let (m, p) = build_domain_update_rpc(hk_undo, json!("Shift+F3")).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            ("hotkey.rebind", json!({ "name": "Pin Undo Close", "hotkey": "Shift+F3" }))
+        );
     }
 }

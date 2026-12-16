@@ -114,6 +114,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         button.command != ToolbarCommand::ToggleEndCapDropdown &&
         button.command != ToolbarCommand::SelectEndCap &&
         button.command != ToolbarCommand::SelectMosaicType &&
+        button.command != ToolbarCommand::ToggleEffectBrushMode &&
         button.command != ToolbarCommand::SelectTextMarkupMode &&
         button.command != ToolbarCommand::ToggleNumberShape &&
         button.command != ToolbarCommand::ToggleNumberFormatDropdown &&
@@ -1123,6 +1124,20 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         }
 
         case ToolbarCommand::CycleStrokeWidth: {
+            const auto spType = resolveStylePopoverForButton(button, *m_state);
+            if (spType != StylePopoverType::None) {
+                if (m_state->stylePopover.type == spType) {
+                    closeStylePopover(*m_state);
+                    m_state->hoverMenu.active = false;
+                    m_state->hoverMenu.openedByHover = false;
+                } else {
+                    triggerHoverExpandableButton(button, false);
+                    return;
+                }
+                m_state->toolbarLayoutValid = false;
+                m_renderer->invalidate();
+                break;
+            }
             if (m_state->sliderPopup.type == SliderPopupType::StrokeWidth ||
                 m_state->sliderPopup.type == SliderPopupType::MosaicBlockSize ||
                 m_state->sliderPopup.type == SliderPopupType::TextFontSize) {
@@ -1133,6 +1148,19 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                 triggerHoverExpandableButton(button, false);
                 return;
             }
+            m_state->toolbarLayoutValid = false;
+            m_renderer->invalidate();
+            break;
+        }
+
+        case ToolbarCommand::ToggleEffectBrushMode: {
+            const bool wantFreehand = (button.intParam != 0);
+            m_state->effectFreehandMode = wantFreehand;
+            const bool zh = tools3000::core::isUiLanguageChinese();
+            m_state->loupeToastUntil = GetTickCount() + 1300;
+            m_state->loupeToastMessage = wantFreehand
+                ? tools3000::core::trWCstrFor(zh, L"已切换为自由画笔涂抹", L"Switched to Freehand Brush")
+                : tools3000::core::trWCstrFor(zh, L"已切换为矩形框选", L"Switched to Rectangle Box");
             m_state->toolbarLayoutValid = false;
             m_renderer->invalidate();
             break;
@@ -2048,7 +2076,10 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             }
             // 规则 A（方案 B2）：当「自动复制」与「自动保存」双关时，桌面贴图保持临时悬浮态，不偷偷记入截图历史
             if (cfgCopyToClipboard || cfgSaveToFile) {
-                CaptureHistory::instance().push(cropped, reg, "", pinSharedPng.empty() ? nullptr : &pinSharedPng);
+                CaptureHistory::instance().push(
+                    cropped, reg, "",
+                    pinSharedPng.empty() ? nullptr : &pinSharedPng,
+                    m_state->sourceApp, m_state->sourceWindowTitle);
             }
 
             // 计算智能贴图坐标（原位对齐并避让重叠）

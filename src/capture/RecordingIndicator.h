@@ -142,6 +142,7 @@ private:
     bool m_paused = false;
     bool m_saving = false;
     bool m_completed = false;
+    bool m_completedIsGif = false;
     std::string m_completedFilePath;
     DWORD m_completedShowTick = 0;
     double m_duration = 0.0;
@@ -175,6 +176,7 @@ private:
     RECT m_microphoneBtn{};
 
     // 完成态按键区域
+    RECT m_pinGifBtn{};
     RECT m_openFolderBtn{};
     RECT m_copyFileBtn{};
     RECT m_closeBtn{};
@@ -186,6 +188,7 @@ private:
     bool m_hoverSendToBack = false;
     bool m_hoverSysAudio = false;
     bool m_hoverMic = false;
+    bool m_hoverPinGif = false;
     bool m_hoverOpenFolder = false;
     bool m_hoverCopyFile = false;
     bool m_hoverClose = false;

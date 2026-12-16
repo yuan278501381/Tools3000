@@ -2096,6 +2096,69 @@ void CaptureRenderer::render(CaptureState& state) {
 
         drawSmartAlignmentGuides(selRect, state);
         drawSelection(selRect, state);
+
+        // 画笔局部橡皮擦与自由涂抹画笔实时圆形半径预览圈（高反差双环，所见即所擦）
+        if (state.isMarkupToolActive &&
+            !state.isManipulating &&
+            !state.isAdjustingSelection &&
+            !state.isDraggingToolbar &&
+            !state.isSizeMenuOpen &&
+            state.dropdownMenu.type == DropdownType::None &&
+            state.stylePopover.type == StylePopoverType::None &&
+            state.sliderPopup.type == SliderPopupType::None &&
+            state.openSubmenu == SubmenuType::None) {
+            const bool showEraserRing = (state.currentTool == MarkupTool::Eraser);
+            const bool showEffectBrushRing =
+                state.effectFreehandMode &&
+                (state.currentTool == MarkupTool::Mosaic ||
+                 state.currentTool == MarkupTool::Blur ||
+                 state.currentTool == MarkupTool::Inpaint);
+            if (showEraserRing || showEffectBrushRing) {
+                const float cx = static_cast<float>(state.currentCursor.x);
+                const float cy = static_cast<float>(state.currentCursor.y);
+                const bool inSel = (cx >= selRect.left && cx <= selRect.right &&
+                                    cy >= selRect.top && cy <= selRect.bottom);
+                const auto inRect = [&](const D2D1_RECT_F& r) {
+                    return r.right > r.left && cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
+                };
+                if (inSel &&
+                    !inRect(state.primaryToolbarRect) &&
+                    !inRect(state.secondaryToolbarRect) &&
+                    !inRect(state.sizeHudRect)) {
+                    const float radius = showEraserRing
+                        ? static_cast<float>(std::clamp(state.eraserRadius, 8, 60))
+                        : (static_cast<float>(std::clamp(state.effectBrushWidth, 8, 64)) * 0.5f);
+                    const D2D1_ELLIPSE ell = D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius);
+
+                    ComPtr<ID2D1SolidColorBrush> fillBr, haloBr, ringBr;
+                    m_renderTarget->CreateSolidColorBrush(
+                        showEraserRing
+                            ? D2D1::ColorF(0.96f, 0.28f, 0.38f, 0.12f)
+                            : (state.currentTool == MarkupTool::Inpaint
+                                ? D2D1::ColorF(0.16f, 0.80f, 0.56f, 0.14f)
+                                : D2D1::ColorF(0.23f, 0.51f, 0.96f, 0.14f)),
+                        fillBr.GetAddressOf());
+                    m_renderTarget->CreateSolidColorBrush(
+                        D2D1::ColorF(0.05f, 0.08f, 0.14f, 0.65f), haloBr.GetAddressOf());
+                    m_renderTarget->CreateSolidColorBrush(
+                        D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.94f), ringBr.GetAddressOf());
+
+                    ComPtr<ID2D1StrokeStyle> dashStyle;
+                    if (m_d2dFactory && showEraserRing) {
+                        const float dashes[2] = {4.0f, 3.0f};
+                        D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
+                            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                            D2D1_LINE_JOIN_ROUND, 4.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f);
+                        m_d2dFactory->CreateStrokeStyle(props, dashes, 2, dashStyle.GetAddressOf());
+                    }
+
+                    if (fillBr) m_renderTarget->FillEllipse(ell, fillBr.Get());
+                    if (haloBr) m_renderTarget->DrawEllipse(ell, haloBr.Get(), 2.6f, dashStyle.Get());
+                    if (ringBr) m_renderTarget->DrawEllipse(ell, ringBr.Get(), 1.3f, dashStyle.Get());
+                }
+            }
+        }
+
         drawSizeInfo(selRect, state);
         drawQrChip(selRect, state);
         drawToolbar(selRect, state);

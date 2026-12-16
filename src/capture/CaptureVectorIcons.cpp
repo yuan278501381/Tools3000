@@ -415,6 +415,33 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
+        // ── 11b. 画笔局部橡皮擦 (纯净 45° 双段立体橡皮擦 + 擦除尾迹短点，与带星芒的 AI 智能消除一眼区分) ──
+        case CaptureIconId::ToolEraser: {
+            if (auto sleeveFill = makeSubBrush(0.22f)) {
+                if (auto sleeveGeo = createPath({ p(8.2f, 9.2f), p(13.2f, 4.2f), p(19.8f, 10.8f), p(14.8f, 15.8f) }, true)) {
+                    rt->FillGeometry(sleeveGeo.Get(), sleeveFill.Get());
+                }
+            }
+            drawPolyline({ p(3.4f, 14.0f), p(13.2f, 4.2f), p(19.8f, 10.8f), p(11.4f, 19.2f), p(7.0f, 19.2f) }, true, stroke * 1.02f);
+            rt->DrawLine(p(8.2f, 9.2f), p(14.8f, 15.8f), brush, stroke * 0.94f, roundStroke.Get());
+            // 擦除尾迹：底边基线 + 两个离散擦除屑微点
+            rt->DrawLine(p(7.0f, 19.2f), p(16.6f, 19.2f), brush, stroke * 1.0f, roundStroke.Get());
+            rt->FillEllipse(D2D1::Ellipse(p(19.4f, 19.2f), 1.0f * s, 1.0f * s), brush);
+            rt->FillEllipse(D2D1::Ellipse(p(21.4f, 16.8f), 0.85f * s, 0.85f * s), brush);
+            break;
+        }
+
+        // ── 11c. 自由涂抹画笔形态图标 (宽圆头软刷 + S 形柔和涂抹笔触，与矩形框选一眼区分) ──
+        case CaptureIconId::PropEffectBrush: {
+            if (auto trailBrush = makeSubBrush(0.32f)) {
+                rt->DrawLine(p(4.4f, 18.6f), p(13.6f, 18.6f), trailBrush.Get(), stroke * 2.4f, roundStroke.Get());
+            }
+            drawPolyline({ p(18.6f, 4.4f), p(20.6f, 6.4f), p(11.6f, 15.4f), p(8.2f, 16.4f), p(9.2f, 13.0f) }, true, stroke * 0.96f);
+            rt->DrawLine(p(15.6f, 7.4f), p(17.6f, 9.4f), brush, stroke * 0.90f, roundStroke.Get());
+            rt->FillEllipse(D2D1::Ellipse(p(6.0f, 18.4f), 1.7f * s, 1.7f * s), brush);
+            break;
+        }
+
         // ── 12. 撤销 (真圆弧回折路径) ──────────────────────────────────────────────
         case CaptureIconId::ActionUndo: {
             drawPolyline({ p(8.8f, 5.0f), p(4.2f, 9.6f), p(8.8f, 14.2f) }, false, stroke);

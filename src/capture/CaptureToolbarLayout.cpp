@@ -225,8 +225,11 @@ std::vector<ButtonSpec> primaryButtonSpecs(const CaptureState& state, bool zh) {
                      blurSelected ? MarkupTool::Blur : MarkupTool::Mosaic,
                      {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
 
-    // 智能消除 / 橡皮擦
+    // 智能消除
     specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Inpaint, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
+
+    // 画笔局部橡皮擦（无损拆分自由画笔与自由涂抹路径）
+    specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Eraser, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
 
     // 操作组（带前置分隔线）
     specs.push_back({ToolbarCommand::Undo, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, true});
@@ -497,14 +500,33 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                     (state.currentTool == MarkupTool::Blur || state.currentMosaicType == 1)
                         ? MarkupTool::Blur
                         : MarkupTool::Mosaic;
+                const bool isFreehand = state.effectFreehandMode;
+                const int displayVal = isFreehand
+                    ? std::clamp(state.effectBrushWidth, 8, 64)
+                    : std::clamp(state.currentStrokeWidth, 2, 32);
                 specs.push_back({ToolbarCommand::SelectMosaicType, MarkupTool::Mosaic, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
                 specs.push_back({ToolbarCommand::SelectMosaicType, MarkupTool::Blur, {}, L"", 28.0f, 1, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
-                specs.push_back({ToolbarCommand::CycleStrokeWidth, effectivePrivacyTool, {}, std::format(L"{}", state.currentStrokeWidth), 46.0f, state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, true});
+                // 形态双态芯片：[矩形框 | 自由涂抹]
+                specs.push_back({ToolbarCommand::ToggleEffectBrushMode, effectivePrivacyTool, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, !isFreehand, false, true, true});
+                specs.push_back({ToolbarCommand::ToggleEffectBrushMode, effectivePrivacyTool, {}, L"", 28.0f, 1, LineStyle::Solid, ArrowStyle::Standard, isFreehand, false, true, false});
+                specs.push_back({ToolbarCommand::CycleStrokeWidth, effectivePrivacyTool, {}, std::format(L"{}", displayVal), 52.0f, displayVal, LineStyle::Solid, ArrowStyle::Standard, false, true, true, true});
                 break;
             }
 
             case MarkupTool::Inpaint: {
-                specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Inpaint, {}, std::format(L"{}", state.currentStrokeWidth), 46.0f, state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+                const bool isFreehand = state.effectFreehandMode;
+                const int displayVal = isFreehand
+                    ? std::clamp(state.effectBrushWidth, 8, 64)
+                    : std::clamp(state.currentStrokeWidth, 2, 32);
+                specs.push_back({ToolbarCommand::ToggleEffectBrushMode, MarkupTool::Inpaint, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, !isFreehand, false, true, false});
+                specs.push_back({ToolbarCommand::ToggleEffectBrushMode, MarkupTool::Inpaint, {}, L"", 28.0f, 1, LineStyle::Solid, ArrowStyle::Standard, isFreehand, false, true, false});
+                specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Inpaint, {}, std::format(L"{}", displayVal), 52.0f, displayVal, LineStyle::Solid, ArrowStyle::Standard, false, true, true, true});
+                break;
+            }
+
+            case MarkupTool::Eraser: {
+                const int displayRad = std::clamp(state.eraserRadius, 8, 60);
+                specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Eraser, {}, std::format(L"{}", displayRad), 54.0f, displayRad, LineStyle::Solid, ArrowStyle::Standard, false, true, true, false});
                 break;
             }
 
@@ -1658,7 +1680,13 @@ std::wstring tooltipForButton(
             case MarkupTool::Spotlight:
                 return chinese ? L"聚光灯 (Shift+0) · 右键切换几何图形 (Shift+1)" : L"Spotlight (Shift+0) · Right-click for Shapes (Shift+1)";
             case MarkupTool::Watermark: return chinese ? L"水印图章" : L"Watermark";
-            case MarkupTool::Inpaint: return chinese ? L"智能消除 / 橡皮擦 (E / I)" : L"Inpaint / Eraser (E / I)";
+            case MarkupTool::Inpaint:
+                return tools3000::core::trWCstrFor(chinese, L"智能消除 (I)", L"Smart Inpaint (I)");
+            case MarkupTool::Eraser:
+                return tools3000::core::trWCstrFor(
+                    chinese,
+                    L"画笔局部橡皮擦 · 无损擦除涂鸦与自由涂抹路径",
+                    L"Stroke Eraser · Erase pen and freehand strokes");
             default: return chinese ? L"标注工具" : L"Tool";
         }
     }
@@ -1884,7 +1912,12 @@ std::wstring tooltipForButton(
                 case MarkupTool::Blur:
                     return chinese ? L"调节模糊强度 (滚轮微调)" : L"Blur Strength (Scroll to adjust)";
                 case MarkupTool::Inpaint:
-                    return chinese ? L"调节涂抹笔刷大小 (滚轮微调)" : L"Brush Size (Scroll to adjust)";
+                    return tools3000::core::trWCstrFor(chinese, L"调节消除笔刷与形态 (滚轮微调)", L"Inpaint Mode & Brush (Scroll to adjust)");
+                case MarkupTool::Eraser:
+                    return tools3000::core::trWCstrFor(
+                        chinese,
+                        L"调节橡皮擦半径 (滚轮微调)",
+                        L"Eraser Radius (Scroll to adjust)");
                 case MarkupTool::Number:
                     return chinese ? L"调节序号尺寸 (滚轮微调)" : L"Badge Size (Scroll to adjust)";
                 case MarkupTool::Magnifier:
@@ -1939,6 +1972,10 @@ std::wstring tooltipForButton(
         case ToolbarCommand::ToggleEndCapDropdown: return chinese ? L"终点端点样式 (10种)" : L"End Endpoint Style (10 types)";
         case ToolbarCommand::SelectEndCap: return chinese ? L"选择终点端点样式" : L"Select End Cap";
         case ToolbarCommand::SelectMosaicType: return chinese ? (button.intParam == 0 ? L"像素马赛克" : L"高斯模糊") : (button.intParam == 0 ? L"Pixel Mosaic" : L"Gaussian Blur");
+        case ToolbarCommand::ToggleEffectBrushMode:
+            return button.intParam == 1
+                ? tools3000::core::trWCstrFor(chinese, L"自由画笔涂抹 · 沿笔刷路径精准打码或消除", L"Freehand Brush · Paint along cursor path")
+                : tools3000::core::trWCstrFor(chinese, L"矩形框选 · 拖拽矩形覆盖区域", L"Rectangle Box · Drag rectangular region");
         case ToolbarCommand::SelectTextMarkupMode: {
             switch (static_cast<TextMarkupMode>(button.intParam)) {
                 case TextMarkupMode::Highlight:
@@ -2168,14 +2205,38 @@ SizeMenuLayout computeSizeMenuLayoutFromRect(const D2D1_RECT_F& menuRect, float 
     out.unitRowRect = D2D1::RectF(menuX + rowPadX, row4Top, menuX + menuW - rowPadX, row4Top + rowH);
     out.unitSwitchRect = D2D1::RectF(swX, sw4Y, swX + swW, sw4Y + swH);
 
+    // 5. 常用固定像素尺寸预设 + 自定义精确尺寸 (W × H)
+    out.presetsDividerY = row4Top + rowH + 6.0f * s;
+    const float headerTop = out.presetsDividerY + 5.0f * s;
+    const float headerH = 18.0f * s;
+    out.presetsHeaderRect = D2D1::RectF(menuX + padX, headerTop, menuX + menuW - padX, headerTop + headerH);
+
+    const float chipGap = 5.0f * s;
+    const float chipH = 24.0f * s;
+    const float innerW = menuW - padX * 2.0f;
+    const float row1Y = headerTop + headerH + 4.0f * s;
+    const float row1W = (innerW - chipGap) * 0.5f;
+    out.presetChipRects[0] = D2D1::RectF(menuX + padX, row1Y, menuX + padX + row1W, row1Y + chipH);
+    out.presetChipRects[1] = D2D1::RectF(menuX + padX + row1W + chipGap, row1Y, menuX + padX + innerW, row1Y + chipH);
+
+    const float row2Y = row1Y + chipH + chipGap;
+    const float row2W = (innerW - chipGap * 2.0f) / 3.0f;
+    out.presetChipRects[2] = D2D1::RectF(menuX + padX, row2Y, menuX + padX + row2W, row2Y + chipH);
+    out.presetChipRects[3] = D2D1::RectF(menuX + padX + row2W + chipGap, row2Y, menuX + padX + row2W * 2.0f + chipGap, row2Y + chipH);
+    out.presetChipRects[4] = D2D1::RectF(menuX + padX + (row2W + chipGap) * 2.0f, row2Y, menuX + padX + innerW, row2Y + chipH);
+
+    const float customTop = row2Y + chipH + 7.0f * s;
+    const float customH = 28.0f * s;
+    out.customSizeRowRect = D2D1::RectF(menuX + rowPadX, customTop, menuX + menuW - rowPadX, customTop + customH);
+
     return out;
 }
 
 SizeMenuLayout computeSizeMenuLayout(const D2D1_RECT_F& hudRect, D2D1_SIZE_F surfaceSize, float scale,
                                      const D2D1_RECT_F* viewportBounds) {
     const float s = std::clamp(scale > 0.0f ? scale : 1.0f, 1.0f, 5.0f);
-    const float menuW = 216.0f * s;
-    const float menuH = 150.0f * s;
+    const float menuW = 248.0f * s;
+    const float menuH = 266.0f * s;
     const float margin = 6.0f * s;
     const float gap = 8.0f * s;
 

@@ -58,6 +58,9 @@ enum PinInteractiveButton : int {
     kPinBtnTrReflow = 36,
     kPinBtnCardQuickCopy = 37,
     kPinBtnCardSelectText = 38,
+    kPinBtnDragOut = 39,
+    kPinBtnCrop = 40,
+    kPinBtnGifPlayPause = 41,
     kPinBtnQrBadgeBase = 100,
 };
 

@@ -871,7 +871,7 @@ impl LazyInputSlot {
             Self::WfName => ("动作流名称（如：净化文本并翻译）", false),
             Self::WfDesc => ("简要描述用途（可选）", false),
             Self::PinGroupName => ("输入贴图分组新名称...", false),
-            Self::HistorySearch => ("按文件名、路径或日期筛选截图历史...", false),
+            Self::HistorySearch => ("按文件名、应用、窗口标题或日期筛选...", false),
             Self::HotcornerKeystroke => ("自定义快捷键（如 Win+Tab / Ctrl+Shift+S）", false),
             Self::TeSearch => ("搜索触发词、展开正文或标签...", false),
             Self::TeTrigger => ("触发缩写（如 ;sig 或 ;mail）", false),
@@ -908,7 +908,7 @@ impl LazyInputSlot {
             Self::WfName => "Workflow name (e.g. Clean text & translate)",
             Self::WfDesc => "Short description (optional)",
             Self::PinGroupName => "Enter new pin group name...",
-            Self::HistorySearch => "Filter capture history by name, path, or date...",
+            Self::HistorySearch => "Filter by filename, app, window title, or date...",
             Self::HotcornerKeystroke => "Custom shortcut (e.g. Win+Tab / Ctrl+Shift+S)",
             Self::TeSearch => "Search triggers, expanded text, or tags...",
             Self::TeTrigger => "Trigger abbreviation (e.g. ;sig or ;mail)",
@@ -1078,6 +1078,9 @@ pub struct SettingsAppView {
     pub(super) editing_pin_group_id: Option<i64>,
     pub(super) history_items: Vec<Value>,
     pub(super) history_filter: String,
+    pub(super) history_starred_only: bool,
+    pub(super) history_app_filter: String,
+    pub(super) cap_tmpl_debounce_seq: u64,
     pub(super) ocr_status: Value,
     pub(super) inpaint_status: Value,
     pub(super) clipboard_stats: Value,
@@ -1233,7 +1236,12 @@ impl SettingsAppView {
                     cx.notify();
                 }
                 if this.active_page == "history" && is_ipc_connected() {
-                    this.fetch_rpc_into("_capture_history", "capture.getHistory", json!({}), cx);
+                    this.fetch_rpc_into(
+                        "_history",
+                        "history.getAll",
+                        json!({ "includeThumbnails": true }),
+                        cx,
+                    );
                 }
             } else {
                 this.cancel_hotkey_recording(cx);
@@ -1433,6 +1441,9 @@ impl SettingsAppView {
             editing_pin_group_id: None,
             history_items: Vec::new(),
             history_filter: String::new(),
+            history_starred_only: false,
+            history_app_filter: String::new(),
+            cap_tmpl_debounce_seq: 0,
             ocr_status: json!({}),
             inpaint_status: json!({}),
             clipboard_stats: json!({}),
@@ -1996,7 +2007,12 @@ impl SettingsAppView {
             }
             "capture:historyChanged" | "capture.historyChanged" => {
                 if self.active_page == "history" {
-                    self.fetch_rpc_into("_capture_history", "capture.getHistory", json!({}), cx);
+                    self.fetch_rpc_into(
+                        "_history",
+                        "history.getAll",
+                        json!({ "includeThumbnails": true }),
+                        cx,
+                    );
                 }
             }
             "clipboard:updated" | "clipboard:settingsChanged" => {
@@ -4458,7 +4474,7 @@ impl SettingsAppView {
     }
 
     /// 惰性获取或创建设置项文本输入框（按 def.id 缓存 + 后端异步回包自动同步，彻底消除首帧空值/默认值冻结）
-    fn ensure_setting_input(
+    pub(super) fn ensure_setting_input(
         &mut self,
         def: &'static SettingDef,
         cur_val: &str,
@@ -4505,10 +4521,41 @@ impl SettingsAppView {
             st
         });
         let sub = cx.subscribe_in(&input, window, move |this, state, ev: &InputEvent, _, cx| {
+            if def.id == "cap-filename-tmpl" && matches!(ev, InputEvent::Change) {
+                let next = state.read(cx).value().to_string();
+                this.cap_tmpl_debounce_seq = this.cap_tmpl_debounce_seq.wrapping_add(1);
+                let seq = this.cap_tmpl_debounce_seq;
+                let commit_val = next.clone();
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(280))
+                        .await;
+                    let _ = weak.update(cx, |view, cx| {
+                        if view.cap_tmpl_debounce_seq != seq {
+                            return;
+                        }
+                        let existing = resolve_setting_display_string(&resolve_domain_value(
+                            &view.domains,
+                            def,
+                        ));
+                        if existing != commit_val {
+                            view.text_input_last_backend
+                                .insert(def.id.to_string(), commit_val.clone());
+                            view.commit_setting(def, json!(commit_val), cx);
+                        }
+                    });
+                })
+                .detach();
+                cx.notify();
+                return;
+            }
             if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 let next = state.read(cx).value().to_string();
                 let existing = resolve_setting_display_string(&resolve_domain_value(&this.domains, def));
                 if next != existing {
+                    if def.id == "cap-filename-tmpl" {
+                        this.cap_tmpl_debounce_seq = this.cap_tmpl_debounce_seq.wrapping_add(1);
+                    }
                     this.text_input_last_backend
                         .insert(def.id.to_string(), next.clone());
                     this.commit_setting(def, json!(next), cx);
@@ -5120,6 +5167,9 @@ impl SettingsAppView {
                             )
                         })
                         .into_any_element()
+                } else if def.id == "cap-filename-tmpl" {
+                    self.render_capture_filename_template_editor(def, &cur_str, pal, window, cx)
+                        .into_any_element()
                 } else {
                     let inp_entity = self.ensure_setting_input(def, &cur_str, window, cx);
                     let lower_fp = def.field_path.to_ascii_lowercase();
@@ -5613,6 +5663,8 @@ impl SettingsAppView {
                                 let dft = default_value(def);
                                 if let Some(inp) = this.text_inputs.get(def.id).cloned() {
                                     let s = dft.as_str().unwrap_or("").to_string();
+                                    this.text_input_last_backend
+                                        .insert(def.id.to_string(), s.clone());
                                     inp.update(cx, |st, cx| st.set_value(s, window, cx));
                                 }
                                 this.commit_setting(def, dft, cx);

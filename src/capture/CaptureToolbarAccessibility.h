@@ -28,6 +28,8 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
                 case MarkupTool::Watermark: return tools3000::core::trWCstrFor(zh, L"水印标注", L"Watermark Annotation");
                 case MarkupTool::Inpaint: return tools3000::core::trWCstrFor(zh, L"修复标注", L"Smart Eraser Annotation");
                 case MarkupTool::Blur: return tools3000::core::trWCstrFor(zh, L"模糊标注", L"Blur Annotation");
+                case MarkupTool::TextReplace: return tools3000::core::trWCstrFor(zh, L"原位改字", L"In-Place Text Edit");
+                case MarkupTool::Eraser: return tools3000::core::trWCstrFor(zh, L"局部橡皮擦", L"Stroke Eraser");
             }
             return tools3000::core::trWCstrFor(zh, L"标注工具", L"Annotation Tool");
         case ToolbarCommand::SelectColor: return tools3000::core::trWCstrFor(zh, L"标注颜色", L"Annotation Color");
@@ -74,6 +76,10 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
             return button.intParam == 0
                 ? (tools3000::core::trWCstrFor(zh, L"像素马赛克模式", L"Pixel Mosaic Mode"))
                 : (tools3000::core::trWCstrFor(zh, L"高斯模糊模式", L"Gaussian Blur Mode"));
+        case ToolbarCommand::ToggleEffectBrushMode:
+            return button.intParam == 1
+                ? (tools3000::core::trWCstrFor(zh, L"自由画笔涂抹", L"Freehand Brush"))
+                : (tools3000::core::trWCstrFor(zh, L"矩形框选", L"Rectangle Box"));
         case ToolbarCommand::SelectTextMarkupMode: {
             switch (static_cast<TextMarkupMode>(button.intParam)) {
                 case TextMarkupMode::Highlight: return tools3000::core::trWCstrFor(zh, L"选中文字荧光笔", L"Text Highlighter");

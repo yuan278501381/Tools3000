@@ -602,6 +602,7 @@ bool PinFloatingBarWindow::isRequestVisuallyEquivalent(const PinFloatingBarShowR
             a.isStaticLabel != b.isStaticLabel ||
             a.hasLeadingDot != b.hasLeadingDot ||
             a.hasCustomAccent != b.hasCustomAccent ||
+            a.isDragTrigger != b.isDragTrigger ||
             std::abs(a.fixedWidthDip - b.fixedWidthDip) > 0.01f) {
             return false;
         }
@@ -622,6 +623,7 @@ void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
     // 幂等快路径：OCR 完成/悬停文字块重绘/动画帧期间若浮条内容与几何零变化，跳过整窗重绘与定时器重置
     if (isRequestVisuallyEquivalent(req)) {
         m_onCommand = req.onCommand;
+        m_onDragStart = req.onDragStart;
         m_onHoverEnter = req.onHoverEnter;
         m_onHoverLeave = req.onHoverLeave;
         m_onOwnershipLost = req.onOwnershipLost;
@@ -647,6 +649,7 @@ void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
     m_preferAbove = req.preferAbove;
     m_items = req.items;
     m_onCommand = req.onCommand;
+    m_onDragStart = req.onDragStart;
     m_onHoverEnter = req.onHoverEnter;
     m_onHoverLeave = req.onHoverLeave;
     m_onOwnershipLost = req.onOwnershipLost;
@@ -654,6 +657,7 @@ void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
     if (ownerOrKindChanged) {
         m_hoveredIndex = -1;
         m_pressedIndex = -1;
+        m_dragStarted = false;
         m_pointerInsideBar = false;
         m_outsideSinceTick = 0;
         m_lastInsideSafeZoneTick = nowTick;
@@ -747,6 +751,7 @@ void PinFloatingBarWindow::hide() noexcept {
     m_pointerInsideBar = false;
     m_hoveredIndex = -1;
     m_pressedIndex = -1;
+    m_dragStarted = false;
     m_outsideSinceTick = 0;
     m_lastInsideSafeZoneTick = 0;
     m_lastOnOwnerOrBarTick = 0;
@@ -756,6 +761,7 @@ void PinFloatingBarWindow::hide() noexcept {
     m_items.clear();
     m_laidOut.clear();
     m_onCommand = nullptr;
+    m_onDragStart = nullptr;
     m_onHoverEnter = nullptr;
     m_onHoverLeave = nullptr;
     m_onOwnershipLost = nullptr;
@@ -1212,6 +1218,30 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
             }
             const float x = static_cast<float>(GET_X_LPARAM(lParam));
             const float y = static_cast<float>(GET_Y_LPARAM(lParam));
+
+            // 拖出文件手柄：按下并拖动超过 4px 阈值即立刻启动原生 OLE DoDragDrop
+            if (self->m_pressedIndex >= 0 && !self->m_dragStarted &&
+                static_cast<size_t>(self->m_pressedIndex) < self->m_laidOut.size() &&
+                self->m_laidOut[static_cast<size_t>(self->m_pressedIndex)].item.isDragTrigger &&
+                (wParam & MK_LBUTTON) != 0) {
+                const float dx = x - static_cast<float>(self->m_pressLocalPt.x);
+                const float dy = y - static_cast<float>(self->m_pressLocalPt.y);
+                const float threshold = (std::max)(4.0f, 4.0f * self->m_dpiScale);
+                if (dx * dx + dy * dy >= threshold * threshold) {
+                    const int cmdId = self->m_laidOut[static_cast<size_t>(self->m_pressedIndex)].item.commandId;
+                    self->m_dragStarted = true;
+                    self->m_pressedIndex = -1;
+                    if (GetCapture() == hwnd) {
+                        ReleaseCapture();
+                    }
+                    auto dragCb = self->m_onDragStart;
+                    if (dragCb) {
+                        dragCb(cmdId);
+                    }
+                    return 0;
+                }
+            }
+
             const int hit = self->hitTestItem(x, y);
             if (hit != self->m_hoveredIndex) {
                 self->m_hoveredIndex = hit;
@@ -1334,6 +1364,8 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
             const float x = static_cast<float>(GET_X_LPARAM(lParam));
             const float y = static_cast<float>(GET_Y_LPARAM(lParam));
             self->m_pressedIndex = self->hitTestItem(x, y);
+            self->m_pressLocalPt = POINT{static_cast<LONG>(x), static_cast<LONG>(y)};
+            self->m_dragStarted = false;
             if (self->m_pressedIndex >= 0) {
                 SetCapture(hwnd);
             }
@@ -1342,10 +1374,11 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
 
         case WM_LBUTTONUP: {
             const int pressed = std::exchange(self->m_pressedIndex, -1);
+            const bool wasDragging = std::exchange(self->m_dragStarted, false);
             if (GetCapture() == hwnd) {
                 ReleaseCapture();
             }
-            if (pressed >= 0 && static_cast<size_t>(pressed) < self->m_laidOut.size()) {
+            if (!wasDragging && pressed >= 0 && static_cast<size_t>(pressed) < self->m_laidOut.size()) {
                 const float x = static_cast<float>(GET_X_LPARAM(lParam));
                 const float y = static_cast<float>(GET_Y_LPARAM(lParam));
                 if (self->hitTestItem(x, y) == pressed) {
@@ -1368,6 +1401,7 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
         case WM_CANCELMODE:
         case WM_CAPTURECHANGED: {
             self->m_pressedIndex = -1;
+            self->m_dragStarted = false;
             return 0;
         }
 

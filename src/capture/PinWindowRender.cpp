@@ -1620,7 +1620,7 @@ void PinWindow::render() {
         m_btnCardSelectTextRect = {};
         if (externalBarReq.kind == PinFloatingBarKind::Hidden &&
             m_isHovering && m_hoverAlpha > 0.05f && !m_isSelectingText && !m_isDragging &&
-            !m_resizeDrag.active() && m_editingTextReplaceIdx < 0) {
+            !m_cropMode && !m_resizeDrag.active() && m_editingTextReplaceIdx < 0) {
             const PinHoverToolbarOptions tbOpts = configuredHoverToolbarOptions();
             const bool translateActive = isShowingTranslation() || isTranslationInFlight();
             const bool isZh = tools3000::core::isUiLanguageChinese();
@@ -1660,7 +1660,7 @@ void PinWindow::render() {
             }
 
             auto pushTb = [&](int cmdId, CaptureIconId iconId, std::wstring tip,
-                              bool active = false, bool danger = false) {
+                              bool active = false, bool danger = false, bool dragTrigger = false) {
                 PinFloatingBarItem it{};
                 it.commandId = cmdId;
                 it.icon = iconId;
@@ -1668,9 +1668,18 @@ void PinWindow::render() {
                 it.hasIcon = true;
                 it.isActive = active;
                 it.isDanger = danger;
+                it.isDragTrigger = dragTrigger;
                 externalBarReq.items.push_back(std::move(it));
             };
 
+            if (isAnimatedGif()) {
+                pushTb(kPinBtnGifPlayPause,
+                       m_gifPlaying ? CaptureIconId::ActionRecordPause : CaptureIconId::ActionRecordStart,
+                       m_gifPlaying
+                           ? tools3000::core::trWCstrFor(isZh, L"暂停动图 (Space)", L"Pause Animation (Space)")
+                           : tools3000::core::trWCstrFor(isZh, L"继续播放 (Space)", L"Resume Animation (Space)"),
+                       !m_gifPlaying);
+            }
             pushTb(kPinBtnFold, CaptureIconId::ActionFold,
                    tools3000::core::trWCstrFor(isZh, L"折叠胶囊 (M)", L"Fold Capsule (M)"));
             pushTb(kPinBtnRotate, CaptureIconId::ActionRotate,
@@ -1681,6 +1690,9 @@ void PinWindow::render() {
                 pushTb(kPinBtnEdit, CaptureIconId::ToolPen,
                        tools3000::core::trWCstrFor(isZh, L"二次标注 (E)", L"Annotate (E)"));
             }
+            pushTb(kPinBtnCrop, CaptureIconId::PropAspectRatio,
+                   tools3000::core::trWCstrFor(isZh, L"局部裁剪 (K)", L"Crop Pin (K)"),
+                   m_cropMode);
             if (tbOpts.showOcr) {
                 std::wstring ocrTip;
                 if (!m_pinnedSourceText.empty()) {
@@ -1720,6 +1732,9 @@ void PinWindow::render() {
                    tools3000::core::trWCstrFor(isZh, L"复制贴图 (Ctrl+C)", L"Copy Pin (Ctrl+C)"));
             pushTb(kPinBtnSave, CaptureIconId::ActionSave,
                    tools3000::core::trWCstrFor(isZh, L"保存图片 (Ctrl+S)", L"Save Image (Ctrl+S)"));
+            pushTb(kPinBtnDragOut, CaptureIconId::ActionOpenLink,
+                   tools3000::core::trWCstrFor(isZh, L"拖出图片文件（拖到微信/文件夹）", L"Drag Out Image File (to Apps/Folders)"),
+                   false, false, /*dragTrigger=*/true);
             pushTb(kPinBtnClose, CaptureIconId::ActionCancel,
                    tools3000::core::trWCstrFor(isZh, L"关闭贴图 (Esc)", L"Close Pin (Esc)"),
                    false, true);
@@ -2113,6 +2128,249 @@ void PinWindow::render() {
                 }
             }
         }
+
+        // ── 局部二次裁剪交互遮罩层（未选区半透明暗化 + 亮白 1.5px 边框 + 实时像素尺寸胶囊） ──
+        if (m_cropMode && size.width >= 20.0f && size.height >= 20.0f) {
+            const float cropScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd)
+                                           : (m_dpiScale > 0.0f ? m_dpiScale : 1.0f);
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            const float cL = std::clamp(static_cast<float>((std::min)(m_cropClientRect.left, m_cropClientRect.right)), 0.0f, size.width);
+            const float cR = std::clamp(static_cast<float>((std::max)(m_cropClientRect.left, m_cropClientRect.right)), 0.0f, size.width);
+            const float cT = std::clamp(static_cast<float>((std::min)(m_cropClientRect.top, m_cropClientRect.bottom)), 0.0f, size.height);
+            const float cB = std::clamp(static_cast<float>((std::max)(m_cropClientRect.top, m_cropClientRect.bottom)), 0.0f, size.height);
+            const bool hasValidSel = (cR - cL >= 4.0f && cB - cT >= 4.0f);
+
+            ComPtr<ID2D1SolidColorBrush> maskBr, whiteBr, cornerBr, dimBorderBr;
+            m_renderTarget->CreateSolidColorBrush(
+                D2D1::ColorF(0.04f, 0.06f, 0.10f, hasValidSel ? 0.56f : 0.30f), maskBr.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f), whiteBr.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.23f, 0.51f, 0.96f, 0.96f), cornerBr.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f), dimBorderBr.GetAddressOf());
+
+            if (hasValidSel && maskBr) {
+                // 4 条未选区遮罩带，选区内部 100% 透亮原图
+                if (cT > 0.0f) m_renderTarget->FillRectangle(D2D1::RectF(0.0f, 0.0f, size.width, cT), maskBr.Get());
+                if (cB < size.height) m_renderTarget->FillRectangle(D2D1::RectF(0.0f, cB, size.width, size.height), maskBr.Get());
+                if (cL > 0.0f) m_renderTarget->FillRectangle(D2D1::RectF(0.0f, cT, cL, cB), maskBr.Get());
+                if (cR < size.width) m_renderTarget->FillRectangle(D2D1::RectF(cR, cT, size.width, cB), maskBr.Get());
+
+                const D2D1_RECT_F selRc = D2D1::RectF(cL, cT, cR, cB);
+                if (dimBorderBr) {
+                    m_renderTarget->DrawRectangle(
+                        D2D1::RectF(cL - 1.0f, cT - 1.0f, cR + 1.0f, cB + 1.0f),
+                        dimBorderBr.Get(), 1.0f * cropScale);
+                }
+                if (whiteBr) {
+                    m_renderTarget->DrawRectangle(selRc, whiteBr.Get(), 1.5f * cropScale);
+                    // 4 角精密 L 形角标
+                    const float tick = (std::min)({10.0f * cropScale, (cR - cL) * 0.35f, (cB - cT) * 0.35f});
+                    const float tw = 2.6f * cropScale;
+                    ID2D1Brush* tkBr = cornerBr ? static_cast<ID2D1Brush*>(cornerBr.Get())
+                                                : static_cast<ID2D1Brush*>(whiteBr.Get());
+                    m_renderTarget->DrawLine(D2D1::Point2F(cL, cT), D2D1::Point2F(cL + tick, cT), tkBr, tw);
+                    m_renderTarget->DrawLine(D2D1::Point2F(cL, cT), D2D1::Point2F(cL, cT + tick), tkBr, tw);
+                    m_renderTarget->DrawLine(D2D1::Point2F(cR, cT), D2D1::Point2F(cR - tick, cT), tkBr, tw);
+                    m_renderTarget->DrawLine(D2D1::Point2F(cR, cT), D2D1::Point2F(cR, cT + tick), tkBr, tw);
+                    m_renderTarget->DrawLine(D2D1::Point2F(cL, cB), D2D1::Point2F(cL + tick, cB), tkBr, tw);
+                    m_renderTarget->DrawLine(D2D1::Point2F(cL, cB), D2D1::Point2F(cL, cB - tick), tkBr, tw);
+                    m_renderTarget->DrawLine(D2D1::Point2F(cR, cB), D2D1::Point2F(cR - tick, cB), tkBr, tw);
+                    m_renderTarget->DrawLine(D2D1::Point2F(cR, cB), D2D1::Point2F(cR, cB - tick), tkBr, tw);
+                }
+
+                // 实时像素尺寸胶囊 (W x H)
+                const cv::Rect imgCrop = clientCropRectToImageRect();
+                if (imgCrop.width > 0 && imgCrop.height > 0 && ensureTextResources(cropScale) && m_uiCenterTextFormat) {
+                    const std::wstring dimTxt = std::format(L"{} \x00D7 {}", imgCrop.width, imgCrop.height);
+                    const float txtW = measureUiTextWidth(dimTxt, cropScale);
+                    const float pillW = std::clamp(txtW + 18.0f * cropScale, 56.0f * cropScale, (std::max)(56.0f * cropScale, size.width - 8.0f));
+                    const float pillH = 22.0f * cropScale;
+                    const float pillX = std::clamp(cL, 4.0f, (std::max)(4.0f, size.width - pillW - 4.0f));
+                    const float preferAboveY = cT - pillH - 6.0f * cropScale;
+                    const float pillY = (preferAboveY >= 4.0f)
+                        ? preferAboveY
+                        : std::clamp(cT + 6.0f * cropScale, 4.0f, (std::max)(4.0f, size.height - pillH - 4.0f));
+                    const D2D1_RECT_F pillRc = D2D1::RectF(pillX, pillY, pillX + pillW, pillY + pillH);
+                    const auto hudPal = FloatingGlassBar::resolveHudPalette();
+                    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), pillRc, pillH * 0.5f, hudPal.isDark);
+                    ComPtr<ID2D1SolidColorBrush> txtBr;
+                    m_renderTarget->CreateSolidColorBrush(hudPal.textPrimary, txtBr.GetAddressOf());
+                    if (txtBr) {
+                        m_renderTarget->DrawTextW(
+                            dimTxt.c_str(), static_cast<UINT32>(dimTxt.size()),
+                            m_uiCenterTextFormat.Get(), pillRc, txtBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                }
+            } else if (maskBr) {
+                m_renderTarget->FillRectangle(D2D1::RectF(0.0f, 0.0f, size.width, size.height), maskBr.Get());
+                if (ensureTextResources(cropScale) && m_uiCenterTextFormat && size.width >= 100.0f) {
+                    const std::wstring hint = tools3000::core::trWCstrFor(
+                        isZh,
+                        L"拖拽框选裁剪区 · Enter 确认 · Esc 取消",
+                        L"Drag to crop · Enter confirm · Esc cancel");
+                    const float txtW = measureUiTextWidth(hint, cropScale);
+                    const float pillW = std::clamp(txtW + 22.0f * cropScale, 80.0f * cropScale, (std::max)(80.0f * cropScale, size.width - 12.0f));
+                    const float pillH = (std::min)(size.height - 8.0f, 26.0f * cropScale);
+                    const float pillX = (size.width - pillW) * 0.5f;
+                    const float pillY = (std::min)(10.0f * cropScale, (std::max)(4.0f, (size.height - pillH) * 0.5f));
+                    const D2D1_RECT_F pillRc = D2D1::RectF(pillX, pillY, pillX + pillW, pillY + pillH);
+                    const auto hudPal = FloatingGlassBar::resolveHudPalette();
+                    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), pillRc, pillH * 0.5f, hudPal.isDark);
+                    ComPtr<ID2D1SolidColorBrush> txtBr;
+                    m_renderTarget->CreateSolidColorBrush(hudPal.textPrimary, txtBr.GetAddressOf());
+                    if (txtBr) {
+                        m_renderTarget->DrawTextW(
+                            hint.c_str(), static_cast<UINT32>(hint.size()),
+                            m_uiCenterTextFormat.Get(), pillRc, txtBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                }
+            }
+        }
+
+        // ── 动图 GIF 播放/暂停左上角 0.8s 微晶状态徽标 ────────────────────────────────
+        if (!m_gifPauseBadgeText.empty() && nowHudTick < m_gifPauseBadgeUntilTick &&
+            size.width >= 60.0f && size.height >= 30.0f) {
+            const float bScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd)
+                                        : (m_dpiScale > 0.0f ? m_dpiScale : 1.0f);
+            if (ensureTextResources(bScale) && m_uiLeadTextFormat) {
+                const auto hudPal = FloatingGlassBar::resolveHudPalette();
+                const float txtW = measureUiTextWidth(m_gifPauseBadgeText, bScale);
+                const float iconSz = 14.0f * bScale;
+                const float pillH = (std::min)(size.height - 8.0f, 26.0f * bScale);
+                const float pillW = std::clamp(
+                    10.0f * bScale + iconSz + 6.0f * bScale + txtW + 10.0f * bScale,
+                    56.0f * bScale, (std::max)(56.0f * bScale, size.width - 12.0f));
+                const D2D1_RECT_F pillRc = D2D1::RectF(
+                    8.0f * bScale, 8.0f * bScale, 8.0f * bScale + pillW, 8.0f * bScale + pillH);
+                FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), pillRc, pillH * 0.5f, hudPal.isDark);
+                ComPtr<ID2D1SolidColorBrush> txtBr;
+                m_renderTarget->CreateSolidColorBrush(hudPal.textPrimary, txtBr.GetAddressOf());
+                if (txtBr) {
+                    const float icTop = (pillRc.top + pillRc.bottom - iconSz) * 0.5f;
+                    const D2D1_RECT_F icRc = D2D1::RectF(
+                        pillRc.left + 8.0f * bScale, icTop,
+                        pillRc.left + 8.0f * bScale + iconSz, icTop + iconSz);
+                    CaptureVectorIcons::renderIcon(
+                        m_renderTarget.Get(), m_d2dFactory.Get(),
+                        m_gifPlaying ? CaptureIconId::ActionRecordStart : CaptureIconId::ActionRecordPause,
+                        icRc, txtBr.Get(), bScale * 0.85f);
+                    const D2D1_RECT_F txtRc = D2D1::RectF(
+                        icRc.right + 5.0f * bScale, pillRc.top, pillRc.right - 6.0f * bScale, pillRc.bottom);
+                    m_renderTarget->DrawTextW(
+                        m_gifPauseBadgeText.c_str(), static_cast<UINT32>(m_gifPauseBadgeText.size()),
+                        m_uiLeadTextFormat.Get(), txtRc, txtBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
+        }
+
+        // ── 贴图内直接取色 1.6s 淡出微晶色块 Toast（顶部居中：14px 实心圆角色块 + 等宽色值 + 已复制徽标） ──
+        if (!m_colorToastText.empty() && nowHudTick < m_colorToastUntilTick &&
+            size.width >= 80.0f && size.height >= 36.0f) {
+            const float tScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd)
+                                        : (m_dpiScale > 0.0f ? m_dpiScale : 1.0f);
+            const uint64_t remainingMs = m_colorToastUntilTick - nowHudTick;
+            const float rawFade = (remainingMs >= 400ULL) ? 1.0f : (static_cast<float>(remainingMs) / 400.0f);
+            const float toastAlpha = std::clamp(rawFade * rawFade * (3.0f - 2.0f * rawFade), 0.0f, 1.0f);
+            if (toastAlpha > 0.02f && ensureTextResources(tScale) && m_dwriteFactory) {
+                const bool isZh = tools3000::core::isUiLanguageChinese();
+                const std::wstring copiedBadge = tools3000::core::trWCstrFor(isZh, L"已复制", L"Color Copied");
+                const wchar_t* monoFont = tools3000::core::resolveInstalledMonoFontFamily(m_dwriteFactory.Get());
+                ComPtr<IDWriteTextFormat> monoFmt;
+                const float monoPx = (std::max)(12.0f, 12.2f * tScale);
+                if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
+                        monoFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                        monoPx, L"en-US", monoFmt.GetAddressOf())) && monoFmt) {
+                    monoFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    monoFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    monoFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                }
+
+                float codeW = measureUiTextWidth(m_colorToastText, tScale);
+                if (monoFmt) {
+                    ComPtr<IDWriteTextLayout> codeLayout;
+                    if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                            m_colorToastText.c_str(), static_cast<UINT32>(m_colorToastText.size()),
+                            monoFmt.Get(), 2000.0f, 64.0f, codeLayout.GetAddressOf())) && codeLayout) {
+                        DWRITE_TEXT_METRICS tm{};
+                        if (SUCCEEDED(codeLayout->GetMetrics(&tm))) {
+                            codeW = std::ceil(tm.widthIncludingTrailingWhitespace);
+                        }
+                    }
+                }
+                const float badgeTxtW = measureUiTextWidth(copiedBadge, tScale);
+                const float swatchSz = 14.0f * tScale;
+                const float padX = 10.0f * tScale;
+                const float gap = 7.0f * tScale;
+                const float badgePadX = 6.0f * tScale;
+                const float badgeW = badgeTxtW + badgePadX * 2.0f;
+                const bool showBadge = (size.width >= padX * 2.0f + swatchSz + gap + codeW + gap + badgeW + 16.0f * tScale);
+
+                const float totalW = padX * 2.0f + swatchSz + gap + codeW + (showBadge ? (gap + badgeW) : 0.0f);
+                const float pillW = (std::min)(totalW, (std::max)(68.0f * tScale, size.width - 12.0f));
+                const float pillH = (std::min)(size.height - 8.0f, 30.0f * tScale);
+                const float pillX = (size.width - pillW) * 0.5f;
+                const float pillY = std::clamp(10.0f * tScale, 4.0f, (std::max)(4.0f, size.height - pillH - 4.0f));
+                const D2D1_RECT_F pillRc = D2D1::RectF(pillX, pillY, pillX + pillW, pillY + pillH);
+
+                // 深色微晶底舱（带平滑淡出透明度）
+                ComPtr<ID2D1SolidColorBrush> bgBr, borderBr, swatchBr, swatchRingBr, codeBr, badgeBgBr, badgeTxtBr;
+                m_renderTarget->CreateSolidColorBrush(
+                    D2D1::ColorF(0.07f, 0.09f, 0.14f, 0.90f * toastAlpha), bgBr.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(
+                    D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f * toastAlpha), borderBr.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(
+                    D2D1::ColorF(m_colorToastSwatch.r, m_colorToastSwatch.g, m_colorToastSwatch.b, toastAlpha),
+                    swatchBr.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(
+                    D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.55f * toastAlpha), swatchRingBr.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(
+                    D2D1::ColorF(0.97f, 0.98f, 1.0f, 0.98f * toastAlpha), codeBr.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(
+                    D2D1::ColorF(0.06f, 0.73f, 0.51f, 0.24f * toastAlpha), badgeBgBr.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(
+                    D2D1::ColorF(0.43f, 0.91f, 0.72f, 0.98f * toastAlpha), badgeTxtBr.GetAddressOf());
+
+                const D2D1_ROUNDED_RECT pillRr = D2D1::RoundedRect(pillRc, pillH * 0.5f, pillH * 0.5f);
+                if (bgBr) m_renderTarget->FillRoundedRectangle(pillRr, bgBr.Get());
+                if (borderBr) m_renderTarget->DrawRoundedRectangle(pillRr, borderBr.Get(), 1.0f * tScale);
+
+                const float swLeft = pillRc.left + padX;
+                const float swTop = (pillRc.top + pillRc.bottom - swatchSz) * 0.5f;
+                const D2D1_ROUNDED_RECT swRr = D2D1::RoundedRect(
+                    D2D1::RectF(swLeft, swTop, swLeft + swatchSz, swTop + swatchSz),
+                    3.5f * tScale, 3.5f * tScale);
+                if (swatchBr) m_renderTarget->FillRoundedRectangle(swRr, swatchBr.Get());
+                if (swatchRingBr) m_renderTarget->DrawRoundedRectangle(swRr, swatchRingBr.Get(), 1.0f * tScale);
+
+                const float codeLeft = swLeft + swatchSz + gap;
+                const float codeRight = showBadge ? (pillRc.right - padX - badgeW - gap) : (pillRc.right - padX);
+                if (codeBr && codeRight > codeLeft + 4.0f) {
+                    IDWriteTextFormat* useFmt = monoFmt ? monoFmt.Get() : m_uiLeadTextFormat.Get();
+                    if (useFmt) {
+                        m_renderTarget->DrawTextW(
+                            m_colorToastText.c_str(), static_cast<UINT32>(m_colorToastText.size()),
+                            useFmt, D2D1::RectF(codeLeft, pillRc.top, codeRight, pillRc.bottom),
+                            codeBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                }
+
+                if (showBadge && m_uiCenterTextFormat) {
+                    const float bH = (std::min)(pillH - 8.0f * tScale, 19.0f * tScale);
+                    const float bTop = (pillRc.top + pillRc.bottom - bH) * 0.5f;
+                    const D2D1_RECT_F badgeRc = D2D1::RectF(
+                        pillRc.right - padX - badgeW, bTop, pillRc.right - padX, bTop + bH);
+                    if (badgeBgBr) {
+                        m_renderTarget->FillRoundedRectangle(
+                            D2D1::RoundedRect(badgeRc, bH * 0.5f, bH * 0.5f), badgeBgBr.Get());
+                    }
+                    if (badgeTxtBr) {
+                        m_renderTarget->DrawTextW(
+                            copiedBadge.c_str(), static_cast<UINT32>(copiedBadge.size()),
+                            m_uiCenterTextFormat.Get(), badgeRc, badgeTxtBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                }
+            }
+        }
     }
 
     const HRESULT hrEnd = m_renderTarget->EndDraw();
@@ -2154,6 +2412,13 @@ void PinWindow::render() {
                     p->showGroupPopupMenu(anchorScreenPt);
                 } else {
                     p->executeInteractiveButton(cmdId, 0, 0, shiftHeld);
+                }
+            }
+        };
+        externalBarReq.onDragStart = [weakSelf](int cmdId) {
+            if (auto p = weakSelf.lock(); p && p->isAlive()) {
+                if (cmdId == kPinBtnDragOut) {
+                    p->startDragOutFile();
                 }
             }
         };
