@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-16] v1.7.0 四大战役终局落地：搜索拖拽与全仓热键护栏、鼠标手势/触发角、截图/标注/贴图/动图、独立多引擎翻译窗与 OCR 工作台 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 战役 1 — 搜索 6 类拖拽 `.occlude()` 死锁根治、全仓三级热键安全护栏与 9 处后端断链打通 (`4df00f9`)**：
+  - *GPUI 拖拽悬停死锁铁律 (`search_overlays.rs`)*：搜索设置浮层外框曾声明 `.occlude()`，把父容器 `on_mouse_move` / `on_mouse_up` 路由全部拦截在浮层内部导致 6 类优先级拖拽完全失效；改为在列表拖拽热区显式绑定 `on_mouse_move` + `on_mouse_up` + `on_mouse_up_out` + 窗级松手兜底，彻底根治拖拽失灵。
+  - *全局热键三级安全护栏 (`HotkeyPolicy.h`, `HotkeyManager.cpp`, `settings_view.rs`, `window_kit`)*：根治用户此前录制误将 `Ctrl+F` 绑到 `WindowKit: Open Quick Switch` 引发全域劫持的痛点——建立「`Block`（单字母/系统核心组合禁绑） / `Warn`（`Ctrl+F/C/V/S/Z/A/W/R/T/X` 等常用办公热键醒目警告，须二次显式确认或改键） / `Allow`」跨 C++/Rust 统一契约；同步打通 9 处全仓前后端断链（含快速全屏/当前窗口直存热键与多模块实时生效）。
+- **2. 战役 2 — 鼠标手势与屏幕触发角专业升维及试画沙盒 (`d24fec9`)**：
+  - *双键摇杆与修饰键临时放行 (`GestureEngine.{h,cpp}`, `MouseHook.{h,cpp}`)*：实现 `RButton+LClick` / `LButton+RClick` 摇杆手势并设定 `<6px` 移动死区，100% 防误伤正常框选与拖拽；修饰键放行（`none/alt/shift/ctrl`）在热路径微秒判定，游戏/设计软件按住修饰键即可零干扰让出右键；
+  - *窗口标题作用域、定时暂停与无剪贴板污染输入 (`ScopeRule`, `WinUtils::typeUnicodeText`, `LuaScriptEngine`)*：`ScopeRule::windowTitle` 纳入 LRU 缓存键（进程 + 标题哈希），支持通配符与正则；新增 `ActionType::SendText = 6` 通过 `KEYEVENTF_UNICODE` 直接键入长文本且 0 污染剪贴板；新增 `.t3kgesture.json` 独立导出/导入、轨迹 HUD 三方位（`bottom/center/cursor` 工作区夹紧）、外观页「手势练习与命中试画沙盒」（`gesture.testRecognize`）及触发角 5 模扩展（内置/快捷键/`run:`/`shell:`/`lua:`）。
+- **3. 战役 3 — 截图、标注、贴图、动图播放与截图历史全套升级 (`e6ece40`)**：
+  - *关键架构与真 Bug 避坑*：① `MarkupEngine::eraseAtPoint` 必须在遍历循环**之前**捕获事前快照（`captureSnapshot()`），切忌在循环中边 `std::move` 前序图元边延迟截快照导致 Undo 吞掉未命中前序图元（已由 `FreehandEffectBrushAndLocalStrokeEraserUndo` 回归锁死）；② `queryCaptureSourceWindowMeta` 下沉为 `ScreenCapture.h` 内联函数，消除 `capture_objects` 到插件的反向依赖 `LNK2019`；③ `PinContextMenuModel` 守住 7±2 认知上限，非裁剪态将「局部裁剪 (`K`)」和「取色 (`C`)」收敛于「旋转翻转与滤镜」二级菜单，仅裁剪态在根菜单置顶「退出局部裁剪」；④ 录屏与演播室调用动图贴图统一走 `PinGifLauncher` 回调接口实现 DIP 解耦。
+  - *核心新能力*：`CaptureFilenameTemplate.h` 占位符模板与重名自增、不抢焦圆形倒计时延时截图（`WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WDA_EXCLUDEFROMCAPTURE`）、顶部尺寸胶囊双击精确 `W×H` 输入、马赛克/模糊/AI 消除矩形与自由涂抹双态 + 局部橡皮擦、`PinRecycleBin`（64MB/10 条 `Shift+F3` 撤销闭贴）、`PinOleDragDrop` 标准 COM `CF_HDROP` 拖出 PNG/GIF、`rgb()/hsl()` 色卡、原生 WIC 多帧 GIF Disposal 合成循环播放（`PinGifDecoder.h`）、截图历史 `sourceApp`/`windowTitle`/`starred`（淘汰豁免）与一键再标注。
+- **4. 战役 4 — 独立原生多引擎翻译窗、Claude/词典/TTS/VLM 与 OCR 工作台 (`975557d`)**：
+  - *零常驻负载与零体积膨胀架构决策*：① 划词译浮标（`SelectionTranslateTrigger`）与三连空格就地翻译（`InPlaceTextReplacer`）默认关闭且采用**按需挂载 `WH_MOUSE_LL`/`WH_KEYBOARD_LL`**，关闭时 0 钩子 0 线程；② 数学公式 LaTeX / 复杂合并表 / 手写 / 竖排识别采用零安装包膨胀的多模态 **VLM Vision OCR**（`VlmVisionOcr.h`），拒绝内嵌数百 MB 离线大模型；③ 语音朗读采用 Windows 原生 SAPI5 懒启 STA 线程（0 额外依赖，退出析构安全清场）；
+  - *全链路新能力*：新增第 7 枚独立 GPUI 窗口 `translator_view.rs`（`Alt+Shift+T`，自由互译、防自触发剪贴板监听、置顶、1~4 引擎 `std::async` 并行对照、原生 Anthropic Claude、6 档 Prompt + 术语表 Glossary、词典卡、TTS 朗读、原子落盘历史与生词本 CSV/Anki 导出）；OCR 工作台支持表格 Markdown/CSV 导出、字符级划词、二次框选 ROI 重识、去空行/正则净化、拖放识字与 20 条历史；原位译图新增一步复制/保存译图、按住 `Space` 透视原图与双击单块 0ms 局部重绘（`rerenderSingleTranslatedBlock`）；Picasa 看图器接入 `--ocr-image` CLI 单实例转发直达 OCR 工作台（16 语种 + 192 DPI 视觉验收）。
+
 ### [2026-12-16] 搜索双端 15 处事实源冲突根治、全站单选/折叠/标签原语升维与 7 大设置页世界级高定重构 (`fix/light-acrylic-and-capture-history-policy`)
 - **1. 文件搜索设置中心 vs `Alt+Space` 搜索窗口 15 处双端冲突与事实源分裂全量根治 (`SearchPlugin.cpp`, `SearchQueryConfigUtils.h`, `InstalledAppIndex.{h,cpp}`, `src/service/{main.cpp,MftParser.h,MftParserQuery.cpp,ViewportSession.h}`, `schema.rs`, `search_{view,overlays,web_rank}.rs`, `settings_pages_control.rs`, `tests/unit/test_search.inc`)**：
   - *P0 级根治*：① `SearchPlugin.cpp::saveSettings` 只要 `patch` 非空落盘即无条件全量广播 `search:settingsChanged`（终结此前仅改 `previewShortcut` 才推送的断链）；② 修复 `excludeGitAndModules` 与 `pinnedSearches` 写顶层被后端静默丢弃导致重启丢失（后端兼容双写、前端规范写 `uiPreferences.*`）；③ 修复 `search_overlays.rs` 解析 `search.browseExcludeDirectory` 漏判裸字符串导致选择目录恒失效（`parse_browsed_folder_path` 优先 `as_str()`）；④ 新增 `reconcileSearchResultTypeSettings` 双向原子同步 `includeBookmarks` / `enableAppsAndCommands` / `webSearch` 与 `disabledResultTypes`，彻底消除单向死锁与同窗脑裂；⑤ `openViewport` 主路径全链路打通 `excludeFolders` / `excludeFiles` / `maxResults`（`MftParserQuery` + `ViewportSession` 精确过滤与封顶，并纳入查询缓存键）。
