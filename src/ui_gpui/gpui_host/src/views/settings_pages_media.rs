@@ -456,48 +456,79 @@ const INDEX_TRANSLATE_MODELS: &[(&str, &str, &str)] = &[
     ("Index-Translate-35B-A3B", "旗舰 35B-A3B", "长句语境与技术术语更精准"),
 ];
 
-/// BYOK 5 大一键预设
+/// BYOK 6 大一键预设（含原生 Anthropic Claude）
 #[derive(Clone, Copy)]
 struct TranslateByokPreset {
     id: &'static str,
-    label: &'static str,
-    kind: &'static str, // "openai" | "deepl"
+    label_zh: &'static str,
+    label_en: &'static str,
+    kind: &'static str, // "openai" | "deepl" | "claude"
     base_url: &'static str,
     model: &'static str,
 }
 
+const DEFAULT_CLAUDE_BASE_URL: &str = "https://api.anthropic.com/v1";
+const DEFAULT_CLAUDE_MODEL: &str = "claude-3-5-haiku-latest";
+
+const CLAUDE_MODEL_PRESETS: &[(&str, &str, &str)] = &[
+    ("claude-3-5-haiku-latest", "Claude 3.5 Haiku（极速）", "Claude 3.5 Haiku (Fast)"),
+    ("claude-sonnet-4-20250514", "Claude Sonnet 4（旗舰）", "Claude Sonnet 4 (Flagship)"),
+];
+
+const TRANSLATE_PROMPT_PRESETS: &[(&str, &str, &str)] = &[
+    ("accurate", "精准忠实", "Accurate"),
+    ("academic", "学术论文", "Academic"),
+    ("natural", "自然口语", "Natural"),
+    ("code", "代码技术", "Code & Tech"),
+    ("polish", "润色改写", "Polish"),
+    ("custom", "自定义", "Custom"),
+];
+
 const TRANSLATE_BYOK_PRESETS: &[TranslateByokPreset] = &[
     TranslateByokPreset {
         id: "openai",
-        label: "OpenAI",
+        label_zh: "OpenAI",
+        label_en: "OpenAI",
         kind: "openai",
         base_url: "https://api.openai.com/v1",
         model: "gpt-4o-mini",
     },
     TranslateByokPreset {
+        id: "claude",
+        label_zh: "Claude",
+        label_en: "Claude",
+        kind: "claude",
+        base_url: DEFAULT_CLAUDE_BASE_URL,
+        model: DEFAULT_CLAUDE_MODEL,
+    },
+    TranslateByokPreset {
         id: "deepseek",
-        label: "DeepSeek",
+        label_zh: "DeepSeek",
+        label_en: "DeepSeek",
         kind: "openai",
         base_url: "https://api.deepseek.com/v1",
         model: "deepseek-chat",
     },
     TranslateByokPreset {
         id: "gemini",
-        label: "Gemini",
+        label_zh: "Gemini",
+        label_en: "Gemini",
         kind: "openai",
         base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
         model: "gemini-2.5-flash",
     },
     TranslateByokPreset {
         id: "deepl",
-        label: "DeepL",
+        label_zh: "DeepL",
+        label_en: "DeepL",
         kind: "deepl",
         base_url: "",
         model: "",
     },
     TranslateByokPreset {
         id: "ollama",
-        label: "Ollama 本地",
+        label_zh: "Ollama 本地",
+        label_en: "Ollama Local",
         kind: "openai",
         base_url: "http://127.0.0.1:11434/v1",
         model: "qwen2.5:7b",
@@ -1091,8 +1122,13 @@ fn friendly_translate_provider_label(raw: &str) -> String {
         "free_auto" | "free" => i18n::tr_zh_str("当前通道：免费聚合（自动兜底）"),
         "edge" | "free_edge" | "microsoft_edge" => i18n::tr_zh_str("当前通道：Microsoft Edge 免费源"),
         "google" | "free_google" => i18n::tr_zh_str("当前通道：Google 免费源"),
-        "openai" => i18n::tr_zh_str("当前通道：OpenAI 兼容接口"),
+        "openai" | "openai_compatible" => i18n::tr_zh_str("当前通道：OpenAI 兼容接口"),
         "deepl" => i18n::tr_zh_str("当前通道：DeepL 专业接口"),
+        "claude" | "anthropic" => i18n::t_or_str(
+            "",
+            "当前通道：Anthropic Claude 原生接口",
+            "Channel: Native Anthropic Claude",
+        ),
         "index_translate" | "bilibili" => i18n::tr_zh_str("当前通道：免费 AI 翻译 (Index-Translate)"),
         _ => i18n::tr_zh_fmt_str("当前通道：{{v1}}", &[("v1", &format!("{}", raw.trim()))]),
     }
@@ -6679,6 +6715,20 @@ impl SettingsAppView {
         };
 
         let safe_cpu_banner = self.render_ocr_safe_cpu_banner("rec", &ms, pal, cx);
+        let vlm_enabled = self
+            .domains
+            .get("translate")
+            .and_then(|v| v.get("vlmOcrEnabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let vlm_model = self
+            .domains
+            .get("translate")
+            .and_then(|v| v.get("vlmOcrModel"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
 
         v_flex()
             .w_full()
@@ -6740,7 +6790,19 @@ impl SettingsAppView {
                                                         },
                                                         if available { i18n::tr_zh_str("引擎就绪") } else { i18n::tr_zh_str("引擎不可用") },
                                                         pal,
-                                                    )),
+                                                    ))
+                                                    .when(vlm_enabled, |r| {
+                                                        let lbl = if vlm_model.is_empty() {
+                                                            i18n::t_or_str(
+                                                                "",
+                                                                "VLM 多模态识图已启用",
+                                                                "VLM Vision OCR Active",
+                                                            )
+                                                        } else {
+                                                            format!("VLM · {vlm_model}")
+                                                        };
+                                                        r.child(status_pill(pal.accent, lbl, pal))
+                                                    }),
                                             )
                                             .child(
                                                 div()
@@ -6908,6 +6970,52 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let backend_claude_url = tr
+            .and_then(|v| v.get("claudeBaseUrl"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(DEFAULT_CLAUDE_BASE_URL)
+            .to_string();
+        let backend_claude_model = tr
+            .and_then(|v| v.get("claudeModel"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(DEFAULT_CLAUDE_MODEL)
+            .to_string();
+        let has_claude_key = tr
+            .and_then(|v| v.get("hasClaudeKey").or_else(|| v.get("hasClaudeApiKey")))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let claude_masked = tr
+            .and_then(|v| v.get("claudeApiKeyMasked"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let active_prompt_preset = tr
+            .and_then(|v| v.get("promptPreset"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("accurate")
+            .to_string();
+        let backend_custom_prompt = tr
+            .and_then(|v| v.get("customSystemPrompt"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let backend_glossary = tr
+            .and_then(|v| v.get("glossaryText"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let open_win_hotkey = self
+            .domains
+            .get("hotkeys")
+            .and_then(|h| h.get("Open Translator"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Alt+Shift+T")
+            .to_string();
         let target_lang = tr
             .and_then(|v| v.get("targetLang"))
             .and_then(Value::as_str)
@@ -6923,7 +7031,7 @@ impl SettingsAppView {
             .and_then(Value::as_i64)
             .unwrap_or(15);
 
-        // 惰性创建并自动与后端首次同步 BYOK 输入框
+        // 惰性创建并自动与后端首次同步 BYOK（含 Claude）及风格/术语表输入框
         let url_inp =
             self.get_or_create_input("tr-openai-url", "https://api.openai.com/v1", window, cx);
         let model_inp = self.get_or_create_input("tr-openai-model", "gpt-4o-mini", window, cx);
@@ -6945,12 +7053,59 @@ impl SettingsAppView {
             i18n::tr_zh_str("输入 DeepL Auth Key（例如 xxxx:fx）")
         };
         let deepl_key_inp = self.get_or_create_secret_input("tr-deepl-key", &deepl_key_ph, window, cx);
+        let claude_url_inp = self.get_or_create_input(
+            "tr-claude-url-wb",
+            DEFAULT_CLAUDE_BASE_URL,
+            window,
+            cx,
+        );
+        let claude_model_inp = self.get_or_create_input(
+            "tr-claude-model-wb",
+            DEFAULT_CLAUDE_MODEL,
+            window,
+            cx,
+        );
+        let claude_key_ph = if has_claude_key {
+            i18n::t_or_str(
+                "",
+                "留空保持已保存 Claude Key 不变，或粘贴新 Key 覆盖",
+                "Leave blank to keep saved Claude key, or paste a new key",
+            )
+        } else {
+            i18n::t_or_str(
+                "",
+                "输入 Anthropic API Key（例如 sk-ant-...）",
+                "Enter Anthropic API Key (e.g. sk-ant-...)",
+            )
+        };
+        let claude_key_inp =
+            self.get_or_create_secret_input("tr-claude-key-wb", &claude_key_ph, window, cx);
+        let custom_prompt_area = self.get_or_create_textarea_bilingual(
+            "tr-custom-prompt-area",
+            "例如：你是一名资深技术翻译专家，请保留代码块与专有名词原文，输出地道简洁的中文译文...",
+            "e.g. You are a senior technical translator. Preserve code tokens and translate naturally...",
+            3,
+            7,
+            window,
+            cx,
+        );
+        let glossary_area = self.get_or_create_textarea_bilingual(
+            "tr-glossary-area",
+            "每行一条术语映射（原词 = 译词），例如：\nWorkspace = 工作区\nSnapZones = 磁吸分屏",
+            "One mapping per line (Source = Target), e.g.:\nWorkspace = 工作区\nSnapZones = 磁吸分屏",
+            3,
+            8,
+            window,
+            cx,
+        );
 
         // 当后端值首次返回或变化时同步未编辑草稿
         let sync_pairs: &[(&str, &gpui_kit::Entity<InputState>, &str)] = &[
             ("tr-openai-url", &url_inp, &backend_base_url),
             ("tr-openai-model", &model_inp, &backend_model),
             ("tr-deepl-ep", &deepl_ep_inp, &backend_deepl_ep),
+            ("tr-claude-url-wb", &claude_url_inp, &backend_claude_url),
+            ("tr-claude-model-wb", &claude_model_inp, &backend_claude_model),
         ];
         for (k, ent, bval) in sync_pairs {
             let prev = self
@@ -6968,12 +7123,33 @@ impl SettingsAppView {
                     .insert((*k).to_string(), (*bval).to_string());
             }
         }
+        for (k, area, bval) in [
+            ("tr-custom-prompt-area", &custom_prompt_area, backend_custom_prompt.as_str()),
+            ("tr-glossary-area", &glossary_area, backend_glossary.as_str()),
+        ] {
+            let prev = self
+                .text_input_last_backend
+                .get(k)
+                .map(String::as_str)
+                .unwrap_or("");
+            if prev != bval {
+                let ui_now = area.read(cx).value().to_string();
+                if ui_now == prev || ui_now.is_empty() {
+                    let nv = bval.to_string();
+                    area.update(cx, |s, cx| s.set_value(nv, window, cx));
+                }
+                self.text_input_last_backend
+                    .insert(k.to_string(), bval.to_string());
+            }
+        }
 
         let derived_mode = if raw_provider.eq_ignore_ascii_case("free_auto")
+            || raw_provider.eq_ignore_ascii_case("auto_free")
             || raw_provider.eq_ignore_ascii_case("free")
         {
             "free_dual"
-        } else if raw_provider.eq_ignore_ascii_case("openai")
+        } else if (raw_provider.eq_ignore_ascii_case("openai")
+            || raw_provider.eq_ignore_ascii_case("openai_compatible"))
             && is_bilibili_index_url(&backend_base_url)
         {
             "free_ai"
@@ -6991,10 +7167,12 @@ impl SettingsAppView {
         let custom_sub = self
             .ui_strings
             .get("tr_custom_sub")
-            .filter(|s| matches!(s.as_str(), "openai" | "deepl"))
+            .filter(|s| matches!(s.as_str(), "openai" | "deepl" | "claude"))
             .map(String::as_str)
             .unwrap_or(if raw_provider.eq_ignore_ascii_case("deepl") {
                 "deepl"
+            } else if raw_provider.eq_ignore_ascii_case("claude") {
+                "claude"
             } else {
                 "openai"
             })
@@ -7010,6 +7188,12 @@ impl SettingsAppView {
             i18n::tr_zh_str("公网免费 AI 翻译 (免 Key)")
         } else if ui_mode == "free_dual" {
             i18n::tr_zh_str("免配置双源通道")
+        } else if custom_sub == "claude" {
+            i18n::t_or_str(
+                "",
+                "Anthropic Claude 原生通道 (DPAPI 加密)",
+                "Anthropic Claude Native (DPAPI)",
+            )
         } else {
             i18n::tr_zh_str("自有 API (DPAPI 本地加密)")
         };
@@ -7024,35 +7208,130 @@ impl SettingsAppView {
         let key_for_save = key_inp.clone();
         let dep_for_save = deepl_ep_inp.clone();
         let dkey_for_save = deepl_key_inp.clone();
+        let claude_url_for_save = claude_url_inp.clone();
+        let claude_model_for_save = claude_model_inp.clone();
+        let claude_key_for_save = claude_key_inp.clone();
 
         let url_for_test = url_inp.clone();
         let model_for_test = model_inp.clone();
         let key_for_test = key_inp.clone();
         let dep_for_test = deepl_ep_inp.clone();
         let dkey_for_test = deepl_key_inp.clone();
+        let claude_url_for_test = claude_url_inp.clone();
+        let claude_model_for_test = claude_model_inp.clone();
+        let claude_key_for_test = claude_key_inp.clone();
         let ui_mode_for_test = ui_mode.clone();
         let custom_sub_for_test = custom_sub.clone();
         let custom_sub_for_save = custom_sub.clone();
+        let glossary_line_count = glossary_area
+            .read(cx)
+            .value()
+            .lines()
+            .filter(|line| line.contains('=') && !line.trim().starts_with('#'))
+            .count();
 
         v_flex()
             .gap(px(12.0))
-            // 统一作用域微横幅
+            // 顶部高定快捷卡片：直开独立翻译工作台 + 实时快捷键键帽
             .child(
-                h_dir()
-                    .px(px(12.0))
-                    .py(px(9.0))
-                    .rounded(px(R_CARD))
-                    .bg(pal.surface_elevated)
-                    .border_1()
-                    .border_color(pal.border_hairline)
-                    .gap(px(8.0))
-                    .items_center()
-                    .child(lucide_svg("info", 14.0).text_color(pal.accent_text))
+                gradient_hero_card(pal)
+                    .p(px(14.0))
                     .child(
-                        div()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
-                            .text_color(pal.text_secondary)
-                            .child(i18n::tr_zh_str("下方翻译通道与互译语种同时作用于「全局划词翻译」、「无弹窗原位替换」与「截屏原位译图」。")),
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(12.0))
+                            .child(
+                                h_dir()
+                                    .flex_1()
+                                    .min_w(px(240.0))
+                                    .gap(px(10.0))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .size(px(36.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(10.0))
+                                            .bg(pal.accent_soft)
+                                            .border_1()
+                                            .border_color(pal.accent_border)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                lucide_svg("globe", 18.0)
+                                                    .text_color(pal.accent_text),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_start_dir()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child(i18n::t_or(
+                                                        "",
+                                                        "独立多引擎对照翻译工作台",
+                                                        "Standalone Multi-Engine Translator",
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(i18n::tr_zh_str("下方翻译通道与互译语种同时作用于「全局划词翻译」、「无弹窗原位替换」与「截屏原位译图」。")),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                h_dir()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(kbd_combo_compact(&open_win_hotkey, pal))
+                                    .child(
+                                        std_button(
+                                            "tr-open-standalone-win",
+                                            i18n::t_or(
+                                                "",
+                                                "打开独立翻译窗口",
+                                                "Open Translator Window",
+                                            ),
+                                            BTN_H_STANDARD,
+                                        )
+                                        .primary()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("external-link"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if is_ipc_connected() {
+                                                this.invoke_host_action(
+                                                    "translate.openWindow",
+                                                    json!({}),
+                                                    i18n::t_or_str(
+                                                        "",
+                                                        "已打开独立翻译窗口",
+                                                        "Opened standalone translator window",
+                                                    ),
+                                                    cx,
+                                                );
+                                            } else {
+                                                push_host_command(HostUiCommand::ShowTranslator {
+                                                    initial_text: None,
+                                                    auto_translate: false,
+                                                });
+                                            }
+                                        })),
+                                    ),
+                            ),
                     ),
             )
             // 核心 3 场景通道工作台卡
@@ -7113,7 +7392,11 @@ impl SettingsAppView {
                                         "custom",
                                         "lock",
                                         i18n::tr_zh_str("自有 API / 本地模型"),
-                                        i18n::tr_zh_str("接入 OpenAI / DeepSeek / Gemini / DeepL 或本地 Ollama"),
+                                        i18n::t_or_str(
+                                            "",
+                                            "接入 OpenAI / Claude / DeepSeek / Gemini / DeepL 或本地 Ollama",
+                                            "Connect OpenAI / Claude / DeepSeek / Gemini / DeepL or local Ollama",
+                                        ),
                                     ),
                                 ]
                                 .into_iter()
@@ -7223,6 +7506,13 @@ impl SettingsAppView {
                                                         this.ui_strings.insert(
                                                             "tr_custom_sub".into(),
                                                             "deepl".into(),
+                                                        );
+                                                    } else if cur_raw_prov
+                                                        .eq_ignore_ascii_case("claude")
+                                                    {
+                                                        this.ui_strings.insert(
+                                                            "tr_custom_sub".into(),
+                                                            "claude".into(),
                                                         );
                                                     } else {
                                                         this.ui_strings.insert(
@@ -7558,6 +7848,8 @@ impl SettingsAppView {
                                         .children(TRANSLATE_BYOK_PRESETS.iter().map(|pre| {
                                             let active = if pre.kind == "deepl" {
                                                 custom_sub == "deepl"
+                                            } else if pre.kind == "claude" {
+                                                custom_sub == "claude"
                                             } else {
                                                 custom_sub == "openai"
                                                     && cur_url_draft
@@ -7566,9 +7858,11 @@ impl SettingsAppView {
                                             let p = *pre;
                                             let u_p = url_inp.clone();
                                             let m_p = model_inp.clone();
+                                            let cu_p = claude_url_inp.clone();
+                                            let cm_p = claude_model_inp.clone();
                                             selectable_chip(
                                                 SharedString::from(format!("tr-byok-{}", p.id)),
-                                                i18n::tr_zh_str(p.label),
+                                                i18n::t_or_str("", p.label_zh, p.label_en),
                                                 active,
                                                 pal,
                                             )
@@ -7594,6 +7888,47 @@ impl SettingsAppView {
                                                         "translate.updateSettings",
                                                         json!({ "provider": "deepl" }),
                                                         i18n::tr_zh_str("已切换至 DeepL 专业翻译通道"),
+                                                        "ocr",
+                                                        cx,
+                                                    );
+                                                } else if p.kind == "claude" {
+                                                    let cur_cu = cu_p.read(cx).value().trim().to_string();
+                                                    let eff_cu = if cur_cu.is_empty() {
+                                                        p.base_url.to_string()
+                                                    } else {
+                                                        cur_cu
+                                                    };
+                                                    let cur_cm = cm_p.read(cx).value().trim().to_string();
+                                                    let eff_cm = if cur_cm.is_empty() {
+                                                        p.model.to_string()
+                                                    } else {
+                                                        cur_cm
+                                                    };
+                                                    cu_p.update(cx, |s, cx| {
+                                                        s.set_value(eff_cu.clone(), window, cx)
+                                                    });
+                                                    cm_p.update(cx, |s, cx| {
+                                                        s.set_value(eff_cm.clone(), window, cx)
+                                                    });
+                                                    let dom = this
+                                                        .domains
+                                                        .entry("translate".to_string())
+                                                        .or_insert_with(|| json!({}));
+                                                    write_dotted_value(dom, "provider", json!("claude"));
+                                                    write_dotted_value(dom, "claudeBaseUrl", json!(eff_cu));
+                                                    write_dotted_value(dom, "claudeModel", json!(eff_cm));
+                                                    this.invoke_host_action_and_refresh(
+                                                        "translate.updateSettings",
+                                                        json!({
+                                                            "provider": "claude",
+                                                            "claudeBaseUrl": eff_cu,
+                                                            "claudeModel": eff_cm,
+                                                        }),
+                                                        i18n::t_or_str(
+                                                            "",
+                                                            "已切换至 Anthropic Claude 原生通道",
+                                                            "Switched to native Anthropic Claude provider",
+                                                        ),
                                                         "ocr",
                                                         cx,
                                                     );
@@ -7632,7 +7967,7 @@ impl SettingsAppView {
                                                         }),
                                                         i18n::tr_zh_fmt_str(
                                                             "已应用 {{name}} 预设参数",
-                                                            &[("name", &i18n::tr_zh_str(p.label))],
+                                                            &[("name", &i18n::t_or_str("", p.label_zh, p.label_en))],
                                                         ),
                                                         "ocr",
                                                         cx,
@@ -7641,8 +7976,214 @@ impl SettingsAppView {
                                             }))
                                         })),
                                 )
-                                // OpenAI 兼容 / DeepL 具体表单
-                                .child(if custom_sub == "openai" {
+                                // OpenAI 兼容 / Claude 原生 / DeepL 具体表单
+                                .child(if custom_sub == "claude" {
+                                    let cur_claude_model_draft =
+                                        claude_model_inp.read(cx).value().trim().to_string();
+                                    let cm_preset_inp = claude_model_inp.clone();
+                                    v_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap(px(9.0))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .flex()
+                                                .when(is_narrow, |d| d.flex_col())
+                                                .when(!is_narrow, |d| d.flex_row_dir())
+                                                .gap(px(10.0))
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(4.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_secondary)
+                                                                .child(i18n::t_or(
+                                                                    "",
+                                                                    "Claude 接口地址 (Base URL)",
+                                                                    "Claude API Base URL",
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .child(Input::new(&claude_url_inp).cleanable(true)),
+                                                        ),
+                                                )
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(4.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_secondary)
+                                                                .child(i18n::t_or(
+                                                                    "",
+                                                                    "Claude 模型名称",
+                                                                    "Claude Model",
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .child(Input::new(&claude_model_inp).cleanable(true)),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            h_dir()
+                                                .gap(px(6.0))
+                                                .flex_wrap()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_muted)
+                                                        .child(i18n::t_or(
+                                                            "",
+                                                            "推荐模型：",
+                                                            "Presets:",
+                                                        )),
+                                                )
+                                                .children(CLAUDE_MODEL_PRESETS.iter().map(|&(mid, lzh, len)| {
+                                                    let active = cur_claude_model_draft
+                                                        .eq_ignore_ascii_case(mid);
+                                                    let m_inp_c = cm_preset_inp.clone();
+                                                    selectable_chip(
+                                                        SharedString::from(format!("tr-claude-m-{mid}")),
+                                                        i18n::t_or_str("", lzh, len),
+                                                        active,
+                                                        pal,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        m_inp_c.update(cx, |s, cx| s.set_value(mid, window, cx));
+                                                        let dom = this
+                                                            .domains
+                                                            .entry("translate".to_string())
+                                                            .or_insert_with(|| json!({}));
+                                                        write_dotted_value(dom, "claudeModel", json!(mid));
+                                                        this.invoke_host_action_and_refresh(
+                                                            "translate.updateSettings",
+                                                            json!({ "provider": "claude", "claudeModel": mid }),
+                                                            i18n::t_or_str(
+                                                                "",
+                                                                "已切换 Claude 模型预设",
+                                                                "Updated Claude model preset",
+                                                            ),
+                                                            "ocr",
+                                                            cx,
+                                                        );
+                                                    }))
+                                                })),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap(px(4.0))
+                                                .child(
+                                                    h_dir()
+                                                        .gap(px(7.0))
+                                                        .items_center()
+                                                        .flex_wrap()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_secondary)
+                                                                .child(i18n::t_or(
+                                                                    "",
+                                                                    "Claude API Key（本机 DPAPI 加密存储）",
+                                                                    "Claude API Key (DPAPI Encrypted)",
+                                                                )),
+                                                        )
+                                                        .when(has_claude_key, |r| {
+                                                            r.child(
+                                                                h_dir()
+                                                                    .gap(px(4.0))
+                                                                    .items_center()
+                                                                    .child(
+                                                                        lucide_svg("shield", 12.5)
+                                                                            .text_color(pal.success),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                            .text_color(pal.success)
+                                                                            .child(i18n::tr_zh_str("已安全存储")),
+                                                                    )
+                                                                    .when(
+                                                                        !claude_masked.is_empty(),
+                                                                        |rr| {
+                                                                            rr.child(inline_code_pill(
+                                                                                claude_masked.clone(),
+                                                                                pal,
+                                                                            ))
+                                                                        },
+                                                                    ),
+                                                            )
+                                                        }),
+                                                )
+                                                .child(
+                                                    h_dir()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .gap(px(8.0))
+                                                        .items_center()
+                                                        .child(
+                                                            div().flex_1().min_w_0().child(
+                                                                Input::new(&claude_key_inp)
+                                                                    .mask_toggle()
+                                                                    .cleanable(true),
+                                                            ),
+                                                        )
+                                                        .when(has_claude_key, |r| {
+                                                            let ck_clr = claude_key_inp.clone();
+                                                            r.child(
+                                                                std_button(
+                                                                    "tr-clr-claude-key",
+                                                                    i18n::tr_zh_str("清除密钥"),
+                                                                    BTN_H_STANDARD,
+                                                                )
+                                                                .outline()
+                                                                .flex_shrink_0()
+                                                                .icon(t3k_btn_icon("trash-2"))
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        ck_clr.update(cx, |s, cx| {
+                                                                            s.set_value("", window, cx)
+                                                                        });
+                                                                        this.invoke_host_action_and_refresh(
+                                                                            "translate.updateSettings",
+                                                                            json!({ "clearClaudeApiKey": true }),
+                                                                            i18n::t_or_str(
+                                                                                "",
+                                                                                "已清除已保存的 Claude API Key",
+                                                                                "Cleared saved Claude API key",
+                                                                            ),
+                                                                            "ocr",
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                            )
+                                                        }),
+                                                ),
+                                        )
+                                        .into_any_element()
+                                } else if custom_sub == "openai" {
                                     v_flex()
                                         .w_full()
                                         .min_w_0()
@@ -7927,7 +8468,45 @@ impl SettingsAppView {
                                             .primary()
                                             .icon(t3k_btn_icon("check"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                let payload = if custom_sub_for_save == "openai" {
+                                                let payload = if custom_sub_for_save == "claude" {
+                                                    let u = claude_url_for_save
+                                                        .read(cx)
+                                                        .value()
+                                                        .trim()
+                                                        .to_string();
+                                                    let m = claude_model_for_save
+                                                        .read(cx)
+                                                        .value()
+                                                        .trim()
+                                                        .to_string();
+                                                    let k = claude_key_for_save
+                                                        .read(cx)
+                                                        .value()
+                                                        .trim()
+                                                        .to_string();
+                                                    let mut obj = serde_json::Map::new();
+                                                    obj.insert("provider".into(), json!("claude"));
+                                                    obj.insert(
+                                                        "claudeBaseUrl".into(),
+                                                        json!(if u.is_empty() {
+                                                            DEFAULT_CLAUDE_BASE_URL.to_string()
+                                                        } else {
+                                                            u
+                                                        }),
+                                                    );
+                                                    obj.insert(
+                                                        "claudeModel".into(),
+                                                        json!(if m.is_empty() {
+                                                            DEFAULT_CLAUDE_MODEL.to_string()
+                                                        } else {
+                                                            m
+                                                        }),
+                                                    );
+                                                    if !k.is_empty() {
+                                                        obj.insert("claudeApiKey".into(), json!(k));
+                                                    }
+                                                    Value::Object(obj)
+                                                } else if custom_sub_for_save == "openai" {
                                                     let u = url_for_save
                                                         .read(cx)
                                                         .value()
@@ -7972,6 +8551,7 @@ impl SettingsAppView {
                                                 };
                                                 let k_clear = key_for_save.clone();
                                                 let dk_clear = dkey_for_save.clone();
+                                                let ck_clear = claude_key_for_save.clone();
                                                 this.call_rpc_media_cb(
                                                     "translate.updateSettings",
                                                     payload,
@@ -8000,6 +8580,9 @@ impl SettingsAppView {
                                                             s.set_value("", window, cx)
                                                         });
                                                         dk_clear.update(cx, |s, cx| {
+                                                            s.set_value("", window, cx)
+                                                        });
+                                                        ck_clear.update(cx, |s, cx| {
                                                             s.set_value("", window, cx)
                                                         });
                                                         view.toast_text = Some((
@@ -8058,6 +8641,41 @@ impl SettingsAppView {
                                                     key_for_test.read(cx).value().trim().to_string();
                                                 if ui_mode_for_test == "custom" && !k.is_empty() {
                                                     cand.insert("openaiApiKey".into(), json!(k));
+                                                }
+                                            } else if eff_provider == "claude" {
+                                                let u = claude_url_for_test
+                                                    .read(cx)
+                                                    .value()
+                                                    .trim()
+                                                    .to_string();
+                                                let m = claude_model_for_test
+                                                    .read(cx)
+                                                    .value()
+                                                    .trim()
+                                                    .to_string();
+                                                cand.insert(
+                                                    "claudeBaseUrl".into(),
+                                                    json!(if u.is_empty() {
+                                                        DEFAULT_CLAUDE_BASE_URL.to_string()
+                                                    } else {
+                                                        u
+                                                    }),
+                                                );
+                                                cand.insert(
+                                                    "claudeModel".into(),
+                                                    json!(if m.is_empty() {
+                                                        DEFAULT_CLAUDE_MODEL.to_string()
+                                                    } else {
+                                                        m
+                                                    }),
+                                                );
+                                                let k = claude_key_for_test
+                                                    .read(cx)
+                                                    .value()
+                                                    .trim()
+                                                    .to_string();
+                                                if !k.is_empty() {
+                                                    cand.insert("claudeApiKey".into(), json!(k));
                                                 }
                                             } else if eff_provider == "deepl" {
                                                 let ep = dep_for_test
@@ -8198,6 +8816,248 @@ impl SettingsAppView {
                             }),
                     ),
             )
+            // AI 翻译风格预设与专业术语表高定卡片
+            .child({
+                let prompt_area_save = custom_prompt_area.clone();
+                let glossary_area_save = glossary_area.clone();
+                let is_custom_prompt = active_prompt_preset.eq_ignore_ascii_case("custom");
+                elevated_card(pal)
+                    .p(px(16.0))
+                    .gap(px(12.0))
+                    .child(
+                        h_dir()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(
+                                h_dir()
+                                    .gap(px(7.0))
+                                    .items_center()
+                                    .child(lucide_svg("sparkles", 15.0).text_color(pal.accent_text))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(i18n::t_or(
+                                                "",
+                                                "AI 翻译风格与专业术语表",
+                                                "AI Translation Style & Custom Glossary",
+                                            )),
+                                    ),
+                            )
+                            .when(glossary_line_count > 0, |r| {
+                                let badge = if i18n::locale_code() == "zh" {
+                                    format!("已配置 {glossary_line_count} 条术语")
+                                } else {
+                                    format!("{glossary_line_count} glossary terms")
+                                };
+                                r.child(status_pill(pal.accent, badge, pal))
+                            }),
+                    )
+                    // 6 档场景预设分段芯片
+                    .child(
+                        v_flex()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(i18n::t_or(
+                                        "",
+                                        "场景风格预设（作用于 Index-Translate / OpenAI / Claude 通道）",
+                                        "Style Preset (applies to Index-Translate / OpenAI / Claude)",
+                                    )),
+                            )
+                            .child(
+                                h_dir()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
+                                    .children(TRANSLATE_PROMPT_PRESETS.iter().map(|&(pid, lzh, len)| {
+                                        let active = active_prompt_preset.eq_ignore_ascii_case(pid);
+                                        selectable_chip(
+                                            SharedString::from(format!("tr-preset-{pid}")),
+                                            i18n::t_or_str("", lzh, len),
+                                            active,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let dom = this
+                                                .domains
+                                                .entry("translate".to_string())
+                                                .or_insert_with(|| json!({}));
+                                            write_dotted_value(dom, "promptPreset", json!(pid));
+                                            this.invoke_host_action_and_refresh(
+                                                "translate.updateSettings",
+                                                json!({ "promptPreset": pid }),
+                                                i18n::t_or_str(
+                                                    "",
+                                                    "已更新 AI 翻译场景风格预设",
+                                                    "Updated AI translation style preset",
+                                                ),
+                                                "ocr",
+                                                cx,
+                                            );
+                                        }))
+                                    })),
+                            ),
+                    )
+                    // 自定义 System Prompt（仅选中 custom 时渐进展开）
+                    .when(is_custom_prompt, |card| {
+                        let p_save = prompt_area_save.clone();
+                        card.child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .p(px(12.0))
+                                .rounded(px(R_CONTROL))
+                                .bg(pal.surface_elevated)
+                                .border_1()
+                                .border_color(pal.border_hairline)
+                                .gap(px(8.0))
+                                .child(
+                                    h_dir()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .child(i18n::t_or(
+                                                    "",
+                                                    "自定义系统提示词 (System Prompt)",
+                                                    "Custom System Prompt",
+                                                )),
+                                        )
+                                        .child(
+                                            std_button(
+                                                "tr-save-custom-prompt",
+                                                i18n::t_or("", "保存提示词", "Save Prompt"),
+                                                BTN_H_COMPACT,
+                                            )
+                                            .outline()
+                                            .icon(t3k_btn_icon("check"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let val = p_save.read(cx).value().to_string();
+                                                this.text_input_last_backend.insert(
+                                                    "tr-custom-prompt-area".into(),
+                                                    val.clone(),
+                                                );
+                                                let dom = this
+                                                    .domains
+                                                    .entry("translate".to_string())
+                                                    .or_insert_with(|| json!({}));
+                                                write_dotted_value(
+                                                    dom,
+                                                    "customSystemPrompt",
+                                                    json!(val),
+                                                );
+                                                this.invoke_host_action_and_refresh(
+                                                    "translate.updateSettings",
+                                                    json!({
+                                                        "promptPreset": "custom",
+                                                        "customSystemPrompt": val,
+                                                    }),
+                                                    i18n::t_or_str(
+                                                        "",
+                                                        "已保存自定义翻译系统提示词",
+                                                        "Saved custom translation system prompt",
+                                                    ),
+                                                    "ocr",
+                                                    cx,
+                                                );
+                                            })),
+                                        ),
+                                )
+                                .child(div().w_full().min_w_0().child(Textarea::new(&custom_prompt_area))),
+                        )
+                    })
+                    .child(flat_divider(pal))
+                    // 专业术语表
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(7.0))
+                            .child(
+                                h_dir()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_start_dir()
+                                            .gap(px(1.5))
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child(i18n::t_or(
+                                                        "",
+                                                        "专业术语表（强制统一译名）",
+                                                        "Custom Glossary (Enforce Exact Terms)",
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_muted)
+                                                    .child(i18n::t_or(
+                                                        "",
+                                                        "每行一条映射，格式为「术语 = 译文」（以 # 开头视为注释），例如：Workspace = 工作区",
+                                                        "One entry per line using 'Term = Translation' (lines starting with # are comments), e.g. Workspace = 工作区",
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "tr-save-glossary",
+                                            i18n::t_or("", "保存术语表", "Save Glossary"),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("check"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let val = glossary_area_save.read(cx).value().to_string();
+                                            this.text_input_last_backend.insert(
+                                                "tr-glossary-area".into(),
+                                                val.clone(),
+                                            );
+                                            let dom = this
+                                                .domains
+                                                .entry("translate".to_string())
+                                                .or_insert_with(|| json!({}));
+                                            write_dotted_value(dom, "glossaryText", json!(val));
+                                            this.invoke_host_action_and_refresh(
+                                                "translate.updateSettings",
+                                                json!({ "glossaryText": val }),
+                                                i18n::t_or_str(
+                                                    "",
+                                                    "已保存专业术语表",
+                                                    "Saved custom translation glossary",
+                                                ),
+                                                "ocr",
+                                                cx,
+                                            );
+                                        })),
+                                    ),
+                            )
+                            .child(div().w_full().min_w_0().child(Textarea::new(&glossary_area))),
+                    )
+            })
     }
 
     /// 通用模型下载实时进度条组件（真实比例条 + 阶段 + 镜像地址 Tooltip + MB/s）

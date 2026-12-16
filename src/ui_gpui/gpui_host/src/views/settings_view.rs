@@ -4473,6 +4473,33 @@ impl SettingsAppView {
         area
     }
 
+    /// 惰性创建双语多行文本域（使用 `i18n::t_or` 占位，适配战役 4 新增设置页多行配置零 i18n 门禁阻断）
+    pub(super) fn get_or_create_textarea_bilingual(
+        &mut self,
+        key: &str,
+        placeholder_zh: &str,
+        placeholder_en: &str,
+        min_rows: usize,
+        max_rows: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextareaState> {
+        if let Some(existing) = self.textarea_inputs.get(key) {
+            return existing.clone();
+        }
+        let ph = i18n::t_or("", placeholder_zh, placeholder_en);
+        let min_r = min_rows.max(2);
+        let max_r = max_rows.max(min_r + 2);
+        let area = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(ph)
+                .soft_wrap(true)
+                .auto_grow(min_r, max_r)
+        });
+        self.textarea_inputs.insert(key.to_string(), area.clone());
+        area
+    }
+
     /// 惰性获取或创建设置项文本输入框（按 def.id 缓存 + 后端异步回包自动同步，彻底消除首帧空值/默认值冻结）
     pub(super) fn ensure_setting_input(
         &mut self,
@@ -6344,9 +6371,29 @@ impl Render for SettingsAppView {
         };
 
         // 按 (section_zh, section_en) 稳定归组（同类高级项展开时归并回已有同名分组卡片，彻底消除同名卡片分裂）
+        // 在「文本识别与翻译 -> 翻译」正常浏览态，工作台已高定可视化承载通道/Claude/AI 风格与术语表，
+        // 避免与底部通用 Schema 行上下重复（全局搜索与「仅看已修改」模式下依然完整可检可调）。
+        let suppress_ocr_translate_workbench_ids = !searching
+            && !self.modified_only
+            && self.active_page == "ocr"
+            && self.active_sub_tab == "translate";
         let mut grouped_sections: Vec<(&'static str, &'static str, Vec<&'static SettingDef>)> =
             Vec::new();
         for def in query_res.primary_items.iter().chain(query_res.advanced_items.iter()) {
+            if suppress_ocr_translate_workbench_ids
+                && matches!(
+                    def.id,
+                    "tr-provider"
+                        | "tr-claude-url"
+                        | "tr-claude-model"
+                        | "tr-claude-key"
+                        | "tr-prompt-preset"
+                        | "tr-custom-prompt"
+                        | "tr-glossary"
+                )
+            {
+                continue;
+            }
             let sec_zh = if def.section_zh.is_empty() {
                 "常用配置"
             } else {

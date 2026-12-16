@@ -12,6 +12,8 @@
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/translate/TranslationService.h"
+#include "core/translate/TranslateDictionaryAndTts.h"
+#include "core/translate/VlmVisionOcr.h"
 #include "core/utils/UiThreadJoin.h"
 #include "capture/ScreenCapture.h"
 #include "capture/ClipboardUtils.h"
@@ -2564,6 +2566,7 @@ public:
             using namespace tools3000::core::translate;
             if (p == TranslationConstants::kProviderOpenAiCompatible) return "openai";
             if (p == TranslationConstants::kProviderDeepL) return "deepl";
+            if (p == TranslationConstants::kProviderClaude) return "claude";
             return "free_auto";
         };
         auto langToUi = [](const std::string& rawLang, const std::string& fallbackUiLang) -> std::string {
@@ -2598,6 +2601,20 @@ public:
                 {"deeplEndpoint", s.deeplBaseUrl},
                 {"hasDeeplApiKey", !s.deeplApiKey.empty()},
                 {"deeplApiKeyMasked", TranslationService::maskApiKeyForUi(s.deeplApiKey)},
+                {"claudeBaseUrl", s.claudeBaseUrl},
+                {"claudeModel", s.claudeModel},
+                {"hasClaudeKey", !s.claudeApiKey.empty()},
+                {"hasClaudeApiKey", !s.claudeApiKey.empty()},
+                {"claudeApiKeyMasked", TranslationService::maskApiKeyForUi(s.claudeApiKey)},
+                {"promptPreset", s.promptPreset},
+                {"customSystemPrompt", s.customSystemPrompt},
+                {"glossaryText", s.glossaryText},
+                {"compareEngines", s.compareEngines},
+                {"selectionIconEnabled", s.selectionIconEnabled},
+                {"selectionIconBlacklist", s.selectionIconBlacklist},
+                {"tripleSpaceTranslateEnabled", s.tripleSpaceTranslateEnabled},
+                {"vlmOcrEnabled", s.vlmOcrEnabled},
+                {"vlmOcrModel", s.vlmOcrModel},
                 {"timeoutSec", timeoutSec},
                 {"capturePresentation", translateCapturePresentationToString(
                     loadTranslateCapturePresentation(tools3000::core::ConfigManager::instance()))}
@@ -2622,6 +2639,8 @@ public:
                         dst.provider = TranslationConstants::kProviderOpenAiCompatible;
                     } else if (v == "deepl") {
                         dst.provider = TranslationConstants::kProviderDeepL;
+                    } else if (v == TranslationConstants::kProviderClaude) {
+                        dst.provider = TranslationConstants::kProviderClaude;
                     } else {
                         outError = "unsupported translation provider: " + v;
                         return false;
@@ -2669,6 +2688,78 @@ public:
                 } else if (key == "clearDeeplApiKey") {
                     if (!value.is_boolean()) { outError = "invalid clearDeeplApiKey"; return false; }
                     if (value.get<bool>()) dst.deeplApiKey.clear();
+                } else if (key == "claudeBaseUrl") {
+                    if (!value.is_string()) { outError = "invalid claudeBaseUrl"; return false; }
+                    dst.claudeBaseUrl = value.get<std::string>();
+                } else if (key == "claudeModel") {
+                    if (!value.is_string()) { outError = "invalid claudeModel"; return false; }
+                    dst.claudeModel = value.get<std::string>();
+                } else if (key == "claudeApiKey") {
+                    if (!value.is_string()) { outError = "invalid claudeApiKey"; return false; }
+                    const std::string k = value.get<std::string>();
+                    if (!k.empty()) dst.claudeApiKey = k;
+                } else if (key == "clearClaudeApiKey") {
+                    if (!value.is_boolean()) { outError = "invalid clearClaudeApiKey"; return false; }
+                    if (value.get<bool>()) dst.claudeApiKey.clear();
+                } else if (key == "promptPreset") {
+                    if (!value.is_string()) { outError = "invalid promptPreset"; return false; }
+                    const std::string p = value.get<std::string>();
+                    if (p != "accurate" && p != "academic" && p != "natural" &&
+                        p != "code" && p != "polish" && p != "custom") {
+                        outError = "unsupported promptPreset: " + p;
+                        return false;
+                    }
+                    dst.promptPreset = p;
+                } else if (key == "customSystemPrompt") {
+                    if (!value.is_string() || value.get_ref<const std::string&>().size() > 8192) {
+                        outError = "invalid customSystemPrompt";
+                        return false;
+                    }
+                    dst.customSystemPrompt = value.get<std::string>();
+                } else if (key == "glossaryText") {
+                    if (!value.is_string() || value.get_ref<const std::string&>().size() > 32768) {
+                        outError = "invalid glossaryText";
+                        return false;
+                    }
+                    dst.glossaryText = value.get<std::string>();
+                } else if (key == "compareEngines") {
+                    if (!value.is_array()) { outError = "compareEngines must be an array"; return false; }
+                    std::vector<std::string> nextEngines;
+                    for (const auto& item : value) {
+                        if (!item.is_string()) continue;
+                        const std::string eid = item.get<std::string>();
+                        if (eid == "index_translate" || eid == "edge_free" || eid == "google_free" ||
+                            eid == "deepl" || eid == "openai_compatible" || eid == "claude") {
+                            if (std::find(nextEngines.begin(), nextEngines.end(), eid) == nextEngines.end() &&
+                                nextEngines.size() < TranslationConstants::kMaxCompareEngines) {
+                                nextEngines.push_back(eid);
+                            }
+                        }
+                    }
+                    if (!nextEngines.empty()) {
+                        dst.compareEngines = std::move(nextEngines);
+                    }
+                } else if (key == "selectionIconEnabled") {
+                    if (!value.is_boolean()) { outError = "invalid selectionIconEnabled"; return false; }
+                    dst.selectionIconEnabled = value.get<bool>();
+                } else if (key == "selectionIconBlacklist") {
+                    if (!value.is_string() || value.get_ref<const std::string&>().size() > 4096) {
+                        outError = "invalid selectionIconBlacklist";
+                        return false;
+                    }
+                    dst.selectionIconBlacklist = value.get<std::string>();
+                } else if (key == "tripleSpaceTranslateEnabled") {
+                    if (!value.is_boolean()) { outError = "invalid tripleSpaceTranslateEnabled"; return false; }
+                    dst.tripleSpaceTranslateEnabled = value.get<bool>();
+                } else if (key == "vlmOcrEnabled") {
+                    if (!value.is_boolean()) { outError = "invalid vlmOcrEnabled"; return false; }
+                    dst.vlmOcrEnabled = value.get<bool>();
+                } else if (key == "vlmOcrModel") {
+                    if (!value.is_string() || value.get_ref<const std::string&>().size() > 256) {
+                        outError = "invalid vlmOcrModel";
+                        return false;
+                    }
+                    dst.vlmOcrModel = value.get<std::string>();
                 } else if (key == "timeoutSec") {
                     if (!value.is_number_integer()) { outError = "invalid timeoutSec"; return false; }
                     dst.timeoutMs = std::clamp(value.get<int>(), 3, 60) * 1000;
@@ -2703,10 +2794,267 @@ public:
                 saved = tools3000::core::ConfigManager::instance().set(
                     kTranslatePresentationConfigKey, params["capturePresentation"].get<std::string>());
             }
+            if (saved) {
+                const auto reloaded = tools3000::core::translate::TranslationService::instance().loadSettings();
+                tools3000::core::EventBus::instance().publish(
+                    tools3000::core::TranslateSettingsChangedEvent{
+                        reloaded.selectionIconEnabled,
+                        reloaded.selectionIconBlacklist,
+                        reloaded.tripleSpaceTranslateEnabled});
+            }
             return {
                 {"success", saved},
                 {"error", saved ? "" : "failed to persist translation settings"},
                 {"settings", serializeTranslateSettings(tools3000::core::translate::TranslationService::instance().loadSettings())}
+            };
+        });
+
+        mb.registerHandler("translate.openWindow", [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string text = params.is_object() ? params.value("text", std::string{}) : std::string{};
+            const bool autoTr = params.is_object() ? params.value("autoTranslate", !text.empty()) : false;
+            tools3000::core::EventBus::instance().publish(
+                tools3000::core::ActionOpenTranslatorEvent{text, autoTr});
+            return {{"success", true}};
+        });
+
+        mb.registerHandler("translate.multiTranslate", [](const nlohmann::json& params) -> nlohmann::json {
+            using namespace tools3000::core::translate;
+            if (!params.is_object()) {
+                return {{"success", false}, {"error", "invalid request"}};
+            }
+            const std::string text = params.value("text", std::string{});
+            if (text.empty()) {
+                return {{"success", false}, {"error", "empty text"}, {"results", nlohmann::json::array()}};
+            }
+            const std::string sourceLang = params.value("sourceLang", std::string{"auto"});
+            const std::string targetLang = params.value("targetLang", std::string{"auto"});
+            const std::string promptPreset = params.value("promptPreset", std::string{});
+            std::vector<std::string> engines;
+            if (params.contains("engines") && params["engines"].is_array()) {
+                for (const auto& e : params["engines"]) {
+                    if (e.is_string()) engines.push_back(e.get<std::string>());
+                }
+            }
+            const auto settings = TranslationService::instance().loadSettings();
+            if (engines.empty()) {
+                engines = settings.compareEngines;
+            }
+            const std::string uiLang = tools3000::core::UiI18n::getEffectiveLanguageTag();
+            const auto multi = TranslationService::instance().translateMultiEngine(
+                text, engines, sourceLang, targetLang, uiLang, promptPreset);
+
+            nlohmann::json arr = nlohmann::json::array();
+            std::string firstOkText;
+            std::string firstOkProvider;
+            for (const auto& item : multi.results) {
+                if (item.success && firstOkText.empty() && !item.translatedText.empty()) {
+                    firstOkText = item.translatedText;
+                    firstOkProvider = item.providerId;
+                }
+                arr.push_back({
+                    {"providerId", item.providerId},
+                    {"displayName", item.displayName},
+                    {"success", item.success},
+                    {"text", item.translatedText},
+                    {"elapsedMs", item.elapsedMs},
+                    {"errorCode", item.errorCode},
+                    {"error", item.errorDetail.empty() ? item.errorCode : item.errorDetail}
+                });
+            }
+            if (!firstOkText.empty()) {
+                TranslateVault::instance().addHistory(
+                    text, firstOkText,
+                    multi.detectedSourceLang.empty() ? sourceLang : multi.detectedSourceLang,
+                    multi.effectiveTargetLang.empty() ? targetLang : multi.effectiveTargetLang,
+                    firstOkProvider,
+                    promptPreset.empty() ? settings.promptPreset : promptPreset);
+            }
+            return {
+                {"success", multi.anySuccess},
+                {"detectedSourceLang", multi.detectedSourceLang},
+                {"effectiveTargetLang", multi.effectiveTargetLang},
+                {"results", arr}
+            };
+        });
+
+        mb.registerHandler("translate.lookupWord", [](const nlohmann::json& params) -> nlohmann::json {
+            using namespace tools3000::core::translate;
+            const std::string word = params.is_object() ? params.value("word", std::string{}) : std::string{};
+            if (!TranslateDictionary::isLookupEligibleWord(word)) {
+                return {{"success", false}, {"isWord", false}, {"word", word}, {"meanings", nlohmann::json::array()}};
+            }
+            const auto res = TranslateDictionary::lookupWord(word);
+            nlohmann::json meaningsJson = nlohmann::json::array();
+            for (const auto& m : res.meanings) {
+                meaningsJson.push_back({
+                    {"pos", m.partOfSpeech},
+                    {"definitions", m.definitions},
+                    {"examples", m.examples}
+                });
+            }
+            return {
+                {"success", res.success},
+                {"isWord", res.isWord},
+                {"word", res.word},
+                {"phoneticUs", res.phoneticUs},
+                {"phoneticUk", res.phoneticUk},
+                {"audioUs", res.audioUs},
+                {"audioUk", res.audioUk},
+                {"meanings", meaningsJson},
+                {"forms", res.forms},
+                {"source", res.source},
+                {"error", res.error}
+            };
+        });
+
+        mb.registerHandler("translate.speakTts", [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string text = params.is_object() ? params.value("text", std::string{}) : std::string{};
+            const std::string lang = params.is_object() ? params.value("lang", std::string{}) : std::string{};
+            const int rate = params.is_object() ? params.value("rate", 0) : 0;
+            const bool ok = tools3000::core::translate::TtsPlayer::instance().speakAsync(text, lang, rate);
+            return {{"success", ok}};
+        });
+
+        mb.registerHandler("translate.stopTts", [](const nlohmann::json&) -> nlohmann::json {
+            tools3000::core::translate::TtsPlayer::instance().stop();
+            return {{"success", true}};
+        });
+
+        mb.registerHandler("translate.getHistory", [](const nlohmann::json& params) -> nlohmann::json {
+            const int limit = params.is_object() ? std::clamp(params.value("limit", 50), 1, 200) : 50;
+            const auto entries = tools3000::core::translate::TranslateVault::instance().listHistory(limit);
+            nlohmann::json items = nlohmann::json::array();
+            for (const auto& e : entries) {
+                items.push_back({
+                    {"id", e.id},
+                    {"sourceText", e.sourceText},
+                    {"translatedText", e.translatedText},
+                    {"sourceLang", e.sourceLang},
+                    {"targetLang", e.targetLang},
+                    {"providerId", e.providerUsed},
+                    {"promptPreset", e.promptPreset},
+                    {"timestamp", std::to_string(e.timestampUnix)},
+                    {"timestampUnix", e.timestampUnix}
+                });
+            }
+            return {{"success", true}, {"items", items}};
+        });
+
+        mb.registerHandler("translate.clearHistory", [](const nlohmann::json&) -> nlohmann::json {
+            const bool ok = tools3000::core::translate::TranslateVault::instance().clearHistory();
+            return {{"success", ok}};
+        });
+
+        mb.registerHandler("translate.getVocab", [](const nlohmann::json&) -> nlohmann::json {
+            const auto entries = tools3000::core::translate::TranslateVault::instance().listVocab();
+            nlohmann::json items = nlohmann::json::array();
+            for (const auto& v : entries) {
+                items.push_back({
+                    {"id", v.id},
+                    {"word", v.word},
+                    {"phonetic", v.phonetic},
+                    {"translation", v.translation},
+                    {"note", v.note},
+                    {"timestamp", std::to_string(v.createdAtUnix)},
+                    {"createdAtUnix", v.createdAtUnix}
+                });
+            }
+            return {{"success", true}, {"items", items}};
+        });
+
+        mb.registerHandler("translate.toggleVocab", [](const nlohmann::json& params) -> nlohmann::json {
+            if (!params.is_object()) {
+                return {{"success", false}, {"error", "invalid request"}};
+            }
+            const std::string word = params.value("word", std::string{});
+            const std::string phonetic = params.value("phonetic", std::string{});
+            const std::string translation = params.value("translation", std::string{});
+            const std::string note = params.value("note", std::string{});
+            if (word.empty()) {
+                return {{"success", false}, {"error", "word is required"}};
+            }
+            bool saved = false;
+            const bool ok = tools3000::core::translate::TranslateVault::instance().toggleVocab(
+                word, phonetic, translation, note, &saved);
+            const auto total = tools3000::core::translate::TranslateVault::instance().listVocab().size();
+            return {{"success", ok}, {"saved", saved}, {"count", static_cast<uint64_t>(total)}};
+        });
+
+        mb.registerHandler("translate.exportVocab", [](const nlohmann::json& params) -> nlohmann::json {
+            using namespace tools3000::core::translate;
+            const std::string fmt = params.is_object() ? params.value("format", std::string{"csv"}) : std::string{"csv"};
+            const bool isAnki = (fmt == "anki" || fmt == "txt");
+            const auto entries = TranslateVault::instance().listVocab();
+            const std::string payload = isAnki
+                ? TranslateVault::formatVocabAsAnkiTsv(entries)
+                : TranslateVault::formatVocabAsCsv(entries, true);
+
+            std::wstring targetPathW;
+            if (params.is_object() && params.contains("path") && params["path"].is_string() &&
+                !params["path"].get_ref<const std::string&>().empty()) {
+                targetPathW = tools3000::core::WinUtils::utf8ToWstring(params["path"].get<std::string>());
+            } else {
+                tools3000::core::FileDialogRequest req;
+                req.mode = tools3000::core::FileDialogMode::SaveFile;
+                req.title = isAnki
+                    ? tools3000::core::trW(L"导出 Anki 生词本", L"Export Vocabulary for Anki")
+                    : tools3000::core::trW(L"导出 CSV 生词本", L"Export Vocabulary as CSV");
+                req.defaultFileName = isAnki ? L"Tools3000_Vocabulary_Anki.txt" : L"Tools3000_Vocabulary.csv";
+                req.defaultExtension = isAnki ? L"txt" : L"csv";
+                req.filters = isAnki
+                    ? std::vector<tools3000::core::FileDialogFilterSpec>{{L"Anki Text (*.txt)", L"*.txt"}}
+                    : std::vector<tools3000::core::FileDialogFilterSpec>{{L"CSV (*.csv)", L"*.csv"}};
+                const auto dlgRes = tools3000::core::OutOfProcessFileDialog::show(req);
+                if (!dlgRes.accepted || dlgRes.selectedPath.empty()) {
+                    return {{"success", true}, {"cancelled", true}, {"path", ""}, {"count", static_cast<uint64_t>(entries.size())}};
+                }
+                targetPathW = dlgRes.selectedPath.wstring();
+            }
+            const bool wrote = tools3000::core::WinUtils::atomicWriteFileWithFlush(targetPathW, payload);
+            return {
+                {"success", wrote},
+                {"cancelled", false},
+                {"path", tools3000::core::WinUtils::wstringToUtf8(targetPathW)},
+                {"count", static_cast<uint64_t>(entries.size())},
+                {"error", wrote ? "" : "failed to write vocabulary file"}
+            };
+        });
+
+        mb.registerHandler("ocr.recognizeVlm", [](const nlohmann::json& params) -> nlohmann::json {
+            using namespace tools3000::core::translate;
+            if (!params.is_object()) {
+                return {{"success", false}, {"error", "invalid request"}};
+            }
+            std::string b64 = params.value("base64Png", std::string{});
+            if (b64.empty() && params.contains("imagePath") && params["imagePath"].is_string()) {
+                const auto imgPath = std::filesystem::path(
+                    tools3000::core::WinUtils::utf8ToWstring(params["imagePath"].get<std::string>()));
+                cv::Mat mat;
+                if (PinImageContextMenu::loadImageFileAsBgra(imgPath, mat) && !mat.empty()) {
+                    std::vector<uint8_t> pngBuf;
+                    if (cv::imencode(".png", mat, pngBuf) && !pngBuf.empty()) {
+                        b64 = tools3000::core::WinUtils::base64Encode(pngBuf);
+                    }
+                }
+            }
+            if (b64.empty()) {
+                return {{"success", false}, {"error", "image data is required"}};
+            }
+            const std::string modeStr = params.value("mode", std::string{"general"});
+            VlmOcrMode mode = VlmOcrMode::General;
+            if (modeStr == "formula") mode = VlmOcrMode::Formula;
+            else if (modeStr == "table") mode = VlmOcrMode::Table;
+            else if (modeStr == "handwriting") mode = VlmOcrMode::Handwriting;
+
+            const auto settings = TranslationService::instance().loadSettings();
+            const auto res = VlmVisionOcr::recognizePngBase64(b64, settings, mode);
+            return {
+                {"success", res.success},
+                {"text", res.text},
+                {"provider", res.providerName},
+                {"elapsedMs", res.elapsedMs},
+                {"errorCode", res.errorCode},
+                {"error", res.errorDetail.empty() ? res.errorCode : res.errorDetail}
             };
         });
 
@@ -3156,7 +3504,8 @@ public:
         m_pinImageFileSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ActionPinImageFileEvent>(
             [](const tools3000::core::ActionPinImageFileEvent& ev) {
                 if (ev.path.empty()) return;
-                std::thread([path = ev.path, autoOcr = ev.autoOcr, autoTranslate = ev.autoTranslate]() {
+                std::thread([path = ev.path, autoOcr = ev.autoOcr, autoTranslate = ev.autoTranslate,
+                             openOcrWorkbench = ev.openOcrWorkbench]() {
                     try {
                         const auto filePath = std::filesystem::path(tools3000::core::WinUtils::utf8ToWstring(path));
                         cv::Mat image;
@@ -3164,6 +3513,44 @@ public:
                             const bool isZh = tools3000::core::isUiLanguageChinese();
                             tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                                 tools3000::core::trWCstrFor(isZh, L"无法贴图该图片文件，请检查格式或文件是否存在", L"Unable to pin image file; check format or path")});
+                            return;
+                        }
+                        if (openOcrWorkbench) {
+                            tools3000::core::MainThreadDispatcher::instance().post([imgPreview = image.clone()]() {
+                                const bool zh = tools3000::core::isUiLanguageChinese();
+                                tools3000::ocr::OcrResultWindow::instance().showWorkbenchLoading(
+                                    imgPreview, nullptr,
+                                    tools3000::core::trWCstrFor(zh, L"识别中", L"Recognizing"));
+                            });
+                            auto page = tools3000::ocr::OcrEngine::instance().extractPage(image);
+                            std::string fullText;
+                            for (const auto& l : page.lines) {
+                                if (!fullText.empty()) fullText += "\r\n";
+                                fullText += l.text;
+                            }
+                            if (fullText.empty() && !page.qrCodes.empty()) {
+                                for (const auto& q : page.qrCodes) {
+                                    if (!fullText.empty()) fullText += "\r\n";
+                                    fullText += q.text;
+                                }
+                            }
+                            const bool copy = tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true);
+                            if (!fullText.empty() && copy) {
+                                tools3000::core::WinUtils::copyToClipboard(fullText);
+                            }
+                            const bool zhNow = isEffectiveUiChinese();
+                            std::wstring badge;
+                            std::wstring detail;
+                            tools3000::ocr::OcrEngine::formatEngineProvenance(
+                                page.engineSources, page.elapsedMs, zhNow, badge, detail);
+                            tools3000::core::MainThreadDispatcher::instance().post(
+                                [img = std::move(image), page = std::move(page), fullText = std::move(fullText),
+                                 badge = std::move(badge), detail = std::move(detail)]() mutable {
+                                    auto payload = buildOcrWorkbenchPayload(
+                                        img, std::move(page), std::move(fullText),
+                                        std::move(badge), std::move(detail));
+                                    tools3000::ocr::OcrResultWindow::instance().showWorkbenchResult(payload, nullptr);
+                                });
                             return;
                         }
                         tools3000::core::MainThreadDispatcher::instance().post(
@@ -3889,6 +4276,10 @@ public:
                  "capture.saveHistoryItemAs",
                  "history.getAll",
                  "translate.testConnection",
+                 "translate.multiTranslate",
+                 "translate.lookupWord",
+                 "translate.exportVocab",
+                 "ocr.recognizeVlm",
              }) {
             mb.markMethodAsync(asyncMethod);
         }

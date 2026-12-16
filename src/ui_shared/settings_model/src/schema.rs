@@ -693,6 +693,20 @@ const TR_PRES_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "workbench", label_key: "", fallback_zh: "双语对照工作台", fallback_en: "Workbench" },
     ChoiceOption { value: "pin", label_key: "", fallback_zh: "贴图原位覆盖译图", fallback_en: "In-Place Pin" },
 ];
+const TR_PROVIDER_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "auto_free", label_key: "", fallback_zh: "免费聚合双源", fallback_en: "Auto Free" },
+    ChoiceOption { value: "openai_compatible", label_key: "", fallback_zh: "AI 大模型 (OpenAI 兼容)", fallback_en: "OpenAI Compatible" },
+    ChoiceOption { value: "deepl", label_key: "", fallback_zh: "DeepL 专业接口", fallback_en: "DeepL" },
+    ChoiceOption { value: "claude", label_key: "", fallback_zh: "Anthropic Claude", fallback_en: "Anthropic Claude" },
+];
+const TR_PROMPT_PRESET_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "accurate", label_key: "", fallback_zh: "精准忠实", fallback_en: "Accurate" },
+    ChoiceOption { value: "academic", label_key: "", fallback_zh: "学术论文", fallback_en: "Academic" },
+    ChoiceOption { value: "natural", label_key: "", fallback_zh: "自然口语", fallback_en: "Natural" },
+    ChoiceOption { value: "code", label_key: "", fallback_zh: "代码技术", fallback_en: "Code & Tech" },
+    ChoiceOption { value: "polish", label_key: "", fallback_zh: "润色改写", fallback_en: "Polish" },
+    ChoiceOption { value: "custom", label_key: "", fallback_zh: "自定义提示词", fallback_en: "Custom" },
+];
 /// 对齐 src/capture/PluginEntry.cpp langToUi 真实输出值：zh-Hans / zh-Hant + 主流语种
 const TR_LANG_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "zh-Hans", label_key: "", fallback_zh: "简体中文", fallback_en: "Chinese (Simplified)" },
@@ -1185,9 +1199,28 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         .with_dep("ocr-pres", DepCondition::NotEquals("silent_copy"), DepUnmetBehavior::Hide, "静默直写剪贴板模式不展示画布", "Silent copy mode does not display a canvas"),
     def_toggle!("ocr-copy", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Essential, "ocr", "copyResult", "ocr.updateSettings", "true", "识别完成后自动复制全文", "Auto-Copy OCR Result", "识别结果立刻写入系统剪贴板随时粘贴", "Automatically copy recognized text", "ocr copy result"),
     def_toggle!("ocr-livetext", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Standard, "ocr", "liveTextOnPin", "ocr.updateSettings", "true", "贴图支持原位划词选字", "Live Text on Pins", "贴图后无需二次操作即可直接划选图片内文字", "Select text directly on pinned images", "liveText pin"),
+    def_toggle!("ocr-vlm-enable", "ocr", "recognize", "多模态 AI 识图 (VLM)", "Multimodal Vision OCR (VLM)", SettingLevel::Standard, "translate", "vlmOcrEnabled", "translate.updateSettings", "false", "启用多模态大模型识图（公式 / 复杂表格 / 手写 / 竖排）", "Enable Multimodal VLM OCR (Formulas / Tables / Handwriting)", "0 安装包体积膨胀，直接复用已在「翻译」页配置好的 AI 端点与密钥，显著提升数学公式、复杂表格与手写体识别率", "Zero installer bloat; reuses your configured AI translation endpoint & key for LaTeX formulas, complex tables, handwriting & vertical text", "vlm ocr vision multimodal formula latex handwriting shitu gongshi"),
+    def_text!("ocr-vlm-model", "ocr", "recognize", "多模态 AI 识图 (VLM)", "Multimodal Vision OCR (VLM)", SettingLevel::Standard, "translate", "vlmOcrModel", "translate.updateSettings", "\"\"", "VLM 多模态视觉模型名称", "VLM Vision Model Name", "留空自动复用当前 AI 翻译模型；也可单独指定支持视觉输入的模型（如 gpt-4o-mini / claude-sonnet-4-20250514 / gemini-2.5-flash）", "Leave empty to reuse the configured AI model, or specify a vision-capable model (e.g. gpt-4o-mini / claude-sonnet-4-20250514)", "vlmOcrModel vision model gpt-4o claude gemini")
+        .with_dep("ocr-vlm-enable", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用多模态大模型识图 (VLM)", "Enable Multimodal VLM OCR first"),
 
+    def_hotkey!("tr-hk-open-win", "ocr", "translate", "划词与截屏翻译", "Selection & Capture Translate", SettingLevel::Essential, "Open Translator", "打开独立翻译窗口快捷键", "Open Translator Window Shortcut", "一键呼出独立多引擎对照翻译工作台，支持词典查词、剪贴板自动监听与生词本（默认 Alt+Shift+T）", "Open standalone multi-engine translator window with dictionary, clipboard watch & vocab book (default Alt+Shift+T)", "open translator window standalone fanyi chuangkou alt+shift+t"),
     def_hotkey!("tr-hk-quick", "ocr", "translate", "划词与截屏翻译", "Selection & Capture Translate", SettingLevel::Essential, "Translate Selection", "划词 / 剪贴板翻译快捷键", "Translate Selection Shortcut", "选中任意文字一键呼出译文或翻译剪贴板文本", "Translate selected text or clipboard", "translate selection shortcut fanyi"),
     def_hotkey!("tr-hk-inplace", "ocr", "translate", "划词与截屏翻译", "Selection & Capture Translate", SettingLevel::Standard, "Translate In-Place", "无弹窗原位翻译替换选中文本", "Silent In-Place Translate", "选中任意输入框/编辑器中的文字后按下，直接翻译并原位替换选中文本（不弹窗）", "Translate selected text and replace it directly in place", "translate inplace replace selection fanyi"),
+    def_toggle!("tr-sel-icon", "ocr", "translate", "划词与输入体验增强", "Selection & Input Enhancements", SettingLevel::Standard, "translate", "selectionIconEnabled", "translate.updateSettings", "false", "划词后自动浮现小翻译图标", "Show Floating Translate Icon on Selection", "鼠标拖拽选中任意文本后在光标旁轻柔浮现小图标，点击即刻翻译（默认关闭，免打扰阅读）", "Show a subtle translate trigger icon beside text selections; click to translate (off by default)", "selectionIconEnabled selection icon float huaci tubiao"),
+    def_text!("tr-sel-blacklist", "ocr", "translate", "划词与输入体验增强", "Selection & Input Enhancements", SettingLevel::Standard, "translate", "selectionIconBlacklist", "translate.updateSettings", "\"\"", "划词浮标进程黑名单", "Selection Icon Process Blacklist", "以逗号或分号分隔进程名（如 Code.exe, mstsc.exe），命中时自动静默不弹划词图标", "Comma or semicolon separated process names (e.g. Code.exe, mstsc.exe) where the floating icon stays hidden", "selectionIconBlacklist blacklist exclude process heimingdan")
+        .with_dep("tr-sel-icon", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启「划词后自动浮现小翻译图标」", "Enable floating translate icon on selection first"),
+    def_toggle!("tr-triple-space", "ocr", "translate", "划词与输入体验增强", "Selection & Input Enhancements", SettingLevel::Standard, "translate", "tripleSpaceTranslateEnabled", "translate.updateSettings", "false", "输入框连按三下空格就地翻译替换", "Triple-Space In-Place Translate", "在聊天框或文档输入后快速连按三下空格（600ms 内），自动将当前句翻译为目标语并就地替换；自动避让密码框与终端防误触（默认关闭）", "Press Space three times rapidly (within 600ms) inside editable text fields to translate and replace in place; automatically skips password boxes & terminals (off by default)", "tripleSpaceTranslateEnabled triple space inplace sanxia kongge fanyi"),
+    def_choice!("tr-provider", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Standard, "translate", "provider", "translate.updateSettings", "\"openai_compatible\"", TR_PROVIDER_CHOICES, "默认翻译服务通道", "Default Translation Provider", "支持免费聚合双源、OpenAI 兼容接口（含免费 Index-Translate）、DeepL 与 Anthropic Claude 原生通道", "Choose Auto Free, OpenAI Compatible, DeepL, or native Anthropic Claude", "translate provider auto_free openai_compatible deepl claude tongdao"),
+    def_text!("tr-claude-url", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Standard, "translate", "claudeBaseUrl", "translate.updateSettings", "\"https://api.anthropic.com/v1\"", "Claude 接口地址 (Base URL)", "Claude API Base URL", "默认官方地址 https://api.anthropic.com/v1，也支持中转或企业私有代理", "Defaults to https://api.anthropic.com/v1 or your compatible Anthropic proxy", "claudeBaseUrl claude anthropic url endpoint")
+        .with_dep("tr-provider", DepCondition::Equals("claude"), DepUnmetBehavior::Hide, "仅在选用 Anthropic Claude 通道时生效", "Only active when Anthropic Claude provider is selected"),
+    def_text!("tr-claude-model", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Standard, "translate", "claudeModel", "translate.updateSettings", "\"claude-3-5-haiku-latest\"", "Claude 模型名称", "Claude Model Name", "推荐 claude-3-5-haiku-latest（极速低延迟）或 claude-sonnet-4-20250514（高精长文）", "Recommended: claude-3-5-haiku-latest (fast) or claude-sonnet-4-20250514 (high quality)", "claudeModel claude haiku sonnet model")
+        .with_dep("tr-provider", DepCondition::Equals("claude"), DepUnmetBehavior::Hide, "仅在选用 Anthropic Claude 通道时生效", "Only active when Anthropic Claude provider is selected"),
+    def_text!("tr-claude-key", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Standard, "translate", "claudeApiKey", "translate.updateSettings", "\"\"", "Claude API Key（本机 DPAPI 加密）", "Claude API Key (DPAPI Encrypted)", "仅加密保存于本机 Windows DPAPI，支持留空保持已存密钥不变", "Stored locally with Windows DPAPI encryption; leave empty to keep saved key", "claudeApiKey claude key anthropic secret")
+        .with_dep("tr-provider", DepCondition::Equals("claude"), DepUnmetBehavior::Hide, "仅在选用 Anthropic Claude 通道时生效", "Only active when Anthropic Claude provider is selected"),
+    def_choice!("tr-prompt-preset", "ocr", "translate", "AI 翻译风格与专业术语表", "AI Style & Custom Glossary", SettingLevel::Standard, "translate", "promptPreset", "translate.updateSettings", "\"accurate\"", TR_PROMPT_PRESET_CHOICES, "AI 翻译场景风格预设", "AI Translation Style Preset", "控制 AI 通道（Index-Translate / OpenAI / Claude）的译文语气、专业度与改写风格", "Control tone and specialization for AI translation channels", "promptPreset style accurate academic natural code polish custom fengge"),
+    def_text!("tr-custom-prompt", "ocr", "translate", "AI 翻译风格与专业术语表", "AI Style & Custom Glossary", SettingLevel::Standard, "translate", "customSystemPrompt", "translate.updateSettings", "\"\"", "自定义翻译系统提示词 (System Prompt)", "Custom System Prompt", "当风格预设选择「自定义提示词」时生效，用于定制领域背景、格式要求或输出规则", "Active when style preset is set to Custom; define domain instructions or output constraints", "customSystemPrompt prompt system instruction zidingyi tishici")
+        .with_dep("tr-prompt-preset", DepCondition::Equals("custom"), DepUnmetBehavior::Hide, "仅当 AI 翻译风格设为「自定义提示词」时生效", "Only active when AI style preset is set to Custom"),
+    def_text!("tr-glossary", "ocr", "translate", "AI 翻译风格与专业术语表", "AI Style & Custom Glossary", SettingLevel::Standard, "translate", "glossaryText", "translate.updateSettings", "\"\"", "专业术语表（每行：原词 = 译词）", "Custom Glossary (One Per Line: Source = Target)", "强制 AI 通道按指定译法统一专业名词，例如：Workspace = 工作区", "Enforce consistent domain terminology in AI translations, e.g. Workspace = 工作区", "glossaryText glossary terminology dictionary shuyubiao"),
     def_choice!("tr-target", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Essential, "translate", "targetLang", "translate.updateSettings", "\"zh-Hans\"", TR_LANG_CHOICES, "第一目标语言", "Primary Target Language", "外语内容默认翻译为此语言", "Default target language", "target language"),
     def_choice!("tr-secondary", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Standard, "translate", "secondaryTargetLang", "translate.updateSettings", "\"en\"", TR_LANG_CHOICES, "反向互译第二语言", "Secondary Target Language", "当原文已是第一语言时自动互译为此语言", "Reverse target language when source matches primary", "secondary language"),
     def_choice!("tr-pres", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Standard, "translate", "capturePresentation", "translate.updateSettings", "\"ephemeral\"", TR_PRES_CHOICES, "截屏翻译展示形态", "Capture Translation Mode", "悬浮译文窗、对照工作台或贴图原位译图覆盖", "Presentation mode for screenshot translation", "translate presentation"),
@@ -2834,5 +2867,90 @@ mod tests {
             (m.as_str(), p),
             ("hotkey.rebind", json!({ "name": "Pin Undo Close", "hotkey": "Shift+F3" }))
         );
+    }
+
+    #[test]
+    fn translate_and_vlm_campaign4_schema_contracts_match_unified_spec() {
+        let provider = find_setting_by_id("tr-provider").expect("tr-provider must exist");
+        let pvals: Vec<&str> = provider.choices.iter().map(|c| c.value).collect();
+        assert_eq!(pvals, vec!["auto_free", "openai_compatible", "deepl", "claude"]);
+        assert_eq!(provider.domain, "translate");
+        assert_eq!(provider.rpc_method, "translate.updateSettings");
+
+        let claude_url = find_setting_by_id("tr-claude-url").expect("tr-claude-url must exist");
+        assert_eq!(claude_url.field_path, "claudeBaseUrl");
+        assert_eq!(default_value(claude_url), json!("https://api.anthropic.com/v1"));
+
+        let claude_model = find_setting_by_id("tr-claude-model").expect("tr-claude-model must exist");
+        assert_eq!(claude_model.field_path, "claudeModel");
+        assert_eq!(default_value(claude_model), json!("claude-3-5-haiku-latest"));
+
+        let claude_key = find_setting_by_id("tr-claude-key").expect("tr-claude-key must exist");
+        assert_eq!(claude_key.field_path, "claudeApiKey");
+
+        let preset = find_setting_by_id("tr-prompt-preset").expect("tr-prompt-preset must exist");
+        let presets: Vec<&str> = preset.choices.iter().map(|c| c.value).collect();
+        assert_eq!(presets, vec!["accurate", "academic", "natural", "code", "polish", "custom"]);
+        assert_eq!(default_value(preset), json!("accurate"));
+
+        let custom_prompt = find_setting_by_id("tr-custom-prompt").expect("tr-custom-prompt must exist");
+        assert_eq!(custom_prompt.field_path, "customSystemPrompt");
+
+        let glossary = find_setting_by_id("tr-glossary").expect("tr-glossary must exist");
+        assert_eq!(glossary.field_path, "glossaryText");
+
+        let sel_icon = find_setting_by_id("tr-sel-icon").expect("tr-sel-icon must exist");
+        assert_eq!(sel_icon.field_path, "selectionIconEnabled");
+        assert_eq!(default_value(sel_icon), json!(false));
+
+        let sel_bl = find_setting_by_id("tr-sel-blacklist").expect("tr-sel-blacklist must exist");
+        assert_eq!(sel_bl.field_path, "selectionIconBlacklist");
+
+        let triple_sp = find_setting_by_id("tr-triple-space").expect("tr-triple-space must exist");
+        assert_eq!(triple_sp.field_path, "tripleSpaceTranslateEnabled");
+        assert_eq!(default_value(triple_sp), json!(false));
+
+        let vlm_en = find_setting_by_id("ocr-vlm-enable").expect("ocr-vlm-enable must exist");
+        assert_eq!(vlm_en.page_id, "ocr");
+        assert_eq!(vlm_en.tab_id, "recognize");
+        assert_eq!(vlm_en.domain, "translate");
+        assert_eq!(vlm_en.field_path, "vlmOcrEnabled");
+        assert_eq!(vlm_en.rpc_method, "translate.updateSettings");
+        assert_eq!(default_value(vlm_en), json!(false));
+
+        let vlm_model = find_setting_by_id("ocr-vlm-model").expect("ocr-vlm-model must exist");
+        assert_eq!(vlm_model.domain, "translate");
+        assert_eq!(vlm_model.field_path, "vlmOcrModel");
+        assert_eq!(vlm_model.rpc_method, "translate.updateSettings");
+
+        let hk_open = find_setting_by_id("tr-hk-open-win").expect("tr-hk-open-win must exist");
+        assert_eq!(hk_open.kind, ControlKind::HotkeyRow);
+        assert_eq!(hk_open.hotkey_or_action, "Open Translator");
+        let (m, p) = build_domain_update_rpc(hk_open, json!("Alt+Shift+T")).unwrap();
+        assert_eq!(
+            (m.as_str(), p),
+            ("hotkey.rebind", json!({ "name": "Open Translator", "hotkey": "Alt+Shift+T" }))
+        );
+
+        // 验证依赖显隐：默认情况下 claude / custom prompt / blacklist / vlm model 自动隐藏
+        let mut domains = HashMap::new();
+        assert_eq!(evaluate_dependency(&domains, claude_url), DependencyEval::Hidden);
+        assert_eq!(evaluate_dependency(&domains, custom_prompt), DependencyEval::Hidden);
+        assert_eq!(evaluate_dependency(&domains, sel_bl), DependencyEval::Hidden);
+        assert_eq!(evaluate_dependency(&domains, vlm_model), DependencyEval::Hidden);
+
+        domains.insert(
+            "translate".to_string(),
+            json!({
+                "provider": "claude",
+                "promptPreset": "custom",
+                "selectionIconEnabled": true,
+                "vlmOcrEnabled": true
+            }),
+        );
+        assert_eq!(evaluate_dependency(&domains, claude_url), DependencyEval::Met);
+        assert_eq!(evaluate_dependency(&domains, custom_prompt), DependencyEval::Met);
+        assert_eq!(evaluate_dependency(&domains, sel_bl), DependencyEval::Met);
+        assert_eq!(evaluate_dependency(&domains, vlm_model), DependencyEval::Met);
     }
 }

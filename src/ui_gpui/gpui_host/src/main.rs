@@ -58,6 +58,10 @@ use crate::views::todo::reminder_popup::{
     REMINDER_WINDOW_TITLE,
 };
 use crate::views::todo::{TodoAppView, TODO_WINDOW_TITLE};
+use crate::views::translator_view::{
+    TranslatorAppView, TRANSLATOR_DEFAULT_HEIGHT_DIP, TRANSLATOR_DEFAULT_WIDTH_DIP,
+    TRANSLATOR_MIN_HEIGHT_DIP, TRANSLATOR_MIN_WIDTH_DIP, TRANSLATOR_WINDOW_TITLE,
+};
 use crate::views::tray_view::{
     TrayMenuView, TRAY_DEFAULT_HEIGHT_DIP, TRAY_DEFAULT_WIDTH_DIP, TRAY_WINDOW_TITLE,
 };
@@ -229,6 +233,7 @@ struct OpenWindows {
     tray: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
     superpanel: Option<(AnyWindowHandle, Entity<SuperPanelView>)>,
     quicklook: Option<(AnyWindowHandle, Entity<QuickLookAppView>)>,
+    translator: Option<(AnyWindowHandle, Entity<TranslatorAppView>)>,
     opening_settings: bool,
     opening_search: bool,
     search_desired_visible: bool,
@@ -239,12 +244,14 @@ struct OpenWindows {
     opening_tray: bool,
     opening_superpanel: bool,
     opening_quicklook: bool,
+    opening_translator: bool,
     // L1/L2 内存治理时间追踪（纯内存计时，零额外 OS 句柄）
     search_hidden_since: Option<Instant>,
     tray_hidden_since: Option<Instant>,
     superpanel_hidden_since: Option<Instant>,
     reminder_hidden_since: Option<Instant>,
     quicklook_hidden_since: Option<Instant>,
+    translator_hidden_since: Option<Instant>,
     all_windows_gone_since: Option<Instant>,
     standby_trimmed_once: bool,
     pending_close_trim_at: Option<Instant>,
@@ -390,6 +397,11 @@ impl OpenWindows {
             }
             any_closed = true;
         }
+        if self.translator.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
+            self.translator = None;
+            self.translator_hidden_since = None;
+            any_closed = true;
+        }
         if any_closed {
             // 关窗 850ms 后的冷路径触发一次温和工作集修剪（避开动画/输入热路径）
             self.pending_close_trim_at = Some(Instant::now() + Duration::from_millis(850));
@@ -404,6 +416,7 @@ impl OpenWindows {
             || self.tray.is_some()
             || self.superpanel.is_some()
             || self.quicklook.is_some()
+            || self.translator.is_some()
             || self.opening_settings
             || self.opening_search
             || self.opening_todo
@@ -411,6 +424,7 @@ impl OpenWindows {
             || self.opening_tray
             || self.opening_superpanel
             || self.opening_quicklook
+            || self.opening_translator
     }
 
     fn mark_active(&mut self) {
@@ -446,6 +460,12 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConf
             v.update(cx, |view, cx| view.release_heavy_caches(cx));
         });
     }
+    let translator_slot = wins.borrow().translator.clone();
+    if let Some((h, v)) = translator_slot {
+        let _ = h.update(cx, |_, _, cx| {
+            v.update(cx, |view, cx| view.release_transient_caches(cx));
+        });
+    }
 
     let mut handles_to_destroy = Vec::new();
     {
@@ -478,6 +498,12 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConf
         if g.quicklook.is_some() && !is_own_window_visible(QUICKLOOK_WINDOW_TITLE) {
             if let Some((h, _)) = g.quicklook.take() {
                 g.quicklook_hidden_since = None;
+                handles_to_destroy.push(h);
+            }
+        }
+        if g.translator.is_some() && !is_own_window_visible(TRANSLATOR_WINDOW_TITLE) {
+            if let Some((h, _)) = g.translator.take() {
+                g.translator_hidden_since = None;
                 handles_to_destroy.push(h);
             }
         }
@@ -570,6 +596,21 @@ fn run_memory_governance_tick(
                 if now.duration_since(since) >= quicklook_delay {
                     if let Some((h, _)) = g.quicklook.take() {
                         g.quicklook_hidden_since = None;
+                        handles_to_destroy.push(h);
+                    }
+                }
+            }
+        }
+
+        // 3.6 检测并回收已隐藏的独立翻译工作台（闲置后自动释放 D3D11 SwapChain，复用 QuickLook 同档 SSD/HDD 阈值）
+        if g.translator.is_some() {
+            if is_own_window_visible(TRANSLATOR_WINDOW_TITLE) {
+                g.translator_hidden_since = None;
+            } else {
+                let since = *g.translator_hidden_since.get_or_insert(now);
+                if now.duration_since(since) >= quicklook_delay {
+                    if let Some((h, _)) = g.translator.take() {
+                        g.translator_hidden_since = None;
                         handles_to_destroy.push(h);
                     }
                 }
@@ -1074,6 +1115,107 @@ fn hide_quicklook_window(wins: Rc<RefCell<OpenWindows>>, cx: &mut App) {
         });
     } else {
         let _ = hide_own_window_by_title(QUICKLOOK_WINDOW_TITLE);
+    }
+}
+
+fn open_or_focus_translator(
+    wins: Rc<RefCell<OpenWindows>>,
+    initial_text: Option<String>,
+    auto_translate: bool,
+    is_toggle: bool,
+    dark: bool,
+    accent: String,
+    cx: &mut App,
+) {
+    let has_text = initial_text
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let existing = wins.borrow().translator.clone();
+    if let Some((handle, view)) = existing {
+        if is_toggle && !has_text && is_own_window_visible(TRANSLATOR_WINDOW_TITLE) {
+            let _ = handle.update(cx, |_, _, cx| {
+                view.update(cx, |v, cx| v.hide_self(cx));
+            });
+            return;
+        }
+        let text_clone = initial_text.clone();
+        let accent_sync = accent.clone();
+        let ok = handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| {
+                    v.on_reshown(text_clone, auto_translate, window, cx);
+                });
+                window.activate_window();
+            })
+            .is_ok();
+        if ok {
+            reveal_and_focus_own_window(TRANSLATOR_WINDOW_TITLE);
+            if window_shell::sync_color_profile_for_window_title(TRANSLATOR_WINDOW_TITLE) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    apply_gpui_theme(dark, &accent_sync, Some(window), cx);
+                });
+            }
+            sync_own_window_backdrop_by_title(
+                TRANSLATOR_WINDOW_TITLE,
+                dark,
+                current_surface_material(),
+            );
+            return;
+        }
+        wins.borrow_mut().translator = None;
+    }
+    if wins.borrow().opening_translator {
+        return;
+    }
+    wins.borrow_mut().opening_translator = true;
+
+    let opts = build_app_window_options(
+        TRANSLATOR_WINDOW_TITLE,
+        TRANSLATOR_DEFAULT_WIDTH_DIP,
+        TRANSLATOR_DEFAULT_HEIGHT_DIP,
+        TRANSLATOR_MIN_WIDTH_DIP,
+        TRANSLATOR_MIN_HEIGHT_DIP,
+        cx,
+    );
+    let accent_after = accent.clone();
+    let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        apply_gpui_theme(dark, &accent, Some(window), cx);
+        cx.new(|cx| TranslatorAppView::new(initial_text, auto_translate, dark, accent, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let res = task.await;
+        let mut guard = wins.borrow_mut();
+        guard.opening_translator = false;
+        if let Ok(pair) = res {
+            let handle = pair.0;
+            guard.translator = Some(pair);
+            drop(guard);
+            reveal_and_focus_own_window(TRANSLATOR_WINDOW_TITLE);
+            if window_shell::sync_color_profile_for_window_title(TRANSLATOR_WINDOW_TITLE) {
+                let _ = cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        apply_gpui_theme(dark, &accent_after, Some(window), cx);
+                    });
+                });
+            }
+            sync_own_window_backdrop_by_title(
+                TRANSLATOR_WINDOW_TITLE,
+                dark,
+                current_surface_material(),
+            );
+        }
+    })
+    .detach();
+}
+
+fn hide_translator_window(wins: Rc<RefCell<OpenWindows>>, cx: &mut App) {
+    let slot = wins.borrow().translator.clone();
+    if let Some((handle, view)) = slot {
+        let _ = handle.update(cx, |_, _, cx| {
+            view.update(cx, |v, cx| v.hide_self(cx));
+        });
+    } else {
+        let _ = hide_own_window_by_title(TRANSLATOR_WINDOW_TITLE);
     }
 }
 
@@ -1710,6 +1852,19 @@ fn main() {
                         cx,
                     );
                 }
+                "translator" => {
+                    let init_text = parse_flag_value("--text");
+                    let auto_tr = init_text.is_some();
+                    open_or_focus_translator(
+                        wins.clone(),
+                        init_text,
+                        auto_tr,
+                        false,
+                        initial_dark,
+                        initial_accent.clone(),
+                        cx,
+                    );
+                }
                 "all" => {
                     open_or_focus_settings(
                         wins.clone(),
@@ -1915,12 +2070,59 @@ fn main() {
                                     }
                                 });
                             }
+                            HostUiCommand::ShowTranslator {
+                                initial_text,
+                                auto_translate,
+                            } => {
+                                let w = wins.clone();
+                                w.borrow_mut().mark_active();
+                                let a = cur_accent.clone();
+                                let dk = cur_dark;
+                                let _ = cx.update(|cx| {
+                                    open_or_focus_translator(
+                                        w,
+                                        initial_text,
+                                        auto_translate,
+                                        false,
+                                        dk,
+                                        a,
+                                        cx,
+                                    );
+                                });
+                            }
+                            HostUiCommand::ToggleTranslator {
+                                initial_text,
+                                auto_translate,
+                            } => {
+                                let w = wins.clone();
+                                w.borrow_mut().mark_active();
+                                let a = cur_accent.clone();
+                                let dk = cur_dark;
+                                let _ = cx.update(|cx| {
+                                    open_or_focus_translator(
+                                        w,
+                                        initial_text,
+                                        auto_translate,
+                                        true,
+                                        dk,
+                                        a,
+                                        cx,
+                                    );
+                                });
+                            }
+                            HostUiCommand::HideTranslator => {
+                                let w = wins.clone();
+                                let _ = cx.update(|cx| {
+                                    hide_translator_window(w, cx);
+                                });
+                            }
                             HostUiCommand::HostEvent { event, payload } => {
                                 let w = wins.clone();
                                 let _ = cx.update(|cx| {
                                     let tray_slot = w.borrow().tray.clone();
                                     let settings_slot = w.borrow().settings.clone();
                                     let search_slot = w.borrow().search.clone();
+                                    let translator_slot = w.borrow().translator.clone();
                                     if let Some((h, v)) = tray_slot {
                                         let ev = event.clone();
                                         let pl = payload.clone();
@@ -1940,6 +2142,13 @@ fn main() {
                                         let pl = payload.clone();
                                         let _ = h.update(cx, |_, win, cx| {
                                             v.update(cx, |view, cx| view.handle_host_event(&ev, &pl, win, cx));
+                                        });
+                                    }
+                                    if let Some((h, v)) = translator_slot {
+                                        let ev = event.clone();
+                                        let pl = payload.clone();
+                                        let _ = h.update(cx, |_, _, cx| {
+                                            v.update(cx, |view, cx| view.handle_host_event(&ev, &pl, cx));
                                         });
                                     }
                                 });
@@ -2045,6 +2254,7 @@ fn main() {
                                     let tray_slot = w.borrow().tray.clone();
                                     let super_slot = w.borrow().superpanel.clone();
                                     let ql_slot = w.borrow().quicklook.clone();
+                                    let translator_slot = w.borrow().translator.clone();
                                     if let Some((h, v)) = settings_slot {
                                         let _ = h.update(cx, |_, _win, cx| {
                                             v.update(cx, |view, cx| {
@@ -2105,6 +2315,14 @@ fn main() {
                                             });
                                         });
                                     }
+                                    if let Some((h, v)) = translator_slot {
+                                        let _ = h.update(cx, |_, _win, cx| {
+                                            v.update(cx, |view, cx| {
+                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                                if lang_changed { cx.notify(); }
+                                            });
+                                        });
+                                    }
                                 });
                             }
                             HostUiCommand::RefreshLocale => {
@@ -2131,6 +2349,9 @@ fn main() {
                                         let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
                                     }
                                     if let Some((h, v)) = slots.quicklook.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
+                                    }
+                                    if let Some((h, v)) = slots.translator.clone() {
                                         let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
                                     }
                                 });

@@ -563,8 +563,11 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
                 ctx.isEditableFocus ? "5 护栏静默替换当前选字" : "只读区域自动降级轻量浮窗",
                 ctx.isEditableFocus ? "Silent 5-guard in-place replacement" : "Auto-fallback to popup on read-only",
                 "languages", "context", 110);
-            // 划词即译：在光标附近弹出当前首选引擎译文卡片（支持浮窗内手动切换引擎）
-            add("builtin.quick_translate", "划词翻译浮窗", "Quick Translate Popup", "光标旁即时弹出翻译结果卡片", "Show instant translation popup near cursor", "sparkles", "context", 105);
+            // 划词即译：在光标附近弹出译文卡片（支持语种互译、朗读查词、生词本与展开多引擎对照独立窗口）
+            add("builtin.quick_translate", "划词翻译浮窗", "Quick Translate Popup",
+                "光标旁即时译文、朗读查词与展开多引擎对照",
+                "Instant popup with TTS, dictionary & multi-engine view",
+                "sparkles", "context", 105);
             add("preset.clean_copy", "去除换行净化复制", "Clean Newlines & Copy", "合并 PDF/网页折行后复制", "Join hard wraps and copy", "clipboard-list", "context", 98);
             add("builtin.web_search", "网页搜索选中词", "Web Search Selection", "使用默认搜索引擎直达", "Search selected text on web", "search", "context", 94);
             add("preset.send_to_todo", "选中文本转待办", "Send Selection to To Do", "立即加入今日待办清单", "Add to My Day tasks", "check-square", "context", 90);

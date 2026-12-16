@@ -228,6 +228,60 @@ float computeHorizontalMatchCost(const CellToken& tok, const ColumnCluster& col,
     return FLT_MAX;
 }
 
+std::string escapeMarkdownCell(std::string_view sv) {
+    std::string flat;
+    flat.reserve(sv.size() + 8);
+    for (size_t i = 0; i < sv.size(); ++i) {
+        const char ch = sv[i];
+        if (ch == '\r') {
+            if (i + 1 < sv.size() && sv[i + 1] == '\n') {
+                ++i;
+            }
+            if (!flat.empty() && flat.back() != ' ') flat.push_back(' ');
+        } else if (ch == '\n' || ch == '\t') {
+            if (!flat.empty() && flat.back() != ' ') flat.push_back(' ');
+        } else {
+            flat.push_back(ch);
+        }
+    }
+    flat = trimAsciiWhitespace(flat);
+    std::string out;
+    out.reserve(flat.size() + 4);
+    for (char ch : flat) {
+        if (ch == '|') {
+            out += "\\|";
+        } else {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+std::string escapeCsvCell(std::string_view sv) {
+    bool needsQuote = false;
+    for (char ch : sv) {
+        if (ch == ',' || ch == '"' || ch == '\r' || ch == '\n') {
+            needsQuote = true;
+            break;
+        }
+    }
+    if (!needsQuote) {
+        return std::string(sv);
+    }
+    std::string out;
+    out.reserve(sv.size() + 6);
+    out.push_back('"');
+    for (char ch : sv) {
+        if (ch == '"') {
+            out += "\"\"";
+        } else {
+            out.push_back(ch);
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
 } // namespace
 
 std::string OcrTableGrid::toTsv(const char* lineEnding) const {
@@ -266,6 +320,54 @@ std::string OcrTableGrid::toHtmlTable() const {
     }
     html += "</tbody></table>";
     return html;
+}
+
+std::string OcrTableGrid::toMarkdown() const {
+    if (!isTable || cells.empty() || colCount == 0) return {};
+
+    std::string out;
+    auto appendRow = [&](const std::vector<std::string>& row) {
+        out.push_back('|');
+        for (size_t c = 0; c < colCount; ++c) {
+            out.push_back(' ');
+            if (c < row.size()) {
+                out += escapeMarkdownCell(row[c]);
+            }
+            out += " |";
+        }
+    };
+
+    appendRow(cells[0]);
+    out.push_back('\n');
+    out.push_back('|');
+    for (size_t c = 0; c < colCount; ++c) {
+        out += " --- |";
+    }
+    for (size_t r = 1; r < cells.size(); ++r) {
+        out.push_back('\n');
+        appendRow(cells[r]);
+    }
+    return out;
+}
+
+std::string OcrTableGrid::toCsv(bool withUtf8Bom) const {
+    if (!isTable || cells.empty() || colCount == 0) return {};
+
+    std::string out;
+    if (withUtf8Bom) {
+        out.append("\xEF\xBB\xBF", 3);
+    }
+    for (size_t r = 0; r < cells.size(); ++r) {
+        if (r > 0) out += "\r\n";
+        const auto& row = cells[r];
+        for (size_t c = 0; c < colCount; ++c) {
+            if (c > 0) out.push_back(',');
+            if (c < row.size()) {
+                out += escapeCsvCell(row[c]);
+            }
+        }
+    }
+    return out;
 }
 
 std::string OcrTableReconstructor::escapeHtml(std::string_view text) {
@@ -717,6 +819,37 @@ bool OcrTableReconstructor::copyTableToClipboard(const OcrTableGrid& grid, HWND 
 
     CloseClipboard();
     return wroteAny;
+}
+
+bool OcrTableReconstructor::copyMarkdownTableToClipboard(const OcrTableGrid& grid, HWND owner) {
+    if (!grid.isTable || grid.cells.empty() || grid.colCount == 0) {
+        return false;
+    }
+    const std::string md = grid.toMarkdown();
+    if (md.empty()) {
+        return false;
+    }
+    return tools3000::core::WinUtils::copyToClipboard(md, owner);
+}
+
+bool OcrTableReconstructor::exportTableToCsvFile(const OcrTableGrid& grid, const std::wstring& filePath) {
+    if (!grid.isTable || grid.cells.empty() || grid.colCount == 0 || filePath.empty()) {
+        return false;
+    }
+    const std::string csv = grid.toCsv(/*withUtf8Bom=*/true);
+    if (csv.empty()) {
+        return false;
+    }
+    const bool ok = tools3000::core::WinUtils::atomicWriteFileWithFlush(filePath, csv);
+    if (!ok) {
+        LOG_WARN("OcrTableReconstructor: failed to export CSV table file: {}",
+                 tools3000::core::WinUtils::wstringToUtf8(filePath));
+    } else {
+        LOG_INFO("OcrTableReconstructor: exported CSV table ({}x{}) to {}",
+                 grid.cells.size(), grid.colCount,
+                 tools3000::core::WinUtils::wstringToUtf8(filePath));
+    }
+    return ok;
 }
 
 } // namespace tools3000::ocr

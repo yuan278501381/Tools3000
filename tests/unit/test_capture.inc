@@ -24769,6 +24769,17 @@ TEST(CaptureAndPinRegressionTest, AdaptiveGridTileLayoutZeroOverlapAndSilentQuic
     EXPECT_TRUE(bridge.hasHandler("capture.pinGifFile"));
     EXPECT_TRUE(bridge.hasHandler("history.setStarred"));
     EXPECT_TRUE(bridge.hasHandler("history.editMarkup"));
+    EXPECT_TRUE(bridge.hasHandler("translate.openWindow"));
+    EXPECT_TRUE(bridge.hasHandler("translate.multiTranslate"));
+    EXPECT_TRUE(bridge.hasHandler("translate.lookupWord"));
+    EXPECT_TRUE(bridge.hasHandler("translate.speakTts"));
+    EXPECT_TRUE(bridge.hasHandler("translate.stopTts"));
+    EXPECT_TRUE(bridge.hasHandler("translate.getHistory"));
+    EXPECT_TRUE(bridge.hasHandler("translate.clearHistory"));
+    EXPECT_TRUE(bridge.hasHandler("translate.getVocab"));
+    EXPECT_TRUE(bridge.hasHandler("translate.toggleVocab"));
+    EXPECT_TRUE(bridge.hasHandler("translate.exportVocab"));
+    EXPECT_TRUE(bridge.hasHandler("ocr.recognizeVlm"));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -25125,4 +25136,88 @@ TEST(CaptureTier2Test, PinOleDragDropWritesTempPngAndProvidesCfHdrop) {
 
     std::error_code ec;
     std::filesystem::remove(outPath, ec);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 战役 4：OCR 表格 Markdown/CSV 导出、文本净化/正则与译图单块 0ms 重渲染回归
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(OcrTier2Test, TableMarkdownCsvExportAndFilePersistence) {
+    using namespace tools3000::ocr;
+
+    OcrTableGrid grid;
+    grid.isTable = true;
+    grid.rowCount = 2;
+    grid.colCount = 2;
+    grid.cells = {
+        {"Name", "Formula | Notes"},
+        {"Item, \"A\"", "Line1\nLine2"}
+    };
+
+    const std::string md = grid.toMarkdown();
+    EXPECT_NE(md.find("| Name | Formula \\| Notes |"), std::string::npos);
+    EXPECT_NE(md.find("| --- | --- |"), std::string::npos);
+    EXPECT_NE(md.find("| Item, \"A\" | Line1 Line2 |"), std::string::npos);
+
+    const std::string csv = grid.toCsv(true);
+    EXPECT_EQ(csv.compare(0, 3, "\xEF\xBB\xBF"), 0);
+    EXPECT_NE(csv.find("\"Item, \"\"A\"\"\""), std::string::npos);
+    EXPECT_NE(csv.find("\"Line1\nLine2\""), std::string::npos);
+
+    const auto csvPath = std::filesystem::temp_directory_path() / L"Tools3000_OcrTableExportTest.csv";
+    ASSERT_TRUE(OcrTableReconstructor::exportTableToCsvFile(grid, csvPath.wstring()));
+    ASSERT_TRUE(std::filesystem::exists(csvPath));
+    {
+        std::ifstream ifs(csvPath, std::ios::binary);
+        std::string readBack((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        EXPECT_EQ(readBack, csv);
+    }
+    std::error_code ec;
+    std::filesystem::remove(csvPath, ec);
+}
+
+TEST(OcrTier2Test, WorkbenchTextCleanupRegexReplaceAndDropFilter) {
+    using namespace tools3000::ocr;
+
+    const std::string dirty = "  Hello   world  \r\n\r\n   \r\n  Tools3000   v1.7  \r\n";
+    const std::string stripped = OcrResultWindow::cleanOcrText(dirty, true, true);
+    EXPECT_EQ(stripped.find("\r\n\r\n"), std::string::npos);
+    EXPECT_NE(stripped.find("Hello world"), std::string::npos);
+    EXPECT_NE(stripped.find("Tools3000 v1.7"), std::string::npos);
+
+    bool ok = false;
+    const std::string replaced = OcrResultWindow::regexReplaceOcrText("v1.6.45 -> v1.7.0", R"(v\d+\.\d+\.\d+)", "VER", ok);
+    EXPECT_TRUE(ok);
+    EXPECT_EQ(replaced, "VER -> VER");
+
+    bool badOk = true;
+    const std::string unchanged = OcrResultWindow::regexReplaceOcrText("abc", "[unclosed", "X", badOk);
+    EXPECT_FALSE(badOk);
+    EXPECT_EQ(unchanged, "abc");
+
+    EXPECT_TRUE(OcrResultWindow::isSupportedDroppedImagePath(L"C:\\demo\\shot.PNG"));
+    EXPECT_TRUE(OcrResultWindow::isSupportedDroppedImagePath(L"C:\\demo\\photo.webp"));
+    EXPECT_FALSE(OcrResultWindow::isSupportedDroppedImagePath(L"C:\\demo\\readme.txt"));
+}
+
+TEST(OcrTier2Test, InPlaceTranslateSingleBlockRerenderPreservesOutsidePixels) {
+    using namespace tools3000::capture;
+
+    cv::Mat source(120, 260, CV_8UC3, cv::Scalar(245, 245, 245));
+    cv::rectangle(source, cv::Rect(10, 10, 40, 40), cv::Scalar(40, 120, 220), cv::FILLED);
+    cv::Mat currentTranslated = source.clone();
+
+    const RECT blockRc{80, 30, 240, 80};
+    const cv::Mat updated = InPlaceTranslateEngine::rerenderSingleTranslatedBlock(
+        currentTranslated, source, blockRc, "Updated Translation", "en");
+    ASSERT_FALSE(updated.empty());
+    EXPECT_EQ(updated.cols, currentTranslated.cols);
+    EXPECT_EQ(updated.rows, currentTranslated.rows);
+
+    // 块外 (20, 20) 必须 100% 字节级未改动
+    EXPECT_EQ(updated.at<cv::Vec3b>(20, 20), currentTranslated.at<cv::Vec3b>(20, 20));
+    // 块内应已绘入文字（与纯白底存在明显像素差异）
+    cv::Mat diff;
+    cv::absdiff(updated(cv::Rect(80, 30, 160, 50)), currentTranslated(cv::Rect(80, 30, 160, 50)), diff);
+    EXPECT_GT(cv::countNonZero(diff.reshape(1)), 20);
 }

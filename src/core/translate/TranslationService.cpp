@@ -18,6 +18,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <list>
 #include <memory>
@@ -73,6 +74,55 @@ bool sleepCancelAwareMs(
 }
 
 std::string trimAscii(std::string_view sv);
+std::string toLowerAscii(std::string_view sv);
+bool startsWithNoCase(std::string_view text, std::string_view prefix) noexcept;
+bool endsWithNoCase(std::string_view text, std::string_view suffix) noexcept;
+
+uint64_t fnv1aHash64(std::string_view sv) noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : sv) {
+        h ^= static_cast<uint64_t>(c);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::string normalizePromptPreset(std::string_view raw) {
+    const std::string low = toLowerAscii(trimAscii(raw));
+    if (low == TranslationConstants::kPromptPresetAcademic ||
+        low == TranslationConstants::kPromptPresetNatural ||
+        low == TranslationConstants::kPromptPresetCode ||
+        low == TranslationConstants::kPromptPresetPolish ||
+        low == TranslationConstants::kPromptPresetCustom ||
+        low == TranslationConstants::kPromptPresetAccurate) {
+        return low;
+    }
+    return TranslationConstants::kPromptPresetAccurate;
+}
+
+std::string normalizeCompareEngineId(std::string_view raw) {
+    const std::string low = toLowerAscii(trimAscii(raw));
+    if (low == "index_translate" || low == "edge_free" || low == "google_free" ||
+        low == "deepl" || low == "openai_compatible" || low == "claude") {
+        return low;
+    }
+    if (low == "edge") return "edge_free";
+    if (low == "google") return "google_free";
+    return {};
+}
+
+std::vector<std::string> sanitizeCompareEngines(const std::vector<std::string>& rawList) {
+    std::vector<std::string> out;
+    out.reserve(TranslationConstants::kMaxCompareEngines);
+    for (const auto& item : rawList) {
+        const std::string id = normalizeCompareEngineId(item);
+        if (id.empty()) continue;
+        if (std::find(out.begin(), out.end(), id) != out.end()) continue;
+        out.push_back(id);
+        if (out.size() >= TranslationConstants::kMaxCompareEngines) break;
+    }
+    return out;
+}
 
 /// 弹性哨兵拆段：容忍翻译模型在哨兵周围插入空格或将方括号转为全角 【】，大幅降低整批退化为逐条串行的概率
 std::vector<std::string> splitByFlexibleSentinel(std::string_view mergedOut) {
@@ -739,6 +789,180 @@ std::string extractJsonPayloadFromModelContent(std::string_view raw) {
     return trimmed.substr(start, end - start + 1);
 }
 
+/// 复用模型正文批量译文解析器（OpenAI / Claude 统一走单一事实源）
+bool parseModelBatchContent(
+    std::string_view content,
+    size_t expectedCount,
+    std::vector<std::string>& outTranslations) {
+    outTranslations.clear();
+    if (expectedCount == 0) return true;
+    if (content.empty()) return false;
+
+    auto extractSafeId = [](const json& item) noexcept -> int {
+        if (!item.is_object() || !item.contains("id")) return -1;
+        const auto& idVal = item["id"];
+        if (idVal.is_number_integer()) {
+            const int64_t v = idVal.get<int64_t>();
+            if (v >= 0 && v <= static_cast<int64_t>((std::numeric_limits<int>::max)())) {
+                return static_cast<int>(v);
+            }
+            return -1;
+        }
+        if (idVal.is_string()) {
+            const std::string s = trimAscii(idVal.get<std::string>());
+            if (s.empty() || s.size() > 9) return -1;
+            int acc = 0;
+            for (unsigned char c : s) {
+                if (c < '0' || c > '9') return -1;
+                acc = acc * 10 + static_cast<int>(c - '0');
+            }
+            return acc;
+        }
+        return -1;
+    };
+
+    auto extractSafeText = [](const json& item) -> std::string {
+        if (!item.is_object()) return {};
+        static constexpr const char* kKeys[] = {"text", "translation", "translated"};
+        for (const char* key : kKeys) {
+            if (!item.contains(key)) continue;
+            const auto& val = item[key];
+            if (val.is_string()) return val.get<std::string>();
+            if (val.is_number() || val.is_boolean()) return val.dump();
+        }
+        return {};
+    };
+
+    auto trySinglePlainTextFallback = [&](std::string_view rawContent) -> bool {
+        if (expectedCount != 1) return false;
+        std::string plain = stripReasoningThinkBlocks(rawContent);
+        if (plain.rfind("```", 0) == 0) {
+            const size_t firstNewline = plain.find('\n');
+            if (firstNewline != std::string::npos) {
+                plain = plain.substr(firstNewline + 1);
+                const size_t closeFence = plain.rfind("```");
+                if (closeFence != std::string::npos) {
+                    plain = plain.substr(0, closeFence);
+                }
+                plain = trimAscii(plain);
+            }
+        }
+        if (plain.empty()) return false;
+        // 若明显是截断或畸形的 JSON 对象/数组片段，绝不冒充自然语言译文落画布
+        if (plain.front() == '{' || plain.front() == '[' ||
+            plain.find("\"translations\"") != std::string::npos) {
+            return false;
+        }
+        outTranslations = {std::move(plain)};
+        return true;
+    };
+
+    try {
+        const std::string jsonStr = extractJsonPayloadFromModelContent(content);
+        if (jsonStr.empty()) {
+            return trySinglePlainTextFallback(content);
+        }
+
+        const auto parsed = json::parse(jsonStr);
+        const json* arr = nullptr;
+        if (parsed.is_object() && parsed.contains("translations") && parsed["translations"].is_array()) {
+            arr = &parsed["translations"];
+        } else if (parsed.is_array()) {
+            arr = &parsed;
+        } else if (parsed.is_object() && expectedCount == 1) {
+            const std::string directText = extractSafeText(parsed);
+            if (!trimAscii(directText).empty()) {
+                outTranslations = {directText};
+                return true;
+            }
+            return false;
+        }
+        if (!arr || arr->empty()) {
+            return trySinglePlainTextFallback(content);
+        }
+
+        outTranslations.assign(expectedCount, {});
+        std::vector<bool> filled(expectedCount, false);
+        size_t sequentialCursor = 0;
+
+        for (const auto& item : *arr) {
+            if (item.is_object()) {
+                const int id = extractSafeId(item);
+                const std::string text = extractSafeText(item);
+                if (trimAscii(text).empty()) continue;
+                if (id >= 0 && static_cast<size_t>(id) < expectedCount) {
+                    outTranslations[static_cast<size_t>(id)] = text;
+                    filled[static_cast<size_t>(id)] = true;
+                } else {
+                    while (sequentialCursor < expectedCount && filled[sequentialCursor]) {
+                        ++sequentialCursor;
+                    }
+                    if (sequentialCursor < expectedCount) {
+                        outTranslations[sequentialCursor] = text;
+                        filled[sequentialCursor] = true;
+                        ++sequentialCursor;
+                    }
+                }
+            } else if (item.is_string()) {
+                const std::string text = item.get<std::string>();
+                if (trimAscii(text).empty()) continue;
+                while (sequentialCursor < expectedCount && filled[sequentialCursor]) {
+                    ++sequentialCursor;
+                }
+                if (sequentialCursor < expectedCount) {
+                    outTranslations[sequentialCursor] = text;
+                    filled[sequentialCursor] = true;
+                    ++sequentialCursor;
+                }
+            }
+        }
+
+        const size_t filledCount = static_cast<size_t>(std::count(filled.begin(), filled.end(), true));
+        // 严格要求整批 100% 完整回填，杜绝模型输出截断导致半页被静默擦白；不完整时交由调用方自动二分补译
+        if (filledCount == expectedCount) {
+            return true;
+        }
+        outTranslations.clear();
+        return false;
+    } catch (...) {
+        outTranslations.clear();
+        return trySinglePlainTextFallback(content);
+    }
+}
+
+/// 复用模型单段纯文本直译解析器（支持思考链剥离、围栏剥离与偶发 JSON 包装自动解包）
+bool parseModelSingleTextContent(
+    std::string_view content,
+    std::string& outTranslation) {
+    outTranslation.clear();
+    std::string plain = stripReasoningThinkBlocks(content);
+    if (plain.empty()) return false;
+
+    if (plain.rfind("```", 0) == 0) {
+        const size_t firstNewline = plain.find('\n');
+        if (firstNewline != std::string::npos) {
+            plain = plain.substr(firstNewline + 1);
+            const size_t closeFence = plain.rfind("```");
+            if (closeFence != std::string::npos) {
+                plain = plain.substr(0, closeFence);
+            }
+            plain = trimAscii(plain);
+        }
+    }
+    if (plain.empty()) return false;
+
+    if (plain.front() == '{' && plain.find("\"translations\"") != std::string::npos) {
+        std::vector<std::string> unwrapped;
+        if (parseModelBatchContent(plain, 1, unwrapped) && !unwrapped.empty() && !unwrapped[0].empty()) {
+            outTranslation = std::move(unwrapped[0]);
+            return true;
+        }
+    }
+
+    outTranslation = std::move(plain);
+    return true;
+}
+
 size_t countUtf8CodepointsFast(std::string_view utf8) noexcept {
     size_t count = 0;
     for (unsigned char c : utf8) {
@@ -1260,21 +1484,13 @@ public:
 
         const std::string targetHuman = TranslationService::toHumanLanguageName(effectiveTargetLang);
         const bool hasExplicitSource = (!effectiveSourceLang.empty() && effectiveSourceLang != "auto");
-        const std::string sourceClause = hasExplicitSource
-            ? ("from " + TranslationService::toHumanLanguageName(effectiveSourceLang) + " ")
+        const std::string sourceHuman = hasExplicitSource
+            ? TranslationService::toHumanLanguageName(effectiveSourceLang)
             : std::string();
-        const std::string batchSystemPrompt =
-            "You are a precise UI and screenshot text translator. "
-            "Translate each item in the input JSON array " + sourceClause + "into " + targetHuman + ". "
-            "Preserve code identifiers, numbers, URLs, and concise UI phrasing. "
-            "Return ONLY valid JSON in the exact schema: "
-            "{\"translations\":[{\"id\":0,\"text\":\"...\"}]}. "
-            "Do not add explanations or markdown fences.";
-        const std::string singlePlainSystemPrompt =
-            "You are a precise translator. "
-            "Translate the user's text directly " + sourceClause + "into " + targetHuman + ". "
-            "Preserve code identifiers, numbers, URLs, quotes, and line breaks. "
-            "Output ONLY the translated text without explanations, JSON wrappers, or markdown fences.";
+        const std::string batchSystemPrompt = TranslationService::buildAiSystemPrompt(
+            settings, targetHuman, sourceHuman, /*batchJsonMode=*/true);
+        const std::string singlePlainSystemPrompt = TranslationService::buildAiSystemPrompt(
+            settings, targetHuman, sourceHuman, /*batchJsonMode=*/false);
 
         std::wstring headers = L"Content-Type: application/json; charset=utf-8\r\n";
         // 安全防线：内置免 Key 公网端点绝不透传用户历史保存的私有 API Key
@@ -1636,6 +1852,278 @@ public:
     }
 };
 
+class ClaudeProvider final : public ITranslationProvider {
+public:
+    explicit ClaudeProvider(TranslationStageCallback stageCb = {})
+        : m_stageCb(std::move(stageCb)) {}
+
+    const char* id() const noexcept override { return "claude"; }
+
+    TranslationBatchResult translate(
+        const std::vector<std::string>& texts,
+        const std::string& effectiveSourceLang,
+        const std::string& effectiveTargetLang,
+        const TranslationSettings& settings,
+        const std::atomic<bool>* cancelFlag) override {
+        TranslationBatchResult out{};
+        out.providerUsed = id();
+        out.effectiveTargetLang = effectiveTargetLang;
+        out.translations.resize(texts.size());
+
+        const std::string rawBase = trimAscii(settings.claudeBaseUrl).empty()
+            ? std::string(TranslationConstants::kDefaultClaudeBaseUrl)
+            : trimAscii(settings.claudeBaseUrl);
+        std::string fullUrl;
+        if (!TranslationService::normalizeClaudeMessagesUrl(rawBase, fullUrl)) {
+            out.errorCode = "invalid_endpoint";
+            out.errorDetail = "Invalid Anthropic Claude base URL";
+            return out;
+        }
+        const bool isLocal = TranslationService::isLoopbackHttpUrl(fullUrl);
+        if (trimAscii(settings.claudeApiKey).empty() && !isLocal) {
+            out.errorCode = "missing_api_key";
+            out.errorDetail = "Anthropic API key is required for Claude endpoint";
+            return out;
+        }
+        const std::string model = trimAscii(settings.claudeModel).empty()
+            ? std::string(TranslationConstants::kDefaultClaudeModel)
+            : trimAscii(settings.claudeModel);
+
+        const ParsedHttpUrl parsed = crackUrl(fullUrl);
+        if (!parsed.valid) {
+            out.errorCode = "invalid_endpoint";
+            out.errorDetail = "Cannot parse Claude Messages URL";
+            return out;
+        }
+
+        const std::string targetHuman = TranslationService::toHumanLanguageName(effectiveTargetLang);
+        const bool hasExplicitSource = (!effectiveSourceLang.empty() && effectiveSourceLang != "auto");
+        const std::string sourceHuman = hasExplicitSource
+            ? TranslationService::toHumanLanguageName(effectiveSourceLang)
+            : std::string();
+        const std::string batchSystemPrompt = TranslationService::buildAiSystemPrompt(
+            settings, targetHuman, sourceHuman, /*batchJsonMode=*/true);
+        const std::string singlePlainSystemPrompt = TranslationService::buildAiSystemPrompt(
+            settings, targetHuman, sourceHuman, /*batchJsonMode=*/false);
+
+        std::wstring headers =
+            L"Content-Type: application/json; charset=utf-8\r\n"
+            L"anthropic-version: 2023-06-01\r\n";
+        if (!trimAscii(settings.claudeApiKey).empty()) {
+            headers += L"x-api-key: " + WinUtils::utf8ToWstring(trimAscii(settings.claudeApiKey)) + L"\r\n";
+        }
+
+        const int effectiveTimeoutMs = std::clamp(
+            settings.timeoutMs, TranslationConstants::kMinTimeoutMs, TranslationConstants::kMaxTimeoutMs);
+        const size_t maxConcurrency = isLocal ? 1u : 2u;
+        const auto batches = splitIntoBatches(texts, 4500, 20);
+
+        std::atomic<bool> abortFlag{false};
+        std::atomic<size_t> translatedItemCount{0};
+        std::mutex errMutex;
+        std::string firstFatalErrCode;
+        std::string firstFatalErrDetail;
+        std::string firstSoftErrCode;
+        std::string firstSoftErrDetail;
+
+        auto recordFatal = [&](const std::string& ec, const std::string& ed) {
+            abortFlag.store(true, std::memory_order_release);
+            std::lock_guard<std::mutex> lock(errMutex);
+            if (firstFatalErrCode.empty()) {
+                firstFatalErrCode = ec;
+                firstFatalErrDetail = ed;
+            }
+        };
+        auto recordSoft = [&](const std::string& ec, const std::string& ed) {
+            std::lock_guard<std::mutex> lock(errMutex);
+            if (firstSoftErrCode.empty()) {
+                firstSoftErrCode = ec;
+                firstSoftErrDetail = ed;
+            }
+        };
+
+        std::function<void(size_t, size_t, int, std::atomic<bool>&)> translateRange;
+        translateRange = [&](size_t beginIdx, size_t endIdx, int depth, std::atomic<bool>& localAbort) {
+            if (beginIdx >= endIdx) return;
+            if (localAbort.load(std::memory_order_acquire) ||
+                (cancelFlag && cancelFlag->load(std::memory_order_acquire))) {
+                return;
+            }
+
+            const size_t count = endIdx - beginIdx;
+            const bool useSinglePlainMode = (count == 1);
+            json reqJson;
+            if (useSinglePlainMode) {
+                reqJson = {
+                    {"model", model},
+                    {"max_tokens", 4096},
+                    {"temperature", 0.1},
+                    {"system", singlePlainSystemPrompt},
+                    {"messages", json::array({
+                        json{{"role", "user"}, {"content", texts[beginIdx]}}
+                    })}
+                };
+            } else {
+                json items = json::array();
+                for (size_t i = beginIdx; i < endIdx; ++i) {
+                    items.push_back(json{{"id", static_cast<int>(i - beginIdx)}, {"text", texts[i]}});
+                }
+                reqJson = {
+                    {"model", model},
+                    {"max_tokens", 4096},
+                    {"temperature", 0.1},
+                    {"system", batchSystemPrompt},
+                    {"messages", json::array({
+                        json{{"role", "user"}, {"content", json{{"items", items}}.dump()}}
+                    })}
+                };
+            }
+            const std::string payload = reqJson.dump();
+
+            WinHttpResult http{};
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                http = executeHttpRequest(
+                    parsed, L"POST", headers, payload, effectiveTimeoutMs, cancelFlag, kApiClientUserAgent);
+                if (http.cancelled) {
+                    recordFatal("cancelled", "");
+                    return;
+                }
+                const bool isTimeout = (!http.transportOk && http.win32Error == ERROR_WINHTTP_TIMEOUT);
+                const bool isTransientHttp = (http.transportOk &&
+                    (http.statusCode == 429 || http.statusCode == 500 || http.statusCode == 502 ||
+                     http.statusCode == 503 || http.statusCode == 504 || http.statusCode == 529));
+                if ((isTimeout || isTransientHttp) && attempt == 0) {
+                    if (m_stageCb) {
+                        m_stageCb(TranslationStage::RetryingTransient, 0u, 0u, out.providerUsed);
+                    }
+                    LOG_WARN("TranslationService: claude transient error (status={}, win32={}), retrying once (items={}, model={})",
+                             http.statusCode, http.win32Error, count, model);
+                    if (!sleepCancelAwareMs(kTransientRetryDelayMs, cancelFlag, localAbort)) {
+                        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+                            recordFatal("cancelled", "");
+                        }
+                        return;
+                    }
+                    continue;
+                }
+                break;
+            }
+
+            if (!http.transportOk) {
+                if (http.win32Error == ERROR_WINHTTP_TIMEOUT && count > 1 && depth < kMaxBinarySplitDepth) {
+                    const size_t mid = beginIdx + count / 2;
+                    if (m_stageCb && depth == 0) {
+                        m_stageCb(TranslationStage::RetryingTransient, 0u, 0u, out.providerUsed);
+                    }
+                    LOG_WARN("TranslationService: claude batch timeout (items={}, depth={}), splitting",
+                             count, depth);
+                    translateRange(beginIdx, mid, depth + 1, localAbort);
+                    translateRange(mid, endIdx, depth + 1, localAbort);
+                    return;
+                }
+                recordFatal("network", "winhttp_error=" + std::to_string(http.win32Error));
+                return;
+            }
+
+            if (http.statusCode == 401 || http.statusCode == 403) {
+                recordFatal("auth_failed", "claude_http_" + std::to_string(http.statusCode));
+                return;
+            }
+            if (http.statusCode == 429 || http.statusCode == 529) {
+                recordFatal("rate_limited", "claude_http_" + std::to_string(http.statusCode));
+                return;
+            }
+            if (http.statusCode < 200 || http.statusCode >= 300) {
+                const bool isSplittableRejection =
+                    (http.statusCode == 400 || http.statusCode == 413 || http.statusCode == 422);
+                if (isSplittableRejection && count > 1 && depth < kMaxBinarySplitDepth) {
+                    const size_t mid = beginIdx + count / 2;
+                    LOG_WARN("TranslationService: claude rejected batch (status={}, items={}, depth={}), splitting",
+                             http.statusCode, count, depth);
+                    translateRange(beginIdx, mid, depth + 1, localAbort);
+                    translateRange(mid, endIdx, depth + 1, localAbort);
+                    return;
+                }
+                if (isSplittableRejection && count == 1 && texts.size() > 1) {
+                    out.translations[beginIdx] = texts[beginIdx];
+                    recordSoft("http_error", "claude_http_" + std::to_string(http.statusCode));
+                    return;
+                }
+                recordFatal("http_error", "claude_http_" + std::to_string(http.statusCode));
+                return;
+            }
+
+            std::vector<std::string> chunkTranslations;
+            std::string parseErr;
+            if (!TranslationService::parseClaudeTranslateResponse(http.body, count, chunkTranslations, parseErr)) {
+                if (count > 1 && depth < kMaxBinarySplitDepth) {
+                    const size_t mid = beginIdx + count / 2;
+                    LOG_WARN("TranslationService: claude batch parse incomplete (items={}, depth={}, err={}), splitting",
+                             count, depth, parseErr);
+                    translateRange(beginIdx, mid, depth + 1, localAbort);
+                    translateRange(mid, endIdx, depth + 1, localAbort);
+                    return;
+                }
+                if (count == 1 && texts.size() > 1) {
+                    out.translations[beginIdx] = texts[beginIdx];
+                    recordSoft("invalid_response", parseErr.empty() ? "claude_parse_failed" : parseErr);
+                    return;
+                }
+                recordFatal("invalid_response", parseErr.empty() ? "claude_parse_failed" : parseErr);
+                return;
+            }
+
+            for (size_t i = 0; i < count; ++i) {
+                out.translations[beginIdx + i] = std::move(chunkTranslations[i]);
+            }
+            translatedItemCount.fetch_add(count, std::memory_order_relaxed);
+        };
+
+        std::atomic<uint32_t> completedBatches{0};
+        if (m_stageCb && batches.size() > 1) {
+            m_stageCb(TranslationStage::BatchProgress, 0u, static_cast<uint32_t>(batches.size()), out.providerUsed);
+        }
+        runBatchesConcurrently(
+            batches.size(), maxConcurrency, cancelFlag, abortFlag,
+            [&](size_t bIdx, std::atomic<bool>& localAbort) {
+                translateRange(batches[bIdx].first, batches[bIdx].second, 0, localAbort);
+                const uint32_t doneNow = completedBatches.fetch_add(1, std::memory_order_acq_rel) + 1;
+                if (m_stageCb && batches.size() > 1 && !localAbort.load(std::memory_order_acquire)) {
+                    m_stageCb(TranslationStage::BatchProgress, doneNow, static_cast<uint32_t>(batches.size()), out.providerUsed);
+                }
+            });
+
+        if (!firstFatalErrCode.empty()) {
+            out.errorCode = std::move(firstFatalErrCode);
+            out.errorDetail = std::move(firstFatalErrDetail);
+            return out;
+        }
+        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+            out.errorCode = "cancelled";
+            return out;
+        }
+        if (translatedItemCount.load(std::memory_order_acquire) == 0 && !firstSoftErrCode.empty()) {
+            out.errorCode = std::move(firstSoftErrCode);
+            out.errorDetail = std::move(firstSoftErrDetail);
+            return out;
+        }
+        for (size_t i = 0; i < texts.size(); ++i) {
+            if (out.translations[i].empty() && !texts[i].empty()) {
+                out.translations[i] = texts[i];
+            }
+        }
+
+        out.detectedSourceLang = hasExplicitSource
+            ? effectiveSourceLang
+            : TranslationService::detectDominantSourceLang(texts);
+        out.success = true;
+        return out;
+    }
+
+private:
+    TranslationStageCallback m_stageCb;
+};
+
 } // namespace
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1653,7 +2141,8 @@ TranslationSettings TranslationService::loadSettings() const {
     s.provider = cfg.get<std::string>("/translate/provider", TranslationConstants::kDefaultProvider);
     if (s.provider != TranslationConstants::kProviderAutoFree &&
         s.provider != TranslationConstants::kProviderOpenAiCompatible &&
-        s.provider != TranslationConstants::kProviderDeepL) {
+        s.provider != TranslationConstants::kProviderDeepL &&
+        s.provider != TranslationConstants::kProviderClaude) {
         s.provider = TranslationConstants::kDefaultProvider;
     }
     s.freePrimary = cfg.get<std::string>("/translate/freePrimary", TranslationConstants::kFreePrimaryEdge);
@@ -1679,6 +2168,39 @@ TranslationSettings TranslationService::loadSettings() const {
     s.deeplBaseUrl = cfg.get<std::string>("/translate/deeplBaseUrl", "");
     s.deeplApiKey = unprotectSecretFromStorage(cfg.get<std::string>("/translate/deeplApiKey", ""));
 
+    // BYOK: Anthropic Claude（DPAPI 加密键 /translate/claudeApiKeyEnc，绝不明文落盘）
+    s.claudeBaseUrl = cfg.get<std::string>("/translate/claudeBaseUrl", TranslationConstants::kDefaultClaudeBaseUrl);
+    if (trimAscii(s.claudeBaseUrl).empty()) s.claudeBaseUrl = TranslationConstants::kDefaultClaudeBaseUrl;
+    std::string rawClaudeKey = cfg.get<std::string>("/translate/claudeApiKeyEnc", "");
+    if (rawClaudeKey.empty()) {
+        rawClaudeKey = cfg.get<std::string>("/translate/claudeApiKey", "");
+    }
+    s.claudeApiKey = unprotectSecretFromStorage(rawClaudeKey);
+    s.claudeModel = cfg.get<std::string>("/translate/claudeModel", TranslationConstants::kDefaultClaudeModel);
+    if (trimAscii(s.claudeModel).empty()) s.claudeModel = TranslationConstants::kDefaultClaudeModel;
+
+    // Prompt 预设与专业术语表
+    s.promptPreset = normalizePromptPreset(
+        cfg.get<std::string>("/translate/promptPreset", TranslationConstants::kPromptPresetAccurate));
+    s.customSystemPrompt = cfg.get<std::string>("/translate/customSystemPrompt", "");
+    s.glossaryText = cfg.get<std::string>("/translate/glossaryText", "");
+
+    // 多引擎对照默认引擎集合（上限 4 家）
+    const auto rawCompare = cfg.get<std::vector<std::string>>(
+        "/translate/compareEngines", {"index_translate", "edge_free", "google_free"});
+    s.compareEngines = sanitizeCompareEngines(rawCompare);
+    if (s.compareEngines.empty()) {
+        s.compareEngines = {"index_translate", "edge_free", "google_free"};
+    }
+
+    // 划词浮标、三连空格与多模态 VLM OCR 开关
+    s.selectionIconEnabled = cfg.get<bool>("/translate/selectionIconEnabled", false);
+    s.selectionIconBlacklist = cfg.get<std::string>(
+        "/translate/selectionIconBlacklist", TranslationConstants::kDefaultSelectionIconBlacklist);
+    s.tripleSpaceTranslateEnabled = cfg.get<bool>("/translate/tripleSpaceTranslateEnabled", false);
+    s.vlmOcrEnabled = cfg.get<bool>("/translate/vlmOcrEnabled", false);
+    s.vlmOcrModel = cfg.get<std::string>("/translate/vlmOcrModel", "");
+
     s.timeoutMs = std::clamp(
         cfg.get<int>("/translate/timeoutMs", TranslationConstants::kDefaultTimeoutMs),
         TranslationConstants::kMinTimeoutMs,
@@ -1690,7 +2212,8 @@ bool TranslationService::saveSettings(const TranslationSettings& settings) {
     auto& cfg = ConfigManager::instance();
     const std::string provider = (settings.provider == TranslationConstants::kProviderOpenAiCompatible ||
                                   settings.provider == TranslationConstants::kProviderAutoFree ||
-                                  settings.provider == TranslationConstants::kProviderDeepL)
+                                  settings.provider == TranslationConstants::kProviderDeepL ||
+                                  settings.provider == TranslationConstants::kProviderClaude)
         ? settings.provider
         : std::string(TranslationConstants::kDefaultProvider);
     const std::string freePrimary = (settings.freePrimary == TranslationConstants::kFreePrimaryGoogle)
@@ -1710,6 +2233,17 @@ bool TranslationService::saveSettings(const TranslationSettings& settings) {
             ? TranslationConstants::kIndexTranslateDefaultModel
             : TranslationConstants::kDefaultOpenAiModel)
         : trimAscii(settings.openaiModel);
+    const std::string claudeBase = trimAscii(settings.claudeBaseUrl).empty()
+        ? std::string(TranslationConstants::kDefaultClaudeBaseUrl)
+        : trimAscii(settings.claudeBaseUrl);
+    const std::string claudeModel = trimAscii(settings.claudeModel).empty()
+        ? std::string(TranslationConstants::kDefaultClaudeModel)
+        : trimAscii(settings.claudeModel);
+    const std::string promptPreset = normalizePromptPreset(settings.promptPreset);
+    std::vector<std::string> compareEngines = sanitizeCompareEngines(settings.compareEngines);
+    if (compareEngines.empty()) {
+        compareEngines = {"index_translate", "edge_free", "google_free"};
+    }
     const int timeoutMs = std::clamp(
         settings.timeoutMs, TranslationConstants::kMinTimeoutMs, TranslationConstants::kMaxTimeoutMs);
 
@@ -1724,6 +2258,18 @@ bool TranslationService::saveSettings(const TranslationSettings& settings) {
             {"openaiModel", openaiModel},
             {"deeplBaseUrl", trimAscii(settings.deeplBaseUrl)},
             {"deeplApiKey", protectSecretForStorage(trimAscii(settings.deeplApiKey))},
+            {"claudeBaseUrl", claudeBase},
+            {"claudeApiKeyEnc", protectSecretForStorage(trimAscii(settings.claudeApiKey))},
+            {"claudeModel", claudeModel},
+            {"promptPreset", promptPreset},
+            {"customSystemPrompt", settings.customSystemPrompt},
+            {"glossaryText", settings.glossaryText},
+            {"compareEngines", compareEngines},
+            {"selectionIconEnabled", settings.selectionIconEnabled},
+            {"selectionIconBlacklist", settings.selectionIconBlacklist},
+            {"tripleSpaceTranslateEnabled", settings.tripleSpaceTranslateEnabled},
+            {"vlmOcrEnabled", settings.vlmOcrEnabled},
+            {"vlmOcrModel", trimAscii(settings.vlmOcrModel)},
             {"timeoutMs", timeoutMs}
         }}
     }, "/translate");
@@ -1873,10 +2419,17 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
         return stampElapsed(std::move(emptyRes));
     }
 
+    TranslationSettings effectiveSettings = settings;
+    if (!trimAscii(request.promptPresetOverride).empty()) {
+        effectiveSettings.promptPreset = normalizePromptPreset(request.promptPresetOverride);
+    } else {
+        effectiveSettings.promptPreset = normalizePromptPreset(effectiveSettings.promptPreset);
+    }
+
     const std::string effectiveSource = canonicalizeLanguageCode(request.sourceLangOverride);
     const std::string configuredTarget = !request.targetLangOverride.empty()
         ? request.targetLangOverride
-        : settings.targetLang;
+        : effectiveSettings.targetLang;
     const std::string canonicalConfiguredTarget = canonicalizeLanguageCode(configuredTarget);
     const bool explicitLockedTarget =
         request.lockTargetLanguage &&
@@ -1885,12 +2438,12 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
     const std::string effectiveTarget = explicitLockedTarget
         ? canonicalConfiguredTarget
         : resolveEffectiveTargetLanguage(
-              request.texts, configuredTarget, settings.secondaryTargetLang, request.uiLanguageCode);
+              request.texts, configuredTarget, effectiveSettings.secondaryTargetLang, request.uiLanguageCode);
 
-    const TranslationProviderKind kind = parseProviderKind(settings.provider);
+    const TranslationProviderKind kind = parseProviderKind(effectiveSettings.provider);
 
     // 透明预处理加速管线：
-    // 1. 仅在自动模式（非显式锁定目标且未显式指定源语种）下跳过已属目标语种的混合标签（如 Postman "$batch-UDTs批量新增表"）；
+    // 1. 仅在自动模式（非显式锁定目标且未显式指定源语种且非润色模式）下跳过已属目标语种的混合标签；
     // 2. 会话级 LRU 缓存命中（峰值 <128KB）直接 0ms 复用；
     // 3. 批内重复 UI 词条（如多处 "reply" / "Key" / "是"）先去重再发网，返回后按索引扇出回填。
     bool batchHasHan = false;
@@ -1906,13 +2459,22 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
         if (batchHasHan) break;
     }
 
-    std::string cacheScope = settings.provider + "|" + effectiveSource + "|" + effectiveTarget;
+    const uint64_t promptSigHash =
+        fnv1aHash64(effectiveSettings.promptPreset) ^
+        (fnv1aHash64(effectiveSettings.customSystemPrompt) * 1315423911ULL) ^
+        (fnv1aHash64(effectiveSettings.glossaryText) * 2654435761ULL);
+
+    std::string cacheScope = effectiveSettings.provider + "|" + effectiveSource + "|" + effectiveTarget;
     if (kind == TranslationProviderKind::AutoFree) {
-        cacheScope += "|" + settings.freePrimary;
+        cacheScope += "|" + effectiveSettings.freePrimary;
     } else if (kind == TranslationProviderKind::OpenAiCompatible) {
-        cacheScope += "|" + settings.openaiBaseUrl + "|" + settings.openaiModel;
+        cacheScope += "|" + effectiveSettings.openaiBaseUrl + "|" + effectiveSettings.openaiModel +
+                      "|" + std::to_string(promptSigHash);
     } else if (kind == TranslationProviderKind::DeepL) {
-        cacheScope += "|" + settings.deeplBaseUrl;
+        cacheScope += "|" + effectiveSettings.deeplBaseUrl;
+    } else if (kind == TranslationProviderKind::Claude) {
+        cacheScope += "|" + effectiveSettings.claudeBaseUrl + "|" + effectiveSettings.claudeModel +
+                      "|" + std::to_string(promptSigHash);
     }
 
     std::vector<std::string> mergedOut(request.texts.size());
@@ -1924,15 +2486,18 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
 
     auto inferConfiguredOrigin = [&]() -> std::pair<std::string, std::string> {
         if (kind == TranslationProviderKind::OpenAiCompatible) {
-            if (isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
+            if (isKeylessPublicOpenAiUrl(effectiveSettings.openaiBaseUrl)) {
                 return {"index_translate", ""};
             }
-            return {"openai_compatible", trimAscii(settings.openaiModel)};
+            return {"openai_compatible", trimAscii(effectiveSettings.openaiModel)};
         }
         if (kind == TranslationProviderKind::DeepL) {
             return {"deepl", ""};
         }
-        const bool preferGoogle = (settings.freePrimary == TranslationConstants::kFreePrimaryGoogle);
+        if (kind == TranslationProviderKind::Claude) {
+            return {"claude", trimAscii(effectiveSettings.claudeModel)};
+        }
+        const bool preferGoogle = (effectiveSettings.freePrimary == TranslationConstants::kFreePrimaryGoogle);
         return {preferGoogle ? "google_free" : "edge_free", ""};
     };
 
@@ -1960,7 +2525,8 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
 
     std::vector<TranslationProviderContrib> cachedContribs;
     auto& sessionCache = SessionTranslationCache::instance();
-    const bool allowSameLangShortCircuit = !explicitLockedTarget && (effectiveSource == "auto");
+    const bool isPolishMode = (effectiveSettings.promptPreset == TranslationConstants::kPromptPresetPolish);
+    const bool allowSameLangShortCircuit = !explicitLockedTarget && !isPolishMode && (effectiveSource == "auto");
     for (size_t i = 0; i < request.texts.size(); ++i) {
         const std::string& src = request.texts[i];
         if (!request.bypassCache) {
@@ -2005,9 +2571,15 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
     if (uniqueToTranslate.empty()) {
         TranslationBatchResult fastRes{};
         fastRes.success = true;
-        fastRes.providerUsed = (kind == TranslationProviderKind::OpenAiCompatible)
-            ? "openai_cache"
-            : ((kind == TranslationProviderKind::DeepL) ? "deepl_cache" : "session_cache");
+        if (kind == TranslationProviderKind::OpenAiCompatible) {
+            fastRes.providerUsed = "openai_cache";
+        } else if (kind == TranslationProviderKind::DeepL) {
+            fastRes.providerUsed = "deepl_cache";
+        } else if (kind == TranslationProviderKind::Claude) {
+            fastRes.providerUsed = "claude_cache";
+        } else {
+            fastRes.providerUsed = "session_cache";
+        }
         sortBreakdownPrimaryFirst(cachedContribs);
         fastRes.providerBreakdown = std::move(cachedContribs);
         fastRes.detectedSourceLang = (effectiveSource != "auto")
@@ -2023,9 +2595,12 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
             return stampElapsed(std::move(subRes));
         }
         const std::string livePid = subRes.providerUsed;
-        const std::string liveDisp = (livePid == "openai_compatible")
-            ? trimAscii(settings.openaiModel)
-            : std::string();
+        std::string liveDisp;
+        if (livePid == "openai_compatible") {
+            liveDisp = trimAscii(effectiveSettings.openaiModel);
+        } else if (livePid == "claude") {
+            liveDisp = trimAscii(effectiveSettings.claudeModel);
+        }
         if (!request.bypassCache) {
             for (size_t u = 0; u < uniqueToTranslate.size(); ++u) {
                 if (!subRes.translations[u].empty()) {
@@ -2060,20 +2635,20 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
     if (kind == TranslationProviderKind::OpenAiCompatible) {
         OpenAiCompatibleProvider provider(request.onStage);
         TranslationBatchResult aiRes = provider.translate(
-            uniqueToTranslate, effectiveSource, effectiveTarget, settings, cancelFlag);
+            uniqueToTranslate, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
         if (aiRes.success || aiRes.errorCode == "cancelled") {
             return finalizeWithMerge(std::move(aiRes), false);
         }
         // 默认免 Key 公益端点（Bilibili Index-Translate）若在日常翻译时遇到上游限流或网络波动，
         // 自动无缝容灾回退至 Edge/Google 免费双源，保障开箱零中断；连通性实测探针（bypassCache=true）保持直报真实状态。
-        if (!request.bypassCache && isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
+        if (!request.bypassCache && isKeylessPublicOpenAiUrl(effectiveSettings.openaiBaseUrl)) {
             fellBackFromPrimary = true;
             LOG_WARN("TranslationService: keyless public AI endpoint failed ({}:{}), falling back to free dual-channel",
                      aiRes.errorCode, aiRes.errorDetail);
             if (request.onStage) {
                 const int64_t nowTs = unixNowSeconds();
                 const bool preferGoogle =
-                    (settings.freePrimary == TranslationConstants::kFreePrimaryGoogle) ||
+                    (effectiveSettings.freePrimary == TranslationConstants::kFreePrimaryGoogle) ||
                     (nowTs < m_edgeCooldownUntilUnix.load(std::memory_order_acquire));
                 request.onStage(TranslationStage::SwitchingFallback, 0u, 0u,
                                 preferGoogle ? "google_free" : "edge_free");
@@ -2085,7 +2660,12 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
     if (kind == TranslationProviderKind::DeepL) {
         DeepLProvider provider;
         return finalizeWithMerge(provider.translate(
-            uniqueToTranslate, effectiveSource, effectiveTarget, settings, cancelFlag), false);
+            uniqueToTranslate, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag), false);
+    }
+    if (kind == TranslationProviderKind::Claude) {
+        ClaudeProvider provider(request.onStage);
+        return finalizeWithMerge(provider.translate(
+            uniqueToTranslate, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag), false);
     }
 
     // AutoFree 双源+Index-Translate 三重故障转移：遵循 settings.freePrimary 决定主/备顺序，
@@ -2173,7 +2753,7 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
         if (request.onStage) {
             request.onStage(TranslationStage::SwitchingFallback, 0u, 0u, "index_translate");
         }
-        TranslationSettings indexSettings = settings;
+        TranslationSettings indexSettings = effectiveSettings;
         indexSettings.provider = TranslationConstants::kProviderOpenAiCompatible;
         indexSettings.openaiBaseUrl = TranslationConstants::kIndexTranslateBaseUrl;
         indexSettings.openaiModel = TranslationConstants::kIndexTranslateDefaultModel;
@@ -2201,6 +2781,171 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
     return stampElapsed(std::move(fallbackRes));
 }
 
+MultiEngineTranslateResult TranslationService::translateMultiEngine(
+    const std::string& text,
+    const std::vector<std::string>& engineIds,
+    const std::string& sourceLangOverride,
+    const std::string& targetLangOverride,
+    const std::string& uiLanguageCode,
+    const std::string& promptPresetOverride,
+    const std::atomic<bool>* cancelFlag) {
+    return translateMultiEngineWithSettings(
+        text,
+        engineIds,
+        sourceLangOverride,
+        targetLangOverride,
+        uiLanguageCode,
+        loadSettings(),
+        promptPresetOverride,
+        cancelFlag);
+}
+
+MultiEngineTranslateResult TranslationService::translateMultiEngineWithSettings(
+    const std::string& text,
+    const std::vector<std::string>& engineIds,
+    const std::string& sourceLangOverride,
+    const std::string& targetLangOverride,
+    const std::string& uiLanguageCode,
+    const TranslationSettings& baseSettings,
+    const std::string& promptPresetOverride,
+    const std::atomic<bool>* cancelFlag) {
+    MultiEngineTranslateResult out{};
+    const std::string cleaned = trimAscii(text);
+    if (cleaned.empty()) {
+        return out;
+    }
+
+    TranslationSettings effectiveSettings = baseSettings;
+    if (!trimAscii(promptPresetOverride).empty()) {
+        effectiveSettings.promptPreset = normalizePromptPreset(promptPresetOverride);
+    } else {
+        effectiveSettings.promptPreset = normalizePromptPreset(effectiveSettings.promptPreset);
+    }
+
+    const std::string effectiveSource = canonicalizeLanguageCode(sourceLangOverride);
+    const std::string canonTargetOverride = canonicalizeLanguageCode(targetLangOverride);
+    const bool lockedTarget = (!canonTargetOverride.empty() && canonTargetOverride != "auto");
+    const std::string effectiveTarget = lockedTarget
+        ? canonTargetOverride
+        : resolveEffectiveTargetLanguage(
+              {cleaned}, effectiveSettings.targetLang, effectiveSettings.secondaryTargetLang, uiLanguageCode);
+    out.effectiveTargetLang = effectiveTarget;
+
+    std::vector<std::string> engines = sanitizeCompareEngines(engineIds);
+    if (engines.empty()) {
+        engines = sanitizeCompareEngines(effectiveSettings.compareEngines);
+    }
+    if (engines.empty()) {
+        engines = {"index_translate", "edge_free", "google_free"};
+    }
+
+    const std::string uiCanon = canonicalizeLanguageCode(uiLanguageCode);
+    const bool isZhUi = (uiCanon == "zh-CN" || uiCanon == "zh-TW");
+    const std::vector<std::string> singleInput = {cleaned};
+
+    std::vector<std::future<SingleEngineTranslateResult>> futures;
+    futures.reserve(engines.size());
+
+    for (const auto& engineId : engines) {
+        futures.push_back(std::async(
+            std::launch::async,
+            [this, engineId, singleInput, effectiveSource, effectiveTarget, effectiveSettings, isZhUi, cancelFlag]() -> SingleEngineTranslateResult {
+                const auto t0 = std::chrono::steady_clock::now();
+                SingleEngineTranslateResult item{};
+                item.providerId = engineId;
+                item.displayName = formatProviderDisplayName(effectiveSettings, engineId, isZhUi);
+
+                TranslationBatchResult res{};
+                if (engineId == "index_translate") {
+                    TranslationSettings idxSettings = effectiveSettings;
+                    idxSettings.provider = TranslationConstants::kProviderOpenAiCompatible;
+                    idxSettings.openaiBaseUrl = TranslationConstants::kIndexTranslateBaseUrl;
+                    idxSettings.openaiModel = (isKeylessPublicOpenAiUrl(effectiveSettings.openaiBaseUrl) &&
+                                               !trimAscii(effectiveSettings.openaiModel).empty())
+                        ? trimAscii(effectiveSettings.openaiModel)
+                        : std::string(TranslationConstants::kIndexTranslateDefaultModel);
+                    idxSettings.openaiApiKey.clear();
+                    item.displayName = "Index-Translate";
+                    OpenAiCompatibleProvider provider;
+                    res = provider.translate(singleInput, effectiveSource, effectiveTarget, idxSettings, cancelFlag);
+                } else if (engineId == "edge_free") {
+                    EdgeFreeProvider edgeProvider(
+                        [this](int timeoutMs, const std::atomic<bool>* cancel, BingCredsSnapshot& snap,
+                               std::string& errCode, std::string& errDetail) {
+                            BingSessionCreds creds{};
+                            if (!acquireBingCredentials(timeoutMs, cancel, creds, errCode, errDetail)) {
+                                return false;
+                            }
+                            snap.host = std::move(creds.host);
+                            snap.ig = std::move(creds.ig);
+                            snap.iid = std::move(creds.iid);
+                            snap.key = std::move(creds.key);
+                            snap.token = std::move(creds.token);
+                            snap.cookieHeader = std::move(creds.cookieHeader);
+                            snap.reqSeq = creds.reqSeq;
+                            return true;
+                        },
+                        [this]() { clearTokenCache(); },
+                        [this](const std::string& host, const std::vector<std::wstring>& newCookies) {
+                            if (newCookies.empty()) return;
+                            std::lock_guard<std::mutex> lock(m_edgeTokenMutex);
+                            if (m_cachedBingCreds.host == host) {
+                                m_cachedBingCreds.cookieHeader = mergeCookieHeader(m_cachedBingCreds.cookieHeader, newCookies);
+                            }
+                        });
+                    res = edgeProvider.translate(singleInput, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
+                } else if (engineId == "google_free") {
+                    GoogleFreeProvider googleProvider;
+                    res = googleProvider.translate(singleInput, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
+                } else if (engineId == "deepl") {
+                    DeepLProvider deeplProvider;
+                    res = deeplProvider.translate(singleInput, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
+                } else if (engineId == "openai_compatible") {
+                    OpenAiCompatibleProvider openaiProvider;
+                    res = openaiProvider.translate(singleInput, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
+                } else if (engineId == "claude") {
+                    ClaudeProvider claudeProvider;
+                    res = claudeProvider.translate(singleInput, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
+                } else {
+                    res.errorCode = "invalid_provider";
+                    res.errorDetail = "Unsupported engine id: " + engineId;
+                }
+
+                item.elapsedMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t0).count());
+                if (res.success && !res.translations.empty() && !res.translations[0].empty()) {
+                    item.success = true;
+                    item.translatedText = std::move(res.translations[0]);
+                    item.detectedSourceLang = std::move(res.detectedSourceLang);
+                } else {
+                    item.success = false;
+                    item.errorCode = res.errorCode.empty() ? "translate_failed" : std::move(res.errorCode);
+                    item.errorDetail = std::move(res.errorDetail);
+                }
+                return item;
+            }));
+    }
+
+    out.results.reserve(futures.size());
+    for (auto& fut : futures) {
+        SingleEngineTranslateResult item = fut.get();
+        if (item.success) {
+            out.anySuccess = true;
+            if (out.detectedSourceLang.empty() && !item.detectedSourceLang.empty()) {
+                out.detectedSourceLang = item.detectedSourceLang;
+            }
+        }
+        out.results.push_back(std::move(item));
+    }
+
+    if (out.detectedSourceLang.empty()) {
+        out.detectedSourceLang = (effectiveSource != "auto")
+            ? effectiveSource
+            : detectDominantSourceLang(singleInput);
+    }
+    return out;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 纯静态方法与协议解析器
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2214,6 +2959,7 @@ std::string TranslationService::formatProviderShortName(std::string_view provide
         return tools3000::core::trUtf8CstrFor(isChineseUi, "Google 翻译", "Google Translate");
     }
     if (providerId == "deepl" || providerId == "deepl_cache") return "DeepL";
+    if (providerId == "claude" || providerId == "claude_cache") return "Claude";
     if (providerId == "openai_compatible" || providerId == "openai_cache") {
         return tools3000::core::trUtf8CstrFor(isChineseUi, "AI 翻译模型", "AI Model");
     }
@@ -2233,6 +2979,10 @@ std::string TranslationService::formatProviderDisplayName(
             return tools3000::core::trUtf8CstrFor(isChineseUi, "Google 翻译", "Google Translate");
         }
         if (providerId == "deepl" || providerId == "deepl_cache") return "DeepL";
+        if (providerId == "claude" || providerId == "claude_cache") {
+            const std::string model = trimAscii(settings.claudeModel);
+            return model.empty() ? std::string("Claude") : model;
+        }
         if (providerId == "openai_compatible" || providerId == "openai_cache") {
             if (isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
                 return "Index-Translate";
@@ -2261,6 +3011,10 @@ std::string TranslationService::formatProviderDisplayName(
     if (kind == TranslationProviderKind::DeepL) {
         return "DeepL";
     }
+    if (kind == TranslationProviderKind::Claude) {
+        const std::string model = trimAscii(settings.claudeModel);
+        return model.empty() ? std::string("Claude") : model;
+    }
     if (settings.freePrimary == TranslationConstants::kFreePrimaryGoogle) {
         return tools3000::core::trUtf8CstrFor(isChineseUi, "Google 翻译", "Google Translate");
     }
@@ -2287,7 +3041,7 @@ void TranslationService::formatProviderBreakdownSummary(
     items.reserve(breakdown.size());
     for (const auto& c : breakdown) {
         std::string resolvedName;
-        if (c.providerId == "openai_compatible" && !c.displayName.empty()) {
+        if ((c.providerId == "openai_compatible" || c.providerId == "claude") && !c.displayName.empty()) {
             resolvedName = c.displayName;
         } else if (!c.providerId.empty()) {
             resolvedName = formatProviderShortName(c.providerId, isChineseUi);
@@ -2375,7 +3129,8 @@ void TranslationService::formatProviderSummary(
     if (!result.providerBreakdown.empty()) {
         std::vector<TranslationProviderContrib> normalized = result.providerBreakdown;
         for (auto& item : normalized) {
-            if (item.providerId == "openai_compatible" && item.displayName.empty()) {
+            if ((item.providerId == "openai_compatible" || item.providerId == "claude") &&
+                item.displayName.empty()) {
                 item.displayName = formatProviderDisplayName(settings, item.providerId, isChineseUi);
             }
         }
@@ -2385,11 +3140,14 @@ void TranslationService::formatProviderSummary(
 
     TranslationProviderContrib fallbackItem{};
     const std::string_view pid = result.providerUsed;
-    if (pid == "openai_cache" || pid == "deepl_cache" || pid == "session_cache") {
+    if (pid == "openai_cache" || pid == "deepl_cache" || pid == "claude_cache" || pid == "session_cache") {
         fallbackItem.fromCache = true;
     }
     if (pid == "index_translate" || pid == "edge_free" || pid == "google_free" || pid == "deepl") {
         fallbackItem.providerId = std::string(pid);
+    } else if (pid == "claude" || pid == "claude_cache") {
+        fallbackItem.providerId = "claude";
+        fallbackItem.displayName = formatProviderDisplayName(settings, pid, isChineseUi);
     } else if (pid == "openai_compatible" || pid == "openai_cache") {
         if (isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
             fallbackItem.providerId = "index_translate";
@@ -2412,6 +3170,9 @@ TranslationProviderKind TranslationService::parseProviderKind(std::string_view p
     }
     if (provider == TranslationConstants::kProviderDeepL) {
         return TranslationProviderKind::DeepL;
+    }
+    if (provider == TranslationConstants::kProviderClaude) {
+        return TranslationProviderKind::Claude;
     }
     return TranslationProviderKind::AutoFree;
 }
@@ -2605,6 +3366,167 @@ bool TranslationService::normalizeOpenAiChatUrl(std::string_view baseUrl, std::s
     return crackUrl(outFullUrl).valid;
 }
 
+bool TranslationService::normalizeClaudeMessagesUrl(std::string_view baseUrl, std::string& outFullUrl) {
+    outFullUrl.clear();
+    std::string url = trimAscii(baseUrl);
+    if (url.empty()) return false;
+    if (!startsWithNoCase(url, "https://") && !startsWithNoCase(url, "http://")) {
+        return false;
+    }
+    while (!url.empty() && url.back() == '/') {
+        url.pop_back();
+    }
+    if (endsWithNoCase(url, "/messages")) {
+        outFullUrl = url;
+    } else if (endsWithNoCase(url, "/v1")) {
+        outFullUrl = url + "/messages";
+    } else {
+        outFullUrl = url + "/v1/messages";
+    }
+    return crackUrl(outFullUrl).valid;
+}
+
+std::vector<std::pair<std::string, std::string>> TranslationService::parseGlossaryEntries(
+    std::string_view glossaryText) {
+    std::vector<std::pair<std::string, std::string>> entries;
+    if (glossaryText.empty()) return entries;
+
+    size_t pos = 0;
+    while (pos <= glossaryText.size() && entries.size() < TranslationConstants::kMaxGlossaryEntries) {
+        const size_t nl = glossaryText.find('\n', pos);
+        std::string_view rawLine = (nl == std::string_view::npos)
+            ? glossaryText.substr(pos)
+            : glossaryText.substr(pos, nl - pos);
+        if (!rawLine.empty() && rawLine.back() == '\r') {
+            rawLine.remove_suffix(1);
+        }
+        const std::string line = trimAscii(rawLine);
+        if (!line.empty() && line.front() != '#' && line.rfind("//", 0) != 0) {
+            std::string_view lv(line);
+            size_t sepPos = std::string_view::npos;
+            size_t sepLen = 0;
+
+            static constexpr std::array<std::string_view, 6> kSeparators = {{
+                "->", "=>", "=", "\xEF\xBC\x9A", ":", "\t"
+            }};
+            for (const auto sep : kSeparators) {
+                const size_t found = lv.find(sep);
+                if (found != std::string_view::npos) {
+                    sepPos = found;
+                    sepLen = sep.size();
+                    break;
+                }
+            }
+            if (sepPos != std::string_view::npos) {
+                std::string srcTerm = trimAscii(lv.substr(0, sepPos));
+                std::string dstTerm = trimAscii(lv.substr(sepPos + sepLen));
+                if (!srcTerm.empty() && !dstTerm.empty()) {
+                    entries.emplace_back(std::move(srcTerm), std::move(dstTerm));
+                }
+            }
+        }
+        if (nl == std::string_view::npos) break;
+        pos = nl + 1;
+    }
+    return entries;
+}
+
+std::string TranslationService::buildAiSystemPrompt(
+    const TranslationSettings& settings,
+    std::string_view targetLangHumanName) {
+    return buildAiSystemPrompt(settings, targetLangHumanName, {}, /*batchJsonMode=*/false);
+}
+
+std::string TranslationService::buildAiSystemPrompt(
+    const TranslationSettings& settings,
+    std::string_view targetLangHumanName,
+    std::string_view sourceLangHumanName,
+    bool batchJsonMode) {
+    const std::string targetHuman = trimAscii(targetLangHumanName).empty()
+        ? std::string("Simplified Chinese")
+        : trimAscii(targetLangHumanName);
+    const std::string srcTrim = trimAscii(sourceLangHumanName);
+    const std::string sourceClause = srcTrim.empty() ? std::string() : ("from " + srcTrim + " ");
+    const std::string preset = normalizePromptPreset(settings.promptPreset);
+
+    std::string prompt;
+    if (preset == TranslationConstants::kPromptPresetCustom) {
+        std::string custom = trimAscii(settings.customSystemPrompt);
+        if (!custom.empty()) {
+            if (custom.size() > 4000u) {
+                custom = WinUtils::truncateUtf8Head(custom, 4000u);
+            }
+            prompt = std::move(custom);
+            prompt += "\nTarget language: " + targetHuman + ".";
+            if (!srcTrim.empty()) {
+                prompt += " Source language: " + srcTrim + ".";
+            }
+        }
+    }
+
+    if (prompt.empty()) {
+        if (preset == TranslationConstants::kPromptPresetAcademic) {
+            prompt = batchJsonMode
+                ? ("You are an expert academic translator. Translate each item in the input JSON array " +
+                   sourceClause + "into formal, rigorous academic " + targetHuman +
+                   ", using standard scholarly terminology, objective tone, and precise citations/symbols.")
+                : ("You are an expert academic translator. Translate the user's text " +
+                   sourceClause + "into formal, rigorous academic " + targetHuman +
+                   ", using standard scholarly terminology, objective tone, and preserving citations, equations, and line breaks.");
+        } else if (preset == TranslationConstants::kPromptPresetNatural) {
+            prompt = batchJsonMode
+                ? ("You are a native-level localization translator. Translate each item in the input JSON array " +
+                   sourceClause + "into natural, idiomatic, fluent " + targetHuman +
+                   " that reads effortlessly without translationese.")
+                : ("You are a native-level localization translator. Translate the user's text " +
+                   sourceClause + "into natural, idiomatic, fluent " + targetHuman +
+                   " that reads effortlessly without translationese, preserving original line breaks.");
+        } else if (preset == TranslationConstants::kPromptPresetCode) {
+            prompt = batchJsonMode
+                ? ("You are a senior software engineering documentation translator. Translate each item in the input JSON array " +
+                   sourceClause + "into precise technical " + targetHuman +
+                   ". Strictly keep code identifiers, APIs, CLI flags, file paths, types, numbers, and URLs untouched.")
+                : ("You are a senior software engineering documentation translator. Translate the user's text " +
+                   sourceClause + "into precise technical " + targetHuman +
+                   ". Strictly preserve code identifiers, APIs, CLI flags, inline code, comments structure, file paths, numbers, and URLs.");
+        } else if (preset == TranslationConstants::kPromptPresetPolish) {
+            prompt = batchJsonMode
+                ? ("You are a bilingual editor and translator. Translate and polish each item in the input JSON array " +
+                   sourceClause + "into clear, refined, error-free " + targetHuman +
+                   ", fixing grammar/phrasing while keeping exact original intent.")
+                : ("You are a bilingual editor and translator. Translate and polish the user's text " +
+                   sourceClause + "into clear, refined, error-free " + targetHuman +
+                   ", fixing grammar and awkward phrasing while preserving original meaning and line breaks.");
+        } else {
+            // Default: accurate
+            prompt = batchJsonMode
+                ? ("You are a precise UI and screenshot text translator. Translate each item in the input JSON array " +
+                   sourceClause + "into " + targetHuman +
+                   ". Preserve code identifiers, numbers, URLs, and concise UI phrasing.")
+                : ("You are a precise translator. Translate the user's text directly " +
+                   sourceClause + "into " + targetHuman +
+                   ". Preserve code identifiers, numbers, URLs, quotes, and line breaks.");
+        }
+    }
+
+    const auto glossary = parseGlossaryEntries(settings.glossaryText);
+    if (!glossary.empty()) {
+        prompt += "\nTerminology Glossary (MUST follow strictly):";
+        for (const auto& [srcTerm, dstTerm] : glossary) {
+            prompt += "\n- " + srcTerm + " => " + dstTerm;
+        }
+    }
+
+    if (batchJsonMode) {
+        prompt += "\nReturn ONLY valid JSON in the exact schema: "
+                  "{\"translations\":[{\"id\":0,\"text\":\"...\"}]}. "
+                  "Do not add explanations or markdown fences.";
+    } else {
+        prompt += "\nOutput ONLY the translated text without explanations, JSON wrappers, or markdown fences.";
+    }
+    return prompt;
+}
+
 bool TranslationService::normalizeDeepLUrl(
     std::string_view customBaseUrl,
     std::string_view apiKey,
@@ -2794,65 +3716,6 @@ bool TranslationService::parseOpenAiBatchResponse(
     outTranslations.clear();
     if (expectedCount == 0) return true;
 
-    auto extractSafeId = [](const json& item) noexcept -> int {
-        if (!item.is_object() || !item.contains("id")) return -1;
-        const auto& idVal = item["id"];
-        if (idVal.is_number_integer()) {
-            const int64_t v = idVal.get<int64_t>();
-            if (v >= 0 && v <= static_cast<int64_t>((std::numeric_limits<int>::max)())) {
-                return static_cast<int>(v);
-            }
-            return -1;
-        }
-        if (idVal.is_string()) {
-            const std::string s = trimAscii(idVal.get<std::string>());
-            if (s.empty() || s.size() > 9) return -1;
-            int acc = 0;
-            for (unsigned char c : s) {
-                if (c < '0' || c > '9') return -1;
-                acc = acc * 10 + static_cast<int>(c - '0');
-            }
-            return acc;
-        }
-        return -1;
-    };
-
-    auto extractSafeText = [](const json& item) -> std::string {
-        if (!item.is_object()) return {};
-        static constexpr const char* kKeys[] = {"text", "translation", "translated"};
-        for (const char* key : kKeys) {
-            if (!item.contains(key)) continue;
-            const auto& val = item[key];
-            if (val.is_string()) return val.get<std::string>();
-            if (val.is_number() || val.is_boolean()) return val.dump();
-        }
-        return {};
-    };
-
-    auto trySinglePlainTextFallback = [&](const std::string& rawContent) -> bool {
-        if (expectedCount != 1) return false;
-        std::string plain = stripReasoningThinkBlocks(rawContent);
-        if (plain.rfind("```", 0) == 0) {
-            const size_t firstNewline = plain.find('\n');
-            if (firstNewline != std::string::npos) {
-                plain = plain.substr(firstNewline + 1);
-                const size_t closeFence = plain.rfind("```");
-                if (closeFence != std::string::npos) {
-                    plain = plain.substr(0, closeFence);
-                }
-                plain = trimAscii(plain);
-            }
-        }
-        if (plain.empty()) return false;
-        // 若明显是截断或畸形的 JSON 对象/数组片段，绝不冒充自然语言译文落画布
-        if (plain.front() == '{' || plain.front() == '[' ||
-            plain.find("\"translations\"") != std::string::npos) {
-            return false;
-        }
-        outTranslations = {std::move(plain)};
-        return true;
-    };
-
     std::string content;
     try {
         const auto envelope = json::parse(responseBody.begin(), responseBody.end());
@@ -2874,79 +3737,7 @@ bool TranslationService::parseOpenAiBatchResponse(
         return false;
     }
 
-    if (content.empty()) return false;
-
-    try {
-        const std::string jsonStr = extractJsonPayloadFromModelContent(content);
-        if (jsonStr.empty()) {
-            return trySinglePlainTextFallback(content);
-        }
-
-        const auto parsed = json::parse(jsonStr);
-        const json* arr = nullptr;
-        if (parsed.is_object() && parsed.contains("translations") && parsed["translations"].is_array()) {
-            arr = &parsed["translations"];
-        } else if (parsed.is_array()) {
-            arr = &parsed;
-        } else if (parsed.is_object() && expectedCount == 1) {
-            const std::string directText = extractSafeText(parsed);
-            if (!trimAscii(directText).empty()) {
-                outTranslations = {directText};
-                return true;
-            }
-            return false;
-        }
-        if (!arr || arr->empty()) {
-            return trySinglePlainTextFallback(content);
-        }
-
-        outTranslations.assign(expectedCount, {});
-        std::vector<bool> filled(expectedCount, false);
-        size_t sequentialCursor = 0;
-
-        for (const auto& item : *arr) {
-            if (item.is_object()) {
-                const int id = extractSafeId(item);
-                const std::string text = extractSafeText(item);
-                if (trimAscii(text).empty()) continue;
-                if (id >= 0 && static_cast<size_t>(id) < expectedCount) {
-                    outTranslations[static_cast<size_t>(id)] = text;
-                    filled[static_cast<size_t>(id)] = true;
-                } else {
-                    while (sequentialCursor < expectedCount && filled[sequentialCursor]) {
-                        ++sequentialCursor;
-                    }
-                    if (sequentialCursor < expectedCount) {
-                        outTranslations[sequentialCursor] = text;
-                        filled[sequentialCursor] = true;
-                        ++sequentialCursor;
-                    }
-                }
-            } else if (item.is_string()) {
-                const std::string text = item.get<std::string>();
-                if (trimAscii(text).empty()) continue;
-                while (sequentialCursor < expectedCount && filled[sequentialCursor]) {
-                    ++sequentialCursor;
-                }
-                if (sequentialCursor < expectedCount) {
-                    outTranslations[sequentialCursor] = text;
-                    filled[sequentialCursor] = true;
-                    ++sequentialCursor;
-                }
-            }
-        }
-
-        const size_t filledCount = static_cast<size_t>(std::count(filled.begin(), filled.end(), true));
-        // 严格要求整批 100% 完整回填，杜绝模型输出截断导致半页被静默擦白；不完整时交由调用方自动二分补译
-        if (filledCount == expectedCount) {
-            return true;
-        }
-        outTranslations.clear();
-        return false;
-    } catch (...) {
-        outTranslations.clear();
-        return trySinglePlainTextFallback(content);
-    }
+    return parseModelBatchContent(content, expectedCount, outTranslations);
 }
 
 bool TranslationService::parseOpenAiSingleTextResponse(
@@ -2973,32 +3764,86 @@ bool TranslationService::parseOpenAiSingleTextResponse(
         return false;
     }
 
-    std::string plain = stripReasoningThinkBlocks(content);
-    if (plain.empty()) return false;
+    return parseModelSingleTextContent(content, outTranslation);
+}
 
-    if (plain.rfind("```", 0) == 0) {
-        const size_t firstNewline = plain.find('\n');
-        if (firstNewline != std::string::npos) {
-            plain = plain.substr(firstNewline + 1);
-            const size_t closeFence = plain.rfind("```");
-            if (closeFence != std::string::npos) {
-                plain = plain.substr(0, closeFence);
-            }
-            plain = trimAscii(plain);
+bool TranslationService::parseClaudeTranslateResponse(
+    std::string_view responseBody,
+    size_t expectedCount,
+    std::vector<std::string>& outTexts,
+    std::string& outError) {
+    outTexts.clear();
+    outError.clear();
+    if (expectedCount == 0) return true;
+
+    std::string content;
+    try {
+        const auto envelope = json::parse(responseBody.begin(), responseBody.end());
+        if (!envelope.is_object()) {
+            outError = "claude_invalid_json_root";
+            return false;
         }
+        if (envelope.contains("error") && envelope["error"].is_object()) {
+            const std::string errType = envelope["error"].value("type", "");
+            const std::string errMsg = envelope["error"].value("message", "");
+            outError = errType.empty() ? errMsg : (errType + ": " + errMsg);
+            if (outError.empty()) outError = "claude_api_error";
+            return false;
+        }
+        if (!envelope.contains("content") || !envelope["content"].is_array() || envelope["content"].empty()) {
+            outError = "claude_missing_content";
+            return false;
+        }
+        for (const auto& block : envelope["content"]) {
+            if (!block.is_object()) continue;
+            if (block.value("type", "") != "text") continue;
+            if (!block.contains("text") || !block["text"].is_string()) continue;
+            const std::string piece = block["text"].get<std::string>();
+            if (piece.empty()) continue;
+            if (!content.empty()) content.push_back('\n');
+            content += piece;
+        }
+    } catch (const std::exception& ex) {
+        outError = std::string("claude_json_parse_error: ") + ex.what();
+        return false;
+    } catch (...) {
+        outError = "claude_json_parse_error";
+        return false;
     }
-    if (plain.empty()) return false;
 
-    // 兼容模型偶发自行包裹的 {"translations":[{"text":"..."}]} 响应，自动解包正文
-    if (plain.front() == '{' && plain.find("\"translations\"") != std::string::npos) {
-        std::vector<std::string> unwrapped;
-        if (parseOpenAiBatchResponse(responseBody, 1, unwrapped) && !unwrapped.empty() && !unwrapped[0].empty()) {
-            outTranslation = std::move(unwrapped[0]);
+    if (trimAscii(content).empty()) {
+        outError = "claude_empty_content";
+        return false;
+    }
+
+    if (expectedCount == 1) {
+        // 兼容批量 JSON 对象/数组封装与单条纯文本直译（含 <think> 思考链剥离）
+        const std::string stripped = stripReasoningThinkBlocks(content);
+        if (stripped.empty()) {
+            outError = "claude_empty_after_think_strip";
+            return false;
+        }
+        if (stripped.front() == '{' || stripped.front() == '[' ||
+            stripped.find("\"translations\"") != std::string::npos) {
+            if (parseModelBatchContent(content, 1, outTexts) && !outTexts.empty()) {
+                return true;
+            }
+            outError = "claude_single_json_parse_failed";
+            return false;
+        }
+        std::string singleOut;
+        if (parseModelSingleTextContent(content, singleOut) && !singleOut.empty()) {
+            outTexts = {std::move(singleOut)};
             return true;
         }
+        outError = "claude_single_parse_failed";
+        return false;
     }
 
-    outTranslation = std::move(plain);
+    if (!parseModelBatchContent(content, expectedCount, outTexts)) {
+        outError = "claude_batch_parse_failed";
+        return false;
+    }
     return true;
 }
 

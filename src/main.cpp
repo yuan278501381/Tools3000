@@ -107,6 +107,9 @@
 #include "ui/PasteQueueOverlay.h"
 #include "ui/CinemaZoomEngine.h"
 #include "ui/SpotlightOverlay.h"
+#include "ui/SelectionTranslateTrigger.h"
+#include "core/translate/TranslationService.h"
+#include "core/translate/TranslateDictionaryAndTts.h"
 #include "core/remote/RemoteMasterEngine.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/ActiveFolderDetector.h"
@@ -137,6 +140,7 @@ HWND createMessageWindow(HINSTANCE hInstance);
 void initializeSubsystems(HWND hwnd);
 void shutdownSubsystems();
 void showSettingsWindow(const std::string& initialPage = "", const std::string& subTab = "");
+void showTranslatorWindow(const std::string& initialText = "", bool autoTranslate = false);
 void showSearchWindowForActiveEngine(const std::string& initialQuery = "", bool allowToggleMinimize = false);
 bool openTodoWindowForView(const std::string& view = "", const std::string& taskId = "", std::string* outError = nullptr);
 
@@ -165,6 +169,8 @@ static HPOWERNOTIFY g_powerNotify = nullptr;
 static HWINEVENTHOOK g_fullscreenWinEventHook = nullptr;
 static HWINEVENTHOOK g_fullscreenMoveSizeHook = nullptr;
 static tools3000::core::SubscriptionId g_hostThemeSubId = 0;
+static tools3000::core::SubscriptionId g_openTranslatorSubId = 0;
+static tools3000::core::SubscriptionId g_translateSettingsSubId = 0;
 static std::atomic<ULONGLONG> g_lastQuietIdleTrimTick{0};
 static uint32_t g_fullscreenGuardTickCounter = 0;
 static std::atomic<bool> g_quickLookEnabled{false};
@@ -1016,11 +1022,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     // ── 7. 初始化其他子系统 ──────────────────────────────────────────────
     const auto cliLaunchWorkspace = extractLaunchWorkspaceArg();
     const auto cliPinImage = extractCliNamedArg(L"--pin-image");
+    const auto cliOcrImage = extractCliNamedArg(L"--ocr-image");
     const auto cliOpenSettings = extractCliNamedArg(L"--open-settings");
     const bool silentStart = hasCommandLineFlag(L"--silent") ||
                              hasCommandLineFlag(L"--autostart") ||
                              cliLaunchWorkspace.has_value() ||
-                             cliPinImage.has_value();
+                             cliPinImage.has_value() ||
+                             cliOcrImage.has_value();
     initializeSubsystems(hwndMessage);
     if (cliLaunchWorkspace.has_value() && !cliLaunchWorkspace->empty()) {
         const std::string wsIdUtf8 = tools3000::core::WinUtils::wstringToUtf8(*cliLaunchWorkspace);
@@ -1032,7 +1040,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
         const std::string imgPathUtf8 = tools3000::core::WinUtils::wstringToUtf8(*cliPinImage);
         tools3000::core::MainThreadDispatcher::instance().post([imgPathUtf8]() {
             tools3000::core::EventBus::instance().publish(
-                tools3000::core::ActionPinImageFileEvent{imgPathUtf8, false, false});
+                tools3000::core::ActionPinImageFileEvent{imgPathUtf8, false, false, false});
+        });
+    }
+    if (cliOcrImage.has_value() && !cliOcrImage->empty()) {
+        const std::string imgPathUtf8 = tools3000::core::WinUtils::wstringToUtf8(*cliOcrImage);
+        tools3000::core::MainThreadDispatcher::instance().post([imgPathUtf8]() {
+            tools3000::core::EventBus::instance().publish(
+                tools3000::core::ActionPinImageFileEvent{imgPathUtf8, false, false, true});
         });
     }
     if (cliOpenSettings.has_value() && !cliOpenSettings->empty()) {
@@ -1238,14 +1253,20 @@ bool checkSingleInstance() {
         return false;
     }
 
-    // 若携带 --pin-image "<path>" 参数，通过受控文件信号 + 注册消息通知已有实例直接贴图（不唤醒设置窗口）
-    if (const auto pinArg = extractCliNamedArg(L"--pin-image"); pinArg.has_value() && !pinArg->empty()) {
+    // 若携带 --pin-image "<path>" 或 --ocr-image "<path>" 参数，通过受控文件信号 + 注册消息通知已有实例直接贴图或进 OCR 工作台
+    const auto cliPinForward = extractCliNamedArg(L"--pin-image");
+    const auto cliOcrForward = extractCliNamedArg(L"--ocr-image");
+    if ((cliPinForward.has_value() && !cliPinForward->empty()) ||
+        (cliOcrForward.has_value() && !cliOcrForward->empty())) {
+        const bool isOcrMode = cliOcrForward.has_value() && !cliOcrForward->empty();
+        const std::wstring& targetImgPath = isOcrMode ? *cliOcrForward : *cliPinForward;
         const auto cfgDir = tools3000::core::WinUtils::getConfigDirectory();
         std::error_code ec;
         std::filesystem::create_directories(cfgDir, ec);
         const auto reqPath = cfgDir / L"cli_pin_image.json";
         const nlohmann::json payload = {
-            {"path", tools3000::core::WinUtils::wstringToUtf8(*pinArg)}
+            {"path", tools3000::core::WinUtils::wstringToUtf8(targetImgPath)},
+            {"openOcrWorkbench", isOcrMode}
         };
         tools3000::core::WinUtils::atomicWriteFileWithFlush(reqPath.wstring(), payload.dump());
         const UINT msgPin = RegisterWindowMessageW(kPinImageBroadcastName);
@@ -2139,6 +2160,7 @@ void initializeSubsystems(HWND hwnd) {
             "Mute System Audio",
             "Mute Microphone",
             "Translate Selection",
+            "Open Translator",
         }, captureEnabledAtLaunch);
         hm.setHotkeyFeatureEnabled("Pause Gestures", pm.isEnabledAtLaunch("gesture"));
     }
@@ -2178,6 +2200,64 @@ void initializeSubsystems(HWND hwnd) {
         GetCursorPos(&cursorPt);
         tools3000::ui::InPlaceTextReplacer::instance().triggerSilentTranslateReplace(cursorPt, fg);
     });
+
+    // 独立翻译窗口全局热键（默认 Alt+Shift+T）+ 划词浮窗展开回调 + 划词小图标/三连空格按需监听
+    const tools3000::core::HotkeyDef openTranslatorFallback{
+        tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, 'T'};
+    const auto openTranslatorText = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/hotkeys/Open Translator", openTranslatorFallback.toString());
+    const auto openTranslatorHotkey = openTranslatorText.empty() ? tools3000::core::HotkeyDef{}
+        : tools3000::core::HotkeyDef::fromString(openTranslatorText).value_or(openTranslatorFallback);
+    tools3000::core::HotkeyManager::instance().registerHotkey("Open Translator", openTranslatorHotkey, []() {
+        HWND fg = GetForegroundWindow();
+        if (fg && (tools3000::core::WinUtils::shouldSuspendHotkeysForWindow(fg) ||
+                   tools3000::core::WinUtils::isWindowGloballyExcluded(fg))) {
+            return;
+        }
+        tools3000::core::MainThreadDispatcher::instance().post([]() {
+            showTranslatorWindow("", false);
+        });
+    });
+
+    tools3000::ui::QuickTranslatePopupWindow::instance().setOpenTranslatorWindowCallback(
+        [](const std::string& sourceTextUtf8, const std::string& /*sourceLang*/, const std::string& /*targetLang*/) {
+            tools3000::core::MainThreadDispatcher::instance().post([text = sourceTextUtf8]() {
+                showTranslatorWindow(text, !text.empty());
+            });
+        });
+
+    g_openTranslatorSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ActionOpenTranslatorEvent>(
+        [](const tools3000::core::ActionOpenTranslatorEvent& ev) {
+            tools3000::core::MainThreadDispatcher::instance().post([text = ev.text, autoTr = ev.autoTranslate]() {
+                showTranslatorWindow(text, autoTr);
+            });
+        });
+
+    {
+        auto& selTrigger = tools3000::ui::SelectionTranslateTrigger::instance();
+        selTrigger.setOnSelectionIconClicked([](POINT anchorPt, HWND sourceHwnd) {
+            const std::string configuredKey = tools3000::core::ConfigManager::instance().get<std::string>(
+                "/hotkeys/Translate Selection", "Alt+X");
+            tools3000::ui::QuickTranslatePopupWindow::instance().triggerQuickTranslate(
+                anchorPt, sourceHwnd, configuredKey.empty() ? "Alt+X" : configuredKey);
+        });
+        selTrigger.setOnTripleSpaceTriggered([](POINT anchorPt, HWND sourceHwnd) {
+            tools3000::ui::InPlaceTextReplacer::instance().triggerTripleSpaceLineTranslate(anchorPt, sourceHwnd);
+        });
+        const auto trInit = tools3000::core::translate::TranslationService::instance().loadSettings();
+        selTrigger.configure(
+            trInit.selectionIconEnabled,
+            trInit.selectionIconBlacklist,
+            trInit.tripleSpaceTranslateEnabled);
+    }
+
+    g_translateSettingsSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::TranslateSettingsChangedEvent>(
+        [](const tools3000::core::TranslateSettingsChangedEvent& ev) {
+            tools3000::ui::SelectionTranslateTrigger::instance().configure(
+                ev.selectionIconEnabled,
+                ev.selectionIconBlacklist,
+                ev.tripleSpaceTranslateEnabled);
+        });
 
     // 上下文感知原生超级面板全局热键（默认 Alt+Shift+Space，与粘贴队列 Alt+Q 零冲突）
     const tools3000::core::HotkeyDef superPanelFallback{
@@ -4671,6 +4751,15 @@ void shutdownSubsystems() {
         tools3000::core::EventBus::instance().unsubscribeAndWait(g_hostThemeSubId);
         g_hostThemeSubId = 0;
     }
+    if (g_openTranslatorSubId != 0) {
+        tools3000::core::EventBus::instance().unsubscribeAndWait(g_openTranslatorSubId);
+        g_openTranslatorSubId = 0;
+    }
+    if (g_translateSettingsSubId != 0) {
+        tools3000::core::EventBus::instance().unsubscribeAndWait(g_translateSettingsSubId);
+        g_translateSettingsSubId = 0;
+    }
+    tools3000::ui::SelectionTranslateTrigger::instance().shutdown();
     if (g_fullscreenWinEventHook) {
         UnhookWinEvent(g_fullscreenWinEventHook);
         g_fullscreenWinEventHook = nullptr;
@@ -4712,6 +4801,7 @@ void shutdownSubsystems() {
     tools3000::core::ShellContextMenuService::instance().shutdown();
     tools3000::ui::QuickTranslatePopupWindow::instance().shutdown();
     tools3000::ui::InPlaceTextReplacer::instance().shutdown();
+    tools3000::core::translate::TtsPlayer::instance().shutdown();
     tools3000::ui::PasteQueueOverlay::instance().shutdown();
     tools3000::ui::ToastOverlay::instance().shutdown();
     tools3000::ui::SpotlightOverlay::instance().shutdown();
@@ -4765,6 +4855,23 @@ void showSettingsWindow(const std::string& initialPage, const std::string& subTa
             }
         }
         gpui.sendCommand("settings", "show", payload);
+    }
+}
+
+void showTranslatorWindow(const std::string& initialText, bool autoTranslate) {
+    tools3000::tray::TrayIcon::instance().ensureCreated();
+    if (!tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
+        return;
+    }
+    auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+    if (gpui.ensureConnected(4000)) {
+        gpui.grantForegroundToHost();
+        nlohmann::json payload = nlohmann::json::object();
+        if (!initialText.empty()) {
+            payload["text"] = initialText;
+        }
+        payload["autoTranslate"] = autoTranslate;
+        gpui.sendCommand("translator", "show", payload);
     }
 }
 
@@ -5104,9 +5211,10 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             const auto parsed = nlohmann::json::parse(raw, nullptr, false);
             if (parsed.is_object()) {
                 const std::string imgPath = parsed.value("path", std::string{});
+                const bool openOcrWorkbench = parsed.value("openOcrWorkbench", false);
                 if (!imgPath.empty()) {
                     tools3000::core::EventBus::instance().publish(
-                        tools3000::core::ActionPinImageFileEvent{imgPath, false, false});
+                        tools3000::core::ActionPinImageFileEvent{imgPath, false, false, openOcrWorkbench});
                 }
             }
         }

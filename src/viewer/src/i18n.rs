@@ -394,6 +394,12 @@ pub struct ViewerStrings {
     pub toast_panorama_unavailable: &'static str,
     pub exif_panorama_label: &'static str,
     pub exif_panorama_value: &'static str,
+
+    // 一键调用宿主 Tools3000 OCR 识字
+    pub tip_ocr_image: &'static str,
+    pub menu_ocr_image: &'static str,
+    pub toast_ocr_sending: &'static str,
+    pub toast_ocr_failed: &'static str,
 }
 
 impl ViewerStrings {
@@ -700,6 +706,10 @@ pub const STRINGS_ZH_CN: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "已退出 360° 全景模式",
     toast_panorama_reset: "已回正全景视角",
     toast_panorama_unavailable: "当前图形环境暂不支持 360° 硬件全景渲染",
+    tip_ocr_image: "文字识别 OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "识别图片文字 (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "正在发送至 Tools3000 识字...",
+    toast_ocr_failed: "无法启动 Tools3000 OCR 识字",
     exif_panorama_label: "全景投影",
     exif_panorama_value: "360° 等距柱状全景",
 };
@@ -885,6 +895,10 @@ pub const STRINGS_ZH_TW: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "已離開 360° 全景模式",
     toast_panorama_reset: "已回正全景視角",
     toast_panorama_unavailable: "目前圖形環境暫不支援 360° 硬體全景渲染",
+    tip_ocr_image: "文字辨識 OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "辨識圖片文字 (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "正在傳送至 Tools3000 辨識文字...",
+    toast_ocr_failed: "無法啟動 Tools3000 OCR 辨識",
     exif_panorama_label: "全景投影",
     exif_panorama_value: "360° 等距柱狀全景",
 };
@@ -1070,6 +1084,10 @@ pub const STRINGS_EN_US: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "Exited 360° Panorama Mode",
     toast_panorama_reset: "Panorama view centered",
     toast_panorama_unavailable: "360° GPU panorama rendering is unavailable here",
+    tip_ocr_image: "Recognize Text / OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "Recognize Image Text (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Sending to Tools3000 OCR...",
+    toast_ocr_failed: "Failed to launch Tools3000 OCR",
     exif_panorama_label: "Panorama",
     exif_panorama_value: "360° Equirectangular",
 };
@@ -1255,6 +1273,10 @@ pub const STRINGS_JA_JP: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "360° パノラマモードを終了しました",
     toast_panorama_reset: "パノラマ視点を正面にリセットしました",
     toast_panorama_unavailable: "この環境では 360° ハードウェア描画を利用できません",
+    tip_ocr_image: "テキスト認識 OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "画像の文字を認識 (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Tools3000 OCR に送信しています...",
+    toast_ocr_failed: "Tools3000 OCR を起動できませんでした",
     exif_panorama_label: "パノラマ投影",
     exif_panorama_value: "360° 正距円筒図法",
 };
@@ -1440,6 +1462,10 @@ pub const STRINGS_KO_KR: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "360° 파노라마 모드를 종료했습니다",
     toast_panorama_reset: "파노라마 시점을 정면으로 초기화했습니다",
     toast_panorama_unavailable: "현재 그래픽 환경에서 360° 파노라마 렌더링을 사용할 수 없습니다",
+    tip_ocr_image: "텍스트 인식 OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "이미지 텍스트 인식 (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Tools3000 OCR로 전송하는 중...",
+    toast_ocr_failed: "Tools3000 OCR을 시작하지 못했습니다",
     exif_panorama_label: "파노라마 투영",
     exif_panorama_value: "360° 등장방형도법",
 };
@@ -1625,6 +1651,10 @@ pub const STRINGS_RU_RU: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "Режим панорамы 360° отключен",
     toast_panorama_reset: "Вид панорамы выровнен по центру",
     toast_panorama_unavailable: "Аппаратный рендеринг панорамы 360° недоступен",
+    tip_ocr_image: "Распознать текст OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "Распознать текст на изображении (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Отправка в Tools3000 OCR...",
+    toast_ocr_failed: "Не удалось запустить Tools3000 OCR",
     exif_panorama_label: "Панорама",
     exif_panorama_value: "360° Эквиректангулярная",
 };
@@ -1810,6 +1840,10 @@ pub const STRINGS_PT_BR: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "Saiu do Modo Panorama 360°",
     toast_panorama_reset: "Vista panoramica centralizada",
     toast_panorama_unavailable: "Renderizacao 360° por GPU indisponivel neste ambiente",
+    tip_ocr_image: "Reconhecer texto OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "Reconhecer texto da imagem (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Enviando para o Tools3000 OCR...",
+    toast_ocr_failed: "Falha ao iniciar o Tools3000 OCR",
     exif_panorama_label: "Panorama",
     exif_panorama_value: "360° Equiretangular",
 };
@@ -1995,6 +2029,10 @@ pub const STRINGS_ES_ES: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "Modo panorámico 360° desactivado",
     toast_panorama_reset: "Vista panorámica centrada",
     toast_panorama_unavailable: "El renderizado panorámico 360° por GPU no está disponible",
+    tip_ocr_image: "Reconocer texto OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "Reconocer texto de la imagen (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Enviando a Tools3000 OCR...",
+    toast_ocr_failed: "No se pudo iniciar Tools3000 OCR",
     exif_panorama_label: "Panorama",
     exif_panorama_value: "360° Equirrectangular",
 };
@@ -2180,6 +2218,10 @@ pub const STRINGS_DE_DE: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "360°-Panoramamodus beendet",
     toast_panorama_reset: "Panoramaansicht zentriert",
     toast_panorama_unavailable: "360°-GPU-Panoramarendering ist hier nicht verfügbar",
+    tip_ocr_image: "Text erkennen OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "Bildtext erkennen (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Wird an Tools3000 OCR gesendet...",
+    toast_ocr_failed: "Tools3000 OCR konnte nicht gestartet werden",
     exif_panorama_label: "Panorama",
     exif_panorama_value: "360° Equirectangular",
 };
@@ -2365,6 +2407,10 @@ pub const STRINGS_FR_FR: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "Mode panorama 360° désactivé",
     toast_panorama_reset: "Vue panoramique recentrée",
     toast_panorama_unavailable: "Le rendu panorama 360° GPU est indisponible ici",
+    tip_ocr_image: "Reconnaître le texte OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "Reconnaître le texte de l'image (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Envoi vers Tools3000 OCR...",
+    toast_ocr_failed: "Impossible de lancer Tools3000 OCR",
     exif_panorama_label: "Panorama",
     exif_panorama_value: "360° Équirectangulaire",
 };
@@ -2550,6 +2596,10 @@ pub const STRINGS_PL_PL: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "Wyłączono tryb panoramy 360°",
     toast_panorama_reset: "Wyśrodkowano widok panoramy",
     toast_panorama_unavailable: "Sprzętowe renderowanie panoramy 360° jest niedostępne",
+    tip_ocr_image: "Rozpoznaj tekst OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "Rozpoznaj tekst z obrazu (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Wysyłanie do Tools3000 OCR...",
+    toast_ocr_failed: "Nie udało się uruchomić Tools3000 OCR",
     exif_panorama_label: "Panorama",
     exif_panorama_value: "360° Równokątna",
 };
@@ -2735,6 +2785,10 @@ pub const STRINGS_TR_TR: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "360° Panorama Modundan çıkıldı",
     toast_panorama_reset: "Panorama görünümü ortalandı",
     toast_panorama_unavailable: "360° GPU panorama oluşturma bu ortamda kullanılamıyor",
+    tip_ocr_image: "Metni Tanı OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "Görseldeki Metni Tanı (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Tools3000 OCR'a gönderiliyor...",
+    toast_ocr_failed: "Tools3000 OCR başlatılamadı",
     exif_panorama_label: "Panorama",
     exif_panorama_value: "360° Eşit Dikdörtgen",
 };
@@ -2920,6 +2974,10 @@ pub const STRINGS_VI_VN: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "Đã thoát chế độ toàn cảnh 360°",
     toast_panorama_reset: "Đã cân giữa góc nhìn toàn cảnh",
     toast_panorama_unavailable: "Môi trường đồ họa hiện tại không hỗ trợ kết xuất 360°",
+    tip_ocr_image: "Nhận dạng văn bản OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "Nhận dạng chữ trong ảnh (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Đang gửi tới Tools3000 OCR...",
+    toast_ocr_failed: "Không thể khởi chạy Tools3000 OCR",
     exif_panorama_label: "Toàn cảnh",
     exif_panorama_value: "360° Hình trụ đều",
 };
@@ -3105,6 +3163,10 @@ pub const STRINGS_IT_IT: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "Modalità panorama 360° disattivata",
     toast_panorama_reset: "Vista panoramica centrata",
     toast_panorama_unavailable: "Il rendering panorama 360° GPU non è disponibile qui",
+    tip_ocr_image: "Riconosci testo OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "Riconosci testo nell'immagine (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Invio a Tools3000 OCR...",
+    toast_ocr_failed: "Impossibile avviare Tools3000 OCR",
     exif_panorama_label: "Panorama",
     exif_panorama_value: "360° Equirettangolare",
 };
@@ -3290,6 +3352,10 @@ pub const STRINGS_ID_ID: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "Keluar dari Mode Panorama 360°",
     toast_panorama_reset: "Tampilan panorama dipusatkan",
     toast_panorama_unavailable: "Render panorama 360° GPU tidak tersedia di lingkungan ini",
+    tip_ocr_image: "Kenali Teks OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "Kenali Teks Gambar (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "Mengirim ke Tools3000 OCR...",
+    toast_ocr_failed: "Gagal menjalankan Tools3000 OCR",
     exif_panorama_label: "Panorama",
     exif_panorama_value: "360° Equirectangular",
 };
@@ -3475,6 +3541,10 @@ pub const STRINGS_AR_SA: ViewerStrings = ViewerStrings {
     toast_panorama_exited: "تم الخروج من وضع بانوراما 360°",
     toast_panorama_reset: "تمت إعادة توسيط عرض البانوراما",
     toast_panorama_unavailable: "عرض بانوراما 360° عبر GPU غير متاح هنا",
+    tip_ocr_image: "التعرف على النص OCR (T / Ctrl+Shift+O)",
+    menu_ocr_image: "التعرف على نص الصورة (OCR)\tCtrl+Shift+O",
+    toast_ocr_sending: "جارٍ الإرسال إلى Tools3000 OCR...",
+    toast_ocr_failed: "تعذر تشغيل Tools3000 OCR",
     exif_panorama_label: "البانوراما",
     exif_panorama_value: "360° إسقاط متساوي المستطيلات",
 };
@@ -3671,6 +3741,10 @@ mod tests {
             ("toast_panorama_unavailable", s.toast_panorama_unavailable),
             ("exif_panorama_label", s.exif_panorama_label),
             ("exif_panorama_value", s.exif_panorama_value),
+            ("tip_ocr_image", s.tip_ocr_image),
+            ("menu_ocr_image", s.menu_ocr_image),
+            ("toast_ocr_sending", s.toast_ocr_sending),
+            ("toast_ocr_failed", s.toast_ocr_failed),
         ];
         for grp in s.assoc_grp_titles {
             out.push(("assoc_grp_titles", grp));
@@ -3807,6 +3881,7 @@ mod tests {
                 ("menu_open_file", s.menu_open_file, "O"),
                 ("menu_copy_image", s.menu_copy_image, "Ctrl+C"),
                 ("menu_copy_path", s.menu_copy_path, "Ctrl+Shift+C"),
+                ("menu_ocr_image", s.menu_ocr_image, "Ctrl+Shift+O"),
                 ("menu_save_frame_png", s.menu_save_frame_png, "Ctrl+S"),
                 ("menu_save_image_png", s.menu_save_image_png, "Ctrl+S"),
                 ("menu_cycle_backdrop", s.menu_cycle_backdrop, "B"),
