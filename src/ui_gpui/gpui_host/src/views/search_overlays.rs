@@ -29,8 +29,8 @@ use crate::host_router::is_ipc_connected;
 use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    flat_divider, floating_shadows, segmented_item, segmented_track, R_CARD, R_CONTROL,
-    R_OVERLAY,
+    flat_divider, floating_shadows, inset_grouped_card, inset_switch_row, neutral_checkbox_tile,
+    segmented_item, segmented_track, R_CARD, R_CONTROL, R_OVERLAY,
 };
 
 use super::search_table::{format_bytes_compact, SearchColumn, TableColId};
@@ -1646,17 +1646,24 @@ impl SearchAppView {
                     .child(flat_divider(pal))
                     .child(if items.is_empty() {
                         div()
+                            .w_full()
+                            .min_w_0()
                             .py(px(24.0))
-                            .px(px(8.0))
+                            .px(px(12.0))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
-                            .text_color(pal.text_muted)
-                            .text_start_dir()
-                            .child(i18n::tr_zh(
-                                "暂无固定搜索，可点击「新建」保存常用目录/关键词方案",
-                            ))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_center()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_muted)
+                                    .child(i18n::tr_zh(
+                                        "暂无固定搜索，可点击「新建」保存常用目录/关键词方案",
+                                    )),
+                            )
                             .into_any_element()
                     } else {
                         let total_items = items.len();
@@ -2386,40 +2393,6 @@ impl SearchAppView {
         let is_max = crate::window_shell::is_own_window_maximized("Tools3000 搜索");
         let card_w = (vp_w - 24.0).clamp(360.0, 560.0);
         let (max_card_h, body_max_h) = compute_prefs_popover_heights(vp_h);
-        let toggle_chip = |id: &'static str, label: SharedString, active: bool| {
-            h_dir()
-                .id(id)
-                .min_h(px(27.0))
-                .px(px(9.0))
-                .py(px(3.0))
-                .gap(px(6.0))
-                .rounded(px(6.0))
-                .items_center()
-                .cursor_pointer()
-                .bg(if active { pal.accent_soft } else { pal.surface_elevated })
-                .border_1()
-                .border_color(if active { pal.accent_border } else { pal.border_subtle })
-                .hover(|s| s.bg(pal.wash_strong))
-                .child(
-                    div()
-                        .size(px(13.0))
-                        .flex_shrink_0()
-                        .rounded(px(3.5))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(if active { pal.accent } else { pal.control_track })
-                        .when(active, |b| b.child(lucide_svg("check", 9.5).text_color(gpui_kit::white()))),
-                )
-                .child(
-                    div()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if active { pal.accent_text } else { pal.text_primary })
-                        .text_start_dir()
-                        .child(label),
-                )
-        };
 
         let active_tab = self.prefs_active_tab;
         let tab_body = match active_tab {
@@ -2644,10 +2617,10 @@ impl SearchAppView {
                                                 .items_center()
                                                 .justify_between()
                                                 .cursor_pointer()
-                                                .bg(if active { pal.accent_soft } else { pal.surface_elevated })
+                                                .bg(if active { pal.surface_bg } else { pal.control_track })
                                                 .border_1()
-                                                .border_color(if active { pal.accent_border } else { pal.border_subtle })
-                                                .hover(|s| s.bg(pal.wash_strong))
+                                                .border_color(if active { pal.border_subtle } else { pal.border_hairline })
+                                                .hover(|s| s.bg(pal.wash))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.toggle_drive_filter(&lt, cx);
                                                 }))
@@ -2659,13 +2632,15 @@ impl SearchAppView {
                                                         .min_w_0()
                                                         .child(
                                                             div()
-                                                                .size(px(13.0))
+                                                                .size(px(14.0))
                                                                 .flex_shrink_0()
-                                                                .rounded(px(3.5))
+                                                                .rounded(px(4.0))
                                                                 .flex()
                                                                 .items_center()
                                                                 .justify_center()
-                                                                .bg(if active { pal.accent } else { pal.control_track })
+                                                                .bg(if active { pal.accent } else { pal.surface_elevated })
+                                                                .border_1()
+                                                                .border_color(if active { pal.accent } else { pal.border_strong })
                                                                 .when(active, |b| {
                                                                     b.child(lucide_svg("check", 9.5).text_color(gpui_kit::white()))
                                                                 }),
@@ -2683,7 +2658,7 @@ impl SearchAppView {
                                                                 .min_w_0()
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(if active { pal.accent_text } else { pal.text_primary })
+                                                                .text_color(if active { pal.text_primary } else { pal.text_secondary })
                                                                 .text_start_dir()
                                                                 .truncate()
                                                                 .child(lbl),
@@ -2713,7 +2688,7 @@ impl SearchAppView {
                                 ),
                         )
                     })
-                    // 3. 系统噪声排除开关
+                    // 3. 系统噪声排除开关（世界级 Inset Grouped Switch 卡片）
                     .child(
                         v_flex()
                             .gap(px(6.0))
@@ -2726,27 +2701,30 @@ impl SearchAppView {
                                     .child(i18n::t("search.excludeRules")),
                             )
                             .child(
-                                h_dir()
-                                    .flex_wrap()
-                                    .gap(px(6.0))
+                                inset_grouped_card(pal)
                                     .child(
-                                        toggle_chip(
+                                        inset_switch_row(
                                             "prefs-toggle-git-nm",
                                             i18n::tr_zh("排除 node_modules / .git / 回收站"),
                                             self.settings.exclude_git_and_modules,
+                                            false,
+                                            pal,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.settings.exclude_git_and_modules = !this.settings.exclude_git_and_modules;
+                                            this.settings.exclude_git_and_modules =
+                                                !this.settings.exclude_git_and_modules;
                                             let v = this.settings.exclude_git_and_modules;
                                             this.save_settings_patch(json!({ "excludeGitAndModules": v }));
                                             this.trigger_search(cx);
                                         })),
                                     )
                                     .child(
-                                        toggle_chip(
+                                        inset_switch_row(
                                             "prefs-toggle-hidden",
                                             i18n::tr_zh("排除隐藏文件"),
                                             self.settings.exclude_hidden,
+                                            true,
+                                            pal,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.settings.exclude_hidden = !this.settings.exclude_hidden;
@@ -2756,10 +2734,12 @@ impl SearchAppView {
                                         })),
                                     )
                                     .child(
-                                        toggle_chip(
+                                        inset_switch_row(
                                             "prefs-toggle-system",
                                             i18n::tr_zh("排除系统文件"),
                                             self.settings.exclude_system,
+                                            true,
+                                            pal,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.settings.exclude_system = !this.settings.exclude_system;
@@ -2940,19 +2920,23 @@ impl SearchAppView {
                 v_flex()
                     .w_full()
                     .gap(px(10.0))
-                    // 1. 常规搜索混排开关
+                    // 1. 常规搜索混排开关（Inset Grouped Switch 卡片）
                     .child(
-                        toggle_chip(
-                            "prefs-bm-mix-general",
-                            i18n::tr_zh("常规搜索混排高置信浏览器书签"),
-                            self.settings.include_bookmarks,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.include_bookmarks = !this.settings.include_bookmarks;
-                            let v = this.settings.include_bookmarks;
-                            this.save_settings_patch(json!({ "includeBookmarks": v }));
-                            this.trigger_search(cx);
-                        })),
+                        inset_grouped_card(pal).child(
+                            inset_switch_row(
+                                "prefs-bm-mix-general",
+                                i18n::tr_zh("常规搜索混排高置信浏览器书签"),
+                                self.settings.include_bookmarks,
+                                false,
+                                pal,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.include_bookmarks = !this.settings.include_bookmarks;
+                                let v = this.settings.include_bookmarks;
+                                this.save_settings_patch(json!({ "includeBookmarks": v }));
+                                this.trigger_search(cx);
+                            })),
+                        ),
                     )
                     // 2. 按浏览器来源开关（点击启用/隐藏整套浏览器书签）
                     .child(
@@ -3028,16 +3012,16 @@ impl SearchAppView {
                                         };
                                         h_dir()
                                             .id(SharedString::from(format!("prefs-bm-browser-{i}")))
-                                            .h(px(28.0))
+                                            .h(px(29.0))
                                             .px(px(9.0))
                                             .gap(px(6.0))
-                                            .rounded(px(6.0))
+                                            .rounded(px(R_CONTROL))
                                             .items_center()
                                             .cursor_pointer()
-                                            .bg(if is_excluded { pal.control_track } else { pal.accent_soft })
+                                            .bg(if is_excluded { pal.control_track } else { pal.surface_bg })
                                             .border_1()
-                                            .border_color(if is_excluded { pal.border_hairline } else { pal.accent_border })
-                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .border_color(if is_excluded { pal.border_hairline } else { pal.border_subtle })
+                                            .hover(|s| s.bg(pal.wash))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.toggle_excluded_bookmark_browser(&b_toggle, cx);
                                             }))
@@ -3052,7 +3036,7 @@ impl SearchAppView {
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(if is_excluded { pal.text_muted } else { pal.accent_text })
+                                                    .text_color(if is_excluded { pal.text_muted } else { pal.text_primary })
                                                     .child(count_label),
                                             )
                                             .when(is_excluded, |r| {
@@ -3738,121 +3722,147 @@ impl SearchAppView {
                             ),
                     )
                     .child(flat_divider(pal))
-                    // 3. 核心检索与交互开关（9 项无重复单一事实源；应用/命令/书签启停统一收敛至上方 6 类排序表）
+                    // 3. 空输入行为 2 选 1 模式 + 核心检索与交互开关（渐进披露，杜绝互斥项假勾选错觉）
                     .child({
                         let empty_all_on = self.settings.empty_query_show_all;
-                        let empty_cards_deferred = empty_all_on
-                            && (self.settings.show_pinned_on_empty
-                                || self.settings.show_history_on_empty);
                         v_flex()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .child(
                                 h_dir()
                                     .w_full()
                                     .items_center()
                                     .justify_between()
-                                    .flex_wrap()
                                     .gap(px(8.0))
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
-                                            .child(i18n::tr_zh("检索与交互偏好")),
+                                            .child(i18n::tr_zh("空输入行为")),
                                     )
-                                    .when(empty_cards_deferred, |row| {
-                                        row.child(
-                                            div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .text_color(pal.text_muted)
-                                                .truncate()
-                                                .child(i18n::tr_zh("空态区需关闭「空输入显示全盘文件」后生效")),
+                                    .child(
+                                        segmented_track(pal)
+                                            .child(
+                                                segmented_item(
+                                                    SharedString::from("prefs-empty-mode-all"),
+                                                    i18n::tr_zh("显示全盘文件"),
+                                                    empty_all_on,
+                                                    23.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if !this.settings.empty_query_show_all {
+                                                        this.settings.empty_query_show_all = true;
+                                                        this.save_settings_patch(json!({ "uiPreferences": { "emptyQueryShowAll": true } }));
+                                                        this.trigger_search(cx);
+                                                    }
+                                                })),
+                                            )
+                                            .child(
+                                                segmented_item(
+                                                    SharedString::from("prefs-empty-mode-start"),
+                                                    i18n::tr_zh("空态启动页"),
+                                                    !empty_all_on,
+                                                    23.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if this.settings.empty_query_show_all {
+                                                        this.settings.empty_query_show_all = false;
+                                                        this.save_settings_patch(json!({ "uiPreferences": { "emptyQueryShowAll": false } }));
+                                                        this.trigger_search(cx);
+                                                    }
+                                                })),
+                                            ),
+                                    ),
+                            )
+                            .when(!empty_all_on, |col| {
+                                col.child(
+                                    inset_grouped_card(pal)
+                                        .child(
+                                            inset_switch_row(
+                                                "prefs-toggle-home-pinned",
+                                                i18n::tr_zh("空态页显示固定搜索"),
+                                                self.settings.show_pinned_on_empty,
+                                                false,
+                                                pal,
+                                            )
+                                            .tooltip(|w, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(i18n::tr_zh(
+                                                    "清空搜索框时在空态引导页直接展示固定常用搜索",
+                                                ))
+                                                .build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.settings.show_pinned_on_empty =
+                                                    !this.settings.show_pinned_on_empty;
+                                                let v = this.settings.show_pinned_on_empty;
+                                                this.save_settings_patch(
+                                                    json!({ "uiPreferences": { "showPinnedOnEmpty": v } }),
+                                                );
+                                                cx.notify();
+                                            })),
                                         )
-                                    }),
+                                        .child(
+                                            inset_switch_row(
+                                                "prefs-toggle-home-history",
+                                                i18n::tr_zh("空态页显示搜索历史"),
+                                                self.settings.show_history_on_empty,
+                                                true,
+                                                pal,
+                                            )
+                                            .tooltip(|w, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(i18n::tr_zh(
+                                                    "清空搜索框时在空态引导页直接展示最近搜索历史",
+                                                ))
+                                                .build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.settings.show_history_on_empty =
+                                                    !this.settings.show_history_on_empty;
+                                                let v = this.settings.show_history_on_empty;
+                                                this.save_settings_patch(
+                                                    json!({ "uiPreferences": { "showHistoryOnEmpty": v } }),
+                                                );
+                                                cx.notify();
+                                            })),
+                                        ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_secondary)
+                                    .child(i18n::tr_zh("检索与交互偏好")),
                             )
                             .child(
-                                h_dir()
-                                    .flex_wrap()
-                                    .gap(px(6.0))
+                                inset_grouped_card(pal)
                                     .child(
-                                        toggle_chip(
-                                            "prefs-toggle-empty-all",
-                                            i18n::tr_zh("空输入显示全盘文件"),
-                                            empty_all_on,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.settings.empty_query_show_all = !this.settings.empty_query_show_all;
-                                            let v = this.settings.empty_query_show_all;
-                                            this.save_settings_patch(json!({ "uiPreferences": { "emptyQueryShowAll": v } }));
-                                            this.trigger_search(cx);
-                                        })),
-                                    )
-                                    .child(
-                                        toggle_chip(
-                                            "prefs-toggle-home-pinned",
-                                            i18n::tr_zh("空态页显示固定搜索"),
-                                            self.settings.show_pinned_on_empty,
-                                        )
-                                        .when(empty_all_on, |el| el.opacity(0.66))
-                                        .tooltip(move |w, cx| {
-                                            let tip = if empty_all_on {
-                                                i18n::tr_zh(
-                                                    "当前已开启「空输入显示全盘文件」，关闭它后将在空态页展开固定搜索（顶栏星标随时可用）",
-                                                )
-                                            } else {
-                                                i18n::tr_zh("清空搜索框时在空态引导页直接展示固定常用搜索")
-                                            };
-                                            gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.settings.show_pinned_on_empty = !this.settings.show_pinned_on_empty;
-                                            let v = this.settings.show_pinned_on_empty;
-                                            this.save_settings_patch(json!({ "uiPreferences": { "showPinnedOnEmpty": v } }));
-                                            cx.notify();
-                                        })),
-                                    )
-                                    .child(
-                                        toggle_chip(
-                                            "prefs-toggle-home-history",
-                                            i18n::tr_zh("空态页显示搜索历史"),
-                                            self.settings.show_history_on_empty,
-                                        )
-                                        .when(empty_all_on, |el| el.opacity(0.66))
-                                        .tooltip(move |w, cx| {
-                                            let tip = if empty_all_on {
-                                                i18n::tr_zh(
-                                                    "当前已开启「空输入显示全盘文件」，关闭它后将在空态页展开最近搜索历史（顶栏时钟随时可用）",
-                                                )
-                                            } else {
-                                                i18n::tr_zh("清空搜索框时在空态引导页直接展示最近搜索历史")
-                                            };
-                                            gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.settings.show_history_on_empty = !this.settings.show_history_on_empty;
-                                            let v = this.settings.show_history_on_empty;
-                                            this.save_settings_patch(json!({ "uiPreferences": { "showHistoryOnEmpty": v } }));
-                                            cx.notify();
-                                        })),
-                                    )
-                                    .child(
-                                        toggle_chip(
+                                        inset_switch_row(
                                             "prefs-toggle-inline-snip",
                                             i18n::tr_zh("行内展开多行全文代码块"),
                                             self.settings.show_inline_snippets,
+                                            false,
+                                            pal,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.settings.show_inline_snippets = !this.settings.show_inline_snippets;
+                                            this.settings.show_inline_snippets =
+                                                !this.settings.show_inline_snippets;
                                             let v = this.settings.show_inline_snippets;
-                                            this.save_settings_patch(json!({ "uiPreferences": { "showInlineSnippets": v } }));
+                                            this.save_settings_patch(
+                                                json!({ "uiPreferences": { "showInlineSnippets": v } }),
+                                            );
                                             cx.notify();
                                         })),
                                     )
                                     .child(
-                                        toggle_chip(
+                                        inset_switch_row(
                                             "prefs-toggle-pinyin",
                                             i18n::tr_zh("拼音首字母与全拼"),
                                             self.settings.pinyin_enabled,
+                                            true,
+                                            pal,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.settings.pinyin_enabled = !this.settings.pinyin_enabled;
@@ -3862,10 +3872,12 @@ impl SearchAppView {
                                         })),
                                     )
                                     .child(
-                                        toggle_chip(
+                                        inset_switch_row(
                                             "prefs-toggle-case",
                                             i18n::t_or("searchPage.caseTitle", "区分大小写", "Case sensitive"),
                                             self.settings.case_sensitive,
+                                            true,
+                                            pal,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.settings.case_sensitive = !this.settings.case_sensitive;
@@ -3875,10 +3887,12 @@ impl SearchAppView {
                                         })),
                                     )
                                     .child(
-                                        toggle_chip(
+                                        inset_switch_row(
                                             "prefs-toggle-match-path",
                                             i18n::tr_zh("匹配完整路径"),
                                             self.settings.match_path,
+                                            true,
+                                            pal,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.settings.match_path = !this.settings.match_path;
@@ -3888,10 +3902,12 @@ impl SearchAppView {
                                         })),
                                     )
                                     .child(
-                                        toggle_chip(
+                                        inset_switch_row(
                                             "prefs-toggle-auto-scope",
                                             i18n::tr_zh("自动限定当前活动文件夹"),
                                             self.settings.auto_scope_active_folder,
+                                            true,
+                                            pal,
                                         )
                                         .tooltip(|w, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(i18n::tr_zh(
@@ -3900,17 +3916,20 @@ impl SearchAppView {
                                             .build(w, cx)
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.settings.auto_scope_active_folder = !this.settings.auto_scope_active_folder;
+                                            this.settings.auto_scope_active_folder =
+                                                !this.settings.auto_scope_active_folder;
                                             let v = this.settings.auto_scope_active_folder;
                                             this.save_settings_patch(json!({ "autoScopeActiveFolder": v }));
                                             cx.notify();
                                         })),
                                     )
                                     .child(
-                                        toggle_chip(
+                                        inset_switch_row(
                                             "prefs-toggle-hide-open",
                                             i18n::tr_zh("打开结果后自动隐藏"),
                                             self.settings.hide_on_open,
+                                            true,
+                                            pal,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.settings.hide_on_open = !this.settings.hide_on_open;
@@ -3963,53 +3982,41 @@ impl SearchAppView {
                                             ),
                                     ),
                             )
-                            .child(
-                                h_dir()
-                                    .flex_wrap()
-                                    .gap(px(5.5))
-                                    .children(quick_cols.iter().map(|&col| {
+                            .child({
+                                // 等宽 3 列高克制中性复选网格（彻底消灭犬牙交错的大面积蓝底药丸墙）
+                                let mut grid = v_flex().w_full().gap(px(5.0));
+                                for chunk in quick_cols.chunks(3) {
+                                    let mut row = h_dir().w_full().gap(px(5.0));
+                                    for &col in chunk {
                                         let col_id = TableColId::Builtin(col);
                                         let visible = self.columns_config.is_visible(col);
                                         let required = col_id.is_required();
                                         let c_toggle = col_id.clone();
-                                        h_dir()
-                                            .id(SharedString::from(format!("prefs-qcol-{:?}", col)))
-                                            .h(px(25.0))
-                                            .px(px(8.0))
-                                            .gap(px(5.0))
-                                            .rounded(px(5.5))
-                                            .items_center()
-                                            .when(!required, |el| el.cursor_pointer().hover(|s| s.bg(pal.wash_strong)))
-                                            .when(required, |el| el.opacity(0.76))
-                                            .bg(if visible { pal.accent_soft } else { pal.surface_elevated })
-                                            .border_1()
-                                            .border_color(if visible { pal.accent_border } else { pal.border_subtle })
+                                        row = row.child(
+                                            neutral_checkbox_tile(
+                                                SharedString::from(format!("prefs-qcol-{:?}", col)),
+                                                col.label_zh(),
+                                                visible,
+                                                required,
+                                                pal,
+                                            )
+                                            .flex_1()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if !required {
                                                     this.columns_config.toggle_col(&c_toggle);
                                                     this.columns_config.save_to_default_path();
                                                     cx.notify();
                                                 }
-                                            }))
-                                            .child(
-                                                div()
-                                                    .size(px(12.0))
-                                                    .rounded(px(3.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .bg(if visible { pal.accent } else { pal.control_track })
-                                                    .when(visible, |b| b.child(lucide_svg("check", 8.5).text_color(gpui_kit::white()))),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(if visible { pal.accent_text } else { pal.text_primary })
-                                                    .child(col.label_zh()),
-                                            )
-                                    })),
-                            )
+                                            })),
+                                        );
+                                    }
+                                    for _ in chunk.len()..3 {
+                                        row = row.child(div().flex_1().min_w_0());
+                                    }
+                                    grid = grid.child(row);
+                                }
+                                grid
+                            })
                             .child(
                                 h_dir()
                                     .items_center()

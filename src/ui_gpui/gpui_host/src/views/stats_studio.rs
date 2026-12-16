@@ -1108,13 +1108,22 @@ impl SettingsAppView {
                             )
                             .child(if top_keys.is_empty() {
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .h(px(196.0))
+                                    .px(px(12.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                    .text_color(pal.text_muted)
-                                    .child(i18n::t_or("", "暂无按键频次明细", "No key frequency details yet"))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .text_center()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::t_or("", "暂无按键频次明细", "No key frequency details yet")),
+                                    )
                                     .into_any_element()
                             } else {
                                 let top_visual_peak = compute_keycap_visual(
@@ -2186,17 +2195,26 @@ impl SettingsAppView {
     ) -> AnyElement {
         if points.is_empty() {
             return div()
+                .w_full()
+                .min_w_0()
                 .h(px(196.0))
+                .px(px(12.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(crate::typography::TYPE_CAPTION))
-                .text_color(pal.text_muted)
-                .child(i18n::t_or(
-                    "",
-                    "暂无历史趋势样本，日常使用后将自动按日汇总",
-                    "No trend history yet. Daily summaries will appear automatically as you type.",
-                ))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_center()
+                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_color(pal.text_muted)
+                        .child(i18n::t_or(
+                            "",
+                            "暂无历史趋势样本，日常使用后将自动按日汇总",
+                            "No trend history yet. Daily summaries will appear automatically as you type.",
+                        )),
+                )
                 .into_any_element();
         }
 

@@ -1900,6 +1900,9 @@ impl SettingsAppView {
                 .justify_center()
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .text_center()
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)

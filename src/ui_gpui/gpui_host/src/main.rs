@@ -1225,10 +1225,13 @@ fn toggle_tray_window(
             return;
         }
         let invoker = anchor.invoker_dock_hwnd;
+        let cur_mat = current_surface_material();
+        let accent_for_sync = accent.clone();
         let mut target_h = TRAY_HEIGHT_DIP;
         let ok = handle
             .update(cx, |_, _window, cx| {
                 view.update(cx, |v, cx| {
+                    v.sync_appearance_from_host(dark, accent_for_sync, cur_mat, cx);
                     v.on_shown(invoker, cx);
                     target_h = v.desired_height_dip();
                 });
@@ -1593,7 +1596,7 @@ fn main() {
                     let resolved = val.get("resolvedLanguage").and_then(Value::as_str).map(|s| s.to_string());
                     let pack_id = val.get("activeCustomPackId").and_then(Value::as_str).map(|s| s.to_string());
                     let is_rtl = val.get("isRtl").and_then(Value::as_bool);
-                    let dark = val.get("dark").and_then(Value::as_bool);
+                    let dark = host_router::parse_effective_dark(&val);
                     let accent = val.get("accentColor").and_then(Value::as_str).map(|s| s.to_string());
                     let mat = val.get("surfaceMaterial").and_then(Value::as_str).map(|s| s.to_string());
                     host_router::push_host_command(HostUiCommand::SetAppearance {

@@ -3301,6 +3301,7 @@ pub struct SearchAppView {
     // 分类栏单行受控横滚与拖拽重排状态
     cat_scroll_x: f32,
     cat_reorder_drag: Option<CategoryReorderDrag>,
+    result_order_drag: Option<search_web_rank::ResultOrderDrag>,
     cat_context_menu: Option<CategoryContextMenu>,
     measured_cat_x: Arc<AtomicU32>,
     measured_cat_y: Arc<AtomicU32>,
@@ -3541,13 +3542,15 @@ impl SearchAppView {
                 || this.hscroll_drag.is_some()
                 || this.column_resize_drag.is_some()
                 || this.column_reorder_drag.is_some()
-                || this.cat_reorder_drag.is_some();
+                || this.cat_reorder_drag.is_some()
+                || this.result_order_drag.is_some();
             if had_active_drag {
                 this.vscroll_drag = None;
                 this.hscroll_drag = None;
                 this.column_resize_drag = None;
                 this.column_reorder_drag = None;
                 this.cat_reorder_drag = None;
+                this.result_order_drag = None;
                 this.viewport_page_throttle_pending = false;
                 cx.notify();
             }
@@ -3767,6 +3770,7 @@ impl SearchAppView {
             last_drag_page_fetch: None,
             cat_scroll_x: 0.0,
             cat_reorder_drag: None,
+            result_order_drag: None,
             cat_context_menu: None,
             measured_cat_x: Arc::new(AtomicU32::new(0)),
             measured_cat_y: Arc::new(AtomicU32::new(0)),
@@ -3904,6 +3908,7 @@ impl SearchAppView {
         self.column_resize_drag = None;
         self.column_reorder_drag = None;
         self.cat_reorder_drag = None;
+        self.result_order_drag = None;
         self.cat_context_menu = None;
         self.history_dropdown_open = false;
         self.pinned_popover_open = false;
@@ -4055,6 +4060,7 @@ impl SearchAppView {
         self.column_resize_drag = None;
         self.column_reorder_drag = None;
         self.cat_reorder_drag = None;
+        self.result_order_drag = None;
         self.cat_context_menu = None;
         self.vscroll_drag = None;
         self.hscroll_drag = None;
@@ -4318,6 +4324,15 @@ impl SearchAppView {
         self.accent = accent.clone();
         self.surface_material = mat;
         apply_gpui_theme(dark, &accent, Some(window), cx);
+        crate::host_router::push_host_command(crate::host_router::HostUiCommand::SetAppearance {
+            dark: Some(dark),
+            accent: Some(accent),
+            surface_material: Some(mat.as_str().to_string()),
+            lang: None,
+            resolved_lang: None,
+            active_custom_pack_id: None,
+            is_rtl: None,
+        });
         cx.notify();
     }
 
@@ -8158,6 +8173,10 @@ impl SearchAppView {
                 self.cancel_category_drag(cx);
                 return true;
             }
+            if self.result_order_drag.is_some() {
+                self.cancel_result_order_drag(cx);
+                return true;
+            }
             if self.cat_context_menu.is_some() {
                 self.cat_context_menu = None;
                 cx.notify();
@@ -9218,6 +9237,8 @@ impl SearchAppView {
                     )
                     .child(if filtered.is_empty() {
                         div()
+                            .w_full()
+                            .min_w_0()
                             .py(px(10.0))
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
@@ -10800,11 +10821,15 @@ impl SearchAppView {
             .when(!self.has_any_rows(), |card| {
                 card.items_center().justify_center().p(px(16.0)).child(
                     v_flex()
+                        .w_full()
+                        .min_w_0()
                         .items_center()
                         .gap(px(8.0))
                         .child(lucide_svg("compass", 22.0).text_color(pal.text_muted))
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .text_center()
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
@@ -11060,6 +11085,7 @@ impl Render for SearchAppView {
                 this.handle_column_resize_move(ev, cx);
                 this.handle_column_reorder_move(ev, cx);
                 this.handle_category_drag_move(ev, cx);
+                this.handle_result_order_drag_move(ev, cx);
                 this.handle_vscroll_drag_move(ev, cx);
                 this.handle_hscroll_drag_move(ev, cx);
             }))
@@ -11069,6 +11095,7 @@ impl Render for SearchAppView {
                     this.finish_column_resize(cx);
                     this.finish_column_reorder(cx);
                     this.finish_category_drag(window, cx);
+                    this.finish_result_order_drag(cx);
                     this.finish_vscroll_drag(cx);
                     this.finish_hscroll_drag(cx);
                 }),
@@ -11079,6 +11106,7 @@ impl Render for SearchAppView {
                     this.finish_column_resize(cx);
                     this.finish_column_reorder(cx);
                     this.finish_category_drag(window, cx);
+                    this.finish_result_order_drag(cx);
                     this.finish_vscroll_drag(cx);
                     this.finish_hscroll_drag(cx);
                 }),
@@ -12273,6 +12301,10 @@ impl Render for SearchAppView {
             .when(
                 self.cat_reorder_drag.as_ref().is_some_and(|d| d.active),
                 |root| root.child(self.render_category_reorder_scrim(window, pal, cx)),
+            )
+            .when(
+                self.result_order_drag.as_ref().is_some_and(|d| d.active),
+                |root| root.child(self.render_result_order_drag_scrim(window, pal, cx)),
             )
             .when(self.vscroll_drag.is_some(), |root| {
                 root.child(self.render_vscroll_drag_scrim(cx))
