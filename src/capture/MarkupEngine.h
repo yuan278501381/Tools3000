@@ -53,7 +53,7 @@ enum class MarkupTool {
     Inpaint,     // 智能消除（背景重建）
     Blur,        // 平滑高斯模糊
     TextReplace, // 原位无痕改字（背景擦除 + 6 维视觉 DNA 克隆 + DirectWrite 渲染）
-    Eraser,      // 画笔局部橡皮擦（无损劈断自由路径，完全支持 Ctrl+Z 撤销）
+    Eraser,      // 全标注智能橡皮擦（自由路径像素级局部劈断 + 几何/对象标注命中整元移除，完全支持 Ctrl+Z 撤销）
 };
 
 /// 文字多行水平对齐方式
@@ -660,7 +660,9 @@ public:
     /// 自由画笔涂抹智能消除（直接将笔刷掩码送入 MarkupInpaintPipeline）
     MarkupElement* applyFreehandInpaint(const std::vector<cv::Point>& points, float brushWidth, int radius = 5);
 
-    /// 画笔局部无损橡皮擦：在圆 (pt, radius) 内剔除自由路径点并在断裂处自动拆分为独立子路径图元
+    /// 全标注智能橡皮擦：
+    ///   - 自由路径（画笔 / 自由高亮 / 自由涂抹马赛克·模糊·智能消除）：像素级局部无损劈断为独立子路径；
+    ///   - 几何与对象标注（矩形 / 椭圆 / 直线 / 箭头 / 文字 / 序号 / 放大镜 / 聚光灯 / 水印 / 矩形滤镜 / 原位改字）：命中即整元移除（空心框仅命中边框，中心不误删）。
     /// @param recordUndo true=自动压入单次撤销快照；false=由外部拖动结束后合并单次 commitUndoSnapshot
     /// @return 是否产生了路径拆分或图元移除
     bool eraseAtPoint(cv::Point2f pt, float radius, bool recordUndo = true);

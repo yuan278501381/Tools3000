@@ -1533,5 +1533,7 @@
   "Newline": "換行",
   "Confirm": "確認",
   "All shortcuts": "全部快速鍵",
-  "Compact view": "收合為極簡列"
+  "Compact view": "收合為極簡列",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "標註橡皮擦（擦除已畫標註與畫筆 · 滾輪調大小）",
+  "Adjust Eraser Size": "調整橡皮擦大小"
 }

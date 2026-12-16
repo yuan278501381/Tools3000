@@ -877,7 +877,56 @@
     "feedbackSoundSave": "저장 효과음",
     "feedbackSoundSaveDesc": "스크린샷 저장에 성공했을 때 셔터 소리를 재생합니다",
     "feedbackSoundQuickSave": "빠른 저장 효과음",
-    "feedbackSoundQuickSaveDesc": "빠른 저장(Ctrl+Shift+S) 시 셔터 소리를 재생합니다"
+    "feedbackSoundQuickSaveDesc": "빠른 저장(Ctrl+Shift+S) 시 셔터 소리를 재생합니다",
+    "toolbarCustomizer": {
+      "title": "캡처 도구 모음 사용자 지정 (순서 및 표시)",
+      "subtitle": "도구를 드래그해 순서를 바꾸고 자주 쓰지 않는 버튼을 숨기며 실시간으로 미리 볼 수 있습니다",
+      "livePreviewBadge": "실시간 미리보기",
+      "visibleSummary": "{{visible}}/{{total}} 표시 중",
+      "expandBtn": "순서 및 표시 설정 ({{visible}}/{{total}})",
+      "collapseBtn": "설정 목록 접기",
+      "resetDefault": "기본값 복원",
+      "dragHint": "행을 드래그해 순서를 변경하거나 오른쪽 스위치로 표시 여부를 전환하세요 (우클릭으로 취소)",
+      "lockedNote": "취소 및 완료 버튼은 실수로 숨겨지지 않도록 도구 모음 오른쪽 끝에 고정됩니다",
+      "cancelBtnTip": "캡처 취소 (고정)",
+      "doneBtnTip": "캡처 완료 (고정)",
+      "moveUp": "위로 이동",
+      "moveDown": "아래로 이동",
+      "presetFull": "전체 기능 (기본)",
+      "presetAnnotateLite": "주석 간소화",
+      "presetMinimal": "미니멀 빠른 캡처",
+      "groupAnnotate": "주석",
+      "groupHistory": "편집",
+      "groupTools": "도구",
+      "groupDeliver": "출력",
+      "toastPresetApplied": "캡처 도구 모음 프리셋 적용됨: {{preset}}",
+      "toastReset": "캡처 도구 모음을 기본 순서와 전체 표시로 복원했습니다",
+      "toastReordered": "\"{{label}}\" 항목을 {{rank}}번 위치로 이동했습니다",
+      "toastShown": "캡처 도구 모음에 \"{{label}}\" 항목을 표시합니다",
+      "toastHidden": "캡처 도구 모음에서 \"{{label}}\" 항목을 숨겼습니다",
+      "items": {
+        "shape": "도형 (사각형/타원/직선/스포트라이트)",
+        "pen": "펜 / 형광펜",
+        "arrow": "화살표",
+        "text": "텍스트",
+        "number": "순서 번호",
+        "magnifier": "돋보기",
+        "mosaic": "모자이크 / 흐리게",
+        "inpaint": "AI 지우개",
+        "eraser": "주석 지우개",
+        "undo": "실행 취소",
+        "redo": "다시 실행",
+        "ocr": "텍스트 추출 (OCR)",
+        "translate": "화면 즉시 번역",
+        "qrcode": "QR 코드 인식",
+        "pin": "화면에 고정",
+        "scroll": "스크롤 긴 캡처",
+        "record": "영역 녹화",
+        "beauty": "프레임 꾸미기",
+        "copy": "복사",
+        "save": "다른 이름으로 저장"
+      }
+    }
   },
   "history": {
     "title": "캡처 기록",
@@ -1715,11 +1764,11 @@
       "enabledAutoActivated": "로커 제스처를 활성화하고 전역 로커 스위치를 자동으로 켰습니다",
       "guideTitle": "로커 제스처 (카드를 선택하거나 화면 직접 녹화로 한 번 누르기)",
       "idleHint": "아래 버튼을 누른 뒤 화면 어디서나 궤적, 가장자리 동작 또는 로커 제스처를 바로 녹화하세요",
-      "leftStep": "왼쪽 버튼 누른 상태 유지(드래그 금지) -> 오른쪽 클릭",
-      "leftTitle": "왼쪽 로커 · 좌클릭 유지+우클릭",
+      "leftStep": "왼쪽 버튼 누른 채(드래그 금지) -> 오른쪽 클릭",
+      "leftTitle": "왼쪽 로커",
       "recordingHint": "화면 어디서나 궤적을 그리거나 가장자리 휠/클릭, 또는 로커 제스처(우클릭 유지->좌클릭 / 좌클릭 유지->우클릭)를 수행하세요 (Esc 취소)",
-      "rightStep": "오른쪽 버튼 누른 상태 유지 -> 왼쪽 클릭",
-      "rightTitle": "오른쪽 로커 · 우클릭 유지+좌클릭",
+      "rightStep": "오른쪽 버튼 누른 채 -> 왼쪽 클릭",
+      "rightTitle": "오른쪽 로커",
       "savedAutoEnabled": "로커 제스처를 저장하고 전역 로커 스위치를 자동으로 활성화했습니다"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "{{count}} / 5장 첨부됨",
     "v170_removedScreenshotNamed": "스크린샷 제거됨: {{name}}",
     "v170_droppedScreenshotsPartialSkipped": "드래그 앤 드롭으로 스크린샷 {{added}}장을 추가했습니다 (총 {{total}} / 5장, 제한 초과 또는 미지원 형식으로 일부 파일 건너뜀)",
-    "v170_droppedScreenshotsLatest": "드래그 앤 드롭으로 스크린샷 {{added}}장을 추가했습니다 (총 {{total}} / 5장, 최신: {{name}})"
+    "v170_droppedScreenshotsLatest": "드래그 앤 드롭으로 스크린샷 {{added}}장을 추가했습니다 (총 {{total}} / 5장, 최신: {{name}})",
+    "step2": {
+      "pasteGuidePrefix": "페이지가 열리면 먼저 본문 입력란(Add a description) 안을 클릭한 뒤",
+      "pasteGuideSuffix": "키를 눌러 로그와 스크린샷을 붙여넣고 Submit을 클릭하세요"
+    },
+    "validation": {
+      "titleOrDescRequired": "제목 또는 상세 설명 중 하나 이상을 입력해 주세요"
+    },
+    "titleOptionalHint": "비워 두면 상세 설명 첫 문장으로 자동 채워집니다"
   },
   "fileLocksmith": {
     "heroTitle": "파일 잠금 해제 (상주 없음)",

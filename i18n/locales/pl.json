@@ -877,7 +877,56 @@
     "feedbackSoundSave": "Dźwięk zapisu",
     "feedbackSoundSaveDesc": "Odtwarza dźwięk migawki po udanym zapisie",
     "feedbackSoundQuickSave": "Dźwięk szybkiego zapisu",
-    "feedbackSoundQuickSaveDesc": "Odtwarza dźwięk migawki podczas szybkiego zapisu (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Odtwarza dźwięk migawki podczas szybkiego zapisu (Ctrl+Shift+S)",
+    "toolbarCustomizer": {
+      "title": "Personalizacja paska zrzutu (Kolejnosc i widocznosc)",
+      "subtitle": "Przeciagaj narzedzia, ukrywaj rzadko uzywane przyciski i ogladaj podglad paska na zywo",
+      "livePreviewBadge": "Podglad na zywo",
+      "visibleSummary": "Widoczne {{visible}}/{{total}}",
+      "expandBtn": "Dostosuj kolejnosc i widocznosc ({{visible}}/{{total}})",
+      "collapseBtn": "Zwin liste",
+      "resetDefault": "Przywroc domyslne",
+      "dragHint": "Przeciagnij wiersz, aby zmienic kolejnosc, lub uzyj przelacznikow po prawej (PPM anuluje)",
+      "lockedNote": "Przyciski Anuluj i Gotowe sa przypiete z prawej strony, aby zapobiec blokadzie",
+      "cancelBtnTip": "Anuluj zrzut (Przypiety)",
+      "doneBtnTip": "Zakoncz zrzut (Przypiety)",
+      "moveUp": "Przesun w gore",
+      "moveDown": "Przesun w dol",
+      "presetFull": "Pelny (Domyslny)",
+      "presetAnnotateLite": "Uproszczone adnotacje",
+      "presetMinimal": "Minimalny szybki",
+      "groupAnnotate": "Adnotacje",
+      "groupHistory": "Edycja",
+      "groupTools": "Narzedzia",
+      "groupDeliver": "Eksport",
+      "toastPresetApplied": "Zastosowano uklad paska: {{preset}}",
+      "toastReset": "Przywrocono domyslny uklad i widocznosc paska zrzutu",
+      "toastReordered": "Przeniesiono \"{{label}}\" na pozycje {{rank}}",
+      "toastShown": "Pokazano \"{{label}}\" na pasku zrzutu",
+      "toastHidden": "Ukryto \"{{label}}\" na pasku zrzutu",
+      "items": {
+        "shape": "Ksztalty (Prostokat/Elipsa/Linia/Reflektor)",
+        "pen": "Pioro / Zakreslacz",
+        "arrow": "Strzalka",
+        "text": "Tekst",
+        "number": "Numer kroku",
+        "magnifier": "Lupa",
+        "mosaic": "Mozaika / Rozmycie",
+        "inpaint": "Usuwanie AI",
+        "eraser": "Gumka",
+        "undo": "Cofnij",
+        "redo": "Ponow",
+        "ocr": "Wyodrebnij tekst (OCR)",
+        "translate": "Tlumaczenie w miejscu",
+        "qrcode": "Skaner kodow QR",
+        "pin": "Przypnij do ekranu",
+        "scroll": "Przewijany zrzut ekranu",
+        "record": "Nagraj obszar",
+        "beauty": "Ramka ozdobna",
+        "copy": "Kopiuj",
+        "save": "Zapisz jako"
+      }
+    }
   },
   "history": {
     "title": "Historia zrzutów",
@@ -1715,11 +1764,11 @@
       "enabledAutoActivated": "Wlaczono gest kolyskowy i automatycznie aktywowano przelacznik globalny",
       "guideTitle": "Gesty kolyskowe (kliknij karte lub wykonaj podczas nagrywania na ekranie)",
       "idleHint": "Kliknij ponizej, aby nagrac slad, krawedz ekranu lub gest kolyskowy bezposrednio na ekranie",
-      "leftStep": "Przytrzymaj lewy przycisk (bez przeciagania) -> kliknij prawy",
-      "leftTitle": "Kolyska w lewo · Przytrzymaj LPM + klik PPM",
+      "leftStep": "Przytrzymaj lewy (bez przeciagania) -> Kliknij prawy",
+      "leftTitle": "Lewy rocker",
       "recordingHint": "Narysuj gest, uzyj krawedzi ekranu lub wykonaj gest kolyskowy (przytrzymaj PPM -> klik LPM, lub przytrzymaj LPM bez ruchu -> klik PPM; Esc anuluje)",
-      "rightStep": "Przytrzymaj prawy przycisk -> kliknij lewy",
-      "rightTitle": "Kolyska w prawo · Przytrzymaj PPM + klik LPM",
+      "rightStep": "Przytrzymaj prawy -> Kliknij lewy",
+      "rightTitle": "Prawy rocker",
       "savedAutoEnabled": "Zapisano gest kolyskowy i automatycznie wlaczono przelacznik globalny"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "Załączono {{count}} / 5",
     "v170_removedScreenshotNamed": "Usunięto zrzut ekranu: {{name}}",
     "v170_droppedScreenshotsPartialSkipped": "Upuszczono i dodano {{added}} zrzutów ekranu (łącznie {{total}} / 5; część plików pominięto z powodu limitów lub nieobsługiwanego formatu)",
-    "v170_droppedScreenshotsLatest": "Upuszczono i dodano {{added}} zrzutów ekranu (łącznie {{total}} / 5; najnowszy: {{name}})"
+    "v170_droppedScreenshotsLatest": "Upuszczono i dodano {{added}} zrzutów ekranu (łącznie {{total}} / 5; najnowszy: {{name}})",
+    "step2": {
+      "pasteGuidePrefix": "Po otwarciu kliknij najpierw wewnatrz pola opisu, a nastepnie nacisnij",
+      "pasteGuideSuffix": "aby wkleic logi i zrzuty ekranu, a potem kliknij Submit"
+    },
+    "validation": {
+      "titleOrDescRequired": "Wypelnij przynajmniej tytul lub opis"
+    },
+    "titleOptionalHint": "Uzupelniane automatycznie z opisu, jesli pozostanie puste"
   },
   "fileLocksmith": {
     "heroTitle": "Odblokowywanie plików (bez procesu w tle)",

@@ -877,7 +877,56 @@
     "feedbackSoundSave": "Suono di salvataggio",
     "feedbackSoundSaveDesc": "Riproduce un suono di otturatore al salvataggio riuscito",
     "feedbackSoundQuickSave": "Suono di salvataggio rapido",
-    "feedbackSoundQuickSaveDesc": "Riproduce un suono di otturatore durante il salvataggio rapido (Ctrl+Maiusc+S)"
+    "feedbackSoundQuickSaveDesc": "Riproduce un suono di otturatore durante il salvataggio rapido (Ctrl+Maiusc+S)",
+    "toolbarCustomizer": {
+      "title": "Personalizza barra cattura (Ordine e visibilita)",
+      "subtitle": "Trascina per riordinare gli strumenti, nascondi i pulsanti rari e guarda l anteprima dal vivo",
+      "livePreviewBadge": "Anteprima dal vivo",
+      "visibleSummary": "Visibili {{visible}}/{{total}}",
+      "expandBtn": "Personalizza ordine e visibilita ({{visible}}/{{total}})",
+      "collapseBtn": "Comprimi elenco",
+      "resetDefault": "Ripristina",
+      "dragHint": "Trascina una riga per riordinare o usa gli interruttori a destra (clic destro annulla)",
+      "lockedNote": "I pulsanti Annulla e Fine restano fissi a destra per evitare blocchi accidentali",
+      "cancelBtnTip": "Annulla cattura (Fisso)",
+      "doneBtnTip": "Completa cattura (Fisso)",
+      "moveUp": "Sposta su",
+      "moveDown": "Sposta giu",
+      "presetFull": "Completo (Predefinito)",
+      "presetAnnotateLite": "Annotazione essenziale",
+      "presetMinimal": "Minimale rapido",
+      "groupAnnotate": "Annota",
+      "groupHistory": "Modifica",
+      "groupTools": "Strumenti",
+      "groupDeliver": "Output",
+      "toastPresetApplied": "Preimpostazione barra applicata: {{preset}}",
+      "toastReset": "Barra di cattura ripristinata ai valori predefiniti",
+      "toastReordered": "\"{{label}}\" spostato in posizione {{rank}}",
+      "toastShown": "\"{{label}}\" mostrato nella barra di cattura",
+      "toastHidden": "\"{{label}}\" nascosto dalla barra di cattura",
+      "items": {
+        "shape": "Forme (Rettangolo/Ellisse/Linea/Faro)",
+        "pen": "Penna / Evidenziatore",
+        "arrow": "Freccia",
+        "text": "Testo",
+        "number": "Numero passo",
+        "magnifier": "Lente",
+        "mosaic": "Mosaico / Sfocatura",
+        "inpaint": "Rimozione AI",
+        "eraser": "Gomma",
+        "undo": "Annulla",
+        "redo": "Ripeti",
+        "ocr": "Estrai testo (OCR)",
+        "translate": "Traduzione sul posto",
+        "qrcode": "Scanner codice QR",
+        "pin": "Fissa sullo schermo",
+        "scroll": "Cattura a scorrimento",
+        "record": "Registra area",
+        "beauty": "Cornice estetica",
+        "copy": "Copia",
+        "save": "Salva con nome"
+      }
+    }
   },
   "history": {
     "title": "Cronologia catture",
@@ -1715,11 +1764,11 @@
       "enabledAutoActivated": "Gesto rocker abilitato e supporto globale attivato automaticamente",
       "guideTitle": "Gesti Rocker (seleziona una scheda o eseguilo durante la registrazione su schermo)",
       "idleHint": "Fai clic sotto per registrare tratti, bordi schermo o gesti rocker direttamente sullo schermo",
-      "leftStep": "Tieni premuto il tasto sinistro (senza trascinare) -> clic destro",
-      "leftTitle": "Rocker Sinistro · Tieni SX + Clic DX",
+      "leftStep": "Tieni premuto sinistro (senza trascinare) -> Tocca destro",
+      "leftTitle": "Rocker sinistro",
       "recordingHint": "Disegna un tratto, usa i bordi o esegui un gesto rocker (tieni destro -> clic sinistro, o tieni sinistro senza trascinare -> clic destro; Esc annulla)",
-      "rightStep": "Tieni premuto il tasto destro -> clic sinistro",
-      "rightTitle": "Rocker Destro · Tieni DX + Clic SX",
+      "rightStep": "Tieni premuto destro -> Tocca sinistro",
+      "rightTitle": "Rocker destro",
       "savedAutoEnabled": "Gesto rocker salvato e interruttore globale attivato automaticamente"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "Allegati {{count}} / 5",
     "v170_removedScreenshotNamed": "Screenshot rimosso: {{name}}",
     "v170_droppedScreenshotsPartialSkipped": "Trascinati {{added}} screenshot ({{total}} / 5 totali; alcuni file sono stati ignorati per limiti o formato non supportato)",
-    "v170_droppedScreenshotsLatest": "Trascinati {{added}} screenshot ({{total}} / 5 totali; ultimo: {{name}})"
+    "v170_droppedScreenshotsLatest": "Trascinati {{added}} screenshot ({{total}} / 5 totali; ultimo: {{name}})",
+    "step2": {
+      "pasteGuidePrefix": "Una volta aperto, fai prima clic nella casella descrizione e poi premi",
+      "pasteGuideSuffix": "per incollare log e schermate, quindi fai clic su Submit"
+    },
+    "validation": {
+      "titleOrDescRequired": "Compila almeno il titolo o la descrizione"
+    },
+    "titleOptionalHint": "Compilato automaticamente dalla descrizione se lasciato vuoto"
   },
   "fileLocksmith": {
     "heroTitle": "Sblocco file (zero residenza)",

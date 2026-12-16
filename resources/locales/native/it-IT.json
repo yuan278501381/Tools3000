@@ -1533,5 +1533,7 @@
   "Newline": "A capo",
   "Confirm": "Conferma",
   "All shortcuts": "Tutte le scorciatoie",
-  "Compact view": "Vista compatta"
+  "Compact view": "Vista compatta",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "Gomma annotazioni (cancella tratti e forme · rotella per dimensione)",
+  "Adjust Eraser Size": "Regola dimensione gomma"
 }

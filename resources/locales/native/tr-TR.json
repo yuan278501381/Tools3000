@@ -1533,5 +1533,7 @@
   "Newline": "Yeni satır",
   "Confirm": "Onayla",
   "All shortcuts": "Tüm kısayollar",
-  "Compact view": "Kompakt görünüm"
+  "Compact view": "Kompakt görünüm",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "Açıklama Silgisi (çizim ve şekilleri siler · boyut için tekerlek)",
+  "Adjust Eraser Size": "Silgi Boyutunu Ayarla"
 }

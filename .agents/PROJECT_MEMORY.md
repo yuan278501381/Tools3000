@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-17] v1.7.0 终局质感跃升：全站 13px 微晶按键重构、全标注智能橡皮擦与双环光标、AI 魔术棒图标、20 项截图工具栏自定义排序显隐与诊断剪贴板 Win32 加固 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 全站按钮“偏小发瘪”根因实锤与 `T3kButton` 微晶按键体系 (`theme_bridge.rs`, `ui_primitives.rs`, `settings_view.rs`)**：
+  - *底层根因*：① `theme.font_size = 13.0px` 时 `gpui-component` `Button` 默认 `Size::Medium` 写死 `.text_sm()` (`0.875rem = 11.375px`) 且裸 `400` 细体，跌破全站 `11.8px` 字号底线；② `theme.shadow = false` 一刀切抹平按钮立体投影；③ `Default + .outline()` 取近乎透明的 `input_background()` 在浅色磨砂亚克力下糊成一团；
+  - *终局重构*：开启 `theme.shadow = true`、`theme.radius = px(8.0)`，新增 `button_theme_surface_tokens(pal)` 与全站单一事实源 `T3kButton`（`BTN_H_STANDARD = 32px`, `BTN_H_COMPACT = 28px`，`Size::Size(px(19.0))` 锁死 `13.0px` 字号 + `14.25px` 图标，`MEDIUM 500` / 主按钮 `SEMIBOLD 600`），为白瓷/暗钛描边按钮与宝石主按钮配齐触地外影 + 顶部 1px 釉面内高光（`.ghost()`/`.link()` 零污染）。
+- **2. AI 智能消除与标注橡皮擦彻底分离 + 全标注智能橡皮擦 + 实时黑白双环光标 (`CaptureVectorIcons.cpp`, `MarkupEngine.{h,cpp}`, `CaptureRendererHud.cpp`, `CaptureToolbarAccessibility.h`)**：
+  - `ToolInpaint` 改绘为国际通用「AI 魔术棒 + 真二次贝塞尔三星闪耀」，`ToolEraser` 独享 45° 双段立体橡皮擦；
+  - `MarkupEngine::eraseAtPoint` 保持强异常安全两阶段原子归并，扩展支持全标注智能擦除（自由画笔/自由涂抹局部无损劈断；矩形/椭圆空心仅命中边框轮廓不误删内部、实心/箭头/直线/文字/序号/放大镜等几何相交即整元移除，同步 `recalculateNextNumbers()` + 50 步撤销）；
+  - `CaptureRendererHud.cpp` 在选区内实时渲染精确 `eraserRadius` 的高对比黑白双环圆形笔刷光标（`#0F172A @ 0.72` 外环 + `#FFFFFF @ 0.92` 内环 + 准星小点）。
+- **3. 截图主工具栏 20 项自由定制（排序 & 显隐）+ 所见即所得实时微预览 (`CaptureToolbarConfig.h`, `CaptureToolbarLayout.cpp`, `CaptureInput.cpp`, `PluginEntry.cpp`, `settings_pages_media.rs`, `settings_view.rs`)**：
+  - `CaptureToolbarConfig.h` 声明 20 项权威工具 ID 与 4 组逻辑分组，锁定最右 `cancel`/`confirm` 永不可隐藏；`CaptureToolbarLayout.cpp` 按 `/capture/toolbarOrder` & `/capture/toolbarHidden` 动态拼装并智能剔除首尾与连续冗余分隔线（默认全显与原布局 100% 一致）；主工具栏右键支持直达定制面板（且按 `hasDropdown` 动态识别形状按钮右键，不再硬编码 `[0]`）；
+  - 设置页「截图与标注」落地实时仿真微预览条 + 3 套一键预设（`全功能`/`标注精简`/`极简快截`）+ 20 项原生指针拖拽排序列表。
+- **4. 反馈诊断包剪贴板 Win32 原生加固 + GitHub 焦点防踩坑 (`FeedbackDiagnosticService.cpp`, `settings_modals.rs`)**：
+  - 根治 `OpenClipboard(nullptr)` 无所有者状态：采用进程级惰性复用 `HWND_MESSAGE` 辅助窗调用 `OpenClipboard` + `EmptyClipboard` + RAII 句柄释放，写入 `CF_HDROP` 同时补齐 Windows Shell 标准 `Preferred DropEffect = DROPEFFECT_COPY (1)` 及结构化日志；第 2 步引导明确提示「先点击正文输入框 (`Add a description`) 内部再按 `Ctrl + V`」，并保持标题/详细说明二选一容错同时去除易误导的红星标识。
+
 ### [2026-12-16] v1.7.0 终局质量与体验收口：橡皮擦空壳崩溃根治、曜石黑极简 HUD、摇杆直录、Issue #261 自定义多模态 OCR、双通道反馈网关、全站原生图标、材质 OCP 与安装向导零卡顿 (`fix/light-acrylic-and-capture-history-policy`)
 - **1. P0 崩溃铁证根治 (`src/capture/MarkupEngine.cpp`)**：
   - *Move-Then-Early-Return 致命暗坑*：`MarkupEngine::eraseAtPoint` 此前在循环内提前将 `m_elements[i]` 经 `std::move` 移入局部 `rebuilt`，若整轮 `!anyChanged`（如橡皮擦点在空白或非画笔图元上）直接 `return false` 销毁 `rebuilt`，留下满屏 `nullptr` 空壳，紧接着 `getElementAtEx` (`MarkupEngine.cpp:919`) 解引用空指针触发 `0xC0000005`（通过本地 `llvm-symbolizer` + 同名 PDB 副本秒级还原实锤）；已重构为强异常安全两阶段实现（阶段 1 只读扫描收集替换项，阶段 2 事前拍 Undo 快照后原子归并），并加固全文件空指针与空画布防御。

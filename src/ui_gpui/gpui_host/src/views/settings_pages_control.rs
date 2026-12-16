@@ -6868,8 +6868,8 @@ impl SettingsAppView {
                 "RButton+LClick",
                 i18n::t_or_str(
                     "gesture.rocker.rightTitle",
-                    "向右摇杆 · 右键+点左键",
-                    "Right Rocker · R-Hold + L-Click",
+                    "向右摇杆",
+                    "Right Rocker",
                 ),
                 i18n::t_or_str(
                     "gesture.rocker.rightStep",
@@ -6881,8 +6881,8 @@ impl SettingsAppView {
                 "LButton+RClick",
                 i18n::t_or_str(
                     "gesture.rocker.leftTitle",
-                    "向左摇杆 · 左键+点右键",
-                    "Left Rocker · L-Hold + R-Click",
+                    "向左摇杆",
+                    "Left Rocker",
                 ),
                 i18n::t_or_str(
                     "gesture.rocker.leftStep",
@@ -7349,13 +7349,13 @@ impl SettingsAppView {
                                                                                     .min_w_0()
                                                                                     .items_center()
                                                                                     .justify_between()
-                                                                                    .gap(px(5.0))
+                                                                                    .flex_wrap()
+                                                                                    .gap(px(6.0))
                                                                                     .child(
                                                                                         div()
-                                                                                            .flex_1()
-                                                                                            .min_w_0()
-                                                                                            .truncate()
-                                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                                            .flex_shrink_0()
+                                                                                            .whitespace_nowrap()
+                                                                                            .text_size(px(crate::typography::TYPE_BODY))
                                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                                             .text_color(if active {
                                                                                                 pal.accent_text
@@ -7367,8 +7367,8 @@ impl SettingsAppView {
                                                                                     .child(
                                                                                         div()
                                                                                             .flex_shrink_0()
-                                                                                            .px(px(5.5))
-                                                                                            .py(px(1.0))
+                                                                                            .px(px(6.0))
+                                                                                            .py(px(1.5))
                                                                                             .rounded(px(R_CHIP))
                                                                                             .bg(pal.control_track)
                                                                                             .font_family(cached_mono_font_family())
@@ -7382,6 +7382,8 @@ impl SettingsAppView {
                                                                                 div()
                                                                                     .w_full()
                                                                                     .min_w_0()
+                                                                                    .whitespace_normal()
+                                                                                    .line_height(px(17.0))
                                                                                     .text_start_dir()
                                                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                                                     .font_weight(FontWeight::MEDIUM)

@@ -1533,5 +1533,7 @@
   "Newline": "Перенос строки",
   "Confirm": "Готово",
   "All shortcuts": "Все клавиши",
-  "Compact view": "Компактный вид"
+  "Compact view": "Компактный вид",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "Ластик аннотаций (стирает штрихи и фигуры · колесо — размер)",
+  "Adjust Eraser Size": "Размер ластика"
 }

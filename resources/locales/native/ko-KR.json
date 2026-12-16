@@ -1533,5 +1533,7 @@
   "Newline": "줄 바꿈",
   "Confirm": "확인",
   "All shortcuts": "전체 단축키",
-  "Compact view": "간단히 보기"
+  "Compact view": "간단히 보기",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "주석 지우개 (그린 주석 및 획 지우기 · 휠로 크기 조절)",
+  "Adjust Eraser Size": "지우개 크기 조절"
 }

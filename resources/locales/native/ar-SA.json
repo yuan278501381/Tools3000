@@ -1533,5 +1533,7 @@
   "Newline": "سطر جديد",
   "Confirm": "تأكيد",
   "All shortcuts": "كل الاختصارات",
-  "Compact view": "عرض مضغوط"
+  "Compact view": "عرض مضغوط",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "ممحاة التعليقات التوضيحية (مسح الخطوط والأشكال · العجلة لتغيير الحجم)",
+  "Adjust Eraser Size": "ضبط حجم الممحاة"
 }

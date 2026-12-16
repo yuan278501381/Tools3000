@@ -555,7 +555,9 @@ void CaptureInput::updateHoverCursor(POINT point) {
         }
 
         // ========== Level 4: 画布上已选中的激活元素或悬停元素 ==========
-        if (!cur && !m_state->isDrawingMultiPointLine) {
+        const bool eraserToolActive =
+            m_state->isMarkupToolActive && m_state->currentTool == MarkupTool::Eraser;
+        if (!cur && !m_state->isDrawingMultiPointLine && !eraserToolActive) {
             if (m_state->activeElement && m_state->activeElement->isActive) {
                 HitArea elemHit = m_state->activeElement->hitTestEx(activeTestLocal, 5, markupHandleScale);
                 // 选区外部仅放行激活元素伸出选区边缘的旋转柄与 8 方向缩放柄
@@ -2926,11 +2928,91 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         case WM_MBUTTONDOWN:
         case WM_MBUTTONUP:
         case WM_LBUTTONDOWN:
-        case WM_MOUSEMOVE:
         case WM_LBUTTONUP:
         case WM_LBUTTONDBLCLK:
-        case WM_RBUTTONUP:
             return handleMouseMessage(hwnd, msg, wParam, lParam);
+        case WM_MOUSEMOVE: {
+            const LRESULT moveRes = handleMouseMessage(hwnd, msg, wParam, lParam);
+            const auto stNow = m_state->state.load();
+            if (m_state->isMarkupToolActive &&
+                m_state->currentTool == MarkupTool::Eraser &&
+                (stNow == OverlayState::Selected || stNow == OverlayState::Marking)) {
+                m_renderer->invalidate();
+            }
+            return moveRes;
+        }
+        case WM_RBUTTONDOWN: {
+            const auto stNow = m_state->state.load();
+            if (m_state->mode == OverlayMode::Screenshot &&
+                (stNow == OverlayState::Selected || stNow == OverlayState::Marking)) {
+                const POINT rpt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                const auto inRectF = [](POINT p, const D2D1_RECT_F& r) noexcept {
+                    return r.right > r.left && r.bottom > r.top &&
+                           static_cast<float>(p.x) >= r.left && static_cast<float>(p.x) <= r.right &&
+                           static_cast<float>(p.y) >= r.top && static_cast<float>(p.y) <= r.bottom;
+                };
+                if (inRectF(rpt, m_state->primaryToolbarRect)) {
+                    return 0;
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+        case WM_RBUTTONUP: {
+            const auto stNow = m_state->state.load();
+            if (m_state->mode == OverlayMode::Screenshot &&
+                (stNow == OverlayState::Selected || stNow == OverlayState::Marking)) {
+                const POINT rpt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                rebuildToolbarButtons(currentSelectionRect());
+                const auto inRectF = [](POINT p, const D2D1_RECT_F& r) noexcept {
+                    return r.right > r.left && r.bottom > r.top &&
+                           static_cast<float>(p.x) >= r.left && static_cast<float>(p.x) <= r.right &&
+                           static_cast<float>(p.y) >= r.top && static_cast<float>(p.y) <= r.bottom;
+                };
+                const bool blockedByPopup =
+                    (m_state->stylePopover.type != StylePopoverType::None &&
+                     inRectF(rpt, m_state->stylePopover.popupRect)) ||
+                    (m_state->dropdownMenu.type != DropdownType::None &&
+                     (inRectF(rpt, m_state->dropdownMenu.menuRect) ||
+                      inRectF(rpt, m_state->dropdownMenu.childMenuRect))) ||
+                    (m_state->sliderPopup.type != SliderPopupType::None &&
+                     inRectF(rpt, m_state->sliderPopup.popupRect)) ||
+                    (m_state->openSubmenu != SubmenuType::None &&
+                     inRectF(rpt, m_state->openSubmenuRect));
+                if (!blockedByPopup && inRectF(rpt, m_state->primaryToolbarRect)) {
+                    CaptureShortcutPolicy::cancelShiftTapCandidate(m_state->shiftTapCandidate);
+                    for (const auto& btn : m_state->toolbarButtons) {
+                        if (!inRectF(rpt, btn.rect)) continue;
+                        if (btn.command == ToolbarCommand::SelectTool && btn.hasDropdown) {
+                            openDropdownMenu(DropdownType::ShapeMode, btn.rect);
+                            m_renderer->invalidate();
+                            return 0;
+                        }
+                        const auto rightAction = resolveToolbarCompletionAction(btn.command, /*isRightClick=*/true);
+                        if (rightAction && *rightAction == CaptureCompletionAction::SaveAs) {
+                            triggerSaveSelectionAs(hwnd);
+                            return 0;
+                        }
+                    }
+                    // 截图主工具栏其余任意区域右键：绝不误触发取消截图，直接打开设置中心定位到截图自定义工具栏区
+                    ShortcutHintOverlay::instance().hide();
+                    if (m_cancelCb) {
+                        m_cancelCb();
+                    }
+                    tools3000::core::MainThreadDispatcher::instance().post([]() {
+                        tools3000::core::MessageBridge::instance().invokeHandler(
+                            "tray.action", {{"action", "openSettings"}, {"page", "capture"}});
+                        tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
+                            {"page", "capture"},
+                            {"navId", "capture"},
+                            {"subTab", "screenshot"},
+                            {"focusSection", "toolbar_customizer"}
+                        });
+                    });
+                    return 0;
+                }
+            }
+            return handleMouseMessage(hwnd, msg, wParam, lParam);
+        }
         case WM_IME_STARTCOMPOSITION:
         case WM_IME_COMPOSITION:
         case WM_IME_CHAR:

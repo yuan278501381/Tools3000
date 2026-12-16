@@ -29,7 +29,7 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
                 case MarkupTool::Inpaint: return tools3000::core::trWCstrFor(zh, L"修复标注", L"Smart Eraser Annotation");
                 case MarkupTool::Blur: return tools3000::core::trWCstrFor(zh, L"模糊标注", L"Blur Annotation");
                 case MarkupTool::TextReplace: return tools3000::core::trWCstrFor(zh, L"原位改字", L"In-Place Text Edit");
-                case MarkupTool::Eraser: return tools3000::core::trWCstrFor(zh, L"局部橡皮擦", L"Stroke Eraser");
+                case MarkupTool::Eraser: return tools3000::core::trWCstrFor(zh, L"标注橡皮擦（擦除已画标注与画笔 · 滚轮调大小）", L"Annotation Eraser (erase strokes & shapes · wheel for size)");
             }
             return tools3000::core::trWCstrFor(zh, L"标注工具", L"Annotation Tool");
         case ToolbarCommand::SelectColor: return tools3000::core::trWCstrFor(zh, L"标注颜色", L"Annotation Color");
@@ -59,6 +59,7 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
             if (button.tool == MarkupTool::Mosaic) return tools3000::core::trWCstrFor(zh, L"调节马赛克粒度", L"Adjust Mosaic Size");
             if (button.tool == MarkupTool::Blur) return tools3000::core::trWCstrFor(zh, L"调节模糊强度", L"Adjust Blur Strength");
             if (button.tool == MarkupTool::Inpaint) return tools3000::core::trWCstrFor(zh, L"调节涂抹笔刷大小", L"Adjust Eraser Brush Size");
+            if (button.tool == MarkupTool::Eraser) return tools3000::core::trWCstrFor(zh, L"调节橡皮擦大小", L"Adjust Eraser Size");
             if (button.tool == MarkupTool::Number) return tools3000::core::trWCstrFor(zh, L"调节序号尺寸", L"Adjust Badge Size");
             if (button.tool == MarkupTool::Magnifier) return tools3000::core::trWCstrFor(zh, L"调节镜框粗细", L"Adjust Lens Border Width");
             return tools3000::core::trWCstrFor(zh, L"调节线条粗细", L"Adjust Stroke Width");

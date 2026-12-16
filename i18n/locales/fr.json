@@ -877,7 +877,56 @@
     "feedbackSoundSave": "Son d'enregistrement",
     "feedbackSoundSaveDesc": "Joue un son d'obturateur lorsque la capture est enregistrée",
     "feedbackSoundQuickSave": "Son d'enregistrement rapide",
-    "feedbackSoundQuickSaveDesc": "Joue un son d'obturateur lors de l'enregistrement rapide (Ctrl+Maj+S)"
+    "feedbackSoundQuickSaveDesc": "Joue un son d'obturateur lors de l'enregistrement rapide (Ctrl+Maj+S)",
+    "toolbarCustomizer": {
+      "title": "Personnaliser la barre de capture (Ordre et visibilite)",
+      "subtitle": "Glissez pour reordonner les outils, masquez les boutons inutilises et previsualisez en direct",
+      "livePreviewBadge": "Apercu en direct",
+      "visibleSummary": "Affichage {{visible}}/{{total}}",
+      "expandBtn": "Personnaliser ordre et visibilite ({{visible}}/{{total}})",
+      "collapseBtn": "Replier la liste",
+      "resetDefault": "Reinitialiser",
+      "dragHint": "Glissez une ligne pour reordonner ou utilisez les interrupteurs a droite (clic droit annule)",
+      "lockedNote": "Les boutons Annuler et Terminer restent epingles a droite pour eviter tout blocage",
+      "cancelBtnTip": "Annuler la capture (Epingle)",
+      "doneBtnTip": "Terminer la capture (Epingle)",
+      "moveUp": "Monter",
+      "moveDown": "Descendre",
+      "presetFull": "Complet (Defaut)",
+      "presetAnnotateLite": "Annotation epuree",
+      "presetMinimal": "Minimal rapide",
+      "groupAnnotate": "Annoter",
+      "groupHistory": "Edition",
+      "groupTools": "Outils",
+      "groupDeliver": "Export",
+      "toastPresetApplied": "Preconfiguration appliquee : {{preset}}",
+      "toastReset": "Barre de capture reinitialisee par defaut",
+      "toastReordered": "\"{{label}}\" deplace en position {{rank}}",
+      "toastShown": "\"{{label}}\" affiche dans la barre de capture",
+      "toastHidden": "\"{{label}}\" masque de la barre de capture",
+      "items": {
+        "shape": "Formes (Rectangle/Ellipse/Ligne/Projecteur)",
+        "pen": "Stylo / Surligneur",
+        "arrow": "Fleche",
+        "text": "Texte",
+        "number": "Numero d etape",
+        "magnifier": "Loupe",
+        "mosaic": "Mosaique / Flou",
+        "inpaint": "Effacement AI",
+        "eraser": "Gomme",
+        "undo": "Annuler",
+        "redo": "Retablir",
+        "ocr": "Extraire le texte (OCR)",
+        "translate": "Traduction sur place",
+        "qrcode": "Scanner QR",
+        "pin": "Epingler a l ecran",
+        "scroll": "Capture defilante",
+        "record": "Enregistrer la zone",
+        "beauty": "Cadre esthetique",
+        "copy": "Copier",
+        "save": "Enregistrer sous"
+      }
+    }
   },
   "history": {
     "title": "Historique des captures",
@@ -1715,11 +1764,11 @@
       "enabledAutoActivated": "Geste bascule active et prise en charge globale activee automatiquement",
       "guideTitle": "Gestes bascule (cliquez une carte ou effectuez-le pendant l'enregistrement ecran)",
       "idleHint": "Cliquez ci-dessous pour enregistrer des traces, bords d'ecran ou gestes bascule directement a l'ecran",
-      "leftStep": "Maintenez le bouton gauche (sans glisser) -> clic droit",
-      "leftTitle": "Bascule gauche · Maintien G + Clic D",
+      "leftStep": "Maintenir clic gauche (sans glisser) -> Cliquer droit",
+      "leftTitle": "Bascule gauche",
       "recordingHint": "Tracez un geste, utilisez les bords ou faites un geste bascule (maintien droit -> clic gauche, ou maintien gauche sans glisser -> clic droit ; Esc pour annuler)",
-      "rightStep": "Maintenez le bouton droit -> clic gauche",
-      "rightTitle": "Bascule droite · Maintien D + Clic G",
+      "rightStep": "Maintenir clic droit -> Cliquer gauche",
+      "rightTitle": "Bascule droite",
       "savedAutoEnabled": "Geste bascule enregistre et interrupteur global active automatiquement"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "{{count}} / 5 jointes",
     "v170_removedScreenshotNamed": "Capture supprimée : {{name}}",
     "v170_droppedScreenshotsPartialSkipped": "{{added}} captures déposées ({{total}} / 5 au total ; certains fichiers ont été ignorés en raison des limites ou d’un format non pris en charge)",
-    "v170_droppedScreenshotsLatest": "{{added}} captures déposées ({{total}} / 5 au total ; dernière : {{name}})"
+    "v170_droppedScreenshotsLatest": "{{added}} captures déposées ({{total}} / 5 au total ; dernière : {{name}})",
+    "step2": {
+      "pasteGuidePrefix": "Une fois ouvert, cliquez d abord dans la zone de description puis appuyez sur",
+      "pasteGuideSuffix": "pour coller les journaux et captures, puis cliquez sur Submit"
+    },
+    "validation": {
+      "titleOrDescRequired": "Veuillez renseigner au moins le titre ou la description"
+    },
+    "titleOptionalHint": "Rempli automatiquement depuis la description si laisse vide"
   },
   "fileLocksmith": {
     "heroTitle": "Déverrouilleur de fichiers (sans résident)",

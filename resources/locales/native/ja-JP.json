@@ -1533,5 +1533,7 @@
   "Newline": "改行",
   "Confirm": "確定",
   "All shortcuts": "全ショートカット",
-  "Compact view": "コンパクト表示"
+  "Compact view": "コンパクト表示",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "注釈消しゴム（描いた注釈・線を消去 · ホイールでサイズ調整）",
+  "Adjust Eraser Size": "消しゴムのサイズを調整"
 }

@@ -1533,5 +1533,7 @@
   "Newline": "Zeilenumbruch",
   "Confirm": "Bestätigen",
   "All shortcuts": "Alle Kürzel",
-  "Compact view": "Kompaktansicht"
+  "Compact view": "Kompaktansicht",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "Anmerkungsradierer (Striche & Formen löschen · Mausrad für Größe)",
+  "Adjust Eraser Size": "Radierergröße anpassen"
 }

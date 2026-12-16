@@ -877,7 +877,56 @@
     "feedbackSoundSave": "Kaydetme sesi",
     "feedbackSoundSaveDesc": "Ekran görüntüsü başarıyla kaydedildiğinde perde sesi çalar",
     "feedbackSoundQuickSave": "Hızlı kaydetme sesi",
-    "feedbackSoundQuickSaveDesc": "Hızlı kaydetme (Ctrl+Shift+S) sırasında perde sesi çalar"
+    "feedbackSoundQuickSaveDesc": "Hızlı kaydetme (Ctrl+Shift+S) sırasında perde sesi çalar",
+    "toolbarCustomizer": {
+      "title": "Yakalama Arac Cubugunu Ozellestir (Sira ve Gorunurluk)",
+      "subtitle": "Araclari surukleyerek siralayin, nadir kullanilanlari gizleyin ve canli onizleyin",
+      "livePreviewBadge": "Canli Onizleme",
+      "visibleSummary": "{{visible}}/{{total}} gorunur",
+      "expandBtn": "Sira ve Gorunurlugu Ozellestir ({{visible}}/{{total}})",
+      "collapseBtn": "Listeyi Daralt",
+      "resetDefault": "Varsayilana Sifirla",
+      "dragHint": "Siralamak icin satirlari surukleyin veya sagdaki anahtarlari kullanin (sag tik iptal eder)",
+      "lockedNote": "Iptal ve Tamam dugmeleri kilitlenmeyi onlemek icin en sagda sabit kalir",
+      "cancelBtnTip": "Yakalamayi Iptal Et (Sabit)",
+      "doneBtnTip": "Yakalamayi Tamamla (Sabit)",
+      "moveUp": "Yukari Tasi",
+      "moveDown": "Asagi Tasi",
+      "presetFull": "Tam (Varsayilan)",
+      "presetAnnotateLite": "Sade Isaretleme",
+      "presetMinimal": "Minimal Hizli",
+      "groupAnnotate": "Isaret",
+      "groupHistory": "Duzen",
+      "groupTools": "Araclar",
+      "groupDeliver": "Cikti",
+      "toastPresetApplied": "Arac cubugu on ayari uygulandi: {{preset}}",
+      "toastReset": "Yakalama arac cubugu varsayilan duzene sifirlandi",
+      "toastReordered": "\"{{label}}\" {{rank}}. siraya tasindi",
+      "toastShown": "\"{{label}}\" yakalama arac cubugunda gosterildi",
+      "toastHidden": "\"{{label}}\" yakalama arac cubugundan gizlendi",
+      "items": {
+        "shape": "Sekiller (Dikdortgen/Elips/Cizgi/Spot)",
+        "pen": "Kalem / Fosforlu",
+        "arrow": "Ok",
+        "text": "Metin",
+        "number": "Adim Numarasi",
+        "magnifier": "Buyutec",
+        "mosaic": "Mozaik / Bulaniklastir",
+        "inpaint": "AI Akilli Silme",
+        "eraser": "Silgi",
+        "undo": "Geri Al",
+        "redo": "Yinele",
+        "ocr": "Metin Cikar (OCR)",
+        "translate": "Yerinde Ceviri",
+        "qrcode": "QR Kod Tarayici",
+        "pin": "Ekrana Sabitle",
+        "scroll": "Kaydirarak Uzun Yakalama",
+        "record": "Bolgeyi Kaydet",
+        "beauty": "Cerceve Susle",
+        "copy": "Kopyala",
+        "save": "Farkli Kaydet"
+      }
+    }
   },
   "history": {
     "title": "Yakalama Geçmişi",
@@ -1715,11 +1764,11 @@
       "enabledAutoActivated": "Cift tuslu hareket acildi ve genel Rocker destegi otomatik etkinlestirildi",
       "guideTitle": "Cift Tuslu Rocker Hareketleri (kart secin veya ekran kaydi sirasinda basin)",
       "idleHint": "Asagidaki dugmeye tiklayip ekranda cizim, kenar hareketi veya rocker hareketi kaydedin",
-      "leftStep": "Sol tusu basili tutun (suruklemeyin) -> Sag tiklayin",
-      "leftTitle": "Sol Rocker · Sol Basili + Sag Tik",
+      "leftStep": "Sol tusu basili tut (suruklemeden) -> Sag tikla",
+      "leftTitle": "Sol Rocker",
       "recordingHint": "Ekranda cizim yapin, kenarlari kullanin veya rocker hareketi yapin (Sag basili -> Sol tik, veya Sol basili suruklemeden -> Sag tik; iptal icin Esc)",
-      "rightStep": "Sag tusu basili tutun -> Sol tiklayin",
-      "rightTitle": "Sag Rocker · Sag Basili + Sol Tik",
+      "rightStep": "Sag tusu basili tut -> Sol tikla",
+      "rightTitle": "Sag Rocker",
       "savedAutoEnabled": "Cift tuslu hareket kaydedildi ve genel Rocker anahtari otomatik acildi"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "{{count}} / 5 eklendi",
     "v170_removedScreenshotNamed": "Ekran görüntüsü kaldırıldı: {{name}}",
     "v170_droppedScreenshotsPartialSkipped": "Sürükle-bırak ile {{added}} ekran görüntüsü eklendi (toplam {{total}} / 5; bazı dosyalar sınır veya desteklenmeyen biçim nedeniyle atlandı)",
-    "v170_droppedScreenshotsLatest": "Sürükle-bırak ile {{added}} ekran görüntüsü eklendi (toplam {{total}} / 5; son eklenen: {{name}})"
+    "v170_droppedScreenshotsLatest": "Sürükle-bırak ile {{added}} ekran görüntüsü eklendi (toplam {{total}} / 5; son eklenen: {{name}})",
+    "step2": {
+      "pasteGuidePrefix": "Sayfa acildiginda once aciklama kutusunun icine tiklayin, ardindan",
+      "pasteGuideSuffix": "tuslarina basarak gunlukleri ve ekran goruntulerini yapistirip Submit dugmesine tiklayin"
+    },
+    "validation": {
+      "titleOrDescRequired": "Lutfen en azindan Baslik veya Aciklama alanini doldurun"
+    },
+    "titleOptionalHint": "Bos birakilirsa aciklamadan otomatik doldurulur"
   },
   "fileLocksmith": {
     "heroTitle": "Dosya Kilidi Açıcı (Sıfır Kalıcı Bellek)",
