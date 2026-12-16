@@ -5312,31 +5312,37 @@ impl SettingsAppView {
                                                 )
                                             })
                                             .child(
-                                                hotkey_recorder_slot(
-                                                    SharedString::from(format!("hk-rec-{raw_name}")),
-                                                    is_recording,
-                                                    row.conflict,
-                                                    pal,
-                                                )
-                                                .tooltip(|w, cx| {
-                                                    Tooltip::new(i18n::tr_zh_str("点击录制或修改全局快捷键")).build(w, cx)
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if is_recording {
-                                                        this.cancel_hotkey_recording(cx);
-                                                    } else {
-                                                        this.begin_hotkey_recording(rec_name.clone(), cx);
-                                                    }
-                                                }))
-                                                .child(if is_recording {
-                                                    sys_hotkey_recording_prompt(i18n::tr_zh_str("请按下组合键..."), pal)
-                                                        .into_any_element()
-                                                } else if row.shortcut.is_empty() {
-                                                    sys_hotkey_empty_prompt(i18n::tr_zh_str("未绑定 · 点击录制"), pal)
-                                                        .into_any_element()
-                                                } else {
-                                                    kbd_combo(&row.shortcut, pal).into_any_element()
-                                                }),
+                                                div()
+                                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                    })
+                                                    .child(
+                                                        hotkey_recorder_slot(
+                                                            SharedString::from(format!("hk-rec-{raw_name}")),
+                                                            is_recording,
+                                                            row.conflict,
+                                                            pal,
+                                                        )
+                                                        .tooltip(|w, cx| {
+                                                            Tooltip::new(i18n::tr_zh_str("点击录制或修改全局快捷键")).build(w, cx)
+                                                        })
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            if is_recording {
+                                                                this.cancel_hotkey_recording(cx);
+                                                            } else {
+                                                                this.begin_hotkey_recording(rec_name.clone(), cx);
+                                                            }
+                                                        }))
+                                                        .child(if is_recording {
+                                                            sys_hotkey_recording_prompt(i18n::tr_zh_str("请按下组合键..."), pal)
+                                                                .into_any_element()
+                                                        } else if row.shortcut.is_empty() {
+                                                            sys_hotkey_empty_prompt(i18n::tr_zh_str("未绑定 · 点击录制"), pal)
+                                                                .into_any_element()
+                                                        } else {
+                                                            kbd_combo(&row.shortcut, pal).into_any_element()
+                                                        }),
+                                                    ),
                                             )
                                             .child(if !row.shortcut.is_empty() {
                                                 sys_flat_trash_button(
@@ -5596,30 +5602,36 @@ impl SettingsAppView {
                             .gap(px(6.0))
                             .items_center()
                             .child(
-                                hotkey_recorder_slot(
-                                    SharedString::from(format!("ctx-hk-{sid}")),
-                                    is_rec,
-                                    false,
-                                    pal,
-                                )
-                                .tooltip(|w, cx| {
-                                    Tooltip::new(i18n::tr_zh_str("点击录制单键或组合键")).build(w, cx)
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if is_rec {
-                                        this.cancel_hotkey_recording(cx);
-                                    } else {
-                                        this.begin_inline_hotkey_recording(target_key.clone(), true, cx);
-                                    }
-                                }))
-                                .child(if is_rec {
-                                    sys_hotkey_recording_prompt(i18n::tr_zh_str("请按单键或组合键..."), pal)
-                                        .into_any_element()
-                                } else if cur.is_empty() {
-                                    sys_hotkey_empty_prompt(i18n::tr_zh_str("未设置 · 点击录制"), pal).into_any_element()
-                                } else {
-                                    kbd_combo(&cur, pal).into_any_element()
-                                }),
+                                div()
+                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        hotkey_recorder_slot(
+                                            SharedString::from(format!("ctx-hk-{sid}")),
+                                            is_rec,
+                                            false,
+                                            pal,
+                                        )
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n::tr_zh_str("点击录制单键或组合键")).build(w, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if is_rec {
+                                                this.cancel_hotkey_recording(cx);
+                                            } else {
+                                                this.begin_inline_hotkey_recording(target_key.clone(), true, cx);
+                                            }
+                                        }))
+                                        .child(if is_rec {
+                                            sys_hotkey_recording_prompt(i18n::tr_zh_str("请按单键或组合键..."), pal)
+                                                .into_any_element()
+                                        } else if cur.is_empty() {
+                                            sys_hotkey_empty_prompt(i18n::tr_zh_str("未设置 · 点击录制"), pal).into_any_element()
+                                        } else {
+                                            kbd_combo(&cur, pal).into_any_element()
+                                        }),
+                                    ),
                             )
                             .when(modified, |r| {
                                 r.child(
@@ -5779,30 +5791,36 @@ impl SettingsAppView {
                             .gap(px(6.0))
                             .items_center()
                             .child(
-                                hotkey_recorder_slot(
-                                    "ctx-hk-srch-preview",
-                                    srch_recording,
-                                    false,
-                                    pal,
-                                )
-                                .tooltip(|w, cx| {
-                                    Tooltip::new(i18n::tr_zh_str("点击录制快速预览快捷键")).build(w, cx)
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if srch_recording {
-                                        this.cancel_hotkey_recording(cx);
-                                    } else {
-                                        this.begin_inline_hotkey_recording(srch_target.clone(), true, cx);
-                                    }
-                                }))
-                                .child(if srch_recording {
-                                    sys_hotkey_recording_prompt(i18n::tr_zh_str("请按下快捷键..."), pal)
-                                        .into_any_element()
-                                } else if srch_prev_cur.is_empty() {
-                                    sys_hotkey_empty_prompt(i18n::tr_zh_str("未设置 · 点击录制"), pal).into_any_element()
-                                } else {
-                                    kbd_combo(&srch_prev_cur, pal).into_any_element()
-                                }),
+                                div()
+                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        hotkey_recorder_slot(
+                                            "ctx-hk-srch-preview",
+                                            srch_recording,
+                                            false,
+                                            pal,
+                                        )
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n::tr_zh_str("点击录制快速预览快捷键")).build(w, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if srch_recording {
+                                                this.cancel_hotkey_recording(cx);
+                                            } else {
+                                                this.begin_inline_hotkey_recording(srch_target.clone(), true, cx);
+                                            }
+                                        }))
+                                        .child(if srch_recording {
+                                            sys_hotkey_recording_prompt(i18n::tr_zh_str("请按下快捷键..."), pal)
+                                                .into_any_element()
+                                        } else if srch_prev_cur.is_empty() {
+                                            sys_hotkey_empty_prompt(i18n::tr_zh_str("未设置 · 点击录制"), pal).into_any_element()
+                                        } else {
+                                            kbd_combo(&srch_prev_cur, pal).into_any_element()
+                                        }),
+                                    ),
                             )
                             .when(modified, |r| {
                                 r.child(
@@ -6029,30 +6047,36 @@ impl SettingsAppView {
                                 .items_center()
                                 .flex_wrap()
                                 .child(
-                                    hotkey_recorder_slot(
-                                        "wf-hk-superpanel",
-                                        super_panel_rec,
-                                        super_panel_conflict,
-                                        pal,
-                                    )
-                                    .tooltip(|w, cx| {
-                                        Tooltip::new(i18n::tr_zh_str("点击录制或修改「呼出超级动作面板」全局快捷键")).build(w, cx)
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if super_panel_rec {
-                                            this.cancel_hotkey_recording(cx);
-                                        } else {
-                                            this.begin_hotkey_recording("Super Panel".into(), cx);
-                                        }
-                                    }))
-                                    .child(if super_panel_rec {
-                                        sys_hotkey_recording_prompt(i18n::tr_zh_str("请按下超级面板快捷键..."), pal)
-                                            .into_any_element()
-                                    } else if super_panel_hk.is_empty() {
-                                        sys_hotkey_empty_prompt(i18n::tr_zh_str("未绑定 · 点击录制"), pal).into_any_element()
-                                    } else {
-                                        kbd_combo(&super_panel_hk, pal).into_any_element()
-                                    }),
+                                    div()
+                                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .child(
+                                            hotkey_recorder_slot(
+                                                "wf-hk-superpanel",
+                                                super_panel_rec,
+                                                super_panel_conflict,
+                                                pal,
+                                            )
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh_str("点击录制或修改「呼出超级动作面板」全局快捷键")).build(w, cx)
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if super_panel_rec {
+                                                    this.cancel_hotkey_recording(cx);
+                                                } else {
+                                                    this.begin_hotkey_recording("Super Panel".into(), cx);
+                                                }
+                                            }))
+                                            .child(if super_panel_rec {
+                                                sys_hotkey_recording_prompt(i18n::tr_zh_str("请按下超级面板快捷键..."), pal)
+                                                    .into_any_element()
+                                            } else if super_panel_hk.is_empty() {
+                                                sys_hotkey_empty_prompt(i18n::tr_zh_str("未绑定 · 点击录制"), pal).into_any_element()
+                                            } else {
+                                                kbd_combo(&super_panel_hk, pal).into_any_element()
+                                            }),
+                                        ),
                                 )
                                 .when(!super_panel_hk.is_empty(), |row| {
                                     row.child(
@@ -6182,30 +6206,36 @@ impl SettingsAppView {
                                     .items_center()
                                     .flex_wrap()
                                     .child(
-                                        hotkey_recorder_slot(
-                                            "wf-hk-translate-inplace",
-                                            translate_inplace_rec,
-                                            translate_inplace_conflict,
-                                            pal,
-                                        )
-                                        .tooltip(|w, cx| {
-                                            Tooltip::new(i18n::tr_zh_str("点击录制或修改「无弹窗原位翻译替换」全局快捷键")).build(w, cx)
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if translate_inplace_rec {
-                                                this.cancel_hotkey_recording(cx);
-                                            } else {
-                                                this.begin_hotkey_recording("Translate In-Place".into(), cx);
-                                            }
-                                        }))
-                                        .child(if translate_inplace_rec {
-                                            sys_hotkey_recording_prompt(i18n::tr_zh_str("请按下原位翻译快捷键..."), pal)
-                                                .into_any_element()
-                                        } else if translate_inplace_hk.is_empty() {
-                                            sys_hotkey_empty_prompt(i18n::tr_zh_str("未绑定 · 点击录制"), pal).into_any_element()
-                                        } else {
-                                            kbd_combo(&translate_inplace_hk, pal).into_any_element()
-                                        }),
+                                        div()
+                                            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .child(
+                                                hotkey_recorder_slot(
+                                                    "wf-hk-translate-inplace",
+                                                    translate_inplace_rec,
+                                                    translate_inplace_conflict,
+                                                    pal,
+                                                )
+                                                .tooltip(|w, cx| {
+                                                    Tooltip::new(i18n::tr_zh_str("点击录制或修改「无弹窗原位翻译替换」全局快捷键")).build(w, cx)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if translate_inplace_rec {
+                                                        this.cancel_hotkey_recording(cx);
+                                                    } else {
+                                                        this.begin_hotkey_recording("Translate In-Place".into(), cx);
+                                                    }
+                                                }))
+                                                .child(if translate_inplace_rec {
+                                                    sys_hotkey_recording_prompt(i18n::tr_zh_str("请按下原位翻译快捷键..."), pal)
+                                                        .into_any_element()
+                                                } else if translate_inplace_hk.is_empty() {
+                                                    sys_hotkey_empty_prompt(i18n::tr_zh_str("未绑定 · 点击录制"), pal).into_any_element()
+                                                } else {
+                                                    kbd_combo(&translate_inplace_hk, pal).into_any_element()
+                                                }),
+                                            ),
                                     )
                                     .when(!translate_inplace_hk.is_empty(), |row| {
                                         row.child(

@@ -24618,3 +24618,132 @@ TEST(CaptureAndPinRegressionTest, Issues186And191PinLodUpgradeAndTimestampedSave
     EXPECT_EQ(longName, L"Tools3000_LongCapture_20261210_140509_042.png");
     EXPECT_NE(name1, name2);
 }
+
+#include "capture/PinGridLayout.h"
+
+TEST(CaptureAndPinRegressionTest, AdaptiveGridTileLayoutZeroOverlapAndSilentQuickCaptureContracts) {
+    using namespace tools3000::capture;
+
+    auto verifyNoOverlapAndInBounds = [](const RECT& wa,
+                                         const std::vector<PinGridItemInput>& items,
+                                         const std::vector<PinGridCellRect>& cells,
+                                         float dpiScale,
+                                         bool reserveTopGroupBar) {
+        ASSERT_EQ(cells.size(), items.size());
+        const int minTop = wa.top + static_cast<int>(std::lround((reserveTopGroupBar ? 58.0f : 24.0f) * dpiScale));
+        for (size_t i = 0; i < cells.size(); ++i) {
+            const auto& c = cells[i];
+            EXPECT_GE(c.width, 1);
+            EXPECT_GE(c.height, 1);
+            EXPECT_GE(c.x, wa.left) << "item " << i;
+            EXPECT_GE(c.y, minTop) << "item " << i;
+            EXPECT_LE(c.x + c.width, wa.right) << "item " << i;
+            EXPECT_LE(c.y + c.height, wa.bottom) << "item " << i;
+            if (!items[i].preserveSize) {
+                EXPECT_LE(c.width, items[i].width);
+                EXPECT_LE(c.height, items[i].height);
+            }
+            for (size_t j = i + 1; j < cells.size(); ++j) {
+                const auto& b = cells[j];
+                const bool separated =
+                    (c.x + c.width <= b.x) || (b.x + b.width <= c.x) ||
+                    (c.y + c.height <= b.y) || (b.y + b.height <= c.y);
+                EXPECT_TRUE(separated) << "Overlap between cell " << i << " and cell " << j;
+            }
+        }
+    };
+
+    // 1. 标准 1080p 工作区：4 张同尺寸贴图应整齐 2x2 平铺且零重叠、零出界
+    const RECT wa1080{0, 0, 1920, 1040};
+    const std::vector<PinGridItemInput> fourPins(4, PinGridItemInput{600, 400, false});
+    const auto cells4 = computeAdaptivePinGridTileLayout(wa1080, fourPins, 1.0f, false);
+    verifyNoOverlapAndInBounds(wa1080, fourPins, cells4, 1.0f, false);
+    EXPECT_EQ(cells4[0].y, cells4[1].y);
+    EXPECT_EQ(cells4[2].y, cells4[3].y);
+    EXPECT_LT(cells4[0].x, cells4[1].x);
+    EXPECT_LT(cells4[0].y, cells4[2].y);
+
+    // 2. 混合极端宽高比 + 折叠胶囊 + 9 张密集贴图 + 顶部组栏留白 + 200% 高 DPI（4K 显示器）
+    const RECT wa4k{0, 0, 3840, 2080};
+    const std::vector<PinGridItemInput> mixedPins{
+        {2400, 400, false},  // 超宽横图
+        {400, 2200, false},  // 超长竖图
+        {1200, 900, false},
+        {800, 800, false},
+        {1600, 1000, false},
+        {320, 88, true},     // 折叠胶囊
+        {1920, 1080, false},
+        {500, 700, false},
+        {1400, 900, false},
+    };
+    const auto cells9 = computeAdaptivePinGridTileLayout(wa4k, mixedPins, 2.0f, true);
+    verifyNoOverlapAndInBounds(wa4k, mixedPins, cells9, 2.0f, true);
+
+    // 3. 12 张超出屏幕原尺寸总和的大图在 1366x728 小屏上必须等比缩入单元格且严格零重叠零出界
+    const RECT waSmall{0, 0, 1366, 728};
+    const std::vector<PinGridItemInput> twelvePins(12, PinGridItemInput{1200, 800, false});
+    const auto cells12 = computeAdaptivePinGridTileLayout(waSmall, twelvePins, 1.0f, true);
+    verifyNoOverlapAndInBounds(waSmall, twelvePins, cells12, 1.0f, true);
+
+    // 4. 真实加载 Plugin_Capture.dll 端到端验证：
+    //    - Quick Fullscreen Capture / Quick Window Capture 全局热键与 IPC 已注册；
+    //    - Mute System Audio / Mute Microphone 在空闲态均已正确处于 armed=false & scope=recording（零常驻占用）
+    std::array<wchar_t, 1024> executablePath{};
+    const DWORD length = GetModuleFileNameW(nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath = executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    struct PluginCleanupGuard {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        ~PluginCleanupGuard() {
+            if (plugin) plugin->shutdown();
+            if (mod) FreeLibrary(mod);
+        }
+    } cleanupGuard{hMod, capturePlugin};
+
+    const auto allHotkeys = tools3000::core::HotkeyManager::instance().getAllHotkeys();
+    bool foundQuickFull = false;
+    bool foundQuickWin = false;
+    bool foundMuteSys = false;
+    bool foundMuteMic = false;
+    for (const auto& entry : allHotkeys) {
+        if (entry.name == "Quick Fullscreen Capture") {
+            foundQuickFull = true;
+            EXPECT_TRUE(entry.def.isEmpty());
+        } else if (entry.name == "Quick Window Capture") {
+            foundQuickWin = true;
+            EXPECT_TRUE(entry.def.isEmpty());
+        } else if (entry.name == "Mute System Audio") {
+            foundMuteSys = true;
+            EXPECT_EQ(entry.scope, "recording");
+            EXPECT_FALSE(entry.armed);
+        } else if (entry.name == "Mute Microphone") {
+            foundMuteMic = true;
+            EXPECT_EQ(entry.scope, "recording");
+            EXPECT_FALSE(entry.armed);
+        }
+    }
+    EXPECT_TRUE(foundQuickFull);
+    EXPECT_TRUE(foundQuickWin);
+    EXPECT_TRUE(foundMuteSys);
+    EXPECT_TRUE(foundMuteMic);
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    EXPECT_TRUE(bridge.hasHandler("capture.triggerFullscreen"));
+    EXPECT_TRUE(bridge.hasHandler("capture.triggerActiveWindow"));
+}

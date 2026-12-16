@@ -14,6 +14,7 @@
 #define TOOLS3000_CAPTURE_PINWINDOW_H
 
 #include "capture/PinContextMenuModel.h"
+#include "capture/PinGridLayout.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
 #include "capture/PinMemoryGovernor.h"
@@ -436,8 +437,24 @@ public:
     /// 隐藏/显示所有贴图（在屏幕贴满时一键看桌面；隐藏后靠快捷键恢复）
     static void toggleHideAll();
 
-    /// 整理所有贴图：归拢为从主屏左上角开始的整齐层叠堆，并恢复可见
-    static void arrangeAll();
+    /// 自适应网格平铺输入与输出类型（复用 PinGridLayout.h 单一事实源）
+    using PinGridItemInput = tools3000::capture::PinGridItemInput;
+    using PinGridCellRect = tools3000::capture::PinGridCellRect;
+
+    /// 默认沿用当前活跃分组过滤器（单组筛选态仅整理该组，全部态整理所有贴图）
+    static constexpr int kArrangeUseActiveFilter = -2;
+
+    /// 纯算法：基于工作区尺寸计算最优 (cols, rows) 不重叠网格平铺坐标与等比缩放目标尺寸
+    static std::vector<PinGridCellRect> computeAdaptiveGridTileLayout(
+        const RECT& workArea,
+        const std::vector<PinGridItemInput>& items,
+        float dpiScale,
+        bool reserveTopGroupBar) {
+        return computeAdaptivePinGridTileLayout(workArea, items, dpiScale, reserveTopGroupBar);
+    }
+
+    /// 整理贴图：以不重叠自适应网格平铺在所在显示器工作区，尊重单组过滤参数并恢复可见
+    static void arrangeAll(int groupFilter = kArrangeUseActiveFilter);
 
     /// ── 贴图分组与按组查看全局编排 ───────────────────────────────────────
     static bool isAllHidden() noexcept { return s_allHidden; }

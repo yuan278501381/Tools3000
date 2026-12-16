@@ -2211,6 +2211,32 @@ void initializeSubsystems(HWND hwnd) {
         tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenTodo);
     });
 
+    // 待办快速添加全局热键（默认空键零冲突，用户绑定后立刻生效，直接呼出待办并聚焦快速添加）
+    const auto quickAddTodoText = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/hotkeys/Quick Add Todo", "");
+    const auto quickAddTodoHotkey = quickAddTodoText.empty()
+        ? tools3000::core::HotkeyDef{}
+        : tools3000::core::HotkeyDef::fromString(quickAddTodoText).value_or(tools3000::core::HotkeyDef{});
+    tools3000::core::HotkeyManager::instance().registerHotkey("Quick Add Todo", quickAddTodoHotkey, []() {
+        if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
+            return;
+        }
+        tools3000::core::MainThreadDispatcher::instance().post([]() {
+            if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
+                auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+                if (gpui.ensureConnected(4000)) {
+                    gpui.grantForegroundToHost();
+                    (void)gpui.sendCommand("todo", "show", nlohmann::json{
+                        {"view", "my_day"},
+                        {"focusQuickAdd", true}
+                    });
+                    return;
+                }
+            }
+            tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenTodo);
+        });
+    });
+
     // 注册核心基础 IPC 处理器
     tools3000::core::MessageBridge::instance().registerBuiltinHandlers();
 
@@ -3447,7 +3473,56 @@ void initializeSubsystems(HWND hwnd) {
     });
 
     tools3000::core::MessageBridge::instance().registerHostHandler("remote.updateSettings", [](const nlohmann::json& params) -> nlohmann::json {
+        if (!params.is_object()) {
+            return {{"success", false}, {"error", "invalid payload"}};
+        }
         auto s = tools3000::core::RemoteMasterEngine::instance().getSettings();
+        if (params.contains("emergencyShortcut")) {
+            if (!params["emergencyShortcut"].is_string()) {
+                return {{"success", false}, {"error", "invalid_emergency_shortcut"}};
+            }
+            const std::string rawEmergency = params["emergencyShortcut"].get<std::string>();
+            if (!rawEmergency.empty()) {
+                const auto parsedEm = tools3000::core::RemoteMasterEngine::parseEmergencyShortcut(rawEmergency);
+                if (!parsedEm.valid) {
+                    return {
+                        {"success", false},
+                        {"error", "invalid_emergency_shortcut"},
+                        {"conflictType", "unsafe"},
+                        {"hotkey", rawEmergency}
+                    };
+                }
+                tools3000::core::ModKey mods = tools3000::core::ModKey::None;
+                if (parsedEm.ctrl)  mods = mods | tools3000::core::ModKey::Ctrl;
+                if (parsedEm.alt)   mods = mods | tools3000::core::ModKey::Alt;
+                if (parsedEm.shift) mods = mods | tools3000::core::ModKey::Shift;
+                if (parsedEm.win)   mods = mods | tools3000::core::ModKey::Win;
+                const tools3000::core::HotkeyDef emDef{mods, parsedEm.vk, false};
+                if (tools3000::core::HotkeyManager::classifySafety(emDef) ==
+                    tools3000::core::HotkeySafetyLevel::HardBlocked) {
+                    return {
+                        {"success", false},
+                        {"error", "system_reserved_hotkey"},
+                        {"safetyLevel", "hard_blocked"},
+                        {"conflictType", "unsafe"},
+                        {"hotkey", rawEmergency}
+                    };
+                }
+                const auto conflict = tools3000::core::HotkeyManager::instance().checkConflict(emDef, "");
+                if (conflict.hasConflict) {
+                    return {
+                        {"success", false},
+                        {"error", conflict.conflictWith.empty() ? std::string("hotkey conflict") : conflict.conflictWith},
+                        {"conflictType", conflict.conflictType},
+                        {"conflictWith", conflict.conflictWith},
+                        {"hotkey", emDef.toString()}
+                    };
+                }
+                s.emergencyShortcut = emDef.toString();
+            } else {
+                s.emergencyShortcut.clear();
+            }
+        }
         if (params.contains("enabled") && params["enabled"].is_boolean()) {
             s.enabled = params["enabled"].get<bool>();
         }
@@ -3455,7 +3530,6 @@ void initializeSubsystems(HWND hwnd) {
         if (params.contains("emergencyFlushEnabled") && params["emergencyFlushEnabled"].is_boolean()) s.emergencyFlushEnabled = params["emergencyFlushEnabled"].get<bool>();
         if (params.contains("doubleRightCtrlTrigger") && params["doubleRightCtrlTrigger"].is_boolean()) s.doubleRightCtrlTrigger = params["doubleRightCtrlTrigger"].get<bool>();
         if (params.contains("imeSanitizerEnabled") && params["imeSanitizerEnabled"].is_boolean()) s.imeSanitizerEnabled = params["imeSanitizerEnabled"].get<bool>();
-        if (params.contains("emergencyShortcut") && params["emergencyShortcut"].is_string()) s.emergencyShortcut = params["emergencyShortcut"].get<std::string>();
         if (params.contains("targetProcesses") && params["targetProcesses"].is_array()) {
             s.targetProcesses.clear();
             for (const auto& item : params["targetProcesses"]) {
@@ -3759,29 +3833,98 @@ void initializeSubsystems(HWND hwnd) {
                 pasteQueueConfigChanged = true;
             }
 
+            struct ClipboardHotkeyFieldSpec {
+                const char* jsonKey;
+                const char* regName;
+                std::string* targetField;
+                bool affectsPasteQueue;
+            };
+            const std::array<ClipboardHotkeyFieldSpec, 4> hkSpecs{{
+                {"hotkey", "Toggle Clipboard", &s.hotkey, false},
+                {"pasteQueuePasteHotkey", "Paste Queue Next", &s.pasteQueuePasteHotkey, true},
+                {"pasteQueueRecordHotkey", "Toggle Paste Queue Recording", &s.pasteQueueRecordHotkey, true},
+                {"pasteQueueAutoFillHotkey", "Paste Queue Auto-Fill Tab", &s.pasteQueueAutoFillHotkey, true},
+            }};
+
+            // 前置校验所有提交的剪贴板/粘贴队列热键字段（合法性、安全分级、批内互撞与全局冲突），失败绝不落盘
+            auto& hm = tools3000::core::HotkeyManager::instance();
+            std::array<std::optional<std::string>, 4> validatedValues{};
+            std::unordered_map<std::string, std::string> effectiveBatchKeys;
+            for (size_t i = 0; i < hkSpecs.size(); ++i) {
+                const auto& spec = hkSpecs[i];
+                if (!params.contains(spec.jsonKey)) {
+                    if (!spec.targetField->empty()) {
+                        if (const auto curDef = tools3000::core::HotkeyDef::fromString(*spec.targetField)) {
+                            effectiveBatchKeys.emplace(curDef->toString(), spec.regName);
+                        }
+                    }
+                    continue;
+                }
+                if (!params[spec.jsonKey].is_string()) {
+                    return {{"success", false}, {"error", "invalid hotkey"}, {"field", spec.jsonKey}};
+                }
+                const std::string raw = params[spec.jsonKey].get<std::string>();
+                if (raw.empty()) {
+                    validatedValues[i] = std::string{};
+                    continue;
+                }
+                const auto parsed = tools3000::core::HotkeyDef::fromString(raw);
+                if (!parsed || !parsed->isSafe()) {
+                    return {
+                        {"success", false},
+                        {"error", "invalid hotkey"},
+                        {"conflictType", "unsafe"},
+                        {"field", spec.jsonKey},
+                        {"hotkey", raw}
+                    };
+                }
+                if (tools3000::core::HotkeyManager::classifySafety(*parsed) ==
+                    tools3000::core::HotkeySafetyLevel::HardBlocked) {
+                    return {
+                        {"success", false},
+                        {"error", "system_reserved_hotkey"},
+                        {"safetyLevel", "hard_blocked"},
+                        {"conflictType", "unsafe"},
+                        {"field", spec.jsonKey},
+                        {"hotkey", raw}
+                    };
+                }
+                const std::string canonical = parsed->toString();
+                if (const auto dupIt = effectiveBatchKeys.find(canonical); dupIt != effectiveBatchKeys.end()) {
+                    return {
+                        {"success", false},
+                        {"error", tools3000::core::UiI18n::trFmtUtf8("与 [{0}] 冲突", "Conflicts with [{0}]", {dupIt->second})},
+                        {"conflictType", "internal"},
+                        {"conflictWith", dupIt->second},
+                        {"field", spec.jsonKey},
+                        {"hotkey", canonical}
+                    };
+                }
+                const auto conflict = hm.checkConflict(*parsed, spec.regName);
+                if (conflict.hasConflict) {
+                    return {
+                        {"success", false},
+                        {"error", conflict.conflictWith.empty() ? std::string("hotkey conflict") : conflict.conflictWith},
+                        {"conflictType", conflict.conflictType},
+                        {"conflictWith", conflict.conflictWith},
+                        {"field", spec.jsonKey},
+                        {"hotkey", canonical}
+                    };
+                }
+                effectiveBatchKeys.emplace(canonical, spec.regName);
+                validatedValues[i] = canonical;
+            }
+
             bool hotkeyChanged = false;
-            if (params.contains("hotkey") && params["hotkey"].is_string()) {
-                s.hotkey = params["hotkey"].get<std::string>();
-                tools3000::core::ConfigManager::instance().set<std::string>("/hotkeys/Toggle Clipboard", s.hotkey);
+            for (size_t i = 0; i < hkSpecs.size(); ++i) {
+                if (!validatedValues[i].has_value()) continue;
+                *hkSpecs[i].targetField = *validatedValues[i];
+                tools3000::core::ConfigManager::instance().set<std::string>(
+                    std::string("/hotkeys/") + hkSpecs[i].regName, *validatedValues[i]);
                 hotkeyChanged = true;
-            }
-            if (params.contains("pasteQueuePasteHotkey") && params["pasteQueuePasteHotkey"].is_string()) {
-                s.pasteQueuePasteHotkey = params["pasteQueuePasteHotkey"].get<std::string>();
-                tools3000::core::ConfigManager::instance().set<std::string>("/hotkeys/Paste Queue Next", s.pasteQueuePasteHotkey);
-                hotkeyChanged = true;
-                pasteQueueConfigChanged = true;
-            }
-            if (params.contains("pasteQueueRecordHotkey") && params["pasteQueueRecordHotkey"].is_string()) {
-                s.pasteQueueRecordHotkey = params["pasteQueueRecordHotkey"].get<std::string>();
-                tools3000::core::ConfigManager::instance().set<std::string>("/hotkeys/Toggle Paste Queue Recording", s.pasteQueueRecordHotkey);
-                hotkeyChanged = true;
-                pasteQueueConfigChanged = true;
-            }
-            if (params.contains("pasteQueueAutoFillHotkey") && params["pasteQueueAutoFillHotkey"].is_string()) {
-                s.pasteQueueAutoFillHotkey = params["pasteQueueAutoFillHotkey"].get<std::string>();
-                tools3000::core::ConfigManager::instance().set<std::string>("/hotkeys/Paste Queue Auto-Fill Tab", s.pasteQueueAutoFillHotkey);
-                hotkeyChanged = true;
-                pasteQueueConfigChanged = true;
+                if (hkSpecs[i].affectsPasteQueue) {
+                    pasteQueueConfigChanged = true;
+                }
             }
 
             const bool saved = tools3000::clipboard::ClipboardManager::instance().updateSettings(s);

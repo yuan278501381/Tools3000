@@ -495,12 +495,21 @@ impl SearchAppView {
         ev: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
+        if self.cat_reorder_drag.is_none() {
+            return;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            if let Some(drag) = self.cat_reorder_drag.take() {
+                if drag.active {
+                    self.commit_category_reorder_drop(&drag);
+                }
+                cx.notify();
+            }
+            return;
+        }
         let Some(ref mut drag) = self.cat_reorder_drag else {
             return;
         };
-        if ev.pressed_button != Some(MouseButton::Left) {
-            return;
-        }
         let cur_x: f32 = ev.position.x.into();
         let cur_y: f32 = ev.position.y.into();
         let dx = cur_x - drag.start_x;
@@ -523,19 +532,7 @@ impl SearchAppView {
         }
     }
 
-    pub(super) fn finish_category_drag(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(drag) = self.cat_reorder_drag.take() else {
-            return;
-        };
-        if !drag.active {
-            // 移动距离 < 5px -> 精准切换分类
-            self.set_category(drag.cat_id, window, cx);
-            return;
-        }
+    fn commit_category_reorder_drop(&mut self, drag: &CategoryReorderDrag) {
         let cur_ids: Vec<String> = self
             .ordered_categories()
             .into_iter()
@@ -554,6 +551,22 @@ impl SearchAppView {
                 &[("name", cat_disp.as_ref())],
             ));
         }
+    }
+
+    pub(super) fn finish_category_drag(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.cat_reorder_drag.take() else {
+            return;
+        };
+        if !drag.active {
+            // 移动距离 < 5px -> 精准切换分类
+            self.set_category(drag.cat_id, window, cx);
+            return;
+        }
+        self.commit_category_reorder_drop(&drag);
         cx.notify();
     }
 
@@ -613,11 +626,13 @@ impl SearchAppView {
                 )
         });
 
+        let is_active = ghost.is_some();
+
         div()
             .id("search-cat-reorder-scrim")
             .absolute()
             .inset_0()
-            .cursor_grabbing()
+            .when(is_active, |d| d.cursor_grabbing())
             .occlude()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 this.handle_category_drag_move(ev, cx);
@@ -4112,15 +4127,39 @@ impl SearchAppView {
             .inset_0()
             .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.result_order_drag = None;
                 this.prefs_drawer_open = false;
                 this.query_input.update(cx, |st, cx| st.focus(window, cx));
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| {
+                this.result_order_drag = None;
                 this.prefs_drawer_open = false;
                 this.query_input.update(cx, |st, cx| st.focus(window, cx));
                 cx.notify();
             }))
+            // 双保险防丢事件：即便遮罩挂载前同一帧出现移动/松手，也能完整转发至 6 类排序拖拽状态机
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.result_order_drag.is_some() {
+                    this.handle_result_order_drag_move(ev, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    if this.result_order_drag.is_some() {
+                        this.finish_result_order_drag(cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    if this.result_order_drag.is_some() {
+                        this.finish_result_order_drag(cx);
+                    }
+                }),
+            )
             .child(
                 v_flex()
                     .id("search-prefs-popover-card")
@@ -4139,6 +4178,19 @@ impl SearchAppView {
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                        if this.result_order_drag.is_some() {
+                            this.handle_result_order_drag_move(ev, cx);
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                            if this.result_order_drag.is_some() {
+                                this.finish_result_order_drag(cx);
+                            }
+                        }),
+                    )
                     // 顶部标题栏
                     .child(
                         h_dir()
@@ -4199,6 +4251,7 @@ impl SearchAppView {
                                             .cursor_pointer()
                                             .hover(|s| s.bg(pal.wash_strong))
                                             .on_click(cx.listener(|this, _, window, cx| {
+                                                this.result_order_drag = None;
                                                 this.prefs_drawer_open = false;
                                                 this.query_input.update(cx, |st, cx| st.focus(window, cx));
                                                 cx.notify();

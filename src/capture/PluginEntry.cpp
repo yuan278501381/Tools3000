@@ -289,16 +289,14 @@ RecordOptions configuredRecordOptions(const CaptureRegion& region) {
 
 void armRecordPauseHotkey(RecordState state) {
     const bool recording = (state != RecordState::Idle);
-    tools3000::core::HotkeyManager::instance().setHotkeyArmed(
-        "Record Pause",
-        tools3000::core::hotkeyShouldBeArmed(
-            tools3000::core::HotkeyArmScope::WhileRecording,
-            recording));
-    tools3000::core::HotkeyManager::instance().setHotkeyArmed(
-        "Record Snapshot",
-        tools3000::core::hotkeyShouldBeArmed(
-            tools3000::core::HotkeyArmScope::WhileRecording,
-            recording));
+    auto& hm = tools3000::core::HotkeyManager::instance();
+    for (const char* name : {"Record Pause", "Record Snapshot", "Mute System Audio", "Mute Microphone"}) {
+        hm.setHotkeyArmed(
+            name,
+            tools3000::core::hotkeyShouldBeArmed(
+                tools3000::core::hotkeyArmScopeForName(name),
+                recording));
+    }
 }
 
 void configureRecorderStateCallback() {
@@ -1442,6 +1440,42 @@ public:
             return {{"success", true}};
         });
 
+        mb.registerHandler("capture.triggerFullscreen", [callOnUiThread](const nlohmann::json&) -> nlohmann::json {
+            return callOnUiThread([]() -> nlohmann::json {
+                g_ocrPending.store(false);
+                const auto res = tools3000::capture::ScreenCapture::instance().captureFullScreen(configuredCaptureOptions());
+                return {
+                    {"success", res.success},
+                    {"filePath", res.filePath},
+                    {"width", res.imageWidth},
+                    {"height", res.imageHeight},
+                    {"error", res.errorMessage}
+                };
+            });
+        });
+
+        mb.registerHandler("capture.triggerActiveWindow", [callOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            HWND targetHwnd = nullptr;
+            if (params.is_object() && params.contains("hwnd") && params["hwnd"].is_number_integer()) {
+                targetHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(params["hwnd"].get<int64_t>()));
+            }
+            if (!targetHwnd || !IsWindow(targetHwnd)) {
+                targetHwnd = GetForegroundWindow();
+            }
+            return callOnUiThread([targetHwnd]() -> nlohmann::json {
+                g_ocrPending.store(false);
+                const auto res = tools3000::capture::ScreenCapture::instance().captureWindow(
+                    targetHwnd, configuredCaptureOptions());
+                return {
+                    {"success", res.success},
+                    {"filePath", res.filePath},
+                    {"width", res.imageWidth},
+                    {"height", res.imageHeight},
+                    {"error", res.errorMessage}
+                };
+            });
+        });
+
         mb.registerHandler("capture.triggerOcr", [runOnUiThread](const nlohmann::json& params) -> nlohmann::json {
             std::optional<OcrCapturePresentation> overridePres;
             if (params.is_object() && params.contains("presentation") && params["presentation"].is_string()) {
@@ -1568,6 +1602,19 @@ public:
             opts.autoApplyLastRegion = true;
             tools3000::capture::ScreenCapture::instance().startCapture(opts);
         });
+        hotkeys.registerHotkey("Quick Fullscreen Capture", configuredHotkey("Quick Fullscreen Capture", {}), []() {
+            g_ocrPending.store(false);
+            tools3000::core::MainThreadDispatcher::instance().post([]() {
+                (void)tools3000::capture::ScreenCapture::instance().captureFullScreen(configuredCaptureOptions());
+            });
+        });
+        hotkeys.registerHotkey("Quick Window Capture", configuredHotkey("Quick Window Capture", {}), []() {
+            g_ocrPending.store(false);
+            const HWND fg = GetForegroundWindow();
+            tools3000::core::MainThreadDispatcher::instance().post([fg]() {
+                (void)tools3000::capture::ScreenCapture::instance().captureWindow(fg, configuredCaptureOptions());
+            });
+        });
         hotkeys.registerHotkey("Record", configuredHotkey("Record", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Shift, 'R'}), []() {
             toggleRecording();
         });
@@ -1582,8 +1629,6 @@ public:
             ScreenRecorder::instance().requestSnapshot();
         });
         hotkeys.setHotkeyScope("Record Snapshot", "recording");
-        armRecordPauseHotkey(ScreenRecorder::instance().state());
-        configureRecorderStateCallback();
         hotkeys.registerHotkey("OCR", configuredHotkey("OCR", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Shift, 'O'}), []() {
             triggerOcrCapture();
         });
@@ -1610,6 +1655,9 @@ public:
             toggleMicrophoneMuteWithFeedback();
         });
         hotkeys.setHotkeyScope("Mute Microphone", "recording");
+        // 注册完全部录屏域热键后统一按当前录制状态卸下/武装，彻底消除平时常驻全局占用
+        armRecordPauseHotkey(ScreenRecorder::instance().state());
+        configureRecorderStateCallback();
 
         mb.registerHandler("capture.getSettings", [](const nlohmann::json&) -> nlohmann::json {
             auto& config = tools3000::core::ConfigManager::instance();
@@ -3759,7 +3807,8 @@ public:
         bridge.unregisterHandlersByPrefix("history.");
 
         auto& hotkeys = tools3000::core::HotkeyManager::instance();
-        for (const char* name : {"Screenshot", "Repeat Last Capture", "Record", "Quick Fullscreen Record", "Record Pause", "Record Snapshot", "OCR", "Pin Toggle",
+        for (const char* name : {"Screenshot", "Repeat Last Capture", "Quick Fullscreen Capture", "Quick Window Capture",
+                                 "Record", "Quick Fullscreen Record", "Record Pause", "Record Snapshot", "OCR", "Pin Toggle",
                                  "Pin Paste", "Pin Hide All", "Pin Arrange",
                                  "Mute System Audio", "Mute Microphone"}) {
             hotkeys.unregisterHotkey(name);

@@ -1402,5 +1402,12 @@
   "Select folder containing offline OCR models": "Pilih folder yang berisi model OCR luring",
   "Select offline OCR model files (.onnx / .zip)": "Pilih file model OCR luring (.onnx / .zip)",
   "Select folder containing AI inpaint model": "Pilih folder yang berisi model penghapus AI",
-  "Select MI-GAN 512 AI inpaint model (.onnx / .zip)": "Pilih model penghapus AI MI-GAN 512 (.onnx / .zip)"
+  "Select MI-GAN 512 AI inpaint model (.onnx / .zip)": "Pilih model penghapus AI MI-GAN 512 (.onnx / .zip)",
+  "Ctrl+Alt+Delete is a Windows security shortcut and cannot be overridden": "Ctrl+Alt+Delete adalah pintasan keamanan Windows dan tidak dapat ditimpa",
+  "Alt+Tab is reserved for window switching and cannot be overridden": "Alt+Tab dicadangkan untuk beralih jendela dan tidak dapat ditimpa",
+  "Ctrl+Shift+Esc is reserved for Task Manager and cannot be overridden": "Ctrl+Shift+Esc dicadangkan untuk Task Manager dan tidak dapat ditimpa",
+  "Alt+F4 is reserved for closing windows and cannot be overridden": "Alt+F4 dicadangkan untuk menutup jendela dan tidak dapat ditimpa",
+  "This shortcut is reserved by Windows and cannot be overridden": "Pintasan ini dicadangkan oleh Windows dan tidak dapat ditimpa",
+  "Keycast enabled": "Tampilan tombol diaktifkan",
+  "Keycast disabled": "Tampilan tombol dinonaktifkan"
 }

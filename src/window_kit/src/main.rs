@@ -105,10 +105,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 // 1. 低级钩子严格无锁原子共享状态（保障钩子回调 < 0.05ms，绝不阻塞、绝不锁竞争）
 // ─────────────────────────────────────────────────────────────────────────────
 
+const SAME_APP_MOD_ALT: u32 = 1 << 0;
+const SAME_APP_MOD_CTRL: u32 = 1 << 1;
+const SAME_APP_MOD_SHIFT: u32 = 1 << 2;
+const SAME_APP_MOD_WIN: u32 = 1 << 3;
+
 static HOOK_CONTROL_HWND: AtomicIsize = AtomicIsize::new(0);
 static HOOK_MUTED: AtomicBool = AtomicBool::new(false);
 static HOOK_QUICK_SWITCH_ENABLED: AtomicBool = AtomicBool::new(false);
 static HOOK_SAME_APP_SWITCH_ENABLED: AtomicBool = AtomicBool::new(false);
+/// 动态解析自 config.quick_switch.same_app_hotkey 的触发主键 VK 与修饰键位图（VK=0 表示空串禁用）
+static HOOK_SAME_APP_VK: AtomicU32 = AtomicU32::new(VK_OEM_3.0 as u32);
+static HOOK_SAME_APP_MODS: AtomicU32 = AtomicU32::new(SAME_APP_MOD_ALT);
 static HOOK_ALT_DRAG_ENABLED: AtomicBool = AtomicBool::new(false);
 static HOOK_ALT_DRAG_REQUIRE_CTRL: AtomicBool = AtomicBool::new(false);
 static HOOK_ALT_DRAG_ACTIVE: AtomicU32 = AtomicU32::new(0); // 0=空闲, 1=移动, 2=缩放
@@ -119,9 +127,9 @@ static HOOK_SNAP_DRAGGING: AtomicBool = AtomicBool::new(false);
 static HOOK_SNAP_RCLICK_ENABLED: AtomicBool = AtomicBool::new(false);
 /// 右键触发分屏叠加层时吞掉紧随其后的 WM_RBUTTONUP，防止被拖窗口标题栏弹出系统菜单（复刻 FancyZones）
 static HOOK_SNAP_SWALLOW_RBUTTONUP: AtomicBool = AtomicBool::new(false);
-/// 吞掉与 Alt+Tab / Alt+` / QuickSwitch 直通按键配对的 KEYUP，彻底杜绝孤立按键泄漏或系统蜂鸣
+/// 吞掉与 Alt+Tab / 动态同应用热键 / QuickSwitch 直通按键配对的 KEYUP，彻底杜绝孤立按键泄漏或系统蜂鸣
 static HOOK_SWALLOW_TAB_UP: AtomicBool = AtomicBool::new(false);
-static HOOK_SWALLOW_GRAVE_UP: AtomicBool = AtomicBool::new(false);
+static HOOK_SWALLOW_SAME_APP_UP_VK: AtomicU32 = AtomicU32::new(0);
 static HOOK_SWALLOW_QS_UP_VK: AtomicU32 = AtomicU32::new(0);
 /// 独立输入钩子线程按需装卸目标开关与真实挂载存活观测位
 static HOOK_WANT_KBD: AtomicBool = AtomicBool::new(false);
@@ -137,9 +145,11 @@ static HOOK_LAST_LCTRL_SCAN: AtomicU32 = AtomicU32::new(0);
 static HOOK_LAST_RCTRL_DOWN_TIME: AtomicU32 = AtomicU32::new(0);
 static HOOK_LAST_WIN_DOWN_TIME: AtomicU32 = AtomicU32::new(0);
 static HOOK_LAST_SHIFT_DOWN_TIME: AtomicU32 = AtomicU32::new(0);
-/// 钩子侧即刻感知的 Alt+Tab / Alt+` 会话激活态：
+/// 钩子侧即刻感知的 Alt+Tab / 同应用切窗会话激活态：
 /// 在首记 Alt+Tab 命中的 0.005ms 即置 true，彻底消除主线程开窗(提取图标 ~20ms)期间极速松开 Alt 漏发 ALT_RELEASED 导致面板卡开！
 static HOOK_QS_ALT_SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// 本轮 QuickSwitch Alt 会话启动时间戳（毫秒，用于 UAC/锁屏吞掉 Alt UP 超过 250ms 时的无死锁强制自愈）
+static HOOK_QS_ALT_SESSION_START_TIME: AtomicU32 = AtomicU32::new(0);
 /// Issue #137 第一道硬锁：Windows 原生 Alt+Tab 会话级黏滞透传标志。
 /// 每当在 Alt 按住状态下因全屏静音、远控静音、或检测到系统原生切换器已弹出而将 Alt+Tab 放行给系统时立即置 true；
 /// 在物理 Alt 彻底松开或陈旧态安全自愈前，后续所有 Tab / Shift+Tab / Alt+` 无条件放行给 Windows 原生切换器，
@@ -402,6 +412,135 @@ const ALTGR_PAIR_WINDOW_MS: u32 = 15;
 /// 物理修饰键位图陈旧位自愈宽限窗（毫秒）：
 /// 若某 Ctrl/Win/Shift 位在超过 60ms 后 GetAsyncKeyState 仍回报抬起，说明此前 KEYUP 在远控/UAC/安全桌面丢失，立即自愈清除！
 const PHYS_MOD_STALE_HEAL_MS: u32 = 60;
+/// 活跃 Alt+Tab 会话期间物理 Alt 丢失 KEYUP 的强制自愈宽限窗（毫秒）：
+/// 既保护 60~250ms 内外部 SendInput 假 Alt UP 脉冲不被误清，又在 UAC/安全桌面/锁屏吞掉 Alt UP 超过 250ms 时强制清零并收尾会话，
+/// 彻底杜绝全系统 Tab 键被永久吞噬！
+const PHYS_ALT_ACTIVE_SESSION_HEAL_MS: u32 = 250;
+
+/// 纯函数：将配置字符串 `sameAppHotkey`（如 `"Alt+\`"` / `"Ctrl+Alt+\`"` / `"Alt+F1"` / `""`）
+/// 解析为 Windows 虚拟键码与修饰键位图；空串或无修饰非功能键返回 `None`（即禁用同应用切窗）。
+fn parse_same_app_hotkey(raw: &str) -> Option<(u16, u32)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut mods: u32 = 0;
+    let mut key_vk: Option<u16> = None;
+
+    // 兼容末尾为 '+'（如 "Alt++"）
+    let mut parts: Vec<&str> = Vec::new();
+    let mut normalized = trimmed;
+    let trailing_plus = normalized.ends_with("++");
+    if trailing_plus {
+        normalized = &normalized[..normalized.len() - 2];
+    }
+    for tok in normalized.split('+') {
+        let t = tok.trim();
+        if !t.is_empty() {
+            parts.push(t);
+        }
+    }
+    if trailing_plus {
+        parts.push("plus");
+    }
+
+    for tok in parts {
+        let low = tok.to_ascii_lowercase();
+        match low.as_str() {
+            "ctrl" | "control" => mods |= SAME_APP_MOD_CTRL,
+            "alt" | "menu" => mods |= SAME_APP_MOD_ALT,
+            "shift" => mods |= SAME_APP_MOD_SHIFT,
+            "win" | "lwin" | "rwin" | "super" | "meta" | "platform" => mods |= SAME_APP_MOD_WIN,
+            "`" | "~" | "grave" | "backquote" | "tilde" | "oem_3" | "oem3" => {
+                key_vk = Some(VK_OEM_3.0)
+            }
+            "tab" => key_vk = Some(VK_TAB.0),
+            "space" => key_vk = Some(VK_SPACE.0),
+            "esc" | "escape" => key_vk = Some(VK_ESCAPE.0),
+            "enter" | "return" => key_vk = Some(VK_RETURN.0),
+            "backspace" | "back" => key_vk = Some(VK_BACK.0),
+            "delete" | "del" => key_vk = Some(0x2E),
+            "insert" | "ins" => key_vk = Some(0x2D),
+            "home" => key_vk = Some(0x24),
+            "end" => key_vk = Some(0x23),
+            "pageup" | "pgup" => key_vk = Some(0x21),
+            "pagedown" | "pgdn" => key_vk = Some(0x22),
+            "up" => key_vk = Some(VK_UP.0),
+            "down" => key_vk = Some(VK_DOWN.0),
+            "left" => key_vk = Some(0x25),
+            "right" => key_vk = Some(0x27),
+            "-" | "minus" | "oem_minus" => key_vk = Some(0xBD),
+            "=" | "equal" | "plus" | "oem_plus" => key_vk = Some(0xBB),
+            "[" | "bracketleft" | "oem_4" => key_vk = Some(0xDB),
+            "]" | "bracketright" | "oem_6" => key_vk = Some(0xDD),
+            "\\" | "backslash" | "oem_5" => key_vk = Some(0xDC),
+            ";" | "semicolon" | "oem_1" => key_vk = Some(0xBA),
+            "'" | "quote" | "oem_7" => key_vk = Some(0xDE),
+            "," | "comma" | "oem_comma" => key_vk = Some(0xBC),
+            "." | "period" | "oem_period" => key_vk = Some(0xBE),
+            "/" | "slash" | "oem_2" => key_vk = Some(VK_OEM_2.0),
+            other => {
+                if let Some(num_str) = other.strip_prefix('f') {
+                    if let Ok(n) = num_str.parse::<u16>() {
+                        if (1..=24).contains(&n) {
+                            key_vk = Some(0x70 + (n - 1));
+                            continue;
+                        }
+                    }
+                }
+                let mut chars = other.chars();
+                if let (Some(ch), None) = (chars.next(), chars.next()) {
+                    if ch.is_ascii_alphabetic() {
+                        key_vk = Some(ch.to_ascii_uppercase() as u16);
+                    } else if ch.is_ascii_digit() {
+                        key_vk = Some(ch as u16);
+                    } else {
+                        return None;
+                    }
+                } else {
+                    return None;
+                }
+            }
+        }
+    }
+
+    let vk = key_vk?;
+    let is_fn_key = (0x70..=0x87).contains(&vk);
+    if mods == 0 && !is_fn_key {
+        return None;
+    }
+    Some((vk, mods))
+}
+
+/// 纯函数：判定当前按键与修饰状态是否命中动态配置的 `sameAppHotkey`，
+/// 命中返回 `Some(reverse)`（当配置未固定 Shift 时，额外按住 Shift 自动反向循环）。
+#[inline]
+fn matches_same_app_hotkey(
+    vk: u16,
+    mods: EffectiveMods,
+    target_vk: u16,
+    target_mods: u32,
+) -> Option<bool> {
+    if target_vk == 0 || vk != target_vk {
+        return None;
+    }
+    let req_alt = (target_mods & SAME_APP_MOD_ALT) != 0;
+    let req_ctrl = (target_mods & SAME_APP_MOD_CTRL) != 0;
+    let req_shift = (target_mods & SAME_APP_MOD_SHIFT) != 0;
+    let req_win = (target_mods & SAME_APP_MOD_WIN) != 0;
+    if mods.alt != req_alt || mods.ctrl != req_ctrl || mods.win != req_win {
+        return None;
+    }
+    if req_shift {
+        if mods.shift {
+            Some(false)
+        } else {
+            None
+        }
+    } else {
+        Some(mods.shift)
+    }
+}
 
 const WM_HOOK_THREAD_RECONCILE: u32 = WM_APP + 201;
 const WM_HOOK_THREAD_REINSTALL: u32 = WM_APP + 202;
@@ -506,10 +645,10 @@ fn update_phys_mods_state(
     (mods, last_lctrl_time, last_lctrl_scan)
 }
 
-/// 陈旧物理修饰键位自动自愈：若 Ctrl / Win / Shift（以及非 Alt+Tab 活跃期内的 LAlt / RAlt）位图仍置位但
-/// GetAsyncKeyState 回报抬起且已超过宽限窗，立即清零对应残留位：
-/// 1) 根治远控/UAC/安全桌面丢失单次 Ctrl/Win/Shift KEYUP 后永久放行原生 Alt+Tab；
-/// 2) 根治跨 UAC/AltGr 丢失单次 LAlt/RAlt KEYUP 后 (phys_mods & (LALT|RALT))==0 永久为假导致松手不自动切换！
+/// 陈旧物理修饰键位自动自愈：
+/// 1) 非 Alt+Tab 会话期间，若任意修饰键位超过 60ms 且 GetAsyncKeyState 回报抬起则立即清零；
+/// 2) 即使 `qs_alt_session_active == true`，若双侧物理 Alt (`VK_LMENU` & `VK_RMENU`) 均未按下且持续超过 250ms
+///    （如 UAC/安全桌面/锁屏吞掉了 Alt UP），强制自愈清零 `PHYS_MOD_LALT | PHYS_MOD_RALT`，彻底杜绝全系统 Tab 键被永久吞噬！
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn heal_stale_phys_mods(
@@ -529,7 +668,6 @@ fn heal_stale_phys_mods(
     async_win: bool,
     qs_alt_session_active: bool,
 ) -> u32 {
-    // 非 Alt+Tab 会话期间自愈陈旧 LAlt/RAlt 位；活跃会话期间保护正在按住的 Alt 不受外部 SendInput 假 Alt UP 干扰
     if !qs_alt_session_active {
         if (mods & PHYS_MOD_LALT) != 0
             && !async_lalt
@@ -542,6 +680,15 @@ fn heal_stale_phys_mods(
             && now_ms.wrapping_sub(last_ralt_ms) > PHYS_MOD_STALE_HEAL_MS
         {
             mods &= !(PHYS_MOD_RALT | PHYS_MOD_ALTGR_LCTRL);
+        }
+    } else if (mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) != 0 && !async_lalt && !async_ralt {
+        // 活跃会话期超过 250ms 仍确认双侧物理 Alt 均抬起 -> UAC/安全桌面/锁屏吞掉 Alt UP，强制自愈清零
+        let lalt_stale = (mods & PHYS_MOD_LALT) == 0
+            || now_ms.wrapping_sub(last_lalt_ms) > PHYS_ALT_ACTIVE_SESSION_HEAL_MS;
+        let ralt_stale = (mods & PHYS_MOD_RALT) == 0
+            || now_ms.wrapping_sub(last_ralt_ms) > PHYS_ALT_ACTIVE_SESSION_HEAL_MS;
+        if lalt_stale && ralt_stale {
+            mods &= !(PHYS_MOD_LALT | PHYS_MOD_RALT | PHYS_MOD_ALTGR_LCTRL);
         }
     }
     if (mods & PHYS_MOD_LCTRL) != 0
@@ -571,8 +718,43 @@ fn heal_stale_phys_mods(
     mods
 }
 
-/// 融合 WM_SYSKEYDOWN、LLKHF_ALTDOWN、原子物理修饰键位图与 GetAsyncKeyState 求解有效修饰键状态
-/// 1) 彻底消除快按 Alt+Tab 时 GetAsyncKeyState 微秒级滞后竞态；
+/// 纯函数：判定活跃的 `qs_alt_session_active` 是否因双侧物理 Alt 持续抬起超 250ms 而必须强制收尾会话
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn should_force_end_stale_qs_alt_session(
+    qs_alt_session_active: bool,
+    phys_mods_before_heal: u32,
+    phys_mods_after_heal: u32,
+    async_lalt: bool,
+    async_ralt: bool,
+    now_ms: u32,
+    last_lalt_ms: u32,
+    last_ralt_ms: u32,
+    session_start_ms: u32,
+) -> bool {
+    if !qs_alt_session_active || async_lalt || async_ralt {
+        return false;
+    }
+    let alt_mask = PHYS_MOD_LALT | PHYS_MOD_RALT;
+    // 情况 1：本轮 heal_stale_phys_mods 刚刚强制清零了滞留的 Alt 位
+    if (phys_mods_before_heal & alt_mask) != 0 && (phys_mods_after_heal & alt_mask) == 0 {
+        return true;
+    }
+    // 情况 2：物理位图已无 Alt 位，但会话标志滞留超过 250ms 未收尾
+    if (phys_mods_after_heal & alt_mask) == 0 {
+        let lalt_expired = last_lalt_ms == 0
+            || now_ms.wrapping_sub(last_lalt_ms) > PHYS_ALT_ACTIVE_SESSION_HEAL_MS;
+        let ralt_expired = last_ralt_ms == 0
+            || now_ms.wrapping_sub(last_ralt_ms) > PHYS_ALT_ACTIVE_SESSION_HEAL_MS;
+        let session_expired = session_start_ms == 0
+            || now_ms.wrapping_sub(session_start_ms) > PHYS_ALT_ACTIVE_SESSION_HEAL_MS;
+        return lalt_expired && ralt_expired && session_expired;
+    }
+    false
+}
+
+/// 融合 LLKHF_ALTDOWN、原子物理修饰键位图与 GetAsyncKeyState 求解有效修饰键状态
+/// 1) 严格检查 `(kb_flags & LLKHF_ALTDOWN) != 0` 而非盲目信任 WM_SYSKEYDOWN/WM_SYSKEYUP，防止按 F10 误置 alt=true；
 /// 2) 抵御外部注入 Alt UP（phys_mods 忽略 LLKHF_INJECTED，持续锁住物理 Alt 按住态）；
 /// 3) 当右 Alt(AltGr) 伴生假 LCtrl 生效时绝不误判为 Ctrl+Alt，避免漏出原生 Alt+Tab。
 #[inline]
@@ -580,7 +762,7 @@ fn heal_stale_phys_mods(
 fn resolve_effective_mods(
     phys_mods: u32,
     kb_flags: u32,
-    msg: u32,
+    _msg: u32,
     async_alt: bool,
     async_lctrl: bool,
     async_rctrl: bool,
@@ -590,8 +772,6 @@ fn resolve_effective_mods(
     let altgr_fake_lctrl =
         (phys_mods & PHYS_MOD_RALT) != 0 && (phys_mods & PHYS_MOD_ALTGR_LCTRL) != 0;
     let alt = (kb_flags & LLKHF_ALTDOWN.0) != 0
-        || msg == WM_SYSKEYDOWN
-        || msg == WM_SYSKEYUP
         || (phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) != 0
         || async_alt;
     let real_lctrl = (phys_mods & PHYS_MOD_LCTRL) != 0 && !altgr_fake_lctrl;
@@ -623,13 +803,15 @@ enum HookQsDecision {
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn decide_quick_switch_hook_action(
+fn decide_quick_switch_hook_action_with_hotkey(
     vk: u16,
     is_down: bool,
     is_up: bool,
     mods: EffectiveMods,
     qs_enabled: bool,
     same_app_enabled: bool,
+    same_app_vk: u16,
+    same_app_mods: u32,
     jis_ime_grave_conflict: bool,
     qs_open: bool,
     qs_alt_session_active: bool,
@@ -667,19 +849,20 @@ fn decide_quick_switch_hook_action(
         };
     }
 
-    // 3. 轨道 B：独立同应用切窗 Alt+` / Alt+Shift+`
-    //    自动避让日语 IME / JIS 键盘 `Alt+半角/全角`（VK_OEM_3 / 0xC0 @ scan 0x29），防止劫持日语输入法切换。
-    if same_app_enabled
-        && vk == VK_OEM_3.0
-        && mods.alt
-        && !mods.ctrl
-        && !mods.win
-        && !jis_ime_grave_conflict
-    {
-        return HookQsDecision::AltTabStep {
-            reverse: mods.shift,
-            same_app: true,
-        };
+    // 3. 轨道 B：独立同应用切窗（动态绑定 config.quick_switch.same_app_hotkey，空串即 same_app_vk == 0 自动禁用）
+    //    仅当配置为默认 Alt+` (VK_OEM_3) 时避让日语 IME / JIS `Alt+半角/全角`，自定义热键绝不误伤。
+    if same_app_enabled && same_app_vk != 0 {
+        let block_jis = jis_ime_grave_conflict
+            && same_app_vk == VK_OEM_3.0
+            && same_app_mods == SAME_APP_MOD_ALT;
+        if !block_jis {
+            if let Some(reverse) = matches_same_app_hotkey(vk, mods, same_app_vk, same_app_mods) {
+                return HookQsDecision::AltTabStep {
+                    reverse,
+                    same_app: true,
+                };
+            }
+        }
     }
 
     // 4. QuickSwitch 已打开态直通键盘流（1-9 秒切、Alt+方向/回车/Esc/退格/空格/斜杠/A-Z 无缝入搜）
@@ -708,6 +891,37 @@ fn decide_quick_switch_hook_action(
     }
 
     HookQsDecision::PassThrough
+}
+
+#[cfg(test)]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn decide_quick_switch_hook_action(
+    vk: u16,
+    is_down: bool,
+    is_up: bool,
+    mods: EffectiveMods,
+    qs_enabled: bool,
+    same_app_enabled: bool,
+    jis_ime_grave_conflict: bool,
+    qs_open: bool,
+    qs_alt_session_active: bool,
+    has_query: bool,
+) -> HookQsDecision {
+    decide_quick_switch_hook_action_with_hotkey(
+        vk,
+        is_down,
+        is_up,
+        mods,
+        qs_enabled,
+        same_app_enabled,
+        VK_OEM_3.0,
+        SAME_APP_MOD_ALT,
+        jis_ime_grave_conflict,
+        qs_open,
+        qs_alt_session_active,
+        has_query,
+    )
 }
 
 /// 纯函数：裁决 Alt 抬起事件是否应当通知 QuickSwitch 提交切换，并返回更新后的物理修饰键位图。
@@ -852,7 +1066,7 @@ fn should_reset_native_alt_tab_session_on_alt_up(
 ///    并降级放行，彻底杜绝任何场景下 Tools3000 速切器与 Windows 原生切换器重叠。
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn evaluate_quick_switch_hook_step(
+fn evaluate_quick_switch_hook_step_with_hotkey(
     vk: u16,
     is_down: bool,
     is_up: bool,
@@ -860,6 +1074,8 @@ fn evaluate_quick_switch_hook_step(
     muted_now: bool,
     qs_enabled: bool,
     same_app_enabled: bool,
+    same_app_vk: u16,
+    same_app_mods: u32,
     jis_ime_grave_conflict: bool,
     qs_open: bool,
     qs_alt_session_active: bool,
@@ -889,7 +1105,7 @@ fn evaluate_quick_switch_hook_step(
 
     // 第一道硬锁：本次 Alt 会话已移交 Windows 原生切换器 -> 无条件透传全部后续切换键
     if native_session.active && !active_qs {
-        let is_switcher_key = vk == VK_TAB.0 || vk == VK_OEM_3.0;
+        let is_switcher_key = vk == VK_TAB.0 || (same_app_vk != 0 && vk == same_app_vk);
         if is_down && is_switcher_key {
             native_session.last_active_time_ms = now_ms;
         }
@@ -900,13 +1116,15 @@ fn evaluate_quick_switch_hook_step(
         };
     }
 
-    let decision = decide_quick_switch_hook_action(
+    let decision = decide_quick_switch_hook_action_with_hotkey(
         vk,
         is_down,
         is_up,
         mods,
         qs_enabled,
         same_app_enabled,
+        same_app_vk,
+        same_app_mods,
         jis_ime_grave_conflict,
         qs_open,
         qs_alt_session_active,
@@ -916,7 +1134,7 @@ fn evaluate_quick_switch_hook_step(
     if !active_qs {
         match decision {
             HookQsDecision::AltTabStep { .. } => {
-                // 第二道硬锁：仅在首次准备接管 Alt+Tab / Alt+` 启动 Quick Switch 的瞬间执行微秒级前台类名探测
+                // 第二道硬锁：仅在首次准备接管 Alt+Tab / 同应用热键启动 Quick Switch 的瞬间执行微秒级前台类名探测
                 if check_fg_native_switcher() {
                     native_session.active = true;
                     native_session.last_active_time_ms = now_ms;
@@ -928,8 +1146,8 @@ fn evaluate_quick_switch_hook_step(
                 }
             }
             HookQsDecision::PassThrough if is_alt_tab_trigger_down(vk, is_down, mods) => {
-                // 例如仅启用同应用 Alt+`、未启用替换 Alt+Tab：Alt+Tab 放行给系统后同步锁定本次原生会话，
-                // 防止用户在原生切换器打开期间误触 Alt+` 叠出 Tools3000 窗口
+                // 例如仅启用同应用切窗、未启用替换 Alt+Tab：Alt+Tab 放行给系统后同步锁定本次原生会话，
+                // 防止用户在原生切换器打开期间误触同应用切窗叠出 Tools3000 窗口
                 native_session.active = true;
                 native_session.last_active_time_ms = now_ms;
                 return HookDispatchOutcome {
@@ -949,6 +1167,45 @@ fn evaluate_quick_switch_hook_step(
     }
 }
 
+#[cfg(test)]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn evaluate_quick_switch_hook_step(
+    vk: u16,
+    is_down: bool,
+    is_up: bool,
+    mods: EffectiveMods,
+    muted_now: bool,
+    qs_enabled: bool,
+    same_app_enabled: bool,
+    jis_ime_grave_conflict: bool,
+    qs_open: bool,
+    qs_alt_session_active: bool,
+    has_query: bool,
+    native_session: NativeAltTabSessionState,
+    now_ms: u32,
+    check_fg_native_switcher: impl FnOnce() -> bool,
+) -> HookDispatchOutcome {
+    evaluate_quick_switch_hook_step_with_hotkey(
+        vk,
+        is_down,
+        is_up,
+        mods,
+        muted_now,
+        qs_enabled,
+        same_app_enabled,
+        VK_OEM_3.0,
+        SAME_APP_MOD_ALT,
+        jis_ime_grave_conflict,
+        qs_open,
+        qs_alt_session_active,
+        has_query,
+        native_session,
+        now_ms,
+        check_fg_native_switcher,
+    )
+}
+
 #[inline]
 fn reset_native_alt_tab_session() {
     HOOK_NATIVE_ALT_TAB_SESSION.store(false, Ordering::Release);
@@ -966,11 +1223,12 @@ fn clear_hook_phys_mods() {
     HOOK_LAST_WIN_DOWN_TIME.store(0, Ordering::Release);
     HOOK_LAST_SHIFT_DOWN_TIME.store(0, Ordering::Release);
     HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+    HOOK_QS_ALT_SESSION_START_TIME.store(0, Ordering::Release);
     reset_native_alt_tab_session();
     HOOK_ALT_MENU_MASK_ARMED.store(false, Ordering::Release);
     HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(false, Ordering::Release);
     HOOK_SWALLOW_TAB_UP.store(false, Ordering::Release);
-    HOOK_SWALLOW_GRAVE_UP.store(false, Ordering::Release);
+    HOOK_SWALLOW_SAME_APP_UP_VK.store(0, Ordering::Release);
     HOOK_SWALLOW_QS_UP_VK.store(0, Ordering::Release);
 }
 
@@ -1087,13 +1345,24 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let async_shift = async_key_down(VK_SHIFT.0);
             let async_win = async_key_down(VK_LWIN.0) || async_key_down(VK_RWIN.0);
 
-            // 陈旧修饰键位图 60ms 自动自愈，杜绝远控/UAC 丢单次 KEYUP 后永远放行原生 Alt+Tab 或松开 Alt 永不提交
-            let qs_alt_session_now = HOOK_QS_ALT_SESSION_ACTIVE.load(Ordering::Acquire);
+            // 物理 Alt 确认处于按下态时刷新最近存活时间戳，确保长按 Alt 超过 250ms 时仍免疫瞬态假 Alt UP 脉冲
+            if async_lalt {
+                HOOK_LAST_LALT_DOWN_TIME.store(kb.time, Ordering::Release);
+            }
+            if async_ralt {
+                HOOK_LAST_RALT_DOWN_TIME.store(kb.time, Ordering::Release);
+            }
+
+            // 陈旧修饰键位图自动自愈（常规 60ms；活跃 Alt+Tab 会话双侧物理 Alt 均抬起超 250ms 强制自愈并收尾会话）
+            let mut qs_alt_session_now = HOOK_QS_ALT_SESSION_ACTIVE.load(Ordering::Acquire);
+            let last_lalt_time = HOOK_LAST_LALT_DOWN_TIME.load(Ordering::Acquire);
+            let last_ralt_time = HOOK_LAST_RALT_DOWN_TIME.load(Ordering::Acquire);
+            let phys_mods_before_heal = phys_mods;
             phys_mods = heal_stale_phys_mods(
                 phys_mods,
                 kb.time,
-                HOOK_LAST_LALT_DOWN_TIME.load(Ordering::Acquire),
-                HOOK_LAST_RALT_DOWN_TIME.load(Ordering::Acquire),
+                last_lalt_time,
+                last_ralt_time,
                 next_lctrl_time,
                 HOOK_LAST_RCTRL_DOWN_TIME.load(Ordering::Acquire),
                 HOOK_LAST_WIN_DOWN_TIME.load(Ordering::Acquire),
@@ -1109,6 +1378,32 @@ unsafe extern "system" fn low_level_keyboard_proc(
             HOOK_PHYS_MODS.store(phys_mods, Ordering::Release);
             HOOK_LAST_LCTRL_DOWN_TIME.store(next_lctrl_time, Ordering::Release);
             HOOK_LAST_LCTRL_SCAN.store(next_lctrl_scan, Ordering::Release);
+
+            if should_force_end_stale_qs_alt_session(
+                qs_alt_session_now,
+                phys_mods_before_heal,
+                phys_mods,
+                async_lalt,
+                async_ralt,
+                kb.time,
+                last_lalt_time,
+                last_ralt_time,
+                HOOK_QS_ALT_SESSION_START_TIME.load(Ordering::Acquire),
+            ) {
+                HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                HOOK_QS_ALT_SESSION_START_TIME.store(0, Ordering::Release);
+                HOOK_ALT_MENU_MASK_ARMED.store(false, Ordering::Release);
+                HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(false, Ordering::Release);
+                HOOK_SWALLOW_TAB_UP.store(false, Ordering::Release);
+                HOOK_SWALLOW_SAME_APP_UP_VK.store(0, Ordering::Release);
+                qs_alt_session_now = false;
+                let _ = PostMessageW(
+                    ctrl_hwnd,
+                    WM_WK_INTERNAL_ALT_RELEASED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
 
             let muted_now = HOOK_MUTED.load(Ordering::Acquire);
             let qs_open_now = QUICK_SWITCH_IS_OPEN.load(Ordering::Acquire);
@@ -1132,7 +1427,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 kb.time,
             );
 
-            // 配对按键抬起吞噬（防止系统或后台软件收到孤立 Tab / ` / 1-9 / 字母抬起事件）
+            // 配对按键抬起吞噬（防止系统或后台软件收到孤立 Tab / 同应用热键 / 1-9 / 字母抬起事件）
             if is_up {
                 if vk == VK_TAB.0 && HOOK_SWALLOW_TAB_UP.swap(false, Ordering::AcqRel) {
                     record_hook_diag(
@@ -1142,7 +1437,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     );
                     return LRESULT(1);
                 }
-                if vk == VK_OEM_3.0 && HOOK_SWALLOW_GRAVE_UP.swap(false, Ordering::AcqRel) {
+                let swallow_same_app_vk = HOOK_SWALLOW_SAME_APP_UP_VK.load(Ordering::Acquire);
+                if swallow_same_app_vk != 0 && swallow_same_app_vk == vk as u32 {
+                    HOOK_SWALLOW_SAME_APP_UP_VK.store(0, Ordering::Release);
                     record_hook_diag(
                         vk, msg, kb.flags.0, phys_mods, async_lalt, async_ralt, async_lctrl,
                         async_rctrl, async_shift, async_win, muted_now, qs_open_now,
@@ -1170,12 +1467,16 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let qs_open = qs_open_now;
             let qs_alt_session = qs_alt_session_now;
             let same_app_enabled_now = HOOK_SAME_APP_SWITCH_ENABLED.load(Ordering::Acquire);
-            // 仅在非静音、非原生切换器会话且真正命中 Alt+VK_OEM_3(0xC0) 低频分支时查询前台线程键盘布局，零额外热路径开销：
+            let same_app_vk_now = HOOK_SAME_APP_VK.load(Ordering::Acquire) as u16;
+            let same_app_mods_now = HOOK_SAME_APP_MODS.load(Ordering::Acquire);
+            // 仅在非静音、非原生切换器会话且动态同应用热键配置为默认 Alt+` 并真正命中时查询前台线程键盘布局，零额外热路径开销：
             // 避免在 JIS 键盘 / 101+日语 IME 下劫持系统 `Alt+半角/全角` 输入法切换热键。
             let jis_ime_grave_conflict = if !muted_now
                 && !native_session_before.active
                 && is_down
                 && same_app_enabled_now
+                && same_app_vk_now == VK_OEM_3.0
+                && same_app_mods_now == SAME_APP_MOD_ALT
                 && vk == VK_OEM_3.0
                 && mods.alt
                 && !mods.ctrl
@@ -1197,7 +1498,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 false
             };
 
-            let step = evaluate_quick_switch_hook_step(
+            let step = evaluate_quick_switch_hook_step_with_hotkey(
                 vk,
                 is_down,
                 is_up,
@@ -1205,6 +1506,8 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 muted_now,
                 qs_enabled_now,
                 same_app_enabled_now,
+                same_app_vk_now,
+                same_app_mods_now,
                 jis_ime_grave_conflict,
                 qs_open,
                 qs_alt_session,
@@ -1247,23 +1550,27 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     return LRESULT(1);
                 }
                 HookQsDecision::AltTabStep { reverse, same_app } => {
-                    HOOK_QS_ALT_SESSION_ACTIVE.store(true, Ordering::Release);
-                    // 0 延迟原子通知宿主：本次 Alt 已参与组合键，立即熔断 Double+Alt 并保护 QuickSwitch 活跃期
-                    crate::core::input_coherence::notify_alt_combo_consumed();
-                    crate::core::input_coherence::set_quick_switch_flags(true, false);
-                    // Issue #86: 首次吞噬 Tab/` 时由钩子线程同步零延迟发射 0xE8 菜单/WinUI 3 KeyTips 抑制掩码，
-                    // 同时覆盖物理键盘与第三方鼠标侧键/宏/改键器发起的 Alt+Tab，从物理时序上保证 0xE8 严格早于任何 Alt UP！
-                    if mods.alt && !HOOK_ALT_MENU_MASK_ARMED.swap(true, Ordering::AcqRel) {
-                        try_send_alt_menu_suppress_mask_for_current_fg();
+                    // 仅当本次步进含 Alt 修饰键时激活 Alt 松手提交会话，防止非 Alt 自定义 sameAppHotkey（如 Ctrl+F1）挂起等待 Alt UP
+                    if mods.alt {
+                        HOOK_QS_ALT_SESSION_ACTIVE.store(true, Ordering::Release);
+                        HOOK_QS_ALT_SESSION_START_TIME.store(kb.time, Ordering::Release);
+                        // 0 延迟原子通知宿主：本次 Alt 已参与组合键，立即熔断 Double+Alt 并保护 QuickSwitch 活跃期
+                        crate::core::input_coherence::notify_alt_combo_consumed();
+                        crate::core::input_coherence::set_quick_switch_flags(true, false);
+                        // Issue #86: 首次吞噬 Tab/` 时由钩子线程同步零延迟发射 0xE8 菜单/WinUI 3 KeyTips 抑制掩码，
+                        // 同时覆盖物理键盘与第三方鼠标侧键/宏/改键器发起的 Alt+Tab，从物理时序上保证 0xE8 严格早于任何 Alt UP！
+                        if !HOOK_ALT_MENU_MASK_ARMED.swap(true, Ordering::AcqRel) {
+                            try_send_alt_menu_suppress_mask_for_current_fg();
+                        }
                     }
                     if same_app {
-                        HOOK_SWALLOW_GRAVE_UP.store(true, Ordering::Release);
+                        HOOK_SWALLOW_SAME_APP_UP_VK.store(vk as u32, Ordering::Release);
                     } else {
                         HOOK_SWALLOW_TAB_UP.store(true, Ordering::Release);
                     }
                     record_hook_diag(
                         vk, msg, kb.flags.0, phys_mods, async_lalt, async_ralt, async_lctrl,
-                        async_rctrl, async_shift, async_win, muted_now, qs_open, true,
+                        async_rctrl, async_shift, async_win, muted_now, qs_open, mods.alt,
                         qs_enabled_now, 2, kb.time,
                     );
                     let _ = PostMessageW(
@@ -1355,6 +1662,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
             }
             if trigger_alt_release {
                 HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                HOOK_QS_ALT_SESSION_START_TIME.store(0, Ordering::Release);
                 record_hook_diag(
                     vk, msg, kb.flags.0, phys_mods, async_lalt, async_ralt, async_lctrl,
                     async_rctrl, async_shift, async_win, muted_now, qs_open_for_up, false,
@@ -1921,9 +2229,14 @@ impl ManagedRuntime {
         let f = self.config.features.clone();
 
         let qs_global = f.quick_switch && self.config.quick_switch.replace_alt_tab;
-        let qs_same_app = f.quick_switch && self.config.quick_switch.same_app_enabled;
+        let (same_app_vk, same_app_mods) =
+            parse_same_app_hotkey(&self.config.quick_switch.same_app_hotkey).unwrap_or((0, 0));
+        let qs_same_app =
+            f.quick_switch && self.config.quick_switch.same_app_enabled && same_app_vk != 0;
         HOOK_QUICK_SWITCH_ENABLED.store(qs_global, Ordering::Release);
         HOOK_SAME_APP_SWITCH_ENABLED.store(qs_same_app, Ordering::Release);
+        HOOK_SAME_APP_VK.store(same_app_vk as u32, Ordering::Release);
+        HOOK_SAME_APP_MODS.store(same_app_mods, Ordering::Release);
         HOOK_ALT_DRAG_ENABLED.store(f.alt_drag, Ordering::Release);
         HOOK_ALT_DRAG_REQUIRE_CTRL.store(self.config.alt_drag.require_ctrl, Ordering::Release);
         HOOK_OPACITY_WHEEL_ENABLED.store(
@@ -5633,5 +5946,131 @@ mod tests {
         );
         let diag = format_recent_hook_diag(4);
         assert!(diag.contains("-> NAT_TAB"), "unexpected diag: {diag}");
+    }
+
+    #[test]
+    fn dynamic_same_app_hotkey_parsing_and_matching_respects_config_and_disable() {
+        // 默认 Alt+`
+        assert_eq!(parse_same_app_hotkey("Alt+`"), Some((VK_OEM_3.0, SAME_APP_MOD_ALT)));
+        // 自定义 Ctrl+Alt+`
+        assert_eq!(
+            parse_same_app_hotkey("Ctrl+Alt+`"),
+            Some((VK_OEM_3.0, SAME_APP_MOD_CTRL | SAME_APP_MOD_ALT))
+        );
+        // 自定义 Alt+F1 与单功能键 F8
+        assert_eq!(parse_same_app_hotkey("Alt+F1"), Some((0x70, SAME_APP_MOD_ALT)));
+        assert_eq!(parse_same_app_hotkey("F8"), Some((0x77, 0)));
+        // 空串或无修饰普通字母视为禁用，绝不强抢 Alt+`
+        assert_eq!(parse_same_app_hotkey(""), None);
+        assert_eq!(parse_same_app_hotkey("   "), None);
+        assert_eq!(parse_same_app_hotkey("A"), None);
+
+        // 配置为 Ctrl+Alt+` 时：裸 Alt+` 必须完全放行，Ctrl+Alt+` 正向触发，Ctrl+Alt+Shift+` 反向触发
+        let (vk, mods_mask) = parse_same_app_hotkey("Ctrl+Alt+`").unwrap();
+        let alt_only = EffectiveMods { alt: true, ctrl: false, shift: false, win: false };
+        let ctrl_alt = EffectiveMods { alt: true, ctrl: true, shift: false, win: false };
+        let ctrl_alt_shift = EffectiveMods { alt: true, ctrl: true, shift: true, win: false };
+
+        assert_eq!(
+            decide_quick_switch_hook_action_with_hotkey(
+                VK_OEM_3.0, true, false, alt_only, true, true, vk, mods_mask, false, false, false, false
+            ),
+            HookQsDecision::PassThrough
+        );
+        assert_eq!(
+            decide_quick_switch_hook_action_with_hotkey(
+                VK_OEM_3.0, true, false, ctrl_alt, true, true, vk, mods_mask, true, false, false, false
+            ),
+            HookQsDecision::AltTabStep { reverse: false, same_app: true }
+        );
+        assert_eq!(
+            decide_quick_switch_hook_action_with_hotkey(
+                VK_OEM_3.0, true, false, ctrl_alt_shift, true, true, vk, mods_mask, false, false, false, false
+            ),
+            HookQsDecision::AltTabStep { reverse: true, same_app: true }
+        );
+
+        // 空串禁用（same_app_vk == 0）时，即使 same_app_enabled == true 也绝不拦截 Alt+`
+        assert_eq!(
+            decide_quick_switch_hook_action_with_hotkey(
+                VK_OEM_3.0, true, false, alt_only, true, true, 0, 0, false, false, false, false
+            ),
+            HookQsDecision::PassThrough
+        );
+    }
+
+    #[test]
+    fn active_qs_alt_session_heals_stale_phys_alt_after_250ms_and_f10_syskeydown_never_sets_alt() {
+        // 1. 活跃 Alt+Tab 会话期内，双侧物理 Alt 抬起 <= 250ms 仍受保护（免疫外部假 Alt UP 脉冲）
+        let within_250 = heal_stale_phys_mods(
+            PHYS_MOD_LALT,
+            3250,
+            3000,
+            0,
+            0,
+            0,
+            0,
+            0,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
+        assert_ne!(within_250 & PHYS_MOD_LALT, 0);
+        assert!(!should_force_end_stale_qs_alt_session(
+            true,
+            PHYS_MOD_LALT,
+            within_250,
+            false,
+            false,
+            3250,
+            3000,
+            0,
+            3000,
+        ));
+
+        // 2. 活跃 Alt+Tab 会话期内，双侧物理 Alt 均未按下且超过 250ms（如 UAC/锁屏吞掉 Alt UP）-> 强制自愈清零并收尾会话
+        let healed_251 = heal_stale_phys_mods(
+            PHYS_MOD_LALT | PHYS_MOD_RALT,
+            3251,
+            3000,
+            3000,
+            0,
+            0,
+            0,
+            0,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(healed_251 & (PHYS_MOD_LALT | PHYS_MOD_RALT), 0);
+        assert!(should_force_end_stale_qs_alt_session(
+            true,
+            PHYS_MOD_LALT | PHYS_MOD_RALT,
+            healed_251,
+            false,
+            false,
+            3251,
+            3000,
+            3000,
+            3000,
+        ));
+
+        // 3. F10 触发 WM_SYSKEYDOWN / WM_SYSKEYUP 时 LLKHF_ALTDOWN=0，严禁误判 alt=true
+        let eff_f10_down = resolve_effective_mods(0, 0, WM_SYSKEYDOWN, false, false, false, false, false);
+        assert!(!eff_f10_down.alt, "WM_SYSKEYDOWN without LLKHF_ALTDOWN (e.g. F10) must not set alt=true");
+        let eff_f10_up = resolve_effective_mods(0, 0, WM_SYSKEYUP, false, false, false, false, false);
+        assert!(!eff_f10_up.alt, "WM_SYSKEYUP without LLKHF_ALTDOWN must not set alt=true");
+
+        // 真正带 LLKHF_ALTDOWN 时正确置 alt=true
+        let eff_real_alt = resolve_effective_mods(0, LLKHF_ALTDOWN.0, WM_SYSKEYDOWN, false, false, false, false, false);
+        assert!(eff_real_alt.alt);
     }
 }

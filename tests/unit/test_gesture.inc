@@ -7364,3 +7364,169 @@ TEST(GestureTrailOverlayTest, DisplayTopologyReentrancyAndSleepZeroScreenGuard) 
     overlay.hide();
     overlay.shutdown();
 }
+
+TEST(HotCornerTest, CommandParamParsingPersistenceAndExecutionPassthrough) {
+    using namespace tools3000::gesture;
+
+    auto& engine = HotCornerEngine::instance();
+    const auto prevCfg = engine.getCornerConfig(HotCorner::TopRight);
+
+    // 1. HotCornerConfig 读写与 getCornerCommandParam 透传
+    engine.setCornerConfig(HotCorner::TopRight, HotCornerConfig{"39", "layout_grid_3col"});
+    EXPECT_EQ(engine.getCornerAction(HotCorner::TopRight), "39");
+    EXPECT_EQ(engine.getCornerCommandParam(HotCorner::TopRight), "layout_grid_3col");
+
+    // 2. 通过 BuiltinCommandDispatcher 验证 #39 分屏布局 / #40 切换工作区 / #55 执行指定动作流 完整透传 commandParam
+    auto& disp = BuiltinCommandDispatcher::instance();
+    std::string receivedLayoutParam;
+    std::string receivedWorkspaceParam;
+    std::string receivedWorkflowParam;
+    disp.registerParamHandler(BuiltinCommand::WindowKitApplyLayout, [&](const std::string& p) {
+        receivedLayoutParam = p;
+    });
+    disp.registerParamHandler(BuiltinCommand::WindowKitLaunchWorkspace, [&](const std::string& p) {
+        receivedWorkspaceParam = p;
+    });
+    disp.registerParamHandler(BuiltinCommand::ExecuteWorkflow, [&](const std::string& p) {
+        receivedWorkflowParam = p;
+    });
+
+    EXPECT_TRUE(HotCornerEngine::executeActionString("39", nullptr, true, "layout_grid_3col"));
+    EXPECT_EQ(receivedLayoutParam, "layout_grid_3col");
+
+    EXPECT_TRUE(HotCornerEngine::executeActionString("40", nullptr, true, "ws_dev_studio"));
+    EXPECT_EQ(receivedWorkspaceParam, "ws_dev_studio");
+
+    EXPECT_TRUE(HotCornerEngine::executeActionString("55", nullptr, true, "preset.clean_copy"));
+    EXPECT_EQ(receivedWorkflowParam, "preset.clean_copy");
+
+    // 3. 兼容 "<index>:<param>" 内联字符串格式
+    receivedLayoutParam.clear();
+    EXPECT_TRUE(HotCornerEngine::executeActionString("39:layout_split_2", nullptr, true));
+    EXPECT_EQ(receivedLayoutParam, "layout_split_2");
+
+    // 清理恢复
+    disp.unregisterHandler(BuiltinCommand::WindowKitApplyLayout);
+    disp.unregisterHandler(BuiltinCommand::WindowKitLaunchWorkspace);
+    disp.unregisterHandler(BuiltinCommand::ExecuteWorkflow);
+    engine.setCornerConfig(HotCorner::TopRight, prevCfg);
+}
+
+TEST(GestureEngineTest, PlainNonEdgeMiddleClickMatchesWhenBoundAndPassesThroughWhenUnbound) {
+    using namespace tools3000::gesture;
+    using namespace tools3000::core;
+
+    auto& engine = GestureEngine::instance();
+    auto& dispatcher = MainThreadDispatcher::instance();
+    auto& cmdDisp = BuiltinCommandDispatcher::instance();
+
+    const std::string prevTrigger = engine.triggerButton();
+    const bool prevPaused = engine.isPaused();
+    const bool prevTrail = engine.trailVisible();
+    const bool prevHint = engine.showActionHint();
+    const bool prevBypass = engine.autoBypassFullscreen();
+    const int prevMinSeg = engine.minSegmentDistance();
+
+    engine.cancelActiveGesture();
+    engine.setPaused(false);
+    engine.setTrailVisible(false);
+    engine.setShowActionHint(false);
+    engine.setAutoBypassFullscreen(false);
+    engine.setMinSegmentDistance(24);
+    engine.setDpiScaleForTesting(1.0);
+    engine.setSuppressReinjectForTesting(true);
+    engine.setTriggerButton("right");
+
+    std::atomic<int> plainClickHits{0};
+    std::atomic<int> ctrlClickHits{0};
+    cmdDisp.registerHandler(BuiltinCommand::MediaPlayPause, [&]() { plainClickHits.fetch_add(1); });
+    cmdDisp.registerHandler(BuiltinCommand::TaskView, [&]() { ctrlClickHits.fetch_add(1); });
+
+    GestureProfile prof("default");
+    prof.setTriggerState("right", TriggerModeState::Enabled);
+    prof.setTriggerState("middle", TriggerModeState::Enabled);
+    engine.setProfile("default", prof);
+    engine.syncTriggerMask();
+
+    auto performCenterMiddleClick = [&](uint8_t mods = 0) -> bool {
+        const auto t0 = std::chrono::steady_clock::now();
+        MouseEvent down{};
+        down.type = MouseEventType::MiddleDown;
+        down.position = {500, 400};
+        down.edgeZone = ScreenEdgeZone::None;
+        down.modifiers = mods;
+        down.timestamp = t0;
+        const bool downConsumed = engine.handleMouseEventForTesting(down);
+        if (!downConsumed) {
+            return false;
+        }
+        MouseEvent up = down;
+        up.type = MouseEventType::MiddleUp;
+        up.timestamp = t0 + std::chrono::milliseconds(40);
+        EXPECT_TRUE(engine.handleMouseEventForTesting(up));
+        dispatcher.drain();
+        EXPECT_EQ(engine.state(), GestureState::Idle);
+        return true;
+    };
+
+    // 1. 未绑定 Middle+Click 时：非边缘中键单击不触发任何动作（透传原生中键点击）
+    EXPECT_TRUE(performCenterMiddleClick(0));
+    EXPECT_EQ(plainClickHits.load(), 0);
+    EXPECT_EQ(ctrlClickHits.load(), 0);
+
+    // 2. 绑定 Middle+Click 与 Ctrl+Middle+Click 后精准匹配且互不串台
+    {
+        GestureMapping mPlain{};
+        mPlain.gestureCode = "Middle+Click";
+        mPlain.action.type = ActionType::BuiltinCommand;
+        mPlain.action.builtinCmd = BuiltinCommand::MediaPlayPause;
+        mPlain.action.name = "Plain Middle Click";
+        mPlain.enabled = true;
+        mPlain.silentToast = true;
+        prof.addMapping(mPlain);
+
+        GestureMapping mCtrl{};
+        mCtrl.gestureCode = "Ctrl+Middle+Click";
+        mCtrl.action.type = ActionType::BuiltinCommand;
+        mCtrl.action.builtinCmd = BuiltinCommand::TaskView;
+        mCtrl.action.name = "Ctrl Middle Click";
+        mCtrl.enabled = true;
+        mCtrl.silentToast = true;
+        prof.addMapping(mCtrl);
+    }
+    engine.setProfile("default", prof);
+    engine.syncTriggerMask();
+
+    EXPECT_TRUE(performCenterMiddleClick(0));
+    EXPECT_EQ(plainClickHits.load(), 1);
+    EXPECT_EQ(ctrlClickHits.load(), 0);
+
+    EXPECT_TRUE(performCenterMiddleClick(MOUSE_MOD_CTRL));
+    EXPECT_EQ(plainClickHits.load(), 1);
+    EXPECT_EQ(ctrlClickHits.load(), 1);
+
+    // 3. 绑定 ActionType::None 时在非边缘区透传不触发原动作
+    {
+        GestureMapping mNone{};
+        mNone.gestureCode = "Middle+Click";
+        mNone.action.type = ActionType::None;
+        mNone.enabled = true;
+        prof.addMapping(mNone);
+    }
+    engine.setProfile("default", prof);
+    EXPECT_TRUE(performCenterMiddleClick(0));
+    EXPECT_EQ(plainClickHits.load(), 1);
+
+    // 清理恢复
+    cmdDisp.unregisterHandler(BuiltinCommand::MediaPlayPause);
+    cmdDisp.unregisterHandler(BuiltinCommand::TaskView);
+    engine.cancelActiveGesture();
+    engine.setSuppressReinjectForTesting(false);
+    engine.setDpiScaleForTesting(0.0);
+    engine.setMinSegmentDistance(prevMinSeg);
+    engine.setAutoBypassFullscreen(prevBypass);
+    engine.setTrailVisible(prevTrail);
+    engine.setShowActionHint(prevHint);
+    engine.setPaused(prevPaused);
+    engine.setTriggerButton(prevTrigger);
+}

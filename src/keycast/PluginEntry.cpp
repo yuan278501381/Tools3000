@@ -1,11 +1,13 @@
 ﻿#include "core/plugin/IPlugin.h"
 #include "core/Tools3000Version.h"
 #include "core/logger/Logger.h"
+#include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/i18n/UiI18n.h"
 #include "core/utils/WinUtils.h"
 #include "KeycastOverlay.h"
 #include <windows.h>
@@ -281,6 +283,46 @@ public:
             return {{"success", true}};
         });
 
+        // 注册「切换按键回显」真实全局热键（默认空键零冲突，用户一绑定即刻生效）
+        {
+            const std::string configuredKey =
+                tools3000::core::ConfigManager::instance().get<std::string>("/hotkeys/Toggle Keycast", "");
+            const tools3000::core::HotkeyDef keyDef = configuredKey.empty()
+                ? tools3000::core::HotkeyDef{}
+                : tools3000::core::HotkeyDef::fromString(configuredKey).value_or(tools3000::core::HotkeyDef{});
+            tools3000::core::HotkeyManager::instance().registerHotkey("Toggle Keycast", keyDef, []() {
+                if (g_pluginShuttingDown.load(std::memory_order_acquire)) {
+                    return;
+                }
+                auto toggleFn = []() {
+                    if (g_pluginShuttingDown.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    auto& overlay = KeycastOverlay::instance();
+                    auto s = overlay.getSettings();
+                    s.enabled = !s.enabled;
+                    tools3000::core::ConfigManager::instance().set<bool>("/keycast/enabled", s.enabled);
+                    tools3000::core::ConfigManager::instance().set<bool>("/general/keycastEnabled", s.enabled);
+                    tools3000::core::ConfigManager::instance().set<bool>("/plugins/keycast/enabled", s.enabled);
+                    overlay.updateSettings(s);
+                    tools3000::core::KeyboardHook::instance().syncConfigCache();
+                    tools3000::core::MessageBridge::instance().pushEvent("keycast:configChanged", {{"enabled", s.enabled}});
+                    tools3000::core::MessageBridge::instance().pushEvent("plugins:changed", {{"id", "keycast"}, {"enabled", s.enabled}});
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                        s.enabled
+                            ? tools3000::core::UiI18n::trW(L"按键回显已开启", L"Keycast enabled")
+                            : tools3000::core::UiI18n::trW(L"按键回显已关闭", L"Keycast disabled")
+                    });
+                };
+                auto& disp = tools3000::core::MainThreadDispatcher::instance();
+                if (disp.isInitialized()) {
+                    disp.post(std::move(toggleFn));
+                } else {
+                    toggleFn();
+                }
+            });
+        }
+
         return true;
     }
 
@@ -292,6 +334,7 @@ public:
             tools3000::core::EventBus::instance().unsubscribeAndWait(m_themeSubscription);
             m_themeSubscription = 0;
         }
+        tools3000::core::HotkeyManager::instance().unregisterHotkey("Toggle Keycast");
         tools3000::core::MessageBridge::instance().unregisterHandlersByPrefix("keycast.");
         tools3000::core::KeyboardHook::instance().setKeycastKeyInfoCallback(nullptr);
         tools3000::core::KeyboardHook::instance().setKeycastCallback(nullptr);

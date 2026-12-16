@@ -585,8 +585,13 @@ pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> O
     };
 
     let m = ev.keystroke.modifiers;
-    let is_fn_key = key_token.starts_with('F') && key_token.len() >= 2 && key_token[1..].chars().all(|c| c.is_ascii_digit());
-    if !allow_single_key && !m.control && !m.alt && !m.shift && !m.platform && !is_fn_key {
+    let is_fn_key = key_token
+        .strip_prefix('F')
+        .and_then(|s| s.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n));
+    // 非单键模式（全局热键）：必须包含 Ctrl/Alt/Win 主修饰键，或是 F1~F24 功能键；
+    // 严禁裸单键与纯 Shift+<字母/数字/空格/标点>（例如 Shift+A / Shift+1 / Shift+Space）劫持日常打字！
+    if !allow_single_key && !m.control && !m.alt && !m.platform && !is_fn_key {
         return None;
     }
 
@@ -605,6 +610,103 @@ pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> O
     }
     parts.push(&key_token);
     Some(parts.join("+"))
+}
+
+/// 全局热键安全分级（1:1 对齐 C++ 后端安全策略）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeySafetyTier {
+    /// 常规安全组合键，可直接绑定
+    Safe,
+    /// 高频系统/编辑器通用单 Ctrl 组合键（如 Ctrl+C / Ctrl+F / Ctrl+Tab），需弹窗二次确认
+    DangerousCommon,
+    /// 系统核心保留键（Win+L / Ctrl+Alt+Delete / Alt+Tab / Ctrl+Shift+Esc / Alt+F4），绝对禁止绑定
+    HardBlocked,
+}
+
+/// 判定给定全局快捷键组合的安全分级（与 C++ 后端 1:1 对齐）
+pub fn classify_global_hotkey_safety(combo: &str) -> HotkeySafetyTier {
+    let trimmed = combo.trim();
+    if trimmed.is_empty() {
+        return HotkeySafetyTier::Safe;
+    }
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut win = false;
+    let mut is_double = false;
+    let mut main_key = String::new();
+
+    for raw_tok in trimmed.split('+') {
+        let tok = raw_tok.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        match tok.to_ascii_lowercase().as_str() {
+            "double" => is_double = true,
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "menu" => alt = true,
+            "shift" => shift = true,
+            "win" | "super" | "meta" | "platform" => win = true,
+            "del" | "delete" => main_key = "DELETE".to_string(),
+            "esc" | "escape" => main_key = "ESC".to_string(),
+            "ret" | "return" | "enter" => main_key = "ENTER".to_string(),
+            "back" | "backspace" => main_key = "BACKSPACE".to_string(),
+            "tab" => main_key = "TAB".to_string(),
+            other => main_key = other.to_ascii_uppercase(),
+        }
+    }
+
+    if is_double || main_key.is_empty() {
+        return HotkeySafetyTier::Safe;
+    }
+
+    // 1. 绝对禁止的系统核心保留组合键（1:1 对齐 C++ HotkeyPolicy::classifyHotkeySafety）
+    let is_win_l = win && !ctrl && !alt && !shift && main_key == "L";
+    let is_ctrl_alt_del = ctrl && alt && !win && main_key == "DELETE";
+    let is_alt_tab = alt && !ctrl && !shift && !win && main_key == "TAB";
+    let is_ctrl_shift_esc = ctrl && shift && !alt && !win && main_key == "ESC";
+    let is_alt_f4 = alt && !ctrl && !shift && !win && main_key == "F4";
+    if is_win_l || is_ctrl_alt_del || is_alt_tab || is_ctrl_shift_esc || is_alt_f4 {
+        return HotkeySafetyTier::HardBlocked;
+    }
+
+    // 2. 单 Ctrl + 高频编辑键（设为全局热键将全局劫持复制/粘贴/查找/保存/撤销等基础操作）
+    if ctrl && !alt && !shift && !win {
+        let dangerous_key = matches!(
+            main_key.as_str(),
+            "A" | "C" | "F" | "N" | "P" | "R" | "S" | "T" | "V" | "W" | "X" | "Y" | "Z"
+                | "TAB" | "ENTER" | "BACKSPACE"
+        );
+        if dangerous_key {
+            return HotkeySafetyTier::DangerousCommon;
+        }
+    }
+
+    // 3. 无修饰或仅 Shift 修饰的字母/数字/空格（与 C++ classifyHotkeySafety 镜像一致）
+    if !ctrl && !alt && !win {
+        let is_plain_typing_key = main_key == "SPACE"
+            || (main_key.len() == 1
+                && main_key
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphanumeric()));
+        if is_plain_typing_key {
+            return HotkeySafetyTier::DangerousCommon;
+        }
+    }
+
+    HotkeySafetyTier::Safe
+}
+
+/// 仅动作发送器（手势/触发角/键盘映射目标输出）与透传白名单录制允许 `allowSystemCombos: true`；
+/// 所有全局触发热键录制一律强制 `false`，防止录键时按 Alt+Tab 切窗或按 Win 被底层直接劫持误绑。
+pub(super) fn inline_hotkey_allows_system_combos(target: &str) -> bool {
+    matches!(target, "gst-hotkey" | "hc-hotkey" | "rm-to" | "rm-pt")
+}
+
+/// 全局触发类内联热键（WindowKit 热键、远控急救热键等）须拦截系统硬保留键
+pub(super) fn inline_hotkey_blocks_hard_reserved(target: &str) -> bool {
+    target.starts_with("wm-hk:") || target == "setting:rem-shortcut"
 }
 
 #[cfg(test)]
@@ -915,6 +1017,7 @@ pub struct SettingsAppView {
     pub(super) inline_hotkey_target: Option<String>,
     pub(super) inline_hotkey_allow_single: bool,
     pub(super) last_mod_tap: Option<(&'static str, std::time::Instant)>,
+    pub(super) mouse_down_cancelled_recording: Option<(String, std::time::Instant)>,
     pub(super) hotkey_conflicts: HashMap<String, String>,
     pub(super) hotkeys_list: Vec<Value>,
     pub(super) global_exclusions: Vec<String>,
@@ -1130,11 +1233,26 @@ impl SettingsAppView {
                     this.fetch_rpc_into("_capture_history", "capture.getHistory", json!({}), cx);
                 }
             } else {
+                this.cancel_hotkey_recording(cx);
                 crate::window_shell::save_settings_window_placement("Tools3000 设置中心");
             }
         }));
 
-        window.on_window_should_close(cx, |_window, _cx| {
+        let weak_close = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_window, cx| {
+            if weak_close
+                .update(cx, |this, cx| {
+                    this.cancel_hotkey_recording(cx);
+                })
+                .is_err()
+                && is_ipc_connected()
+            {
+                call_rpc_fire_and_forget(
+                    "settings",
+                    "hotkey.setPaused",
+                    json!({ "paused": false, "nativeCapture": false }),
+                );
+            }
             crate::window_shell::save_settings_window_placement("Tools3000 设置中心");
             true
         });
@@ -1262,6 +1380,7 @@ impl SettingsAppView {
             inline_hotkey_target: None,
             inline_hotkey_allow_single: false,
             last_mod_tap: None,
+            mouse_down_cancelled_recording: None,
             hotkey_conflicts: HashMap::new(),
             hotkeys_list: Vec::new(),
             global_exclusions: Vec::new(),
@@ -1457,6 +1576,7 @@ impl SettingsAppView {
     }
 
     pub(super) fn close_gesture_editor(&mut self, cx: &mut Context<Self>) {
+        self.cancel_hotkey_recording(cx);
         self.gesture_editor_open = false;
         self.gesture_editing_idx = None;
         self.ui_flags.insert("gst_screen_recording".into(), false);
@@ -1775,7 +1895,7 @@ impl SettingsAppView {
     }
 
     pub fn navigate(&mut self, page: &str, sub_tab: Option<String>, cx: &mut Context<Self>) {
-        if self.recording_hotkey.is_some() {
+        if self.recording_hotkey.is_some() || self.inline_hotkey_target.is_some() {
             self.cancel_hotkey_recording(cx);
         }
         let prev_page = self.active_page.clone();
@@ -2405,9 +2525,12 @@ impl SettingsAppView {
                 self.fetch_rpc_into("window_manager", "windowManager.getSettings", json!({}), cx);
                 self.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
                 self.fetch_rpc_into("_hotkeys", "hotkey.getAll", json!({}), cx);
+                self.fetch_rpc_into("_workflows", "workflow.getAll", json!({}), cx);
             }
             "hotcorner" => {
                 self.fetch_rpc_into("hotcorner", "hotcorner.getSettings", json!({}), cx);
+                self.fetch_rpc_into("window_manager", "windowManager.getSettings", json!({}), cx);
+                self.fetch_rpc_into("_workflows", "workflow.getAll", json!({}), cx);
             }
             "text_expander" => {
                 self.fetch_rpc_into("text_expander", "textExpander.getSettings", json!({}), cx);
@@ -2425,6 +2548,7 @@ impl SettingsAppView {
                 self.fetch_rpc_into("keyboard_remapper", "keyboardRemapper.getSettings", json!({}), cx);
                 self.fetch_rpc_into("window_manager", "windowManager.getSettings", json!({}), cx);
                 self.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
+                self.fetch_rpc_into("_workflows", "workflow.getAll", json!({}), cx);
             }
             "search" => {
                 // 严格遵守 DEMAND_START 铁律：只做只读配置与状态观测，绝不调用 search.warmup
@@ -3702,7 +3826,33 @@ impl SettingsAppView {
     }
 
     // ── 工业级快捷键真实录制状态机（WH_KEYBOARD_LL nativeCapture + 双击修饰键 + 内联录键） ──
+    fn consume_matching_mouse_down_cancel(&mut self, tag: &str) -> bool {
+        if let Some((prev_tag, at)) = self.mouse_down_cancelled_recording.take() {
+            if prev_tag == tag && at.elapsed() <= Duration::from_millis(600) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn cancel_hotkey_recording_from_outside_mouse_down(&mut self, cx: &mut Context<Self>) {
+        if let Some(active_tag) = self
+            .recording_hotkey
+            .as_ref()
+            .map(|n| format!("global:{n}"))
+            .or_else(|| self.inline_hotkey_target.as_ref().map(|t| format!("inline:{t}")))
+        {
+            self.mouse_down_cancelled_recording = Some((active_tag, std::time::Instant::now()));
+            self.cancel_hotkey_recording(cx);
+        } else {
+            self.mouse_down_cancelled_recording = None;
+        }
+    }
+
     pub(super) fn begin_hotkey_recording(&mut self, hotkey_name: String, cx: &mut Context<Self>) {
+        if self.consume_matching_mouse_down_cancel(&format!("global:{hotkey_name}")) {
+            return;
+        }
         self.inline_hotkey_target = None;
         self.last_mod_tap = None;
         self.recording_hotkey = Some(hotkey_name.clone());
@@ -3710,7 +3860,7 @@ impl SettingsAppView {
             call_rpc_fire_and_forget(
                 "settings",
                 "hotkey.setPaused",
-                json!({ "paused": true, "nativeCapture": true, "allowSystemCombos": true }),
+                json!({ "paused": true, "nativeCapture": true, "allowSystemCombos": false }),
             );
         }
         let disp = resolve_hotkey_display_name_i18n(&hotkey_name, &i18n::current_settings_i18n());
@@ -3732,16 +3882,24 @@ impl SettingsAppView {
         allow_single_key: bool,
         cx: &mut Context<Self>,
     ) {
+        let t = target.into();
+        if self.consume_matching_mouse_down_cancel(&format!("inline:{t}")) {
+            return;
+        }
         self.recording_hotkey = None;
         self.last_mod_tap = None;
-        let t = target.into();
+        let allow_system_combos = inline_hotkey_allows_system_combos(&t);
         self.inline_hotkey_target = Some(t);
         self.inline_hotkey_allow_single = allow_single_key;
         if is_ipc_connected() {
             call_rpc_fire_and_forget(
                 "settings",
                 "hotkey.setPaused",
-                json!({ "paused": true, "nativeCapture": true, "allowSystemCombos": true }),
+                json!({
+                    "paused": true,
+                    "nativeCapture": true,
+                    "allowSystemCombos": allow_system_combos
+                }),
             );
         }
         self.toast_text = Some((
@@ -3764,12 +3922,28 @@ impl SettingsAppView {
         self.inline_hotkey_target = None;
         self.inline_hotkey_allow_single = false;
         self.last_mod_tap = None;
+        self.mouse_down_cancelled_recording = None;
         if is_ipc_connected() {
             call_rpc_fire_and_forget(
                 "settings",
                 "hotkey.setPaused",
                 json!({ "paused": false, "nativeCapture": false }),
             );
+        }
+        if !combo.is_empty()
+            && inline_hotkey_blocks_hard_reserved(target)
+            && classify_global_hotkey_safety(combo) == HotkeySafetyTier::HardBlocked
+        {
+            self.toast_text = Some((
+                fmt_bilingual(
+                    "已拦截系统核心保留快捷键 {{combo}}，禁止设为全局热键",
+                    "Blocked system-reserved shortcut {{combo}}; cannot be bound globally",
+                    &[("combo", combo)],
+                ),
+                true,
+            ));
+            cx.notify();
+            return;
         }
         if let Some(setting_id) = target.strip_prefix("setting:") {
             if let Some(def) = tools3000_settings_model::find_setting_by_id(setting_id) {
@@ -3831,6 +4005,61 @@ impl SettingsAppView {
     ) {
         self.recording_hotkey = None;
         self.last_mod_tap = None;
+        self.mouse_down_cancelled_recording = None;
+        let disp = resolve_hotkey_display_name_i18n(hotkey_name, &i18n::current_settings_i18n());
+        if is_ipc_connected() {
+            call_rpc_fire_and_forget(
+                "settings",
+                "hotkey.setPaused",
+                json!({ "paused": false, "nativeCapture": false }),
+            );
+        }
+
+        // 全局热键高危键分级拦截：HardBlocked 直接红字拒绝；DangerousCommon 弹二次确认框，取消则不留痕迹
+        if !combo.is_empty() {
+            match classify_global_hotkey_safety(combo) {
+                HotkeySafetyTier::HardBlocked => {
+                    self.toast_text = Some((
+                        fmt_bilingual(
+                            "已拦截系统核心保留快捷键 {{combo}}，禁止设为全局热键",
+                            "Blocked system-reserved shortcut {{combo}}; cannot be bound globally",
+                            &[("combo", combo)],
+                        ),
+                        true,
+                    ));
+                    cx.notify();
+                    return;
+                }
+                HotkeySafetyTier::DangerousCommon => {
+                    self.open_confirm_modal(
+                        i18n::t_or_str("", "确认绑定常用通用快捷键", "Confirm Common Shortcut Binding"),
+                        fmt_bilingual(
+                            "{{combo}} 是系统与所有软件的通用常用快捷键，设为「{{name}}」的全局热键将覆盖页内查找、复制粘贴等基础操作。确定仍要强制绑定吗？",
+                            "{{combo}} is a universal shortcut across Windows and apps. Binding it globally to \"{{name}}\" will override basic actions like find, copy, or save. Force bind anyway?",
+                            &[("combo", combo), ("name", disp.as_str())],
+                        ),
+                        i18n::t_or_str("", "仍要强制绑定", "Force Bind Anyway"),
+                        true,
+                        "hotkey.rebind",
+                        json!({
+                            "name": hotkey_name,
+                            "hotkey": combo,
+                            "allowDangerousCommon": true
+                        }),
+                        fmt_bilingual(
+                            "已将「{{name}}」强制绑定为 {{combo}}",
+                            "Force-bound \"{{name}}\" to {{combo}}",
+                            &[("name", disp.as_str()), ("combo", combo)],
+                        ),
+                        "hotkeys",
+                        cx,
+                    );
+                    return;
+                }
+                HotkeySafetyTier::Safe => {}
+            }
+        }
+
         let dom = self.domains.entry("hotkeys".to_string()).or_insert_with(|| json!({}));
         write_dotted_value(dom, hotkey_name, json!(combo));
         for item in &mut self.hotkeys_list {
@@ -3840,13 +4069,7 @@ impl SettingsAppView {
                 }
             }
         }
-        let disp = resolve_hotkey_display_name_i18n(hotkey_name, &i18n::current_settings_i18n());
         if is_ipc_connected() {
-            call_rpc_fire_and_forget(
-                "settings",
-                "hotkey.setPaused",
-                json!({ "paused": false, "nativeCapture": false }),
-            );
             let label = if combo.is_empty() {
                 fmt_bilingual(
                     "已清空「{{name}}」快捷键",
@@ -4832,39 +5055,45 @@ impl SettingsAppView {
                         .items_center()
                         .flex_shrink_0()
                         .child(
-                            hotkey_recorder_slot(
-                                SharedString::from(format!("irec-{}", def.id)),
-                                is_rec_inline,
-                                false,
-                                pal,
-                            )
-                            .tooltip(move |w, cx| Tooltip::new(inline_slot_tip.clone()).build(w, cx))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if is_rec_inline {
-                                    this.cancel_hotkey_recording(cx);
-                                } else {
-                                    this.begin_inline_hotkey_recording(
-                                        tk.clone(),
-                                        allow_single,
-                                        cx,
-                                    );
-                                }
-                            }))
-                            .child(if is_rec_inline {
-                                hotkey_recording_prompt(
-                                    i18n::t_or("", "请按键... (Esc)", "Press keys... (Esc)"),
-                                    pal,
-                                )
-                                .into_any_element()
-                            } else if cur_preview.is_empty() {
-                                hotkey_empty_prompt(
-                                    i18n::t_or("", "未绑定 · 点击录制", "Unbound · Click to record"),
-                                    pal,
-                                )
-                                .into_any_element()
-                            } else {
-                                kbd_combo(&cur_preview, pal).into_any_element()
-                            }),
+                            div()
+                                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    hotkey_recorder_slot(
+                                        SharedString::from(format!("irec-{}", def.id)),
+                                        is_rec_inline,
+                                        false,
+                                        pal,
+                                    )
+                                    .tooltip(move |w, cx| Tooltip::new(inline_slot_tip.clone()).build(w, cx))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if is_rec_inline {
+                                            this.cancel_hotkey_recording(cx);
+                                        } else {
+                                            this.begin_inline_hotkey_recording(
+                                                tk.clone(),
+                                                allow_single,
+                                                cx,
+                                            );
+                                        }
+                                    }))
+                                    .child(if is_rec_inline {
+                                        hotkey_recording_prompt(
+                                            i18n::t_or("", "请按键... (Esc)", "Press keys... (Esc)"),
+                                            pal,
+                                        )
+                                        .into_any_element()
+                                    } else if cur_preview.is_empty() {
+                                        hotkey_empty_prompt(
+                                            i18n::t_or("", "未绑定 · 点击录制", "Unbound · Click to record"),
+                                            pal,
+                                        )
+                                        .into_any_element()
+                                    } else {
+                                        kbd_combo(&cur_preview, pal).into_any_element()
+                                    }),
+                                ),
                         )
                         .when(!cur_preview.is_empty() && !is_rec_inline, |row| {
                             row.child(
@@ -5194,43 +5423,49 @@ impl SettingsAppView {
                                 )
                             })
                             .child(
-                                hotkey_recorder_slot(
-                                    SharedString::from(format!("hk-slot-{}", def.id)),
-                                    is_rec,
-                                    conflict.is_some(),
-                                    pal,
-                                )
-                                .tooltip(move |w, cx| Tooltip::new(hk_slot_tip.clone()).build(w, cx))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if is_rec {
-                                        this.cancel_hotkey_recording(cx);
-                                    } else {
-                                        this.begin_hotkey_recording(hk_start.clone(), cx);
-                                    }
-                                }))
-                                .child(if is_rec {
-                                    hotkey_recording_prompt(
-                                        i18n::t_or(
-                                            "",
-                                            "请按下快捷键... (Esc 取消)",
-                                            "Press shortcut... (Esc to cancel)",
-                                        ),
-                                        pal,
-                                    )
-                                    .into_any_element()
-                                } else if raw.is_empty() {
-                                    hotkey_empty_prompt(
-                                        i18n::t_or(
-                                            "",
-                                            "未绑定 · 点击录制",
-                                            "Unbound · Click to record",
-                                        ),
-                                        pal,
-                                    )
-                                    .into_any_element()
-                                } else {
-                                    kbd_combo(raw, pal).into_any_element()
-                                }),
+                                div()
+                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        hotkey_recorder_slot(
+                                            SharedString::from(format!("hk-slot-{}", def.id)),
+                                            is_rec,
+                                            conflict.is_some(),
+                                            pal,
+                                        )
+                                        .tooltip(move |w, cx| Tooltip::new(hk_slot_tip.clone()).build(w, cx))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if is_rec {
+                                                this.cancel_hotkey_recording(cx);
+                                            } else {
+                                                this.begin_hotkey_recording(hk_start.clone(), cx);
+                                            }
+                                        }))
+                                        .child(if is_rec {
+                                            hotkey_recording_prompt(
+                                                i18n::t_or(
+                                                    "",
+                                                    "请按下快捷键... (Esc 取消)",
+                                                    "Press shortcut... (Esc to cancel)",
+                                                ),
+                                                pal,
+                                            )
+                                            .into_any_element()
+                                        } else if raw.is_empty() {
+                                            hotkey_empty_prompt(
+                                                i18n::t_or(
+                                                    "",
+                                                    "未绑定 · 点击录制",
+                                                    "Unbound · Click to record",
+                                                ),
+                                                pal,
+                                            )
+                                            .into_any_element()
+                                        } else {
+                                            kbd_combo(raw, pal).into_any_element()
+                                        }),
+                                    ),
                             )
                             .when(!raw.is_empty() && !is_rec, |row| {
                                 row.child(
@@ -6479,6 +6714,12 @@ impl Render for SettingsAppView {
             .relative()
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.cancel_hotkey_recording_from_outside_mouse_down(cx);
+                }),
+            )
             .on_key_down(cx.listener(Self::handle_key_down))
             // 1. 极净 36px 外框一体顶栏（全面支持 RTL 逻辑镜像：品牌与快捷区随语种自动对调）
             .child(
@@ -6644,6 +6885,7 @@ impl Render for SettingsAppView {
                                                                 )
                                                                 .px(px(14.0))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.cancel_hotkey_recording(cx);
                                                                     this.active_sub_tab = next_t.clone();
                                                                     this.main_scroll_handle
                                                                         .set_offset(point(px(0.0), px(0.0)));
@@ -6902,6 +7144,87 @@ mod tests {
         ev.keystroke.modifiers.control = true;
         ev.keystroke.key = "space".to_string();
         assert_eq!(format_recorded_hotkey(&ev).as_deref(), Some("Ctrl+Space"));
+
+        // 全局模式 (!allow_single_key) 严禁纯 Shift + 字母/数字/空格，但放行 Shift+F1 与 Ctrl+Shift+A
+        ev.keystroke.modifiers.control = false;
+        ev.keystroke.modifiers.alt = false;
+        ev.keystroke.modifiers.platform = false;
+        ev.keystroke.modifiers.shift = true;
+        ev.keystroke.key = "a".to_string();
+        assert_eq!(format_recorded_hotkey_ex(&ev, false), None);
+        assert_eq!(format_recorded_hotkey_ex(&ev, true).as_deref(), Some("Shift+A"));
+        ev.keystroke.key = "1".to_string();
+        assert_eq!(format_recorded_hotkey_ex(&ev, false), None);
+        ev.keystroke.key = "space".to_string();
+        assert_eq!(format_recorded_hotkey_ex(&ev, false), None);
+        ev.keystroke.key = "f1".to_string();
+        assert_eq!(format_recorded_hotkey_ex(&ev, false).as_deref(), Some("Shift+F1"));
+        ev.keystroke.modifiers.control = true;
+        ev.keystroke.key = "a".to_string();
+        assert_eq!(format_recorded_hotkey_ex(&ev, false).as_deref(), Some("Ctrl+Shift+A"));
+    }
+
+    #[test]
+    fn classify_global_hotkey_safety_matches_backend_tiers() {
+        for blocked in [
+            "Win+L",
+            "win+l",
+            "Ctrl+Alt+Delete",
+            "Ctrl+Alt+Del",
+            "Alt+Tab",
+            "Ctrl+Shift+Esc",
+            "Ctrl+Shift+Escape",
+            "Alt+F4",
+        ] {
+            assert_eq!(
+                classify_global_hotkey_safety(blocked),
+                HotkeySafetyTier::HardBlocked,
+                "expected HardBlocked for {blocked}"
+            );
+        }
+
+        for dangerous in [
+            "Ctrl+A", "Ctrl+C", "Ctrl+F", "Ctrl+N", "Ctrl+P", "Ctrl+R", "Ctrl+S",
+            "Ctrl+T", "Ctrl+V", "Ctrl+W", "Ctrl+X", "Ctrl+Y", "Ctrl+Z",
+            "Ctrl+Tab", "Ctrl+Enter", "Ctrl+Backspace",
+            "Shift+A", "Shift+1", "Shift+Space",
+        ] {
+            assert_eq!(
+                classify_global_hotkey_safety(dangerous),
+                HotkeySafetyTier::DangerousCommon,
+                "expected DangerousCommon for {dangerous}"
+            );
+        }
+
+        for safe in [
+            "",
+            "F1",
+            "Shift+F1",
+            "Alt+Shift+D",
+            "Ctrl+Shift+F",
+            "Ctrl+Alt+S",
+            "Ctrl+Space",
+            "Double+Ctrl",
+            "Win+V",
+            "Ctrl+1",
+        ] {
+            assert_eq!(
+                classify_global_hotkey_safety(safe),
+                HotkeySafetyTier::Safe,
+                "expected Safe for {safe}"
+            );
+        }
+
+        assert!(inline_hotkey_allows_system_combos("gst-hotkey"));
+        assert!(inline_hotkey_allows_system_combos("hc-hotkey"));
+        assert!(inline_hotkey_allows_system_combos("rm-to"));
+        assert!(inline_hotkey_allows_system_combos("rm-pt"));
+        assert!(!inline_hotkey_allows_system_combos("rm-from"));
+        assert!(!inline_hotkey_allows_system_combos("wm-hk:sameAppHotkey"));
+        assert!(!inline_hotkey_allows_system_combos("setting:cap-sc-pin"));
+        assert!(inline_hotkey_blocks_hard_reserved("wm-hk:sameAppHotkey"));
+        assert!(inline_hotkey_blocks_hard_reserved("setting:rem-shortcut"));
+        assert!(!inline_hotkey_blocks_hard_reserved("gst-hotkey"));
     }
 
     #[test]

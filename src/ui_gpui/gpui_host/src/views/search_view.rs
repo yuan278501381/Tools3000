@@ -12500,14 +12500,12 @@ impl Render for SearchAppView {
                 self.column_reorder_drag.as_ref().is_some_and(|d| d.active),
                 |root| root.child(self.render_column_reorder_scrim(window, pal, cx)),
             )
-            .when(
-                self.cat_reorder_drag.as_ref().is_some_and(|d| d.active),
-                |root| root.child(self.render_category_reorder_scrim(window, pal, cx)),
-            )
-            .when(
-                self.result_order_drag.as_ref().is_some_and(|d| d.active),
-                |root| root.child(self.render_result_order_drag_scrim(window, pal, cx)),
-            )
+            .when(self.cat_reorder_drag.is_some(), |root| {
+                root.child(self.render_category_reorder_scrim(window, pal, cx))
+            })
+            .when(self.result_order_drag.is_some(), |root| {
+                root.child(self.render_result_order_drag_scrim(window, pal, cx))
+            })
             .when(self.vscroll_drag.is_some(), |root| {
                 root.child(self.render_vscroll_drag_scrim(cx))
             })

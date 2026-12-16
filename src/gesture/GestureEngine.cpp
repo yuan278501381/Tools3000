@@ -1545,15 +1545,21 @@ void GestureEngine::endScreenRecordTrackingLocked(
         return;
     }
 
-    // 2. 屏幕四边缘中键单击捕获（仅屏幕边缘 + 中键未超阈值单击合法，严格对齐 GESTURE_CODE_PATTERN）
+    // 2. 中键单击捕获（支持屏幕四边缘中键单击以及非边缘普通 Middle+Click，严格对齐 GESTURE_CODE_PATTERN）
     if (!exceededThreshold && !scribbleCanceled &&
-        triggerSnap == MouseEventType::MiddleDown &&
-        edgeZoneSnap != ScreenEdgeZone::None &&
-        isEdgeMiddleClickAllowed(m_screenRecordOptions.allowedTriggerMask, edgeZoneSnap)) {
-        const auto captured = buildScreenRecordResult(
-            edgeZoneSnap, gestureModsSnap, MouseEventType::MiddleDown, "Click");
-        completeScreenRecordLocked(captured, false, deferredCallback);
-        return;
+        triggerSnap == MouseEventType::MiddleDown) {
+        const bool allowedEdgeMiddleClick =
+            (edgeZoneSnap != ScreenEdgeZone::None) &&
+            isEdgeMiddleClickAllowed(m_screenRecordOptions.allowedTriggerMask, edgeZoneSnap);
+        const bool allowedPlainMiddleClick =
+            (edgeZoneSnap == ScreenEdgeZone::None) &&
+            ((m_screenRecordOptions.allowedTriggerMask & GestureTriggerMask::Middle) != 0);
+        if (allowedEdgeMiddleClick || allowedPlainMiddleClick) {
+            const auto captured = buildScreenRecordResult(
+                edgeZoneSnap, gestureModsSnap, MouseEventType::MiddleDown, "Click");
+            completeScreenRecordLocked(captured, false, deferredCallback);
+            return;
+        }
     }
 
     // 3. 未超过阈值或涂抹取消：清空当前笔轨迹，继续保持录制等待态与顶部提示横幅，绝不补发点击弹出菜单
@@ -3057,77 +3063,91 @@ void GestureEngine::endTracking(const MouseEvent& event) {
 
     clearTrackingSessionFields();
 
-    // 屏幕边缘中键单击独立精确匹配（仅当未超移动阈值、未涂抹取消、未执行滚轮/瞬发/停顿取消时触发；
-    // 绝不走形状模糊匹配，也绝不回退裸右键；未命中则优雅走下方原生中键点击回放）。
+    // 中键单击独立精确匹配（支持屏幕四边缘中键单击以及非边缘普通 Middle+Click；
+    // 仅当未超移动阈值、未涂抹取消、未执行滚轮/瞬发/停顿取消时触发；
+    // 绝不走形状模糊匹配，也绝不回退裸右键；未命中则 100% 透传走下方原生中键点击回放，绝不干扰浏览器中键新标签打开链接）。
     if (!exceededThreshold && !scribbleCanceled && !wasConsumed &&
-        triggerSnap == MouseEventType::MiddleDown && edgeZoneSnap != ScreenEdgeZone::None) {
-        if (profile && isEdgeMiddleClickEnabledInProfile(profile, fallback, edgeZoneSnap)) {
+        triggerSnap == MouseEventType::MiddleDown && profile) {
+        const bool isEdgeClick = (edgeZoneSnap != ScreenEdgeZone::None);
+        const auto& hook = MouseHook::instance();
+        const bool middleTriggerActive =
+            (hook.triggerMode() == TriggerMode::MiddleOnly) ||
+            ((hook.activeTriggerMask() & GestureTriggerMask::Middle) != 0);
+        const bool clickAllowed = isEdgeClick
+            ? isEdgeMiddleClickEnabledInProfile(profile, fallback, edgeZoneSnap)
+            : (middleTriggerActive &&
+               !isTriggerDisabledInProfile(profile, fallback, MouseEventType::MiddleDown, ScreenEdgeZone::None));
+        if (clickAllowed) {
             const std::string clickCode = formatFullGestureCode(
                 edgeZoneSnap, gestureModsSnap, MouseEventType::MiddleDown, "Click");
             if (const auto matchedClick = lookupExactEdgeClickMapping(profile, fallback, clickCode)) {
                 const GestureAction& action = matchedClick->action;
                 if (action.type == ActionType::None) {
-                    LOG_INFO("Gesture edge middle-click matched disabled/no-op action; consumed silently: fullCode={}, profile={}",
-                             clickCode, profile->name());
-                    if (overlayWasActivated && hasOverlayVisuals()) {
-                        auto& trail = GestureTrailOverlay::instance();
-                        trail.setRecognized(false);
-                        trail.setLiveAction("");
-                        trail.endTrail("");
-                    }
-                    m_state = GestureState::Idle;
-                    return;
-                }
-                LOG_INFO("Gesture edge middle-click executed: fullCode={}, action={}, profile={}",
-                         clickCode, action.name, profile->name());
-
-                const bool isLiveOsdClickCmd =
-                    action.type == ActionType::BuiltinCommand &&
-                    (action.builtinCmd == BuiltinCommand::BrightnessUp ||
-                     action.builtinCmd == BuiltinCommand::BrightnessDown ||
-                     action.builtinCmd == BuiltinCommand::AppVolumeUp ||
-                     action.builtinCmd == BuiltinCommand::AppVolumeDown ||
-                     action.builtinCmd == BuiltinCommand::AppVolumeMute ||
-                     action.builtinCmd == BuiltinCommand::DisableGesturesForCurrentApp);
-
-                const bool isScreenCaptureClickCmd =
-                    action.type == ActionType::BuiltinCommand &&
-                    (action.builtinCmd == BuiltinCommand::TakeScreenshot ||
-                     action.builtinCmd == BuiltinCommand::StartRecording);
-
-                if (hasOverlayVisuals()) {
-                    auto& trail = GestureTrailOverlay::instance();
-                    if (isScreenCaptureClickCmd) {
-                        if (overlayWasActivated) {
-                            trail.hideImmediateAndSync(80);
-                        }
-                    } else if (matchedClick->silentToast || isLiveOsdClickCmd) {
-                        if (overlayWasActivated) {
+                    if (isEdgeClick) {
+                        LOG_INFO("Gesture edge middle-click matched disabled/no-op action; consumed silently: fullCode={}, profile={}",
+                                 clickCode, profile->name());
+                        if (overlayWasActivated && hasOverlayVisuals()) {
+                            auto& trail = GestureTrailOverlay::instance();
+                            trail.setRecognized(false);
                             trail.setLiveAction("");
                             trail.endTrail("");
                         }
-                    } else if (m_showActionHint.load(std::memory_order_acquire)) {
-                        if (!overlayWasActivated) {
-                            trail.beginTrail();
-                        }
-                        trail.setRecognized(true);
-                        trail.endTrail(action.name);
-                    } else if (overlayWasActivated) {
-                        trail.endTrail("");
+                        m_state = GestureState::Idle;
+                        return;
                     }
-                }
+                    LOG_DEBUG("Gesture plain middle-click matched no-op action; reinjecting native middle click: fullCode={}", clickCode);
+                } else {
+                    LOG_INFO("Gesture middle-click executed: fullCode={}, action={}, profile={}",
+                             clickCode, action.name, profile->name());
 
-                executeActionInternal(
-                    action,
-                    startWindow,
-                    previousForeground,
-                    startPt,
-                    endPt,
-                    true);
-                m_state = GestureState::Idle;
-                return;
+                    const bool isLiveOsdClickCmd =
+                        action.type == ActionType::BuiltinCommand &&
+                        (action.builtinCmd == BuiltinCommand::BrightnessUp ||
+                         action.builtinCmd == BuiltinCommand::BrightnessDown ||
+                         action.builtinCmd == BuiltinCommand::AppVolumeUp ||
+                         action.builtinCmd == BuiltinCommand::AppVolumeDown ||
+                         action.builtinCmd == BuiltinCommand::AppVolumeMute ||
+                         action.builtinCmd == BuiltinCommand::DisableGesturesForCurrentApp);
+
+                    const bool isScreenCaptureClickCmd =
+                        action.type == ActionType::BuiltinCommand &&
+                        (action.builtinCmd == BuiltinCommand::TakeScreenshot ||
+                         action.builtinCmd == BuiltinCommand::StartRecording);
+
+                    if (hasOverlayVisuals()) {
+                        auto& trail = GestureTrailOverlay::instance();
+                        if (isScreenCaptureClickCmd) {
+                            if (overlayWasActivated) {
+                                trail.hideImmediateAndSync(80);
+                            }
+                        } else if (matchedClick->silentToast || isLiveOsdClickCmd) {
+                            if (overlayWasActivated) {
+                                trail.setLiveAction("");
+                                trail.endTrail("");
+                            }
+                        } else if (m_showActionHint.load(std::memory_order_acquire)) {
+                            if (!overlayWasActivated) {
+                                trail.beginTrail();
+                            }
+                            trail.setRecognized(true);
+                            trail.endTrail(action.name);
+                        } else if (overlayWasActivated) {
+                            trail.endTrail("");
+                        }
+                    }
+
+                    executeActionInternal(
+                        action,
+                        startWindow,
+                        previousForeground,
+                        startPt,
+                        endPt,
+                        true);
+                    m_state = GestureState::Idle;
+                    return;
+                }
             }
-            LOG_DEBUG("Gesture edge middle-click unmatched; reinjecting native middle click: fullCode={}", clickCode);
+            LOG_DEBUG("Gesture middle-click unmatched; reinjecting native middle click: fullCode={}", clickCode);
         }
     }
 

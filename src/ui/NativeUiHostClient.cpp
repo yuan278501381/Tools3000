@@ -5,6 +5,8 @@
 #include "ui/NativeUiHostClient.h"
 #include "ui/UiEnginePolicy.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
@@ -88,6 +90,24 @@ std::wstring quoteCommandArg(const std::wstring& s) {
     }
     out += L"\"";
     return out;
+}
+
+/// 宿主断连或会话清理时兜底解除热键暂停与原生录键态，防止设置窗异常关闭后全系统热键永久锁死。
+void restoreHotkeysAfterUiHostDisconnect(bool allowSyncPauseReset) noexcept {
+    try {
+        tools3000::core::KeyboardHook::instance().setNativeCaptureActive(false);
+        if (tools3000::core::HotkeyManager::instance().isPaused()) {
+            auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+            if (!allowSyncPauseReset && dispatcher.isInitialized()) {
+                (void)dispatcher.post([]() {
+                    tools3000::core::HotkeyManager::instance().setPaused(false);
+                });
+            } else {
+                tools3000::core::HotkeyManager::instance().setPaused(false);
+            }
+        }
+    } catch (...) {
+    }
 }
 
 }  // namespace
@@ -422,6 +442,7 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
 
 void NativeUiHostClient::stopSessionInternal(bool sendShutdownFrame) {
     m_connected.store(false, std::memory_order_release);
+    restoreHotkeysAfterUiHostDisconnect(/*allowSyncPauseReset=*/false);
 
     if (sendShutdownFrame && m_c2hPipe != INVALID_HANDLE_VALUE) {
         json env = {
@@ -790,6 +811,8 @@ void NativeUiHostClient::onSessionDisconnected(uint64_t sessionId) {
         return;
     }
     const bool wasConnected = m_connected.exchange(false, std::memory_order_acq_rel);
+    // 无论宿主正常空闲退场、意外崩溃还是关停，立即复位原生录键通道与暂停热键，杜绝热键永久锁死
+    restoreHotkeysAfterUiHostDisconnect(/*allowSyncPauseReset=*/false);
     if (!wasConnected || m_shuttingDown.load(std::memory_order_acquire)) {
         return;
     }
