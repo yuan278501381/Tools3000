@@ -877,7 +877,56 @@
     "feedbackSoundSave": "儲存音效",
     "feedbackSoundSaveDesc": "截圖儲存成功時播放快門聲",
     "feedbackSoundQuickSave": "快速儲存音效",
-    "feedbackSoundQuickSaveDesc": "快速儲存（Ctrl+Shift+S）時播放快門聲"
+    "feedbackSoundQuickSaveDesc": "快速儲存（Ctrl+Shift+S）時播放快門聲",
+    "toolbarCustomizer": {
+      "title": "截圖工具列自訂（排序與顯隱）",
+      "subtitle": "拖曳調整標註與功能按鈕順序，隱藏不常用項目，即時預覽懸浮工具列效果",
+      "livePreviewBadge": "即時模擬預覽",
+      "visibleSummary": "已顯示 {{visible}}/{{total}}",
+      "expandBtn": "自訂順序與顯隱 ({{visible}}/{{total}})",
+      "collapseBtn": "收合自訂清單",
+      "resetDefault": "恢復預設",
+      "dragHint": "按住任意列拖曳調整順序，或使用右側開關控制顯隱（右鍵取消拖曳）",
+      "lockedNote": "取消與完成按鈕固定顯示於工具列最右側，避免誤隱藏導致無法結束截圖",
+      "cancelBtnTip": "取消截圖（固定）",
+      "doneBtnTip": "完成截圖（固定）",
+      "moveUp": "上移一項",
+      "moveDown": "下移一項",
+      "presetFull": "全功能（預設）",
+      "presetAnnotateLite": "標註精簡",
+      "presetMinimal": "極簡快截",
+      "groupAnnotate": "標註",
+      "groupHistory": "操作",
+      "groupTools": "能力",
+      "groupDeliver": "交付",
+      "toastPresetApplied": "已套用截圖工具列預設：{{preset}}",
+      "toastReset": "已將截圖工具列恢復為預設順序與完整顯示",
+      "toastReordered": "已將「{{label}}」移至第 {{rank}} 位",
+      "toastShown": "已在截圖工具列顯示「{{label}}」",
+      "toastHidden": "已在截圖工具列隱藏「{{label}}」",
+      "items": {
+        "shape": "形狀（矩形/橢圓/直線/聚光燈）",
+        "pen": "畫筆 / 螢光筆",
+        "arrow": "箭頭",
+        "text": "文字",
+        "number": "序號",
+        "magnifier": "放大鏡",
+        "mosaic": "馬賽克 / 高斯模糊",
+        "inpaint": "AI 智慧消除",
+        "eraser": "標註橡皮擦",
+        "undo": "復原",
+        "redo": "重做",
+        "ocr": "擷取文字 (OCR)",
+        "translate": "原位翻譯",
+        "qrcode": "辨識 QR 碼",
+        "pin": "貼圖置頂",
+        "scroll": "捲動長截圖",
+        "record": "錄製區域",
+        "beauty": "美化外框",
+        "copy": "複製",
+        "save": "另存新檔"
+      }
+    }
   },
   "history": {
     "title": "擷圖歷史",
@@ -1716,10 +1765,10 @@
       "guideTitle": "雙鍵搖桿手勢（點選卡片或上方「螢幕直錄」按一遍即可錄入）",
       "idleHint": "點擊下方按鈕後，可在螢幕任意位置直接畫出軌跡、觸發邊緣手勢或按一遍雙鍵搖桿即錄即得",
       "leftStep": "按住左鍵不放（勿拖曳）→ 輕點右鍵",
-      "leftTitle": "向左搖桿 · 左鍵+點右鍵",
+      "leftTitle": "向左搖桿",
       "recordingHint": "請在螢幕任意位置畫出軌跡、邊緣滾輪/單擊，或直接按一遍雙鍵搖桿（按住右鍵不放 → 輕點左鍵 / 按住左鍵不放勿拖曳 → 輕點右鍵；按 Esc 取消）",
       "rightStep": "按住右鍵不放 → 輕點左鍵",
-      "rightTitle": "向右搖桿 · 右鍵+點左鍵",
+      "rightTitle": "向右搖桿",
       "savedAutoEnabled": "已儲存雙鍵搖桿手勢並自動開啟搖桿總開關"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "已附 {{count}} / 5 張",
     "v170_removedScreenshotNamed": "已移除截圖：{{name}}",
     "v170_droppedScreenshotsPartialSkipped": "已拖放新增 {{added}} 張截圖（目前 {{total}} / 5 張，部分檔案因超限或格式不支援已略過）",
-    "v170_droppedScreenshotsLatest": "已拖放新增 {{added}} 張截圖（目前共 {{total}} / 5 張，最新：{{name}}）"
+    "v170_droppedScreenshotsLatest": "已拖放新增 {{added}} 張截圖（目前共 {{total}} / 5 張，最新：{{name}}）",
+    "step2": {
+      "pasteGuidePrefix": "網頁開啟後，請先點擊內文輸入框 (Add a description) 內部，再按",
+      "pasteGuideSuffix": "貼上完整日誌與截圖，點擊 Submit 即可"
+    },
+    "validation": {
+      "titleOrDescRequired": "請至少填寫「問題標題」或「詳細說明」其中一項"
+    },
+    "titleOptionalHint": "留空時自動擷取詳細說明首句"
   },
   "fileLocksmith": {
     "heroTitle": "檔案佔用解鎖（零常駐）",

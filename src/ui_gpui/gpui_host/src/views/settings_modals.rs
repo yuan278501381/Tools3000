@@ -76,6 +76,20 @@ const FB_CHANNEL_RELAY: &str = "relay";
 const FB_AUTO_OPENED_URL_KEY: &str = "fb_auto_opened_url";
 const FB_ISSUE_OPENED_KEY: &str = "fb_issue_opened";
 
+/// 校验并解析反馈标题：标题与详细说明至少填写一项；标题留空时自动取详细说明前 36 字作为标题
+fn resolve_feedback_submission_title(raw_title: &str, desc: &str) -> Result<String, &'static str> {
+    let title = raw_title.trim();
+    let desc = desc.trim();
+    if title.is_empty() && desc.is_empty() {
+        return Err("feedback.validation.titleOrDescRequired");
+    }
+    if title.is_empty() {
+        Ok(desc.chars().take(36).collect())
+    } else {
+        Ok(title.to_string())
+    }
+}
+
 /// 问题反馈提交双通道枚举（默认 GitHub Issue 双向沟通，可选免登录加密网关一键直提）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FeedbackSubmitChannel {
@@ -3916,9 +3930,9 @@ impl SettingsAppView {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(i18n::t_or(
-                                            "",
-                                            "网页打开后，在正文框底部按",
-                                            "Once opened, press",
+                                            "feedback.step2.pasteGuidePrefix",
+                                            "网页打开后，先点击正文输入框 (Add a description) 内部，再按",
+                                            "Once opened, click inside the description box first, then press",
                                         )),
                                 )
                                 .child(
@@ -3942,9 +3956,9 @@ impl SettingsAppView {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(i18n::t_or(
-                                            "",
+                                            "feedback.step2.pasteGuideSuffix",
                                             "粘贴完整日志与截图，点击 Submit 即可",
-                                            "at the bottom of the issue editor to paste logs & screenshots, then click Submit",
+                                            "to paste logs & screenshots and click Submit",
                                         )),
                                 )
                                 .into_any_element()
@@ -4627,14 +4641,20 @@ impl SettingsAppView {
                                         })),
                                     ),
                             )
-                            // 问题标题（必填）
+                            // 问题标题（与详细说明二选一，留空自动取详细说明首句）
                             .child(
                                 v_flex()
+                                    .w_full()
+                                    .min_w_0()
                                     .gap(px(5.0))
                                     .child(
                                         h_dir()
-                                            .gap(px(4.0))
+                                            .w_full()
+                                            .min_w_0()
                                             .items_center()
+                                            .justify_between()
+                                            .flex_wrap()
+                                            .gap(px(6.0))
                                             .child(
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
@@ -4645,12 +4665,21 @@ impl SettingsAppView {
                                             .child(
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.danger)
-                                                    .child("*"),
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_muted)
+                                                    .child(i18n::t_or(
+                                                        "feedback.titleOptionalHint",
+                                                        "留空时自动取详细说明首句",
+                                                        "Auto-fills from description if left blank",
+                                                    )),
                                             ),
                                     )
-                                    .child(Input::new(self.lazy_input(super::LazyInputSlot::FeedbackTitle)).cleanable(true)),
+                                    .child(
+                                        Input::new(
+                                            self.lazy_input(super::LazyInputSlot::FeedbackTitle),
+                                        )
+                                        .cleanable(true),
+                                    ),
                             )
                             // 详细说明（Textarea 多行文本域）
                             .child(
@@ -5321,24 +5350,26 @@ impl SettingsAppView {
                                         .primary()
                                         .disabled(self.feedback_submitting)
                                         .icon(t3k_btn_icon(submit_icon))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let raw_title = this.lazy_input(super::LazyInputSlot::FeedbackTitle).read(cx).value().trim().to_string();
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            let title_input = this
+                                                .lazy_input(super::LazyInputSlot::FeedbackTitle)
+                                                .clone();
+                                            let raw_title = title_input.read(cx).value().to_string();
                                             let desc = desc_for_submit.read(cx).value().trim().to_string();
-                                            if raw_title.is_empty() && desc.is_empty() {
-                                                let msg = i18n::t_or_str(
-                                                    "",
-                                                    "请至少填写「问题标题」或「详细说明」其中一项",
-                                                    "Please fill in at least the Title or Description",
-                                                );
-                                                this.ui_strings.insert("fb_error".into(), msg.clone());
-                                                this.toast_text = Some((msg, true));
-                                                cx.notify();
-                                                return;
-                                            }
-                                            let title = if raw_title.is_empty() {
-                                                desc.chars().take(36).collect::<String>()
-                                            } else {
-                                                raw_title
+                                            let title = match resolve_feedback_submission_title(&raw_title, &desc) {
+                                                Ok(t) => t,
+                                                Err(err_key) => {
+                                                    let msg = i18n::t_or_str(
+                                                        err_key,
+                                                        "请至少填写「问题标题」或「详细说明」其中一项",
+                                                        "Please fill in at least the Title or Description",
+                                                    );
+                                                    this.ui_strings.insert("fb_error".into(), msg.clone());
+                                                    this.toast_text = Some((msg, true));
+                                                    title_input.update(cx, |st, cx| st.focus(window, cx));
+                                                    cx.notify();
+                                                    return;
+                                                }
                                             };
                                             if !is_ipc_connected() {
                                                 this.toast_text = Some((
@@ -8083,5 +8114,28 @@ mod tests {
                 FeedbackStepperMode::TwoStep { step1_done: true }
             );
         }
+    }
+
+    #[test]
+    fn feedback_submission_title_accepts_either_field_and_auto_derives_from_description() {
+        // 标题与详细说明均为空时拦截
+        assert_eq!(
+            resolve_feedback_submission_title("", ""),
+            Err("feedback.validation.titleOrDescRequired")
+        );
+        assert_eq!(
+            resolve_feedback_submission_title("   ", "\t\n "),
+            Err("feedback.validation.titleOrDescRequired")
+        );
+        // 填写标题时优先使用标题
+        assert_eq!(
+            resolve_feedback_submission_title("  截图工具栏建议  ", "详细描述"),
+            Ok("截图工具栏建议".to_string())
+        );
+        // 标题留空但填写详细说明时自动截取前 36 字
+        let long_desc = "在浅色磨砂亚克力背景下希望按钮拥有更清晰的实体白瓷边框和微投影层次便于辨识区分";
+        let derived = resolve_feedback_submission_title("", long_desc).expect("auto derive title");
+        assert_eq!(derived.chars().count(), 36);
+        assert!(long_desc.starts_with(&derived));
     }
 }

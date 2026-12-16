@@ -35,6 +35,7 @@
 #include "capture/OcrPresentationCoordinator.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/CaptureActionShortcutsConfig.h"
+#include "capture/CaptureToolbarConfig.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/ShortcutHintOverlay.h"
 #include "capture/ScrollCapture.h"
@@ -1808,7 +1809,10 @@ public:
                 {"persistHistory", config.get<bool>("/capture/persistHistory", true)},
                 {"pinBorderStyle", pinBorderStyleToString(parsePinBorderStyle(
                     config.get<std::string>("/capture/pinBorderStyle", "soft_glow")))},
-                {"contextMenuPinImage", PinImageContextMenu::isExplorerContextMenuRegistered()}
+                {"contextMenuPinImage", PinImageContextMenu::isExplorerContextMenuRegistered()},
+                {"toolbarOrder", tools3000::capture::loadCaptureToolbarOrderFromConfig()},
+                {"toolbarHidden", tools3000::capture::loadCaptureToolbarHiddenFromConfig()},
+                {"defaultToolbarOrder", tools3000::capture::defaultCaptureToolbarOrder()}
             };
         });
 
@@ -2045,6 +2049,16 @@ public:
                     return {{"success", false}, {"error", "invalid pinInteractionMode"}};
                 if (key == "pinBorderStyle" && (!value.is_string() || !pinBorderStyles.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinBorderStyle"}};
+                if (key == "toolbarOrder" || key == "toolbarHidden") {
+                    if (!value.is_array() || value.size() > 64) {
+                        return {{"success", false}, {"error", "invalid " + key}};
+                    }
+                    for (const auto& item : value) {
+                        if (!item.is_string() || item.get_ref<const std::string&>().size() > 64) {
+                            return {{"success", false}, {"error", "invalid " + key + " item"}};
+                        }
+                    }
+                }
                 if (boolKeys.contains(key) && !value.is_boolean())
                     return {{"success", false}, {"error", key + " must be boolean"}};
                 if (key != "format" && key != "quality" && key != "saveDirectory" &&
@@ -2056,6 +2070,7 @@ public:
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
                     key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
                     key != "pinInteractionMode" && key != "pinBorderStyle" &&
+                    key != "toolbarOrder" && key != "toolbarHidden" &&
                     !captureActionShortcutKeys.contains(key) &&
                     !boolKeys.contains(key))
                     return {{"success", false}, {"error", "unsupported setting: " + key}};
@@ -2096,8 +2111,33 @@ public:
                     shortcutsTouched = true;
                 }
             }
+            bool toolbarConfigTouched = false;
+            if (normalizedParams.contains("toolbarOrder") && normalizedParams["toolbarOrder"].is_array()) {
+                std::vector<std::string> rawOrder;
+                rawOrder.reserve(normalizedParams["toolbarOrder"].size());
+                for (const auto& item : normalizedParams["toolbarOrder"]) {
+                    if (item.is_string()) rawOrder.push_back(item.get<std::string>());
+                }
+                normalizedParams["toolbarOrder"] = tools3000::capture::normalizeCaptureToolbarOrder(rawOrder);
+                toolbarConfigTouched = true;
+            }
+            if (normalizedParams.contains("toolbarHidden") && normalizedParams["toolbarHidden"].is_array()) {
+                std::vector<std::string> rawHidden;
+                rawHidden.reserve(normalizedParams["toolbarHidden"].size());
+                for (const auto& item : normalizedParams["toolbarHidden"]) {
+                    if (item.is_string()) rawHidden.push_back(item.get<std::string>());
+                }
+                normalizedParams["toolbarHidden"] = tools3000::capture::normalizeCaptureToolbarHidden(rawHidden);
+                toolbarConfigTouched = true;
+            }
             const bool saved = tools3000::core::ConfigManager::instance().mergePatch(
                 {{"capture", normalizedParams}}, "/capture");
+            if (saved && toolbarConfigTouched) {
+                tools3000::core::MessageBridge::instance().pushEvent("capture:toolbarConfigChanged", {
+                    {"toolbarOrder", tools3000::capture::loadCaptureToolbarOrderFromConfig()},
+                    {"toolbarHidden", tools3000::capture::loadCaptureToolbarHiddenFromConfig()}
+                });
+            }
             if (saved) {
                 // 截图流程音效开关变更后立即热重载（音效目录缓存也要清空）
                 tools3000::capture::reloadCaptureFeedbackSoundConfig();

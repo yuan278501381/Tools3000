@@ -877,7 +877,56 @@
     "feedbackSoundSave": "Som de salvamento",
     "feedbackSoundSaveDesc": "Toca um som de obturador ao salvar a captura com sucesso",
     "feedbackSoundQuickSave": "Som de salvamento rápido",
-    "feedbackSoundQuickSaveDesc": "Toca um som de obturador ao salvar rapidamente (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Toca um som de obturador ao salvar rapidamente (Ctrl+Shift+S)",
+    "toolbarCustomizer": {
+      "title": "Personalizar barra de captura (Ordem e visibilidade)",
+      "subtitle": "Arraste para reordenar ferramentas, oculte botoes pouco usados e visualize ao vivo",
+      "livePreviewBadge": "Previa ao vivo",
+      "visibleSummary": "Exibindo {{visible}}/{{total}}",
+      "expandBtn": "Personalizar ordem e visibilidade ({{visible}}/{{total}})",
+      "collapseBtn": "Recolher lista",
+      "resetDefault": "Restaurar padrao",
+      "dragHint": "Arraste qualquer linha para reordenar ou use os interruptores a direita (botao direito cancela)",
+      "lockedNote": "Os botoes Cancelar e Concluir ficam fixos a direita para evitar travamentos",
+      "cancelBtnTip": "Cancelar captura (Fixo)",
+      "doneBtnTip": "Concluir captura (Fixo)",
+      "moveUp": "Mover para cima",
+      "moveDown": "Mover para baixo",
+      "presetFull": "Completo (Padrao)",
+      "presetAnnotateLite": "Anotacao enxuta",
+      "presetMinimal": "Minimo rapido",
+      "groupAnnotate": "Anotar",
+      "groupHistory": "Editar",
+      "groupTools": "Recursos",
+      "groupDeliver": "Entrega",
+      "toastPresetApplied": "Predefinicao da barra aplicada: {{preset}}",
+      "toastReset": "Barra de captura restaurada para ordem e visibilidade padrao",
+      "toastReordered": "\"{{label}}\" movido para a posicao {{rank}}",
+      "toastShown": "\"{{label}}\" exibido na barra de captura",
+      "toastHidden": "\"{{label}}\" ocultado da barra de captura",
+      "items": {
+        "shape": "Formas (Retangulo/Elipse/Linha/Holofote)",
+        "pen": "Caneta / Marca-texto",
+        "arrow": "Seta",
+        "text": "Texto",
+        "number": "Numero de etapa",
+        "magnifier": "Lupa",
+        "mosaic": "Mosaico / Desfoque",
+        "inpaint": "Remocao inteligente AI",
+        "eraser": "Borracha",
+        "undo": "Desfazer",
+        "redo": "Refazer",
+        "ocr": "Extrair texto (OCR)",
+        "translate": "Traducao no local",
+        "qrcode": "Leitor de QR Code",
+        "pin": "Fixar na tela",
+        "scroll": "Captura com rolagem",
+        "record": "Gravar regiao",
+        "beauty": "Moldura estilizada",
+        "copy": "Copiar",
+        "save": "Salvar como"
+      }
+    }
   },
   "history": {
     "title": "Histórico de Capturas",
@@ -1715,11 +1764,11 @@
       "enabledAutoActivated": "Gesto rocker ativado e suporte global de Gestos Rocker ligado automaticamente",
       "guideTitle": "Gestos Rocker (clique em um cartao ou execute durante a gravacao na tela)",
       "idleHint": "Clique abaixo para gravar tracos, bordas da tela ou gestos rocker diretamente na tela",
-      "leftStep": "Segure o botao esquerdo (sem arrastar) -> clique no direito",
-      "leftTitle": "Rocker Esquerdo · Segurar Esq. + Clique Dir.",
+      "leftStep": "Segure botao esquerdo (sem arrastar) -> Clique direito",
+      "leftTitle": "Rocker esquerdo",
       "recordingHint": "Desenhe na tela, use as bordas ou faca um gesto rocker (segure direito -> clique esquerdo, ou segure esquerdo sem arrastar -> clique direito; Esc cancela)",
-      "rightStep": "Segure o botao direito -> clique no esquerdo",
-      "rightTitle": "Rocker Direito · Segurar Dir. + Clique Esq.",
+      "rightStep": "Segure botao direito -> Clique esquerdo",
+      "rightTitle": "Rocker direito",
       "savedAutoEnabled": "Gesto rocker salvo e suporte global de Gestos Rocker ativado automaticamente"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "Anexadas {{count}} / 5",
     "v170_removedScreenshotNamed": "Captura removida: {{name}}",
     "v170_droppedScreenshotsPartialSkipped": "{{added}} capturas soltas e adicionadas ({{total}} / 5 no total; alguns arquivos foram ignorados por limite ou formato não suportado)",
-    "v170_droppedScreenshotsLatest": "{{added}} capturas soltas e adicionadas ({{total}} / 5 no total; mais recente: {{name}})"
+    "v170_droppedScreenshotsLatest": "{{added}} capturas soltas e adicionadas ({{total}} / 5 no total; mais recente: {{name}})",
+    "step2": {
+      "pasteGuidePrefix": "Apos abrir, clique primeiro dentro da caixa de descricao e depois pressione",
+      "pasteGuideSuffix": "para colar logs e capturas de tela e clique em Submit"
+    },
+    "validation": {
+      "titleOrDescRequired": "Preencha pelo menos o titulo ou a descricao"
+    },
+    "titleOptionalHint": "Preenchido automaticamente com a descricao se ficar em branco"
   },
   "fileLocksmith": {
     "heroTitle": "Desbloqueio de Arquivos (Zero Residente)",

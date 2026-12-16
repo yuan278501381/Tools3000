@@ -877,7 +877,56 @@
     "feedbackSoundSave": "Sonido de guardado",
     "feedbackSoundSaveDesc": "Reproduce un sonido de obturador al guardar la captura",
     "feedbackSoundQuickSave": "Sonido de guardado rápido",
-    "feedbackSoundQuickSaveDesc": "Reproduce un sonido de obturador al guardar rápidamente (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Reproduce un sonido de obturador al guardar rápidamente (Ctrl+Shift+S)",
+    "toolbarCustomizer": {
+      "title": "Personalizar barra de captura (Orden y visibilidad)",
+      "subtitle": "Arrastra para reordenar herramientas, oculta botones poco usados y previsualiza en vivo",
+      "livePreviewBadge": "Vista previa en vivo",
+      "visibleSummary": "Mostrando {{visible}}/{{total}}",
+      "expandBtn": "Personalizar orden y visibilidad ({{visible}}/{{total}})",
+      "collapseBtn": "Contraer lista",
+      "resetDefault": "Restablecer",
+      "dragHint": "Arrastra cualquier fila para reordenar o usa los interruptores a la derecha (clic derecho cancela)",
+      "lockedNote": "Los botones Cancelar y Finalizar permanecen fijos a la derecha para evitar bloqueos",
+      "cancelBtnTip": "Cancelar captura (Fijo)",
+      "doneBtnTip": "Finalizar captura (Fijo)",
+      "moveUp": "Subir",
+      "moveDown": "Bajar",
+      "presetFull": "Completo (Predeterminado)",
+      "presetAnnotateLite": "Anotacion ligera",
+      "presetMinimal": "Minimo rapido",
+      "groupAnnotate": "Anotar",
+      "groupHistory": "Editar",
+      "groupTools": "Funciones",
+      "groupDeliver": "Salida",
+      "toastPresetApplied": "Preajuste de barra aplicado: {{preset}}",
+      "toastReset": "Barra de captura restablecida al orden y visibilidad predeterminados",
+      "toastReordered": "\"{{label}}\" movido a la posicion {{rank}}",
+      "toastShown": "Se muestra \"{{label}}\" en la barra de captura",
+      "toastHidden": "Se oculto \"{{label}}\" de la barra de captura",
+      "items": {
+        "shape": "Formas (Rectangulo/Elipse/Linea/Foco)",
+        "pen": "Lapiz / Resaltador",
+        "arrow": "Flecha",
+        "text": "Texto",
+        "number": "Numero de paso",
+        "magnifier": "Lupa",
+        "mosaic": "Mosaico / Desenfoque",
+        "inpaint": "Borrador AI",
+        "eraser": "Borrador",
+        "undo": "Deshacer",
+        "redo": "Rehacer",
+        "ocr": "Extraer texto (OCR)",
+        "translate": "Traduccion en pantalla",
+        "qrcode": "Escaner de codigo QR",
+        "pin": "Fijar en pantalla",
+        "scroll": "Captura con desplazamiento",
+        "record": "Grabar region",
+        "beauty": "Marco estetico",
+        "copy": "Copiar",
+        "save": "Guardar como"
+      }
+    }
   },
   "history": {
     "title": "Historial de capturas",
@@ -1715,11 +1764,11 @@
       "enabledAutoActivated": "Gesto balancin habilitado y soporte global activado automaticamente",
       "guideTitle": "Gestos Balancin (elige una tarjeta o realizalo durante la grabacion en pantalla)",
       "idleHint": "Haz clic abajo para grabar trazos, bordes de pantalla o gestos balancin directamente en pantalla",
-      "leftStep": "Manten presionado el boton izquierdo (sin arrastrar) -> clic derecho",
-      "leftTitle": "Balancin Izquierdo · Mantener Izq. + Clic Der.",
+      "leftStep": "Manten boton izquierdo (sin arrastrar) -> Pulsa clic derecho",
+      "leftTitle": "Basculante izquierdo",
       "recordingHint": "Dibuja un trazo, usa los bordes o realiza un gesto balancin (mantener derecho -> clic izquierdo, o mantener izquierdo sin arrastrar -> clic derecho; Esc cancela)",
-      "rightStep": "Manten presionado el boton derecho -> clic izquierdo",
-      "rightTitle": "Balancin Derecho · Mantener Der. + Clic Izq.",
+      "rightStep": "Manten boton derecho -> Pulsa clic izquierdo",
+      "rightTitle": "Basculante derecho",
       "savedAutoEnabled": "Gesto balancin guardado e interruptor global activado automaticamente"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "Adjuntas {{count}} / 5",
     "v170_removedScreenshotNamed": "Captura eliminada: {{name}}",
     "v170_droppedScreenshotsPartialSkipped": "Se soltaron y añadieron {{added}} capturas ({{total}} / 5 en total; algunos archivos se omitieron por límite o formato no admitido)",
-    "v170_droppedScreenshotsLatest": "Se soltaron y añadieron {{added}} capturas ({{total}} / 5 en total; última: {{name}})"
+    "v170_droppedScreenshotsLatest": "Se soltaron y añadieron {{added}} capturas ({{total}} / 5 en total; última: {{name}})",
+    "step2": {
+      "pasteGuidePrefix": "Al abrirse, haz clic primero dentro del cuadro de descripcion y luego pulsa",
+      "pasteGuideSuffix": "para pegar los registros y capturas, y haz clic en Submit"
+    },
+    "validation": {
+      "titleOrDescRequired": "Completa al menos el titulo o la descripcion"
+    },
+    "titleOptionalHint": "Se rellena automaticamente desde la descripcion si queda vacio"
   },
   "fileLocksmith": {
     "heroTitle": "Desbloqueo de Archivos (Cero Residente)",

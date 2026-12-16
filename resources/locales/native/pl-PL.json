@@ -1533,5 +1533,7 @@
   "Newline": "Nowy wiersz",
   "Confirm": "Zatwierdź",
   "All shortcuts": "Wszystkie skróty",
-  "Compact view": "Widok kompaktowy"
+  "Compact view": "Widok kompaktowy",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "Gumka adnotacji (usuwa pociągnięcia i kształty · kółko zmienia rozmiar)",
+  "Adjust Eraser Size": "Dostosuj rozmiar gumki"
 }

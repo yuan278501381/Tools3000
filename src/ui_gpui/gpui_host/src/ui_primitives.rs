@@ -18,16 +18,19 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gpui_kit::component::animation::ease_out_cubic;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariant, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, Icon};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Disableable, Icon, Selectable, Sizable, Size,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, hsla, img, linear_color_stop, linear_gradient, point, pulsating_between, px, rgb,
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent, Div, ElementId,
-    FontWeight, Hsla, Image, ImageFormat, ImageSource, InteractiveElement, IntoElement,
-    MouseButton, ObjectFit, ParentElement as _, PathBuilder, Pixels, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    FontWeight, Hsla, Image, ImageFormat, ImageSource, InteractiveElement, Interactivity,
+    IntoElement, MouseButton, ObjectFit, ParentElement, PathBuilder, Pixels, RenderOnce,
+    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
+    StyledImage as _, Window,
 };
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
@@ -42,12 +45,321 @@ pub use crate::typography::{
     TYPE_DISPLAY, TYPE_HARDWARE_SILKSCREEN, TYPE_SUBHEAD, TYPE_TITLE, WEIGHT_BODY, WEIGHT_STRONG,
 };
 
-/// 精密桌面控件高度令牌（对齐 Arke / Argus / Windows 11 原生桌面尺度）
-pub const BTN_H_COMPACT: f32 = 26.0;
-pub const BTN_H_STANDARD: f32 = 30.0;
+/// 精密桌面控件高度令牌（对齐 WinUI 3 Fluent 2 / macOS Sequoia / Linear 舒展按键尺度）
+pub const BTN_H_COMPACT: f32 = 28.0;
+pub const BTN_H_STANDARD: f32 = 32.0;
 pub const TAB_H_STANDARD: f32 = 28.0;
 pub const TITLEBAR_H: f32 = 36.0;
 pub const STATUSBAR_H: f32 = 26.0;
+
+/// 微晶物理按钮标准字号锚点：`Size::Size(px(19.0))` 让 `gpui-component` 按钮内文走 `.text_base()` (13.0px)
+/// 并使内置图标自动落于 `19.0 * 0.75 = 14.25px` 黄金比例，彻底打破 `.text_sm()` 11.375px 细小死锁。
+pub const BTN_SIZE_TOKEN_PX: f32 = 19.0;
+/// 微晶物理按钮统一圆角（8px 温润现代圆角）
+pub const BTN_RADIUS_PX: f32 = 8.0;
+
+/// 次级白瓷 / 暗钛实体按钮两层微晶物理光影（外层触地微影 + 顶部 1px 微白釉面内高光）
+pub fn button_surface_shadows(dark: bool) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if dark { 0.30 } else { 0.075 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 1.0, if dark { 0.10 } else { 0.70 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+    ]
+}
+
+/// 主行动按钮三层精工微晶光影（紧贴触地微影 + 柔和主题色漫反射轻影 + 顶部 1px 微白釉面内高光）
+pub fn button_primary_shadows(dark: bool, accent: Hsla) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if dark { 0.34 } else { 0.14 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(
+                accent.h,
+                accent.s,
+                if dark { 0.45 } else { 0.38 },
+                if dark { 0.24 } else { 0.22 },
+            ),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(5.0),
+            spread_radius: px(-1.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 1.0, if dark { 0.22 } else { 0.26 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+    ]
+}
+
+/// 语义实心按钮（Danger / Warning / Success / Info）两层微晶光影（外层触地微影 + 顶部 1px 釉面内高光）
+pub fn button_semantic_shadows(dark: bool) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if dark { 0.32 } else { 0.13 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 1.0, if dark { 0.20 } else { 0.24 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+    ]
+}
+
+/// Tools3000 全站微晶物理按键原语（零侵入透明包装 `gpui-component::Button`）
+///
+/// 5 大根治升级（单一事实源，自动覆盖全软件所有调用方）：
+///   1. 通过 `Size::Size(px(19.0))` 彻底打破 `gpui-component` `.text_sm()` 11.375px 蚂蚁字死锁 -> 精确 `13.0px` + `14.25px` 图标；
+///   2. 默认字重 `MEDIUM (500)`、主按钮/危险实心按钮自动升格 `SEMIBOLD (600)`，饱满锐利零发虚；
+///   3. `.outline()` 次级按钮走白瓷/暗钛实体底色 (`theme.colors.button`) + 清晰 1px 边框 (`theme.colors.input`)，
+///      彻底消除浅色亚克力/云母材质下 `input_background()` 全透明糊成一团的缺陷；
+///   4. 仅对非禁用实体/主/语义按键挂载克制两~三层微晶触地微影与顶部 1px 釉面内高光；
+///   5. `.ghost()` / `.link()` / `.text()` 100% 保持纯净零阴影零边框，`.disabled(true)` 自动撤影。
+#[derive(IntoElement)]
+pub struct T3kButton {
+    inner: Button,
+    variant: ButtonVariant,
+    outline: bool,
+    disabled: bool,
+}
+
+#[allow(dead_code)]
+impl T3kButton {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, height: f32) -> Self {
+        let pad_x = if height >= BTN_H_STANDARD { 13.0 } else { 11.0 };
+        let inner = Button::new(id.into())
+            .with_size(Size::Size(px(BTN_SIZE_TOKEN_PX)))
+            .h(px(height))
+            .px(px(pad_x))
+            .rounded(px(BTN_RADIUS_PX))
+            .font_weight(FontWeight::MEDIUM)
+            .label(label.into());
+        Self {
+            inner,
+            variant: ButtonVariant::Default,
+            outline: false,
+            disabled: false,
+        }
+    }
+
+    /// 标记次级描边/实体风格；Default 变体自动保留白瓷/暗钛实体按键表面，彻底避免透明糊底。
+    pub fn outline(mut self) -> Self {
+        self.outline = true;
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.inner = self.inner.label(label);
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.inner = self.inner.icon(icon.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.inner = self.inner.tooltip(tooltip);
+        self
+    }
+
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.inner = self.inner.loading(loading);
+        self
+    }
+
+    pub fn loading_icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.inner = self.inner.loading_icon(icon.into());
+        self
+    }
+
+    pub fn compact(mut self) -> Self {
+        self.inner = self.inner.compact();
+        self
+    }
+
+    pub fn rounded(mut self, rounded: impl Into<ButtonRounded>) -> Self {
+        self.inner = self.inner.rounded(rounded);
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.inner = self.inner.on_click(handler);
+        self
+    }
+
+    pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.inner = self.inner.on_hover(handler);
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.inner = self.inner.accessibility_label(label);
+        self
+    }
+
+    pub fn dropdown_caret(mut self, dropdown_caret: bool) -> Self {
+        self.inner = self.inner.dropdown_caret(dropdown_caret);
+        self
+    }
+}
+
+impl ButtonVariants for T3kButton {
+    fn with_variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self.inner = self.inner.with_variant(variant);
+        self
+    }
+}
+
+impl Disableable for T3kButton {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self.inner = self.inner.disabled(disabled);
+        self
+    }
+}
+
+impl Selectable for T3kButton {
+    fn selected(mut self, selected: bool) -> Self {
+        self.inner = self.inner.selected(selected);
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.inner.is_selected()
+    }
+
+    fn open(mut self, open: bool) -> Self {
+        self.inner = self.inner.open(open);
+        self
+    }
+
+    fn is_open(&self) -> bool {
+        self.inner.is_open()
+    }
+}
+
+impl Sizable for T3kButton {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.inner = self.inner.with_size(size);
+        self
+    }
+}
+
+impl gpui_kit::Styled for T3kButton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.inner.style()
+    }
+}
+
+impl InteractiveElement for T3kButton {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.inner.interactivity()
+    }
+}
+
+impl ParentElement for T3kButton {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.inner.extend(elements);
+    }
+}
+
+impl RenderOnce for T3kButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let is_dark = cx.theme().is_dark();
+        let accent = cx.theme().primary;
+        let mut btn = self.inner;
+
+        match self.variant {
+            ButtonVariant::Ghost | ButtonVariant::Link | ButtonVariant::Text => {
+                // 幽灵 / 链接 / 文本按钮 100% 保持清爽，绝不挂载实体边界或投影
+            }
+            ButtonVariant::Primary if !self.outline => {
+                let rim = if is_dark {
+                    hsla(accent.h, accent.s, (accent.l + 0.14).min(0.86), 0.34)
+                } else {
+                    hsla(accent.h, accent.s, (accent.l - 0.10).max(0.12), 0.68)
+                };
+                btn = btn
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .border_1()
+                    .border_color(rim);
+                if !self.disabled {
+                    btn = btn.shadow(button_primary_shadows(is_dark, accent));
+                }
+            }
+            ButtonVariant::Danger
+            | ButtonVariant::Warning
+            | ButtonVariant::Success
+            | ButtonVariant::Info
+                if !self.outline =>
+            {
+                let rim = hsla(0.0, 0.0, if is_dark { 1.0 } else { 0.0 }, if is_dark { 0.18 } else { 0.16 });
+                btn = btn
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .border_1()
+                    .border_color(rim);
+                if !self.disabled {
+                    btn = btn.shadow(button_semantic_shadows(is_dark));
+                }
+            }
+            ButtonVariant::Default | ButtonVariant::Secondary => {
+                // Default + .outline() 不再转发给 gpui-component 的透明 input_background()，
+                // 而是直接使用 theme.colors.button 白瓷/暗钛实体底色 + theme.colors.input 1px 清晰边框 + 两层微晶光影！
+                if !self.disabled {
+                    btn = btn.shadow(button_surface_shadows(is_dark));
+                }
+            }
+            _ => {
+                if self.outline {
+                    btn = btn.outline();
+                }
+                if !self.disabled {
+                    btn = btn.shadow(button_surface_shadows(is_dark));
+                }
+            }
+        }
+
+        btn
+    }
+}
+
+/// 构造全站统一微晶物理质感按钮（13px 清晰字号 / 500+ 饱满字重 / 28px 紧凑或 32px 标准高度）
+pub fn t3k_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    height: f32,
+) -> T3kButton {
+    T3kButton::new(id, label, height)
+}
 
 /// 同心圆圆角阶梯（r_5 芯片键帽 / r_7 常规控件 / r_10 纸张卡片 / r_14 浮窗）
 pub const R_CHIP: f32 = 5.0;
@@ -2373,29 +2685,31 @@ pub fn offline_model_manifest_panel(
                                         .items_center()
                                         .gap(px(4.0))
                                         .child(
-                                            Button::new(SharedString::from(format!(
-                                                "{prefix}-f{fi}-u{ui}-cp"
-                                            )))
+                                            t3k_button(
+                                                SharedString::from(format!(
+                                                    "{prefix}-f{fi}-u{ui}-cp"
+                                                )),
+                                                i18n::t_or("", "复制链接", "Copy Link"),
+                                                BTN_H_COMPACT,
+                                            )
                                             .outline()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(8.0))
-                                            .rounded(px(R_CONTROL))
+                                            .px(px(9.0))
                                             .icon(t3k_btn_icon("copy"))
-                                            .label(i18n::t_or("", "复制链接", "Copy Link"))
                                             .on_click(move |_, window, cx| {
                                                 on_copy(url_copy.clone(), window, cx);
                                             }),
                                         )
                                         .child(
-                                            Button::new(SharedString::from(format!(
-                                                "{prefix}-f{fi}-u{ui}-open"
-                                            )))
+                                            t3k_button(
+                                                SharedString::from(format!(
+                                                    "{prefix}-f{fi}-u{ui}-open"
+                                                )),
+                                                i18n::t_or("", "浏览器打开", "Open in Browser"),
+                                                BTN_H_COMPACT,
+                                            )
                                             .outline()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(8.0))
-                                            .rounded(px(R_CONTROL))
+                                            .px(px(9.0))
                                             .icon(t3k_btn_icon("external-link"))
-                                            .label(i18n::t_or("", "浏览器打开", "Open in Browser"))
                                             .on_click(move |_, window, cx| {
                                                 on_open(url_open.clone(), window, cx);
                                             }),
@@ -2418,71 +2732,76 @@ pub fn offline_model_manifest_panel(
                 .when(has_any_url, |bar| {
                     let payload_all = all_urls_text.clone();
                     bar.child(
-                        Button::new(SharedString::from(format!("{prefix}-copy-all")))
-                            .outline()
-                            .h(px(BTN_H_COMPACT))
-                            .px(px(9.0))
-                            .rounded(px(R_CONTROL))
-                            .icon(t3k_btn_icon("copy"))
-                            .label(i18n::t_or("", "复制全部链接", "Copy All Links"))
-                            .on_click(move |_, window, cx| {
-                                copy_all_cb(payload_all.clone(), window, cx);
-                            }),
+                        t3k_button(
+                            SharedString::from(format!("{prefix}-copy-all")),
+                            i18n::t_or("", "复制全部链接", "Copy All Links"),
+                            BTN_H_COMPACT,
+                        )
+                        .outline()
+                        .px(px(10.0))
+                        .icon(t3k_btn_icon("copy"))
+                        .on_click(move |_, window, cx| {
+                            copy_all_cb(payload_all.clone(), window, cx);
+                        }),
                     )
                 })
                 .child(
-                    Button::new(SharedString::from(format!("{prefix}-import-files")))
-                        .primary()
-                        .h(px(BTN_H_COMPACT))
-                        .px(px(10.0))
-                        .rounded(px(R_CONTROL))
-                        .icon(t3k_btn_icon("upload"))
-                        .label(i18n::t_or(
+                    t3k_button(
+                        SharedString::from(format!("{prefix}-import-files")),
+                        i18n::t_or(
                             "",
                             "导入本地文件 / 压缩包 (.onnx/.zip)",
                             "Import Files / Archive (.onnx/.zip)",
-                        ))
-                        .on_click(move |_, window, cx| {
-                            import_files_cb(window, cx);
-                        }),
+                        ),
+                        BTN_H_COMPACT,
+                    )
+                    .primary()
+                    .px(px(11.0))
+                    .icon(t3k_btn_icon("upload"))
+                    .on_click(move |_, window, cx| {
+                        import_files_cb(window, cx);
+                    }),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("{prefix}-import-folder")))
-                        .outline()
-                        .h(px(BTN_H_COMPACT))
-                        .px(px(9.0))
-                        .rounded(px(R_CONTROL))
-                        .icon(t3k_btn_icon("folder-input"))
-                        .label(i18n::t_or("", "导入文件夹", "Import Folder"))
-                        .on_click(move |_, window, cx| {
-                            import_folder_cb(window, cx);
-                        }),
+                    t3k_button(
+                        SharedString::from(format!("{prefix}-import-folder")),
+                        i18n::t_or("", "导入文件夹", "Import Folder"),
+                        BTN_H_COMPACT,
+                    )
+                    .outline()
+                    .px(px(10.0))
+                    .icon(t3k_btn_icon("folder-input"))
+                    .on_click(move |_, window, cx| {
+                        import_folder_cb(window, cx);
+                    }),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("{prefix}-rescan")))
-                        .outline()
-                        .h(px(BTN_H_COMPACT))
-                        .px(px(9.0))
-                        .rounded(px(R_CONTROL))
-                        .icon(t3k_btn_icon("refresh-cw"))
-                        .label(i18n::t_or("", "重新扫描目录", "Rescan Directory"))
-                        .on_click(move |_, window, cx| {
-                            rescan_cb(window, cx);
-                        }),
+                    t3k_button(
+                        SharedString::from(format!("{prefix}-rescan")),
+                        i18n::t_or("", "重新扫描目录", "Rescan Directory"),
+                        BTN_H_COMPACT,
+                    )
+                    .outline()
+                    .px(px(10.0))
+                    .icon(t3k_btn_icon("refresh-cw"))
+                    .on_click(move |_, window, cx| {
+                        rescan_cb(window, cx);
+                    }),
                 )
                 .when(!target_dir.is_empty(), |bar| {
                     let dir_arg = target_dir.clone();
                     bar.child(
-                        Button::new(SharedString::from(format!("{prefix}-open-dir")))
-                            .ghost()
-                            .h(px(BTN_H_COMPACT))
-                            .px(px(9.0))
-                            .rounded(px(R_CONTROL))
-                            .icon(t3k_btn_icon("folder-open"))
-                            .label(i18n::t_or("", "打开模型目录", "Open Model Folder"))
-                            .on_click(move |_, window, cx| {
-                                open_dir_cb(dir_arg.clone(), window, cx);
-                            }),
+                        t3k_button(
+                            SharedString::from(format!("{prefix}-open-dir")),
+                            i18n::t_or("", "打开模型目录", "Open Model Folder"),
+                            BTN_H_COMPACT,
+                        )
+                        .ghost()
+                        .px(px(10.0))
+                        .icon(t3k_btn_icon("folder-open"))
+                        .on_click(move |_, window, cx| {
+                            open_dir_cb(dir_arg.clone(), window, cx);
+                        }),
                     )
                 }),
         )
@@ -3303,5 +3622,33 @@ mod tests {
         assert!(all_urls.contains("ch_PP-OCRv5_rec_server_infer.onnx"));
         assert!(all_urls.contains("https://modelscope.cn/models/example/server.onnx"));
         assert!(all_urls.contains("https://hf-mirror.com/example/server.onnx"));
+    }
+
+    #[test]
+    fn microcrystal_button_metrics_and_shadow_stacks_meet_design_floors() {
+        assert!(BTN_H_STANDARD >= 32.0, "standard button height must be >= 32px");
+        assert!(BTN_H_COMPACT >= 28.0, "compact button height must be >= 28px");
+        assert!(BTN_H_STANDARD > BTN_H_COMPACT);
+        assert!(BTN_RADIUS_PX >= 8.0);
+        // Size::Size(19px) -> button text uses text_base() (13px) and icon is 14.25px
+        assert!((BTN_SIZE_TOKEN_PX * 0.75 - 14.25).abs() < 0.01);
+
+        for dark in [false, true] {
+            let surf = button_surface_shadows(dark);
+            assert_eq!(surf.len(), 2);
+            assert!(!surf[0].inset, "outer contact shadow must not be inset");
+            assert!(surf[1].inset, "inner top highlight bevel must be inset");
+
+            let prim = button_primary_shadows(dark, hsla(217.0 / 360.0, 0.85, 0.54, 1.0));
+            assert_eq!(prim.len(), 3);
+            assert!(!prim[0].inset);
+            assert!(!prim[1].inset);
+            assert!(prim[2].inset);
+
+            let sem = button_semantic_shadows(dark);
+            assert_eq!(sem.len(), 2);
+            assert!(!sem[0].inset);
+            assert!(sem[1].inset);
+        }
     }
 }

@@ -13928,3 +13928,98 @@ TEST(FeedbackDualChannelTest, DefaultRelayEndpointAndGitHubDirectSkipZipWithoutA
         EXPECT_FALSE(pInsecure.relayConfigured);
     }
 }
+
+TEST(FeedbackClipboardTest, WritesCfDropAndPreferredDropEffectCopy) {
+    using tools3000::core::FeedbackDiagnosticService;
+
+    const std::filesystem::path tmpDir =
+        std::filesystem::temp_directory_path() /
+        (L"tools3000_feedback_clipboard_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tmpDir, ec) || std::filesystem::is_directory(tmpDir, ec));
+    struct TempDirCleanupGuard {
+        std::filesystem::path dir;
+        ~TempDirCleanupGuard() {
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanupGuard{tmpDir};
+
+    const std::filesystem::path zipPath = tmpDir / L"diagnostic_bundle_test.zip";
+    {
+        std::ofstream zout(zipPath, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(zout.good());
+        // 最小合法 ZIP End-of-Central-Directory 占位载荷
+        static constexpr unsigned char kEmptyZipEocd[22] = {
+            0x50, 0x4B, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        };
+        zout.write(reinterpret_cast<const char*>(kEmptyZipEocd), sizeof(kEmptyZipEocd));
+    }
+    ASSERT_TRUE(std::filesystem::is_regular_file(zipPath, ec));
+
+    // 1. 写入诊断包并验证进程级有效 Clipboard Owner（绝非无主 nullptr）
+    ASSERT_TRUE(FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(zipPath));
+    HWND firstOwner = GetClipboardOwner();
+    EXPECT_NE(firstOwner, nullptr);
+    EXPECT_NE(IsWindow(firstOwner), FALSE);
+
+    // 再次同线程调用必须复用同一个进程级 HWND_MESSAGE 辅助窗口，无句柄泄漏
+    ASSERT_TRUE(FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(zipPath));
+    EXPECT_EQ(GetClipboardOwner(), firstOwner);
+
+    // 2. 用 Win32 OpenClipboard / GetClipboardData 真实读回并逐项断言
+    bool opened = false;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (OpenClipboard(nullptr) != FALSE) {
+            opened = true;
+            break;
+        }
+        Sleep(12);
+    }
+    ASSERT_TRUE(opened) << "OpenClipboard failed with err=" << GetLastError();
+    struct ClipboardReadGuard {
+        ~ClipboardReadGuard() { CloseClipboard(); }
+    } readGuard;
+
+    // 2a. CF_HDROP 格式存在且 DragQueryFileW 返回精确测试文件路径
+    ASSERT_NE(IsClipboardFormatAvailable(CF_HDROP), FALSE);
+    HANDLE hDrop = GetClipboardData(CF_HDROP);
+    ASSERT_NE(hDrop, nullptr);
+    const UINT fileCount = DragQueryFileW(static_cast<HDROP>(hDrop), 0xFFFFFFFFu, nullptr, 0);
+    ASSERT_EQ(fileCount, 1u);
+    const UINT pathLen = DragQueryFileW(static_cast<HDROP>(hDrop), 0, nullptr, 0);
+    ASSERT_GT(pathLen, 0u);
+    std::wstring actualPath(pathLen, L'\0');
+    ASSERT_EQ(DragQueryFileW(static_cast<HDROP>(hDrop), 0, actualPath.data(), pathLen + 1u), pathLen);
+    std::filesystem::path expectedZipPath = zipPath;
+    expectedZipPath.make_preferred();
+    EXPECT_EQ(actualPath, expectedZipPath.wstring());
+
+    auto expectClipboardDword = [](const wchar_t* formatName, DWORD expectedValue) {
+        const UINT fmt = RegisterClipboardFormatW(formatName);
+        ASSERT_NE(fmt, 0u);
+        ASSERT_NE(IsClipboardFormatAvailable(fmt), FALSE);
+        HANDLE hData = GetClipboardData(fmt);
+        ASSERT_NE(hData, nullptr);
+        ASSERT_GE(GlobalSize(hData), sizeof(DWORD));
+        const auto* ptr = static_cast<const DWORD*>(GlobalLock(hData));
+        ASSERT_NE(ptr, nullptr);
+        const DWORD actualValue = *ptr;
+        GlobalUnlock(hData);
+        EXPECT_EQ(actualValue, expectedValue);
+    };
+
+    // 2b. Windows Shell 标准 Preferred DropEffect == DROPEFFECT_COPY (1u)
+    expectClipboardDword(L"Preferred DropEffect", static_cast<DWORD>(DROPEFFECT_COPY));
+
+    // 2c. 保留全部 3 项防自采隐私排除标记
+    expectClipboardDword(L"ExcludeClipboardContentFromMonitorProcessing", 1u);
+    expectClipboardDword(L"CanIncludeInClipboardHistory", 0u);
+    expectClipboardDword(L"Clipboard Viewer Ignore", 0u);
+
+    // 3. 边界守护：空路径 / 不存在文件安全返回 false
+    EXPECT_FALSE(FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(tmpDir / L"nonexistent_bundle.zip"));
+}

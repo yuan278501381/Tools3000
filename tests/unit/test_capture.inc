@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureState.h"
+#include "capture/CaptureToolbarConfig.h"
 #include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/CaptureDropdownMenu.h"
@@ -25289,16 +25290,17 @@ TEST(CaptureTier2Test, MarkupEngineEraseNoChangePreservesAllElementsZeroNullptr)
     EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(300.0f, 220.0f), 14.0f, /*recordUndo=*/true));
     assertAllElementsIntact();
 
-    // 2. 点击不可擦除的矩形、文字与椭圆：必须返回 false 且保留全部元素
+    // 2. 点击空心矩形/空心椭圆内部空白中心及文字外侧空白处：必须返回 false 且保留全部元素（绝不误删空心框内部）
     EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(60.0f, 50.0f), 16.0f, /*recordUndo=*/true));
     assertAllElementsIntact();
-    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(45.0f, 128.0f), 16.0f, /*recordUndo=*/false));
+    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(270.0f, 130.0f), 16.0f, /*recordUndo=*/false));
     assertAllElementsIntact();
     EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(230.0f, 55.0f), 16.0f, /*recordUndo=*/true));
     assertAllElementsIntact();
 
-    // 3. 在画笔 AABB 边沿外侧轻微擦过但未命中折线：必须返回 false 且保留全部元素
-    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(140.0f, 165.0f), 10.0f, /*recordUndo=*/true));
+    // 3. 在画笔 AABB 边沿内侧轻微擦过但未命中折线（y=203 距 y=190 折线 13px > effRadius 11px，命中步进细化但 0 擦除）：
+    //    必须返回 false 且保留全部元素（精准守护 erasedAnyPoint==false 提前返回分支零 nullptr）
+    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(140.0f, 203.0f), 10.0f, /*recordUndo=*/true));
     assertAllElementsIntact();
 
     // 4. 随后调用 getElementAtEx / getElementById / getCompositeImage / renderAll 必须零崩溃且命中正确
@@ -25536,4 +25538,258 @@ TEST(CaptureLifecycleAndGhostWindowTest, CrossDesktopCloakedForegroundRestoreGua
 
     // 8. 补充核验底层当前虚拟桌面可见性判定（空句柄安全返回 false）
     EXPECT_FALSE(WinUtils::isWindowVisibleOnCurrentDesktop(nullptr));
+}
+
+// -----------------------------------------------------------------------------
+// 轨道 G1 防回退单测：
+//   1. 全标注智能橡皮擦（自由路径局部劈断 + 几何/对象命中整元移除 + 空心框中心防误删 + 50 步 Undo 闭环）
+//   2. 截图主工具栏自定义排序、隐藏、智能分隔线与永久安全不变量（cancel / confirm 锁定）
+// -----------------------------------------------------------------------------
+
+TEST(CaptureTier2Test, SmartEraserErasesBothFreehandSubpathsAndShapeObjectsWithUndo) {
+    using namespace tools3000::capture;
+
+    cv::Mat base(360, 480, CV_8UC3, cv::Scalar(242, 244, 248));
+    MarkupEngine engine;
+    engine.setBaseImage(base);
+
+    // 0. 空画布擦除必须安全返回 false 且零分配/零崩溃
+    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(100.0f, 100.0f), 18.0f, /*recordUndo=*/true));
+    EXPECT_EQ(engine.elementCount(), 0u);
+    EXPECT_FALSE(engine.canUndo());
+
+    // 1. 自由画笔路径：中央被擦除时劈断为 2 段独立子路径
+    std::vector<cv::Point> penStroke;
+    for (int x = 20; x <= 220; x += 5) {
+        penStroke.emplace_back(x, 320);
+    }
+    MarkupElement* penEl = engine.drawPenStroke(penStroke, MarkupColor::Red(), 4.0f);
+    ASSERT_NE(penEl, nullptr);
+
+    // 2. 空心矩形框与实心填充矩形
+    MarkupElement* hollowRect = engine.drawRectangle(cv::Point(20, 20), cv::Point(140, 120), MarkupColor::Red(), 3.0f);
+    ASSERT_NE(hollowRect, nullptr);
+    hollowRect->fill = false;
+
+    MarkupElement* filledRect = engine.drawRectangle(cv::Point(180, 20), cv::Point(280, 100), MarkupColor::Blue(), 2.0f);
+    ASSERT_NE(filledRect, nullptr);
+    filledRect->fill = true;
+
+    // 3. 空心椭圆
+    MarkupElement* hollowEllipse = engine.drawEllipse(cv::Point(310, 20), cv::Point(450, 120), MarkupColor::Green(), 3.0f);
+    ASSERT_NE(hollowEllipse, nullptr);
+    hollowEllipse->fill = false;
+
+    // 4. 箭头、文字、序号、矩形马赛克
+    MarkupElement* arrowEl = engine.drawArrow(cv::Point(30, 180), cv::Point(190, 180), MarkupColor::Orange(), 4.0f);
+    MarkupElement* textEl = engine.addText(cv::Point(230, 170), "Smart Eraser", MarkupColor::Black(), 18.0f);
+    MarkupElement* numEl = engine.drawNumberMark(cv::Point(400, 190), MarkupColor::Red(), 1.0f);
+    MarkupElement* mosaicEl = engine.applyMosaic(cv::Point(260, 240), cv::Point(360, 290), 10);
+    ASSERT_NE(arrowEl, nullptr);
+    ASSERT_NE(textEl, nullptr);
+    ASSERT_NE(numEl, nullptr);
+    ASSERT_NE(mosaicEl, nullptr);
+    ASSERT_EQ(engine.elementCount(), 8u);
+    EXPECT_EQ(engine.currentNumber(), 2);
+
+    auto assertNoNullptrs = [&]() {
+        for (const auto& p : engine.elements()) {
+            ASSERT_NE(p, nullptr);
+        }
+    };
+
+    // A. 空心矩形中心 (80, 70) 与空心椭圆中心 (380, 70) 必须绝不误删
+    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(80.0f, 70.0f), 14.0f, /*recordUndo=*/true));
+    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(380.0f, 70.0f), 14.0f, /*recordUndo=*/true));
+    EXPECT_EQ(engine.elementCount(), 8u);
+
+    // B. 自由画笔中央劈断：8 -> 9（1 条拆 2 条子路径）
+    EXPECT_TRUE(engine.eraseAtPoint(cv::Point2f(120.0f, 320.0f), 14.0f, /*recordUndo=*/true));
+    EXPECT_EQ(engine.elementCount(), 9u);
+    assertNoNullptrs();
+
+    // C. 空心矩形顶边命中 -> 整元移除 (9 -> 8)
+    EXPECT_TRUE(engine.eraseAtPoint(cv::Point2f(80.0f, 20.0f), 12.0f, /*recordUndo=*/true));
+    EXPECT_EQ(engine.elementCount(), 8u);
+
+    // D. 实心矩形内部命中 -> 整元移除 (8 -> 7)
+    EXPECT_TRUE(engine.eraseAtPoint(cv::Point2f(230.0f, 60.0f), 10.0f, /*recordUndo=*/true));
+    EXPECT_EQ(engine.elementCount(), 7u);
+
+    // E. 空心椭圆右边缘命中 -> 整元移除 (7 -> 6)
+    EXPECT_TRUE(engine.eraseAtPoint(cv::Point2f(450.0f, 70.0f), 10.0f, /*recordUndo=*/true));
+    EXPECT_EQ(engine.elementCount(), 6u);
+
+    // F. 箭头：远于 radius + thickness*0.5 不误删，拖过箭身中点立即整元移除 (6 -> 5)
+    EXPECT_FALSE(engine.eraseAtPoint(cv::Point2f(110.0f, 155.0f), 12.0f, /*recordUndo=*/true));
+    EXPECT_TRUE(engine.eraseAtPoint(cv::Point2f(110.0f, 180.0f), 12.0f, /*recordUndo=*/true));
+    EXPECT_EQ(engine.elementCount(), 5u);
+
+    // G. 文字命中 -> 整元移除 (5 -> 4)
+    EXPECT_TRUE(engine.eraseAtPoint(cv::Point2f(245.0f, 180.0f), 12.0f, /*recordUndo=*/true));
+    EXPECT_EQ(engine.elementCount(), 4u);
+
+    // H. 序号命中 -> 整元移除且下一个序号自动回退为 1 (4 -> 3)
+    EXPECT_TRUE(engine.eraseAtPoint(cv::Point2f(400.0f, 190.0f), 12.0f, /*recordUndo=*/true));
+    EXPECT_EQ(engine.elementCount(), 3u);
+    EXPECT_EQ(engine.currentNumber(), 1);
+
+    // I. 矩形马赛克命中 -> 整元移除 (3 -> 2，仅剩 2 段画笔子路径)
+    EXPECT_TRUE(engine.eraseAtPoint(cv::Point2f(310.0f, 265.0f), 12.0f, /*recordUndo=*/true));
+    EXPECT_EQ(engine.elementCount(), 2u);
+    assertNoNullptrs();
+
+    // J. 连续 8 步 Undo 完美复原为最初全部 8 个完整图元（含序号 nextNumber=2）
+    for (int step = 0; step < 8; ++step) {
+        ASSERT_TRUE(engine.undo());
+        assertNoNullptrs();
+    }
+    EXPECT_EQ(engine.elementCount(), 8u);
+    EXPECT_EQ(engine.currentNumber(), 2);
+
+    // 连续 8 步 Redo 再次对称还原至 2 段画笔子路径
+    for (int step = 0; step < 8; ++step) {
+        ASSERT_TRUE(engine.redo());
+        assertNoNullptrs();
+    }
+    EXPECT_EQ(engine.elementCount(), 2u);
+    EXPECT_EQ(engine.currentNumber(), 1);
+
+    // 验证 50 步 Undo 栈容量上限契约
+    EXPECT_EQ(MarkupEngine::kMaxUndoSteps, 50u);
+    cv::Mat composite = engine.getCompositeImage(/*includeActiveHandles=*/false);
+    EXPECT_FALSE(composite.empty());
+}
+
+TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyInvariants) {
+    using namespace tools3000::capture;
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool hadOrder = cfg.has(kCaptureToolbarOrderConfigKey);
+    const bool hadHidden = cfg.has(kCaptureToolbarHiddenConfigKey);
+    const auto savedOrder = cfg.get<nlohmann::json>(kCaptureToolbarOrderConfigKey, nlohmann::json::array());
+    const auto savedHidden = cfg.get<nlohmann::json>(kCaptureToolbarHiddenConfigKey, nlohmann::json::array());
+    struct ConfigRestoreGuard {
+        bool hadOrder;
+        bool hadHidden;
+        nlohmann::json savedOrder;
+        nlohmann::json savedHidden;
+        ~ConfigRestoreGuard() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            if (hadOrder) c.set(kCaptureToolbarOrderConfigKey, savedOrder);
+            else c.remove(kCaptureToolbarOrderConfigKey);
+            if (hadHidden) c.set(kCaptureToolbarHiddenConfigKey, savedHidden);
+            else c.remove(kCaptureToolbarHiddenConfigKey);
+        }
+    } guard{hadOrder, hadHidden, savedOrder, savedHidden};
+
+    // 1. 权威 20 项默认顺序与归一化纯函数不变量
+    const auto& defOrder = defaultCaptureToolbarOrder();
+    ASSERT_EQ(defOrder.size(), 20u);
+    const std::vector<std::string> expectedDefault = {
+        "shape", "pen", "arrow", "text", "number", "magnifier", "mosaic", "inpaint", "eraser",
+        "undo", "redo",
+        "ocr", "translate", "qrcode", "pin", "scroll", "record", "beauty",
+        "copy", "save"
+    };
+    EXPECT_EQ(defOrder, expectedDefault);
+
+    // 去重、过滤非法/锁定项、自动按默认相对顺序补齐遗漏的新工具
+    const auto normOrder = normalizeCaptureToolbarOrder({"copy", "cancel", "unknown_xyz", "pen", "copy", "confirm"});
+    ASSERT_EQ(normOrder.size(), 20u);
+    EXPECT_EQ(normOrder[0], "copy");
+    EXPECT_EQ(normOrder[1], "pen");
+    EXPECT_EQ(normOrder[2], "shape");
+    EXPECT_EQ(normOrder[3], "arrow");
+    EXPECT_EQ(normOrder.back(), "save");
+
+    // cancel / confirm 永久无法被隐藏
+    const auto normHidden = normalizeCaptureToolbarHidden({"cancel", "confirm", "bad_id", "pen", "pen", "scroll"});
+    ASSERT_EQ(normHidden.size(), 2u);
+    EXPECT_EQ(normHidden[0], "pen");
+    EXPECT_EQ(normHidden[1], "scroll");
+
+    // 2. 默认全显示布局必须 100% 匹配原 22 项顺序与 3 条分组分隔线（undo / ocr / copy 前）
+    cfg.remove(kCaptureToolbarOrderConfigKey);
+    cfg.remove(kCaptureToolbarHiddenConfigKey);
+
+    CaptureState state;
+    state.dpiScale = 1.0f;
+    state.mode = OverlayMode::Screenshot;
+    const D2D1_RECT_F selRect = D2D1::RectF(120.0f, 120.0f, 920.0f, 620.0f);
+    const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
+    rebuildCaptureToolbar(state, selRect, surface);
+
+    ASSERT_EQ(state.toolbarButtons.size(), 22u);
+    EXPECT_EQ(state.toolbarButtons[0].command, ToolbarCommand::SelectTool);
+    EXPECT_EQ(state.toolbarButtons[0].tool, MarkupTool::Rectangle);
+    EXPECT_FALSE(state.toolbarButtons[0].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[8].tool, MarkupTool::Eraser);
+    EXPECT_EQ(state.toolbarButtons[9].command, ToolbarCommand::Undo);
+    EXPECT_TRUE(state.toolbarButtons[9].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[10].command, ToolbarCommand::Redo);
+    EXPECT_FALSE(state.toolbarButtons[10].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[11].command, ToolbarCommand::ExtractText);
+    EXPECT_TRUE(state.toolbarButtons[11].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[18].command, ToolbarCommand::Copy);
+    EXPECT_TRUE(state.toolbarButtons[18].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[19].command, ToolbarCommand::QuickSave);
+    EXPECT_FALSE(state.toolbarButtons[19].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[20].command, ToolbarCommand::Cancel);
+    EXPECT_FALSE(state.toolbarButtons[20].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[21].command, ToolbarCommand::Confirm);
+    EXPECT_FALSE(state.toolbarButtons[21].isSeparatorBefore);
+
+    // 校验橡皮擦升级后的无障碍名称与 Tooltip 文案清晰直白
+    const auto& eraserBtn = state.toolbarButtons[8];
+    EXPECT_NE(toolbarButtonAccessibleName(eraserBtn, true).find(L"标注橡皮擦"), std::wstring::npos);
+    EXPECT_NE(toolbarButtonAccessibleName(eraserBtn, false).find(L"Annotation Eraser"), std::wstring::npos);
+    EXPECT_NE(tooltipForButton(eraserBtn, true).find(L"标注橡皮擦"), std::wstring::npos);
+    EXPECT_NE(tooltipForButton(eraserBtn, false).find(L"Annotation Eraser"), std::wstring::npos);
+
+    // 3. 隐藏整组历史操作 (undo/redo) + 输出交付 (copy/save)：无首部脏竖线、无连续两条竖线、Cancel 前自动补分隔线
+    ASSERT_TRUE(cfg.set(kCaptureToolbarHiddenConfigKey,
+                        std::vector<std::string>{"undo", "redo", "copy", "save", "cancel", "confirm"}));
+    // 故意不手动清 toolbarLayoutValid，验证 rebuildCaptureToolbar 自动检测配置变化热刷新
+    rebuildCaptureToolbar(state, selRect, surface);
+    ASSERT_EQ(state.toolbarButtons.size(), 18u);
+    EXPECT_FALSE(state.toolbarButtons.front().isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[8].tool, MarkupTool::Eraser);
+    EXPECT_EQ(state.toolbarButtons[9].command, ToolbarCommand::ExtractText);
+    EXPECT_TRUE(state.toolbarButtons[9].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[16].command, ToolbarCommand::Cancel);
+    EXPECT_TRUE(state.toolbarButtons[16].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[17].command, ToolbarCommand::Confirm);
+    EXPECT_FALSE(state.toolbarButtons[17].isSeparatorBefore);
+
+    // 4. 自定义重排 + 隐藏全部标注组（测试第 0 项不出现首部脏竖线 & 自定义排序严格生效）
+    ASSERT_TRUE(cfg.set(kCaptureToolbarOrderConfigKey,
+                        std::vector<std::string>{"save", "copy", "ocr", "pin"}));
+    ASSERT_TRUE(cfg.set(kCaptureToolbarHiddenConfigKey,
+                        std::vector<std::string>{"shape", "pen", "arrow", "text", "number", "magnifier",
+                                                 "mosaic", "inpaint", "eraser", "undo", "redo",
+                                                 "translate", "qrcode", "scroll", "record", "beauty"}));
+    rebuildCaptureToolbar(state, selRect, surface);
+    ASSERT_EQ(state.toolbarButtons.size(), 6u);
+    EXPECT_EQ(state.toolbarButtons[0].command, ToolbarCommand::QuickSave);
+    EXPECT_FALSE(state.toolbarButtons[0].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[1].command, ToolbarCommand::Copy);
+    EXPECT_FALSE(state.toolbarButtons[1].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[2].command, ToolbarCommand::ExtractText);
+    EXPECT_TRUE(state.toolbarButtons[2].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[3].command, ToolbarCommand::PinWindow);
+    EXPECT_FALSE(state.toolbarButtons[3].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[4].command, ToolbarCommand::Cancel);
+    EXPECT_TRUE(state.toolbarButtons[4].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[5].command, ToolbarCommand::Confirm);
+    EXPECT_FALSE(state.toolbarButtons[5].isSeparatorBefore);
+
+    // 5. 极限场景：隐藏全部 20 项可定制工具时，仍永久保留 Cancel / Confirm 且首项无竖线
+    ASSERT_TRUE(cfg.set(kCaptureToolbarHiddenConfigKey, defOrder));
+    rebuildCaptureToolbar(state, selRect, surface);
+    ASSERT_EQ(state.toolbarButtons.size(), 2u);
+    EXPECT_EQ(state.toolbarButtons[0].command, ToolbarCommand::Cancel);
+    EXPECT_FALSE(state.toolbarButtons[0].isSeparatorBefore);
+    EXPECT_EQ(state.toolbarButtons[1].command, ToolbarCommand::Confirm);
+    EXPECT_FALSE(state.toolbarButtons[1].isSeparatorBefore);
 }

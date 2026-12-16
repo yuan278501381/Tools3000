@@ -877,7 +877,56 @@
     "feedbackSoundSave": "Âm thanh lưu",
     "feedbackSoundSaveDesc": "Phát âm thanh màn trập khi lưu ảnh chụp màn hình thành công",
     "feedbackSoundQuickSave": "Âm thanh lưu nhanh",
-    "feedbackSoundQuickSaveDesc": "Phát âm thanh màn trập khi lưu nhanh (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Phát âm thanh màn trập khi lưu nhanh (Ctrl+Shift+S)",
+    "toolbarCustomizer": {
+      "title": "Tuy chinh thanh cong cu chup (Thu tu & Hien thi)",
+      "subtitle": "Keo de sap xep nut, an cong cu it dung va xem truoc thanh noi theo thoi gian thuc",
+      "livePreviewBadge": "Xem truoc truc tiep",
+      "visibleSummary": "Dang hien {{visible}}/{{total}}",
+      "expandBtn": "Tuy chinh thu tu & hien thi ({{visible}}/{{total}})",
+      "collapseBtn": "Thu gon danh sach",
+      "resetDefault": "Dat lai mac dinh",
+      "dragHint": "Keo bat ky hang nao de sap xep hoac bat/tat cong tac ben phai (nhap chuot phai de huy)",
+      "lockedNote": "Nut Huy va Hoan tat luon duoc ghim ben phai de tranh vo tinh an mat",
+      "cancelBtnTip": "Huy chup (Ghim co dinh)",
+      "doneBtnTip": "Hoan tat chup (Ghim co dinh)",
+      "moveUp": "Len tren",
+      "moveDown": "Xuong duoi",
+      "presetFull": "Day du (Mac dinh)",
+      "presetAnnotateLite": "Chu thich gon",
+      "presetMinimal": "Toi gian nhanh",
+      "groupAnnotate": "Chu thich",
+      "groupHistory": "Chinh sua",
+      "groupTools": "Tinh nang",
+      "groupDeliver": "Xuat",
+      "toastPresetApplied": "Da ap dung bo cuc thanh cong cu: {{preset}}",
+      "toastReset": "Da dat lai thanh cong cu chup ve mac dinh",
+      "toastReordered": "Da chuyen \"{{label}}\" den vi tri {{rank}}",
+      "toastShown": "Da hien \"{{label}}\" tren thanh cong cu chup",
+      "toastHidden": "Da an \"{{label}}\" khoi thanh cong cu chup",
+      "items": {
+        "shape": "Hinh dang (Chu nhat/Elip/Duong thang/Den chieu)",
+        "pen": "But ve / But nho dong",
+        "arrow": "Mui ten",
+        "text": "Van ban",
+        "number": "So thu tu",
+        "magnifier": "Kinh lup",
+        "mosaic": "Kham / Lam mo",
+        "inpaint": "Xoa thong minh AI",
+        "eraser": "Tay chu thich",
+        "undo": "Hoan tac",
+        "redo": "Lam lai",
+        "ocr": "Trich xuat van ban (OCR)",
+        "translate": "Dich tai cho",
+        "qrcode": "Quet ma QR",
+        "pin": "Ghim len man hinh",
+        "scroll": "Chup cuon dai",
+        "record": "Quay vung chon",
+        "beauty": "Lam dep khung",
+        "copy": "Sao chep",
+        "save": "Luu thanh"
+      }
+    }
   },
   "history": {
     "title": "Lịch sử chụp màn hình",
@@ -1715,11 +1764,11 @@
       "enabledAutoActivated": "Da bat cu chi Rocker va tu dong kich hoat cong tac tong Rocker",
       "guideTitle": "Cu chi Rocker hai nut (chon the hoac bam truc tiep khi ghi man hinh)",
       "idleHint": "Bam nut ben duoi de ghi net ve, canh man hinh hoac cu chi Rocker truc tiep tren man hinh",
-      "leftStep": "Giu chuot trai (khong keo) -> nhap chuot phai",
-      "leftTitle": "Rocker Trai · Giu Trai + Nhap Phai",
+      "leftStep": "Giu chuot trai (khong keo) -> Nhan chuot phai",
+      "leftTitle": "Rocker trai",
       "recordingHint": "Ve net bat ky, dung canh man hinh hoac bam cu chi Rocker (giu phai -> nhap trai, hoac giu trai khong keo -> nhap phai; Esc de huy)",
-      "rightStep": "Giu chuot phai -> nhap chuot trai",
-      "rightTitle": "Rocker Phai · Giu Phai + Nhap Trai",
+      "rightStep": "Giu chuot phai -> Nhan chuot trai",
+      "rightTitle": "Rocker phai",
       "savedAutoEnabled": "Da luu cu chi Rocker va tu dong bat cong tac tong Rocker"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "Đã đính kèm {{count}} / 5",
     "v170_removedScreenshotNamed": "Đã xóa ảnh chụp màn hình: {{name}}",
     "v170_droppedScreenshotsPartialSkipped": "Đã kéo thả thêm {{added}} ảnh (tổng {{total}} / 5 ảnh; một số tệp đã bị bỏ qua do vượt giới hạn hoặc định dạng không hỗ trợ)",
-    "v170_droppedScreenshotsLatest": "Đã kéo thả thêm {{added}} ảnh (tổng {{total}} / 5 ảnh; mới nhất: {{name}})"
+    "v170_droppedScreenshotsLatest": "Đã kéo thả thêm {{added}} ảnh (tổng {{total}} / 5 ảnh; mới nhất: {{name}})",
+    "step2": {
+      "pasteGuidePrefix": "Sau khi mo trang, hay nhap vao ben trong o mo ta truoc, roi nhan",
+      "pasteGuideSuffix": "de dan nhat ky va anh chup man hinh, sau do nhan Submit"
+    },
+    "validation": {
+      "titleOrDescRequired": "Vui long dien it nhat Tieu de hoac Mo ta chi tiet"
+    },
+    "titleOptionalHint": "Tu dong lay tu mo ta neu de trong"
   },
   "fileLocksmith": {
     "heroTitle": "Mở khóa tệp đang bị chiếm (Không thường trú)",

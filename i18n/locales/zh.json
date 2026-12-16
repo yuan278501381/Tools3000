@@ -877,7 +877,56 @@
     "feedbackSoundSave": "保存音效",
     "feedbackSoundSaveDesc": "截图保存成功时播放快门声",
     "feedbackSoundQuickSave": "快速保存音效",
-    "feedbackSoundQuickSaveDesc": "快速保存（Ctrl+Shift+S）时播放快门声"
+    "feedbackSoundQuickSaveDesc": "快速保存（Ctrl+Shift+S）时播放快门声",
+    "toolbarCustomizer": {
+      "title": "截图工具栏自定义（排序与显隐）",
+      "subtitle": "拖拽调整标注与能力按钮顺序，隐藏不常用项，实时预览悬浮工具栏效果",
+      "livePreviewBadge": "实时仿真预览",
+      "visibleSummary": "已显示 {{visible}}/{{total}}",
+      "expandBtn": "自定义顺序与显隐 ({{visible}}/{{total}})",
+      "collapseBtn": "收起自定义列表",
+      "resetDefault": "恢复默认",
+      "dragHint": "按住任意行拖拽调整顺序，或使用右侧开关控制显隐（右键取消拖拽）",
+      "lockedNote": "取消与完成按钮固定显示在工具栏最右侧，防止误隐藏导致无法结束截图",
+      "cancelBtnTip": "取消截图（固定）",
+      "doneBtnTip": "完成截图（固定）",
+      "moveUp": "上移一项",
+      "moveDown": "下移一项",
+      "presetFull": "全功能（默认）",
+      "presetAnnotateLite": "标注精简",
+      "presetMinimal": "极简快截",
+      "groupAnnotate": "标注",
+      "groupHistory": "操作",
+      "groupTools": "能力",
+      "groupDeliver": "交付",
+      "toastPresetApplied": "已应用截图工具栏预设：{{preset}}",
+      "toastReset": "已将截图工具栏恢复为默认顺序与全量显示",
+      "toastReordered": "已将「{{label}}」调至第 {{rank}} 位",
+      "toastShown": "已在截图工具栏显示「{{label}}」",
+      "toastHidden": "已在截图工具栏隐藏「{{label}}」",
+      "items": {
+        "shape": "形状（矩形/椭圆/直线/聚光灯）",
+        "pen": "画笔 / 荧光笔",
+        "arrow": "箭头",
+        "text": "文字",
+        "number": "序号",
+        "magnifier": "放大镜",
+        "mosaic": "马赛克 / 高斯模糊",
+        "inpaint": "AI 智能消除",
+        "eraser": "标注橡皮擦",
+        "undo": "撤销",
+        "redo": "重做",
+        "ocr": "提取文字 (OCR)",
+        "translate": "原位翻译",
+        "qrcode": "识别二维码",
+        "pin": "贴图置顶",
+        "scroll": "滚动长截图",
+        "record": "录制区域",
+        "beauty": "美化外壳",
+        "copy": "复制",
+        "save": "另存为"
+      }
+    }
   },
   "history": {
     "title": "截图历史",
@@ -1716,10 +1765,10 @@
       "guideTitle": "双键摇杆手势（点选卡片或上方「屏幕直录」按一遍即可录入）",
       "idleHint": "点击下方按钮后，可在屏幕任意位置直接划出轨迹、触发边缘手势或按一遍双键摇杆即录即得",
       "leftStep": "按住左键不松（勿拖动）→ 轻点右键",
-      "leftTitle": "向左摇杆 · 左键+点右键",
+      "leftTitle": "向左摇杆",
       "recordingHint": "请在屏幕任意位置划出轨迹、边缘滚轮/单击，或直接按一遍双键摇杆（按住右键不松 → 轻点左键 / 按住左键不松勿拖动 → 轻点右键；按 Esc 取消）",
       "rightStep": "按住右键不松 → 轻点左键",
-      "rightTitle": "向右摇杆 · 右键+点左键",
+      "rightTitle": "向右摇杆",
       "savedAutoEnabled": "已保存双键摇杆手势并自动开启摇杆总开关"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "已附 {{count}} / 5 张",
     "v170_removedScreenshotNamed": "已移除截图：{{name}}",
     "v170_droppedScreenshotsPartialSkipped": "已拖放添加 {{added}} 张截图（当前 {{total}} / 5 张，部分文件因超限或格式不支持已略过）",
-    "v170_droppedScreenshotsLatest": "已拖放添加 {{added}} 张截图（当前共 {{total}} / 5 张，最新：{{name}}）"
+    "v170_droppedScreenshotsLatest": "已拖放添加 {{added}} 张截图（当前共 {{total}} / 5 张，最新：{{name}}）",
+    "step2": {
+      "pasteGuidePrefix": "网页打开后，先点击正文输入框 (Add a description) 内部，再按",
+      "pasteGuideSuffix": "粘贴完整日志与截图，点击 Submit 即可"
+    },
+    "validation": {
+      "titleOrDescRequired": "请至少填写「问题标题」或「详细说明」其中一项"
+    },
+    "titleOptionalHint": "留空时自动取详细说明首句"
   },
   "fileLocksmith": {
     "heroTitle": "文件占用解锁（零常驻）",

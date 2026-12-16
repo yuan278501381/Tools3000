@@ -877,7 +877,56 @@
     "feedbackSoundSave": "Speicher-Sound",
     "feedbackSoundSaveDesc": "Spielt einen Verschlusslaut bei erfolgreichem Speichern",
     "feedbackSoundQuickSave": "Schnellspeicher-Sound",
-    "feedbackSoundQuickSaveDesc": "Spielt einen Verschlusslaut beim Schnellspeichern (Strg+Umschalt+S)"
+    "feedbackSoundQuickSaveDesc": "Spielt einen Verschlusslaut beim Schnellspeichern (Strg+Umschalt+S)",
+    "toolbarCustomizer": {
+      "title": "Aufnahme-Symbolleiste anpassen (Reihenfolge & Sichtbarkeit)",
+      "subtitle": "Werkzeuge per Ziehen sortieren, selten genutzte Schaltflaechen ausblenden und live pruefen",
+      "livePreviewBadge": "Live-Vorschau",
+      "visibleSummary": "{{visible}}/{{total}} sichtbar",
+      "expandBtn": "Reihenfolge & Sichtbarkeit anpassen ({{visible}}/{{total}})",
+      "collapseBtn": "Liste einklappen",
+      "resetDefault": "Standard",
+      "dragHint": "Zeile zum Sortieren ziehen oder Schalter rechts umschalten (Rechtsklick bricht ab)",
+      "lockedNote": "Abbrechen und Fertig bleiben ganz rechts fixiert, damit Sie sich nicht aussperren koennen",
+      "cancelBtnTip": "Aufnahme abbrechen (Fixiert)",
+      "doneBtnTip": "Aufnahme abschliessen (Fixiert)",
+      "moveUp": "Nach oben",
+      "moveDown": "Nach unten",
+      "presetFull": "Vollstaendig (Standard)",
+      "presetAnnotateLite": "Kompakt-Anmerkung",
+      "presetMinimal": "Minimal Schnell",
+      "groupAnnotate": "Anmerkung",
+      "groupHistory": "Verlauf",
+      "groupTools": "Werkzeuge",
+      "groupDeliver": "Export",
+      "toastPresetApplied": "Symbolleisten-Vorlage angewendet: {{preset}}",
+      "toastReset": "Aufnahme-Symbolleiste auf Standard zurueckgesetzt",
+      "toastReordered": "\"{{label}}\" auf Position {{rank}} verschoben",
+      "toastShown": "\"{{label}}\" in der Symbolleiste eingeblendet",
+      "toastHidden": "\"{{label}}\" aus der Symbolleiste ausgeblendet",
+      "items": {
+        "shape": "Formen (Rechteck/Ellipse/Linie/Spotlight)",
+        "pen": "Stift / Textmarker",
+        "arrow": "Pfeil",
+        "text": "Text",
+        "number": "Schrittnummer",
+        "magnifier": "Lupe",
+        "mosaic": "Mosaik / Unschaerfe",
+        "inpaint": "AI Entfernen",
+        "eraser": "Radierer",
+        "undo": "Rueckgaengig",
+        "redo": "Wiederholen",
+        "ocr": "Text erkennen (OCR)",
+        "translate": "Direkt uebersetzen",
+        "qrcode": "QR-Code-Scanner",
+        "pin": "Am Bildschirm anheften",
+        "scroll": "Scroll-Aufnahme",
+        "record": "Bereich aufnehmen",
+        "beauty": "Rahmen verschoenern",
+        "copy": "Kopieren",
+        "save": "Speichern unter"
+      }
+    }
   },
   "history": {
     "title": "Screenshot-Verlauf",
@@ -1715,11 +1764,11 @@
       "enabledAutoActivated": "Wippgeste aktiviert und globale Wippgesten-Unterstutzung automatisch eingeschaltet",
       "guideTitle": "Wippgesten (Karte anklicken oder bei der Bildschirmaufnahme ausfuhren)",
       "idleHint": "Klicken Sie unten, um Striche, Bildschirmrand-Aktionen oder Wippgesten direkt auf dem Bildschirm aufzuzeichnen",
-      "leftStep": "Linke Taste gedruckt halten (nicht ziehen) -> Rechtsklick",
-      "leftTitle": "Linke Wippe · Links halten + Rechtsklick",
+      "leftStep": "Links gedrueckt halten (kein Ziehen) -> Rechts tippen",
+      "leftTitle": "Links-Wippe",
       "recordingHint": "Zeichnen Sie eine Geste, nutzen Sie den Bildschirmrand oder eine Wippgeste (Rechts halten -> Linksklick, oder Links halten ohne Ziehen -> Rechtsklick; Esc zum Abbrechen)",
-      "rightStep": "Rechte Taste gedruckt halten -> Linksklick",
-      "rightTitle": "Rechte Wippe · Rechts halten + Linksklick",
+      "rightStep": "Rechts gedrueckt halten -> Links tippen",
+      "rightTitle": "Rechts-Wippe",
       "savedAutoEnabled": "Wippgeste gespeichert und globalen Wippgesten-Schalter automatisch aktiviert"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "{{count}} / 5 angehängt",
     "v170_removedScreenshotNamed": "Screenshot entfernt: {{name}}",
     "v170_droppedScreenshotsPartialSkipped": "{{added}} Screenshots per Drag & Drop hinzugefügt ({{total}} / 5 gesamt; einige Dateien wegen Limit oder nicht unterstütztem Format übersprungen)",
-    "v170_droppedScreenshotsLatest": "{{added}} Screenshots per Drag & Drop hinzugefügt ({{total}} / 5 gesamt; neuestes: {{name}})"
+    "v170_droppedScreenshotsLatest": "{{added}} Screenshots per Drag & Drop hinzugefügt ({{total}} / 5 gesamt; neuestes: {{name}})",
+    "step2": {
+      "pasteGuidePrefix": "Klicken Sie nach dem Oeffnen zuerst in das Beschreibungsfeld und druecken Sie dann",
+      "pasteGuideSuffix": "um Protokolle und Screenshots einzufuegen, dann klicken Sie auf Submit"
+    },
+    "validation": {
+      "titleOrDescRequired": "Bitte fuellen Sie mindestens Titel oder Beschreibung aus"
+    },
+    "titleOptionalHint": "Wird bei leerem Feld automatisch aus der Beschreibung uebernommen"
   },
   "fileLocksmith": {
     "heroTitle": "Dateientsperrer (Ohne Hintergrunddienst)",

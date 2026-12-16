@@ -1533,5 +1533,7 @@
   "Newline": "Salto de línea",
   "Confirm": "Confirmar",
   "All shortcuts": "Todos los atajos",
-  "Compact view": "Vista compacta"
+  "Compact view": "Vista compacta",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "Borrador de anotaciones (borra trazos y formas · rueda para tamaño)",
+  "Adjust Eraser Size": "Ajustar tamaño del borrador"
 }

@@ -635,6 +635,7 @@ pub struct GpuiPalette {
     /// 次级微抬平面（键帽/次级徽章/空态）
     pub surface_elevated: Hsla,
     /// 柔和中性悬停面
+    #[allow(dead_code)]
     pub surface_hover: Hsla,
     /// 侧栏选中态浮片底色（浅色为纯白浮起瓷片，深色为微亮浮雕曜石片）
     pub nav_active_bg: Hsla,
@@ -1374,6 +1375,70 @@ fn invoke_backdrop_sync_hook(dark: bool, material: SurfaceMaterial) {
     }
 }
 
+/// 全站微晶按钮物理表面色板令牌（SSOT：5 档材质 × 深浅双态，彻底杜绝半透亚克力/云母下按钮糊成透明一团）
+#[derive(Debug, Clone, Copy)]
+pub struct ButtonThemeSurfaceTokens {
+    pub bg: Hsla,
+    pub hover: Hsla,
+    pub active: Hsla,
+    pub border: Hsla,
+    pub primary_active: Hsla,
+}
+
+/// 根据当前色板与表面材质计算精雕按钮实体色板（浅色白瓷 / 深色暗钛，100% 独立实体按键感）
+pub fn button_theme_surface_tokens(pal: GpuiPalette) -> ButtonThemeSurfaceTokens {
+    let primary_active = hsla(
+        pal.accent_hover.h,
+        pal.accent_hover.s,
+        (pal.accent_hover.l - 0.06).max(0.14),
+        pal.accent_hover.a,
+    );
+    if pal.dark {
+        match pal.material {
+            SurfaceMaterial::Warm => ButtonThemeSurfaceTokens {
+                bg: calibrated_rgb(0x322C24),
+                hover: calibrated_rgb(0x3C352C),
+                active: calibrated_rgb(0x27221B),
+                border: hsla(34.0 / 360.0, 0.18, 0.85, 0.24),
+                primary_active,
+            },
+            _ => ButtonThemeSurfaceTokens {
+                // 深色微浮暗钛实体底色（不透明/高感知层次，区别于卡片底板）
+                bg: hsla(220.0 / 360.0, 0.16, 1.0, 0.095),
+                hover: hsla(220.0 / 360.0, 0.18, 1.0, 0.15),
+                active: hsla(220.0 / 360.0, 0.14, 1.0, 0.055),
+                border: hsla(220.0 / 360.0, 0.20, 0.92, 0.22),
+                primary_active,
+            },
+        }
+    } else {
+        match pal.material {
+            SurfaceMaterial::Warm => ButtonThemeSurfaceTokens {
+                bg: calibrated_rgb(0xFFFDF8),
+                hover: calibrated_rgb(0xF6F0E4),
+                active: calibrated_rgb(0xEDE4D4),
+                border: hex_alpha(0x292524, 0x36),
+                primary_active,
+            },
+            SurfaceMaterial::Acrylic => ButtonThemeSurfaceTokens {
+                // 浅色亚克力下保持清脆独立白瓷实体按键感与清晰 1px 微描边
+                bg: hsla(0.0, 0.0, 1.0, 0.94),
+                hover: hsla(220.0 / 360.0, 0.24, 0.985, 0.98),
+                active: hsla(220.0 / 360.0, 0.18, 0.935, 0.96),
+                border: hex_alpha(0x18181B, 0x34),
+                primary_active,
+            },
+            _ => ButtonThemeSurfaceTokens {
+                bg: hsla(0.0, 0.0, 1.0, 0.94),
+                hover: hsla(220.0 / 360.0, 0.20, 0.98, 0.98),
+                active: hsla(220.0 / 360.0, 0.16, 0.93, 0.96),
+                border: hex_alpha(0x18181B, 0x2C),
+                primary_active,
+            },
+        }
+    }
+}
+
 /// 将 Tools3000 宝石色盘、5 档表面材质与 Win11 DWM 硬件背景零闪烁同步至 GPUI 全局主题与全部主窗
 ///
 /// 零闪烁 4 重架构保障：
@@ -1442,6 +1507,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
     }
 
     let pal = GpuiPalette::from_tokens_with_material(dark, canonical_accent, material);
+    let btn_tokens = button_theme_surface_tokens(pal);
     let ui_font = resolved_ui_font_family(cx);
     let mono_font = resolved_mono_font_family(cx);
 
@@ -1463,17 +1529,17 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
         theme.colors.secondary_foreground = pal.text_primary;
         theme.colors.secondary_hover = pal.wash_strong;
         theme.colors.secondary_active = pal.wash_strong;
-        theme.colors.button = pal.surface_bg;
+        theme.colors.button = btn_tokens.bg;
         theme.colors.button_foreground = pal.text_primary;
-        theme.colors.button_hover = pal.surface_hover;
-        theme.colors.button_active = pal.wash_strong;
+        theme.colors.button_hover = btn_tokens.hover;
+        theme.colors.button_active = btn_tokens.active;
         theme.colors.primary = pal.accent;
         theme.colors.primary_hover = pal.accent_hover;
-        theme.colors.primary_active = pal.accent_hover;
+        theme.colors.primary_active = btn_tokens.primary_active;
         theme.colors.primary_foreground = pal.on_accent;
         theme.colors.button_primary = pal.accent;
         theme.colors.button_primary_hover = pal.accent_hover;
-        theme.colors.button_primary_active = pal.accent_hover;
+        theme.colors.button_primary_active = btn_tokens.primary_active;
         theme.colors.button_primary_foreground = pal.on_accent;
         theme.colors.sidebar = pal.sidebar_bg;
         theme.colors.sidebar_foreground = pal.text_primary;
@@ -1487,7 +1553,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
         theme.colors.ring = pal.accent;
         theme.colors.caret = pal.accent;
         theme.colors.border = pal.border_subtle;
-        theme.colors.input = pal.border_strong;
+        theme.colors.input = btn_tokens.border;
         theme.colors.group_box = pal.surface_bg;
         theme.colors.group_box_foreground = pal.text_primary;
         theme.colors.list = pal.paper_bg;
@@ -1529,9 +1595,9 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
         theme.mono_font_family = mono_font;
         theme.font_size = px(crate::typography::TYPE_BODY);
         theme.mono_font_size = px(12.0);
-        theme.radius = px(7.0);
+        theme.radius = px(8.0);
         theme.radius_lg = px(10.0);
-        theme.shadow = false;
+        theme.shadow = true;
         theme.focus_ring = false;
         theme.scrollbar_mode = ScrollbarMode::Scrolling;
     });
@@ -1762,6 +1828,17 @@ mod tests {
                     assert!(pal.card_shadow_warm_tint.a > 0.0);
                     assert!(pal.keycap_face_bg.a > 0.9);
                     assert!(pal.keycap_slot_bg.a > 0.9);
+
+                    // 微晶实体按钮色板在全部 5 档材质 × 深浅双态下绝不透明发糊，边框清晰可见
+                    let btn = button_theme_surface_tokens(pal);
+                    if dark {
+                        assert!(btn.bg.a >= 0.085, "dark button bg too faint for {}", spec.id);
+                        assert!(btn.border.a >= 0.20, "dark button border too faint for {}", spec.id);
+                    } else {
+                        assert!(btn.bg.a >= 0.92, "light button bg must stay crisp porcelain for {}", spec.id);
+                        assert!(btn.border.a >= 0.16, "light button border too faint for {}", spec.id);
+                    }
+                    assert!(btn.primary_active.l <= pal.accent_hover.l);
                 }
             }
         }

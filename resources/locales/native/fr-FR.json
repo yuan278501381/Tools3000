@@ -1533,5 +1533,7 @@
   "Newline": "Saut de ligne",
   "Confirm": "Valider",
   "All shortcuts": "Tous les raccourcis",
-  "Compact view": "Vue compacte"
+  "Compact view": "Vue compacte",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "Gomme d’annotation (efface traits et formes · molette pour taille)",
+  "Adjust Eraser Size": "Ajuster la taille de la gomme"
 }

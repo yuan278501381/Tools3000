@@ -5,6 +5,7 @@
 #include "capture/MarkupFontCatalog.h"
 #include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureActionShortcutsConfig.h"
+#include "capture/CaptureToolbarConfig.h"
 #include "capture/ShortcutHintOverlay.h"
 
 #include "core/config/ConfigManager.h"
@@ -14,6 +15,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <mutex>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #include <format>
@@ -40,6 +43,218 @@ struct ButtonSpec {
 
 bool useChineseLabels() {
     return tools3000::core::isUiLanguageChinese();
+}
+
+struct CachedToolbarCustomConfig {
+    uint64_t version = 0;
+    std::vector<std::string> order;
+    std::unordered_set<std::string> hidden;
+};
+
+void loadCachedToolbarCustomConfig(std::vector<std::string>& outOrder,
+                                   std::unordered_set<std::string>& outHidden) {
+    static std::mutex s_cacheMutex;
+    static CachedToolbarCustomConfig s_cache;
+    const uint64_t curVer = tools3000::core::ConfigManager::instance().version();
+    std::lock_guard lock(s_cacheMutex);
+    if (s_cache.version != curVer || s_cache.order.empty()) {
+        s_cache.order = loadCaptureToolbarOrderFromConfig();
+        const auto hiddenList = loadCaptureToolbarHiddenFromConfig();
+        s_cache.hidden.clear();
+        s_cache.hidden.reserve(hiddenList.size() * 2 + 4);
+        for (const auto& id : hiddenList) {
+            s_cache.hidden.insert(id);
+        }
+        s_cache.version = curVer;
+    }
+    outOrder = s_cache.order;
+    outHidden = s_cache.hidden;
+}
+
+bool makePrimaryButtonSpecForId(std::string_view id,
+                                const CaptureState& state,
+                                bool sepBefore,
+                                ButtonSpec& out) {
+    if (id == "shape") {
+        MarkupTool shapeTool = MarkupTool::Rectangle;
+        if (state.currentTool == MarkupTool::Ellipse) shapeTool = MarkupTool::Ellipse;
+        else if (state.currentTool == MarkupTool::Line) shapeTool = MarkupTool::Line;
+        else if (state.currentTool == MarkupTool::Spotlight) shapeTool = MarkupTool::Spotlight;
+        out = {ToolbarCommand::SelectTool, shapeTool, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, true, false, sepBefore};
+        return true;
+    }
+    if (id == "pen") {
+        out = {ToolbarCommand::SelectTool,
+               (state.currentTool == MarkupTool::Highlight ? MarkupTool::Highlight : MarkupTool::Pen),
+               {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "arrow") {
+        out = {ToolbarCommand::SelectTool, MarkupTool::Arrow, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "text") {
+        out = {ToolbarCommand::SelectTool, MarkupTool::Text, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "number") {
+        out = {ToolbarCommand::SelectTool, MarkupTool::Number, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "magnifier") {
+        out = {ToolbarCommand::SelectTool, MarkupTool::Magnifier, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "mosaic") {
+        const bool blurSelected = (state.currentTool == MarkupTool::Blur) ||
+                                  (state.currentTool == MarkupTool::Mosaic && state.currentMosaicType == 1);
+        out = {ToolbarCommand::SelectTool, blurSelected ? MarkupTool::Blur : MarkupTool::Mosaic,
+               {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "inpaint") {
+        out = {ToolbarCommand::SelectTool, MarkupTool::Inpaint, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "eraser") {
+        out = {ToolbarCommand::SelectTool, MarkupTool::Eraser, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "undo") {
+        out = {ToolbarCommand::Undo, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "redo") {
+        out = {ToolbarCommand::Redo, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "ocr") {
+        out = {ToolbarCommand::ExtractText, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "translate") {
+        out = {ToolbarCommand::Translate, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "qrcode") {
+        out = {ToolbarCommand::ScanQrCode, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, state.qrResultPopup.visible, false, false, sepBefore};
+        return true;
+    }
+    if (id == "pin") {
+        out = {ToolbarCommand::PinWindow, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "scroll") {
+        if (state.isLongImageMode()) return false;
+        out = {ToolbarCommand::ScrollCapture, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "record") {
+        if (state.isLongImageMode()) return false;
+        out = {ToolbarCommand::StartRecord, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "beauty") {
+        out = {ToolbarCommand::ToggleBeautyShell, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, state.beautyShell.enabled, false, false, sepBefore};
+        return true;
+    }
+    if (id == "copy") {
+        out = {ToolbarCommand::Copy, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    if (id == "save") {
+        out = {ToolbarCommand::QuickSave, MarkupTool::Rectangle, {}, L"", 32.0f, 0,
+               LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
+        return true;
+    }
+    return false;
+}
+
+bool buttonMatchesCustomSlot(const ToolbarButton& btn, std::string_view id) noexcept {
+    if (id == "shape") {
+        return btn.command == ToolbarCommand::SelectTool && btn.hasDropdown &&
+               (btn.tool == MarkupTool::Rectangle || btn.tool == MarkupTool::Ellipse ||
+                btn.tool == MarkupTool::Line || btn.tool == MarkupTool::Spotlight);
+    }
+    if (id == "pen") {
+        return btn.command == ToolbarCommand::SelectTool &&
+               (btn.tool == MarkupTool::Pen || btn.tool == MarkupTool::Highlight);
+    }
+    if (id == "arrow") return btn.command == ToolbarCommand::SelectTool && btn.tool == MarkupTool::Arrow;
+    if (id == "text") return btn.command == ToolbarCommand::SelectTool && btn.tool == MarkupTool::Text;
+    if (id == "number") return btn.command == ToolbarCommand::SelectTool && btn.tool == MarkupTool::Number;
+    if (id == "magnifier") return btn.command == ToolbarCommand::SelectTool && btn.tool == MarkupTool::Magnifier;
+    if (id == "mosaic") {
+        return btn.command == ToolbarCommand::SelectTool &&
+               (btn.tool == MarkupTool::Mosaic || btn.tool == MarkupTool::Blur);
+    }
+    if (id == "inpaint") return btn.command == ToolbarCommand::SelectTool && btn.tool == MarkupTool::Inpaint;
+    if (id == "eraser") return btn.command == ToolbarCommand::SelectTool && btn.tool == MarkupTool::Eraser;
+    if (id == "undo") return btn.command == ToolbarCommand::Undo;
+    if (id == "redo") return btn.command == ToolbarCommand::Redo;
+    if (id == "ocr") return btn.command == ToolbarCommand::ExtractText;
+    if (id == "translate") return btn.command == ToolbarCommand::Translate;
+    if (id == "qrcode") return btn.command == ToolbarCommand::ScanQrCode;
+    if (id == "pin") return btn.command == ToolbarCommand::PinWindow;
+    if (id == "scroll") return btn.command == ToolbarCommand::ScrollCapture;
+    if (id == "record") return btn.command == ToolbarCommand::StartRecord;
+    if (id == "beauty") return btn.command == ToolbarCommand::ToggleBeautyShell;
+    if (id == "copy") return btn.command == ToolbarCommand::Copy;
+    if (id == "save") return btn.command == ToolbarCommand::QuickSave;
+    return false;
+}
+
+bool primaryToolbarMatchesCurrentConfig(const CaptureState& state, bool isLongImg) {
+    if (state.mode == OverlayMode::RecordRegion) {
+        return true;
+    }
+    std::vector<std::string> order;
+    std::unordered_set<std::string> hidden;
+    loadCachedToolbarCustomConfig(order, hidden);
+
+    size_t btnIdx = 0;
+    int prevGroup = -1;
+    for (const auto& id : order) {
+        if (hidden.contains(id)) continue;
+        if (isLongImg && (id == "scroll" || id == "record")) continue;
+        const int curGroup = captureToolbarToolGroup(id);
+        if (curGroup < 0) continue;
+        if (btnIdx >= state.toolbarButtons.size()) return false;
+        const bool expectedSep = (btnIdx > 0 && curGroup != prevGroup);
+        const auto& btn = state.toolbarButtons[btnIdx];
+        if (!buttonMatchesCustomSlot(btn, id) || btn.isSeparatorBefore != expectedSep) {
+            return false;
+        }
+        prevGroup = curGroup;
+        ++btnIdx;
+    }
+    if (btnIdx + 2 != state.toolbarButtons.size()) {
+        return false;
+    }
+    const bool expectedCancelSep = (btnIdx > 0 && prevGroup != 3);
+    const auto& cancelBtn = state.toolbarButtons[btnIdx];
+    const auto& confirmBtn = state.toolbarButtons[btnIdx + 1];
+    return cancelBtn.command == ToolbarCommand::Cancel &&
+           cancelBtn.isSeparatorBefore == expectedCancelSep &&
+           confirmBtn.command == ToolbarCommand::Confirm &&
+           !confirmBtn.isSeparatorBefore;
 }
 
 // 1. 主工具栏规格
@@ -192,64 +407,32 @@ std::vector<ButtonSpec> primaryButtonSpecs(const CaptureState& state, bool zh) {
     }
 
     std::vector<ButtonSpec> specs;
-    // 形状工具组（几何图形：矩形 / 椭圆 / 直线；或聚光灯模式）
-    MarkupTool shapeTool = MarkupTool::Rectangle;
-    if (state.currentTool == MarkupTool::Ellipse) shapeTool = MarkupTool::Ellipse;
-    else if (state.currentTool == MarkupTool::Line) shapeTool = MarkupTool::Line;
-    else if (state.currentTool == MarkupTool::Spotlight) shapeTool = MarkupTool::Spotlight;
-    specs.push_back({ToolbarCommand::SelectTool, 
-                     shapeTool,
-                     {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, true, false, false});
+    std::vector<std::string> order;
+    std::unordered_set<std::string> hidden;
+    loadCachedToolbarCustomConfig(order, hidden);
 
-    // 画笔工具组（铅笔 / 荧光笔）
-    specs.push_back({ToolbarCommand::SelectTool,
-                     (state.currentTool == MarkupTool::Highlight ? MarkupTool::Highlight : MarkupTool::Pen),
-                     {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-
-    // 箭头工具组
-    specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Arrow, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-
-    // 文本工具
-    specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Text, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-
-    // 序号工具
-    specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Number, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-
-    // 局部放大工具（一等公民：同心光学透镜 + Alt 引出式旁路放大）
-    specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Magnifier, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-
-    // 马赛克 / 高斯模糊工具组
-    const bool blurSelected = (state.currentTool == MarkupTool::Blur) ||
-                              (state.currentTool == MarkupTool::Mosaic && state.currentMosaicType == 1);
-    specs.push_back({ToolbarCommand::SelectTool,
-                     blurSelected ? MarkupTool::Blur : MarkupTool::Mosaic,
-                     {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-
-    // 智能消除
-    specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Inpaint, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-
-    // 画笔局部橡皮擦（无损拆分自由画笔与自由涂抹路径）
-    specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Eraser, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-
-    // 操作组（带前置分隔线）
-    specs.push_back({ToolbarCommand::Undo, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, true});
-    specs.push_back({ToolbarCommand::Redo, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-
-    // 系统能力（带前置分隔线）
-    specs.push_back({ToolbarCommand::ExtractText, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, true});
-    specs.push_back({ToolbarCommand::Translate, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-    specs.push_back({ToolbarCommand::ScanQrCode, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.qrResultPopup.visible, false, false, false});
-    specs.push_back({ToolbarCommand::PinWindow, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-    if (!state.isLongImageMode()) {
-        specs.push_back({ToolbarCommand::ScrollCapture, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-        specs.push_back({ToolbarCommand::StartRecord, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
+    specs.reserve(order.size() + 2);
+    int prevGroup = -1;
+    for (const auto& id : order) {
+        if (hidden.contains(id)) {
+            continue;
+        }
+        const int curGroup = captureToolbarToolGroup(id);
+        if (curGroup < 0) {
+            continue;
+        }
+        const bool sepBefore = (!specs.empty() && curGroup != prevGroup);
+        ButtonSpec sp{};
+        if (!makePrimaryButtonSpecForId(id, state, sepBefore, sp)) {
+            continue;
+        }
+        specs.push_back(std::move(sp));
+        prevGroup = curGroup;
     }
-    specs.push_back({ToolbarCommand::ToggleBeautyShell, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.beautyShell.enabled, false, false, false});
 
-    // 动作组（带前置分隔线）
-    specs.push_back({ToolbarCommand::Copy, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, true});
-    specs.push_back({ToolbarCommand::QuickSave, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
-    specs.push_back({ToolbarCommand::Cancel, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
+    // 永久锁定不可隐藏且固定最右端：取消与确认（若紧邻前一项不属于组 3 输出交付组，则自动补 1 条分隔线）
+    const bool cancelSepBefore = (!specs.empty() && prevGroup != 3);
+    specs.push_back({ToolbarCommand::Cancel, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, cancelSepBefore});
     specs.push_back({ToolbarCommand::Confirm, MarkupTool::Rectangle, {}, L"", 42.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
 
     return specs;
@@ -1011,7 +1194,12 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         : selectionRect;
     const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, viewportRef, surfaceSize);
 
-    if (state.toolbarLayoutValid && !state.toolbarButtons.empty() &&
+    const bool toolbarConfigMatched = primaryToolbarMatchesCurrentConfig(state, isLongImg);
+    if (!toolbarConfigMatched) {
+        state.hasLockedToolbarAnchor = false;
+    }
+
+    if (state.toolbarLayoutValid && toolbarConfigMatched && !state.toolbarButtons.empty() &&
         state.toolbarLayoutMode == state.mode &&
         state.toolbarLayoutLongImage == isLongImg &&
         close(state.toolbarLayoutScale, scale) &&
@@ -1685,8 +1873,8 @@ std::wstring tooltipForButton(
             case MarkupTool::Eraser:
                 return tools3000::core::trWCstrFor(
                     chinese,
-                    L"画笔局部橡皮擦 · 无损擦除涂鸦与自由涂抹路径",
-                    L"Stroke Eraser · Erase pen and freehand strokes");
+                    L"标注橡皮擦（擦除已画标注与画笔 · 滚轮调大小）",
+                    L"Annotation Eraser (erase strokes & shapes · wheel for size)");
             default: return chinese ? L"标注工具" : L"Tool";
         }
     }

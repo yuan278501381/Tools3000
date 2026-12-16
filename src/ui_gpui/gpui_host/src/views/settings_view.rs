@@ -63,8 +63,9 @@ use crate::ui_primitives::{
     desktop_status_bar, elevated_card, flat_divider, floating_shadows, get_cached_process_icon,
     hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt, kbd_combo,
     kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading, segmented_item,
-    segmented_track, t3k_btn_icon, truncated_text_with_tooltip, TypographyExt as _, BTN_H_COMPACT,
-    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, TAB_H_STANDARD, TITLEBAR_H,
+    segmented_track, t3k_btn_icon, t3k_button, truncated_text_with_tooltip, T3kButton,
+    TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, TAB_H_STANDARD,
+    TITLEBAR_H,
 };
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 
@@ -394,13 +395,13 @@ pub(super) fn tab_icon_name(icon_id: &str) -> &'static str {
     }
 }
 
-/// 统一构造精密桌面高度按钮（26px / 30px / 32px，r_6 圆角）
-pub(super) fn std_button(id: impl Into<SharedString>, label: impl Into<SharedString>, height: f32) -> Button {
-    Button::new(id.into())
-        .h(px(height))
-        .px(px(11.0))
-        .rounded(px(R_CONTROL))
-        .label(label.into())
+/// 统一构造全站微晶物理质感按钮（13px 清晰字号 / 500+ 饱满字重 / 28px 紧凑或 32px 标准高度 / 8px 圆角）
+pub(super) fn std_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    height: f32,
+) -> T3kButton {
+    t3k_button(id, label, height)
 }
 
 /// 统一构造中性幽灵图标按钮（带 tooltip，r_6 圆角，自动经多语言管线翻译中文 tooltip）
@@ -1086,6 +1087,8 @@ pub struct SettingsAppView {
     pub(super) history_starred_only: bool,
     pub(super) history_app_filter: String,
     pub(super) cap_tmpl_debounce_seq: u64,
+    pub(super) capture_toolbar_customizer_open: bool,
+    capture_toolbar_drag: Option<pages_media::CaptureToolbarDrag>,
     pub(super) ocr_status: Value,
     pub(super) inpaint_status: Value,
     pub(super) clipboard_stats: Value,
@@ -1277,6 +1280,7 @@ impl SettingsAppView {
                 }
             } else {
                 this.cancel_hotkey_recording(cx);
+                this.capture_toolbar_drag = None;
                 crate::window_shell::save_settings_window_placement("Tools3000 设置中心");
             }
         }));
@@ -1301,9 +1305,15 @@ impl SettingsAppView {
         });
 
         let page = initial_page.unwrap_or_else(|| "general".to_string());
-        let sub_tab = initial_sub_tab
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| default_sub_tab(&page).to_string());
+        let open_toolbar_customizer = page == "capture"
+            && initial_sub_tab.as_deref() == Some("toolbar_customizer");
+        let sub_tab = if open_toolbar_customizer {
+            "screenshot".to_string()
+        } else {
+            initial_sub_tab
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| default_sub_tab(&page).to_string())
+        };
         let initial_theme = if dark { "dark".to_string() } else { "light".to_string() };
 
         let (async_dirty, async_wake_rx) = AsyncWakeFlag::new();
@@ -1478,6 +1488,8 @@ impl SettingsAppView {
             history_starred_only: false,
             history_app_filter: String::new(),
             cap_tmpl_debounce_seq: 0,
+            capture_toolbar_customizer_open: open_toolbar_customizer,
+            capture_toolbar_drag: None,
             ocr_status: json!({}),
             inpaint_status: json!({}),
             clipboard_stats: json!({}),
@@ -1972,7 +1984,13 @@ impl SettingsAppView {
             self.page_anim_seq = self.page_anim_seq.wrapping_add(1);
         }
         self.active_page = target.to_string();
-        self.active_sub_tab = sub_tab.unwrap_or_else(|| default_sub_tab(target).to_string());
+        if target == "capture" && sub_tab.as_deref() == Some("toolbar_customizer") {
+            self.active_sub_tab = "screenshot".to_string();
+            self.capture_toolbar_customizer_open = true;
+        } else {
+            self.active_sub_tab = sub_tab.unwrap_or_else(|| default_sub_tab(target).to_string());
+        }
+        self.capture_toolbar_drag = None;
         self.main_scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.search_query.clear();
         self.modified_only = false;
@@ -2042,8 +2060,44 @@ impl SettingsAppView {
             "pin:groupsChanged" => {
                 self.fetch_rpc_into("_pin_groups", "capture.pinGroupControl", json!({}), cx);
             }
-            "capture:shortcutsChanged" => {
+            "capture:shortcutsChanged"
+            | "capture:toolbarChanged"
+            | "capture.toolbarChanged"
+            | "capture:toolbarConfigChanged" => {
                 self.fetch_rpc_into("capture", "capture.getSettings", json!({}), cx);
+            }
+            "capture:openToolbarCustomizer" | "capture.openToolbarCustomizer" => {
+                self.navigate("capture", Some("screenshot".to_string()), cx);
+                self.capture_toolbar_customizer_open = true;
+                self.fetch_rpc_into("capture", "capture.getSettings", json!({}), cx);
+                cx.notify();
+            }
+            "ui:openSettings" | "settings:open" | "settings:navigate" => {
+                let focus_section = payload
+                    .get("focusSection")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let target_page = payload
+                    .get("page")
+                    .or_else(|| payload.get("navId"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let target_sub_tab = payload
+                    .get("subTab")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                if focus_section == "toolbar_customizer" {
+                    self.navigate("capture", Some("screenshot".to_string()), cx);
+                    self.capture_toolbar_customizer_open = true;
+                    self.fetch_rpc_into("capture", "capture.getSettings", json!({}), cx);
+                    cx.notify();
+                } else if let Some(pg) = target_page {
+                    self.navigate(pg, target_sub_tab, cx);
+                }
             }
             "capture:regionHistoryChanged" => {
                 self.fetch_rpc_into("_saved_regions", "capture.getRegionHistory", json!({}), cx);
@@ -4731,6 +4785,11 @@ impl SettingsAppView {
                 self.fetch_rpc_into("_stats_locks", "stats.getKeyboardLockStates", json!({}), cx);
             }
         }
+        // 1.45 截图工具栏拖拽排序态按 Esc 优先取消拖拽
+        if self.capture_toolbar_drag.is_some() && key == "escape" {
+            self.cancel_capture_toolbar_drag(cx);
+            return;
+        }
         // 1.5 顶栏弹出浮卡打开时按 Esc 优先优雅关闭
         if self.active_topbar_popover.is_some() && key == "escape" {
             self.active_topbar_popover = None;
@@ -5345,12 +5404,10 @@ impl SettingsAppView {
                     .items_center()
                     .flex_shrink_0()
                     .child(
-                        Button::new(SharedString::from(format!("dec-{}", def.id)))
+                        std_button(SharedString::from(format!("dec-{}", def.id)), "-", BTN_H_COMPACT)
                             .outline()
-                            .h(px(28.0))
-                            .w(px(28.0))
-                            .rounded(px(R_CONTROL))
-                            .label("-")
+                            .w(px(BTN_H_COMPACT))
+                            .px(px(0.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next = (cur - step).clamp(min_v, max_v);
                                 this.commit_setting(def, json!(next), cx);
@@ -5359,7 +5416,7 @@ impl SettingsAppView {
                     .child(
                         div()
                             .min_w(px(52.0))
-                            .h(px(28.0))
+                            .h(px(BTN_H_COMPACT))
                             .px(px(10.0))
                             .rounded(px(R_CONTROL))
                             .bg(pal.input_bg)
@@ -5376,12 +5433,10 @@ impl SettingsAppView {
                             .child(ltr_isolate(&val_text)),
                     )
                     .child(
-                        Button::new(SharedString::from(format!("inc-{}", def.id)))
+                        std_button(SharedString::from(format!("inc-{}", def.id)), "+", BTN_H_COMPACT)
                             .outline()
-                            .h(px(28.0))
-                            .w(px(28.0))
-                            .rounded(px(R_CONTROL))
-                            .label("+")
+                            .w(px(BTN_H_COMPACT))
+                            .px(px(0.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next = (cur + step).clamp(min_v, max_v);
                                 this.commit_setting(def, json!(next), cx);
@@ -5412,12 +5467,10 @@ impl SettingsAppView {
                     .items_center()
                     .flex_shrink_0()
                     .child(
-                        Button::new(SharedString::from(format!("fdec-{}", def.id)))
+                        std_button(SharedString::from(format!("fdec-{}", def.id)), "-", BTN_H_COMPACT)
                             .outline()
-                            .h(px(28.0))
-                            .w(px(28.0))
-                            .rounded(px(R_CONTROL))
-                            .label("-")
+                            .w(px(BTN_H_COMPACT))
+                            .px(px(0.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next_h = (cur_h - step_h).clamp(def.min_val, def.max_val);
                                 let next_f = float_stepper_from_hundredths(next_h);
@@ -5427,7 +5480,7 @@ impl SettingsAppView {
                     .child(
                         div()
                             .min_w(px(60.0))
-                            .h(px(28.0))
+                            .h(px(BTN_H_COMPACT))
                             .px(px(10.0))
                             .rounded(px(R_CONTROL))
                             .bg(pal.input_bg)
@@ -5444,12 +5497,10 @@ impl SettingsAppView {
                             .child(ltr_isolate(&formatted)),
                     )
                     .child(
-                        Button::new(SharedString::from(format!("finc-{}", def.id)))
+                        std_button(SharedString::from(format!("finc-{}", def.id)), "+", BTN_H_COMPACT)
                             .outline()
-                            .h(px(28.0))
-                            .w(px(28.0))
-                            .rounded(px(R_CONTROL))
-                            .label("+")
+                            .w(px(BTN_H_COMPACT))
+                            .px(px(0.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next_h = (cur_h + step_h).clamp(def.min_val, def.max_val);
                                 let next_f = float_stepper_from_hundredths(next_h);
@@ -7608,6 +7659,10 @@ impl Render for SettingsAppView {
                             }),
                     ),
             )
+            // 3.5 截图工具栏原生指针拖拽排序全窗透明接管层（4px 死区 + 悬浮跟随预览行，绝不阻断普通交互）
+            .when(self.capture_toolbar_drag.is_some(), |root| {
+                root.child(self.render_capture_toolbar_drag_scrim(window, pal, cx))
+            })
             // 4. 顶栏语言 / 外观与材质实体浮卡层（严防 Mica 透字重影，与模态窗互斥）
             .when_some(
                 if self.active_modal.is_none() && !self.gesture_editor_open {

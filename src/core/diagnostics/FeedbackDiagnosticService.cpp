@@ -2,6 +2,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/i18n/UiI18n.h"
+#include "core/logger/Logger.h"
 #include "core/plugin/PluginManager.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtils.h"
@@ -29,6 +30,7 @@
 #include <deque>
 #include <fstream>
 #include <iomanip>
+#include <mutex>
 #include <regex>
 #include <sstream>
 
@@ -834,6 +836,136 @@ bool postJsonToRelayEndpoint(const std::string& endpointUrl,
     return ok;
 }
 
+// 进程级惰性复用 HWND_MESSAGE 剪贴板所有者窗口守护：
+//   - 同线程首次调用或原所属线程已退出 (!IsWindow) 时，惰性创建并缓存 HWND_MESSAGE，
+//     在进程生命周期内复用，使 OpenClipboard(hwnd) + EmptyClipboard() 始终持有有效 Clipboard Owner；
+//   - 若跨线程调用或创建失败，优先回退当前线程活动窗口 (GetActiveWindow)，无活动窗口时创建本线程
+//     轻量临时 HWND_MESSAGE（退出前先 CloseClipboard 再 DestroyWindow），极端失败再安全回退 nullptr。
+struct ClipboardOwnerScope {
+    HWND hwnd = nullptr;
+    bool transient = false;
+
+    ClipboardOwnerScope() {
+        static std::mutex s_ownerMutex;
+        static HWND s_cachedOwner = nullptr;
+        static DWORD s_cachedOwnerTid = 0;
+
+        const DWORD currentTid = GetCurrentThreadId();
+        {
+            std::lock_guard<std::mutex> lock(s_ownerMutex);
+            if (s_cachedOwner != nullptr && IsWindow(s_cachedOwner)) {
+                if (s_cachedOwnerTid == currentTid) {
+                    hwnd = s_cachedOwner;
+                    return;
+                }
+            } else {
+                HWND created = CreateWindowExW(
+                    0,
+                    L"STATIC",
+                    L"Tools3000FeedbackClipboardOwner",
+                    0,
+                    0, 0, 0, 0,
+                    HWND_MESSAGE,
+                    nullptr,
+                    GetModuleHandleW(nullptr),
+                    nullptr);
+                if (created != nullptr) {
+                    s_cachedOwner = created;
+                    s_cachedOwnerTid = currentTid;
+                    hwnd = s_cachedOwner;
+                    return;
+                }
+                s_cachedOwner = nullptr;
+                s_cachedOwnerTid = 0;
+            }
+        }
+
+        if (HWND active = GetActiveWindow(); active != nullptr && IsWindow(active)) {
+            hwnd = active;
+            return;
+        }
+        if (HWND tempOwner = CreateWindowExW(
+                0,
+                L"STATIC",
+                L"Tools3000FeedbackClipboardTempOwner",
+                0,
+                0, 0, 0, 0,
+                HWND_MESSAGE,
+                nullptr,
+                GetModuleHandleW(nullptr),
+                nullptr);
+            tempOwner != nullptr) {
+            hwnd = tempOwner;
+            transient = true;
+            return;
+        }
+        hwnd = nullptr;
+    }
+
+    ~ClipboardOwnerScope() {
+        if (transient && hwnd != nullptr) {
+            DestroyWindow(hwnd);
+        }
+    }
+
+    ClipboardOwnerScope(const ClipboardOwnerScope&) = delete;
+    ClipboardOwnerScope& operator=(const ClipboardOwnerScope&) = delete;
+};
+
+struct ScopedClipboardLock {
+    bool opened = false;
+    DWORD lastError = 0;
+
+    ScopedClipboardLock() = default;
+
+    bool open(HWND owner, int maxAttempts = 6, DWORD retryDelayMs = 12) {
+        for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+            if (OpenClipboard(owner) != FALSE) {
+                opened = true;
+                lastError = 0;
+                return true;
+            }
+            lastError = GetLastError();
+            if (attempt + 1 < maxAttempts) {
+                Sleep(retryDelayMs);
+            }
+        }
+        return false;
+    }
+
+    void close() noexcept {
+        if (opened) {
+            CloseClipboard();
+            opened = false;
+        }
+    }
+
+    ~ScopedClipboardLock() { close(); }
+
+    ScopedClipboardLock(const ScopedClipboardLock&) = delete;
+    ScopedClipboardLock& operator=(const ScopedClipboardLock&) = delete;
+};
+
+struct ScopedHGlobal {
+    HGLOBAL handle = nullptr;
+
+    explicit ScopedHGlobal(HGLOBAL h = nullptr) noexcept : handle(h) {}
+    ~ScopedHGlobal() {
+        if (handle != nullptr) {
+            GlobalFree(handle);
+        }
+    }
+
+    HGLOBAL release() noexcept {
+        HGLOBAL h = handle;
+        handle = nullptr;
+        return h;
+    }
+
+    ScopedHGlobal(const ScopedHGlobal&) = delete;
+    ScopedHGlobal& operator=(const ScopedHGlobal&) = delete;
+};
+
 }  // namespace
 
 RedactionReport FeedbackDiagnosticService::redactSensitiveText(const std::string& input) {
@@ -1366,16 +1498,25 @@ FeedbackSubmitOutcome FeedbackDiagnosticService::submitFeedback(const FeedbackSu
 bool FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(
     const std::filesystem::path& bundleZipPath,
     const std::filesystem::path& optionalScreenshotPath) {
+    auto logFailure = [](const char* stage, DWORD err) {
+        LOG_WARN("FeedbackDiagnosticService: clipboard copy failed at stage={} err={}", stage, err);
+    };
+
     std::vector<std::wstring> files;
     std::error_code ec;
     if (!optionalScreenshotPath.empty() && std::filesystem::is_regular_file(optionalScreenshotPath, ec) && !ec) {
-        files.push_back(optionalScreenshotPath.wstring());
+        std::filesystem::path normalized = optionalScreenshotPath;
+        normalized.make_preferred();
+        files.push_back(normalized.wstring());
     }
     ec.clear();
     if (!bundleZipPath.empty() && std::filesystem::is_regular_file(bundleZipPath, ec) && !ec) {
-        files.push_back(bundleZipPath.wstring());
+        std::filesystem::path normalized = bundleZipPath;
+        normalized.make_preferred();
+        files.push_back(normalized.wstring());
     }
     if (files.empty()) {
+        logFailure("no_valid_files", ERROR_FILE_NOT_FOUND);
         return false;
     }
 
@@ -1384,11 +1525,14 @@ bool FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(
         totalChars += f.size() + 1u;
     }
     const size_t dropBytes = sizeof(DROPFILES) + totalChars * sizeof(wchar_t);
-    HGLOBAL hDrop = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, dropBytes);
-    if (!hDrop) return false;
-    auto* df = static_cast<DROPFILES*>(GlobalLock(hDrop));
+    ScopedHGlobal hDrop(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, dropBytes));
+    if (!hDrop.handle) {
+        logFailure("alloc_hdrop", GetLastError());
+        return false;
+    }
+    auto* df = static_cast<DROPFILES*>(GlobalLock(hDrop.handle));
     if (!df) {
-        GlobalFree(hDrop);
+        logFailure("lock_hdrop", GetLastError());
         return false;
     }
     df->pFiles = sizeof(DROPFILES);
@@ -1399,54 +1543,66 @@ bool FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(
         cursor += f.size() + 1u;
     }
     *cursor = L'\0';
-    GlobalUnlock(hDrop);
+    GlobalUnlock(hDrop.handle);
 
-    bool opened = false;
-    for (int i = 0; i < 6; ++i) {
-        if (OpenClipboard(nullptr) != FALSE) {
-            opened = true;
-            break;
-        }
-        Sleep(12);
-    }
-    if (!opened) {
-        GlobalFree(hDrop);
+    // 严格 RAII 生命周期顺序：退出时先释放剪贴板锁 (CloseClipboard)，再按需销毁临时所有者窗口
+    ClipboardOwnerScope ownerScope;
+    ScopedClipboardLock clipLock;
+    if (!clipLock.open(ownerScope.hwnd)) {
+        logFailure("open_clipboard", clipLock.lastError);
         return false;
     }
 
     if (EmptyClipboard() == FALSE) {
-        CloseClipboard();
-        GlobalFree(hDrop);
+        logFailure("empty_clipboard", GetLastError());
         return false;
     }
 
-    if (!SetClipboardData(CF_HDROP, hDrop)) {
-        CloseClipboard();
-        GlobalFree(hDrop);
+    if (!SetClipboardData(CF_HDROP, hDrop.handle)) {
+        logFailure("set_hdrop", GetLastError());
+        return false;
+    }
+    (void)hDrop.release();  // 系统已接管 CF_HDROP 句柄所有权
+
+    auto setClipboardDword = [&](const wchar_t* fmtName, DWORD val, const char* stage) -> bool {
+        const UINT fmt = RegisterClipboardFormatW(fmtName);
+        if (fmt == 0) {
+            logFailure(stage, GetLastError());
+            return false;
+        }
+        ScopedHGlobal hMem(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD)));
+        if (!hMem.handle) {
+            logFailure(stage, GetLastError());
+            return false;
+        }
+        void* p = GlobalLock(hMem.handle);
+        if (!p) {
+            logFailure(stage, GetLastError());
+            return false;
+        }
+        std::memcpy(p, &val, sizeof(DWORD));
+        GlobalUnlock(hMem.handle);
+        if (!SetClipboardData(fmt, hMem.handle)) {
+            logFailure(stage, GetLastError());
+            return false;
+        }
+        (void)hMem.release();  // 系统已接管该自定义格式句柄所有权
+        return true;
+    };
+
+    // 对齐 Windows 资源管理器原生复制文件协议，写入 Preferred DropEffect = DROPEFFECT_COPY (1)
+    if (!setClipboardDword(CFSTR_PREFERREDDROPEFFECT, static_cast<DWORD>(DROPEFFECT_COPY), "set_preferred_drop_effect")) {
         return false;
     }
 
     // 挂载系统剪贴板隐私排除标记，避免诊断包自身污染用户的 Tools3000 剪贴板历史
-    auto setFlagDword = [](const wchar_t* fmtName, DWORD val) {
-        const UINT fmt = RegisterClipboardFormatW(fmtName);
-        if (fmt == 0) return;
-        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
-        if (!hMem) return;
-        if (void* p = GlobalLock(hMem)) {
-            std::memcpy(p, &val, sizeof(DWORD));
-            GlobalUnlock(hMem);
-            if (!SetClipboardData(fmt, hMem)) {
-                GlobalFree(hMem);
-            }
-        } else {
-            GlobalFree(hMem);
-        }
-    };
-    setFlagDword(L"ExcludeClipboardContentFromMonitorProcessing", 1u);
-    setFlagDword(L"CanIncludeInClipboardHistory", 0u);
-    setFlagDword(L"Clipboard Viewer Ignore", 0u);
+    (void)setClipboardDword(L"ExcludeClipboardContentFromMonitorProcessing", 1u, "set_exclude_monitor_flag");
+    (void)setClipboardDword(L"CanIncludeInClipboardHistory", 0u, "set_exclude_history_flag");
+    (void)setClipboardDword(L"Clipboard Viewer Ignore", 0u, "set_viewer_ignore_flag");
 
-    CloseClipboard();
+    clipLock.close();
+    LOG_INFO("FeedbackDiagnosticService: copied {} diagnostic file(s) to clipboard (CF_HDROP + PreferredDropEffect=COPY)",
+             files.size());
     return true;
 }
 

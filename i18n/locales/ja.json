@@ -877,7 +877,56 @@
     "feedbackSoundSave": "保存効果音",
     "feedbackSoundSaveDesc": "スクリーンショットの保存に成功したときのシャッター音",
     "feedbackSoundQuickSave": "クイック保存効果音",
-    "feedbackSoundQuickSaveDesc": "クイック保存（Ctrl+Shift+S）時にシャッター音を再生します"
+    "feedbackSoundQuickSaveDesc": "クイック保存（Ctrl+Shift+S）時にシャッター音を再生します",
+    "toolbarCustomizer": {
+      "title": "キャプチャツールバーのカスタマイズ（並び替え・表示切替）",
+      "subtitle": "ドラッグでボタンの順序を変更し、使わない項目を非表示にしてライブプレビューできます",
+      "livePreviewBadge": "ライブプレビュー",
+      "visibleSummary": "表示中 {{visible}}/{{total}}",
+      "expandBtn": "順序と表示をカスタマイズ ({{visible}}/{{total}})",
+      "collapseBtn": "カスタマイズ一覧を閉じる",
+      "resetDefault": "デフォルトに戻す",
+      "dragHint": "行をドラッグして並び替え、右側のスイッチで表示を切り替えます（右クリックでキャンセル）",
+      "lockedNote": "キャンセルと完了ボタンは右端に固定表示され、誤って非表示になるのを防ぎます",
+      "cancelBtnTip": "キャプチャをキャンセル（固定）",
+      "doneBtnTip": "キャプチャを完了（固定）",
+      "moveUp": "1つ上へ",
+      "moveDown": "1つ下へ",
+      "presetFull": "フル機能（標準）",
+      "presetAnnotateLite": "注釈スリム",
+      "presetMinimal": "ミニマル高速",
+      "groupAnnotate": "注釈",
+      "groupHistory": "操作",
+      "groupTools": "機能",
+      "groupDeliver": "出力",
+      "toastPresetApplied": "ツールバープリセットを適用しました: {{preset}}",
+      "toastReset": "キャプチャツールバーをデフォルトに戻しました",
+      "toastReordered": "「{{label}}」を {{rank}} 番目に移動しました",
+      "toastShown": "ツールバーに「{{label}}」を表示しました",
+      "toastHidden": "ツールバーから「{{label}}」を非表示にしました",
+      "items": {
+        "shape": "図形（矩形/楕円/直線/スポットライト）",
+        "pen": "ペン / マーカー",
+        "arrow": "矢印",
+        "text": "テキスト",
+        "number": "連番ステップ",
+        "magnifier": "拡大鏡",
+        "mosaic": "モザイク / ぼかし",
+        "inpaint": "AI スマート消去",
+        "eraser": "注釈消しゴム",
+        "undo": "元に戻す",
+        "redo": "やり直し",
+        "ocr": "テキスト抽出 (OCR)",
+        "translate": "インプレース翻訳",
+        "qrcode": "QR コード認識",
+        "pin": "画面にピン留め",
+        "scroll": "スクロール長尺キャプチャ",
+        "record": "領域を録画",
+        "beauty": "フレーム装飾",
+        "copy": "コピー",
+        "save": "名前を付けて保存"
+      }
+    }
   },
   "history": {
     "title": "キャプチャ履歴",
@@ -1715,11 +1764,11 @@
       "enabledAutoActivated": "ロッカージェスチャーを有効にし、ロッカー総スイッチを自動でオンにしました",
       "guideTitle": "ロッカージェスチャー（カード選択または画面直接録画で登録）",
       "idleHint": "下のボタンをクリックすると、画面上で軌跡・エッジ操作・ロッカージェスチャーをそのまま録画できます",
-      "leftStep": "左ボタンを長押し（ドラッグせず）→ 右クリック",
-      "leftTitle": "左ロッカー · 左長押し+右クリック",
+      "leftStep": "左ボタンを長押し（ドラッグなし）→ 右クリック",
+      "leftTitle": "左ロッカー",
       "recordingHint": "画面上で軌跡を描くか、画面端のホイール/クリック、またはロッカー操作（右長押し→左クリック / 左長押し→右クリック）を行ってください（Esc で中止）",
       "rightStep": "右ボタンを長押し → 左クリック",
-      "rightTitle": "右ロッカー · 右長押し+左クリック",
+      "rightTitle": "右ロッカー",
       "savedAutoEnabled": "ロッカージェスチャーを保存し、ロッカー総スイッチを自動で有効化しました"
     }
   },
@@ -4399,7 +4448,15 @@
     "v170_attachedCountOf5": "添付済み {{count}} / 5 枚",
     "v170_removedScreenshotNamed": "スクリーンショットを削除しました：{{name}}",
     "v170_droppedScreenshotsPartialSkipped": "ドラッグ＆ドロップで {{added}} 枚追加しました（合計 {{total}} / 5 枚、上限超過または非対応形式の一部ファイルはスキップ）",
-    "v170_droppedScreenshotsLatest": "ドラッグ＆ドロップで {{added}} 枚追加しました（合計 {{total}} / 5 枚、最新：{{name}}）"
+    "v170_droppedScreenshotsLatest": "ドラッグ＆ドロップで {{added}} 枚追加しました（合計 {{total}} / 5 枚、最新：{{name}}）",
+    "step2": {
+      "pasteGuidePrefix": "ページが開いたら、先に本文入力欄 (Add a description) の中をクリックしてから",
+      "pasteGuideSuffix": "を押してログとスクリーンショットを貼り付け、Submit をクリックしてください"
+    },
+    "validation": {
+      "titleOrDescRequired": "タイトルまたは詳細説明のいずれか1つ以上を入力してください"
+    },
+    "titleOptionalHint": "空欄の場合は詳細説明の先頭から自動入力されます"
   },
   "fileLocksmith": {
     "heroTitle": "ファイルロック解除（常駐ゼロ）",

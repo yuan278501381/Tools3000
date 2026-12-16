@@ -1533,5 +1533,7 @@
   "Newline": "Nova linha",
   "Confirm": "Confirmar",
   "All shortcuts": "Todos os atalhos",
-  "Compact view": "Modo compacto"
+  "Compact view": "Modo compacto",
+  "Annotation Eraser (erase strokes & shapes · wheel for size)": "Borracha de anotações (apaga traços e formas · roda ajusta tamanho)",
+  "Adjust Eraser Size": "Ajustar tamanho da borracha"
 }
