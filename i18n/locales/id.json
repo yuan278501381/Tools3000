@@ -5321,7 +5321,7 @@
     "schema_0273": "Direktori Simpan Tangkapan Layar",
     "schema_0274": "Folder target untuk tangkapan layar yang disimpan",
     "schema_0275": "Pertahankan Riwayat Tangkap Saat Restart",
-    "schema_0276": "Simpan riwayat tangkapan layar terbaru secara lokal agar item tetap ada setelah restart dan dapat dipasang ulang dengan satu klik",
+    "schema_0276": "Simpan sementara riwayat tangkapan terbaru secara lokal (hingga 120 MB) agar dapat dipulihkan dan disematkan ulang setelah mulai ulang; mematikan opsi ini langsung membersihkan cache disk tanpa jejak (jika Salin Otomatis dan Simpan Otomatis mati, konfirmasi biasa tidak dicatat)",
     "schema_0277": "Format Gambar",
     "schema_0278": "Format pengkodean gambar",
     "schema_0279": "Kualitas Kompresi",
@@ -8352,10 +8352,10 @@
     "media_0247": "Apakah Anda yakin ingin menghapus semua riwayat tangkapan layar?",
     "media_0248": "Semua cache memori dan indeks daftar riwayat tangkapan layar akan dihapus (file gambar asli yang disimpan di folder lokal tidak akan dihapus). Tindakan ini tidak dapat dibatalkan.",
     "media_0249": "Semua riwayat tangkapan layar telah dibersihkan",
-    "media_0250": "Penyimpanan otomatis tangkapan layar saat ini dimatikan",
-    "media_0251": "Jika Anda saat ini mematikan \"Simpan tangkapan layar secara otomatis ke folder lokal\", tangkapan layar tidak akan disimpan di perpustakaan riwayat ini.",
-    "media_0252": "Nyalakan penyimpanan otomatis sekarang",
-    "media_0253": "\"Simpan tangkapan layar secara otomatis ke folder lokal pada saat yang sama\" dimaktikan",
+    "media_0250": "Salin Otomatis dan Simpan Otomatis keduanya mati",
+    "media_0251": "Konfirmasi tangkapan biasa saat ini tidak dicatat ke riwayat (salin eksplisit Ctrl+C atau Simpan Sebagai tetap dicatat). Aktifkan salah satu opsi keluaran untuk mengumpulkan tangkapan di sini.",
+    "media_0252": "Aktifkan Salin Otomatis",
+    "media_0253": "\"Salin Otomatis ke Papan Klip\" diaktifkan",
     "media_0254": "Belum ada riwayat tangkapan layar",
     "media_0255": "Tidak ada tangkapan layar yang sesuai dengan kriteria filter saat ini",
     "media_0256": "Setelah {{shot_trigger_phrase}} menyelesaikan tangkapan layar area, itu akan muncul di sini secara otomatis. Ini mendukung pratinjau gambar besar QuickLook dengan satu klik, pemetaan koordinat asli dengan satu klik, salin, simpan, dan temukan folder.",
@@ -9579,6 +9579,10 @@
     "search_0496": "Input Kosong",
     "search_0497": "Semua File",
     "search_0498": "Halaman Awal",
-    "search_0499": "Seret untuk mengatur prioritas (Folder dan File juga mengatur urutan global). Sakelar kanan mengontrol kemunculan di Semua."
+    "search_0499": "Seret untuk mengatur prioritas (Folder dan File juga mengatur urutan global). Sakelar kanan mengontrol kemunculan di Semua.",
+    "media_0526": "Riwayat hanya disimpan di memori sesi saat ini",
+    "media_0527": "\"Pertahankan Riwayat Tangkapan Setelah Mulai Ulang\" mati sehingga tidak ada cache disk internal yang tersisa setelah keluar. Aktifkan kapan saja untuk memulihkan tangkapan.",
+    "media_0528": "Aktifkan Persistensi",
+    "media_0529": "\"Pertahankan Riwayat Tangkapan Setelah Mulai Ulang\" diaktifkan"
   }
 }

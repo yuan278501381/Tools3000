@@ -6,6 +6,17 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-16] 浅色亚克力 Fluent 2 乳白光学调优、截图历史方案 B2 联动与 v1.7.0 本地预发暂存 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 全站 6 窗浅色亚克力（Light Acrylic）Fluent 2 乳白柔光校准与托盘 DWM 同步兜底 (`theme_bridge.rs`, `tray_view.rs`, `superpanel_view.rs`)**：
+  - *实锤根因*：Win11 原生 `DWMSBT_TRANSIENTWINDOW` 在浅色模式下不像 Mica 内置 80% 桌面柔白雾层，旧版 `window_bg = #FFFFFF @ 0x08 (3.1%)` 导致托盘菜单与超级面板压在深色壁纸或终端上时呈现暗灰浑浊，与 80% 纯白卡片形成刺眼的「白贴纸浮在脏玻璃上」割裂；且 `tray_view.rs` 仅在 `surface_material` 变化时补刷 DWM。
+  - *终局调优*：新增 `GpuiPalette::floating_glass_bg` 单一事实源令牌，浅色 Acrylic 校准为 `window_bg = #F8FAFD @ 0x94 (58%)`、`floating_glass_bg = #F9FAFD @ 0xB2 (70%)`、`paper_bg = #FFFFFF @ 0x5C (36% -> 叠加 73%)`、`surface_bg = #FFFFFF @ 0xC4 (77%)`（深色 Acrylic 与 Mica 零变动）；在 `tray_view.rs` 与 `superpanel_view.rs` 的 `sync_appearance_from_host` 与 `GeneralSettings` 中无条件补齐 `sync_own_popup_backdrop_by_title`；补充防回退单测校验浅色亚克力乳白柔光区间。
+- **2. 截图历史持久化与「自动复制 / 自动保存」联动 — 方案 B2 + 规则 A (`CaptureState.h`, `ScreenCapture.cpp`, `CaptureInputCommands.cpp`, `OcrPresentationCoordinator.h`, `CaptureHistory.cpp`, `schema.rs`, `settings_pages_media.rs`, `i18n/locales/*.json`)**：
+  - *规则 A 交付门禁*：`resolveCaptureDeliveryDecision` 与新增单一事实源 `resolveScrollCaptureDeliveryDecision` 统一收敛常规截图、滚动长截图、贴图与截图翻译 4 条链路——当「自动复制到剪贴板」与「同时自动保存到本地文件夹」均关闭且无显式复制/保存动作时，绝不私自记入截图历史；长截图贴图 100% 对齐常规贴图行为（按开关复制、不误自动另存），SaveAs 延迟至对话框真实落盘成功后再记入历史。
+  - *方案 B2 显式双开关正交模型*：`CaptureHistory::setPersistEnabled(false)` 立即调用 `clearPersistedCache()` 删除内部缓存目录全部 `index.json` / `entry_*.png` 并剔除无内存/用户文件背书的孤儿历史项（零磁盘残留、零空白破损卡）；同步更新 `cap-persist-history` 16 语种说明与截图历史页因果引导横幅。
+- **3. 测试稳定性加固与 v1.7.0 双语发版说明 (`tests/unit/test_capture.inc`, `docs/RELEASE_NOTES_v1.7.0.md`)**：
+  - 新增 `ScrollCaptureDeliveryAndHistoryHonorSchemeB2` 与 `CaptureHistoryPersistencePolicyTest`（隔离 `TOOLS3000_DATA_ROOT` 实测磁盘缓存写入与关闭持久化即时清盘）；修复 `PinContextMenuTest.LivePinContextMenuSurvivesHoverMouseMoveAndExecutesButtonClick` 硬编码 `tick == 1/2` 脆弱定时器与缺少 `PeekMessageW` 心跳刷新问题，以及 `PinWindowDragFirstAndZeroOcclusionTest` 移窗后 DWM 帧提交稳定等待（整套 `Tools3000Tests_Capture` 366/366 全绿）。
+  - 以已正式发布的 `v1.6.45` 为对比基线撰写双语纯用户向 `docs/RELEASE_NOTES_v1.7.0.md`（实证署名全部 20 位社区反馈者），并通过 `scripts/release.ps1 -Version 1.7.0 -StageOnly -Install` 执行 Build-Once 本地预发暂存与本机安装。
+
 ### [2026-12-16] 跨窗深色主题同步、搜索设置拖拽排序与全站控件升维、16 语种精校、Code Scanning High 根治与 Awesome GPUI 高清实机大片 (`fix/ui-theme-search-i18n-codescan`)
 - **1. GitHub Code Scanning High 告警 `#3` (`rust/access-invalid-pointer`) 根治 (`src/ui_gpui/gpui_host/Cargo.toml`, `src/ui_gpui/gpui_host/src/window_shell.rs`)**：
   - 彻底移除 69 行手写 COM `IVirtualDesktopManagerVtbl` 裸指针表与 `extern "system" CoCreateInstance`，为 `windows = "0.58"` 启用官方 `Win32_System_Com` + `Win32_UI_Shell` 特性，替换为微软官方安全 RAII `CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER)`。

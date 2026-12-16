@@ -4863,10 +4863,18 @@ impl SettingsAppView {
             Some(hk) => i18n::tr_zh_fmt_str("按下 {{hk}} ", &[("hk", &format!("{}", hk))]),
             None => i18n::tr_zh_str("按下截图快捷键"),
         };
-        let auto_save_disabled = self
-            .domains
-            .get("capture")
+        let cap_dom = self.domains.get("capture");
+        let auto_copy_disabled = cap_dom
+            .and_then(|c| c.get("copyToClipboard"))
+            .and_then(Value::as_bool)
+            == Some(false);
+        let auto_save_disabled = cap_dom
             .and_then(|c| c.get("saveToFile"))
+            .and_then(Value::as_bool)
+            == Some(false);
+        let both_outputs_disabled = auto_copy_disabled && auto_save_disabled;
+        let persist_history_disabled = cap_dom
+            .and_then(|c| c.get("persistHistory"))
             .and_then(Value::as_bool)
             == Some(false);
 
@@ -4952,21 +4960,23 @@ impl SettingsAppView {
                             })),
                     ),
             )
-            // 当自动保存到本地文件夹已关闭且历史为空时的清晰因果引导卡
-            .when(total_cnt == 0 && auto_save_disabled, |col| {
+            // 方案 B2 因果引导卡：
+            // 1) 当「自动复制」与「自动保存」均关闭且历史为空时：说明常规确认截图不会记入历史，提供一键开启；
+            // 2) 当至少开启一项输出但关闭了「重启后保留截图历史」时：说明当前为纯内存暂存模式（退出不留磁盘缓存），提供一键开启持久化。
+            .when(total_cnt == 0 && both_outputs_disabled, |col| {
                 col.child(
                     notice_banner(
                         "circle-alert",
                         pal.warning,
-                        i18n::tr_zh_str("截图自动保存当前已关闭"),
-                        i18n::tr_zh_str("你当前关闭了「截图同时自动保存到本地文件夹」，截图不会沉淀到此历史库。"),
+                        i18n::tr_zh_str("自动复制与自动保存均已关闭"),
+                        i18n::tr_zh_str("常规确认截图当前不会记入历史（显式按 Ctrl+C 复制或另存为仍会记录）。开启任一输出开关后即可自动汇总到此历史库。"),
                         pal,
                     )
                     .items_center()
                     .child(
                         std_button(
                             "hist-enable-autosave",
-                            i18n::tr_zh_str("立即开启自动保存"),
+                            i18n::tr_zh_str("开启自动复制"),
                             BTN_H_COMPACT,
                         )
                         .primary()
@@ -4977,11 +4987,55 @@ impl SettingsAppView {
                                 .domains
                                 .entry("capture".to_string())
                                 .or_insert_with(|| json!({}));
-                            write_dotted_value(dom, "saveToFile", json!(true));
+                            write_dotted_value(dom, "copyToClipboard", json!(true));
                             this.invoke_host_action_and_refresh(
                                 "capture.updateSettings",
-                                json!({ "saveToFile": true }),
-                                i18n::tr_zh_str("已开启「截图同时自动保存到本地文件夹」"),
+                                json!({ "copyToClipboard": true }),
+                                i18n::tr_zh_str("已开启「截图完成自动复制到剪贴板」"),
+                                "history",
+                                cx,
+                            );
+                            if is_ipc_connected() {
+                                this.fetch_rpc_into(
+                                    "capture",
+                                    "capture.getSettings",
+                                    json!({}),
+                                    cx,
+                                );
+                            }
+                        })),
+                    ),
+                )
+            })
+            .when(!both_outputs_disabled && persist_history_disabled, |col| {
+                col.child(
+                    notice_banner(
+                        "info",
+                        pal.accent,
+                        i18n::tr_zh_str("当前仅在本次会话内存中保留历史"),
+                        i18n::tr_zh_str("「重启后保留截图历史」已关闭，退出软件后不保留任何内部磁盘缓存。如需重启找回并一键重新贴图，可随时开启。"),
+                        pal,
+                    )
+                    .items_center()
+                    .child(
+                        std_button(
+                            "hist-enable-persist",
+                            i18n::tr_zh_str("开启重启保留"),
+                            BTN_H_COMPACT,
+                        )
+                        .outline()
+                        .flex_shrink_0()
+                        .icon(t3k_btn_icon("check"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let dom = this
+                                .domains
+                                .entry("capture".to_string())
+                                .or_insert_with(|| json!({}));
+                            write_dotted_value(dom, "persistHistory", json!(true));
+                            this.invoke_host_action_and_refresh(
+                                "capture.updateSettings",
+                                json!({ "persistHistory": true }),
+                                i18n::tr_zh_str("已开启「重启后保留截图历史」"),
                                 "history",
                                 cx,
                             );

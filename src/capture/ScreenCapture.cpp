@@ -473,10 +473,16 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
     }
     const bool isZh = useChineseCaptureToast();
     const auto action = static_cast<ScrollFinishAction>(finishActionCode);
-    const bool forceCopy = (action == ScrollFinishAction::Copy);
+    const ScrollDeliveryIntent deliveryIntent =
+        (action == ScrollFinishAction::Copy)      ? ScrollDeliveryIntent::Copy :
+        (action == ScrollFinishAction::QuickSave) ? ScrollDeliveryIntent::QuickSave :
+        (action == ScrollFinishAction::Pin)       ? ScrollDeliveryIntent::Pin :
+        (action == ScrollFinishAction::SaveAs)    ? ScrollDeliveryIntent::SaveAs :
+                                                    ScrollDeliveryIntent::Confirm;
+    const auto delivery = resolveScrollCaptureDeliveryDecision(m_activeOptions, deliveryIntent);
     const bool forceSave = (action == ScrollFinishAction::QuickSave);
-    const bool shouldCopy = forceCopy || m_activeOptions.copyToClipboard;
-    const bool shouldSave = m_activeOptions.saveToFile || forceSave;
+    const bool shouldCopy = delivery.shouldCopyToClipboard;
+    const bool shouldSave = delivery.shouldSaveAutomatically;
     std::vector<uint8_t> sharedPngBytes;
     if (shouldCopy || (shouldSave && m_activeOptions.format == ImageFormat::PNG)) {
         sharedPngBytes = encodeImage(finalImage, ImageFormat::PNG, m_activeOptions.quality);
@@ -509,7 +515,7 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
     CaptureRegion historyRegion{};
     historyRegion.width = finalImage.cols;
     historyRegion.height = finalImage.rows;
-    if (m_activeOptions.recordHistory) {
+    if (delivery.shouldRecordHistory) {
         CaptureHistory::instance().push(
             finalImage,
             historyRegion,
@@ -563,7 +569,8 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
         cv::Mat imgToSave = finalImage;
         const ImageFormat defFmt = m_activeOptions.format;
         const int quality = m_activeOptions.quality;
-        tools3000::core::MainThreadDispatcher::instance().post([this, imgToSave, defFmt, quality]() {
+        const bool recordHistoryOnExplicitSave = m_activeOptions.recordHistory && !delivery.shouldRecordHistory;
+        tools3000::core::MainThreadDispatcher::instance().post([this, imgToSave, defFmt, quality, historyRegion, recordHistoryOnExplicitSave]() {
             const wchar_t* defExt = (defFmt == ImageFormat::JPEG) ? L"jpg"
                                   : (defFmt == ImageFormat::BMP)  ? L"bmp"
                                   : (defFmt == ImageFormat::WebP) ? L"webp" : L"png";
@@ -595,9 +602,15 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
                 }
                 auto encoded = encodeImage(imgToSave, chosenFmt, quality);
                 if (!encoded.empty()) {
-                    saveToFile(encoded, tools3000::core::WinUtils::wstringToUtf8(selected.wstring()), chosenFmt);
+                    const std::string savedFilePath =
+                        saveToFile(encoded, tools3000::core::WinUtils::wstringToUtf8(selected.wstring()), chosenFmt);
+                    if (recordHistoryOnExplicitSave && !savedFilePath.empty()) {
+                        CaptureHistory::instance().push(imgToSave, historyRegion, savedFilePath);
+                    }
                     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                        useChineseCaptureToast() ? L"长截图已保存" : L"Long screenshot saved"});
+                        savedFilePath.empty()
+                            ? (useChineseCaptureToast() ? L"截图保存失败" : L"Failed to save screenshot")
+                            : (useChineseCaptureToast() ? L"长截图已保存" : L"Long screenshot saved")});
                 }
             }
             releaseScrollCaptureWorkingSet();

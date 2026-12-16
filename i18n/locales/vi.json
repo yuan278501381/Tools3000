@@ -5321,7 +5321,7 @@
     "schema_0273": "Thư mục lưu mặc định cho ảnh chụp màn hình",
     "schema_0274": "Thư mục đích mặc định để lưu tự động và lưu ảnh nhanh chóng",
     "schema_0275": "Giữ lịch sử ảnh chụp màn hình sau khi khởi động lại",
-    "schema_0276": "Bộ nhớ đệm cục bộ của chỉ mục lịch sử ảnh chụp màn hình gần đây, bạn vẫn có thể truy xuất và đăng lại ảnh chỉ bằng một cú nhấp chuột sau khi thoát phần mềm hoặc khởi động lại máy tính",
+    "schema_0276": "Lưu đệm lịch sử chụp gần đây cục bộ (tối đa 120 MB) để khôi phục và ghim lại sau khi khởi động lại; tắt sẽ xóa sạch đệm đĩa ngay lập tức (khi cả Tự động sao chép và Tự động lưu đều tắt, xác nhận thông thường sẽ không được ghi vào lịch sử)",
     "schema_0277": "Định dạng hình ảnh mặc định",
     "schema_0278": "PNG không mất dữ liệu hoặc JPG / WebP nén cao",
     "schema_0279": "Chất lượng nén JPG/WebP",
@@ -8352,10 +8352,10 @@
     "media_0247": "Xác nhận xóa toàn bộ lịch sử chụp màn hình?",
     "media_0248": "Sẽ xóa toàn bộ bộ nhớ tạm thời và chỉ mục danh sách lịch sử chụp màn hình (các tệp hình gốc đã lưu vào thư mục cục bộ sẽ không bị xóa). Hành động này không thể hồi phục.",
     "media_0249": "Đã xóa toàn bộ lịch sử chụp màn hình",
-    "media_0250": "Tự động lưu chụp màn hình hiện đã tắt",
-    "media_0251": "Bạn hiện đã tắt \"Tự động lưu chụp màn hình vào thư mục cục bộ\", các chụp màn hình sẽ không được lưu vào thư viện lịch sử này.",
-    "media_0252": "Bật lưu tự động ngay",
-    "media_0253": "Đã bật \"Tự động lưu chụp màn hình vào thư mục cục bộ\"",
+    "media_0250": "Cả Tự động sao chép và Tự động lưu đều đang tắt",
+    "media_0251": "Các lần xác nhận chụp thông thường hiện không ghi vào lịch sử (sao chép Ctrl+C hoặc Lưu thành vẫn được ghi). Hãy bật một trong hai tùy chọn đầu ra để tự động lưu tại đây.",
+    "media_0252": "Bật Tự động sao chép",
+    "media_0253": "Đã bật \"Tự động sao chép vào bảng nhớ tạm\"",
     "media_0254": "Chưa có lịch sử chụp màn hình",
     "media_0255": "Không có chụp màn hình nào phù hợp với điều kiện lọc hiện tại",
     "media_0256": "Sau khi {{shot_trigger_phrase}} hoàn tất chụp khu vực, sẽ tự động xuất hiện tại đây, hỗ trợ nhấp QuickLook để xem ảnh lớn, dán tại tọa độ gốc chỉ với một lần nhấp, sao chép, lưu khác và định vị thư mục",
@@ -9579,6 +9579,10 @@
     "search_0496": "Khi ô tìm trống",
     "search_0497": "Tất cả tệp",
     "search_0498": "Trang bắt đầu",
-    "search_0499": "Kéo để sắp xếp ưu tiên (Thư mục và Tệp cũng điều khiển thứ tự toàn cục). Công tắc bên phải bật/tắt hiển thị trong Tất cả."
+    "search_0499": "Kéo để sắp xếp ưu tiên (Thư mục và Tệp cũng điều khiển thứ tự toàn cục). Công tắc bên phải bật/tắt hiển thị trong Tất cả.",
+    "media_0526": "Lịch sử hiện chỉ lưu trong bộ nhớ phiên làm việc",
+    "media_0527": "\"Giữ lịch sử chụp sau khi khởi động lại\" đang tắt nên sẽ không lưu bất kỳ bộ nhớ đệm đĩa nào khi thoát. Bật bất cứ lúc nào để khôi phục và ghim lại ảnh chụp.",
+    "media_0528": "Bật lưu qua phiên",
+    "media_0529": "Đã bật \"Giữ lịch sử chụp sau khi khởi động lại\""
   }
 }

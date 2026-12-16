@@ -5321,7 +5321,7 @@
     "schema_0273": "Diretório de Salvamento de Capturas de Tela",
     "schema_0274": "Pasta de destino para capturas de tela salvas",
     "schema_0275": "Persistir Histórico de Capturas entre Reinicializações",
-    "schema_0276": "Armazenar localmente o histórico recente de capturas de tela para que os itens sobrevivam às reinicializações e possam ser fixados novamente com um clique",
+    "schema_0276": "Armazena o histórico recente em cache local (até 120 MB) para recuperar e fixar após reiniciar; desativar limpa o cache em disco imediatamente (com Cópia e Salvamento Automáticos desligados, confirmações simples não são gravadas)",
     "schema_0277": "Formato da Imagem",
     "schema_0278": "Formato de codificação da imagem",
     "schema_0279": "Qualidade de Compressão",
@@ -8352,10 +8352,10 @@
     "media_0247": "Tem certeza de que deseja limpar todo o histórico de capturas de tela?",
     "media_0248": "Todos os caches de memória e índices da lista de histórico de capturas de tela serão removidos (os arquivos de imagem originais salvos nas pastas locais não serão excluídos). Esta ação não pode ser desfeita.",
     "media_0249": "Todo o histórico de capturas de tela foi limpo",
-    "media_0250": "O salvamento automático de capturas de tela está atualmente desativado",
-    "media_0251": "Se você desativar \"Salvar capturas de tela automaticamente em uma pasta local\", as capturas de tela não serão salvas nesta biblioteca de histórico.",
-    "media_0252": "Ativar salvamento automático agora",
-    "media_0253": "\"Salvar capturas de tela automaticamente em uma pasta local ao mesmo tempo\" está ativado",
+    "media_0250": "Cópia e salvamento automáticos estão desativados",
+    "media_0251": "Confirmações simples de captura não entram no histórico (cópias explícitas com Ctrl+C ou Salvar Como continuam registradas). Ative qualquer saída para coletar capturas aqui.",
+    "media_0252": "Ativar cópia automática",
+    "media_0253": "\"Copiar automaticamente para a área de transferência\" ativado",
     "media_0254": "Ainda não há histórico de capturas de tela",
     "media_0255": "Não há capturas de tela correspondentes aos critérios de filtro atuais",
     "media_0256": "Depois que {{shot_trigger_phrase}} completar a captura de tela da área, ela aparecerá automaticamente aqui. Ele suporta visualização de imagem grande QuickLook com um único clique, mapeamento com um clique das coordenadas originais, copiar, salvar e localizar a pasta.",
@@ -9579,6 +9579,10 @@
     "search_0496": "Entrada vazia",
     "search_0497": "Todos os arquivos",
     "search_0498": "Página inicial",
-    "search_0499": "Arraste para reordenar a prioridade (Pastas e Arquivos também regem a ordenação global). Os botões controlam a exibição em Tudo."
+    "search_0499": "Arraste para reordenar a prioridade (Pastas e Arquivos também regem a ordenação global). Os botões controlam a exibição em Tudo.",
+    "media_0526": "Histórico mantido apenas na memória da sessão",
+    "media_0527": "\"Manter histórico de capturas após reiniciar\" está desativado, portanto nenhum cache interno fica no disco ao sair. Ative quando quiser recuperar capturas após reiniciar.",
+    "media_0528": "Ativar persistência",
+    "media_0529": "\"Manter histórico de capturas após reiniciar\" ativado"
   }
 }

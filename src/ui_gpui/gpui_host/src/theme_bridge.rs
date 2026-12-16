@@ -353,8 +353,11 @@ pub struct GpuiPalette {
     pub dark: bool,
     pub material: SurfaceMaterial,
     pub translucent_active: bool,
-    /// 外壳底色（与标题栏、侧栏无缝一体；Mica/Acrylic 下极轻薄透出系统 DWM 质感）
+    /// 外壳底色（与标题栏、侧栏无缝一体；Mica/Acrylic 下透出系统 DWM 质感，浅色亚克力补足 WinUI 3 乳白柔光层杜绝透暗发脏）
     pub window_bg: Hsla,
+    /// 全窗悬浮浮层底板（托盘右键菜单、超级面板等无次级 `paper_bg` 的独立浮窗）：
+    /// 浅色亚克力采用 Fluent 2 亮乳白高雾化柔光基底，确保压在深色壁纸/终端之上依然洁净通透
+    pub floating_glass_bg: Hsla,
     pub titlebar_bg: Hsla,
     pub sidebar_bg: Hsla,
     /// 嵌入式主内容区纸张底色
@@ -571,6 +574,7 @@ impl GpuiPalette {
                 material,
                 translucent_active,
                 window_bg,
+                floating_glass_bg: window_bg,
                 titlebar_bg: chrome_layer_bg,
                 sidebar_bg: chrome_layer_bg,
                 paper_bg,
@@ -664,24 +668,25 @@ impl GpuiPalette {
                     calibrated_rgb(0x646472),
                     hex_alpha(0xF4F4F5, 0xE2),
                 ),
-                // 3. 浅色 · 磨砂亚克力 (Frosted Milk Glass：97% 交给 DWM 实时高斯模糊，二三级模态采用 100% 实底冰晶雾白杜绝透字)
+                // 3. 浅色 · 磨砂亚克力 (Fluent 2 Frosted Milk Glass：补足 WinUI 3 乳白柔光 Luminosity 基底，
+                //    既保留实时 DWM 亚克力色韵晕染与呼吸感，又彻底杜绝压在深色窗口/壁纸上发灰发脏与“白贴纸浮在脏玻璃上”的割裂感)
                 (SurfaceMaterial::Acrylic, true) => (
-                    hex_alpha(0xFFFFFF, 0x08),
-                    hex_alpha(0xFAFAFC, 0x8A),
-                    hex_alpha(0xFFFFFF, 0xCC),
-                    hex_alpha(0xF4F5F8, 0xC4),
-                    hex_alpha(0xFFFFFF, 0xDC),
+                    hex_alpha(0xF8FAFD, 0x94),
+                    hex_alpha(0xFFFFFF, 0x5C),
+                    hex_alpha(0xFFFFFF, 0xC4),
+                    hex_alpha(0xF3F5F9, 0xBC),
+                    hex_alpha(0xFFFFFF, 0xDA),
                     calibrated_rgb(0xF3F6FA),
                     calibrated_rgb(0xF5F8FC),
                     hex_alpha(0x121826, 0x2E),
                     hex_alpha(0x142038, 0x24),
-                    hex_alpha(0xFFFFFF, 0xE4),
-                    hex_alpha(0xFFFFFF, 0xEA),
+                    hex_alpha(0xFFFFFF, 0xE6),
+                    hex_alpha(0xFFFFFF, 0xEC),
                     0x18181Bu32,
                     calibrated_rgb(0x111116),
                     calibrated_rgb(0x2E2E38),
                     calibrated_rgb(0x464652),
-                    hex_alpha(0xF4F4F6, 0xDE),
+                    hex_alpha(0xF4F4F6, 0xE2),
                 ),
                 // 4. 浅色 · 护眼暖纸 (Warm Editorial：Notion / Things 3 温润米杏宣纸感，全层级零冷白)
                 (SurfaceMaterial::Warm, _) => (
@@ -730,11 +735,20 @@ impl GpuiPalette {
                 window_bg
             };
 
+            let floating_glass_bg = if matches!(material, SurfaceMaterial::Acrylic) && translucent_active {
+                // 托盘菜单与超级面板无次级 paper_bg 衬底：对齐 WinUI 3 Fluent 2 Light Acrylic (~70% 冰霜乳白)，
+                // 既能柔和透出背后色彩光晕，又确保深黑菜单字在任意深色背景下具备 AAA 对比度且与瓦片自然融合
+                hex_alpha(0xF9FAFD, 0xB2)
+            } else {
+                window_bg
+            };
+
             Self {
                 dark: false,
                 material,
                 translucent_active,
                 window_bg,
+                floating_glass_bg,
                 titlebar_bg: chrome_layer_bg,
                 sidebar_bg: chrome_layer_bg,
                 paper_bg,
@@ -1206,10 +1220,19 @@ mod tests {
         assert_eq!(mica_win11.status_bar_bg.a, 0.0);
         assert_eq!(acrylic_light.titlebar_bg.a, 0.0);
         assert_eq!(acrylic_light.sidebar_bg.a, 0.0);
-        // 光学透光度阶梯铁律：深层云母与磨砂亚克力必须比云母轻透更通透，杜绝亚克力反而更厚变白墙
+        // 光学透光度与浅色亚克力乳白柔光阶梯铁律：
+        // - Mica / MicaAlt 由 DWM 内置 80% 桌面柔白，window_bg 保持低阻光且 MicaAlt 更通透；
+        // - Light Acrylic (DWMSBT_TRANSIENTWINDOW) 底层直透实时窗口且无高亮度白雾，
+        //   必须由 GPUI 补足 WinUI 3 Fluent 2 乳白柔光层（window_bg 0.55~0.65、floating_glass_bg 0.66~0.76），
+        //   同时主画布叠加后整体阻光 (1 - (1 - a_win)*(1 - a_paper)) 仍明显比 Mica 更通透、绝不变实底白墙！
         assert!(mica_alt_win11.window_bg.a < mica_win11.window_bg.a);
-        assert!(acrylic_light.window_bg.a < mica_win11.window_bg.a);
-        assert!(acrylic_light.paper_bg.a < mica_alt_win11.paper_bg.a);
+        assert!(acrylic_light.window_bg.a >= 0.55 && acrylic_light.window_bg.a <= 0.65);
+        assert!(acrylic_light.floating_glass_bg.a >= 0.66 && acrylic_light.floating_glass_bg.a <= 0.76);
+        let acrylic_paper_effective_a =
+            1.0 - (1.0 - acrylic_light.window_bg.a) * (1.0 - acrylic_light.paper_bg.a);
+        let mica_paper_effective_a =
+            1.0 - (1.0 - mica_win11.window_bg.a) * (1.0 - mica_win11.paper_bg.a);
+        assert!(acrylic_paper_effective_a < mica_paper_effective_a);
         assert!(mica_alt_win11.paper_bg.a < mica_win11.paper_bg.a);
         // 同窗二/三级模态与浮卡零透字红线：100% 不透明物理隔绝主页面文字，同时 5 档材质色温各异、背幕随材质通透呼吸
         assert!((mica_win11.overlay_bg.a - 1.0).abs() < 0.001);

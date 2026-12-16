@@ -5321,7 +5321,7 @@
     "schema_0273": "Screenshot Save Directory",
     "schema_0274": "Target folder for saved screenshots",
     "schema_0275": "Persist Capture History Across Restarts",
-    "schema_0276": "Cache recent screenshot history locally so items survive restarts and can be re-pinned in one click",
+    "schema_0276": "Cache recent capture history locally (up to 120 MB) across restarts for one-click re-pinning; turning off clears cached files immediately with zero disk trace (plain confirms are not recorded when both Auto-Copy and Auto-Save are off)",
     "schema_0277": "Image Format",
     "schema_0278": "Image encoding format",
     "schema_0279": "Compression Quality",
@@ -8352,10 +8352,10 @@
     "media_0247": "Are you sure you want to clear all screenshot history?",
     "media_0248": "All memory caches and screenshot history list indexes will be removed (original image files saved to local folders will not be deleted). This action cannot be undone.",
     "media_0249": "All screenshot history has been cleared",
-    "media_0250": "Screenshot auto-saving is currently turned off",
-    "media_0251": "If you currently turn off \"Automatically save screenshots to a local folder\", screenshots will not be saved in this history library.",
-    "media_0252": "Turn on auto-save now",
-    "media_0253": "\"Automatically save screenshots to a local folder at the same time\" is turned on",
+    "media_0250": "Both Auto-Copy and Auto-Save are off",
+    "media_0251": "Plain capture confirmations are not recorded in history (explicit Ctrl+C copies or Save As still are). Enable either output option to collect captures here automatically.",
+    "media_0252": "Enable Auto-Copy",
+    "media_0253": "Enabled \"Auto-Copy to Clipboard\"",
     "media_0254": "No screenshot history yet",
     "media_0255": "There are no screenshots matching the current filter criteria",
     "media_0256": "After {{shot_trigger_phrase}} completes the area screenshot, it will automatically appear here. It supports single-click QuickLook large picture preview, one-click mapping of original coordinates, copy, save and locate the folder.",
@@ -9579,6 +9579,10 @@
     "search_0496": "Empty Input",
     "search_0497": "All Files",
     "search_0498": "Start Page",
-    "search_0499": "Drag to reorder priority (Folders and Files also drive global sorting). Use the right switches to include or exclude each source in All."
+    "search_0499": "Drag to reorder priority (Folders and Files also drive global sorting). Use the right switches to include or exclude each source in All.",
+    "media_0526": "History is kept in session memory only",
+    "media_0527": "\"Persist Capture History Across Restarts\" is off, so no internal disk cache is retained after exit. Turn it on anytime to restore and re-pin captures across restarts.",
+    "media_0528": "Enable Persistence",
+    "media_0529": "Enabled \"Persist Capture History Across Restarts\""
   }
 }

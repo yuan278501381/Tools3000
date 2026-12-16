@@ -9758,10 +9758,11 @@ TEST(CaptureDeliveryPolicyTest, RespectsCopyToClipboardSettingAndOcrMemoryDirect
         EXPECT_FALSE(copyDecision.shouldPromptSaveAsFallback);
     }
 
-    // 2. 自动复制与自动保存严格解耦，双项全关绝不偷偷覆盖剪贴板（保护仅截图翻译/核对/贴图用户的工作流）：
-    //    - 开启复制 + 关闭保存：只复制不弹另存为；
-    //    - 关闭复制 + 开启保存：只保存不污染剪贴板；
-    //    - 双项全关：点「完成」仅静默结束并存入历史，绝不写入剪贴板、绝不弹另存为；用户显式按 Ctrl+C 仍正常复制；
+    // 2. 自动复制与自动保存严格解耦，遵循方案 B2 + 规则 A：
+    //    - 开启复制 + 关闭保存：只复制不弹另存为，记入历史（开启持久化时走内部 LRU 缓存）；
+    //    - 关闭复制 + 开启保存：只保存不污染剪贴板，记入历史；
+    //    - 双项全关：点「完成」静默关闭，绝不写入剪贴板、绝不弹另存为、绝不偷偷记入历史；
+    //      但用户显式按 Ctrl+C / 另存为 / 快捷保存仍正常执行并记入历史；
     //    - 工具栏「完成」提示动态与真实交付决策 100% 对齐。
     {
         CaptureOptions copyOnly;
@@ -9771,6 +9772,7 @@ TEST(CaptureDeliveryPolicyTest, RespectsCopyToClipboardSettingAndOcrMemoryDirect
         EXPECT_TRUE(copyOnlyDecision.shouldCopyToClipboard);
         EXPECT_FALSE(copyOnlyDecision.shouldSaveAutomatically);
         EXPECT_FALSE(copyOnlyDecision.shouldPromptSaveAsFallback);
+        EXPECT_TRUE(copyOnlyDecision.shouldRecordHistory);
 
         CaptureOptions bothOff;
         bothOff.copyToClipboard = false;
@@ -9782,12 +9784,13 @@ TEST(CaptureDeliveryPolicyTest, RespectsCopyToClipboardSettingAndOcrMemoryDirect
         EXPECT_FALSE(bothOffDecision.shouldCopyToClipboard);
         EXPECT_FALSE(bothOffDecision.shouldSaveAutomatically);
         EXPECT_FALSE(bothOffDecision.shouldPromptSaveAsFallback);
-        EXPECT_TRUE(bothOffDecision.shouldRecordHistory);
+        EXPECT_FALSE(bothOffDecision.shouldRecordHistory);
 
-        // 双关状态下用户显式点击「复制」/ Ctrl+C 仍必须写入剪贴板
+        // 双关状态下用户显式点击「复制」/ Ctrl+C 仍必须写入剪贴板并记入历史
         const auto bothOffExplicitCopy = resolveCaptureDeliveryDecision(bothOff, {CaptureCompletionAction::Copy});
         EXPECT_TRUE(bothOffExplicitCopy.shouldCopyToClipboard);
         EXPECT_FALSE(bothOffExplicitCopy.shouldSaveAutomatically);
+        EXPECT_TRUE(bothOffExplicitCopy.shouldRecordHistory);
 
         // 动态 Confirm 工具栏悬浮提示必须 1:1 匹配 4 种开关组合
         ToolbarButton confirmBtn{};
@@ -9807,7 +9810,7 @@ TEST(CaptureDeliveryPolicyTest, RespectsCopyToClipboardSettingAndOcrMemoryDirect
         EXPECT_EQ(tooltipForButton(confirmBtn, true, &bothOff), L"完成并关闭 (Enter)");
         EXPECT_EQ(tooltipForButton(confirmBtn, false, &bothOff), L"Done & Close (Enter)");
 
-        // 显式指定另存为目标路径时仍正常执行显式保存且尊重 copyToClipboard=false 不覆盖剪贴板
+        // 显式指定另存为目标路径时仍正常执行显式保存、记入历史，且尊重 copyToClipboard=false 不覆盖剪贴板
         CaptureCompletion saveAsDone;
         saveAsDone.action = CaptureCompletionAction::SaveAs;
         saveAsDone.filePath = "C:/temp/manual_export.png";
@@ -9815,6 +9818,7 @@ TEST(CaptureDeliveryPolicyTest, RespectsCopyToClipboardSettingAndOcrMemoryDirect
         EXPECT_TRUE(explicitSave.shouldSaveExplicitly);
         EXPECT_FALSE(explicitSave.shouldCopyToClipboard);
         EXPECT_FALSE(explicitSave.shouldPromptSaveAsFallback);
+        EXPECT_TRUE(explicitSave.shouldRecordHistory);
     }
 
     // 3. C2: 快捷键 OCR 纯内存直达路径（零剪贴板位图污染、零临时文件落盘、零幽灵历史记录）
@@ -9835,6 +9839,156 @@ TEST(CaptureDeliveryPolicyTest, RespectsCopyToClipboardSettingAndOcrMemoryDirect
         EXPECT_FALSE(ocrDecision.shouldPromptSaveAsFallback);
         EXPECT_FALSE(ocrDecision.shouldRecordHistory);
     }
+}
+
+TEST(CaptureDeliveryPolicyTest, ScrollCaptureDeliveryAndHistoryHonorSchemeB2) {
+    using namespace tools3000::capture;
+
+    CaptureOptions bothOff;
+    bothOff.copyToClipboard = false;
+    bothOff.saveToFile = false;
+    bothOff.recordHistory = true;
+
+    // 1. 双关确认与贴图：绝不污染剪贴板、绝不自动另存、绝不私自记入历史
+    const auto confirmBothOff = resolveScrollCaptureDeliveryDecision(bothOff, ScrollDeliveryIntent::Confirm);
+    EXPECT_FALSE(confirmBothOff.shouldCopyToClipboard);
+    EXPECT_FALSE(confirmBothOff.shouldSaveAutomatically);
+    EXPECT_FALSE(confirmBothOff.shouldRecordHistory);
+
+    const auto pinBothOff = resolveScrollCaptureDeliveryDecision(bothOff, ScrollDeliveryIntent::Pin);
+    EXPECT_FALSE(pinBothOff.shouldCopyToClipboard);
+    EXPECT_FALSE(pinBothOff.shouldSaveAutomatically);
+    EXPECT_FALSE(pinBothOff.shouldRecordHistory);
+
+    // 2. 贴图对齐常规贴图：开启保存但不开复制时，点击贴图不误写剪贴板也不重复自动落盘，但允许记入历史
+    CaptureOptions saveOnly;
+    saveOnly.copyToClipboard = false;
+    saveOnly.saveToFile = true;
+    saveOnly.recordHistory = true;
+    const auto pinSaveOnly = resolveScrollCaptureDeliveryDecision(saveOnly, ScrollDeliveryIntent::Pin);
+    EXPECT_FALSE(pinSaveOnly.shouldCopyToClipboard);
+    EXPECT_FALSE(pinSaveOnly.shouldSaveAutomatically);
+    EXPECT_TRUE(pinSaveOnly.shouldRecordHistory);
+
+    // 3. 显式 Copy / QuickSave 强制生效并记入历史
+    const auto explicitCopy = resolveScrollCaptureDeliveryDecision(bothOff, ScrollDeliveryIntent::Copy);
+    EXPECT_TRUE(explicitCopy.shouldCopyToClipboard);
+    EXPECT_FALSE(explicitCopy.shouldSaveAutomatically);
+    EXPECT_TRUE(explicitCopy.shouldRecordHistory);
+
+    const auto explicitQuickSave = resolveScrollCaptureDeliveryDecision(bothOff, ScrollDeliveryIntent::QuickSave);
+    EXPECT_FALSE(explicitQuickSave.shouldCopyToClipboard);
+    EXPECT_TRUE(explicitQuickSave.shouldSaveAutomatically);
+    EXPECT_TRUE(explicitQuickSave.shouldRecordHistory);
+
+    // 4. SaveAs 双关时先不提前记入历史（待另存对话框真实落盘后再记入，取消对话框则零残留）
+    const auto saveAsBothOff = resolveScrollCaptureDeliveryDecision(bothOff, ScrollDeliveryIntent::SaveAs);
+    EXPECT_TRUE(saveAsBothOff.shouldSaveExplicitly);
+    EXPECT_FALSE(saveAsBothOff.shouldCopyToClipboard);
+    EXPECT_FALSE(saveAsBothOff.shouldSaveAutomatically);
+    EXPECT_FALSE(saveAsBothOff.shouldRecordHistory);
+}
+
+TEST(CaptureHistoryPersistencePolicyTest, DisablingPersistenceImmediatelyClearsDiskCacheAndPrunesOrphans) {
+    using namespace tools3000::capture;
+
+    const auto tempRoot =
+        std::filesystem::temp_directory_path() /
+        (L"t3k_hist_b2_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempRoot, ec);
+    ASSERT_FALSE(ec);
+
+    // 保存并隔离 TOOLS3000_DATA_ROOT，绝不触碰本机真实用户数据目录
+    std::wstring prevRoot;
+    bool hadPrevRoot = false;
+    {
+        const DWORD len = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
+        if (len > 0) {
+            std::vector<wchar_t> buf(len);
+            if (GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", buf.data(), len) > 0) {
+                prevRoot = buf.data();
+                hadPrevRoot = true;
+            }
+        }
+    }
+    auto& hist = CaptureHistory::instance();
+    const bool prevPersist = hist.isPersistEnabled();
+
+    struct ScopedEnvAndHistoryGuard {
+        std::filesystem::path dir;
+        std::wstring prevRoot;
+        bool hadPrevRoot = false;
+        bool prevPersist = true;
+        ~ScopedEnvAndHistoryGuard() {
+            auto& h = CaptureHistory::instance();
+            h.clear();
+            h.clearPersistedCache();
+            if (hadPrevRoot) {
+                SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", prevRoot.c_str());
+            } else {
+                SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr);
+            }
+            h.setPersistEnabled(prevPersist);
+            std::error_code remEc;
+            std::filesystem::remove_all(dir, remEc);
+        }
+    } guard{tempRoot, prevRoot, hadPrevRoot, prevPersist};
+
+    ASSERT_TRUE(SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", tempRoot.c_str()));
+    // 先关闭持久化并清空，杜绝前序 clear() 异步写入空 index.json 与本次 push() 形成竞态
+    hist.setPersistEnabled(false);
+    hist.clear();
+    hist.setPersistEnabled(true);
+
+    // 1. 开启持久化时，纯剪贴板截图写入内部缓存目录（index.json + entry_*.png）
+    cv::Mat sample(48, 64, CV_8UC3, cv::Scalar(40, 120, 200));
+    hist.push(sample, CaptureRegion{10, 20, 64, 48, 0.0f}, "");
+
+    const auto cacheDir = tempRoot / L"cache" / L"capture_history";
+    const auto indexPath = cacheDir / L"index.json";
+    bool persistedOnDisk = false;
+    bool hasEntryPng = false;
+    for (int i = 0; i < 80; ++i) {
+        const bool hasIndex = std::filesystem::is_regular_file(indexPath, ec) && !ec;
+        hasEntryPng = false;
+        if (hasIndex && std::filesystem::is_directory(cacheDir, ec) && !ec) {
+            for (const auto& entry : std::filesystem::directory_iterator(cacheDir, ec)) {
+                if (ec) break;
+                const auto name = entry.path().filename().wstring();
+                if (name.rfind(L"entry_", 0) == 0 && entry.path().extension() == L".png") {
+                    hasEntryPng = true;
+                    break;
+                }
+            }
+        }
+        if (hasIndex && hasEntryPng) {
+            persistedOnDisk = true;
+            break;
+        }
+        Sleep(25);
+    }
+    ASSERT_TRUE(persistedOnDisk) << "index.json and entry_*.png should be persisted while persistEnabled=true";
+    EXPECT_TRUE(hasEntryPng);
+
+    // 2. 方案 B2：关闭「重启后保留截图历史」立即清空磁盘缓存，做到磁盘零残留；
+    //    同时本次会话内存中的 PNG 字节流仍可正常回看，直至退出或手动清空
+    hist.setPersistEnabled(false);
+    EXPECT_FALSE(std::filesystem::exists(indexPath, ec));
+    bool anyResidualFile = false;
+    if (std::filesystem::is_directory(cacheDir, ec) && !ec) {
+        for (const auto& entry : std::filesystem::directory_iterator(cacheDir, ec)) {
+            if (entry.is_regular_file(ec)) {
+                anyResidualFile = true;
+                break;
+            }
+        }
+    }
+    EXPECT_FALSE(anyResidualFile) << "Disabling persistHistory must immediately delete all disk cache files";
+    EXPECT_EQ(hist.count(), 1);
+    const auto inMem = hist.get(0);
+    ASSERT_TRUE(inMem.has_value());
+    EXPECT_FALSE(inMem->image.empty());
 }
 
 TEST(RecordingAndBeautyShellParityTest, BitrateMappingEncoderMemoryAndPresetAlignment) {
@@ -13303,6 +13457,8 @@ TEST(PinWindowDragFirstAndZeroOcclusionTest, SmallPinZeroToolbarOcclusionAndDrag
         HWND pinHwnd = FindWindowW(L"Tools3000_PinWindow", nullptr);
         ASSERT_NE(pinHwnd, nullptr);
         SetWindowPos(pinHwnd, nullptr, 300, 300, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        UpdateWindow(pinHwnd);
+        Sleep(32);
 
         const auto hoverState = invokeRpc(2102, "capture.inspectPinOcrState", {
             {"forceHover", true}
@@ -13394,6 +13550,8 @@ TEST(PinWindowDragFirstAndZeroOcclusionTest, SmallPinZeroToolbarOcclusionAndDrag
         HWND pinHwnd = FindWindowW(L"Tools3000_PinWindow", nullptr);
         ASSERT_NE(pinHwnd, nullptr);
         SetWindowPos(pinHwnd, nullptr, 300, 300, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        UpdateWindow(pinHwnd);
+        Sleep(32);
 
         const auto hoverState = invokeRpc(2105, "capture.inspectPinOcrState", {
             {"forceHover", true},
@@ -15585,22 +15743,21 @@ TEST(PinContextMenuTest, LivePinContextMenuSurvivesHoverMouseMoveAndExecutesButt
         }
         const bool menuVisible = (menuHwnd != nullptr && IsWindowVisible(menuHwnd) != FALSE);
 
-        if (st->tick == 1) {
-            if (!menuVisible) return;
-            st->sawMenuOpen = true;
-            // 模拟 200% DPI 圆角透明穿透或鼠标划过宿主贴图与兄弟贴图的连续 WM_MOUSEMOVE 风暴
-            for (int i = 0; i < 6; ++i) {
-                SendMessageW(st->pin1, WM_MOUSEMOVE, 0, MAKELPARAM(10 + i * 2, 12 + i * 2));
-                SendMessageW(st->pin2, WM_MOUSEMOVE, 0, MAKELPARAM(10 + i * 2, 12 + i * 2));
+        if (!st->sawMenuOpen) {
+            if (menuVisible) {
+                st->sawMenuOpen = true;
+                // 模拟 200% DPI 圆角透明穿透或鼠标划过宿主贴图与兄弟贴图的连续 WM_MOUSEMOVE 风暴
+                for (int i = 0; i < 6; ++i) {
+                    SendMessageW(st->pin1, WM_MOUSEMOVE, 0, MAKELPARAM(10 + i * 2, 12 + i * 2));
+                    SendMessageW(st->pin2, WM_MOUSEMOVE, 0, MAKELPARAM(10 + i * 2, 12 + i * 2));
+                }
+                const HWND curFocus = GetFocus();
+                if (curFocus == st->pin1 || curFocus == st->pin2) {
+                    st->focusNeverStolenByPins = false;
+                }
+                return;
             }
-            const HWND curFocus = GetFocus();
-            if (curFocus == st->pin1 || curFocus == st->pin2) {
-                st->focusNeverStolenByPins = false;
-            }
-            return;
-        }
-
-        if (st->tick == 2 && menuVisible) {
+        } else if (!st->clickedRotateButton && menuVisible) {
             // 经历多轮消息泵后菜单依然稳固可见，随后精准左键点击顶部第 4 枚「旋转」按钮 (index 3)
             st->survivedIntoNextPump = true;
             RECT menuRc{};
@@ -15626,13 +15783,20 @@ TEST(PinContextMenuTest, LivePinContextMenuSurvivesHoverMouseMoveAndExecutesButt
             return;
         }
 
-        if (st->tick >= 12) {
+        if (st->tick >= 24) {
             if (menuVisible) {
                 SendMessageW(menuHwnd, WM_KEYDOWN, VK_ESCAPE, 0);
             }
             KillTimer(nullptr, idEvent);
         }
     };
+
+    // 整套测试连续运行超 5s 后先泵一次队列刷新 win32k 线程心跳，杜绝 HungAppTimeout 幽灵状态干扰真实菜单激活
+    MSG drainMsg{};
+    while (PeekMessageW(&drainMsg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&drainMsg);
+        DispatchMessageW(&drainMsg);
+    }
 
     const UINT_PTR timerId = SetTimer(nullptr, 0, 25, timerProc);
     ASSERT_NE(timerId, 0u);

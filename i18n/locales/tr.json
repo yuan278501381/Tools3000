@@ -5321,7 +5321,7 @@
     "schema_0273": "Ekran Görüntüsü Kaydetme Dizini",
     "schema_0274": "Kaydedilen ekran görüntüleri için hedef klasör",
     "schema_0275": "Yeniden Başlatmalarda Yakalama Geçmişini Sakla",
-    "schema_0276": "Son ekran görüntüsü geçmişini yerel olarak önbelleğe al, böylece öğeler yeniden başlatmalarda korunur ve tek tıkla yeniden sabitlenebilir",
+    "schema_0276": "Son yakalama geçmişini yerel önbellekte (en fazla 120 MB) saklar ve yeniden başlatma sonrası tek tıkla yeniden sabitler; kapatıldığında disk önbelleği hemen temizlenir (Otomatik Kopyala ve Otomatik Kaydet kapalıysa düz onaylar kaydedilmez)",
     "schema_0277": "Görüntü Formatı",
     "schema_0278": "Görüntü kodlama formatı",
     "schema_0279": "Sıkıştırma Kalitesi",
@@ -8352,10 +8352,10 @@
     "media_0247": "Tüm ekran görüntüsü geçmişini temizlemek istediğinizden emin misiniz?",
     "media_0248": "Tüm bellek önbellekleri ve ekran görüntüsü geçmişi liste indeksleri kaldırılacak (yerel klasörlere kaydedilen orijinal resim dosyaları silinmeyecek). Bu işlem geri alınamaz.",
     "media_0249": "Tüm ekran görüntüsü geçmişi temizlendi",
-    "media_0250": "Ekran görüntüsü otomatik kaydetme şu anda kapalı",
-    "media_0251": "Şu anda \"Ekran görüntülerini aynı anda yerel bir klasöre otomatik kaydet\" seçeneğini kapatırsanız, ekran görüntüleri bu geçmiş kütüphanesine kaydedilmeyecektir.",
-    "media_0252": "Otomatik kaydetmeyi şimdi aç",
-    "media_0253": "\"Ekran görüntülerini aynı anda yerel bir klasöre otomatik kaydet\" etkin",
+    "media_0250": "Otomatik Kopyala ve Otomatik Kaydet kapalı",
+    "media_0251": "Düz yakalama onayları şu an geçmişe kaydedilmiyor (açık Ctrl+C kopyalama veya Farklı Kaydet kaydedilir). Yakalamaları burada otomatik toplamak için bir çıktı seçeneğini açın.",
+    "media_0252": "Otomatik Kopyalamayı Aç",
+    "media_0253": "\"Panoya Otomatik Kopyala\" açıldı",
     "media_0254": "Henüz ekran görüntüsü geçmişi yok",
     "media_0255": "Mevcut filtre kriterlerine uyan ekran görüntüsü yok",
     "media_0256": "{{shot_trigger_phrase}} alan ekran görüntüsünü tamamladıktan sonra buraya otomatik olarak görünecektir. Tek tıklamayla QuickLook büyük resim önizlemesini, orijinal koordinatların tek tıklamayla haritalanmasını, kopyalamayı, kaydetmeyi ve klasörü bulmayı destekler.",
@@ -9579,6 +9579,10 @@
     "search_0496": "Boş Giriş",
     "search_0497": "Tüm Dosyalar",
     "search_0498": "Başlangıç Sayfası",
-    "search_0499": "Önceliği değiştirmek için sürükleyin (Klasörler ve Dosyalar genel sıralamayı da belirler). Sağdaki anahtarlar Tümü görünümünü kontrol eder."
+    "search_0499": "Önceliği değiştirmek için sürükleyin (Klasörler ve Dosyalar genel sıralamayı da belirler). Sağdaki anahtarlar Tümü görünümünü kontrol eder.",
+    "media_0526": "Geçmiş yalnızca bu oturumun belleğinde tutuluyor",
+    "media_0527": "\"Yeniden Başlatmada Yakalama Geçmişini Koru\" kapalı olduğundan çıkışta disk önbelleği bırakılmaz. Yeniden başlatma sonrası geri yüklemek için istediğiniz zaman açabilirsiniz.",
+    "media_0528": "Kalıcılığı Aç",
+    "media_0529": "\"Yeniden Başlatmada Yakalama Geçmişini Koru\" açıldı"
   }
 }

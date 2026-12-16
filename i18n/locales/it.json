@@ -5321,7 +5321,7 @@
     "schema_0273": "Directory di salvataggio screenshot",
     "schema_0274": "Cartella di destinazione per gli screenshot salvati",
     "schema_0275": "Mantieni la cronologia delle catture tra i riavvii",
-    "schema_0276": "Memorizza temporaneamente la cronologia degli screenshot localmente in modo che gli elementi sopravvivano ai riavvii e possano essere ripinati con un clic",
+    "schema_0276": "Memorizza la cronologia recente nella cache locale (fino a 120 MB) per recuperarla e fissarla dopo il riavvio; disattivandola la cache su disco viene subito eliminata (se Copia e Salvataggio automatici sono spenti, le conferme semplici non vengono registrate)",
     "schema_0277": "Formato immagine",
     "schema_0278": "Formato di codifica dell'immagine",
     "schema_0279": "Qualità di compressione",
@@ -8352,10 +8352,10 @@
     "media_0247": "Sei sicuro di voler cancellare tutta la cronologia degli screenshot?",
     "media_0248": "Tutte le cache di memoria e gli indici della lista della cronologia degli screenshot saranno rimossi (i file immagine originali salvati nelle cartelle locali non saranno eliminati). Questa azione non può essere annullata.",
     "media_0249": "Tutta la cronologia degli screenshot è stata cancellata",
-    "media_0250": "Il salvataggio automatico degli screenshot è attualmente disattivato",
-    "media_0251": "Se attualmente disattivi \"Salva automaticamente gli screenshot in una cartella locale\", gli screenshot non saranno salvati in questa libreria della cronologia.",
-    "media_0252": "Attiva ora il salvataggio automatico",
-    "media_0253": "\"Salva automaticamente gli screenshot in una cartella locale contemporaneamente\" è attivato",
+    "media_0250": "Copia e salvataggio automatici disattivati",
+    "media_0251": "Le conferme semplici di cattura non vengono registrate nella cronologia (copie esplicite Ctrl+C o Salva con nome sì). Attiva almeno un’opzione di output per raccoglierle qui.",
+    "media_0252": "Attiva copia automatica",
+    "media_0253": "Attivato \"Copia automatica negli appunti\"",
     "media_0254": "Nessuna cronologia degli screenshot ancora",
     "media_0255": "Non ci sono screenshot che corrispondono ai criteri di filtro attuali",
     "media_0256": "Dopo che {{shot_trigger_phrase}} completa lo screenshot dell'area, apparirà automaticamente qui. Supporta l'anteprima a grandezza naturale di QuickLook con un singolo clic, la mappatura delle coordinate originali con un clic, copia, salvataggio e individuazione della cartella.",
@@ -9579,6 +9579,10 @@
     "search_0496": "Input vuoto",
     "search_0497": "Tutti i file",
     "search_0498": "Pagina iniziale",
-    "search_0499": "Trascina per riordinare la priorità (Cartelle e File guidano anche l'ordinamento globale). Gli interruttori controllano la vista Tutti."
+    "search_0499": "Trascina per riordinare la priorità (Cartelle e File guidano anche l'ordinamento globale). Gli interruttori controllano la vista Tutti.",
+    "media_0526": "Cronologia conservata solo in memoria di sessione",
+    "media_0527": "\"Mantieni cronologia catture al riavvio\" è disattivato: nessuna cache interna su disco resta dopo la chiusura. Attivalo quando vuoi per ripristinare le catture.",
+    "media_0528": "Attiva persistenza",
+    "media_0529": "Attivato \"Mantieni cronologia catture al riavvio\""
   }
 }
