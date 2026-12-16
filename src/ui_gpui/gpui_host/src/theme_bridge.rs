@@ -43,14 +43,80 @@ pub enum SurfaceMaterial {
     Warm = 4,
 }
 
+/// 材质缩略预览渲染原型（纯视觉风格描述，与具体材质枚举完全解耦）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterialSwatchKind {
+    /// 对角氛围渐变透底 + 半透玻璃内容层（适用于云母类壁纸吸色材质）
+    AmbientGradient,
+    /// 双光斑/渐变透底 + 磨砂晶粒霜面玻璃层（适用于亚克力/毛玻璃材质）
+    FrostedGlass,
+    /// 实体纸面底板 + 细描边双区卡片（适用于瓷纸/暖纸等高对比实底材质）
+    OpaquePaper,
+}
+
+/// 单一明暗态下的材质缩略预览色板（全部采用 0xRRGGBB + Alpha 编码，支持 const 注册表）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaterialSwatchPalette {
+    /// 底板起始色（渐变起点或实底背景色）
+    pub bg_start_hex: u32,
+    /// 底板终点色（与 `bg_start_hex` 相同时绘制纯净实底，不同时绘制平滑线性渐变）
+    pub bg_end_hex: u32,
+    /// 渐变角度（度）
+    pub gradient_angle_deg: u16,
+    /// 左侧微缩侧栏色与透明度
+    pub sidebar_hex: u32,
+    pub sidebar_alpha: u8,
+    /// 右侧微缩主卡片色与透明度
+    pub card_hex: u32,
+    pub card_alpha: u8,
+    /// 描边色与透明度（`border_alpha == 0` 时自动沿用 `pal.border_hairline`）
+    pub border_hex: u32,
+    pub border_alpha: u8,
+    /// 底层折射光晕 A / B（供 `has_frosted_grain` / `FrostedGlass` 绘制柔和透光色斑）
+    pub glow_a_hex: u32,
+    pub glow_a_alpha: u8,
+    pub glow_b_hex: u32,
+    pub glow_b_alpha: u8,
+}
+
+/// 材质缩略预览统一元数据（承载浅深双态色板、渲染原型与磨砂点阵开关）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaterialPreviewSwatchSpec {
+    pub kind: MaterialSwatchKind,
+    pub has_frosted_grain: bool,
+    pub light: MaterialSwatchPalette,
+    pub dark: MaterialSwatchPalette,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct MaterialSpec {
     pub material: SurfaceMaterial,
     pub id: &'static str,
     pub label_zh: &'static str,
+    pub label_en: &'static str,
     pub short_tag_zh: &'static str,
+    pub short_tag_en: &'static str,
     pub desc_zh: &'static str,
+    pub desc_en: &'static str,
     pub requires_win11_dwm: bool,
+    pub preview_swatch_spec: MaterialPreviewSwatchSpec,
+}
+
+impl MaterialSpec {
+    /// 当前活跃语种下的材质名称（自动查 16 语种词典，回退双语真源）
+    pub fn localized_label(&self) -> SharedString {
+        crate::i18n::t_or("", self.label_zh, self.label_en)
+    }
+
+    /// 当前活跃语种下的短特性标签
+    pub fn localized_short_tag(&self) -> SharedString {
+        crate::i18n::t_or("", self.short_tag_zh, self.short_tag_en)
+    }
+
+    /// 当前活跃语种下的完整材质说明
+    pub fn localized_desc(&self) -> String {
+        crate::i18n::t_or_str("", self.desc_zh, self.desc_en)
+    }
 }
 
 pub const MATERIAL_PRESETS: &[MaterialSpec] = &[
@@ -58,43 +124,242 @@ pub const MATERIAL_PRESETS: &[MaterialSpec] = &[
         material: SurfaceMaterial::Mica,
         id: "mica",
         label_zh: "云母轻透",
+        label_en: "Mica",
         short_tag_zh: "推荐",
+        short_tag_en: "Recommended",
         desc_zh: "Win11 原生柔和吸取壁纸色相，静谧高级",
+        desc_en: "Native Windows 11 backdrop gently tinted by your desktop wallpaper",
         requires_win11_dwm: true,
+        preview_swatch_spec: MaterialPreviewSwatchSpec {
+            kind: MaterialSwatchKind::AmbientGradient,
+            has_frosted_grain: false,
+            light: MaterialSwatchPalette {
+                bg_start_hex: 0xE0ECFF,
+                bg_end_hex: 0xF3E8FF,
+                gradient_angle_deg: 135,
+                sidebar_hex: 0xFFFFFF,
+                sidebar_alpha: 0xA8,
+                card_hex: 0xFFFFFF,
+                card_alpha: 0xDF,
+                border_hex: 0x000000,
+                border_alpha: 0,
+                glow_a_hex: 0x000000,
+                glow_a_alpha: 0,
+                glow_b_hex: 0x000000,
+                glow_b_alpha: 0,
+            },
+            dark: MaterialSwatchPalette {
+                bg_start_hex: 0x1E293B,
+                bg_end_hex: 0x2E1F47,
+                gradient_angle_deg: 135,
+                sidebar_hex: 0x7FA7FF,
+                sidebar_alpha: 0x2A,
+                card_hex: 0x1B202C,
+                card_alpha: 0xCE,
+                border_hex: 0x000000,
+                border_alpha: 0,
+                glow_a_hex: 0x000000,
+                glow_a_alpha: 0,
+                glow_b_hex: 0x000000,
+                glow_b_alpha: 0,
+            },
+        },
     },
     MaterialSpec {
         material: SurfaceMaterial::MicaAlt,
         id: "mica_alt",
         label_zh: "深层云母",
+        label_en: "Mica Alt",
         short_tag_zh: "浓郁",
+        short_tag_en: "Rich",
         desc_zh: "更丰富的壁纸氛围层次，多窗沉浸感拉满",
+        desc_en: "Deeper wallpaper-tinted tabbed surface with richer ambient depth",
         requires_win11_dwm: true,
+        preview_swatch_spec: MaterialPreviewSwatchSpec {
+            kind: MaterialSwatchKind::AmbientGradient,
+            has_frosted_grain: false,
+            light: MaterialSwatchPalette {
+                bg_start_hex: 0xC7DDFE,
+                bg_end_hex: 0xE4D4FF,
+                gradient_angle_deg: 135,
+                sidebar_hex: 0xFFFFFF,
+                sidebar_alpha: 0x8C,
+                card_hex: 0xFFFFFF,
+                card_alpha: 0xC6,
+                border_hex: 0x000000,
+                border_alpha: 0,
+                glow_a_hex: 0x000000,
+                glow_a_alpha: 0,
+                glow_b_hex: 0x000000,
+                glow_b_alpha: 0,
+            },
+            dark: MaterialSwatchPalette {
+                bg_start_hex: 0x1D3557,
+                bg_end_hex: 0x4C1D95,
+                gradient_angle_deg: 135,
+                sidebar_hex: 0xB497FF,
+                sidebar_alpha: 0x36,
+                card_hex: 0x1A1E2B,
+                card_alpha: 0xB8,
+                border_hex: 0x000000,
+                border_alpha: 0,
+                glow_a_hex: 0x000000,
+                glow_a_alpha: 0,
+                glow_b_hex: 0x000000,
+                glow_b_alpha: 0,
+            },
+        },
     },
     MaterialSpec {
         material: SurfaceMaterial::Acrylic,
         id: "acrylic",
         label_zh: "磨砂亚克力",
+        label_en: "Acrylic",
         short_tag_zh: "毛玻璃",
+        short_tag_en: "Frosted",
         desc_zh: "实时透出背后窗口光影的霜面玻璃质感",
+        desc_en: "Frosted translucent glass revealing soft light from windows behind",
         requires_win11_dwm: true,
+        preview_swatch_spec: MaterialPreviewSwatchSpec {
+            kind: MaterialSwatchKind::FrostedGlass,
+            has_frosted_grain: true,
+            light: MaterialSwatchPalette {
+                bg_start_hex: 0xBAE6FD,
+                bg_end_hex: 0xFBCFE8,
+                gradient_angle_deg: 120,
+                sidebar_hex: 0xFFFFFF,
+                sidebar_alpha: 0x99,
+                card_hex: 0xFFFFFF,
+                card_alpha: 0xD2,
+                border_hex: 0x000000,
+                border_alpha: 0,
+                glow_a_hex: 0x60A5FA,
+                glow_a_alpha: 0x52,
+                glow_b_hex: 0xF472B6,
+                glow_b_alpha: 0x42,
+            },
+            dark: MaterialSwatchPalette {
+                bg_start_hex: 0x0F4C5C,
+                bg_end_hex: 0x3B1D5E,
+                gradient_angle_deg: 120,
+                sidebar_hex: 0x12151E,
+                sidebar_alpha: 0x90,
+                card_hex: 0x1E222D,
+                card_alpha: 0xC6,
+                border_hex: 0x000000,
+                border_alpha: 0,
+                glow_a_hex: 0x38BDF8,
+                glow_a_alpha: 0x50,
+                glow_b_hex: 0xA855F7,
+                glow_b_alpha: 0x46,
+            },
+        },
     },
     MaterialSpec {
         material: SurfaceMaterial::Solid,
         id: "solid",
         label_zh: "纯净瓷纸",
+        label_en: "Solid Ceramic",
         short_tag_zh: "锐利",
+        short_tag_en: "Crisp",
         desc_zh: "矿石白瓷与曜石炭黑实底，零干扰最高对比",
+        desc_en: "Opaque mineral ceramic & obsidian surface for maximum contrast",
         requires_win11_dwm: false,
+        preview_swatch_spec: MaterialPreviewSwatchSpec {
+            kind: MaterialSwatchKind::OpaquePaper,
+            has_frosted_grain: false,
+            light: MaterialSwatchPalette {
+                bg_start_hex: 0xEEF0F4,
+                bg_end_hex: 0xEEF0F4,
+                gradient_angle_deg: 0,
+                sidebar_hex: 0xFFFFFF,
+                sidebar_alpha: 0xFF,
+                card_hex: 0xFFFFFF,
+                card_alpha: 0xFF,
+                border_hex: 0x18181B,
+                border_alpha: 0x14,
+                glow_a_hex: 0x000000,
+                glow_a_alpha: 0,
+                glow_b_hex: 0x000000,
+                glow_b_alpha: 0,
+            },
+            dark: MaterialSwatchPalette {
+                bg_start_hex: 0x0E1014,
+                bg_end_hex: 0x0E1014,
+                gradient_angle_deg: 0,
+                sidebar_hex: 0x1B1E26,
+                sidebar_alpha: 0xFF,
+                card_hex: 0x1B1E26,
+                card_alpha: 0xFF,
+                border_hex: 0xFFFFFF,
+                border_alpha: 0x14,
+                glow_a_hex: 0x000000,
+                glow_a_alpha: 0,
+                glow_b_hex: 0x000000,
+                glow_b_alpha: 0,
+            },
+        },
     },
     MaterialSpec {
         material: SurfaceMaterial::Warm,
         id: "warm",
         label_zh: "护眼暖纸",
+        label_en: "Warm Paper",
         short_tag_zh: "柔和",
+        short_tag_en: "Soft",
         desc_zh: "米杏宣纸与暖炭咖啡人因色调，久看不累眼",
+        desc_en: "Warm editorial ivory & espresso paper tones for long reading comfort",
         requires_win11_dwm: false,
+        preview_swatch_spec: MaterialPreviewSwatchSpec {
+            kind: MaterialSwatchKind::OpaquePaper,
+            has_frosted_grain: false,
+            light: MaterialSwatchPalette {
+                bg_start_hex: 0xEFECE4,
+                bg_end_hex: 0xEFECE4,
+                gradient_angle_deg: 0,
+                sidebar_hex: 0xFFFDF9,
+                sidebar_alpha: 0xFF,
+                card_hex: 0xFFFDF9,
+                card_alpha: 0xFF,
+                border_hex: 0x292524,
+                border_alpha: 0x1A,
+                glow_a_hex: 0x000000,
+                glow_a_alpha: 0,
+                glow_b_hex: 0x000000,
+                glow_b_alpha: 0,
+            },
+            dark: MaterialSwatchPalette {
+                bg_start_hex: 0x161310,
+                bg_end_hex: 0x161310,
+                gradient_angle_deg: 0,
+                sidebar_hex: 0x25211C,
+                sidebar_alpha: 0xFF,
+                card_hex: 0x25211C,
+                card_alpha: 0xFF,
+                border_hex: 0xF5F0E8,
+                border_alpha: 0x18,
+                glow_a_hex: 0x000000,
+                glow_a_alpha: 0,
+                glow_b_hex: 0x000000,
+                glow_b_alpha: 0,
+            },
+        },
     },
 ];
+
+/// 单一事实源材质规格检索（新增材质只需在 `MATERIAL_PRESETS` 注册，业务层 0 枚举硬编码）
+pub fn find_material_spec(material: SurfaceMaterial) -> &'static MaterialSpec {
+    MATERIAL_PRESETS
+        .iter()
+        .find(|spec| spec.material == material)
+        .unwrap_or(&MATERIAL_PRESETS[0])
+}
+
+/// 按规范 ID 或别名检索材质规格（兼容旧 ID 自动归一）
+#[allow(dead_code)]
+pub fn find_material_spec_by_id(id: &str) -> &'static MaterialSpec {
+    find_material_spec(SurfaceMaterial::from_id(id))
+}
 
 impl SurfaceMaterial {
     pub fn from_id(id: &str) -> Self {
@@ -351,6 +616,7 @@ pub fn hex_alpha(hex: u32, alpha_u8: u8) -> Hsla {
 #[derive(Debug, Clone, Copy)]
 pub struct GpuiPalette {
     pub dark: bool,
+    #[allow(dead_code)]
     pub material: SurfaceMaterial,
     pub translucent_active: bool,
     /// 外壳底色（与标题栏、侧栏无缝一体；Mica/Acrylic 下透出系统 DWM 质感，浅色亚克力补足 WinUI 3 乳白柔光层杜绝透暗发脏）
@@ -411,6 +677,23 @@ pub struct GpuiPalette {
     pub success: Hsla,
     pub warning: Hsla,
     pub danger: Hsla,
+    /// 托盘 Bento 凹槽底色（随半透玻璃与暖纸/瓷纸色温自适应，消除业务视图硬编码材质特判）
+    pub tray_well_bg: Hsla,
+    /// 托盘高对比内嵌子井底色（贴图分组等二级控制槽）
+    pub tray_pill_bg: Hsla,
+    /// 托盘浮起瓷片/触发头表面底色
+    pub tray_pill_surface: Hsla,
+    /// 托盘未激活瓷片与控制行悬停底色
+    pub tray_row_hover_bg: Hsla,
+    /// 正文卡片轻盈投影色调（暖纸带温润茶影，其余为纯净中性投影）
+    pub card_shadow_warm_tint: Hsla,
+    /// 3D PBT 实体键帽光学色板（键面、顶侧边、底壁、印字、录制槽底/悬停）
+    pub keycap_face_bg: Hsla,
+    pub keycap_border: Hsla,
+    pub keycap_wall_bottom: Hsla,
+    pub keycap_text: Hsla,
+    pub keycap_slot_bg: Hsla,
+    pub keycap_slot_hover_bg: Hsla,
 }
 
 impl GpuiPalette {
@@ -569,6 +852,51 @@ impl GpuiPalette {
                 window_bg
             };
 
+            let (
+                tray_well_bg,
+                tray_pill_bg,
+                tray_pill_surface,
+                tray_row_hover_bg,
+                card_shadow_warm_tint,
+                keycap_face_bg,
+                keycap_border,
+                keycap_wall_bottom,
+                keycap_text,
+                keycap_slot_bg,
+                keycap_slot_hover_bg,
+            ) = match material {
+                SurfaceMaterial::Warm => (
+                    hsla(0.0, 0.0, 0.0, 0.34),
+                    hsla(0.0, 0.0, 0.0, 0.34),
+                    calibrated_rgb(0x282420),
+                    hsla(0.0, 0.0, 1.0, 0.055),
+                    hex_alpha(0x160F08, 0x42),
+                    calibrated_rgb(0x2F2A24),
+                    calibrated_rgb(0x4C443B),
+                    calibrated_rgb(0x15120F),
+                    calibrated_rgb(0xF4EEE6),
+                    calibrated_rgb(0x171411),
+                    calibrated_rgb(0x1D1A16),
+                ),
+                _ => (
+                    if translucent_active {
+                        hsla(0.0, 0.0, 0.0, 0.22)
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.34)
+                    },
+                    hsla(0.0, 0.0, 0.0, 0.34),
+                    calibrated_rgb(0x1E222D),
+                    hsla(0.0, 0.0, 1.0, 0.05),
+                    hsla(0.0, 0.0, 0.0, 0.24),
+                    calibrated_rgb(0x272D3C),
+                    calibrated_rgb(0x3E475D),
+                    calibrated_rgb(0x0F121A),
+                    calibrated_rgb(0xEAF0FA),
+                    calibrated_rgb(0x12151E),
+                    calibrated_rgb(0x171B26),
+                ),
+            };
+
             Self {
                 dark: true,
                 material,
@@ -610,6 +938,17 @@ impl GpuiPalette {
                 success: calibrated_rgb(0x34D399),
                 warning: calibrated_rgb(0xFBBF24),
                 danger: calibrated_rgb(0xF87171),
+                tray_well_bg,
+                tray_pill_bg,
+                tray_pill_surface,
+                tray_row_hover_bg,
+                card_shadow_warm_tint,
+                keycap_face_bg,
+                keycap_border,
+                keycap_wall_bottom,
+                keycap_text,
+                keycap_slot_bg,
+                keycap_slot_hover_bg,
             }
         } else {
             let (
@@ -743,6 +1082,51 @@ impl GpuiPalette {
                 window_bg
             };
 
+            let (
+                tray_well_bg,
+                tray_pill_bg,
+                tray_pill_surface,
+                tray_row_hover_bg,
+                card_shadow_warm_tint,
+                keycap_face_bg,
+                keycap_border,
+                keycap_wall_bottom,
+                keycap_text,
+                keycap_slot_bg,
+                keycap_slot_hover_bg,
+            ) = match material {
+                SurfaceMaterial::Warm => (
+                    hex_alpha(0x292524, 0x0C),
+                    hex_alpha(0x292524, 0x0C),
+                    calibrated_rgb(0xFFFDF9),
+                    hex_alpha(0xFFFDF9, 0xB8),
+                    hex_alpha(0x3B2B1A, 0x0C),
+                    calibrated_rgb(0xFDFBF7),
+                    calibrated_rgb(0xDDD5C8),
+                    calibrated_rgb(0xC6BCAC),
+                    calibrated_rgb(0x2F281F),
+                    calibrated_rgb(0xEFECE4),
+                    calibrated_rgb(0xF5F2EB),
+                ),
+                _ => (
+                    if translucent_active {
+                        hex_alpha(0x18181B, 0x07)
+                    } else {
+                        hex_alpha(0x18181B, 0x0A)
+                    },
+                    hex_alpha(0x18181B, 0x0A),
+                    calibrated_rgb(0xFFFFFF),
+                    hex_alpha(0xFFFFFF, 0xA6),
+                    hsla(0.0, 0.0, 0.0, 0.038),
+                    calibrated_rgb(0xFCFDFE),
+                    calibrated_rgb(0xD5DCE7),
+                    calibrated_rgb(0xBDC6D7),
+                    calibrated_rgb(0x262E3D),
+                    calibrated_rgb(0xEDF1F7),
+                    calibrated_rgb(0xF3F6FB),
+                ),
+            };
+
             Self {
                 dark: false,
                 material,
@@ -784,6 +1168,17 @@ impl GpuiPalette {
                 success: calibrated_rgb(0x047857),
                 warning: calibrated_rgb(0xB45309),
                 danger: calibrated_rgb(0xDC2626),
+                tray_well_bg,
+                tray_pill_bg,
+                tray_pill_surface,
+                tray_row_hover_bg,
+                card_shadow_warm_tint,
+                keycap_face_bg,
+                keycap_border,
+                keycap_wall_bottom,
+                keycap_text,
+                keycap_slot_bg,
+                keycap_slot_hover_bg,
             }
         }
     }
@@ -1320,5 +1715,55 @@ mod tests {
             ),
             BackdropTransitionOrder::SkipDwm
         );
+    }
+
+    #[test]
+    fn material_presets_ocp_registry_is_complete_unique_and_builds_all_palettes() {
+        use std::collections::HashSet;
+
+        assert!(!MATERIAL_PRESETS.is_empty());
+        let mut seen_ids = HashSet::new();
+        for spec in MATERIAL_PRESETS {
+            assert!(!spec.id.trim().is_empty(), "material id must not be empty");
+            assert!(seen_ids.insert(spec.id), "duplicate material id: {}", spec.id);
+            assert!(!spec.label_zh.trim().is_empty(), "label_zh empty for {}", spec.id);
+            assert!(!spec.label_en.trim().is_empty(), "label_en empty for {}", spec.id);
+            assert!(!spec.short_tag_zh.trim().is_empty(), "short_tag_zh empty for {}", spec.id);
+            assert!(!spec.short_tag_en.trim().is_empty(), "short_tag_en empty for {}", spec.id);
+            assert!(!spec.desc_zh.trim().is_empty(), "desc_zh empty for {}", spec.id);
+            assert!(!spec.desc_en.trim().is_empty(), "desc_en empty for {}", spec.id);
+
+            assert_eq!(SurfaceMaterial::from_id(spec.id), spec.material);
+            assert_eq!(spec.material.as_str(), spec.id);
+            assert_eq!(find_material_spec(spec.material).id, spec.id);
+            assert_eq!(find_material_spec_by_id(spec.id).id, spec.id);
+            assert!(!spec.localized_label().is_empty());
+            assert!(!spec.localized_short_tag().is_empty());
+            assert!(!spec.localized_desc().is_empty());
+
+            // 预览色板浅深双态完整性校验
+            for sw in [spec.preview_swatch_spec.light, spec.preview_swatch_spec.dark] {
+                assert!(sw.sidebar_alpha > 0, "sidebar_alpha must be > 0 for {}", spec.id);
+                assert!(sw.card_alpha > 0, "card_alpha must be > 0 for {}", spec.id);
+            }
+
+            // 全部明暗 × Win11 DWM 能力组合均可无 panic 生成完整语义色板
+            for dark in [false, true] {
+                for supports_dwm in [false, true] {
+                    let pal = GpuiPalette::build_palette(dark, "blue", spec.material, supports_dwm);
+                    assert_eq!(pal.dark, dark);
+                    assert_eq!(pal.material, spec.material);
+                    assert!((pal.overlay_bg.a - 1.0).abs() < 0.001);
+                    assert!((pal.popover_bg.a - 1.0).abs() < 0.001);
+                    assert!(pal.tray_well_bg.a > 0.0);
+                    assert!(pal.tray_pill_bg.a > 0.0);
+                    assert!(pal.tray_pill_surface.a > 0.9);
+                    assert!(pal.tray_row_hover_bg.a > 0.0);
+                    assert!(pal.card_shadow_warm_tint.a > 0.0);
+                    assert!(pal.keycap_face_bg.a > 0.9);
+                    assert!(pal.keycap_slot_bg.a > 0.9);
+                }
+            }
+        }
     }
 }

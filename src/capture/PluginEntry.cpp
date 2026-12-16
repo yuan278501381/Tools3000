@@ -1018,6 +1018,18 @@ static void startMemoryOcrTask(
             if (g_ocrTaskGeneration.load(std::memory_order_acquire) != myGen) {
                 return;
             }
+            if (page.customVlmAttempted && !page.usedCustomVlm && !page.fallbackReason.empty()) {
+                const bool fellBackLocal = (page.activeEngine != "custom_vlm");
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    fellBackLocal
+                        ? std::wstring(zh
+                            ? L"自定义多模态识图不可用，已自动回退本地 OCR"
+                            : L"Custom VLM OCR unavailable; automatically fell back to local OCR")
+                        : std::wstring(zh
+                            ? L"自定义多模态识图失败，请检查模型地址与密钥配置"
+                            : L"Custom VLM OCR failed; please check endpoint URL and API key")
+                });
+            }
             std::wstring resultBadge;
             std::wstring resultDetail;
             tools3000::ocr::OcrEngine::formatEngineProvenance(
@@ -2477,6 +2489,8 @@ public:
         mb.registerHandler("ocr.getSettings", [](const nlohmann::json&) -> nlohmann::json {
             auto& config = tools3000::core::ConfigManager::instance();
             const auto pres = loadOcrCapturePresentation(config);
+            const auto vlmOwn = tools3000::ocr::OcrEngine::loadCustomVlmConfig(/*resolveSharedCreds=*/false);
+            const auto vlmEffective = tools3000::ocr::OcrEngine::loadCustomVlmConfig(/*resolveSharedCreds=*/true);
             return {
                 {"engine", config.get<std::string>("/ocr/engine", "auto")},
                 {"modelTier", config.get<std::string>("/ocr/modelTier", "mobile")},
@@ -2488,22 +2502,92 @@ public:
                 {"pinLiveTextOnCapture", pres == OcrCapturePresentation::Pin},
                 {"capturePresentation", ocrCapturePresentationToString(pres)},
                 {"resultViewMode", config.get<std::string>("/ocr/resultViewMode", "inplace")},
-                {"inPlaceCanvasStyle", config.get<std::string>("/ocr/inPlaceCanvasStyle", "overlay")}
+                {"inPlaceCanvasStyle", config.get<std::string>("/ocr/inPlaceCanvasStyle", "overlay")},
+                {"customVlmEnabled", vlmOwn.enabled},
+                {"customVlmBaseUrl", vlmOwn.baseUrl},
+                {"customVlmModel", vlmOwn.model},
+                {"hasCustomVlmApiKey", !vlmOwn.apiKey.empty()},
+                {"customVlmApiKeyMasked", tools3000::core::translate::TranslationService::maskApiKeyForUi(vlmOwn.apiKey)},
+                {"customVlmFallbackLocal", vlmOwn.fallbackLocal},
+                {"customVlmReuseTranslateCreds", vlmOwn.reuseTranslateCreds},
+                {"customVlmTimeoutMs", vlmOwn.timeoutMs},
+                {"customVlmConfigured", tools3000::ocr::OcrEngine::isCustomVlmConfigReady(vlmEffective)}
             };
         });
 
         mb.registerHandler("ocr.updateSettings", [](const nlohmann::json& params) -> nlohmann::json {
             if (!params.is_object() || params.empty()) return {{"success", false}, {"error", "no settings supplied"}};
-            nlohmann::json normalized = params;
+            auto trimStr = [](std::string s) -> std::string {
+                size_t b = 0;
+                while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+                size_t e = s.size();
+                while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+                return s.substr(b, e - b);
+            };
+
+            nlohmann::json normalized = nlohmann::json::object();
+            bool touchedCustomVlm = false;
             for (const auto& [key, value] : params.items()) {
                 if (key == "copyResult" || key == "showResultWindow" ||
                     key == "liveTextOnPin" || key == "pinLiveTextOnCapture") {
                     if (!value.is_boolean())
                         return {{"success", false}, {"error", "invalid boolean OCR setting: " + key}};
+                    normalized[key] = value;
+                } else if (key == "customVlmEnabled" || key == "customVlmFallbackLocal" ||
+                           key == "customVlmReuseTranslateCreds") {
+                    if (!value.is_boolean())
+                        return {{"success", false}, {"error", "invalid boolean OCR setting: " + key}};
+                    normalized[key] = value;
+                    touchedCustomVlm = true;
+                } else if (key == "clearCustomVlmApiKey") {
+                    if (!value.is_boolean())
+                        return {{"success", false}, {"error", "invalid boolean OCR setting: clearCustomVlmApiKey"}};
+                    if (value.get<bool>()) {
+                        normalized["customVlmApiKeyEnc"] = "";
+                        normalized["customVlmApiKey"] = "";
+                        touchedCustomVlm = true;
+                    }
+                } else if (key == "customVlmBaseUrl") {
+                    if (!value.is_string())
+                        return {{"success", false}, {"error", "invalid OCR customVlmBaseUrl"}};
+                    const std::string trimmedUrl = trimStr(value.get<std::string>());
+                    if (!trimmedUrl.empty()) {
+                        std::string fullUrl;
+                        if (!tools3000::core::translate::TranslationService::normalizeOpenAiChatUrl(trimmedUrl, fullUrl)) {
+                            return {{"success", false}, {"error", "invalid customVlmBaseUrl (must be http:// or https://)"}};
+                        }
+                    }
+                    normalized["customVlmBaseUrl"] = trimmedUrl;
+                    touchedCustomVlm = true;
+                } else if (key == "customVlmModel") {
+                    if (!value.is_string())
+                        return {{"success", false}, {"error", "invalid OCR customVlmModel"}};
+                    // 完全自由文本，不写死任何服务商或模型名称
+                    normalized["customVlmModel"] = trimStr(value.get<std::string>());
+                    touchedCustomVlm = true;
+                } else if (key == "customVlmApiKey") {
+                    if (!value.is_string())
+                        return {{"success", false}, {"error", "invalid OCR customVlmApiKey"}};
+                    const std::string rawKey = trimStr(value.get<std::string>());
+                    if (rawKey.empty()) {
+                        normalized["customVlmApiKeyEnc"] = "";
+                    } else {
+                        normalized["customVlmApiKeyEnc"] =
+                            tools3000::core::translate::TranslationService::protectSecretForStorage(rawKey);
+                    }
+                    // 绝不明文持久化 API Key，同时清理任何历史明文键
+                    normalized["customVlmApiKey"] = "";
+                    touchedCustomVlm = true;
+                } else if (key == "customVlmTimeoutMs") {
+                    if (!value.is_number_integer())
+                        return {{"success", false}, {"error", "invalid OCR customVlmTimeoutMs"}};
+                    normalized["customVlmTimeoutMs"] = std::clamp(value.get<int>(), 3000, 60000);
+                    touchedCustomVlm = true;
                 } else if (key == "capturePresentation") {
                     if (!value.is_string() || !isValidOcrPresentationString(value.get<std::string>()))
                         return {{"success", false}, {"error", "unsupported OCR capturePresentation"}};
                     const std::string p = value.get<std::string>();
+                    normalized["capturePresentation"] = p;
                     normalized["pinLiveTextOnCapture"] = (p == "pin");
                     normalized["showResultWindow"] = (p != "silent_copy");
                 } else if (key == "resultViewMode") {
@@ -2512,27 +2596,32 @@ public:
                     const std::string vm = value.get<std::string>();
                     if (vm != "inplace" && vm != "split" && vm != "text")
                         return {{"success", false}, {"error", "unsupported OCR resultViewMode: " + vm}};
+                    normalized["resultViewMode"] = vm;
                 } else if (key == "inPlaceCanvasStyle") {
                     if (!value.is_string())
                         return {{"success", false}, {"error", "invalid OCR inPlaceCanvasStyle"}};
                     const std::string st = value.get<std::string>();
                     if (st != "overlay" && st != "clean")
                         return {{"success", false}, {"error", "unsupported OCR inPlaceCanvasStyle: " + st}};
+                    normalized["inPlaceCanvasStyle"] = st;
                 } else if (key == "language") {
                     if (!value.is_string() || value.get<std::string>().empty())
                         return {{"success", false}, {"error", "invalid OCR language"}};
+                    normalized["language"] = value;
                 } else if (key == "engine") {
                     if (!value.is_string())
                         return {{"success", false}, {"error", "invalid OCR engine"}};
                     const std::string eng = value.get<std::string>();
                     if (eng != "auto" && eng != "ppocr_v4" && eng != "windows")
                         return {{"success", false}, {"error", "unsupported OCR engine: " + eng}};
+                    normalized["engine"] = eng;
                 } else if (key == "modelTier") {
                     if (!value.is_string())
                         return {{"success", false}, {"error", "invalid OCR modelTier"}};
                     const std::string tier = value.get<std::string>();
                     if (tier != "mobile" && tier != "server")
                         return {{"success", false}, {"error", "unsupported OCR modelTier: " + tier}};
+                    normalized["modelTier"] = tier;
                 } else if (key == "scriptMode") {
                     if (!value.is_string())
                         return {{"success", false}, {"error", "invalid OCR scriptMode"}};
@@ -2541,6 +2630,7 @@ public:
                         sm != "korean" && sm != "cyrillic" && sm != "latin" &&
                         sm != "arabic" && sm != "thai")
                         return {{"success", false}, {"error", "unsupported OCR scriptMode: " + sm}};
+                    normalized["scriptMode"] = sm;
                 } else {
                     return {{"success", false}, {"error", "unsupported OCR setting: " + key}};
                 }
@@ -2558,6 +2648,9 @@ public:
                 {{"ocr", normalized}}, "/ocr");
             if (saved && params.contains("modelTier")) {
                 tools3000::ocr::DeepOcrEngine::instance().releaseLoadedModels();
+            }
+            if (saved && (touchedCustomVlm || params.contains("engine") || params.contains("language"))) {
+                tools3000::ocr::OcrEngine::instance().clearCache();
             }
             return {{"success", saved}, {"error", saved ? "" : "failed to persist settings"}};
         });
@@ -3127,17 +3220,211 @@ public:
             };
         };
 
+        mb.registerHandler("ocr.testCustomVlm", [](const nlohmann::json& params) -> nlohmann::json {
+            using namespace tools3000::core::translate;
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            auto trimStr = [](std::string s) -> std::string {
+                size_t b = 0;
+                while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+                size_t e = s.size();
+                while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+                return s.substr(b, e - b);
+            };
+            auto localizeVlmError = [isZh](const std::string& code, const std::string& detail) -> std::string {
+                if (code == "missing_base_url") {
+                    return isZh
+                        ? "请先填写 OpenAI 兼容接口地址 (Base URL)"
+                        : "Please enter an OpenAI-compatible Base URL";
+                }
+                if (code == "invalid_base_url") {
+                    return isZh
+                        ? "接口地址格式无效，请填写以 https:// 或 http:// 开头的完整地址"
+                        : "Invalid Base URL format; use a valid https:// or http:// URL";
+                }
+                if (code == "missing_model") {
+                    return isZh
+                        ? "请先填写多模态识图模型名称 (如 qwen-vl-max / gpt-4o / llava)"
+                        : "Please specify a vision model name (e.g. gpt-4o, qwen-vl-max, llava)";
+                }
+                if (code == "missing_api_key") {
+                    return isZh
+                        ? "非本机接口需要填写 API Key（或开启复用 AI 翻译凭据）"
+                        : "API key is required for non-local endpoints (or enable reusing AI translation credentials)";
+                }
+                if (code == "vlm_model_required") {
+                    return isZh
+                        ? "当前端点仅支持纯文本，请配置支持图像输入的多模态模型接口"
+                        : "This endpoint is text-only; configure a vision-capable multimodal endpoint";
+                }
+                if (code == "auth_failed") {
+                    return isZh
+                        ? "API Key 鉴权失败 (401/403)，请检查密钥或模型访问权限"
+                        : "Authentication failed (401/403); verify API key and model permissions";
+                }
+                if (code == "rate_limited") {
+                    return isZh
+                        ? "上游接口触发限流 (429)，请稍后重试"
+                        : "Upstream API rate-limited (429); please retry shortly";
+                }
+                if (code == "network") {
+                    return std::string(isZh
+                        ? "网络连接失败或请求超时，请检查网络、代理与接口地址"
+                        : "Network connection failed or timed out; check connectivity, proxy, and endpoint URL") +
+                        (detail.empty() ? "" : (" (" + detail + ")"));
+                }
+                if (code == "http_error") {
+                    return std::string(isZh
+                        ? "接口返回 HTTP 错误，请确认该模型支持视觉图片输入"
+                        : "Endpoint returned an HTTP error; confirm the model supports image input") +
+                        (detail.empty() ? "" : (" (" + detail + ")"));
+                }
+                if (code == "invalid_response" || code == "empty_response") {
+                    return isZh
+                        ? "模型返回了空内容或无法解析的响应格式"
+                        : "Model returned empty or unparseable response content";
+                }
+                return detail.empty() ? code : (code + ": " + detail);
+            };
+
+            CustomVlmConfig cfg = tools3000::ocr::OcrEngine::loadCustomVlmConfig(/*resolveSharedCreds=*/false);
+            if (params.is_object()) {
+                if (params.contains("baseUrl") && params["baseUrl"].is_string()) {
+                    cfg.baseUrl = trimStr(params["baseUrl"].get<std::string>());
+                } else if (params.contains("customVlmBaseUrl") && params["customVlmBaseUrl"].is_string()) {
+                    cfg.baseUrl = trimStr(params["customVlmBaseUrl"].get<std::string>());
+                }
+                if (params.contains("model") && params["model"].is_string()) {
+                    cfg.model = trimStr(params["model"].get<std::string>());
+                } else if (params.contains("customVlmModel") && params["customVlmModel"].is_string()) {
+                    cfg.model = trimStr(params["customVlmModel"].get<std::string>());
+                }
+                if (params.contains("reuseTranslateCreds") && params["reuseTranslateCreds"].is_boolean()) {
+                    cfg.reuseTranslateCreds = params["reuseTranslateCreds"].get<bool>();
+                } else if (params.contains("customVlmReuseTranslateCreds") && params["customVlmReuseTranslateCreds"].is_boolean()) {
+                    cfg.reuseTranslateCreds = params["customVlmReuseTranslateCreds"].get<bool>();
+                }
+                if (params.contains("timeoutMs") && params["timeoutMs"].is_number_integer()) {
+                    cfg.timeoutMs = std::clamp(params["timeoutMs"].get<int>(), 3000, 60000);
+                }
+                const bool explicitClearKey = params.value("clearApiKey", false) || params.value("clearCustomVlmApiKey", false);
+                if (explicitClearKey) {
+                    cfg.apiKey.clear();
+                } else if (params.contains("apiKey") && params["apiKey"].is_string()) {
+                    const std::string suppliedKey = trimStr(params["apiKey"].get<std::string>());
+                    if (!suppliedKey.empty()) cfg.apiKey = suppliedKey;
+                } else if (params.contains("customVlmApiKey") && params["customVlmApiKey"].is_string()) {
+                    const std::string suppliedKey = trimStr(params["customVlmApiKey"].get<std::string>());
+                    if (!suppliedKey.empty()) cfg.apiKey = suppliedKey;
+                }
+            }
+
+            if (cfg.reuseTranslateCreds || (cfg.apiKey.empty() && cfg.baseUrl.empty())) {
+                const auto tr = TranslationService::instance().loadSettings();
+                if (cfg.baseUrl.empty() && !tr.openaiBaseUrl.empty() &&
+                    !TranslationService::isKeylessPublicOpenAiUrl(tr.openaiBaseUrl)) {
+                    cfg.baseUrl = tr.openaiBaseUrl;
+                }
+                if (cfg.apiKey.empty() && !tr.openaiApiKey.empty()) {
+                    cfg.apiKey = tr.openaiApiKey;
+                }
+            }
+
+            std::string precheckCode;
+            if (!tools3000::ocr::OcrEngine::isCustomVlmConfigReady(cfg, &precheckCode)) {
+                return {
+                    {"success", false},
+                    {"latencyMs", 0},
+                    {"recognizedText", ""},
+                    {"lineCount", 0},
+                    {"hasBboxes", false},
+                    {"model", cfg.model},
+                    {"errorCode", precheckCode},
+                    {"error", localizeVlmError(precheckCode, "")}
+                };
+            }
+
+            // 在内存中用 Win32 GDI 渲染清晰的中英双语测试位图，零磁盘读写
+            constexpr int kTestW = 520;
+            constexpr int kTestH = 160;
+            cv::Mat testMat(kTestH, kTestW, CV_8UC3, cv::Scalar(255, 255, 255));
+            {
+                HDC hdcScreen = GetDC(nullptr);
+                HDC hdcMem = hdcScreen ? CreateCompatibleDC(hdcScreen) : nullptr;
+                BITMAPINFO bmi{};
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth = kTestW;
+                bmi.bmiHeader.biHeight = -kTestH;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+                void* bits = nullptr;
+                HBITMAP hDib = hdcMem ? CreateDIBSection(hdcMem, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+                if (hdcMem && hDib && bits) {
+                    HGDIOBJ oldBmp = SelectObject(hdcMem, hDib);
+                    RECT fullRc{0, 0, kTestW, kTestH};
+                    HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
+                    FillRect(hdcMem, &fullRc, whiteBrush);
+                    DeleteObject(whiteBrush);
+
+                    SetBkMode(hdcMem, TRANSPARENT);
+                    SetTextColor(hdcMem, RGB(20, 24, 31));
+                    HFONT hFont = CreateFontW(
+                        -34, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+                    HGDIOBJ oldFont = hFont ? SelectObject(hdcMem, hFont) : nullptr;
+
+                    RECT line1Rc{24, 24, kTestW - 24, 78};
+                    RECT line2Rc{24, 86, kTestW - 24, 140};
+                    DrawTextW(hdcMem, L"Tools3000 OCR Test", -1, &line1Rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    DrawTextW(hdcMem, L"视觉识图测试 2026", -1, &line2Rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+                    if (oldFont) SelectObject(hdcMem, oldFont);
+                    if (hFont) DeleteObject(hFont);
+                    GdiFlush();
+
+                    cv::Mat bgra(kTestH, kTestW, CV_8UC4, bits);
+                    cv::cvtColor(bgra, testMat, cv::COLOR_BGRA2BGR);
+
+                    SelectObject(hdcMem, oldBmp);
+                    DeleteObject(hDib);
+                }
+                if (hdcMem) DeleteDC(hdcMem);
+                if (hdcScreen) ReleaseDC(nullptr, hdcScreen);
+            }
+
+            const auto res = tools3000::ocr::OcrEngine::recognizeWithCustomVlm(testMat, cfg);
+            return {
+                {"success", res.success},
+                {"latencyMs", res.elapsedMs},
+                {"recognizedText", res.rawText},
+                {"lineCount", static_cast<int>(res.lines.size())},
+                {"hasBboxes", res.hasBboxes},
+                {"model", res.modelUsed.empty() ? cfg.model : res.modelUsed},
+                {"errorCode", res.errorCode},
+                {"error", res.success ? "" : localizeVlmError(res.errorCode, res.errorDetail)}
+            };
+        });
+
         mb.registerHandler("ocr.getStatus", [serializeModelStatus](const nlohmann::json&) -> nlohmann::json {
             const auto& ocr = tools3000::ocr::OcrEngine::instance();
             const bool deepInstalled = tools3000::ocr::DeepOcrEngine::instance().isModelInstalled();
+            const auto customVlm = tools3000::ocr::OcrEngine::loadCustomVlmConfig(/*resolveSharedCreds=*/true);
+            const bool customVlmReady = customVlm.enabled &&
+                                        tools3000::ocr::OcrEngine::isCustomVlmConfigReady(customVlm);
             const std::string engPref = tools3000::core::ConfigManager::instance().get<std::string>("/ocr/engine", "auto");
-            const std::string effectiveEngine = ((engPref == "auto" || engPref == "ppocr_v4") && deepInstalled)
-                ? "ppocr_v4"
-                : "windows";
+            const std::string effectiveEngine = customVlmReady
+                ? "custom_vlm"
+                : (((engPref == "auto" || engPref == "ppocr_v4") && deepInstalled)
+                    ? "ppocr_v4"
+                    : "windows");
             return {
                 {"available", ocr.isAvailable()},
                 {"windowsOcrAvailable", ocr.isWindowsOcrAvailable()},
                 {"deepOcrInstalled", deepInstalled},
+                {"customVlmEnabled", customVlm.enabled},
+                {"customVlmConfigured", customVlmReady},
+                {"customVlmModel", customVlm.model},
                 {"effectiveEngine", effectiveEngine},
                 {"modelStatus", serializeModelStatus()}
             };
@@ -3365,10 +3652,34 @@ public:
         mb.registerHandler("ocr.recognizeImageFile", [](const nlohmann::json& params) -> nlohmann::json {
             std::string path = params.value("path", "");
             if (path.empty()) return {{"success", false}, {"error", "path is required"}};
-            std::string text = tools3000::ocr::OcrEngine::instance().recognizeImageFile(path);
+            const auto page = tools3000::ocr::OcrEngine::instance().recognizeImageFilePage(path);
+            std::string text;
+            const tools3000::ocr::OcrResult* prevLine = nullptr;
+            for (const auto& r : page.lines) {
+                if (r.text.empty()) continue;
+                if (!text.empty() && prevLine != nullptr) {
+                    if (!tools3000::ocr::OcrEngine::shouldSeamlessJoinSoftWrappedJsonLine(
+                            text, r.text, &prevLine->box, &r.box)) {
+                        text += '\n';
+                    }
+                }
+                text += r.text;
+                prevLine = &r;
+            }
             bool copy = params.value("copyToClipboard", tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true));
             if (copy && !text.empty()) tools3000::core::WinUtils::copyToClipboard(text);
-            return {{"success", true}, {"text", text}, {"copied", copy && !text.empty()}};
+            return {
+                {"success", true},
+                {"text", text},
+                {"copied", copy && !text.empty()},
+                {"activeEngine", page.activeEngine},
+                {"usedCustomVlm", page.usedCustomVlm},
+                {"customVlmAttempted", page.customVlmAttempted},
+                {"hasBboxes", page.customVlmHasBboxes},
+                {"fallbackReason", page.fallbackReason},
+                {"lineCount", static_cast<int>(page.lines.size())},
+                {"elapsedMs", page.elapsedMs}
+            };
         });
 
         mb.registerHandler("ocr.openResultWindow", [callOnUiThread](const nlohmann::json& params) -> nlohmann::json {
@@ -3523,6 +3834,19 @@ public:
                                     tools3000::core::trWCstrFor(zh, L"识别中", L"Recognizing"));
                             });
                             auto page = tools3000::ocr::OcrEngine::instance().extractPage(image);
+                            if (page.customVlmAttempted && !page.usedCustomVlm && !page.fallbackReason.empty()) {
+                                const bool zhNotify = isEffectiveUiChinese();
+                                const bool fellBackLocal = (page.activeEngine != "custom_vlm");
+                                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                                    fellBackLocal
+                                        ? std::wstring(zhNotify
+                                            ? L"自定义多模态识图不可用，已自动回退本地 OCR"
+                                            : L"Custom VLM OCR unavailable; automatically fell back to local OCR")
+                                        : std::wstring(zhNotify
+                                            ? L"自定义多模态识图失败，请检查模型地址与密钥配置"
+                                            : L"Custom VLM OCR failed; please check endpoint URL and API key")
+                                });
+                            }
                             std::string fullText;
                             for (const auto& l : page.lines) {
                                 if (!fullText.empty()) fullText += "\r\n";
@@ -4280,6 +4604,7 @@ public:
                  "translate.lookupWord",
                  "translate.exportVocab",
                  "ocr.recognizeVlm",
+                 "ocr.testCustomVlm",
              }) {
             mb.markMethodAsync(asyncMethod);
         }

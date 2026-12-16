@@ -13584,3 +13584,347 @@ TEST(TranslateTier2Test, VlmVisionOcrPayloadAndSelectionTriggerPolicies) {
     EXPECT_FALSE(SelectionTranslateTrigger::isTripleSpaceDetected({1000, 1400, 1900}, 650));
     EXPECT_FALSE(SelectionTranslateTrigger::isTripleSpaceDetected({0, 100, 200}, 650));
 }
+
+TEST(LuaEngineTest, T3kPrimaryNamespaceAliasesAndHotLoopPerformance) {
+    auto& lua = tools3000::core::LuaEngine::instance();
+    ASSERT_TRUE(lua.initialize());
+
+    // 1. 验证 t3k 主命名空间、顶层 t3k.toast 便捷别名及零开销兼容别名 tools3000 / easy 完全等价
+    const std::string aliasScript = R"(
+        assert(type(t3k) == "table")
+        assert(t3k == tools3000)
+        assert(t3k == easy)
+        assert(type(t3k.ui) == "table" and type(t3k.ui.toast) == "function")
+        assert(t3k.toast == t3k.ui.toast)
+        assert(tools3000.toast == t3k.toast)
+        assert(easy.toast == t3k.toast)
+        local e1 = t3k.url.encode("hello world")
+        local e2 = tools3000.url.encode("hello world")
+        local e3 = easy.url.encode("hello world")
+        assert(e1 == "hello%20world" and e1 == e2 and e2 == e3)
+    )";
+    EXPECT_TRUE(lua.executeScript(aliasScript, tools3000::core::LuaPermission::Safe));
+
+    // 2. 验证 t3k.toast 权限门禁：Safe 下拒绝，Ui 下放行
+    EXPECT_FALSE(lua.executeScript("t3k.toast('blocked')", tools3000::core::LuaPermission::Safe));
+    EXPECT_TRUE(lua.executeScript("t3k.toast('allowed')", tools3000::core::LuaPermission::Ui));
+
+    // 3. 1,000 次热脚本调用真实压测与 LRU 字节码缓存命中校验
+    const std::string hotScript =
+        "local s = t3k.url.encode('Tools3000_Perf_Test'); assert(s == 'Tools3000_Perf_Test')";
+    ASSERT_TRUE(lua.executeScript(hotScript, tools3000::core::LuaPermission::Safe));
+    const uint64_t hitsBefore = lua.chunkCacheHitsForTesting();
+    const auto t0 = std::chrono::steady_clock::now();
+    constexpr int kIterations = 1000;
+    for (int i = 0; i < kIterations; ++i) {
+        ASSERT_TRUE(lua.executeScript(hotScript, tools3000::core::LuaPermission::Safe));
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double totalMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double avgMs = totalMs / static_cast<double>(kIterations);
+    const uint64_t hitsDelta = lua.chunkCacheHitsForTesting() - hitsBefore;
+
+    std::printf("[LUA-PERF] 1000 hot calls: total=%.2f ms, avg=%.4f ms/call, lruHits=%llu, cacheSize=%zu\n",
+                totalMs, avgMs, static_cast<unsigned long long>(hitsDelta), lua.chunkCacheSizeForTesting());
+    EXPECT_GE(hitsDelta, static_cast<uint64_t>(kIterations));
+    EXPECT_LT(totalMs, 250.0) << "Hot Lua execution exceeded 250ms budget for 1000 calls: " << totalMs;
+
+    lua.shutdown();
+}
+
+#include <dwmapi.h>
+
+TEST(RemoteMasterVirtualDesktopTest, BlocksCloakedAndOffDesktopRemoteWindows) {
+    using tools3000::core::RemoteMasterEngine;
+
+    // 1. 纯策略矩阵：任何 DWMWA_CLOAKED 非零位（含跨虚拟桌面 DWM_CLOAKED_SHELL）或非当前虚拟桌面一律阻断
+    EXPECT_FALSE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(0u, true));
+    EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(1u, true));  // DWM_CLOAKED_APP
+    EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(2u, true));  // DWM_CLOAKED_SHELL (其他虚拟桌面)
+    EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(4u, true));  // DWM_CLOAKED_INHERITED
+    EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(0u, false)); // IVirtualDesktopManager 非当前桌面
+
+    // 2. 空/无效句柄一律视为不可操控
+    EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(static_cast<HWND>(nullptr)));
+
+    // 3. 真实顶层可见窗口在当前虚拟桌面未被 Cloak 时放行；被 DWMWA_CLOAK 标记后立即拦截
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Tools3000_CloakGateTestWnd";
+    RegisterClassExW(&wc);
+
+    HWND testWnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        wc.lpszClassName,
+        L"ToDesk Cloak Gate Test",
+        WS_POPUP | WS_VISIBLE,
+        -30000, -30000, 120, 80,
+        nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(testWnd, nullptr);
+    EXPECT_FALSE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(testWnd));
+
+    const BOOL cloakVal = TRUE;
+    const HRESULT hrCloak = DwmSetWindowAttribute(testWnd, DWMWA_CLOAK, &cloakVal, sizeof(cloakVal));
+    if (SUCCEEDED(hrCloak)) {
+        EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(testWnd));
+    }
+
+    DestroyWindow(testWnd);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+}
+
+TEST(ProcessAndWindowIconPipelineTest, BatchProcessIconsAndOpenWindowsIncludeIconFields) {
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+
+    const nlohmann::json res1 = bridge.invokeHandler("system.getProcessIcons", {
+        {"processNames", nlohmann::json::array({"explorer.exe", "notepad.exe", "nonexistent_t3k_app_999.exe"})}
+    });
+    ASSERT_TRUE(res1.is_object());
+    EXPECT_TRUE(res1.value("success", false));
+    ASSERT_TRUE(res1.contains("icons") && res1["icons"].is_object());
+    const auto& icons = res1["icons"];
+    ASSERT_TRUE(icons.contains("explorer.exe") || icons.contains("notepad.exe"));
+    if (icons.contains("explorer.exe")) {
+        const std::string dataUrl = icons["explorer.exe"].get<std::string>();
+        EXPECT_EQ(dataUrl.rfind("data:image/png;base64,", 0), 0u);
+    }
+    EXPECT_FALSE(icons.contains("nonexistent_t3k_app_999.exe"));
+
+    // 第二次查询应命中进程内有界 LRU 缓存并返回完全一致结果
+    const nlohmann::json res2 = bridge.invokeHandler("system.getProcessIcons", {
+        {"processNames", nlohmann::json::array({"explorer.exe"})}
+    });
+    EXPECT_EQ(res2["icons"].value("explorer.exe", ""), icons.value("explorer.exe", ""));
+
+    // 验证 window.getOpenWindows 每个条目均携带 exePath 与 iconDataUrl 键
+    const nlohmann::json winRes = bridge.invokeHandler("window.getOpenWindows", nlohmann::json::object());
+    ASSERT_TRUE(winRes.is_object() && winRes.contains("windows") && winRes["windows"].is_array());
+    for (const auto& w : winRes["windows"]) {
+        EXPECT_TRUE(w.contains("exePath"));
+        EXPECT_TRUE(w.contains("iconDataUrl"));
+    }
+}
+
+TEST(FeedbackMultiScreenshotTest, BundlesMultipleScreenshotsAndEnforcesFileFilters) {
+    using tools3000::core::FeedbackDiagnosticService;
+    using tools3000::core::FeedbackScreenshotAttachment;
+    using tools3000::core::FeedbackSubmissionInput;
+
+    const auto tmpDir = std::filesystem::temp_directory_path() / L"tools3000_feedback_multishot_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+
+    const std::string pngDataUri =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+8r8AAAAASUVORK5CYII=";
+    const std::string jpgDataUri =
+        "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==";
+    const std::string webpDataUri =
+        "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+
+    // 1. 多图预览与 ZIP 打包验证（screenshot_1.png .. screenshot_3.webp）
+    FeedbackSubmissionInput input;
+    input.feedbackType = "bug";
+    input.title = "Multi-Screenshot Diagnostic Test";
+    input.description = "Testing multi-image attachment zip bundling.";
+    input.includeLogs = false;
+    input.screenshots = {
+        {"first_shot.png", pngDataUri, 0},
+        {"second_shot.jpg", jpgDataUri, 0},
+        {"third_shot.webp", webpDataUri, 0},
+    };
+
+    const auto preview = FeedbackDiagnosticService::buildDiagnosticPreview(input, 50);
+    EXPECT_NE(preview.markdownReport.find("Attached Screenshots (3)"), std::string::npos);
+    EXPECT_NE(preview.markdownReport.find("screenshot_1.png"), std::string::npos);
+    EXPECT_NE(preview.markdownReport.find("first_shot.png"), std::string::npos);
+    EXPECT_NE(preview.markdownReport.find("screenshot_2.jpg"), std::string::npos);
+    EXPECT_NE(preview.markdownReport.find("screenshot_3.webp"), std::string::npos);
+
+    const auto zipPath = tmpDir / L"multi_bundle.zip";
+    std::string zipErr;
+    ASSERT_TRUE(FeedbackDiagnosticService::exportDiagnosticZipBundle(input, zipPath, zipErr)) << zipErr;
+    std::ifstream zfs(zipPath, std::ios::binary);
+    ASSERT_TRUE(zfs.good());
+    const std::string zipBytes((std::istreambuf_iterator<char>(zfs)), std::istreambuf_iterator<char>());
+    EXPECT_NE(zipBytes.find("screenshot_1.png"), std::string::npos);
+    EXPECT_NE(zipBytes.find("screenshot_2.jpg"), std::string::npos);
+    EXPECT_NE(zipBytes.find("screenshot_3.webp"), std::string::npos);
+
+    // 2. 磁盘图片加载过滤测试：放行 .png/.jpg/.webp，拒绝 .txt 与超限文件，上限 5 张
+    const auto p1 = tmpDir / L"a.png";
+    const auto p2 = tmpDir / L"b.jpg";
+    const auto pBadExt = tmpDir / L"notes.txt";
+    const auto pTooLarge = tmpDir / L"huge.png";
+    {
+        std::ofstream(p1, std::ios::binary) << "PNGDATA";
+        std::ofstream(p2, std::ios::binary) << "JPGDATA";
+        std::ofstream(pBadExt, std::ios::binary) << "PLAIN";
+        std::ofstream hugeOut(pTooLarge, std::ios::binary);
+        std::string chunk(1024, 'X');
+        for (int k = 0; k < 20; ++k) hugeOut.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+    }
+    size_t skippedOversized = 0;
+    size_t skippedUnsupported = 0;
+    const auto loaded = FeedbackDiagnosticService::loadImageFilesAsAttachments(
+        {p1, p2, pBadExt, pTooLarge},
+        5u,
+        10u * 1024u, // 10KB 上限测试超限过滤
+        &skippedOversized,
+        &skippedUnsupported);
+    ASSERT_EQ(loaded.size(), 2u);
+    EXPECT_EQ(loaded[0].name, "a.png");
+    EXPECT_EQ(loaded[0].dataUri.rfind("data:image/png;base64,", 0), 0u);
+    EXPECT_EQ(loaded[1].name, "b.jpg");
+    EXPECT_EQ(loaded[1].dataUri.rfind("data:image/jpeg;base64,", 0), 0u);
+    EXPECT_EQ(skippedOversized, 1u);
+    EXPECT_EQ(skippedUnsupported, 1u);
+
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST(FeedbackDualChannelTest, DefaultRelayEndpointAndGitHubDirectSkipZipWithoutAttachments) {
+    using tools3000::core::ConfigManager;
+    using tools3000::core::FeedbackDiagnosticService;
+    using tools3000::core::FeedbackSubmissionInput;
+    using tools3000::core::WinUtils;
+
+    auto& cfg = ConfigManager::instance();
+    const bool wasInitialized = !cfg.configFilePath().empty();
+    const std::filesystem::path tempCfgDir =
+        std::filesystem::temp_directory_path() /
+        (L"tools3000_feedback_dual_cfg_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code cfgEc;
+    if (!wasInitialized) {
+        std::filesystem::remove_all(tempCfgDir, cfgEc);
+        std::filesystem::create_directories(tempCfgDir, cfgEc);
+        ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    }
+
+    const std::string savedRelay = cfg.get<std::string>("/feedback/relayEndpoint", "");
+    struct RelayConfigRestoreGuard {
+        bool shouldRestore;
+        std::string orig;
+        std::filesystem::path tempDir;
+        ~RelayConfigRestoreGuard() {
+            if (shouldRestore) {
+                ConfigManager::instance().set("/feedback/relayEndpoint", orig);
+            } else {
+                ConfigManager::instance().shutdown();
+                std::error_code ec;
+                std::filesystem::remove_all(tempDir, ec);
+            }
+        }
+    } restoreGuard{wasInitialized, savedRelay, tempCfgDir};
+
+    // 1. 空配置默认启用官方中继端点，支持显式 disabled/none 关闭以及自定义 HTTPS 覆盖
+    ASSERT_TRUE(cfg.set("/feedback/relayEndpoint", std::string("")));
+    {
+        FeedbackSubmissionInput in;
+        in.feedbackType = "bug";
+        in.title = "Direct GitHub test";
+        in.description = "Pure text feedback without logs or screenshots.";
+        in.includeLogs = false;
+        const auto preview = FeedbackDiagnosticService::buildDiagnosticPreview(in, 50);
+        EXPECT_TRUE(preview.relayConfigured);
+        EXPECT_EQ(preview.relayEndpoint, FeedbackDiagnosticService::kDefaultFeedbackRelayEndpoint);
+        EXPECT_FALSE(preview.bundleRequired);
+        // github 默认模式且无需诊断包时，URL 预填不应出现误导性的 Ctrl+V 粘贴引导
+        EXPECT_EQ(preview.githubIssueUrl.find("Ctrl%2BV"), std::string::npos);
+
+        // 2. 默认 submitChannel="github" 且无日志无截图：绝不发网络请求、不落盘 .zip，走 github_direct 1 步直达
+        const auto directOutcome = FeedbackDiagnosticService::submitFeedback(in);
+        EXPECT_TRUE(directOutcome.ok);
+        EXPECT_EQ(directOutcome.requestedChannel, "github");
+        EXPECT_EQ(directOutcome.mode, "github_direct");
+        EXPECT_FALSE(directOutcome.bundleRequired);
+        EXPECT_FALSE(directOutcome.copiedToClipboard);
+        EXPECT_TRUE(directOutcome.exportedBundlePath.empty());
+        EXPECT_TRUE(directOutcome.relayFallbackReason.empty());
+        EXPECT_FALSE(directOutcome.issueUrl.empty());
+
+        // 3. 未知 submitChannel 安全回退 "github"，不触网
+        in.submitChannel = "unknown_experimental_channel";
+        const auto fallbackChannelOutcome = FeedbackDiagnosticService::submitFeedback(in);
+        EXPECT_TRUE(fallbackChannelOutcome.ok);
+        EXPECT_EQ(fallbackChannelOutcome.requestedChannel, "github");
+        EXPECT_EQ(fallbackChannelOutcome.mode, "github_direct");
+        EXPECT_FALSE(fallbackChannelOutcome.bundleRequired);
+    }
+
+    // 4. 默认 submitChannel="github" 且勾选日志：仍离线走本地 .zip 两步流（100% 兼容既有契约）
+    {
+        FeedbackSubmissionInput in;
+        in.feedbackType = "bug";
+        in.title = "GitHub with logs test";
+        in.description = "Need diagnostic zip bundle.";
+        in.includeLogs = true;
+        const auto localOutcome = FeedbackDiagnosticService::submitFeedback(in);
+        EXPECT_TRUE(localOutcome.ok);
+        EXPECT_EQ(localOutcome.requestedChannel, "github");
+        EXPECT_EQ(localOutcome.mode, "fallback_local");
+        EXPECT_TRUE(localOutcome.bundleRequired);
+        EXPECT_TRUE(localOutcome.relayFallbackReason.empty());
+        ASSERT_FALSE(localOutcome.exportedBundlePath.empty());
+        std::error_code ec;
+        const auto zipPath = WinUtils::utf8ToPath(localOutcome.exportedBundlePath);
+        EXPECT_TRUE(std::filesystem::is_regular_file(zipPath, ec));
+        std::filesystem::remove(zipPath, ec);
+    }
+
+    // 5. 显式配置 disabled/none 关闭中继 -> 选 relay 通道时立即无损降级为本地 .zip + 可读错误码（绝不发网络请求）
+    ASSERT_TRUE(cfg.set("/feedback/relayEndpoint", std::string("disabled")));
+    {
+        FeedbackSubmissionInput in;
+        in.feedbackType = "feature";
+        in.title = "Relay disabled fallback test";
+        in.description = "Should fall back locally without losing user text.";
+        in.includeLogs = false;
+        in.submitChannel = "relay";
+
+        const auto preview = FeedbackDiagnosticService::buildDiagnosticPreview(in, 50);
+        EXPECT_FALSE(preview.relayConfigured);
+        EXPECT_TRUE(preview.relayEndpoint.empty());
+
+        const auto relayFallback = FeedbackDiagnosticService::submitFeedback(in);
+        EXPECT_TRUE(relayFallback.ok);
+        EXPECT_EQ(relayFallback.requestedChannel, "relay");
+        EXPECT_EQ(relayFallback.mode, "fallback_local");
+        EXPECT_EQ(relayFallback.relayFallbackReason, "relay_not_configured");
+        EXPECT_TRUE(relayFallback.bundleRequired);
+        ASSERT_FALSE(relayFallback.exportedBundlePath.empty());
+        std::error_code ec;
+        const auto zipPath = WinUtils::utf8ToPath(relayFallback.exportedBundlePath);
+        EXPECT_TRUE(std::filesystem::is_regular_file(zipPath, ec));
+        std::filesystem::remove(zipPath, ec);
+    }
+
+    ASSERT_TRUE(cfg.set("/feedback/relayEndpoint", std::string(" none ")));
+    {
+        FeedbackSubmissionInput in;
+        in.includeLogs = false;
+        const auto pNone = FeedbackDiagnosticService::buildDiagnosticPreview(in, 20);
+        EXPECT_FALSE(pNone.relayConfigured);
+        EXPECT_TRUE(pNone.relayEndpoint.empty());
+    }
+
+    // 6. 自定义 HTTPS 覆盖生效，非 HTTPS（http://）拒绝启用
+    ASSERT_TRUE(cfg.set("/feedback/relayEndpoint", std::string("https://relay.example.org/v1/feedback")));
+    {
+        FeedbackSubmissionInput in;
+        in.includeLogs = false;
+        const auto pCustom = FeedbackDiagnosticService::buildDiagnosticPreview(in, 20);
+        EXPECT_TRUE(pCustom.relayConfigured);
+        EXPECT_EQ(pCustom.relayEndpoint, "https://relay.example.org/v1/feedback");
+    }
+    ASSERT_TRUE(cfg.set("/feedback/relayEndpoint", std::string("http://insecure.example.org/v1/feedback")));
+    {
+        FeedbackSubmissionInput in;
+        in.includeLogs = false;
+        const auto pInsecure = FeedbackDiagnosticService::buildDiagnosticPreview(in, 20);
+        EXPECT_FALSE(pInsecure.relayConfigured);
+    }
+}

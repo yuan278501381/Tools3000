@@ -48,15 +48,15 @@ use crate::host_router::is_ipc_connected;
 use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{
     cached_mono_font_family, detect_system_dark_mode, find_accent_spec, hex_alpha,
-    normalize_accent_id, GpuiPalette, SurfaceMaterial, ACCENT_PRESETS, MATERIAL_PRESETS,
+    normalize_accent_id, GpuiPalette, ACCENT_PRESETS, MATERIAL_PRESETS,
 };
 use tools3000_win32_shell::probe_backdrop_capabilities;
 use crate::ui_primitives::{
-    closing_motto_banner, elevated_card, flat_divider, gradient_hero_card, hotkey_recorder_slot,
-    inset_nav_row, kbd_cap, kbd_combo, notice_banner, section_heading, segmented_item,
-    segmented_track, status_pill, t3k_btn_icon, tools3000_brand_logo_framed,
-    truncated_text_with_tooltip, TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
-    R_CHIP, R_CONTROL,
+    app_icon_badge, closing_motto_banner, elevated_card, flat_divider, get_cached_process_icon,
+    gradient_hero_card, hotkey_recorder_slot, inset_nav_row, kbd_cap, kbd_combo,
+    material_preview_swatch, notice_banner, section_heading, segmented_item, segmented_track,
+    status_pill, t3k_btn_icon, tools3000_brand_logo_framed, truncated_text_with_tooltip,
+    TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
 use crate::window_shell::current_working_set_mb;
 
@@ -887,138 +887,20 @@ impl SettingsAppView {
                                         let active = self.surface_material == spec.material;
                                         let target_mat = spec.material;
                                         let mat_id = spec.id.to_string();
+                                        let base_desc = spec.localized_desc();
                                         let tip_desc = if spec.requires_win11_dwm && !backdrop_cap.supports_win11_backdrop {
                                             i18n::tr_zh_fmt_str(
                                                 "{{desc}}（{{summary}}）",
                                                 &[
-                                                    ("desc", &i18n::tr_zh_str(spec.desc_zh)),
+                                                    ("desc", &base_desc),
                                                     ("summary", &i18n::tr_zh_str(&backdrop_cap.summary_zh)),
                                                 ],
                                             )
                                         } else {
-                                            i18n::tr_zh_str(spec.desc_zh)
+                                            base_desc
                                         };
-                                        // 迷你材质视觉小样条（一眼区分云母微光 / 深层云母 / 亚克力双层霜 / 纯净瓷纸 / 米杏暖纸）
-                                        let swatch = match spec.material {
-                                            SurfaceMaterial::Mica => h_flex()
-                                                .h(px(26.0))
-                                                .w_full()
-                                                .rounded(px(5.0))
-                                                .overflow_hidden()
-                                                .bg(gpui_kit::linear_gradient(
-                                                    135.0,
-                                                    gpui_kit::linear_color_stop(
-                                                        gpui_kit::Hsla::from(rgb(if pal.dark { 0x1E293B } else { 0xE0ECFF })),
-                                                        0.0,
-                                                    ),
-                                                    gpui_kit::linear_color_stop(
-                                                        gpui_kit::Hsla::from(rgb(if pal.dark { 0x2E1F47 } else { 0xF3E8FF })),
-                                                        1.0,
-                                                    ),
-                                                ))
-                                                .p(px(3.5))
-                                                .child(
-                                                    div()
-                                                        .size_full()
-                                                        .rounded(px(3.0))
-                                                        .bg(if pal.dark {
-                                                            hex_alpha(0x181B24, 0xA8)
-                                                        } else {
-                                                            hex_alpha(0xFFFFFF, 0xBA)
-                                                        }),
-                                                ),
-                                            SurfaceMaterial::MicaAlt => h_flex()
-                                                .h(px(26.0))
-                                                .w_full()
-                                                .rounded(px(5.0))
-                                                .overflow_hidden()
-                                                .bg(gpui_kit::linear_gradient(
-                                                    135.0,
-                                                    gpui_kit::linear_color_stop(
-                                                        gpui_kit::Hsla::from(rgb(if pal.dark { 0x1D3557 } else { 0xC7DDFE })),
-                                                        0.0,
-                                                    ),
-                                                    gpui_kit::linear_color_stop(
-                                                        gpui_kit::Hsla::from(rgb(if pal.dark { 0x4C1D95 } else { 0xE4D4FF })),
-                                                        1.0,
-                                                    ),
-                                                ))
-                                                .p(px(3.5))
-                                                .child(
-                                                    div()
-                                                        .size_full()
-                                                        .rounded(px(3.0))
-                                                        .bg(if pal.dark {
-                                                            hex_alpha(0x161923, 0x8F)
-                                                        } else {
-                                                            hex_alpha(0xFFFFFF, 0xA2)
-                                                        }),
-                                                ),
-                                            SurfaceMaterial::Acrylic => h_flex()
-                                                .h(px(26.0))
-                                                .w_full()
-                                                .rounded(px(5.0))
-                                                .overflow_hidden()
-                                                .bg(gpui_kit::linear_gradient(
-                                                    120.0,
-                                                    gpui_kit::linear_color_stop(
-                                                        gpui_kit::Hsla::from(rgb(if pal.dark { 0x0F4C5C } else { 0xBAE6FD })),
-                                                        0.0,
-                                                    ),
-                                                    gpui_kit::linear_color_stop(
-                                                        gpui_kit::Hsla::from(rgb(if pal.dark { 0x3B1D5E } else { 0xFBCFE8 })),
-                                                        1.0,
-                                                    ),
-                                                ))
-                                                .p(px(3.0))
-                                                .gap(px(3.0))
-                                                .child(
-                                                    div()
-                                                        .w(px(18.0))
-                                                        .h_full()
-                                                        .rounded(px(3.0))
-                                                        .bg(if pal.dark {
-                                                            hex_alpha(0x1E222D, 0x8A)
-                                                        } else {
-                                                            hex_alpha(0xFFFFFF, 0x99)
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .h_full()
-                                                        .rounded(px(3.0))
-                                                        .bg(if pal.dark {
-                                                            hex_alpha(0x1E222D, 0xC6)
-                                                        } else {
-                                                            hex_alpha(0xFFFFFF, 0xD2)
-                                                        }),
-                                                ),
-                                            SurfaceMaterial::Solid => h_flex()
-                                                .h(px(26.0))
-                                                .w_full()
-                                                .rounded(px(5.0))
-                                                .overflow_hidden()
-                                                .bg(if pal.dark { rgb(0x0E1014) } else { rgb(0xF2F3F6) })
-                                                .border_1()
-                                                .border_color(pal.border_hairline)
-                                                .p(px(3.0))
-                                                .gap(px(3.0))
-                                                .child(div().w(px(16.0)).h_full().rounded(px(2.5)).bg(if pal.dark { rgb(0x1A1D25) } else { rgb(0xFFFFFF) }))
-                                                .child(div().flex_1().h_full().rounded(px(2.5)).bg(if pal.dark { rgb(0x1A1D25) } else { rgb(0xFFFFFF) })),
-                                            SurfaceMaterial::Warm => h_flex()
-                                                .h(px(26.0))
-                                                .w_full()
-                                                .rounded(px(5.0))
-                                                .overflow_hidden()
-                                                .bg(if pal.dark { rgb(0x141210) } else { rgb(0xEFECE5) })
-                                                .border_1()
-                                                .border_color(pal.border_hairline)
-                                                .p(px(3.0))
-                                                .gap(px(3.0))
-                                                .child(div().w(px(16.0)).h_full().rounded(px(2.5)).bg(if pal.dark { rgb(0x23201C) } else { rgb(0xFFFDF9) }))
-                                                .child(div().flex_1().h_full().rounded(px(2.5)).bg(if pal.dark { rgb(0x23201C) } else { rgb(0xFFFDF9) })),
-                                        };
+                                        // 数据驱动材质视觉小样条（单一事实源 `MATERIAL_PRESETS`，零枚举硬编码）
+                                        let swatch = material_preview_swatch(spec, pal.dark, pal);
 
                                         v_flex()
                                             .id(SharedString::from(format!("mat-card-{}", spec.id)))
@@ -1066,7 +948,7 @@ impl SettingsAppView {
                                                             } else {
                                                                 pal.text_primary
                                                             })
-                                                            .child(i18n::tr_zh(spec.label_zh)),
+                                                            .child(spec.localized_label()),
                                                     )
                                                     .child(
                                                         div()
@@ -1085,7 +967,7 @@ impl SettingsAppView {
                                                             } else {
                                                                 pal.text_muted
                                                             })
-                                                            .child(i18n::tr_zh(spec.short_tag_zh)),
+                                                            .child(spec.localized_short_tag()),
                                                     ),
                                             )
                                     })),
@@ -3990,6 +3872,12 @@ impl SettingsAppView {
                             .border_color(pal.border_hairline)
                             .gap(px(6.0))
                             .items_center()
+                            .child(app_icon_badge(
+                                get_cached_process_icon(proc_name),
+                                "shield",
+                                14.0,
+                                pal.text_muted,
+                            ))
                             .child(
                                 truncated_text_with_tooltip(
                                     SharedString::from(format!("gexcl-name-{i}")),

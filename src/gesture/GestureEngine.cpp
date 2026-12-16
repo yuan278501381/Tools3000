@@ -524,15 +524,37 @@ bool isZhUiLanguage() noexcept {
            lang == tools3000::core::UiLanguage::ZhTW;
 }
 
+bool isActiveRockerMapping(const std::optional<GestureMapping>& mapping) noexcept {
+    return mapping.has_value() && mapping->enabled && mapping->action.type != ActionType::None;
+}
+
+bool hasNewlyActivatedRockerRule(
+    const std::optional<GestureProfile>& previous,
+    const GestureProfile& next) {
+    for (const char* code : {kRockerCodeRightLeft, kRockerCodeLeftRight}) {
+        const auto prevMap = previous ? previous->findMapping(code) : std::nullopt;
+        const auto nextMap = next.findMapping(code);
+        if (!isActiveRockerMapping(nextMap)) {
+            continue;
+        }
+        // 上升沿：之前未绑定或处于禁用/无动作态，或本次显式修改了该摇杆规则绑定的动作，
+        // 则视为用户主动配置摇杆规则，自动开启双键摇杆总开关；若仅编辑同 Profile 下其他手势则不重开。
+        if (!isActiveRockerMapping(prevMap) || prevMap->action.toJson() != nextMap->action.toJson()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string defaultScreenRecordBannerText() {
     const auto lang = tools3000::core::UiI18n::getEffectiveLanguage();
     if (lang == tools3000::core::UiLanguage::ZhTW) {
-        return "螢幕錄製手勢中：在任意位置或螢幕邊緣繪製手勢 / 滾輪 · 按 Esc 取消";
+        return "螢幕錄製手勢中：在任意位置或螢幕邊緣繪製手勢 / 滾輪 / 雙鍵搖桿 · 按 Esc 取消";
     }
     if (lang == tools3000::core::UiLanguage::ZhCN) {
-        return "屏幕录制手势中：在任意位置或屏幕边缘绘制手势 / 滚轮 · 按 Esc 取消";
+        return "屏幕录制手势中：在任意位置或屏幕边缘绘制手势 / 滚轮 / 双键摇杆 · 按 Esc 取消";
     }
-    return "Screen Gesture Recording: Draw anywhere or use screen edges / wheel · Press Esc to cancel";
+    return "Screen Gesture Recording: Draw anywhere or use screen edges / wheel / rocker · Press Esc to cancel";
 }
 
 const char* screenEdgeToString(ScreenEdgeZone edge) noexcept {
@@ -807,6 +829,7 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
     HWND candidate = fgHwnd ? fgHwnd : GetForegroundWindow();
     if (!candidate || !IsWindow(candidate)) {
         MouseHook::instance().setBypassHook(false);
+        syncRockerHookState();
         std::lock_guard lock(m_bypassEvalMutex);
         m_lastBypassEvalHwnd = nullptr;
         m_lastBypassEvalRect = {0, 0, 0, 0};
@@ -833,6 +856,7 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
     uint32_t bypassButtonMask = 0;
     bool fullscreenBypass = false;
     bool bypassFromRemoteVm = false;
+    std::optional<GestureProfile> resolvedProfileForRocker;
 
     if (isGestureExemptInteractiveClassName(cls)) {
         bypass = true;
@@ -851,16 +875,16 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
             bypass = true;
         }
         if (!bypass) {
-            const auto resolvedProfile = resolveProfile(root);
-            if (!resolvedProfile.has_value()) {
+            resolvedProfileForRocker = resolveProfile(root);
+            if (!resolvedProfileForRocker.has_value()) {
                 bypass = true;
             } else {
                 const auto defaultProfile = getProfile("default");
                 auto isDisabledKey = [&](const char* key) -> bool {
-                    const TriggerModeState st = resolvedProfile->getTriggerState(key);
+                    const TriggerModeState st = resolvedProfileForRocker->getTriggerState(key);
                     if (st == TriggerModeState::Disabled) return true;
                     if (st == TriggerModeState::Enabled) return false;
-                    return defaultProfile && resolvedProfile->name() != "default" &&
+                    return defaultProfile && resolvedProfileForRocker->name() != "default" &&
                            defaultProfile->getTriggerState(key) == TriggerModeState::Disabled;
                 };
                 if (isDisabledKey("right"))    bypassButtonMask |= GestureTriggerMask::Right;
@@ -873,11 +897,6 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
                 if (isDisabledKey("edge_left_middle_click"))   bypassButtonMask |= GestureTriggerMask::EdgeLeftMiddleClick;
                 if (isDisabledKey("edge_right_middle_click"))  bypassButtonMask |= GestureTriggerMask::EdgeRightMiddleClick;
             }
-            syncRockerHookState(
-                resolvedProfile,
-                bypass || ((bypassButtonMask & GestureTriggerMask::Right) != 0));
-        } else {
-            syncRockerHookState(std::nullopt, true);
         }
     }
 
@@ -907,6 +926,15 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
     // 远控/虚拟机窗口（含全屏连接态）允许已启用的屏幕极边独立滚轮（如顶边滚轮切虚拟桌面）安全逃生切回宿主机
     const bool allowEdgeWheel = bypass && isRemoteOrVmClientWindow(root) && !hasExplicitUserProfile(root);
     MouseHook::instance().setBypassStateMask(bypass, bypassButtonMask, restrictToRect, fgRect, allowEdgeWheel);
+
+    // 仅在全屏/全局绕行或目标模式锁定前台且命中禁用/右键绕行时全局关闭摇杆钩子；
+    // UnderPointer 局部窗口矩形绕行 (restrictToRect == true) 时，窗口内由 shouldBypassAtPoint 0ms 放行，
+    // 窗口外与副屏普通窗口必须保持双键摇杆正常生效。
+    const bool rockerGloballyBlocked =
+        !restrictToRect && (bypass || ((bypassButtonMask & GestureTriggerMask::Right) != 0));
+    syncRockerHookState(
+        rockerGloballyBlocked ? std::nullopt : resolvedProfileForRocker,
+        rockerGloballyBlocked);
     const size_t titleHash = m_scopeRules.hasTitleRules()
         ? std::hash<std::wstring>{}(tools3000::core::WinUtils::getWindowTitle(root))
         : 0;
@@ -1149,6 +1177,24 @@ ScreenRecordResult GestureEngine::buildScreenRecordResult(
     MouseEventType triggerDown,
     std::string_view bareCode) {
     ScreenRecordResult res;
+    if (bareCode == kRockerCodeRightLeft || bareCode == kRockerCodeLeftRight) {
+        const bool isRightLeft = (bareCode == kRockerCodeRightLeft);
+        res.code = isRightLeft ? kRockerCodeRightLeft : kRockerCodeLeftRight;
+        res.bareCode = res.code;
+        res.edge = "none";
+        res.triggerButton = isRightLeft ? "right" : "left";
+        res.isClick = true;
+        const auto lang = tools3000::core::UiI18n::getEffectiveLanguage();
+        if (lang == tools3000::core::UiLanguage::ZhTW) {
+            res.label = isRightLeft ? "按住右鍵 · 點左鍵" : "按住左鍵 · 點右鍵";
+        } else if (lang == tools3000::core::UiLanguage::ZhCN) {
+            res.label = isRightLeft ? "按住右键 · 点左键" : "按住左键 · 点右键";
+        } else {
+            res.label = isRightLeft ? "Hold Right · Left Click" : "Hold Left · Right Click";
+        }
+        return res;
+    }
+
     res.bareCode = std::string(bareCode);
     res.code = formatFullGestureCode(edgeZone, modifiers, triggerDown, bareCode);
     res.edge = screenEdgeToString(edgeZone);
@@ -1228,6 +1274,10 @@ bool GestureEngine::startScreenRecord(
         }
         m_screenRecordSuppressRelease = false;
         m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
+        m_leftHoldActive = false;
+        m_leftHoldMovedTooFar = false;
+        m_leftRockerSwallowRightUp = false;
+        m_rightRockerSwallowLeftUp = false;
 
         m_screenRecordOptions = options;
         m_screenRecordOptions.allowedTriggerMask = effectiveMask;
@@ -1252,6 +1302,7 @@ bool GestureEngine::startScreenRecord(
 
         auto& hook = MouseHook::instance();
         hook.resetTriggerState();
+        hook.setRockerDragThreshold(m_minSegmentDistance.load(std::memory_order_relaxed));
         hook.setScreenRecordActive(true);
         hook.setBypassHook(false);
         hook.setTaskbarBypassState(false, false, false);
@@ -1277,6 +1328,10 @@ bool GestureEngine::cancelScreenRecord(const std::string& reason) {
         if (!wasActive) {
             if (m_screenRecordSuppressRelease) {
                 cancelTracking();
+                m_leftHoldActive = false;
+                m_leftHoldMovedTooFar = false;
+                m_leftRockerSwallowRightUp = false;
+                m_rightRockerSwallowLeftUp = false;
                 m_screenRecordSuppressRelease = false;
                 m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
                 restoreStateAfterScreenRecordLocked();
@@ -1284,6 +1339,10 @@ bool GestureEngine::cancelScreenRecord(const std::string& reason) {
             return false;
         }
 
+        m_leftHoldActive = false;
+        m_leftHoldMovedTooFar = false;
+        m_leftRockerSwallowRightUp = false;
+        m_rightRockerSwallowLeftUp = false;
         m_screenRecordSuppressRelease = false;
         m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
         if (m_state.load(std::memory_order_relaxed) == GestureState::Tracking) {
@@ -1747,6 +1806,9 @@ void GestureEngine::setEnableRockerGestures(bool enable) {
         m_rightRockerSwallowLeftUp = false;
     }
     syncRockerHookState();
+    if (m_running.load(std::memory_order_acquire)) {
+        refreshForegroundBypass();
+    }
     LOG_INFO("Gesture rocker gestures updated: enable={}", enable);
 }
 
@@ -1853,10 +1915,31 @@ void GestureEngine::syncRockerHookState(const std::optional<GestureProfile>& res
     }
     const auto fallback = getProfile("default");
     const auto& effective = resolvedProfile ? resolvedProfile : fallback;
-    const auto rlMap = lookupProfileMapping(effective, fallback, kRockerCodeRightLeft);
-    const auto lrMap = lookupProfileMapping(effective, fallback, kRockerCodeLeftRight);
-    const bool rlBound = rlMap.has_value() && rlMap->enabled && rlMap->action.type != ActionType::None;
-    const bool lrBound = lrMap.has_value() && lrMap->enabled && lrMap->action.type != ActionType::None;
+    const bool underPointerMode =
+        (m_targetMode.load(std::memory_order_acquire) == GestureTargetMode::UnderPointer);
+
+    auto resolveRockerBound = [&](const char* code) -> bool {
+        const auto mapping = lookupProfileMapping(effective, fallback, code);
+        if (mapping.has_value()) {
+            // 当前生效作用域显式配置了 ActionType::None 时直接屏蔽该摇杆
+            return mapping->enabled && mapping->action.type != ActionType::None;
+        }
+        if (!underPointerMode) {
+            return false;
+        }
+        // UnderPointer 模式下光标可直接悬停于非前台专属应用窗口：
+        // 只要任一 Profile 启用了该摇杆规则且当前作用域未显式屏蔽，底层钩子即开放至引擎按目标窗精判
+        std::shared_lock lock(m_profileMutex);
+        for (const auto& [_, prof] : m_profiles) {
+            if (isActiveRockerMapping(prof.findMapping(code))) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const bool rlBound = resolveRockerBound(kRockerCodeRightLeft);
+    const bool lrBound = resolveRockerBound(kRockerCodeLeftRight);
     MouseHook::instance().setRockerConfig(true, rlBound, lrBound, dragThresholdPx);
 }
 
@@ -2006,12 +2089,14 @@ GestureEngine::ProfilePackageImportResult GestureEngine::importProfilePackageJso
         prevProfiles = m_profiles;
     }
     const auto prevRules = m_scopeRules.getRules();
+    const bool prevEnableRocker = m_enableRockerGestures.load(std::memory_order_acquire);
 
     int totalMappings = 0;
     for (const auto& p : incomingProfiles) {
         totalMappings += static_cast<int>(p.getMappings().size());
     }
 
+    bool shouldAutoEnableRocker = false;
     {
         std::unique_lock lock(m_profileMutex);
         if (mode == "replace") {
@@ -2036,6 +2121,26 @@ GestureEngine::ProfilePackageImportResult GestureEngine::importProfilePackageJso
                 }
             }
         }
+        if (!prevEnableRocker) {
+            for (const auto& incoming : incomingProfiles) {
+                auto curIt = m_profiles.find(incoming.name());
+                if (curIt == m_profiles.end()) {
+                    continue;
+                }
+                auto prevIt = prevProfiles.find(incoming.name());
+                const std::optional<GestureProfile> prevOpt =
+                    (prevIt != prevProfiles.end()) ? std::optional<GestureProfile>(prevIt->second) : std::nullopt;
+                if (hasNewlyActivatedRockerRule(prevOpt, curIt->second)) {
+                    shouldAutoEnableRocker = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (shouldAutoEnableRocker && !m_enableRockerGestures.load(std::memory_order_acquire)) {
+        m_enableRockerGestures.store(true, std::memory_order_release);
+        LOG_INFO("Gesture rocker auto-enabled after importing profile package with active rocker rule");
     }
 
     if (pkg.contains("scopeRules") && pkg["scopeRules"].is_array()) {
@@ -2067,6 +2172,7 @@ GestureEngine::ProfilePackageImportResult GestureEngine::importProfilePackageJso
             std::unique_lock lock(m_profileMutex);
             m_profiles = std::move(prevProfiles);
         }
+        m_enableRockerGestures.store(prevEnableRocker, std::memory_order_release);
         m_scopeRules.clearRules();
         m_scopeRules.addRules(prevRules);
         syncTriggerMask();
@@ -2136,9 +2242,18 @@ GestureEngine::TestRecognizeResult GestureEngine::testRecognizeCode(
 }
 
 void GestureEngine::setProfile(const std::string& name, const GestureProfile& profile) {
+    std::optional<GestureProfile> previousProfile;
     {
         std::unique_lock lock(m_profileMutex);
+        if (auto it = m_profiles.find(name); it != m_profiles.end()) {
+            previousProfile = it->second;
+        }
         m_profiles.insert_or_assign(name, profile);
+    }
+    if (!m_enableRockerGestures.load(std::memory_order_acquire) &&
+        hasNewlyActivatedRockerRule(previousProfile, profile)) {
+        m_enableRockerGestures.store(true, std::memory_order_release);
+        LOG_INFO("Gesture rocker auto-enabled after adding/enabling rocker rule in profile={}", name);
     }
     syncTriggerMask();
     refreshForegroundBypass();
@@ -2182,7 +2297,9 @@ void GestureEngine::setRecognizerConfig(const RecognizerConfig& config) {
         std::lock_guard lock(m_mutex);
         m_recognizer.setConfig(sanitized);
     }
-    m_minSegmentDistance.store(std::clamp(sanitized.minSegmentDistance, 5, 100), std::memory_order_release);
+    const int clampedMinSeg = std::clamp(sanitized.minSegmentDistance, 5, 100);
+    m_minSegmentDistance.store(clampedMinSeg, std::memory_order_release);
+    MouseHook::instance().setRockerDragThreshold(clampedMinSeg);
 }
 
 RecognizerConfig GestureEngine::recognizerConfig() const {
@@ -2211,6 +2328,14 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
             if (!m_enabled.load(std::memory_order_acquire) ||
                 m_paused.load(std::memory_order_acquire) ||
                 m_recordingMode.load(std::memory_order_acquire)) {
+                if (event.type == MouseEventType::RightUp && m_leftRockerSwallowRightUp) {
+                    m_leftRockerSwallowRightUp = false;
+                    return true;
+                }
+                if (event.type == MouseEventType::LeftUp && m_rightRockerSwallowLeftUp) {
+                    m_rightRockerSwallowLeftUp = false;
+                    return true;
+                }
                 if (event.type == MouseEventType::RightDown || event.type == MouseEventType::MiddleDown) {
                     LOG_INFO("手势引擎处于暂停或录制模式，放行所有按键");
                 }
@@ -2218,8 +2343,31 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
             }
         }
 
-        // 屏幕录制按住鼠标键+滚轮捕获完成后的松手抑制期：吞掉紧随其后的触发键抬起，彻底杜绝弹出右键菜单
+        // 屏幕录制按住鼠标键+滚轮 或 双键摇杆捕获完成后的松手抑制期：
+        // 吞掉紧随其后的配对按键抬起，彻底杜绝弹出右键菜单或泄漏孤立 UP
         if (!screenRecording && suppressRelease) {
+            if (event.type == MouseEventType::LeftUp && m_rightRockerSwallowLeftUp) {
+                // RButton+LClick 录制完成：吞掉配对 LeftUp，继续等待 RightUp 吞掉右键菜单
+                m_rightRockerSwallowLeftUp = false;
+                return true;
+            }
+            if (event.type == MouseEventType::RightUp && m_leftRockerSwallowRightUp) {
+                // LButton+RClick 录制完成：吞掉配对 RightUp 并结束抑制期（绝不阻断左键抬起）
+                m_leftRockerSwallowRightUp = false;
+                m_activeTriggerDown = MouseEventType::Move;
+                m_activeTriggerUp = MouseEventType::Move;
+                m_activeDownWasSuppressed = false;
+                m_screenRecordSuppressRelease = false;
+                m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
+                restoreStateAfterScreenRecordLocked();
+                return true;
+            }
+            if (event.type == MouseEventType::LeftUp && m_leftRockerSwallowRightUp) {
+                // LButton+RClick 录制后用户先松开左键：清理左键按住态并透传 LeftUp，继续等待 RightUp
+                m_leftHoldActive = false;
+                m_leftHoldMovedTooFar = false;
+                return false;
+            }
             if (event.type == m_activeTriggerUp) {
                 MouseHook::instance().resetTriggerState();
                 m_recognizer.reset();
@@ -2241,6 +2389,8 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                 m_recognizer.reset();
                 clearTrackingSessionFieldsLocked();
                 m_state = GestureState::Idle;
+                m_leftRockerSwallowRightUp = false;
+                m_rightRockerSwallowLeftUp = false;
                 m_screenRecordSuppressRelease = false;
                 m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
                 restoreStateAfterScreenRecordLocked();
@@ -2253,11 +2403,66 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
         if (screenRecording) {
             switch (m_state.load()) {
                 case GestureState::Idle:
+                    // 维护左键按住状态与 < 6px 防误伤位移护栏（支持屏幕录制态实时录得 LButton+RClick）
+                    if (event.type == MouseEventType::Move) {
+                        if (m_leftHoldActive && !m_leftHoldMovedTooFar &&
+                            !isWithinRockerLeftMoveLimit(m_leftHoldStartPt, event.position)) {
+                            m_leftHoldMovedTooFar = true;
+                        }
+                        break;
+                    }
+                    if (event.type == MouseEventType::LeftUp) {
+                        m_leftHoldActive = false;
+                        m_leftHoldMovedTooFar = false;
+                        break;
+                    }
+                    if (event.type == MouseEventType::RightUp && m_leftRockerSwallowRightUp) {
+                        m_leftRockerSwallowRightUp = false;
+                        intercepted = true;
+                        break;
+                    }
+
+                    // 屏幕录制摇杆路径 B (LButton+RClick)：按住左键且位移 < 6px 时按下右键
+                    if (event.type == MouseEventType::RightDown && m_leftHoldActive) {
+                        const bool withinLimit =
+                            !m_leftHoldMovedTooFar &&
+                            isWithinRockerLeftMoveLimit(m_leftHoldStartPt, event.position);
+                        const bool rightAllowed =
+                            (m_screenRecordOptions.allowedTriggerMask & GestureTriggerMask::Right) != 0;
+                        if (withinLimit && rightAllowed) {
+                            m_gestureTraceId = tools3000::core::TraceId::begin();
+                            const auto captured = buildScreenRecordResult(
+                                ScreenEdgeZone::None, 0, MouseEventType::LeftDown, kRockerCodeLeftRight);
+                            m_leftRockerSwallowRightUp = true;
+                            const bool keepSuppress = event.downWasSuppressed;
+                            if (keepSuppress) {
+                                m_activeTriggerDown = MouseEventType::RightDown;
+                                m_activeTriggerUp = MouseEventType::RightUp;
+                                m_activeDownWasSuppressed = true;
+                            }
+                            completeScreenRecordLocked(captured, keepSuppress, deferredCallback);
+                            intercepted = true;
+                        }
+                        // 左键按住但位移 >= 6px 时 100% 透传，绝不误录 LButton+RClick 也绝不开启普通右键手势
+                        break;
+                    }
+
                     if (isScreenRecordTriggerDown(event, m_screenRecordOptions)) {
                         m_gestureTraceId = tools3000::core::TraceId::begin();
                         m_screenRecordLastActivityTime = std::chrono::steady_clock::now();
                         beginTracking(event);
                         intercepted = true;
+                    } else if (event.type == MouseEventType::LeftDown) {
+                        // 普通左键按下（非边缘、非修饰）：100% 透传（保障正常点击“取消”与界面交互），
+                        // 同时记录摇杆起点，若按住不移动 (< 6px) 且按下右键即可实时录得 LButton+RClick
+                        m_rightRockerSwallowLeftUp = false;
+                        m_leftHoldActive = true;
+                        m_leftHoldMovedTooFar = false;
+                        m_leftHoldStartPt = event.position;
+                        m_leftHoldStartWindow = event.foregroundWindow;
+                        m_leftHoldPrevFg = event.foregroundWindow;
+                        m_screenRecordLastActivityTime = std::chrono::steady_clock::now();
+                        intercepted = false;
                     } else if ((event.type == MouseEventType::WheelUp || event.type == MouseEventType::WheelDown) &&
                                event.edgeZone != ScreenEdgeZone::None) {
                         const uint32_t edgeWheelBit = edgeWheelMaskForZone(event.edgeZone);
@@ -2287,6 +2492,35 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                     } else if (event.type == m_activeTriggerUp) {
                         endScreenRecordTrackingLocked(event, deferredCallback);
                         intercepted = true;
+                    } else if (event.type == MouseEventType::LeftDown &&
+                               m_activeTriggerDown == MouseEventType::RightDown &&
+                               !m_hasMovedBeyondThreshold &&
+                               !m_wheelExecutedDuringTracking) {
+                        // 屏幕录制摇杆路径 A (RButton+LClick)：按住右键且位移未超阈值时按下左键
+                        const int64_t rdx = static_cast<int64_t>(event.position.x) - static_cast<int64_t>(m_gestureStartPt.x);
+                        const int64_t rdy = static_cast<int64_t>(event.position.y) - static_cast<int64_t>(m_gestureStartPt.y);
+                        const double scaledMinSegPx = m_recognizer.scaledMinSegmentDistancePx();
+                        const bool withinDragThreshold =
+                            static_cast<double>(rdx * rdx + rdy * rdy) < scaledMinSegPx * scaledMinSegPx;
+                        if (withinDragThreshold) {
+                            const auto captured = buildScreenRecordResult(
+                                ScreenEdgeZone::None, 0, MouseEventType::RightDown, kRockerCodeRightLeft);
+                            m_rockerExecutedDuringTracking = true;
+                            m_gestureConsumed = true;
+                            m_rightRockerSwallowLeftUp = true;
+                            const bool keepSuppress = m_activeDownWasSuppressed;
+                            if (!keepSuppress) {
+                                MouseHook::instance().resetTriggerState();
+                                m_recognizer.reset();
+                                clearTrackingSessionFieldsLocked();
+                                m_state = GestureState::Idle;
+                            }
+                            completeScreenRecordLocked(captured, keepSuppress, deferredCallback);
+                            intercepted = true;
+                        } else {
+                            cancelScreenRecordStrokeLocked();
+                            intercepted = false;
+                        }
                     } else if (cancelsGestureTracking(event.type, m_activeTriggerDown)) {
                         cancelScreenRecordStrokeLocked();
                         intercepted = false;
@@ -2408,6 +2642,7 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                 if (event.type == MouseEventType::LeftDown &&
                     !isGestureTriggerDown(event.type, MouseHook::instance().triggerMode(),
                                           MouseHook::instance().activeTriggerMask(), event.edgeZone)) {
+                    m_rightRockerSwallowLeftUp = false;
                     if (m_enableRockerGestures.load(std::memory_order_acquire)) {
                         m_leftHoldActive = true;
                         m_leftHoldMovedTooFar = false;
@@ -2416,6 +2651,10 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                         m_leftHoldPrevFg = event.foregroundWindow;
                     }
                     return false;
+                }
+
+                if (event.type == MouseEventType::RightDown) {
+                    m_leftRockerSwallowRightUp = false;
                 }
 
                 if (isGestureTriggerDown(event.type, MouseHook::instance().triggerMode(),
@@ -2481,6 +2720,13 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                            !m_instantExecutedDuringTracking &&
                            !m_pauseCanceledDuringTracking) {
                     // 摇杆路径 A (RButton+LClick)：按住右键且尚未划成有效拖拽手势前按下左键
+                    const int64_t rdx = static_cast<int64_t>(event.position.x) - static_cast<int64_t>(m_gestureStartPt.x);
+                    const int64_t rdy = static_cast<int64_t>(event.position.y) - static_cast<int64_t>(m_gestureStartPt.y);
+                    const double scaledMinSegPx = m_recognizer.scaledMinSegmentDistancePx();
+                    if (static_cast<double>(rdx * rdx + rdy * rdy) >= scaledMinSegPx * scaledMinSegPx) {
+                        cancelTracking();
+                        return false;
+                    }
                     if (!m_contextResolved.load(std::memory_order_acquire)) {
                         if (m_contextWorker.joinable()) {
                             std::unique_lock ctxLock(m_contextResultMutex);
@@ -2787,6 +3033,10 @@ void GestureEngine::watchdogWorkerLoop(std::stop_token stopToken) {
                     m_recognizer.reset();
                     clearTrackingSessionFieldsLocked();
                     m_state = GestureState::Idle;
+                    m_leftHoldActive = false;
+                    m_leftHoldMovedTooFar = false;
+                    m_leftRockerSwallowRightUp = false;
+                    m_rightRockerSwallowLeftUp = false;
                     m_screenRecordSuppressRelease = false;
                     m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
                     restoreStateAfterScreenRecordLocked();
@@ -4444,6 +4694,10 @@ bool GestureEngine::cancelActiveGesture() {
         m_recognizer.reset();
         clearTrackingSessionFieldsLocked();
         m_state = GestureState::Idle;
+        m_leftHoldActive = false;
+        m_leftHoldMovedTooFar = false;
+        m_leftRockerSwallowRightUp = false;
+        m_rightRockerSwallowLeftUp = false;
         m_screenRecordSuppressRelease = false;
         m_screenRecordSuppressReleaseActive.store(false, std::memory_order_release);
         restoreStateAfterScreenRecordLocked();

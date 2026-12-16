@@ -40,6 +40,80 @@ namespace {
 
 constexpr const char* kGitHubIssuesNewUrl = "https://github.com/yuan278501381/Tools3000/issues/new";
 
+std::string trimAscii(std::string_view sv) {
+    size_t start = 0;
+    while (start < sv.size() &&
+           (sv[start] == ' ' || sv[start] == '\t' || sv[start] == '\r' || sv[start] == '\n')) {
+        ++start;
+    }
+    size_t end = sv.size();
+    while (end > start &&
+           (sv[end - 1] == ' ' || sv[end - 1] == '\t' || sv[end - 1] == '\r' || sv[end - 1] == '\n')) {
+        --end;
+    }
+    return std::string(sv.substr(start, end - start));
+}
+
+std::string normalizeSubmitChannel(const std::string& raw) {
+    const std::string lower = WinUtils::toLower(trimAscii(raw));
+    if (lower == "relay") {
+        return "relay";
+    }
+    return "github";
+}
+
+std::string normalizeFeedbackType(const std::string& raw) {
+    const std::string lower = WinUtils::toLower(trimAscii(raw));
+    if (lower == "bug" || lower == "feature" || lower == "performance" || lower == "other") {
+        return lower;
+    }
+    return "bug";
+}
+
+std::string sanitizeRelayErrorCode(const std::string& raw) {
+    std::string out;
+    out.reserve((std::min)(raw.size(), static_cast<size_t>(64)));
+    bool prevSep = false;
+    for (unsigned char c : raw) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
+            out.push_back(static_cast<char>(c));
+            prevSep = false;
+        } else if (c >= 'A' && c <= 'Z') {
+            out.push_back(static_cast<char>(c - 'A' + 'a'));
+            prevSep = false;
+        } else if (c == ' ' || c == '\t') {
+            if (!out.empty() && !prevSep) {
+                out.push_back('_');
+                prevSep = true;
+            }
+        }
+        if (out.size() >= 64u) break;
+    }
+    while (!out.empty() && out.back() == '_') {
+        out.pop_back();
+    }
+    return out;
+}
+
+std::string resolveRelayFallbackReason(const std::string& respBody, DWORD statusCode) {
+    if (!respBody.empty()) {
+        const json parsed = json::parse(respBody, nullptr, false);
+        if (parsed.is_object() && parsed.contains("error") && parsed["error"].is_string()) {
+            const std::string code = sanitizeRelayErrorCode(parsed["error"].get<std::string>());
+            if (!code.empty()) {
+                return code;
+            }
+        }
+    }
+    if (statusCode == 0) {
+        return "network_unavailable";
+    }
+    if (statusCode == 429) {
+        return "rate_limited";
+    }
+    return "relay_http_" + std::to_string(statusCode);
+}
+
 std::string sha256Hex(const std::string& data) {
     BCRYPT_ALG_HANDLE hAlg = nullptr;
     BCRYPT_HASH_HANDLE hHash = nullptr;
@@ -552,6 +626,140 @@ std::string decodeBase64Payload(std::string_view b64) {
     return out;
 }
 
+struct DecodedScreenshotAttachment {
+    std::string displayName;
+    std::string zipEntryName;
+    std::string ext;
+    std::string rawBytes;
+    std::string dataUri;
+};
+
+std::string detectImageExtFromDataUriHeader(std::string_view header) {
+    std::string lower(header);
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    if (lower.find("jpeg") != std::string::npos || lower.find("jpg") != std::string::npos) {
+        return ".jpg";
+    }
+    if (lower.find("webp") != std::string::npos) {
+        return ".webp";
+    }
+    return ".png";
+}
+
+std::string sanitizeAttachmentDisplayName(const std::string& rawName, const std::string& fallbackName) {
+    if (rawName.empty()) return fallbackName;
+    std::string leaf = rawName;
+    if (const size_t slash = leaf.find_last_of("\\/"); slash != std::string::npos) {
+        leaf = leaf.substr(slash + 1u);
+    }
+    std::string cleaned;
+    cleaned.reserve(leaf.size());
+    for (unsigned char c : leaf) {
+        if (c < 0x20u || c == '"' || c == '<' || c == '>' || c == '|' || c == '*' || c == '?' || c == ':') {
+            continue;
+        }
+        cleaned.push_back(static_cast<char>(c));
+    }
+    cleaned = WinUtils::sanitizeUtf8(cleaned);
+    if (cleaned.empty()) return fallbackName;
+    return WinUtils::truncateUtf8Head(cleaned, 120u);
+}
+
+std::string formatHumanByteSize(size_t bytes) {
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(1);
+    if (bytes >= 1024u * 1024u) {
+        oss << (static_cast<double>(bytes) / (1024.0 * 1024.0)) << " MB";
+    } else if (bytes >= 1024u) {
+        oss << (static_cast<double>(bytes) / 1024.0) << " KB";
+    } else {
+        oss << bytes << " B";
+    }
+    return oss.str();
+}
+
+std::vector<DecodedScreenshotAttachment> collectDecodedScreenshots(const FeedbackSubmissionInput& input) {
+    std::vector<DecodedScreenshotAttachment> out;
+    size_t totalBytes = 0;
+
+    if (!input.screenshots.empty()) {
+        const size_t limit = (std::min)(input.screenshots.size(), FeedbackDiagnosticService::kMaxScreenshotAttachments);
+        out.reserve(limit);
+        for (size_t i = 0; i < input.screenshots.size() && out.size() < FeedbackDiagnosticService::kMaxScreenshotAttachments; ++i) {
+            const auto& att = input.screenshots[i];
+            if (att.dataUri.empty()) continue;
+            const size_t comma = att.dataUri.find(',');
+            if (comma == std::string::npos) continue;
+            const std::string header = att.dataUri.substr(0, comma);
+            std::string decoded = decodeBase64Payload(std::string_view(att.dataUri).substr(comma + 1u));
+            if (decoded.empty() ||
+                decoded.size() > FeedbackDiagnosticService::kMaxScreenshotAttachmentBytes ||
+                totalBytes + decoded.size() > FeedbackDiagnosticService::kMaxTotalScreenshotBytes) {
+                continue;
+            }
+            const std::string ext = detectImageExtFromDataUriHeader(header);
+            const std::string zipName = "screenshot_" + std::to_string(out.size() + 1u) + ext;
+            totalBytes += decoded.size();
+            out.push_back(DecodedScreenshotAttachment{
+                sanitizeAttachmentDisplayName(att.name, zipName),
+                zipName,
+                ext,
+                std::move(decoded),
+                att.dataUri
+            });
+        }
+        return out;
+    }
+
+    // 100% 向下兼容旧单字段 screenshotDataUri / screenshotPath（单图仍保留 screenshot.<ext> ZIP 命名）
+    if (!input.screenshotDataUri.empty()) {
+        const size_t comma = input.screenshotDataUri.find(',');
+        if (comma != std::string::npos) {
+            const std::string header = input.screenshotDataUri.substr(0, comma);
+            std::string decoded = decodeBase64Payload(
+                std::string_view(input.screenshotDataUri).substr(comma + 1u));
+            if (!decoded.empty() && decoded.size() <= 8u * 1024u * 1024u) {
+                const std::string ext = detectImageExtFromDataUriHeader(header);
+                const std::string zipName = "screenshot" + ext;
+                out.push_back(DecodedScreenshotAttachment{
+                    zipName, zipName, ext, std::move(decoded), input.screenshotDataUri
+                });
+            }
+        }
+    } else if (!input.screenshotPath.empty()) {
+        const std::filesystem::path imgPath = WinUtils::utf8ToPath(input.screenshotPath);
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(imgPath, ec)) {
+            const auto sz = std::filesystem::file_size(imgPath, ec);
+            if (!ec && sz > 0 && sz <= 8u * 1024u * 1024u) {
+                std::ifstream ifs(imgPath, std::ios::binary);
+                if (ifs) {
+                    std::string imgBytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                    std::string ext = WinUtils::toLower(WinUtils::wstringToUtf8(imgPath.extension().wstring()));
+                    if (ext.empty()) ext = ".png";
+                    const std::string zipName = "screenshot" + ext;
+                    std::string mime = "image/png";
+                    if (ext == ".jpg" || ext == ".jpeg") mime = "image/jpeg";
+                    else if (ext == ".webp") mime = "image/webp";
+                    const std::string b64 = encodeBase64Payload(
+                        reinterpret_cast<const uint8_t*>(imgBytes.data()), imgBytes.size());
+                    const std::string dataUri = b64.empty() ? std::string{} : ("data:" + mime + ";base64," + b64);
+                    out.push_back(DecodedScreenshotAttachment{
+                        sanitizeAttachmentDisplayName(WinUtils::wstringToUtf8(imgPath.filename().wstring()), zipName),
+                        zipName,
+                        ext,
+                        std::move(imgBytes),
+                        dataUri
+                    });
+                }
+            }
+        }
+    }
+    return out;
+}
+
 bool postJsonToRelayEndpoint(const std::string& endpointUrl,
                              const std::string& powNonce,
                              const std::string& powChallenge,
@@ -577,7 +785,7 @@ bool postJsonToRelayEndpoint(const std::string& endpointUrl,
                                      WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return false;
-    WinHttpSetTimeouts(hSession, 4000, 4000, 6000, 8000);
+    WinHttpSetTimeouts(hSession, 5000, 8000, 15000, 20000);
 
     HINTERNET hConnect = WinHttpConnect(hSession, host, uc.nPort, 0);
     if (!hConnect) {
@@ -738,9 +946,19 @@ FeedbackBundlePreview FeedbackDiagnosticService::buildDiagnosticPreview(
     FeedbackBundlePreview preview;
     preview.environment = collectSanitizedEnvironmentSnapshot();
 
-    const std::string relayUrl = ConfigManager::instance().get<std::string>("/feedback/relayEndpoint", "");
-    preview.relayConfigured = (relayUrl.rfind("https://", 0) == 0);
-    preview.relayEndpoint = relayUrl;
+    const std::string rawRelay = trimAscii(
+        ConfigManager::instance().get<std::string>("/feedback/relayEndpoint", ""));
+    const std::string rawRelayLower = WinUtils::toLower(rawRelay);
+    if (rawRelayLower == "disabled" || rawRelayLower == "none") {
+        preview.relayConfigured = false;
+        preview.relayEndpoint.clear();
+    } else if (rawRelay.empty()) {
+        preview.relayEndpoint = kDefaultFeedbackRelayEndpoint;
+        preview.relayConfigured = true;
+    } else {
+        preview.relayEndpoint = rawRelay;
+        preview.relayConfigured = (rawRelay.rfind("https://", 0) == 0);
+    }
 
     uint32_t redactions = 0;
     if (input.includeLogs) {
@@ -803,7 +1021,33 @@ FeedbackBundlePreview FeedbackDiagnosticService::buildDiagnosticPreview(
     if (!stepsRed.redactedText.empty()) {
         md << "### Steps to Reproduce\n" << stepsRed.redactedText << "\n\n";
     }
+    const auto decodedAttachments = collectDecodedScreenshots(input);
+    preview.bundleRequired = input.includeLogs || !decodedAttachments.empty();
+    if (!decodedAttachments.empty()) {
+        json attArr = json::array();
+        for (const auto& att : decodedAttachments) {
+            const auto nameRed = redactSensitiveText(att.displayName);
+            redactions += nameRed.totalReplacements;
+            attArr.push_back({
+                {"zipName", att.zipEntryName},
+                {"name", nameRed.redactedText},
+                {"byteSize", att.rawBytes.size()}
+            });
+        }
+        preview.environment["attachments"] = std::move(attArr);
+        preview.totalRedactions = redactions;
+    }
+
     md << "### Environment Snapshot\n```json\n" << preview.environment.dump(2, ' ', false, json::error_handler_t::replace) << "\n```\n\n";
+    if (!decodedAttachments.empty()) {
+        md << "### Attached Screenshots (" << decodedAttachments.size() << ")\n";
+        for (const auto& att : decodedAttachments) {
+            const auto nameRed = redactSensitiveText(att.displayName);
+            md << "- `" << att.zipEntryName << "` (" << nameRed.redactedText
+               << ", " << formatHumanByteSize(att.rawBytes.size()) << ")\n";
+        }
+        md << "\n";
+    }
     if (!alertLines.empty()) {
         md << "### Warnings & Errors\n```text\n";
         const size_t startAlert = alertLines.size() > 15 ? alertLines.size() - 15 : 0;
@@ -869,8 +1113,10 @@ FeedbackBundlePreview FeedbackDiagnosticService::buildDiagnosticPreview(
         urlHead << "```\n\n";
     }
 
+    const std::string requestedChannel = normalizeSubmitChannel(input.submitChannel);
+    const bool includePasteGuideInUrl = preview.bundleRequired || (requestedChannel == "relay");
     const std::string fixedHead = WinUtils::sanitizeUtf8(urlHead.str());
-    const std::string fixedFoot = "\n" + pasteGuide + "\n\n";
+    const std::string fixedFoot = includePasteGuideInUrl ? ("\n" + pasteGuide + "\n\n") : "";
 
     constexpr size_t kMaxTotalUrlChars = 7000;
     const size_t baseEncodedLen =
@@ -940,34 +1186,10 @@ bool FeedbackDiagnosticService::exportDiagnosticZipBundle(
         entries.emplace_back("latest_crash_redacted.txt", preview.redactedLatestCrash);
     }
 
-    // 附带截图（Data URI 或本地文件，限制单图 8 MB）
-    if (!input.screenshotDataUri.empty()) {
-        const size_t comma = input.screenshotDataUri.find(',');
-        if (comma != std::string::npos) {
-            const std::string header = input.screenshotDataUri.substr(0, comma);
-            const std::string decoded = decodeBase64Payload(
-                std::string_view(input.screenshotDataUri).substr(comma + 1));
-            if (!decoded.empty() && decoded.size() <= 8u * 1024u * 1024u) {
-                const std::string ext = (header.find("jpeg") != std::string::npos || header.find("jpg") != std::string::npos)
-                    ? ".jpg" : ".png";
-                entries.emplace_back("screenshot" + ext, decoded);
-            }
-        }
-    } else if (!input.screenshotPath.empty()) {
-        const std::filesystem::path imgPath = WinUtils::utf8ToPath(input.screenshotPath);
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(imgPath, ec)) {
-            const auto sz = std::filesystem::file_size(imgPath, ec);
-            if (!ec && sz > 0 && sz <= 8u * 1024u * 1024u) {
-                std::ifstream ifs(imgPath, std::ios::binary);
-                if (ifs) {
-                    std::string imgBytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-                    std::string ext = WinUtils::toLower(WinUtils::wstringToUtf8(imgPath.extension().wstring()));
-                    if (ext.empty()) ext = ".png";
-                    entries.emplace_back("screenshot" + ext, std::move(imgBytes));
-                }
-            }
-        }
+    // 附带全部已校验截图（多图模式按 screenshot_1..N 打包，单图旧字段保持 screenshot.<ext> 向下兼容）
+    const auto decodedAttachments = collectDecodedScreenshots(input);
+    for (const auto& att : decodedAttachments) {
+        entries.emplace_back(att.zipEntryName, att.rawBytes);
     }
 
     if (!writeSimpleStoreZip(outputZipPath, entries)) {
@@ -994,50 +1216,95 @@ std::string FeedbackDiagnosticService::computeLightweightPowNonce(
 
 FeedbackSubmitOutcome FeedbackDiagnosticService::submitFeedback(const FeedbackSubmissionInput& input) {
     FeedbackSubmitOutcome outcome;
+    const std::string channel = normalizeSubmitChannel(input.submitChannel);
+    outcome.requestedChannel = channel;
+
     const auto preview = buildDiagnosticPreview(input, kDefaultLogLines);
     outcome.totalRedactions = preview.totalRedactions;
     outcome.markdownReport = preview.markdownReport;
     outcome.issueUrl = preview.githubIssueUrl;
 
-    // 轨 1：若已配置 HTTPS Cloudflare Worker 中继，优先轻量 PoW 直交
-    if (preview.relayConfigured) {
-        const auto nowSec = static_cast<uint64_t>(std::time(nullptr));
-        const std::string challenge = "t3k-" + std::to_string(nowSec);
-        const std::string nonce = computeLightweightPowNonce(challenge, 4);
+    const auto decodedAttachments = collectDecodedScreenshots(input);
+    const bool needsLocalBundle = input.includeLogs || !decodedAttachments.empty();
 
-        const json payload = {
-            {"type", input.feedbackType},
-            {"title", input.title},
-            {"description", redactSensitiveText(input.description).redactedText},
-            {"stepsToReproduce", redactSensitiveText(input.stepsToReproduce).redactedText},
-            {"contact", input.contact},
-            {"environment", preview.environment},
-            {"redactedMainLog", input.includeLogs ? preview.redactedMainLog : ""},
-            {"redactedServiceLog", input.includeLogs ? preview.redactedServiceLog : ""},
-            {"redactedWindowKitLog", input.includeLogs ? preview.redactedWindowKitLog : ""},
-            {"screenshotDataUri", input.screenshotDataUri.size() <= 3u * 1024u * 1024u ? input.screenshotDataUri : ""}
-        };
+    // 轨 1（显式选择 "relay" 免登录一键直提）：仅当用户选择 relay 时才触发网络直传
+    if (channel == "relay") {
+        if (!preview.relayConfigured) {
+            outcome.relayFallbackReason = "relay_not_configured";
+            outcome.errorMessage = "relay_not_configured";
+        } else {
+            const auto nowSec = static_cast<uint64_t>(std::time(nullptr));
+            const std::string challenge = "t3k-" + std::to_string(nowSec);
+            const std::string nonce = computeLightweightPowNonce(challenge, 4);
 
-        std::string respBody;
-        DWORD statusCode = 0;
-        if (postJsonToRelayEndpoint(preview.relayEndpoint, nonce, challenge,
-                                    payload.dump(-1, ' ', false, json::error_handler_t::replace),
-                                    respBody, statusCode)) {
-            const json parsed = json::parse(respBody, nullptr, false);
-            outcome.ok = true;
-            outcome.mode = "relay_submitted";
-            if (parsed.is_object()) {
-                outcome.trackingId = parsed.value("trackingId", parsed.value("id", ""));
-                if (parsed.contains("issueUrl") && parsed["issueUrl"].is_string()) {
-                    outcome.issueUrl = parsed["issueUrl"].get<std::string>();
+            json relayShots = json::array();
+            size_t relayShotChars = 0;
+            constexpr size_t kMaxRelayScreenshotsChars = 8u * 1024u * 1024u;
+            for (const auto& att : decodedAttachments) {
+                if (!att.dataUri.empty() && relayShotChars + att.dataUri.size() <= kMaxRelayScreenshotsChars) {
+                    relayShotChars += att.dataUri.size();
+                    relayShots.push_back({
+                        {"name", att.zipEntryName},
+                        {"originalName", redactSensitiveText(att.displayName).redactedText},
+                        {"size", att.rawBytes.size()},
+                        {"dataUri", att.dataUri}
+                    });
                 }
             }
-            return outcome;
+            const std::string legacySingleUri =
+                (relayShots.empty() && !input.screenshotDataUri.empty() &&
+                 input.screenshotDataUri.size() <= 4u * 1024u * 1024u)
+                    ? input.screenshotDataUri
+                    : std::string{};
+
+            const json payload = {
+                {"type", normalizeFeedbackType(input.feedbackType)},
+                {"title", input.title},
+                {"description", redactSensitiveText(input.description).redactedText},
+                {"stepsToReproduce", redactSensitiveText(input.stepsToReproduce).redactedText},
+                {"contact", input.contact},
+                {"environment", preview.environment},
+                {"redactedMainLog", input.includeLogs ? preview.redactedMainLog : ""},
+                {"redactedServiceLog", input.includeLogs ? preview.redactedServiceLog : ""},
+                {"redactedWindowKitLog", input.includeLogs ? preview.redactedWindowKitLog : ""},
+                {"redactedLatestCrash", input.includeLogs ? preview.redactedLatestCrash : ""},
+                {"screenshotDataUri", legacySingleUri},
+                {"screenshots", std::move(relayShots)}
+            };
+
+            std::string respBody;
+            DWORD statusCode = 0;
+            if (postJsonToRelayEndpoint(preview.relayEndpoint, nonce, challenge,
+                                        payload.dump(-1, ' ', false, json::error_handler_t::replace),
+                                        respBody, statusCode)) {
+                const json parsed = json::parse(respBody, nullptr, false);
+                outcome.ok = true;
+                outcome.mode = "relay_submitted";
+                outcome.bundleRequired = false;
+                outcome.copiedToClipboard = false;
+                if (parsed.is_object()) {
+                    outcome.trackingId = parsed.value("trackingId", parsed.value("id", ""));
+                    if (parsed.contains("issueUrl") && parsed["issueUrl"].is_string()) {
+                        outcome.issueUrl = parsed["issueUrl"].get<std::string>();
+                    }
+                }
+                return outcome;
+            }
+            const std::string fallbackReason = resolveRelayFallbackReason(respBody, statusCode);
+            outcome.relayFallbackReason = fallbackReason;
+            outcome.errorMessage = fallbackReason;
         }
-        outcome.errorMessage = "relay_unavailable_status_" + std::to_string(statusCode);
+    } else if (!needsLocalBundle) {
+        // 轨 2A（默认 "github" 通道且既未勾选日志也未附任何截图）：跳过落盘 .zip 与剪贴板，1 步直达预填 GitHub Issue
+        outcome.ok = true;
+        outcome.mode = "github_direct";
+        outcome.bundleRequired = false;
+        outcome.copiedToClipboard = false;
+        return outcome;
     }
 
-    // 轨 2：无缝降级为本地脱敏 .zip 诊断包导出 + 预填 GitHub Issue 链接
+    // 轨 2B：默认 GitHub 附带日志/截图两步流，或 relay 失败自动无缝降级到本地脱敏 .zip + 剪贴板（绝不丢数据）
+    outcome.bundleRequired = true;
     PWSTR downloads = nullptr;
     std::filesystem::path outDir;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &downloads)) && downloads) {
@@ -1062,38 +1329,28 @@ FeedbackSubmitOutcome FeedbackDiagnosticService::submitFeedback(const FeedbackSu
         outcome.mode = "fallback_local";
         outcome.exportedBundlePath = WinUtils::pathToUtf8(zipPath);
 
-        // 若用户附带了截图，截图已内置于 .zip 内部，同时落地一份独立图片供前端「单独复制截图」按需使用；
+        // 若用户附带了截图，全部截图均已内置于 .zip 内部，同时落地独立副本供前端按需使用；
         // 默认剪贴板仅放置单个 .zip（严禁同时把图片与 .zip 塞入同一 CF_HDROP），
         // 彻底杜绝 GitHub Issue 编辑器单次 Ctrl+V 输出 <img ... />\n[...zip](...) 缺空行导致 .zip 链接失效并被后台回收为 404！
-        std::filesystem::path standaloneImgPath;
-        if (!input.screenshotDataUri.empty()) {
-            const size_t comma = input.screenshotDataUri.find(',');
-            if (comma != std::string::npos) {
-                const std::string header = input.screenshotDataUri.substr(0, comma);
-                const std::string decoded = decodeBase64Payload(
-                    std::string_view(input.screenshotDataUri).substr(comma + 1));
-                if (!decoded.empty() && decoded.size() <= 8u * 1024u * 1024u) {
-                    const std::wstring extW =
-                        (header.find("jpeg") != std::string::npos || header.find("jpg") != std::string::npos)
-                            ? L".jpg"
-                            : L".png";
-                    const std::filesystem::path tempDir = WinUtils::getAppDataDirectory() / L"feedback";
-                    std::error_code dirEc;
-                    std::filesystem::create_directories(tempDir, dirEc);
-                    const std::filesystem::path candidateImg =
-                        tempDir / (L"Tools3000_Screenshot_" + std::wstring(stamp) + extW);
-                    if (WinUtils::atomicWriteFileWithFlush(candidateImg.wstring(), decoded)) {
-                        standaloneImgPath = candidateImg;
-                        outcome.exportedScreenshotPath = WinUtils::pathToUtf8(standaloneImgPath);
+        if (!decodedAttachments.empty()) {
+            const std::filesystem::path tempDir = WinUtils::getAppDataDirectory() / L"feedback";
+            std::error_code dirEc;
+            std::filesystem::create_directories(tempDir, dirEc);
+            for (size_t idx = 0; idx < decodedAttachments.size(); ++idx) {
+                const auto& att = decodedAttachments[idx];
+                const std::wstring extW = WinUtils::utf8ToWstring(att.ext);
+                const std::wstring suffixW = (decodedAttachments.size() == 1u)
+                    ? extW
+                    : (L"_" + std::to_wstring(idx + 1u) + extW);
+                const std::filesystem::path candidateImg =
+                    tempDir / (L"Tools3000_Screenshot_" + std::wstring(stamp) + suffixW);
+                if (WinUtils::atomicWriteFileWithFlush(candidateImg.wstring(), att.rawBytes)) {
+                    const std::string utf8Img = WinUtils::pathToUtf8(candidateImg);
+                    if (outcome.exportedScreenshotPath.empty()) {
+                        outcome.exportedScreenshotPath = utf8Img;
                     }
+                    outcome.exportedScreenshotPaths.push_back(utf8Img);
                 }
-            }
-        } else if (!input.screenshotPath.empty()) {
-            const std::filesystem::path p = WinUtils::utf8ToPath(input.screenshotPath);
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(p, ec)) {
-                standaloneImgPath = p;
-                outcome.exportedScreenshotPath = input.screenshotPath;
             }
         }
 
@@ -1195,6 +1452,88 @@ bool FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(
 
 std::string FeedbackDiagnosticService::getGitHubNewIssueBaseUrl() {
     return kGitHubIssuesNewUrl;
+}
+
+std::vector<FeedbackScreenshotAttachment> FeedbackDiagnosticService::loadImageFilesAsAttachments(
+    const std::vector<std::filesystem::path>& filePaths,
+    size_t maxCount,
+    size_t maxPerFileBytes,
+    size_t* outSkippedOversized,
+    size_t* outSkippedUnsupported) {
+    if (outSkippedOversized) *outSkippedOversized = 0;
+    if (outSkippedUnsupported) *outSkippedUnsupported = 0;
+
+    const size_t effectiveMaxCount = (maxCount > 0)
+        ? (std::min)(maxCount, kMaxScreenshotAttachments)
+        : kMaxScreenshotAttachments;
+    const size_t effectiveMaxPerFile = (maxPerFileBytes > 0)
+        ? maxPerFileBytes
+        : kMaxScreenshotAttachmentBytes;
+
+    std::vector<FeedbackScreenshotAttachment> results;
+    results.reserve((std::min)(filePaths.size(), effectiveMaxCount));
+    size_t totalDecodedBytes = 0;
+
+    for (const auto& imgPath : filePaths) {
+        if (results.size() >= effectiveMaxCount) break;
+        if (imgPath.empty()) continue;
+
+        const std::string ext = WinUtils::toLower(WinUtils::wstringToUtf8(imgPath.extension().wstring()));
+        std::string mime;
+        if (ext == ".png") mime = "image/png";
+        else if (ext == ".jpg" || ext == ".jpeg") mime = "image/jpeg";
+        else if (ext == ".webp") mime = "image/webp";
+        else {
+            if (outSkippedUnsupported) ++(*outSkippedUnsupported);
+            continue;
+        }
+
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (!GetFileAttributesExW(imgPath.c_str(), GetFileExInfoStandard, &fad) ||
+            (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+            (fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            if (outSkippedUnsupported) ++(*outSkippedUnsupported);
+            continue;
+        }
+
+        ULARGE_INTEGER sz{};
+        sz.LowPart = fad.nFileSizeLow;
+        sz.HighPart = fad.nFileSizeHigh;
+        if (sz.QuadPart == 0) {
+            if (outSkippedUnsupported) ++(*outSkippedUnsupported);
+            continue;
+        }
+        if (sz.QuadPart > effectiveMaxPerFile ||
+            totalDecodedBytes + static_cast<size_t>(sz.QuadPart) > kMaxTotalScreenshotBytes) {
+            if (outSkippedOversized) ++(*outSkippedOversized);
+            continue;
+        }
+
+        std::ifstream ifs(imgPath, std::ios::binary);
+        if (!ifs) {
+            if (outSkippedUnsupported) ++(*outSkippedUnsupported);
+            continue;
+        }
+        std::vector<uint8_t> bytes(static_cast<size_t>(sz.QuadPart));
+        ifs.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        const size_t got = static_cast<size_t>(ifs.gcount());
+        if (got == 0) {
+            if (outSkippedUnsupported) ++(*outSkippedUnsupported);
+            continue;
+        }
+        bytes.resize(got);
+        const std::string b64 = encodeBase64Payload(bytes.data(), bytes.size());
+        if (b64.empty()) continue;
+
+        totalDecodedBytes += bytes.size();
+        FeedbackScreenshotAttachment att{};
+        att.name = sanitizeAttachmentDisplayName(WinUtils::wstringToUtf8(imgPath.filename().wstring()),
+                                                 "screenshot_" + std::to_string(results.size() + 1u) + ext);
+        att.dataUri = "data:" + mime + ";base64," + b64;
+        att.byteSize = bytes.size();
+        results.push_back(std::move(att));
+    }
+    return results;
 }
 
 ClipboardImageAttachment FeedbackDiagnosticService::readClipboardImageAsDataUri(size_t maxImageBytes) {

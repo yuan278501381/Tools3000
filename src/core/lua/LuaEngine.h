@@ -4,7 +4,7 @@
 //
 // 职责:
 //   1. 管理 Lua (sol2) 虚拟机状态
-//   2. 注入 C++ API 供 Lua 脚本调用 (easy.* 命名空间，对齐需求文档)
+//   2. 注入 C++ API 供 Lua 脚本调用 (t3k.* 主命名空间，零开销兼容 tools3000.* / easy.*)
 //   3. 安全地执行脚本字符串/文件，捕获异常
 //   4. 轻量沙箱: 不开放 io 库，os 仅暴露白名单函数
 //
@@ -149,17 +149,17 @@ private:
 
     // ── API 绑定 (按命名空间拆分，便于维护) ─────────────────────────────────
     void bindApi();
-    void bindLog(sol::table& easy);
-    void bindKeyboard(sol::table& easy);
-    void bindMouse(sol::table& easy);
-    void bindClipboard(sol::table& easy);
-    void bindShell(sol::table& easy);
-    void bindWindow(sol::table& easy);
-    void bindScreen(sol::table& easy);
-    void bindFs(sol::table& easy);
-    void bindHttp(sol::table& easy);
-    void bindUi(sol::table& easy);
-    void bindUrl(sol::table& easy);
+    void bindLog(sol::table& t3k);
+    void bindKeyboard(sol::table& t3k);
+    void bindMouse(sol::table& t3k);
+    void bindClipboard(sol::table& t3k);
+    void bindShell(sol::table& t3k);
+    void bindWindow(sol::table& t3k);
+    void bindScreen(sol::table& t3k);
+    void bindFs(sol::table& t3k);
+    void bindHttp(sol::table& t3k);
+    void bindUi(sol::table& t3k);
+    void bindUrl(sol::table& t3k);
 
     // 重要：m_lua 必须声明在 m_chunkCacheLru 之前，确保析构时先释放 sol::protected_function 再销毁 lua_State
     std::unique_ptr<sol::state> m_lua;

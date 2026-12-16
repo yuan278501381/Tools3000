@@ -12,13 +12,17 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/ipc/WindowKitController.h"
 
+#include <dwmapi.h>
 #include <imm.h>
 #include <psapi.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 #include <algorithm>
 #include <cctype>
 #include <cwctype>
 #include <filesystem>
 
+#pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "imm32.lib")
 
 #ifndef IMC_SETOPENSTATUS
@@ -457,8 +461,29 @@ void RemoteMasterEngine::reconcileForegroundState() {
     }
 
     const HWND curFg = GetForegroundWindow();
-    if (curFg && curFg == trackedHwnd && IsWindow(curFg) && IsWindowVisible(curFg) && !IsIconic(curFg)) {
+    const bool curFgCloaked = curFg ? isWindowCloakedOrOffCurrentDesktop(curFg) : false;
+    if (curFg && !curFgCloaked && curFg == trackedHwnd && IsWindow(curFg) && IsWindowVisible(curFg) && !IsIconic(curFg)) {
+        m_lastWarnedCloakedRemoteHwnd.store(nullptr, std::memory_order_relaxed);
         return;
+    }
+
+    if (curFg && curFgCloaked) {
+        std::string cloakedProc;
+        const bool isRemoteIdentity = (curFg == trackedHwnd) ||
+                                      matchRemoteWindowSignature(curFg, &cloakedProc, nullptr);
+        if (isRemoteIdentity) {
+            if (cloakedProc.empty()) {
+                std::lock_guard lock(m_mutex);
+                cloakedProc = m_activeRemoteProcess;
+            }
+            if (m_lastWarnedCloakedRemoteHwnd.exchange(curFg, std::memory_order_relaxed) != curFg) {
+                LOG_WARN("[RemoteMaster] 检测到前台远控窗口处于非当前虚拟桌面或 DWM 隐藏态 (hwnd=0x{:X}, proc={})，已阻断焦点穿透并释放本机热键",
+                         static_cast<uintptr_t>(reinterpret_cast<uintptr_t>(curFg)),
+                         cloakedProc.empty() ? "unknown" : cloakedProc);
+            }
+        }
+    } else {
+        m_lastWarnedCloakedRemoteHwnd.store(nullptr, std::memory_order_relaxed);
     }
 
     std::string procName;
@@ -852,38 +877,84 @@ LPARAM RemoteMasterEngine::makeKeyLParam(
     return lp;
 }
 
-bool RemoteMasterEngine::checkWindowIsRemote(HWND hwnd, std::string* outProcessName, bool* outIsRawInput) {
-    if (!hwnd || !IsWindow(hwnd)) return false;
+bool RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(
+    DWORD dwmCloaked,
+    bool onCurrentVirtualDesktop
+) noexcept {
+    return (dwmCloaked != 0) || !onCurrentVirtualDesktop;
+}
 
-    // 不可见、最小化或零面积隐藏代理窗口（如 WSLg 后台 msrdc.exe 不可见 RemoteApp 宿主）
-    // 绝不视为正在前台操控的远控客户端，且不污染前台缓存以免后续显现状态变化失真。
-    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
-        return false;
-    }
-    RECT winRc{};
-    if (GetWindowRect(hwnd, &winRc) &&
-        ((winRc.right - winRc.left) <= 1 || (winRc.bottom - winRc.top) <= 1)) {
-        return false;
+bool RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return true;
     }
 
-    // 快速命中缓存
-    {
-        std::lock_guard lock(m_mutex);
-        if (hwnd == m_cachedForegroundHwnd) {
-            if (outProcessName) *outProcessName = m_cachedProcessName;
-            if (outIsRawInput) *outIsRawInput = m_cachedIsRawInput;
-            return m_cachedIsRemote;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+        isWindowCloakedOrOffCurrentDesktop(cloaked, true)) {
+        return true;
+    }
+
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (!root || !IsWindow(root)) {
+        root = hwnd;
+    }
+    if (root != hwnd) {
+        DWORD rootCloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(root, DWMWA_CLOAKED, &rootCloaked, sizeof(rootCloaked))) &&
+            isWindowCloakedOrOffCurrentDesktop(rootCloaked, true)) {
+            return true;
         }
     }
+
+    // COM IVirtualDesktopManager 跨虚拟桌面权威校验（线程局部复用，零高频创建开销）
+    struct ThreadLocalVdm {
+        Microsoft::WRL::ComPtr<IVirtualDesktopManager> mgr;
+        bool attempted = false;
+        bool ownCom = false;
+        ~ThreadLocalVdm() {
+            mgr.Reset();
+            if (ownCom) {
+                CoUninitialize();
+            }
+        }
+        IVirtualDesktopManager* get() noexcept {
+            if (!attempted) {
+                attempted = true;
+                const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                if (coHr == S_OK || coHr == S_FALSE) {
+                    ownCom = true;
+                }
+                if (SUCCEEDED(coHr) || coHr == RPC_E_CHANGED_MODE) {
+                    CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER,
+                                     IID_PPV_ARGS(mgr.GetAddressOf()));
+                }
+            }
+            return mgr.Get();
+        }
+    };
+
+    static thread_local ThreadLocalVdm s_vdm;
+    if (IVirtualDesktopManager* vdm = s_vdm.get()) {
+        BOOL onCurrent = TRUE;
+        if (SUCCEEDED(vdm->IsWindowOnCurrentVirtualDesktop(root, &onCurrent)) &&
+            isWindowCloakedOrOffCurrentDesktop(0, onCurrent != FALSE)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool RemoteMasterEngine::matchRemoteWindowSignature(
+    HWND hwnd,
+    std::string* outProcessName,
+    bool* outIsRawInput
+) const {
+    if (!hwnd || !IsWindow(hwnd)) return false;
 
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     if (pid == 0 || pid == GetCurrentProcessId()) {
-        std::lock_guard lock(m_mutex);
-        m_cachedForegroundHwnd = hwnd;
-        m_cachedIsRemote = false;
-        m_cachedIsRawInput = false;
-        m_cachedProcessName.clear();
         return false;
     }
 
@@ -918,7 +989,6 @@ bool RemoteMasterEngine::checkWindowIsRemote(HWND hwnd, std::string* outProcessN
         matched = isRemoteProcessOrClass(processImage, classBuf, targets, classes);
     }
 
-    // 提取纯进程名用于显示（若受限无法读取进程名但类名命中，则回退为类名）
     std::string procUtf8;
     if (!processImage.empty()) {
         std::wstring pOnly = processImage;
@@ -930,6 +1000,38 @@ bool RemoteMasterEngine::checkWindowIsRemote(HWND hwnd, std::string* outProcessN
     }
 
     const bool rawInputClient = matched && isRawInputRemoteClient(procUtf8, classBuf);
+    if (outProcessName) *outProcessName = procUtf8;
+    if (outIsRawInput) *outIsRawInput = rawInputClient;
+    return matched;
+}
+
+bool RemoteMasterEngine::checkWindowIsRemote(HWND hwnd, std::string* outProcessName, bool* outIsRawInput) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+
+    // 不可见、最小化、处于 DWMWA_CLOAKED（非当前虚拟桌面 / 挂起 UWP 窗）或零面积隐藏代理窗口
+    // 绝不视为正在当前桌面操控的前台远控客户端，且不写入/命中前台缓存以免切桌面后状态失真。
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || isWindowCloakedOrOffCurrentDesktop(hwnd)) {
+        return false;
+    }
+    RECT winRc{};
+    if (GetWindowRect(hwnd, &winRc) &&
+        ((winRc.right - winRc.left) <= 1 || (winRc.bottom - winRc.top) <= 1)) {
+        return false;
+    }
+
+    // 快速命中缓存
+    {
+        std::lock_guard lock(m_mutex);
+        if (hwnd == m_cachedForegroundHwnd) {
+            if (outProcessName) *outProcessName = m_cachedProcessName;
+            if (outIsRawInput) *outIsRawInput = m_cachedIsRawInput;
+            return m_cachedIsRemote;
+        }
+    }
+
+    std::string procUtf8;
+    bool rawInputClient = false;
+    const bool matched = matchRemoteWindowSignature(hwnd, &procUtf8, &rawInputClient);
 
     {
         std::lock_guard lock(m_mutex);
@@ -1423,6 +1525,11 @@ bool RemoteMasterEngine::onLowLevelKeyboardEvent(const KBDLLHOOKSTRUCT& data, WP
             if (m_winKeyDown.exchange(false, std::memory_order_relaxed)) {
                 postKeyToTarget(fg, WM_KEYUP, VK_LWIN, 0x5B, true);
             }
+            if (tools3000::core::MainThreadDispatcher::instance().isInitialized()) {
+                tools3000::core::MainThreadDispatcher::instance().postDeferred([this]() {
+                    reconcileForegroundState();
+                });
+            }
             return false;
         }
         if (isKeyDown) {
@@ -1497,7 +1604,20 @@ void CALLBACK RemoteMasterEngine::winEventProc(
 
     std::string procName;
     bool rawInput = false;
-    bool isRemote = engine.checkWindowIsRemote(hwnd, &procName, &rawInput);
+    bool isRemote = false;
+    if (isWindowCloakedOrOffCurrentDesktop(hwnd)) {
+        std::string cloakedProc;
+        if (engine.matchRemoteWindowSignature(hwnd, &cloakedProc, nullptr)) {
+            if (engine.m_lastWarnedCloakedRemoteHwnd.exchange(hwnd, std::memory_order_relaxed) != hwnd) {
+                LOG_WARN("[RemoteMaster] 忽略非当前虚拟桌面或 DWM 隐藏态远控窗口的前台事件 (hwnd=0x{:X}, proc={})，保持本机热键与输入法不受影响",
+                         static_cast<uintptr_t>(reinterpret_cast<uintptr_t>(hwnd)),
+                         cloakedProc.empty() ? "unknown" : cloakedProc);
+            }
+        }
+    } else {
+        engine.m_lastWarnedCloakedRemoteHwnd.store(nullptr, std::memory_order_relaxed);
+        isRemote = engine.checkWindowIsRemote(hwnd, &procName, &rawInput);
+    }
 
     engine.m_activeRemoteIsRawInput.store(isRemote && rawInput, std::memory_order_relaxed);
     bool prevIsRemote = engine.m_isRemoteForeground.exchange(isRemote, std::memory_order_relaxed);

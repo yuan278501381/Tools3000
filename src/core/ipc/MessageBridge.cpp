@@ -43,23 +43,30 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 #include <shobjidl.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
+#pragma comment(lib, "windowscodecs.lib")
 
 namespace {
 
 using json = nlohmann::json;
 constexpr size_t MaxBridgeMessageBytes = 1024 * 1024;
-constexpr size_t MaxFeedbackBridgeMessageBytes = 12 * 1024 * 1024;
+constexpr size_t MaxFeedbackBridgeMessageBytes = 36 * 1024 * 1024;
 
 size_t resolveBridgeMessageSizeLimit(std::string_view messageJson) noexcept {
     const std::string_view head = messageJson.substr(0, (messageJson.size() < 512u) ? messageJson.size() : 512u);
@@ -2502,6 +2509,7 @@ void MessageBridge::registerBuiltinHandlers() {
              "window.getOpenWindows",
              "window.startScreenPick",
              "window.cancelScreenPick",
+             "system.getProcessIcons",
              "picasaViewer.getStatus",
              "picasaViewer.updateSettings",
              "picasaViewer.associateAll",
@@ -4823,13 +4831,341 @@ void MessageBridge::registerBuiltinHandlers() {
         };
     });
 
-    // ── 打开的窗口与进程枚举（严格过滤 Tools3000 自身套件进程并自动穿透 UWP 壳）──
-    registerHostHandler("window.getOpenWindows", [](const json&) -> json {
+    // ── 全站窗口/进程原始软件图标统一管线（进程内有界 LRU 缓存 + WM_GETICON / GCLP_HICONSM -> exe 图标回退）──
+    struct BoundedIconLruCache {
+        enum : size_t { kCapacity = 256u };
+        std::mutex mutex;
+        std::list<std::pair<std::wstring, std::string>> lru;
+        std::unordered_map<std::wstring, std::list<std::pair<std::wstring, std::string>>::iterator> index;
+
+        bool get(const std::wstring& key, std::string& outVal) {
+            if (key.empty()) return false;
+            std::lock_guard lock(mutex);
+            auto it = index.find(key);
+            if (it == index.end()) return false;
+            lru.splice(lru.begin(), lru, it->second);
+            outVal = it->second->second;
+            return true;
+        }
+
+        void put(const std::wstring& key, const std::string& val) {
+            if (key.empty() || val.empty()) return;
+            std::lock_guard lock(mutex);
+            auto it = index.find(key);
+            if (it != index.end()) {
+                it->second->second = val;
+                lru.splice(lru.begin(), lru, it->second);
+                return;
+            }
+            if (lru.size() >= kCapacity) {
+                index.erase(lru.back().first);
+                lru.pop_back();
+            }
+            lru.emplace_front(key, val);
+            index.emplace(key, lru.begin());
+        }
+    };
+
+    static BoundedIconLruCache s_windowExeIconCache;
+    static BoundedIconLruCache s_processIconCache;
+    static BoundedIconLruCache s_processPathCache;
+
+    auto normalizeIconCacheKey = [](std::wstring raw) -> std::wstring {
+        raw = WinUtils::toLower(std::move(raw));
+        std::replace(raw.begin(), raw.end(), L'/', L'\\');
+        return raw;
+    };
+
+    auto encodeHiconToPngDataUrl = [](HICON hIcon) -> std::string {
+        if (!hIcon) return {};
+        ICONINFO iconInfo{};
+        if (!GetIconInfo(hIcon, &iconInfo)) return {};
+
+        struct IconBitmapGuard {
+            HBITMAP hColor = nullptr;
+            HBITMAP hMask = nullptr;
+            ~IconBitmapGuard() noexcept {
+                if (hColor) DeleteObject(hColor);
+                if (hMask) DeleteObject(hMask);
+            }
+        } bmpGuard{iconInfo.hbmColor, iconInfo.hbmMask};
+
+        BITMAP bm{};
+        HBITMAP sizeSrc = iconInfo.hbmColor ? iconInfo.hbmColor : iconInfo.hbmMask;
+        if (!sizeSrc || GetObjectW(sizeSrc, sizeof(bm), &bm) == 0) {
+            return {};
+        }
+        int width = bm.bmWidth;
+        int height = iconInfo.hbmColor ? bm.bmHeight : (bm.bmHeight / 2);
+        if (width <= 0 || height <= 0 || width > 256 || height > 256) {
+            width = 32;
+            height = 32;
+        }
+
+        HDC hdcScreen = GetDC(nullptr);
+        if (!hdcScreen) return {};
+        HDC hdcMem = CreateCompatibleDC(hdcScreen);
+        if (!hdcMem) {
+            ReleaseDC(nullptr, hdcScreen);
+            return {};
+        }
+
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = width;
+        bi.bmiHeader.biHeight = -height; // Top-down BGRA
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+
+        void* pBits = nullptr;
+        HBITMAP hDib = CreateDIBSection(hdcMem, &bi, DIB_RGB_COLORS, &pBits, nullptr, 0);
+        std::string dataUrl;
+        if (hDib && pBits) {
+            HGDIOBJ hOldBmp = SelectObject(hdcMem, hDib);
+            const size_t totalPixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+            std::memset(pBits, 0, totalPixels * 4u);
+            DrawIconEx(hdcMem, 0, 0, hIcon, width, height, 0, nullptr, DI_NORMAL);
+
+            auto* pixels = static_cast<uint32_t*>(pBits);
+            bool hasAlpha = false;
+            for (size_t i = 0; i < totalPixels; ++i) {
+                if ((pixels[i] & 0xFF000000u) != 0u) {
+                    hasAlpha = true;
+                    break;
+                }
+            }
+            if (!hasAlpha && iconInfo.hbmMask) {
+                BITMAP maskBm{};
+                const int maskH =
+                    (GetObjectW(iconInfo.hbmMask, sizeof(maskBm), &maskBm) && maskBm.bmHeight >= height)
+                        ? maskBm.bmHeight
+                        : height;
+                BITMAPINFO maskBi{};
+                maskBi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                maskBi.bmiHeader.biWidth = width;
+                maskBi.bmiHeader.biHeight = -maskH;
+                maskBi.bmiHeader.biPlanes = 1;
+                maskBi.bmiHeader.biBitCount = 32;
+                maskBi.bmiHeader.biCompression = BI_RGB;
+                std::vector<uint32_t> maskPixels(static_cast<size_t>(width) * static_cast<size_t>(maskH), 0u);
+                if (GetDIBits(hdcScreen, iconInfo.hbmMask, 0, static_cast<UINT>(maskH),
+                              maskPixels.data(), &maskBi, DIB_RGB_COLORS) > 0) {
+                    for (size_t i = 0; i < totalPixels; ++i) {
+                        if ((maskPixels[i] & 0x00FFFFFFu) == 0x00FFFFFFu) {
+                            pixels[i] = 0x00000000u;
+                        } else {
+                            pixels[i] |= 0xFF000000u;
+                        }
+                    }
+                }
+            }
+
+            // 通过 WIC 将 32 位 BGRA 缓冲编码为透明 PNG（线程安全，零 Gdiplus 全局状态竞争）
+            const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            const bool needUninit = SUCCEEDED(comHr);
+            struct ComGuard {
+                bool active = false;
+                ~ComGuard() noexcept {
+                    if (active) CoUninitialize();
+                }
+            } comGuard{needUninit};
+
+            if (SUCCEEDED(comHr) || comHr == RPC_E_CHANGED_MODE) {
+                Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+                if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                               IID_PPV_ARGS(&factory))) && factory) {
+                    Microsoft::WRL::ComPtr<IWICBitmap> wicBmp;
+                    if (SUCCEEDED(factory->CreateBitmapFromMemory(
+                            static_cast<UINT>(width),
+                            static_cast<UINT>(height),
+                            GUID_WICPixelFormat32bppBGRA,
+                            static_cast<UINT>(width * 4),
+                            static_cast<UINT>(totalPixels * 4u),
+                            static_cast<BYTE*>(pBits),
+                            &wicBmp)) && wicBmp) {
+                        Microsoft::WRL::ComPtr<IStream> stream;
+                        if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) && stream) {
+                            Microsoft::WRL::ComPtr<IWICBitmapEncoder> encoder;
+                            Microsoft::WRL::ComPtr<IWICBitmapFrameEncode> frame;
+                            if (SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+                                encoder &&
+                                SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
+                                SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) && frame &&
+                                SUCCEEDED(frame->Initialize(nullptr)) &&
+                                SUCCEEDED(frame->SetSize(static_cast<UINT>(width), static_cast<UINT>(height))) &&
+                                SUCCEEDED(frame->WriteSource(wicBmp.Get(), nullptr)) &&
+                                SUCCEEDED(frame->Commit()) &&
+                                SUCCEEDED(encoder->Commit())) {
+                                STATSTG st{};
+                                HGLOBAL hMem = nullptr;
+                                if (SUCCEEDED(stream->Stat(&st, STATFLAG_NONAME)) &&
+                                    st.cbSize.QuadPart > 0 &&
+                                    SUCCEEDED(GetHGlobalFromStream(stream.Get(), &hMem)) && hMem) {
+                                    const size_t pngBytes = static_cast<size_t>(
+                                        (std::min)(static_cast<ULONGLONG>(GlobalSize(hMem)), st.cbSize.QuadPart));
+                                    if (const void* locked = GlobalLock(hMem)) {
+                                        std::vector<uint8_t> raw(
+                                            static_cast<const uint8_t*>(locked),
+                                            static_cast<const uint8_t*>(locked) + pngBytes);
+                                        GlobalUnlock(hMem);
+                                        const std::string b64 = WinUtils::base64Encode(raw);
+                                        if (!b64.empty()) {
+                                            dataUrl = "data:image/png;base64," + b64;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            SelectObject(hdcMem, hOldBmp);
+            DeleteObject(hDib);
+        }
+        DeleteDC(hdcMem);
+        ReleaseDC(nullptr, hdcScreen);
+        return dataUrl;
+    };
+
+    auto queryWindowIconHandle = [](HWND hwnd) -> HICON {
+        if (!hwnd || !IsWindow(hwnd)) return nullptr;
+        DWORD_PTR iconRes = 0;
+        for (WPARAM iconType : {static_cast<WPARAM>(ICON_SMALL2),
+                                static_cast<WPARAM>(ICON_SMALL),
+                                static_cast<WPARAM>(ICON_BIG)}) {
+            iconRes = 0;
+            if (SendMessageTimeoutW(hwnd, WM_GETICON, iconType, 0,
+                                    SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, &iconRes) != 0 &&
+                iconRes != 0) {
+                return reinterpret_cast<HICON>(iconRes);
+            }
+        }
+        if (ULONG_PTR clsSmall = GetClassLongPtrW(hwnd, GCLP_HICONSM); clsSmall != 0) {
+            return reinterpret_cast<HICON>(clsSmall);
+        }
+        if (ULONG_PTR clsBig = GetClassLongPtrW(hwnd, GCLP_HICON); clsBig != 0) {
+            return reinterpret_cast<HICON>(clsBig);
+        }
+        return nullptr;
+    };
+
+    auto isMultiAppContainerExe = [](const std::wstring& normalizedPath) -> bool {
+        const size_t slash = normalizedPath.find_last_of(L'\\');
+        const std::wstring_view fname = (slash != std::wstring::npos)
+            ? std::wstring_view(normalizedPath).substr(slash + 1u)
+            : std::wstring_view(normalizedPath);
+        return fname == L"applicationframehost.exe" || fname == L"explorer.exe" ||
+               fname == L"javaw.exe" || fname == L"java.exe" || fname == L"pythonw.exe";
+    };
+
+    auto extractWindowIconDataUrl = [normalizeIconCacheKey, encodeHiconToPngDataUrl,
+                                     queryWindowIconHandle, isMultiAppContainerExe](
+                                        HWND hwnd, const std::wstring& exePathW) -> std::string {
+        const std::wstring exeKey = normalizeIconCacheKey(exePathW);
+        const bool canCacheByExe = !exeKey.empty() && !isMultiAppContainerExe(exeKey);
+
+        if (canCacheByExe) {
+            std::string cached;
+            if (s_windowExeIconCache.get(exeKey, cached)) {
+                return cached;
+            }
+        }
+
+        // 1. 优先从窗口句柄提取原图标 (WM_GETICON / GCLP_HICONSM / GCLP_HICON)
+        std::string dataUrl;
+        if (HICON hIcon = queryWindowIconHandle(hwnd)) {
+            dataUrl = encodeHiconToPngDataUrl(hIcon);
+        }
+
+        // 2. 回退可执行文件原生图标提取管线 (WinUtils::getFileTypeIconBase64)
+        if (dataUrl.empty() && !exePathW.empty()) {
+            dataUrl = WinUtils::getFileTypeIconBase64(L".exe", false, exePathW);
+        }
+
+        if (canCacheByExe && !dataUrl.empty()) {
+            s_windowExeIconCache.put(exeKey, dataUrl);
+        }
+        return dataUrl;
+    };
+
+    auto resolveExePathFromAppPaths = [](const std::wstring& rawProcName) -> std::wstring {
+        if (rawProcName.empty()) return {};
+        std::wstring fileName = rawProcName;
+        if (const size_t slash = fileName.find_last_of(L"\\/"); slash != std::wstring::npos) {
+            fileName = fileName.substr(slash + 1u);
+        }
+        if (fileName.empty()) return {};
+        std::wstring withExe = fileName;
+        if (WinUtils::toLower(withExe).rfind(L".exe") != withExe.size() - 4u || withExe.size() < 4u) {
+            withExe += L".exe";
+        }
+
+        auto cleanAndVerifyPath = [](std::wstring raw) -> std::wstring {
+            while (!raw.empty() && (raw.front() == L' ' || raw.front() == L'\t' || raw.front() == L'"')) {
+                raw.erase(raw.begin());
+            }
+            while (!raw.empty() && (raw.back() == L' ' || raw.back() == L'\t' || raw.back() == L'"' || raw.back() == L'\0')) {
+                raw.pop_back();
+            }
+            if (raw.empty()) return {};
+            if (raw.find(L'%') != std::wstring::npos) {
+                wchar_t expanded[32768]{};
+                const DWORD n = ExpandEnvironmentStringsW(raw.c_str(), expanded, static_cast<DWORD>(std::size(expanded)));
+                if (n > 0 && n < std::size(expanded)) {
+                    raw.assign(expanded);
+                }
+            }
+            const DWORD attrs = GetFileAttributesW(raw.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                return raw;
+            }
+            return {};
+        };
+
+        auto queryRegAppPath = [&](HKEY rootKey, const std::wstring& subName) -> std::wstring {
+            const std::wstring subKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + subName;
+            HKEY hKey = nullptr;
+            if (RegOpenKeyExW(rootKey, subKey.c_str(), 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+                return {};
+            }
+            wchar_t valBuf[4096]{};
+            DWORD valBytes = sizeof(valBuf);
+            DWORD type = 0;
+            std::wstring found;
+            if (RegQueryValueExW(hKey, nullptr, nullptr, &type, reinterpret_cast<LPBYTE>(valBuf), &valBytes) == ERROR_SUCCESS &&
+                (type == REG_SZ || type == REG_EXPAND_SZ) && valBytes >= sizeof(wchar_t)) {
+                found = cleanAndVerifyPath(std::wstring(valBuf, valBytes / sizeof(wchar_t)));
+            }
+            RegCloseKey(hKey);
+            return found;
+        };
+
+        for (const std::wstring& candidate : {fileName, withExe}) {
+            if (auto p = queryRegAppPath(HKEY_CURRENT_USER, candidate); !p.empty()) return p;
+            if (auto p = queryRegAppPath(HKEY_LOCAL_MACHINE, candidate); !p.empty()) return p;
+        }
+
+        // 系统 PATH 兜底（覆盖 notepad.exe / explorer.exe / cmd.exe / powershell.exe 等内置程序）
+        wchar_t foundBuf[4096]{};
+        const DWORD len = SearchPathW(nullptr, withExe.c_str(), nullptr,
+                                      static_cast<DWORD>(std::size(foundBuf)), foundBuf, nullptr);
+        if (len > 0 && len < std::size(foundBuf)) {
+            return cleanAndVerifyPath(std::wstring(foundBuf, len));
+        }
+        return {};
+    };
+
+    // ── 打开的窗口与进程枚举（严格过滤 Tools3000 自身套件进程并自动穿透 UWP 壳，附带 exePath 与原生图标）──
+    registerHostHandler("window.getOpenWindows", [extractWindowIconDataUrl](const json&) -> json {
         struct WindowItem {
+            HWND hwnd = nullptr;
             std::string title;
             std::string processName;
             std::string windowClass;
             DWORD pid = 0;
+            std::wstring exePathW;
         };
 
         std::vector<WindowItem> windows;
@@ -4870,35 +5206,72 @@ void MessageBridge::registerBuiltinHandlers() {
                 }
             }
 
-            list->push_back({ u8Title, u8Proc, u8Class, pid });
+            std::wstring exePathW = WinUtils::processPathFromPid(pid);
+            if (exePathW.empty()) {
+                exePathW = WinUtils::getProcessPathFromWindow(hwnd);
+            }
+            list->push_back({ hwnd, u8Title, u8Proc, u8Class, pid, std::move(exePathW) });
             return TRUE;
         }, reinterpret_cast<LPARAM>(&windows));
 
         json arr = json::array();
         for (const auto& w : windows) {
+            const std::string iconDataUrl = extractWindowIconDataUrl(w.hwnd, w.exePathW);
             arr.push_back({
                 {"title", w.title},
                 {"processName", w.processName},
                 {"windowClass", w.windowClass},
-                {"pid", w.pid}
+                {"pid", w.pid},
+                {"exePath", WinUtils::wstringToUtf8(w.exePathW)},
+                {"iconDataUrl", iconDataUrl}
             });
         }
         return {{"windows", std::move(arr)}};
     });
 
-    registerHostHandler("window.startScreenPick", [](const json& params) -> json {
+    registerHostHandler("window.startScreenPick", [extractWindowIconDataUrl, resolveExePathFromAppPaths](const json& params) -> json {
         uint32_t timeoutMs = 60000;
         if (params.is_object() && params.contains("timeoutMs") && params["timeoutMs"].is_number_unsigned()) {
             timeoutMs = params["timeoutMs"].get<uint32_t>();
         }
         const bool ok = ScreenWindowPicker::instance().start(
-            [](const ScreenWindowPickResult& res) {
+            [extractWindowIconDataUrl, resolveExePathFromAppPaths](const ScreenWindowPickResult& res) {
+                std::wstring exePathW = (res.pid != 0) ? WinUtils::processPathFromPid(res.pid) : L"";
+                if (exePathW.empty() && !res.processName.empty()) {
+                    exePathW = resolveExePathFromAppPaths(WinUtils::utf8ToWstring(res.processName));
+                }
+                HWND matchedHwnd = nullptr;
+                if (res.pid != 0) {
+                    struct FindCtx {
+                        DWORD targetPid = 0;
+                        std::wstring targetTitle;
+                        HWND best = nullptr;
+                        HWND fallback = nullptr;
+                    } ctx{res.pid, WinUtils::utf8ToWstring(res.title), nullptr, nullptr};
+                    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+                        auto* c = reinterpret_cast<FindCtx*>(lp);
+                        if (!IsWindowVisible(hwnd)) return TRUE;
+                        DWORD wPid = 0;
+                        GetWindowThreadProcessId(hwnd, &wPid);
+                        if (wPid != c->targetPid) return TRUE;
+                        if (!c->fallback) c->fallback = hwnd;
+                        if (!c->targetTitle.empty() && WinUtils::getWindowTitle(hwnd) == c->targetTitle) {
+                            c->best = hwnd;
+                            return FALSE;
+                        }
+                        return TRUE;
+                    }, reinterpret_cast<LPARAM>(&ctx));
+                    matchedHwnd = ctx.best ? ctx.best : ctx.fallback;
+                }
+                const std::string iconDataUrl = extractWindowIconDataUrl(matchedHwnd, exePathW);
                 MessageBridge::instance().pushEvent("window:screenPicked", {
                     {"success", true},
                     {"title", res.title},
                     {"processName", res.processName},
                     {"windowClass", res.windowClass},
-                    {"pid", res.pid}
+                    {"pid", res.pid},
+                    {"exePath", WinUtils::wstringToUtf8(exePathW)},
+                    {"iconDataUrl", iconDataUrl}
                 });
             },
             [](const std::string& reason) {
@@ -4917,6 +5290,120 @@ void MessageBridge::registerBuiltinHandlers() {
         }
         const bool cancelled = ScreenWindowPicker::instance().cancel(reason);
         return {{"success", true}, {"cancelled", cancelled}};
+    });
+
+    // ── 通用轻量异步批量进程图标解析 (O(N) 单次进程快照 + App Paths 注册表兜底 + 有界 LRU 缓存) ──
+    registerHostHandler("system.getProcessIcons", [resolveExePathFromAppPaths](const json& params) -> json {
+        json iconsObj = json::object();
+        json pathsObj = json::object();
+        if (!params.is_object() || !params.contains("processNames") || !params["processNames"].is_array()) {
+            return {{"success", true}, {"icons", std::move(iconsObj)}, {"paths", std::move(pathsObj)}};
+        }
+
+        constexpr size_t kMaxBatchCount = 64u;
+        struct QueryItem {
+            std::string rawName;
+            std::wstring lowerName;
+            std::wstring lowerWithExe;
+            std::wstring resolvedPath;
+            std::string iconDataUrl;
+        };
+
+        std::vector<QueryItem> items;
+        std::unordered_set<std::wstring> needSnapshotLookup;
+        items.reserve((std::min)(params["processNames"].size(), kMaxBatchCount));
+
+        for (const auto& el : params["processNames"]) {
+            if (items.size() >= kMaxBatchCount) break;
+            if (!el.is_string()) continue;
+            std::string raw = el.get<std::string>();
+            size_t b = 0;
+            while (b < raw.size() && std::isspace(static_cast<unsigned char>(raw[b]))) ++b;
+            size_t e = raw.size();
+            while (e > b && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+            raw = raw.substr(b, e - b);
+            if (raw.empty()) continue;
+
+            std::wstring wName = WinUtils::utf8ToWstring(raw);
+            if (const size_t slash = wName.find_last_of(L"\\/"); slash != std::wstring::npos) {
+                wName = wName.substr(slash + 1u);
+            }
+            std::wstring lower = WinUtils::toLower(wName);
+            std::wstring lowerExe = lower;
+            if (lowerExe.size() < 4u || lowerExe.rfind(L".exe") != lowerExe.size() - 4u) {
+                lowerExe += L".exe";
+            }
+
+            QueryItem q{raw, lower, lowerExe, {}, {}};
+            std::string cachedIcon;
+            if (s_processIconCache.get(lowerExe, cachedIcon)) {
+                q.iconDataUrl = std::move(cachedIcon);
+                std::string cachedPathUtf8;
+                if (s_processPathCache.get(lowerExe, cachedPathUtf8)) {
+                    q.resolvedPath = WinUtils::utf8ToWstring(cachedPathUtf8);
+                }
+            } else {
+                needSnapshotLookup.insert(lower);
+                needSnapshotLookup.insert(lowerExe);
+            }
+            items.push_back(std::move(q));
+        }
+
+        // 1. O(N) 单次进程快照扫描，仅为目标进程解析 exe 完整路径
+        std::unordered_map<std::wstring, std::wstring> snapshotPaths;
+        if (!needSnapshotLookup.empty()) {
+            HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (hSnap != INVALID_HANDLE_VALUE) {
+                PROCESSENTRY32W pe{};
+                pe.dwSize = sizeof(pe);
+                if (Process32FirstW(hSnap, &pe)) {
+                    do {
+                        const std::wstring exeLower = WinUtils::toLower(std::wstring(pe.szExeFile));
+                        if (needSnapshotLookup.count(exeLower) > 0 &&
+                            snapshotPaths.find(exeLower) == snapshotPaths.end()) {
+                            std::wstring fullPath = WinUtils::processPathFromPid(pe.th32ProcessID);
+                            if (!fullPath.empty()) {
+                                snapshotPaths.emplace(exeLower, std::move(fullPath));
+                            }
+                        }
+                    } while (Process32NextW(hSnap, &pe));
+                }
+                CloseHandle(hSnap);
+            }
+        }
+
+        // 2. 合并快照结果 + App Paths / PATH 兜底，经 WinUtils 图标管线提取并写入有界缓存
+        for (auto& q : items) {
+            if (q.iconDataUrl.empty()) {
+                if (auto it = snapshotPaths.find(q.lowerWithExe); it != snapshotPaths.end()) {
+                    q.resolvedPath = it->second;
+                } else if (auto it2 = snapshotPaths.find(q.lowerName); it2 != snapshotPaths.end()) {
+                    q.resolvedPath = it2->second;
+                }
+                if (q.resolvedPath.empty()) {
+                    q.resolvedPath = resolveExePathFromAppPaths(q.lowerName);
+                }
+                if (!q.resolvedPath.empty()) {
+                    q.iconDataUrl = WinUtils::getFileTypeIconBase64(L".exe", false, q.resolvedPath);
+                    if (!q.iconDataUrl.empty()) {
+                        s_processIconCache.put(q.lowerWithExe, q.iconDataUrl);
+                        s_processPathCache.put(q.lowerWithExe, WinUtils::wstringToUtf8(q.resolvedPath));
+                    }
+                }
+            }
+            if (!q.iconDataUrl.empty()) {
+                iconsObj[q.rawName] = q.iconDataUrl;
+            }
+            if (!q.resolvedPath.empty()) {
+                pathsObj[q.rawName] = WinUtils::wstringToUtf8(q.resolvedPath);
+            }
+        }
+
+        return {
+            {"success", true},
+            {"icons", std::move(iconsObj)},
+            {"paths", std::move(pathsObj)}
+        };
     });
 
     registerHostHandler("picasaViewer.getStatus", [](const json&) -> json {

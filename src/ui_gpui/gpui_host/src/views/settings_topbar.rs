@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgb, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
@@ -31,56 +31,25 @@ use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
 use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{
-    detect_system_dark_mode, hex_alpha, normalize_accent_id, sync_theme_font_for_current_locale,
-    GpuiPalette, SurfaceMaterial, ACCENT_PRESETS, MATERIAL_PRESETS,
+    detect_system_dark_mode, find_material_spec, hex_alpha, normalize_accent_id,
+    sync_theme_font_for_current_locale, GpuiPalette, SurfaceMaterial, ACCENT_PRESETS,
+    MATERIAL_PRESETS,
 };
 use crate::ui_primitives::{
-    floating_shadows, pill_shadows, segmented_item, segmented_track, titlebar_clickable,
-    tools3000_brand_logo, BTN_H_COMPACT, R_CARD, R_CONTROL, TITLEBAR_H,
+    floating_shadows, material_preview_swatch_sized, pill_shadows, segmented_item, segmented_track,
+    titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT, R_CARD, R_CONTROL, TITLEBAR_H,
 };
 
 use super::SettingsAppView;
 
-/// 返回当前语种下的表面材质名称（全 16 语种词典 + 地道英文回退）
+/// 返回当前语种下的表面材质名称（全 16 语种词典 + 单一事实源 `MATERIAL_PRESETS`）
 pub(super) fn localized_material_label(mat: SurfaceMaterial) -> SharedString {
-    match mat {
-        SurfaceMaterial::Mica => i18n::t_or("", "云母轻透", "Mica"),
-        SurfaceMaterial::MicaAlt => i18n::t_or("", "深层云母", "Mica Alt"),
-        SurfaceMaterial::Acrylic => i18n::t_or("", "磨砂亚克力", "Acrylic"),
-        SurfaceMaterial::Solid => i18n::t_or("", "纯净瓷纸", "Solid Ceramic"),
-        SurfaceMaterial::Warm => i18n::t_or("", "护眼暖纸", "Warm Paper"),
-    }
+    find_material_spec(mat).localized_label()
 }
 
-/// 返回当前语种下的表面材质说明
+/// 返回当前语种下的表面材质说明（单一事实源 `MATERIAL_PRESETS`）
 pub(super) fn localized_material_desc(mat: SurfaceMaterial) -> String {
-    match mat {
-        SurfaceMaterial::Mica => i18n::t_or_str(
-            "",
-            "Win11 原生柔和吸取壁纸色相，静谧高级",
-            "Native Windows 11 backdrop gently tinted by your desktop wallpaper",
-        ),
-        SurfaceMaterial::MicaAlt => i18n::t_or_str(
-            "",
-            "更丰富的壁纸氛围层次，多窗沉浸感拉满",
-            "Deeper wallpaper-tinted tabbed surface with richer ambient depth",
-        ),
-        SurfaceMaterial::Acrylic => i18n::t_or_str(
-            "",
-            "实时透出背后窗口光影的霜面玻璃质感",
-            "Frosted translucent glass revealing soft light from windows behind",
-        ),
-        SurfaceMaterial::Solid => i18n::t_or_str(
-            "",
-            "矿石白瓷与曜石炭黑实底，零干扰最高对比",
-            "Opaque mineral ceramic & obsidian surface for maximum contrast",
-        ),
-        SurfaceMaterial::Warm => i18n::t_or_str(
-            "",
-            "米杏宣纸与暖炭咖啡人因色调，久看不累眼",
-            "Warm editorial ivory & espresso paper tones for long reading comfort",
-        ),
-    }
+    find_material_spec(mat).localized_desc()
 }
 
 /// 返回当前语种下的主题强调色名称
@@ -270,158 +239,6 @@ fn solid_popover_tokens(pal: GpuiPalette) -> SolidPopoverTokens {
         border: pal.overlay_border,
         divider: pal.divider,
         badge_bg: pal.control_track,
-    }
-}
-
-/// 迷你材质微缩预览条（供顶栏「外观与材质」三合一浮卡直接预览 5 档光学材质）
-fn render_mini_material_swatch(mat: SurfaceMaterial, pal: GpuiPalette) -> gpui_kit::Div {
-    let h = px(18.0);
-    let r = px(4.5);
-    match mat {
-        SurfaceMaterial::Mica => h_flex()
-            .h(h)
-            .w_full()
-            .rounded(r)
-            .overflow_hidden()
-            .bg(if pal.dark { rgb(0x191F30) } else { rgb(0xE4ECF9) })
-            .border_1()
-            .border_color(pal.border_hairline)
-            .p(px(2.5))
-            .gap(px(2.5))
-            .child(
-                div()
-                    .w(px(12.0))
-                    .h_full()
-                    .rounded(px(2.0))
-                    .bg(if pal.dark { hex_alpha(0x7FA7FF, 0x2A) } else { hex_alpha(0xFFFFFF, 0xA8) }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .rounded(px(2.0))
-                    .bg(if pal.dark { rgb(0x1E222D) } else { rgb(0xFFFFFF) }),
-            ),
-        SurfaceMaterial::MicaAlt => h_flex()
-            .h(h)
-            .w_full()
-            .rounded(r)
-            .overflow_hidden()
-            .bg(if pal.dark { rgb(0x211A36) } else { rgb(0xDFD9FA) })
-            .border_1()
-            .border_color(pal.border_hairline)
-            .p(px(2.5))
-            .gap(px(2.5))
-            .child(
-                div()
-                    .w(px(12.0))
-                    .h_full()
-                    .rounded(px(2.0))
-                    .bg(if pal.dark { hex_alpha(0xB497FF, 0x36) } else { hex_alpha(0xFFFFFF, 0x8C) }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .rounded(px(2.0))
-                    .bg(if pal.dark { hex_alpha(0x202330, 0xEC) } else { hex_alpha(0xFFFFFF, 0xEC) }),
-            ),
-        SurfaceMaterial::Acrylic => h_flex()
-            .h(h)
-            .w_full()
-            .rounded(r)
-            .overflow_hidden()
-            .relative()
-            .bg(if pal.dark { rgb(0x182534) } else { rgb(0xDFF1FC) })
-            .border_1()
-            .border_color(pal.border_hairline)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(5.0))
-                    .top(px(-2.0))
-                    .size(px(16.0))
-                    .rounded(px(99.0))
-                    .bg(if pal.dark { hex_alpha(0x38BDF8, 0x50) } else { hex_alpha(0x60A5FA, 0x52) }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right(px(6.0))
-                    .bottom(px(-3.0))
-                    .size(px(15.0))
-                    .rounded(px(99.0))
-                    .bg(if pal.dark { hex_alpha(0xA855F7, 0x46) } else { hex_alpha(0xF472B6, 0x42) }),
-            )
-            .child(
-                h_flex()
-                    .relative()
-                    .size_full()
-                    .p(px(2.5))
-                    .gap(px(2.5))
-                    .child(
-                        div()
-                            .w(px(12.0))
-                            .h_full()
-                            .rounded(px(2.0))
-                            .bg(if pal.dark { hex_alpha(0x12151E, 0x90) } else { hex_alpha(0xFFFFFF, 0x96) }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .rounded(px(2.0))
-                            .bg(if pal.dark { hex_alpha(0x1E222D, 0xC4) } else { hex_alpha(0xFFFFFF, 0xD0) }),
-                    ),
-            ),
-        SurfaceMaterial::Solid => h_flex()
-            .h(h)
-            .w_full()
-            .rounded(r)
-            .overflow_hidden()
-            .bg(if pal.dark { rgb(0x0E1014) } else { rgb(0xEEF0F4) })
-            .border_1()
-            .border_color(pal.border_hairline)
-            .p(px(2.5))
-            .gap(px(2.5))
-            .child(
-                div()
-                    .w(px(12.0))
-                    .h_full()
-                    .rounded(px(2.0))
-                    .bg(if pal.dark { rgb(0x1B1E26) } else { rgb(0xFFFFFF) }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .rounded(px(2.0))
-                    .bg(if pal.dark { rgb(0x1B1E26) } else { rgb(0xFFFFFF) }),
-            ),
-        SurfaceMaterial::Warm => h_flex()
-            .h(h)
-            .w_full()
-            .rounded(r)
-            .overflow_hidden()
-            .bg(if pal.dark { rgb(0x161310) } else { rgb(0xEFECE4) })
-            .border_1()
-            .border_color(pal.border_hairline)
-            .p(px(2.5))
-            .gap(px(2.5))
-            .child(
-                div()
-                    .w(px(12.0))
-                    .h_full()
-                    .rounded(px(2.0))
-                    .bg(if pal.dark { rgb(0x25211C) } else { rgb(0xFFFDF9) }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .rounded(px(2.0))
-                    .bg(if pal.dark { rgb(0x25211C) } else { rgb(0xFFFDF9) }),
-            ),
     }
 }
 
@@ -1447,7 +1264,7 @@ impl SettingsAppView {
                         );
                     }
                 }))
-                .child(render_mini_material_swatch(spec.material, pal))
+                .child(material_preview_swatch_sized(spec, pal.dark, 18.0, 4.5, pal))
                 .child(
                     h_dir()
                         .w_full()
@@ -1471,7 +1288,7 @@ impl SettingsAppView {
                                 } else {
                                     pal.text_primary
                                 })
-                                .child(localized_material_label(spec.material)),
+                                .child(spec.localized_label()),
                         )
                         .when(active, |el| {
                             el.child(lucide_svg("check", 11.5).text_color(pal.accent_text))
@@ -1479,17 +1296,24 @@ impl SettingsAppView {
                 )
         };
 
-        let mat_row_top = h_dir()
-            .w_full()
-            .gap(px(6.0))
-            .child(render_mat_tile(&MATERIAL_PRESETS[0], cx))
-            .child(render_mat_tile(&MATERIAL_PRESETS[1], cx))
-            .child(render_mat_tile(&MATERIAL_PRESETS[2], cx));
-        let mat_row_bottom = h_dir()
-            .w_full()
-            .gap(px(6.0))
-            .child(render_mat_tile(&MATERIAL_PRESETS[3], cx))
-            .child(render_mat_tile(&MATERIAL_PRESETS[4], cx));
+        let dwm_materials: Vec<&crate::theme_bridge::MaterialSpec> = MATERIAL_PRESETS
+            .iter()
+            .filter(|s| s.requires_win11_dwm)
+            .collect();
+        let opaque_materials: Vec<&crate::theme_bridge::MaterialSpec> = MATERIAL_PRESETS
+            .iter()
+            .filter(|s| !s.requires_win11_dwm)
+            .collect();
+        let mut mat_rows = v_flex().w_full().gap(px(6.0));
+        for group in [&dwm_materials, &opaque_materials] {
+            for chunk in group.chunks(3) {
+                let mut row = h_dir().w_full().gap(px(6.0));
+                for spec in chunk {
+                    row = row.child(render_mat_tile(spec, cx));
+                }
+                mat_rows = mat_rows.child(row);
+            }
+        }
 
         // 区块 3：2x3 现代宝石强调色网格（1:1 复刻 WebView2 TitleBar.tsx:540-562）
         let mut accent_rows = v_flex().w_full().gap(px(6.0));
@@ -1673,8 +1497,7 @@ impl SettingsAppView {
                                     .child(localized_material_label(self.surface_material)),
                             ),
                     )
-                    .child(mat_row_top)
-                    .child(mat_row_bottom),
+                    .child(mat_rows),
             )
             .child(div().w_full().h(px(1.0)).bg(tok.divider))
             // 区块 3：6 款现代宝石主题强调色

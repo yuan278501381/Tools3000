@@ -1917,6 +1917,23 @@ pub fn count_modified_settings(domains: &HashMap<String, Value>) -> usize {
         .count()
 }
 
+/// 精确统计指定页面（及其当前子页签；若 `sub_tab` 为空则覆盖整页）中偏离默认值的设置项数量。
+/// 纯工具/信息页（无 Schema 项）或未作改动的页面严格返回 0，杜绝跨页数字串联误导。
+pub fn count_modified_settings_for_page(
+    domains: &HashMap<String, Value>,
+    page_id: &str,
+    sub_tab: &str,
+) -> usize {
+    SETTINGS_SCHEMA
+        .iter()
+        .filter(|d| {
+            d.page_id == page_id
+                && (sub_tab.is_empty() || d.tab_id.is_empty() || d.tab_id == sub_tab)
+                && is_modified(domains, d)
+        })
+        .count()
+}
+
 pub struct QueryFilter<'a> {
     pub page_id: &'a str,
     pub sub_tab: &'a str,
@@ -2952,5 +2969,22 @@ mod tests {
         assert_eq!(evaluate_dependency(&domains, custom_prompt), DependencyEval::Met);
         assert_eq!(evaluate_dependency(&domains, sel_bl), DependencyEval::Met);
         assert_eq!(evaluate_dependency(&domains, vlm_model), DependencyEval::Met);
+    }
+
+    #[test]
+    fn count_modified_settings_for_page_isolates_page_and_sub_tab_accurately() {
+        let mut domains = HashMap::new();
+        // 仅修改通用设置中的日志级别，绝不能污染 todo / about / performance 等其他页面
+        domains.insert("general".to_string(), json!({ "logLevel": "debug" }));
+        assert!(count_modified_settings(&domains) >= 1);
+        assert_eq!(count_modified_settings_for_page(&domains, "general", ""), 1);
+        assert_eq!(count_modified_settings_for_page(&domains, "todo", ""), 0);
+        assert_eq!(count_modified_settings_for_page(&domains, "about", ""), 0);
+        assert_eq!(count_modified_settings_for_page(&domains, "performance", ""), 0);
+
+        // 验证多子页签页面（ocr: recognize vs translate）按子页签严格隔离计数
+        domains.insert("translate".to_string(), json!({ "provider": "claude" }));
+        assert_eq!(count_modified_settings_for_page(&domains, "ocr", "recognize"), 0);
+        assert!(count_modified_settings_for_page(&domains, "ocr", "translate") >= 1);
     }
 }

@@ -47,16 +47,21 @@ namespace tools3000::capture::CaptureHudPalette {
     inline constexpr D2D1_COLOR_F kFooterHintBorder    = { 1.000f, 1.000f, 1.000f, 0.16f };
     inline constexpr D2D1_COLOR_F kFooterHintText      = { 0.960f, 0.975f, 1.000f, 0.95f };
 
-    // --- 4. 左下角快捷键指引 (ShortcutHintOverlay) 明亮清晰高对比体系 (PixPin Benchmark) ---
-    inline constexpr D2D1_COLOR_F kShortcutPanelBg     = { 0.043f, 0.051f, 0.071f, 0.88f }; // #0B0D12 高通透纯正深黑底舱
-    inline constexpr D2D1_COLOR_F kShortcutPanelBorder = { 1.000f, 1.000f, 1.000f, 0.14f }; // 极细微晶冷白边界
-    inline constexpr D2D1_COLOR_F kShortcutKeyBg       = { 1.000f, 1.000f, 1.000f, 0.98f }; // #FFFFFF 100% 纯白高亮实心键帽
-    inline constexpr D2D1_COLOR_F kShortcutKeyBorder   = { 1.000f, 1.000f, 1.000f, 1.00f };
-    inline constexpr D2D1_COLOR_F kShortcutKeyText     = { 0.059f, 0.090f, 0.165f, 1.00f }; // #0F172A 纯黑锐利粗体键名
-    inline constexpr D2D1_COLOR_F kShortcutLabelText   = { 1.000f, 1.000f, 1.000f, 0.96f }; // #FFFFFF 明亮清晰说明文字
-    inline constexpr D2D1_COLOR_F kShortcutHeaderText  = { 1.000f, 1.000f, 1.000f, 0.98f };
-    inline constexpr D2D1_COLOR_F kShortcutDotAccent   = { 1.000f, 1.000f, 1.000f, 0.92f };
-    inline constexpr D2D1_COLOR_F kShortcutDivider     = { 1.000f, 1.000f, 1.000f, 0.12f };
+    // --- 4. 左下角快捷键指引 (ShortcutHintOverlay) 高级曜石纯黑玻璃体系 (Obsidian Ink · CleanShot X / Raycast 标杆) ---
+    inline constexpr D2D1_COLOR_F kShortcutPanelBg          = { 11.0f / 255.0f, 13.0f / 255.0f, 17.0f / 255.0f, 0.90f }; // #0B0D11 深邃高级纯黑底板（零发灰）
+    inline constexpr D2D1_COLOR_F kShortcutPanelOuterBorder = { 0.000f, 0.000f, 0.000f, 0.52f };                          // 外层收敛微暗轮廓（浅色桌面锋利收边）
+    inline constexpr D2D1_COLOR_F kShortcutPanelBorder      = { 1.000f, 1.000f, 1.000f, 0.14f };                          // 内层 1px 清脆微白高光描边 (#FFFFFF @ 0.14)
+    inline constexpr D2D1_COLOR_F kShortcutKeyBg            = { 30.0f / 255.0f, 34.0f / 255.0f, 42.0f / 255.0f, 0.96f }; // #1E222A 深炭黑微凸实体键帽
+    inline constexpr D2D1_COLOR_F kShortcutKeyBevel         = { 0.000f, 0.000f, 0.000f, 0.55f };                          // 键帽底部克制物理暗棱
+    inline constexpr D2D1_COLOR_F kShortcutKeyBorder        = { 1.000f, 1.000f, 1.000f, 0.22f };                          // 1px 清脆亮白键帽边 (#FFFFFF @ 0.22)
+    inline constexpr D2D1_COLOR_F kShortcutKeyText          = { 1.000f, 1.000f, 1.000f, 1.00f };                          // #FFFFFF 亮白粗体键字 (WCAG AAA 15.9:1)
+    inline constexpr D2D1_COLOR_F kShortcutLabelText        = { 248.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, 0.96f }; // #F8FAFC @ 0.96 高级纯白说明文字
+    inline constexpr D2D1_COLOR_F kShortcutHeaderText       = { 1.000f, 1.000f, 1.000f, 0.98f };
+    inline constexpr D2D1_COLOR_F kShortcutDotAccent        = { 1.000f, 1.000f, 1.000f, 0.92f };
+    inline constexpr D2D1_COLOR_F kShortcutDivider          = { 1.000f, 1.000f, 1.000f, 0.18f };                          // #FFFFFF @ 0.18 极克制分隔点/竖线
+    inline constexpr D2D1_COLOR_F kShortcutToggleChipBg     = { 1.000f, 1.000f, 1.000f, 0.10f };                          // 右端「? 全部快捷键」微晶暗白玻璃底
+    inline constexpr D2D1_COLOR_F kShortcutToggleChipBorder = { 1.000f, 1.000f, 1.000f, 0.20f };                          // 微晶芯片 1px 细边
+    inline constexpr D2D1_COLOR_F kShortcutToggleChipText   = { 1.000f, 1.000f, 1.000f, 0.96f };                          // 微晶芯片纯白字
 
     // --- 5. 雪瓷白操作台文本与统一无彩色深石板微点缀层级 ---
     inline constexpr D2D1_COLOR_F kPrimaryText         = { 0.059f, 0.090f, 0.165f, 0.98f }; // #0F172A 主文本（宽高数值/主标签）

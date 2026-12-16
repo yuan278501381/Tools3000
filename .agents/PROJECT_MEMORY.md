@@ -6,6 +6,28 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-16] v1.7.0 终局质量与体验收口：橡皮擦空壳崩溃根治、曜石黑极简 HUD、摇杆直录、Issue #261 自定义多模态 OCR、双通道反馈网关、全站原生图标、材质 OCP 与安装向导零卡顿 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. P0 崩溃铁证根治 (`src/capture/MarkupEngine.cpp`)**：
+  - *Move-Then-Early-Return 致命暗坑*：`MarkupEngine::eraseAtPoint` 此前在循环内提前将 `m_elements[i]` 经 `std::move` 移入局部 `rebuilt`，若整轮 `!anyChanged`（如橡皮擦点在空白或非画笔图元上）直接 `return false` 销毁 `rebuilt`，留下满屏 `nullptr` 空壳，紧接着 `getElementAtEx` (`MarkupEngine.cpp:919`) 解引用空指针触发 `0xC0000005`（通过本地 `llvm-symbolizer` + 同名 PDB 副本秒级还原实锤）；已重构为强异常安全两阶段实现（阶段 1 只读扫描收集替换项，阶段 2 事前拍 Undo 快照后原子归并），并加固全文件空指针与空画布防御。
+- **2. 曜石黑极简防遮挡截图 HUD (`CaptureHudPalette.h`, `ShortcutHintOverlay.{h,cpp}`, `CaptureInputKeyboard.cpp`, 14 套原生词典)**：
+  - 脱离旧灰底色板，采用 Obsidian Ink 曜石纯黑底板 (`#0B0D11 @ 0.90`) + 1px 微白高光内边 + 深炭锐利键帽 + 高对比纯白字；默认仅渲染 36px 轻薄单行核心胶囊（4~5 项高频键 + `? 全部快捷键`），面积缩减 80%+；按 `?`（`Shift + /`，不破坏 `/` 历史回放）展开/收起完整速查表；光标进入 24px 缓冲或默认态选区重叠时通过无源 DC `UpdateLayeredWindow` 60fps 阻尼淡隐至 `alpha=42`。
+- **3. 跨虚拟桌面 ToDesk 焦点穿透防护 (`CaptureOverlay.cpp`, `RemoteMasterEngine.{h,cpp}`)**：
+  - Windows 虚拟桌面切换仅对隐藏桌面的窗口做 DWM Cloak（`IsWindowVisible` 仍为 `TRUE`）；`CaptureOverlay` 退出隐藏前（持 Foreground Lock）主动向当前虚拟桌面且 `DWMWA_CLOAKED == 0` 的原前台窗还焦，隐藏后复核兜底；`RemoteMasterEngine::checkWindowIsRemote` 增加 `DWMWA_CLOAKED` + `IVirtualDesktopManager::IsWindowOnCurrentVirtualDesktop` 门禁，切桌面时即刻释放本机热键与输入法，杜绝盲打穿透隐藏远控端。
+- **4. 双键摇杆屏幕直录 & Lua `t3k` 统一提速 (`MouseHook.{h,cpp}`, `GestureEngine.{h,cpp}`, `LuaEngine.{h,cpp}`, `settings_pages_control.rs`)**：
+  - 解除 `inScreenRecord` 期间对 `RButton+LClick` / `LButton+RClick` 摇杆录制的屏蔽并处理正/逆序松手吞吐；新增上升沿检测 `hasNewlyActivatedRockerRule`，保存/启用/导入摇杆规则时自动开启 `enableRockerGestures`（尊重用户后续手动关闭）且前端乐观回显；
+  - Lua 主命名空间统一为 `t3k`（挂载便捷 `t3k.toast`，零开销保留 `tools3000 = t3k` / `easy = t3k` 兼容），`LUA_MASKCOUNT` 步长由 `1000 -> 16384`（实测 1,000 次热调用仅 `0.98 ms`，均耗时 `0.0010 ms/call`）。
+- **5. GitHub Issue `#261` (`@xunnv`) — OCR 可选「自定义 OpenAI 兼容多模态识图模型」(`VlmVisionOcr.h`, `OcrEngine.{h,cpp}`, `PluginEntry.cpp`, `settings_pages_media.rs`)**：
+  - 默认关闭、零侵入本地 OCR；配置收敛于 `/ocr/customVlm*`（DPAPI 加密密钥，支持一键复用 AI 翻译凭据、自由填写任意 Base URL 与模型名）；约定 `0..1000` 归一化行级坐标无缝接入「截图 → 自定义识图 → 翻译 → 原位贴回」全链路，无坐标时优雅降级纯文本，失败按 `customVlmFallbackLocal` 自动回退本地 OCR，并新增 `ocr.testCustomVlm` 端到端实测接口与高定配置卡片。
+- **6. 全站原生软件图标 + 材质彻底 OCP 化 + 方案 B「仅看已修改」(`MessageBridge.cpp`, `theme_bridge.rs`, `ui_primitives.rs`, `settings_view.rs`, `settings_pages_*.rs`, `tray_view.rs`, `schema.rs`)**：
+  - `window.getOpenWindows`、`window:screenPicked` 与新增异步 `system.getProcessIcons` 统一输出真实软件彩色 PNG Data URI（256 项后端 + 128 项前端真 LRU + 负缓存防重 + 冷退场归零），点亮全站拾取窗与全部排除芯片；
+  - `MaterialSpec` + `GpuiPalette` 升维为材质单一事实源（全仓除 `theme_bridge.rs` 外 0 处 `SurfaceMaterial` 硬编码 `match`）；
+  - 按用户拍板落地「仅看已修改」方案 B：`count_modified_settings_for_page` 按当前页/子页签严格隔离计数，无修改或纯信息页彻底隐藏按钮，切页/切子页签自动退出，点亮时彻底隐藏自定义工作台并补齐全部恢复默认后的空态引导。
+- **7. 双通道问题反馈（默认 GitHub 两步/单步向导 + 可选免登录一键直提网关）& 多图画廊 + 方案 A 核验页 (`FeedbackDiagnosticService.{h,cpp}`, `main.cpp`, `settings_modals.rs`, `infra/update-worker/*`)**：
+  - 弹窗新增 5 图画廊（`--worker=multi-image-dialog` 隔离子进程多选 + `cx.intercept_keystrokes` 单点 `Ctrl+V` 贴图 + 多图拖放）、方案 A 专注「脱敏数据核验页」、以及精炼双通道单选卡（默认 GitHub Issue 可沟通配动态 Stepper / 无附件 `github_direct` 单步直达 / 极简第 2 步 `pbt_keycap` 引导；可选免登录一键直提）；
+  - `infra/update-worker`（`api.tools3000.org`）已通过 D1 迁移 `0002_feedback_relay.sql` 与生产部署，新增零 IP 契约 `POST /v1/feedback`（SHA-256 4 零 PoW + 防重放 + 全局 30/h & 150/day 限流 + 512 KiB D1 分片免 R2 存多图 + 90 天过期）与 `GET /v1/feedback/asset/:id`（待注入最小权限 `FEEDBACK_GITHUB_TOKEN` 即可开启真实代建单，未配置或离线时自动优雅降级本地 GitHub 包零丢数据）。
+- **8. Inno Setup 安装向导零卡顿提速 (`packaging/installer/installer.iss`)**：
+  - 用单次 `CreateToolhelp32Snapshot` + `Process32FirstW/NextW`（首字符 `T/t` 剪枝、跳过自身 PID，实测全机 498 进程仅 `31ms`）取代 7~8 次串行 `taskkill.exe`，`PreClearCompletedForDir` 消除 `wpReady`/`PrepareToInstall` 重复清场，`AutoStartTaskExists` 直查 `TaskCache\Tree` 注册表 `0ms` 取代 `schtasks.exe`。
+
 ### [2026-12-16] v1.7.0 四大战役终局落地：搜索拖拽与全仓热键护栏、鼠标手势/触发角、截图/标注/贴图/动图、独立多引擎翻译窗与 OCR 工作台 (`fix/light-acrylic-and-capture-history-policy`)
 - **1. 战役 1 — 搜索 6 类拖拽 `.occlude()` 死锁根治、全仓三级热键安全护栏与 9 处后端断链打通 (`4df00f9`)**：
   - *GPUI 拖拽悬停死锁铁律 (`search_overlays.rs`)*：搜索设置浮层外框曾声明 `.occlude()`，把父容器 `on_mouse_move` / `on_mouse_up` 路由全部拦截在浮层内部导致 6 类优先级拖拽完全失效；改为在列表拖拽热区显式绑定 `on_mouse_move` + `on_mouse_up` + `on_mouse_up_out` + 窗级松手兜底，彻底根治拖拽失灵。

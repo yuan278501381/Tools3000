@@ -56,10 +56,11 @@ use crate::theme_bridge::{
 };
 use crate::typography::TypographyExt as _;
 use crate::ui_primitives::{
-    aluminum_monitor_mockup, calm_dot_badge, compute_monitor_mockup_size, elevated_card,
-    entity_chip_remove_btn, flat_divider, floating_shadows, format_monitor_aspect_badge, kbd_cap,
-    kbd_combo, kbd_combo_compact, micro_tag, notice_banner, pulsing_status_pill,
-    removable_entity_chip, segmented_item, segmented_track, status_pill, t3k_btn_icon,
+    aluminum_monitor_mockup, app_icon_badge, calm_dot_badge, compute_monitor_mockup_size,
+    elevated_card, entity_chip_remove_btn, flat_divider, floating_shadows,
+    format_monitor_aspect_badge, get_cached_process_icon, kbd_cap, kbd_combo, kbd_combo_compact,
+    micro_tag, notice_banner, pulsing_status_pill, removable_entity_chip,
+    removable_entity_chip_custom_icon, segmented_item, segmented_track, status_pill, t3k_btn_icon,
     truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
     R_OVERLAY,
 };
@@ -143,7 +144,7 @@ const DEFAULT_LUA_PERMISSIONS: &[&str] = &[
     "log",
 ];
 
-/// Lua 权限勾选目录（键名 + 中英文标签，严格对齐 LuaEngine.cpp easy.* 模块）
+/// Lua 权限勾选目录（键名 + 中英文标签，严格对齐 LuaEngine.cpp t3k.* 模块，兼容旧版 easy.* / tools3000.*）
 const LUA_PERMISSION_SPECS: &[(&str, &str, &str)] = &[
     ("keyboard", "模拟键盘 (keyboard)", "Keyboard (keyboard)"),
     ("mouse", "模拟鼠标 (mouse)", "Mouse (mouse)"),
@@ -6632,9 +6633,9 @@ impl SettingsAppView {
         let gst_lua_area = self.get_or_create_textarea(
             "gst-edit-lua-area",
             &i18n::t_or_str(
-                "",
-                "-- Lua 本地自动化脚本示例\neasy.ui.toast('Hello from Tools3000!')",
-                "-- Lua local automation script example\neasy.ui.toast('Hello from Tools3000!')",
+                "gesture.lua.placeholder",
+                "-- Lua 本地自动化脚本示例（兼容旧版 easy.* / tools3000.*）\nt3k.toast(\"Hello from Tools3000!\")",
+                "-- Lua local automation script example (compatible with legacy easy.* / tools3000.*)\nt3k.toast(\"Hello from Tools3000!\")",
             ),
             4,
             12,
@@ -6819,6 +6820,7 @@ impl SettingsAppView {
         let scmd_in_tpl = gst_scmd_area.clone();
         let scmd_in_save = gst_scmd_area.clone();
         let name_in_tpl = gst_name_inp.clone();
+        let lua_in_snippet = gst_lua_area.clone();
         let lua_in_save = gst_lua_area.clone();
         let send_text_in_save = gst_send_text_area.clone();
         let cur_atype = self.gesture_edit_action_type;
@@ -6861,9 +6863,33 @@ impl SettingsAppView {
             ("TopEdge+Middle+Click", i18n::tr_zh_str("上边缘中键单击")),
             ("Middle+Click", i18n::tr_zh_str("中键单击")),
         ];
-        let rocker_presets: [(&'static str, String); 2] = [
-            ("RButton+LClick", i18n::t_or_str("", "右键+点左键", "R-Hold + L-Click")),
-            ("LButton+RClick", i18n::t_or_str("", "左键+点右键", "L-Hold + R-Click")),
+        let rocker_presets: [(&'static str, String, String); 2] = [
+            (
+                "RButton+LClick",
+                i18n::t_or_str(
+                    "gesture.rocker.rightTitle",
+                    "向右摇杆 · 右键+点左键",
+                    "Right Rocker · R-Hold + L-Click",
+                ),
+                i18n::t_or_str(
+                    "gesture.rocker.rightStep",
+                    "按住右键不松 → 轻点左键",
+                    "Hold Right button -> Tap Left click",
+                ),
+            ),
+            (
+                "LButton+RClick",
+                i18n::t_or_str(
+                    "gesture.rocker.leftTitle",
+                    "向左摇杆 · 左键+点右键",
+                    "Left Rocker · L-Hold + R-Click",
+                ),
+                i18n::t_or_str(
+                    "gesture.rocker.leftStep",
+                    "按住左键不松（勿拖动）→ 轻点右键",
+                    "Hold Left button (no drag) -> Tap Right click",
+                ),
+            ),
         ];
         let active_builtin_count = Self::active_builtin_command_count();
         let builtin_card_sub = i18n::tr_zh_fmt_str(
@@ -7074,9 +7100,17 @@ impl SettingsAppView {
                                                                 .line_height(px(18.0))
                                                                 .text_color(pal.text_muted)
                                                                 .child(if is_screen_recording {
-                                                                    i18n::tr_zh_str("请在屏幕任意位置按住右键/中键/侧键划出轨迹，或贴近四条屏幕边缘滚动滚轮/单击（按 Esc 取消）")
+                                                                    i18n::t_or_str(
+                                                                        "gesture.rocker.recordingHint",
+                                                                        "请在屏幕任意位置划出轨迹、边缘滚轮/单击，或直接按一遍双键摇杆（按住右键不松 → 轻点左键 / 按住左键不松勿拖动 → 轻点右键；按 Esc 取消）",
+                                                                        "Draw a stroke anywhere, scroll/click on screen edges, or perform a rocker gesture (hold Right -> tap Left, or hold Left without dragging -> tap Right; Esc to cancel)",
+                                                                    )
                                                                 } else {
-                                                                    i18n::tr_zh_str("点击下方按钮后，可在屏幕任意位置或四条边缘直接划出轨迹录入")
+                                                                    i18n::t_or_str(
+                                                                        "gesture.rocker.idleHint",
+                                                                        "点击下方按钮后，可在屏幕任意位置直接划出轨迹、触发边缘手势或按一遍双键摇杆即录即得",
+                                                                        "Click below to record strokes, edge triggers, or rocker gestures directly on screen",
+                                                                    )
                                                                 }),
                                                         ),
                                                 )
@@ -7174,110 +7208,208 @@ impl SettingsAppView {
                                                             })),
                                                         ),
                                                 )
-                                                // 双键摇杆手势一键胶囊快捷区
+                                                // 双键摇杆手势傻瓜化指引卡（一步点选 + 动作要领 + 屏幕直录联动 + 保存自动激活）
                                                 .child(
-                                                    h_dir()
-                                                        .gap(px(6.0))
-                                                        .flex_wrap()
-                                                        .items_center()
+                                                    v_flex()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .mt(px(2.0))
+                                                        .p(px(10.0))
+                                                        .rounded(px(R_CONTROL))
+                                                        .bg(pal.surface_elevated)
+                                                        .border_1()
+                                                        .border_color(if is_rocker_code {
+                                                            pal.accent_border
+                                                        } else {
+                                                            pal.border_hairline
+                                                        })
+                                                        .gap(px(7.0))
+                                                        .child(
+                                                            h_dir()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .flex_wrap()
+                                                                .gap(px(6.0))
+                                                                .child(
+                                                                    h_dir()
+                                                                        .gap(px(6.0))
+                                                                        .items_center()
+                                                                        .child(
+                                                                            lucide_svg("mouse-pointer-click", 13.0)
+                                                                                .flex_shrink_0()
+                                                                                .text_color(pal.accent_text),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                                .text_color(pal.text_primary)
+                                                                                .child(i18n::t_or(
+                                                                                    "gesture.rocker.guideTitle",
+                                                                                    "双键摇杆手势（点选卡片或上方「屏幕直录」按一遍即可录入）",
+                                                                                    "Rocker Gestures (Click a card or press it during on-screen recording)",
+                                                                                )),
+                                                                        ),
+                                                                )
+                                                                .when(is_rocker_code && !rocker_globally_enabled, |r| {
+                                                                    r.child(
+                                                                        std_button(
+                                                                            "gst-ed-enable-rocker",
+                                                                            i18n::t_or_str(
+                                                                                "",
+                                                                                "开启摇杆总开关",
+                                                                                "Enable Rocker Gestures",
+                                                                            ),
+                                                                            BTN_H_COMPACT,
+                                                                        )
+                                                                        .ghost()
+                                                                        .icon(t3k_btn_icon("check"))
+                                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                                            let dom = this
+                                                                                .domains
+                                                                                .entry("gesture".into())
+                                                                                .or_insert_with(|| json!({}));
+                                                                            write_dotted_value(
+                                                                                dom,
+                                                                                "enableRockerGestures",
+                                                                                json!(true),
+                                                                            );
+                                                                            this.invoke_host_action_and_refresh(
+                                                                                "gesture.updateSettings",
+                                                                                json!({ "enableRockerGestures": true }),
+                                                                                i18n::t_or_str(
+                                                                                    "",
+                                                                                    "已开启双键摇杆手势支持",
+                                                                                    "Enabled rocker gestures",
+                                                                                ),
+                                                                                "gesture",
+                                                                                cx,
+                                                                            );
+                                                                        })),
+                                                                    )
+                                                                }),
+                                                        )
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(pal.text_muted)
-                                                                .child(i18n::t_or_str(
-                                                                    "",
-                                                                    "双键摇杆：",
-                                                                    "Rocker:",
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .flex()
+                                                                .when(is_narrow, |d| d.flex_col())
+                                                                .when(!is_narrow, |d| d.flex_row_dir())
+                                                                .gap(px(8.0))
+                                                                .children(rocker_presets.iter().enumerate().map(
+                                                                    |(ri, (rcode, rtitle, rstep))| {
+                                                                        let active = cur_code_preview
+                                                                            .trim()
+                                                                            .eq_ignore_ascii_case(rcode);
+                                                                        let cin = code_in_rocker.clone();
+                                                                        let rc_val = (*rcode).to_string();
+                                                                        v_flex()
+                                                                            .id(SharedString::from(format!(
+                                                                                "gst-rocker-pill-{ri}"
+                                                                            )))
+                                                                            .flex_1()
+                                                                            .min_w_0()
+                                                                            .px(px(10.0))
+                                                                            .py(px(7.0))
+                                                                            .rounded(px(R_CONTROL))
+                                                                            .gap(px(3.0))
+                                                                            .cursor_pointer()
+                                                                            .border_1()
+                                                                            .when(active, |el| {
+                                                                                el.bg(pal.accent_soft)
+                                                                                    .border_color(pal.accent_border)
+                                                                            })
+                                                                            .when(!active, |el| {
+                                                                                el.bg(pal.surface_bg)
+                                                                                    .border_color(pal.border_hairline)
+                                                                                    .hover(move |s| {
+                                                                                        s.bg(pal.wash).border_color(
+                                                                                            pal.border_subtle,
+                                                                                        )
+                                                                                    })
+                                                                            })
+                                                                            .on_click(cx.listener(
+                                                                                move |_, _, window, cx| {
+                                                                                    cin.update(cx, |s, cx| {
+                                                                                        s.set_value(
+                                                                                            rc_val.clone(),
+                                                                                            window,
+                                                                                            cx,
+                                                                                        )
+                                                                                    });
+                                                                                    cx.notify();
+                                                                                },
+                                                                            ))
+                                                                            .child(
+                                                                                h_dir()
+                                                                                    .w_full()
+                                                                                    .min_w_0()
+                                                                                    .items_center()
+                                                                                    .justify_between()
+                                                                                    .gap(px(5.0))
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .flex_1()
+                                                                                            .min_w_0()
+                                                                                            .truncate()
+                                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                                            .text_color(if active {
+                                                                                                pal.accent_text
+                                                                                            } else {
+                                                                                                pal.text_primary
+                                                                                            })
+                                                                                            .child(rtitle.clone()),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .flex_shrink_0()
+                                                                                            .px(px(5.5))
+                                                                                            .py(px(1.0))
+                                                                                            .rounded(px(R_CHIP))
+                                                                                            .bg(pal.control_track)
+                                                                                            .font_family(cached_mono_font_family())
+                                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                                            .text_color(pal.text_muted)
+                                                                                            .child(ltr_isolate(rcode)),
+                                                                                    ),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .w_full()
+                                                                                    .min_w_0()
+                                                                                    .text_start_dir()
+                                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                                    .text_color(if active {
+                                                                                        pal.accent_text
+                                                                                    } else {
+                                                                                        pal.text_secondary
+                                                                                    })
+                                                                                    .child(rstep.clone()),
+                                                                            )
+                                                                    },
                                                                 )),
                                                         )
-                                                        .children(rocker_presets.iter().enumerate().map(|(ri, (rcode, rlbl))| {
-                                                            let active = cur_code_preview.trim().eq_ignore_ascii_case(rcode);
-                                                            let cin = code_in_rocker.clone();
-                                                            let rc_val = (*rcode).to_string();
-                                                            h_dir()
-                                                                .id(SharedString::from(format!("gst-rocker-pill-{ri}")))
-                                                                .px(px(9.0))
-                                                                .h(px(26.0))
-                                                                .rounded(px(99.0))
-                                                                .gap(px(5.0))
-                                                                .items_center()
-                                                                .cursor_pointer()
-                                                                .border_1()
-                                                                .when(active, |el| {
-                                                                    el.bg(pal.accent_soft)
-                                                                        .border_color(pal.accent_border)
-                                                                })
-                                                                .when(!active, |el| {
-                                                                    el.bg(pal.surface_elevated)
-                                                                        .border_color(pal.border_hairline)
-                                                                        .hover(move |s| {
-                                                                            s.bg(pal.wash).border_color(pal.border_subtle)
-                                                                        })
-                                                                })
-                                                                .on_click(cx.listener(move |_, _, window, cx| {
-                                                                    cin.update(cx, |s, cx| {
-                                                                        s.set_value(rc_val.clone(), window, cx)
-                                                                    });
-                                                                    cx.notify();
-                                                                }))
-                                                                .child(
-                                                                    lucide_svg("mouse-pointer-click", 12.0)
-                                                                        .text_color(if active {
-                                                                            pal.accent_text
-                                                                        } else {
-                                                                            pal.text_muted
-                                                                        }),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_size(px(crate::typography::TYPE_CAPTION))
-                                                                        .font_weight(FontWeight::MEDIUM)
-                                                                        .text_color(if active {
-                                                                            pal.accent_text
-                                                                        } else {
-                                                                            pal.text_secondary
-                                                                        })
-                                                                        .child(rlbl.clone()),
-                                                                )
-                                                        }))
-                                                        .when(is_rocker_code && !rocker_globally_enabled, |r| {
-                                                            r.child(
-                                                                std_button(
-                                                                    "gst-ed-enable-rocker",
-                                                                    i18n::t_or_str(
-                                                                        "",
-                                                                        "开启摇杆总开关",
-                                                                        "Enable Rocker Gestures",
-                                                                    ),
-                                                                    BTN_H_COMPACT,
-                                                                )
-                                                                .ghost()
-                                                                .icon(t3k_btn_icon("check"))
-                                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                                    let dom = this
-                                                                        .domains
-                                                                        .entry("gesture".into())
-                                                                        .or_insert_with(|| json!({}));
-                                                                    write_dotted_value(
-                                                                        dom,
-                                                                        "enableRockerGestures",
-                                                                        json!(true),
-                                                                    );
-                                                                    this.invoke_host_action_and_refresh(
-                                                                        "gesture.updateSettings",
-                                                                        json!({ "enableRockerGestures": true }),
-                                                                        i18n::t_or_str(
-                                                                            "",
-                                                                            "已开启双键摇杆手势支持",
-                                                                            "Enabled rocker gestures",
-                                                                        ),
-                                                                        "gesture",
-                                                                        cx,
-                                                                    );
-                                                                })),
-                                                            )
-                                                        }),
+                                                        .child(
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .text_start_dir()
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .line_height(px(17.0))
+                                                                .text_color(pal.text_muted)
+                                                                .child(i18n::t_or(
+                                                                    "gesture.rocker.autoEnableNote",
+                                                                    "保存并启用摇杆手势规则后，系统将自动开启「双键摇杆手势」总开关，开箱即用无需额外配置。",
+                                                                    "Saving an enabled rocker rule automatically turns on the global Rocker Gestures switch for immediate use.",
+                                                                )),
+                                                        ),
                                                 ),
                                         ),
                                 )
@@ -7994,15 +8126,30 @@ impl SettingsAppView {
                                             _ => {
                                                 let perm_cnt_s = cur_lua_perms.len().to_string();
                                                 let perm_total_s = LUA_PERMISSION_SPECS.len().to_string();
-                                                let perm_badge = fmt_bilingual(
-                                                    "已授权 {{count}} / {{total}} 项 easy.* 权限",
-                                                    "{{count}} / {{total}} easy.* permissions enabled",
+                                                let perm_badge = tools3000_settings_model::i18n::format_interpolated(
+                                                    &i18n::t_or_str(
+                                                        "gesture.lua.permsBadge",
+                                                        "已授权 {{count}} / {{total}} 项 t3k.* 权限",
+                                                        "{{count}} / {{total}} t3k.* permissions enabled",
+                                                    ),
                                                     &[("count", perm_cnt_s.as_str()), ("total", perm_total_s.as_str())],
+                                                    is_rtl(),
                                                 );
+                                                const T3K_QUICK_SNIPPETS: &[(&str, &str)] = &[
+                                                    ("toast", "t3k.toast(\"Hello!\")"),
+                                                    ("proc", "local p = t3k.window.getProcess()"),
+                                                    ("clip", "local s = t3k.clipboard.getText()"),
+                                                    ("keys", "t3k.keyboard.sendKeys(\"Ctrl+C\")"),
+                                                    ("open", "t3k.shell.open(\"https://\")"),
+                                                ];
                                                 v_flex()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .gap(px(8.0))
                                                     .child(
                                                         h_dir()
+                                                            .w_full()
+                                                            .min_w_0()
                                                             .items_center()
                                                             .justify_between()
                                                             .flex_wrap()
@@ -8013,9 +8160,9 @@ impl SettingsAppView {
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(pal.text_muted)
                                                                     .child(i18n::t_or_str(
-                                                                        "",
-                                                                        "Lua 本地自动化脚本（调用 easy.* 宿主接口，如 easy.ui.toast(...)）",
-                                                                        "Lua local automation script (calls easy.* host APIs, e.g. easy.ui.toast(...))",
+                                                                        "gesture.lua.editorHint",
+                                                                        "Lua 本地自动化脚本（主命名空间 t3k.*，如 t3k.toast(...)；兼容旧版 easy.* / tools3000.*）",
+                                                                        "Lua local automation script (primary namespace t3k.*, e.g. t3k.toast(...); compatible with legacy easy.* / tools3000.*)",
                                                                     )),
                                                             )
                                                             .child(
@@ -8069,6 +8216,59 @@ impl SettingsAppView {
                                                                     this.ui_values.insert("gst_edit_lua_perms".into(), json!(next));
                                                                     cx.notify();
                                                                 }))
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        h_dir()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .gap(px(5.0))
+                                                            .flex_wrap()
+                                                            .items_center()
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_muted)
+                                                                    .child(i18n::t_or(
+                                                                        "gesture.lua.quickApiLabel",
+                                                                        "常用 t3k.* 接口（点击插入）：",
+                                                                        "Quick t3k.* APIs (click to insert):",
+                                                                    )),
+                                                            )
+                                                            .children(T3K_QUICK_SNIPPETS.iter().map(|&(sid, snippet)| {
+                                                                let area = lua_in_snippet.clone();
+                                                                div()
+                                                                    .id(SharedString::from(format!("gst-lua-snip-{sid}")))
+                                                                    .px(px(7.0))
+                                                                    .py(px(2.5))
+                                                                    .rounded(px(R_CHIP))
+                                                                    .bg(pal.surface_elevated)
+                                                                    .border_1()
+                                                                    .border_color(pal.border_hairline)
+                                                                    .cursor_pointer()
+                                                                    .font_family(cached_mono_font_family())
+                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_secondary)
+                                                                    .hover(move |s| {
+                                                                        s.bg(pal.wash)
+                                                                            .border_color(pal.accent_border)
+                                                                            .text_color(pal.accent_text)
+                                                                    })
+                                                                    .on_click(cx.listener(move |_, _, window, cx| {
+                                                                        let cur = area.read(cx).value().to_string();
+                                                                        let next = if cur.trim().is_empty() {
+                                                                            snippet.to_string()
+                                                                        } else if cur.ends_with('\n') {
+                                                                            format!("{cur}{snippet}")
+                                                                        } else {
+                                                                            format!("{cur}\n{snippet}")
+                                                                        };
+                                                                        area.update(cx, |s, cx| s.set_value(next, window, cx));
+                                                                        cx.notify();
+                                                                    }))
+                                                                    .child(ltr_isolate(snippet))
                                                             })),
                                                     )
                                                     .child(Textarea::new(&gst_lua_area))
@@ -8599,6 +8799,20 @@ impl SettingsAppView {
                                                 } else {
                                                     triggers_for_save.clone()
                                                 };
+                                                let saved_enabled_rocker =
+                                                    keep_enabled && is_rocker_gesture_code(&code);
+                                                if saved_enabled_rocker {
+                                                    // 与后端自动激活完全同步：前端立即乐观回显 enableRockerGestures = true
+                                                    let dom = this
+                                                        .domains
+                                                        .entry("gesture".into())
+                                                        .or_insert_with(|| json!({}));
+                                                    write_dotted_value(
+                                                        dom,
+                                                        "enableRockerGestures",
+                                                        json!(true),
+                                                    );
+                                                }
 
                                                 this.close_gesture_editor(cx);
                                                 this.invoke_host_action_and_refresh(
@@ -8608,7 +8822,15 @@ impl SettingsAppView {
                                                         "mappings": next_mappings,
                                                         "triggerStates": next_triggers,
                                                     }),
-                                                    i18n::tr_zh_str("已保存手势映射规则并自动启用对应触发源"),
+                                                    if saved_enabled_rocker {
+                                                        i18n::t_or_str(
+                                                            "gesture.rocker.savedAutoEnabled",
+                                                            "已保存双键摇杆手势并自动开启摇杆总开关",
+                                                            "Saved rocker gesture and automatically enabled Rocker Gestures",
+                                                        )
+                                                    } else {
+                                                        i18n::tr_zh_str("已保存手势映射规则并自动启用对应触发源")
+                                                    },
                                                     "gesture",
                                                     cx,
                                                 );
@@ -8650,9 +8872,9 @@ impl SettingsAppView {
         let _ = self.get_or_create_textarea(
             "gst-edit-lua-area",
             &i18n::t_or_str(
-                "",
-                "-- Lua 本地自动化脚本示例\neasy.ui.toast('Hello from Tools3000!')",
-                "-- Lua local automation script example\neasy.ui.toast('Hello from Tools3000!')",
+                "gesture.lua.placeholder",
+                "-- Lua 本地自动化脚本示例（兼容旧版 easy.* / tools3000.*）\nt3k.toast(\"Hello from Tools3000!\")",
+                "-- Lua local automation script example (compatible with legacy easy.* / tools3000.*)\nt3k.toast(\"Hello from Tools3000!\")",
             ),
             4,
             12,
@@ -9008,15 +9230,33 @@ impl SettingsAppView {
                                             "dcc3d" => "3D".to_string(),
                                             _ => i18n::tr_zh_str("专业"),
                                         };
-                                        micro_tag(
-                                            if disp.is_empty() {
-                                                format!("[{cat_tag}] {proc_n}")
-                                            } else {
-                                                format!("[{cat_tag}] {disp} ({proc_n})")
-                                            },
-                                            false,
-                                            pal,
-                                        )
+                                        let label_str = if disp.is_empty() {
+                                            format!("[{cat_tag}] {proc_n}")
+                                        } else {
+                                            format!("[{cat_tag}] {disp} ({proc_n})")
+                                        };
+                                        h_dir()
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(R_CHIP))
+                                            .bg(pal.surface_elevated)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .gap(px(5.0))
+                                            .items_center()
+                                            .child(app_icon_badge(
+                                                get_cached_process_icon(proc_n),
+                                                "app-window",
+                                                14.0,
+                                                pal.text_muted,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(label_str),
+                                            )
                                     })),
                             )
                         }),
@@ -9073,9 +9313,9 @@ impl SettingsAppView {
         let _ = self.get_or_create_textarea(
             "gst-edit-lua-area",
             &i18n::t_or_str(
-                "",
-                "-- Lua 本地自动化脚本示例\neasy.ui.toast('Hello from Tools3000!')",
-                "-- Lua local automation script example\neasy.ui.toast('Hello from Tools3000!')",
+                "gesture.lua.placeholder",
+                "-- Lua 本地自动化脚本示例（兼容旧版 easy.* / tools3000.*）\nt3k.toast(\"Hello from Tools3000!\")",
+                "-- Lua local automation script example (compatible with legacy easy.* / tools3000.*)\nt3k.toast(\"Hello from Tools3000!\")",
             ),
             4,
             12,
@@ -9356,14 +9596,13 @@ impl SettingsAppView {
             ("wheel", i18n::tr_zh_str("滚轮")),
         ];
 
-        // ── 构建左侧「作用目标」导航树卡片 ──
-        let nav_item = |id: SharedString,
-                        icon: &'static str,
-                        icon_color: gpui_kit::Hsla,
-                        title: String,
-                        sub: Option<String>,
-                        badge: Option<String>,
-                        active: bool| {
+        // ── 构建左侧「作用目标」导航树卡片（支持自定义真实软件图标原语） ──
+        let nav_item_with_icon = |id: SharedString,
+                                  icon_el: AnyElement,
+                                  title: String,
+                                  sub: Option<String>,
+                                  badge: Option<String>,
+                                  active: bool| {
             h_dir()
                 .id(id)
                 .w_full()
@@ -9391,11 +9630,7 @@ impl SettingsAppView {
                         .min_w_0()
                         .gap(px(8.0))
                         .items_center()
-                        .child(
-                            lucide_svg(icon, 14.0)
-                                .flex_shrink_0()
-                                .text_color(if active { pal.accent_text } else { icon_color }),
-                        )
+                        .child(icon_el)
                         .child(
                             v_flex()
                                 .flex_1()
@@ -9446,6 +9681,19 @@ impl SettingsAppView {
                             .child(b),
                     )
                 })
+        };
+        let nav_item = |id: SharedString,
+                        icon: &'static str,
+                        icon_color: gpui_kit::Hsla,
+                        title: String,
+                        sub: Option<String>,
+                        badge: Option<String>,
+                        active: bool| {
+            let icon_el = lucide_svg(icon, 14.0)
+                .flex_shrink_0()
+                .text_color(if active { pal.accent_text } else { icon_color })
+                .into_any_element();
+            nav_item_with_icon(id, icon_el, title, sub, badge, active)
         };
 
         let proc_in_open_dnd = gst_scope_proc_inp.clone();
@@ -9582,10 +9830,15 @@ impl SettingsAppView {
                         let rules_del = rules_all.clone();
                         let del_idx = *orig_i;
 
-                        nav_item(
-                            SharedString::from(format!("gst-nav-dnd-{orig_i}")),
+                        let dnd_icon_el = app_icon_badge(
+                            get_cached_process_icon(&proc_n),
                             "shield",
-                            pal.danger,
+                            16.0,
+                            if active { pal.accent_text } else { pal.danger },
+                        );
+                        nav_item_with_icon(
+                            SharedString::from(format!("gst-nav-dnd-{orig_i}")),
+                            dnd_icon_el,
                             rname,
                             sub_label,
                             None,
@@ -9774,10 +10027,15 @@ impl SettingsAppView {
                         let rules_del = rules_all.clone();
                         let del_idx = *orig_i;
 
-                        nav_item(
-                            SharedString::from(format!("gst-nav-app-{orig_i}")),
+                        let app_icon_el = app_icon_badge(
+                            get_cached_process_icon(&proc_n),
                             gesture_target_icon(&proc_n),
-                            pal.text_secondary,
+                            16.0,
+                            if active { pal.accent_text } else { pal.text_secondary },
+                        );
+                        nav_item_with_icon(
+                            SharedString::from(format!("gst-nav-app-{orig_i}")),
+                            app_icon_el,
                             rname,
                             sub_label,
                             Some(cnt.to_string()),
@@ -10108,10 +10366,12 @@ impl SettingsAppView {
                                                         cin.update(cx, |s, cx| s.set_value("", window, cx));
                                                         cx.notify();
                                                     }))
-                                                    .child(
-                                                        lucide_svg(gesture_target_icon(proc_n), 13.0)
-                                                            .text_color(if selected { pal.accent_text } else { pal.text_secondary }),
-                                                    )
+                                                    .child(app_icon_badge(
+                                                        get_cached_process_icon(proc_n),
+                                                        gesture_target_icon(proc_n),
+                                                        16.0,
+                                                        if selected { pal.accent_text } else { pal.text_secondary },
+                                                    ))
                                                     .child(
                                                         div()
                                                             .max_w(px(140.0))
@@ -10500,6 +10760,11 @@ impl SettingsAppView {
             // 目标头栏卡片（清晰显示“正在配置谁” + 策略切换或录制新手势入口）
             .child({
                 let rule_opt_for_header = selected_rule_pair.clone();
+                let header_proc_name = rule_opt_for_header
+                    .as_ref()
+                    .and_then(|(_, rv)| rv.get("processName").and_then(Value::as_str))
+                    .unwrap_or("")
+                    .to_string();
                 let rules_for_strat = rules_all.clone();
                 elevated_card(pal)
                     .px(px(16.0))
@@ -10537,15 +10802,20 @@ impl SettingsAppView {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .child(
-                                                lucide_svg(target_icon, 16.0).text_color(
-                                                    if is_disabled_target {
-                                                        pal.danger
-                                                    } else {
-                                                        pal.accent_text
-                                                    },
-                                                ),
-                                            ),
+                                            .child(app_icon_badge(
+                                                if header_proc_name.is_empty() {
+                                                    None
+                                                } else {
+                                                    get_cached_process_icon(&header_proc_name)
+                                                },
+                                                target_icon,
+                                                18.0,
+                                                if is_disabled_target {
+                                                    pal.danger
+                                                } else {
+                                                    pal.accent_text
+                                                },
+                                            )),
                                     )
                                     .child(
                                         v_flex()
@@ -11513,6 +11783,19 @@ impl SettingsAppView {
                                                         } else {
                                                             trigs_sw.clone()
                                                         };
+                                                        let enabled_rocker =
+                                                            *next_en && is_rocker_gesture_code(&code_sw);
+                                                        if enabled_rocker {
+                                                            let dom = this
+                                                                .domains
+                                                                .entry("gesture".into())
+                                                                .or_insert_with(|| json!({}));
+                                                            write_dotted_value(
+                                                                dom,
+                                                                "enableRockerGestures",
+                                                                json!(true),
+                                                            );
+                                                        }
                                                         this.invoke_host_action_and_refresh(
                                                             "gesture.updateProfile",
                                                             json!({
@@ -11520,7 +11803,17 @@ impl SettingsAppView {
                                                                 "mappings": next_maps,
                                                                 "triggerStates": next_trigs,
                                                             }),
-                                                            if *next_en { i18n::tr_zh_str("已启用该手势规则") } else { i18n::tr_zh_str("已停用该手势规则") },
+                                                            if enabled_rocker {
+                                                                i18n::t_or_str(
+                                                                    "gesture.rocker.enabledAutoActivated",
+                                                                    "已启用双键摇杆手势并自动激活摇杆总开关",
+                                                                    "Enabled rocker gesture and automatically activated Rocker Gestures",
+                                                                )
+                                                            } else if *next_en {
+                                                                i18n::tr_zh_str("已启用该手势规则")
+                                                            } else {
+                                                                i18n::tr_zh_str("已停用该手势规则")
+                                                            },
                                                             "gesture",
                                                             cx,
                                                         );
@@ -12951,9 +13244,9 @@ impl SettingsAppView {
         let hc_lua_area = self.get_or_create_textarea(
             "hc-lua-script",
             &i18n::t_or_str(
-                "",
-                "-- 触发角 Lua 脚本示例\neasy.ui.toast('Hot corner triggered!')",
-                "-- Hot corner Lua script example\neasy.ui.toast('Hot corner triggered!')",
+                "hotcorner.lua.placeholder",
+                "-- 触发角 Lua 脚本示例（兼容旧版 easy.* / tools3000.*）\nt3k.toast(\"Hot corner triggered!\")",
+                "-- Hot corner Lua script example (compatible with legacy easy.* / tools3000.*)\nt3k.toast(\"Hot corner triggered!\")",
             ),
             4,
             10,
@@ -13909,6 +14202,13 @@ impl SettingsAppView {
                     })
                     // ── 模式 5：Lua 脚本（存 "lua:<script>"） ──
                     .when(active_mode == "lua", |col| {
+                        let hc_lua_snip = hc_lua_area.clone();
+                        const HC_T3K_SNIPPETS: &[(&str, &str)] = &[
+                            ("toast", "t3k.toast(\"Hot corner triggered!\")"),
+                            ("proc", "local p = t3k.window.getProcess()"),
+                            ("clip", "local s = t3k.clipboard.getText()"),
+                            ("keys", "t3k.keyboard.sendKeys(\"Ctrl+C\")"),
+                        ];
                         col.child(
                             v_flex()
                                 .w_full()
@@ -13920,10 +14220,63 @@ impl SettingsAppView {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
                                         .child(i18n::t_or_str(
-                                            "",
-                                            "编写可信本地 Lua 自动化脚本（直接调用 easy.* 宿主接口）",
-                                            "Write a trusted local Lua automation script (calls easy.* host APIs)",
+                                            "hotcorner.lua.editorHint",
+                                            "编写可信本地 Lua 自动化脚本（主命名空间 t3k.*，如 t3k.toast(...)；兼容旧版 easy.* / tools3000.*）",
+                                            "Write a trusted local Lua automation script (primary namespace t3k.*, e.g. t3k.toast(...); compatible with legacy easy.* / tools3000.*)",
                                         )),
+                                )
+                                .child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap(px(5.0))
+                                        .flex_wrap()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(i18n::t_or(
+                                                    "gesture.lua.quickApiLabel",
+                                                    "常用 t3k.* 接口（点击插入）：",
+                                                    "Quick t3k.* APIs (click to insert):",
+                                                )),
+                                        )
+                                        .children(HC_T3K_SNIPPETS.iter().map(|&(sid, snippet)| {
+                                            let area = hc_lua_snip.clone();
+                                            div()
+                                                .id(SharedString::from(format!("hc-lua-snip-{sid}")))
+                                                .px(px(7.0))
+                                                .py(px(2.5))
+                                                .rounded(px(R_CHIP))
+                                                .bg(pal.surface_elevated)
+                                                .border_1()
+                                                .border_color(pal.border_hairline)
+                                                .cursor_pointer()
+                                                .font_family(cached_mono_font_family())
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .hover(move |s| {
+                                                    s.bg(pal.wash)
+                                                        .border_color(pal.accent_border)
+                                                        .text_color(pal.accent_text)
+                                                })
+                                                .on_click(cx.listener(move |_, _, window, cx| {
+                                                    let cur = area.read(cx).value().to_string();
+                                                    let next = if cur.trim().is_empty() {
+                                                        snippet.to_string()
+                                                    } else if cur.ends_with('\n') {
+                                                        format!("{cur}{snippet}")
+                                                    } else {
+                                                        format!("{cur}\n{snippet}")
+                                                    };
+                                                    area.update(cx, |s, cx| s.set_value(next, window, cx));
+                                                    cx.notify();
+                                                }))
+                                                .child(ltr_isolate(snippet))
+                                        })),
                                 )
                                 .child(
                                     div()
@@ -15579,7 +15932,15 @@ impl SettingsAppView {
                                                     cx,
                                                 );
                                             }));
-                                            removable_entity_chip("shield", app, true, 220.0, pal, rm_btn)
+                                            let icon_el = app_icon_badge(
+                                                get_cached_process_icon(&app),
+                                                "shield",
+                                                16.0,
+                                                pal.text_muted,
+                                            );
+                                            removable_entity_chip_custom_icon(
+                                                icon_el, app, true, 220.0, pal, rm_btn,
+                                            )
                                         })),
                                 )
                             }),
@@ -15982,7 +16343,15 @@ impl SettingsAppView {
                                                 cx,
                                             );
                                         }));
-                                        removable_entity_chip("shield", app, true, 220.0, pal, rm_btn)
+                                        let icon_el = app_icon_badge(
+                                            get_cached_process_icon(&app),
+                                            "shield",
+                                            16.0,
+                                            pal.text_muted,
+                                        );
+                                        removable_entity_chip_custom_icon(
+                                            icon_el, app, true, 220.0, pal, rm_btn,
+                                        )
                                     })),
                             )
                         })
@@ -16013,28 +16382,85 @@ impl SettingsAppView {
                                                     .any(|x| x.eq_ignore_ascii_case(proc_n));
                                                 let p_val = proc_n.clone();
                                                 let list_q = excl_quick.clone();
-                                                selectable_chip(
-                                                    SharedString::from(format!("rm-excl-pick-{wi}")),
-                                                    proc_n.clone(),
-                                                    already,
-                                                    pal,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let mut next = list_q.clone();
-                                                    if !next.iter().any(|x| x.eq_ignore_ascii_case(&p_val)) {
-                                                        next.push(p_val.clone());
-                                                    }
-                                                    this.invoke_host_action_and_refresh(
-                                                        "keyboardRemapper.updateSettings",
-                                                        json!({ "excludedApps": next }),
-                                                        i18n::tr_zh_fmt_str(
-                                                            "已将 {{p_val}} 加入键盘映射排除名单",
-                                                            &[("p_val", &format!("{}", p_val))],
-                                                        ),
-                                                        "keyboard_remapper",
-                                                        cx,
-                                                    );
-                                                }))
+                                                h_dir()
+                                                    .id(SharedString::from(format!("rm-excl-pick-{wi}")))
+                                                    .h(px(BTN_H_COMPACT))
+                                                    .max_w_full()
+                                                    .overflow_hidden()
+                                                    .px(px(9.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .gap(px(5.5))
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .bg(if already {
+                                                        pal.surface_bg
+                                                    } else {
+                                                        pal.control_track
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if already {
+                                                        pal.accent_border
+                                                    } else {
+                                                        pal.border_hairline
+                                                    })
+                                                    .when(!already, |el| {
+                                                        el.hover(move |s| {
+                                                            s.bg(pal.surface_elevated)
+                                                                .border_color(pal.border_subtle)
+                                                                .text_color(pal.text_primary)
+                                                        })
+                                                    })
+                                                    .child(app_icon_badge(
+                                                        get_cached_process_icon(proc_n),
+                                                        "app-window",
+                                                        15.0,
+                                                        if already {
+                                                            pal.accent_text
+                                                        } else {
+                                                            pal.text_muted
+                                                        },
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(if already {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::MEDIUM
+                                                            })
+                                                            .text_color(if already {
+                                                                pal.text_primary
+                                                            } else {
+                                                                pal.text_secondary
+                                                            })
+                                                            .child(ltr_isolate(proc_n)),
+                                                    )
+                                                    .when(already, |el| {
+                                                        el.child(
+                                                            lucide_svg("check", 11.5)
+                                                                .flex_shrink_0()
+                                                                .text_color(pal.accent_text),
+                                                        )
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut next = list_q.clone();
+                                                        if !next.iter().any(|x| x.eq_ignore_ascii_case(&p_val)) {
+                                                            next.push(p_val.clone());
+                                                        }
+                                                        this.request_process_icons_for([p_val.clone()], cx);
+                                                        this.invoke_host_action_and_refresh(
+                                                            "keyboardRemapper.updateSettings",
+                                                            json!({ "excludedApps": next }),
+                                                            i18n::tr_zh_fmt_str(
+                                                                "已将 {{p_val}} 加入键盘映射排除名单",
+                                                                &[("p_val", &format!("{}", p_val))],
+                                                            ),
+                                                            "keyboard_remapper",
+                                                            cx,
+                                                        );
+                                                    }))
                                             })),
                                     ),
                             )
@@ -16456,19 +16882,69 @@ impl SettingsAppView {
                                         } else {
                                             format!("{pname} ({cnt})")
                                         };
-                                        selectable_chip(
-                                            SharedString::from(format!("rm-scope-app-{pi}")),
-                                            lbl,
-                                            scope_idx == pi + 1,
-                                            pal,
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.rm_selected_profile_idx = pi + 1;
-                                            this.rm_new_rule_open = false;
-                                            this.rm_editing_rule_id = None;
-                                            this.ui_strings.remove("rm_editing_idx");
-                                            cx.notify();
-                                        }))
+                                        let is_sel = scope_idx == pi + 1;
+                                        h_dir()
+                                            .id(SharedString::from(format!("rm-scope-app-{pi}")))
+                                            .h(px(BTN_H_COMPACT))
+                                            .max_w_full()
+                                            .overflow_hidden()
+                                            .px(px(9.0))
+                                            .rounded(px(R_CONTROL))
+                                            .gap(px(5.5))
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .bg(if is_sel {
+                                                pal.surface_bg
+                                            } else {
+                                                pal.control_track
+                                            })
+                                            .border_1()
+                                            .border_color(if is_sel {
+                                                pal.accent_border
+                                            } else {
+                                                pal.border_hairline
+                                            })
+                                            .when(!is_sel, |el| {
+                                                el.hover(move |s| {
+                                                    s.bg(pal.surface_elevated)
+                                                        .border_color(pal.border_subtle)
+                                                        .text_color(pal.text_primary)
+                                                })
+                                            })
+                                            .child(app_icon_badge(
+                                                get_cached_process_icon(pproc),
+                                                "app-window",
+                                                15.0,
+                                                if is_sel {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_muted
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(if is_sel {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(if is_sel {
+                                                        pal.text_primary
+                                                    } else {
+                                                        pal.text_secondary
+                                                    })
+                                                    .child(lbl),
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.rm_selected_profile_idx = pi + 1;
+                                                this.rm_new_rule_open = false;
+                                                this.rm_editing_rule_id = None;
+                                                this.ui_strings.remove("rm_editing_idx");
+                                                cx.notify();
+                                            }))
                                     })),
                             )
                             .child(
@@ -16541,7 +17017,12 @@ impl SettingsAppView {
                                     h_dir()
                                         .gap(px(8.0))
                                         .items_center()
-                                        .child(lucide_svg("app-window", 14.0).flex_shrink_0().text_color(pal.accent_text))
+                                        .child(app_icon_badge(
+                                            get_cached_process_icon(&pproc),
+                                            "app-window",
+                                            16.0,
+                                            pal.accent_text,
+                                        ))
                                         .child(div().text_size(px(crate::typography::TYPE_BODY)).font_weight(FontWeight::SEMIBOLD).child(pname))
                                         .child(micro_tag(ltr_isolate(&pproc).to_string(), false, pal)),
                                 )
@@ -18465,18 +18946,16 @@ impl SettingsAppView {
                                                     .gap(px(7.0))
                                                     .items_center()
                                                     .flex_wrap()
-                                                    .child(
-                                                        lucide_svg(
-                                                            if is_fixed { "pin" } else { "app-window" },
-                                                            13.5,
-                                                        )
-                                                        .flex_shrink_0()
-                                                        .text_color(if is_fixed {
+                                                    .child(app_icon_badge(
+                                                        get_cached_process_icon(&proc_name),
+                                                        if is_fixed { "pin" } else { "app-window" },
+                                                        16.0,
+                                                        if is_fixed {
                                                             pal.accent_text
                                                         } else {
                                                             pal.text_muted
-                                                        }),
-                                                    )
+                                                        },
+                                                    ))
                                                     .child(
                                                         truncated_text_with_tooltip(
                                                             SharedString::from(format!("dlg-mem-proc-{i}")),
@@ -18678,7 +19157,15 @@ impl SettingsAppView {
                                             cx,
                                         );
                                     }));
-                                    removable_entity_chip("shield", proc_name, true, 220.0, pal, rm_btn)
+                                    let icon_el = app_icon_badge(
+                                        get_cached_process_icon(&proc_name),
+                                        "shield",
+                                        16.0,
+                                        pal.text_muted,
+                                    );
+                                    removable_entity_chip_custom_icon(
+                                        icon_el, proc_name, true, 220.0, pal, rm_btn,
+                                    )
                                 })),
                         )
                     })
@@ -18801,42 +19288,100 @@ impl SettingsAppView {
                                                     .iter()
                                                     .any(|x| x.eq_ignore_ascii_case(proc_s));
                                                 let bl_now = blist_presets.clone();
-                                                selectable_chip(
-                                                    SharedString::from(format!("dlg-bl-preset-{pi}")),
-                                                    format!(
-                                                        "{} ({})",
-                                                        i18n::tr_zh_str(app.label),
-                                                        ltr_isolate(proc_s)
-                                                    ),
-                                                    already,
-                                                    pal,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let mut next = bl_now.clone();
-                                                    if already {
-                                                        next.retain(|x| !x.eq_ignore_ascii_case(proc_s));
+                                                let lbl_str = format!(
+                                                    "{} ({})",
+                                                    i18n::tr_zh_str(app.label),
+                                                    ltr_isolate(proc_s)
+                                                );
+                                                h_dir()
+                                                    .id(SharedString::from(format!("dlg-bl-preset-{pi}")))
+                                                    .h(px(BTN_H_COMPACT))
+                                                    .max_w_full()
+                                                    .overflow_hidden()
+                                                    .px(px(9.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .gap(px(5.5))
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .bg(if already {
+                                                        pal.surface_bg
                                                     } else {
-                                                        next.push(proc_s.to_string());
-                                                    }
-                                                    this.dialog_blacklist = next.clone();
-                                                    this.invoke_host_action_and_refresh(
-                                                        "dialog.setBlacklist",
-                                                        json!({ "blacklist": next }),
+                                                        pal.control_track
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if already {
+                                                        pal.accent_border
+                                                    } else {
+                                                        pal.border_hairline
+                                                    })
+                                                    .when(!already, |el| {
+                                                        el.hover(move |s| {
+                                                            s.bg(pal.surface_elevated)
+                                                                .border_color(pal.border_subtle)
+                                                                .text_color(pal.text_primary)
+                                                        })
+                                                    })
+                                                    .child(app_icon_badge(
+                                                        get_cached_process_icon(proc_s),
+                                                        "app-window",
+                                                        15.0,
                                                         if already {
-                                                            i18n::tr_zh_fmt_str(
-                                                                "已移出黑名单：{{proc_s}}",
-                                                                &[("proc_s", &format!("{}", proc_s))],
-                                                            )
+                                                            pal.accent_text
                                                         } else {
-                                                            i18n::tr_zh_fmt_str(
-                                                                "已加入黑名单：{{proc_s}}",
-                                                                &[("proc_s", &format!("{}", proc_s))],
-                                                            )
+                                                            pal.text_muted
                                                         },
-                                                        "dialog_enhancer",
-                                                        cx,
-                                                    );
-                                                }))
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(if already {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::MEDIUM
+                                                            })
+                                                            .text_color(if already {
+                                                                pal.text_primary
+                                                            } else {
+                                                                pal.text_secondary
+                                                            })
+                                                            .child(lbl_str),
+                                                    )
+                                                    .when(already, |el| {
+                                                        el.child(
+                                                            lucide_svg("check", 11.5)
+                                                                .flex_shrink_0()
+                                                                .text_color(pal.accent_text),
+                                                        )
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut next = bl_now.clone();
+                                                        if already {
+                                                            next.retain(|x| !x.eq_ignore_ascii_case(proc_s));
+                                                        } else {
+                                                            next.push(proc_s.to_string());
+                                                            this.request_process_icons_for([proc_s.to_string()], cx);
+                                                        }
+                                                        this.dialog_blacklist = next.clone();
+                                                        this.invoke_host_action_and_refresh(
+                                                            "dialog.setBlacklist",
+                                                            json!({ "blacklist": next }),
+                                                            if already {
+                                                                i18n::tr_zh_fmt_str(
+                                                                    "已移出黑名单：{{proc_s}}",
+                                                                    &[("proc_s", &format!("{}", proc_s))],
+                                                                )
+                                                            } else {
+                                                                i18n::tr_zh_fmt_str(
+                                                                    "已加入黑名单：{{proc_s}}",
+                                                                    &[("proc_s", &format!("{}", proc_s))],
+                                                                )
+                                                            },
+                                                            "dialog_enhancer",
+                                                            cx,
+                                                        );
+                                                    }))
                                             },
                                         )),
                                 )
@@ -20742,11 +21287,12 @@ impl SettingsAppView {
                                                         .bg(pal.surface_elevated)
                                                         .border_1()
                                                         .border_color(pal.border_hairline)
-                                                        .child(
-                                                            lucide_svg("monitor", 12.5)
-                                                                .flex_shrink_0()
-                                                                .text_color(pal.text_muted),
-                                                        )
+                                                        .child(app_icon_badge(
+                                                            get_cached_process_icon(&proc_name),
+                                                            "monitor",
+                                                            16.0,
+                                                            pal.text_muted,
+                                                        ))
                                                         .child(truncated_text_with_tooltip(
                                                             SharedString::from(format!("rem-bproc-lbl-{i}")),
                                                             proc_name,
@@ -21009,11 +21555,12 @@ impl SettingsAppView {
                                         .bg(pal.accent_soft)
                                         .border_1()
                                         .border_color(pal.accent_border)
-                                        .child(
-                                            lucide_svg("monitor", 12.5)
-                                                .flex_shrink_0()
-                                                .text_color(pal.accent_text),
-                                        )
+                                        .child(app_icon_badge(
+                                            get_cached_process_icon(&proc_name),
+                                            "monitor",
+                                            16.0,
+                                            pal.accent_text,
+                                        ))
                                         .child(truncated_text_with_tooltip(
                                             SharedString::from(format!("rem-cproc-lbl-{i}")),
                                             proc_name,

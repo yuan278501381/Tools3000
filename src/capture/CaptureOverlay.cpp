@@ -29,6 +29,11 @@
 #include "core/utils/ThemeUtils.h"
 
 #include <opencv2/imgproc.hpp>
+#include <dwmapi.h>
+
+#ifndef DWMWA_CLOAKED
+#define DWMWA_CLOAKED 14
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -439,11 +444,39 @@ void CaptureOverlay::startSelection(
     const auto totalStarted = std::chrono::steady_clock::now();
 
     // 记录截图前的前台窗口及其是否处于窗口化/无边框全屏态：
-    // 若当前前台覆盖整屏（如游戏无边框全屏、播放器/浏览器 F11 全屏），需在创建覆盖层后动态移除 NonRudeHWND，
-    // 防止 Win11 explorer.exe (CRudeAppManager) 在 SetForegroundWindow(m_hwnd) 时退出 Rude Fullscreen 并抬起任务栏。
+    // 1. 严格校验来源前台窗口非本进程、未被 DWM Cloak 隐藏且位于当前虚拟桌面，
+    //    杜绝跨虚拟桌面置顶/高权限远控窗（如 ToDesk）被记录为还焦目标；
+    // 2. 若当前前台覆盖整屏（如游戏无边框全屏、播放器/浏览器 F11 全屏），需在创建覆盖层后动态移除 NonRudeHWND，
+    //    防止 Win11 explorer.exe (CRudeAppManager) 在 SetForegroundWindow(m_hwnd) 时退出 Rude Fullscreen 并抬起任务栏。
     HWND capturedPrevFg = GetForegroundWindow();
     if (m_hwnd && capturedPrevFg == m_hwnd) {
         capturedPrevFg = m_prevForegroundHwnd;
+    }
+    auto isCapturedFgValidOnCurrentDesktop = [](HWND hwnd, HWND selfHwnd) noexcept -> bool {
+        if (!hwnd || !IsWindow(hwnd) || hwnd == selfHwnd ||
+            !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+            return false;
+        }
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid == GetCurrentProcessId()) {
+            return false;
+        }
+        DWORD cloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+            return false;
+        }
+        HWND root = GetAncestor(hwnd, GA_ROOT);
+        if (root && root != hwnd && IsWindow(root)) {
+            DWORD rootCloaked = 0;
+            if (SUCCEEDED(DwmGetWindowAttribute(root, DWMWA_CLOAKED, &rootCloaked, sizeof(rootCloaked))) && rootCloaked != 0) {
+                return false;
+            }
+        }
+        return tools3000::core::WinUtils::isWindowVisibleOnCurrentDesktop(hwnd);
+    };
+    if (!isCapturedFgValidOnCurrentDesktop(capturedPrevFg, m_hwnd)) {
+        capturedPrevFg = nullptr;
     }
 
     // 在覆盖层接管前台与冻屏前采集真实来源前台窗口进程名与标题（自动跳过 Tools3000 自身窗口）
@@ -1518,9 +1551,144 @@ void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {
     }
 }
 
+namespace {
+
+enum class ForegroundRestoreAction : int {
+    KeepCurrent = 0,
+    RestorePrevTarget = 1,
+    FallbackCurrentDesktop = 2,
+};
+
+ForegroundRestoreAction evaluateForegroundRestoreAction(
+    bool hasValidPrevFg,
+    bool prevFgIsSelfProcess,
+    bool prevFgVisibleOnCurrentDesktop,
+    bool prevWasFullscreen,
+    bool curFgIsNull,
+    bool curFgIsSelfOverlay,
+    bool curFgIsSelfOtherWindow,
+    bool curFgVisibleOnCurrentDesktop,
+    bool switchingToSelfDialog) noexcept {
+    // 若正在切入本进程其他弹窗（OCR/贴图/演播室/另存为）或前台已落至本进程其他可见窗口，绝不抢焦
+    if (switchingToSelfDialog || curFgIsSelfOtherWindow) {
+        return ForegroundRestoreAction::KeepCurrent;
+    }
+
+    const bool canRestorePrev =
+        hasValidPrevFg && !prevFgIsSelfProcess && prevFgVisibleOnCurrentDesktop;
+    const bool currentFgUnsafe = curFgIsNull || !curFgVisibleOnCurrentDesktop;
+
+    if (canRestorePrev) {
+        if (prevWasFullscreen || curFgIsSelfOverlay || currentFgUnsafe) {
+            return ForegroundRestoreAction::RestorePrevTarget;
+        }
+        return ForegroundRestoreAction::KeepCurrent;
+    }
+
+    if (currentFgUnsafe && !curFgIsSelfOverlay) {
+        return ForegroundRestoreAction::FallbackCurrentDesktop;
+    }
+    return ForegroundRestoreAction::KeepCurrent;
+}
+
+bool isHwndCloaked(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+        return true;
+    }
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root && root != hwnd && IsWindow(root)) {
+        DWORD rootCloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(root, DWMWA_CLOAKED, &rootCloaked, sizeof(rootCloaked))) && rootCloaked != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isSelfProcessWindow(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    return pid == GetCurrentProcessId();
+}
+
+HWND findCurrentDesktopFallbackForeground(HWND excludeHwnd) noexcept {
+    struct EnumCtx {
+        HWND exclude = nullptr;
+        DWORD selfPid = 0;
+        HWND found = nullptr;
+    } ctx{excludeHwnd, GetCurrentProcessId(), nullptr};
+
+    EnumWindows(
+        [](HWND hwnd, LPARAM lParam) -> BOOL {
+            auto* c = reinterpret_cast<EnumCtx*>(lParam);
+            if (!c || !hwnd || hwnd == c->exclude || !IsWindow(hwnd)) {
+                return TRUE;
+            }
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+                return TRUE;
+            }
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (pid == c->selfPid) {
+                return TRUE;
+            }
+            const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if ((exStyle & WS_EX_TOOLWINDOW) != 0 || (exStyle & WS_EX_NOACTIVATE) != 0) {
+                return TRUE;
+            }
+            if (isHwndCloaked(hwnd) ||
+                !tools3000::core::WinUtils::isWindowVisibleOnCurrentDesktop(hwnd)) {
+                return TRUE;
+            }
+            RECT rc{};
+            if (!GetWindowRect(hwnd, &rc) || (rc.right - rc.left) < 32 || (rc.bottom - rc.top) < 32) {
+                return TRUE;
+            }
+            c->found = hwnd;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+
+    if (ctx.found && IsWindow(ctx.found)) {
+        return ctx.found;
+    }
+    HWND shellWnd = GetShellWindow();
+    if (shellWnd && IsWindow(shellWnd) && !isHwndCloaked(shellWnd)) {
+        return shellWnd;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+extern "C" __declspec(dllexport) int Tools3000CaptureEvalForegroundRestoreDecision(
+    bool hasValidPrevFg,
+    bool prevFgIsSelfProcess,
+    bool prevFgVisibleOnCurrentDesktop,
+    bool prevWasFullscreen,
+    bool curFgIsNull,
+    bool curFgIsSelfOverlay,
+    bool curFgIsSelfOtherWindow,
+    bool curFgVisibleOnCurrentDesktop,
+    bool switchingToSelfDialog) noexcept {
+    return static_cast<int>(evaluateForegroundRestoreAction(
+        hasValidPrevFg,
+        prevFgIsSelfProcess,
+        prevFgVisibleOnCurrentDesktop,
+        prevWasFullscreen,
+        curFgIsNull,
+        curFgIsSelfOverlay,
+        curFgIsSelfOtherWindow,
+        curFgVisibleOnCurrentDesktop,
+        switchingToSelfDialog));
+}
+
 bool CaptureOverlay::isWindowedFullscreenForeground(HWND fgHwnd, HWND selfHwnd) noexcept {
     if (!fgHwnd || !IsWindow(fgHwnd) || fgHwnd == selfHwnd ||
-        !IsWindowVisible(fgHwnd) || IsIconic(fgHwnd)) {
+        !IsWindowVisible(fgHwnd) || IsIconic(fgHwnd) || isHwndCloaked(fgHwnd)) {
         return false;
     }
     if (fgHwnd == GetDesktopWindow() || fgHwnd == GetShellWindow()) {
@@ -1586,11 +1754,43 @@ void CaptureOverlay::syncNonRudeWindowProp() noexcept {
 }
 
 void CaptureOverlay::restoreFullscreenForeground(HWND prevFg, bool wasFullscreen) noexcept {
-    if (!wasFullscreen || !prevFg || !IsWindow(prevFg) ||
-        !IsWindowVisible(prevFg) || IsIconic(prevFg)) {
-        return;
+    HWND curFg = GetForegroundWindow();
+    const bool curFgIsNull = (curFg == nullptr || !IsWindow(curFg));
+    const bool curFgIsSelfOverlay = (!curFgIsNull && m_hwnd != nullptr && curFg == m_hwnd);
+    const bool curFgVisibleOnCurrent =
+        (!curFgIsNull && !isHwndCloaked(curFg) &&
+         tools3000::core::WinUtils::isWindowVisibleOnCurrentDesktop(curFg));
+    const bool curFgIsSelfOther =
+        (!curFgIsNull && !curFgIsSelfOverlay && isSelfProcessWindow(curFg) && curFgVisibleOnCurrent);
+
+    const bool hasValidPrev =
+        (prevFg != nullptr && IsWindow(prevFg) && prevFg != m_hwnd &&
+         IsWindowVisible(prevFg) && !IsIconic(prevFg));
+    const bool prevIsSelf = hasValidPrev && isSelfProcessWindow(prevFg);
+    const bool prevVisibleOnCurrent =
+        hasValidPrev && !isHwndCloaked(prevFg) &&
+        tools3000::core::WinUtils::isWindowVisibleOnCurrentDesktop(prevFg);
+
+    const ForegroundRestoreAction action = evaluateForegroundRestoreAction(
+        hasValidPrev,
+        prevIsSelf,
+        prevVisibleOnCurrent,
+        wasFullscreen,
+        curFgIsNull,
+        curFgIsSelfOverlay,
+        curFgIsSelfOther,
+        curFgVisibleOnCurrent,
+        /*switchingToSelfDialog=*/false);
+
+    if (action == ForegroundRestoreAction::RestorePrevTarget) {
+        if (curFg != prevFg) {
+            SetForegroundWindow(prevFg);
+        }
+    } else if (action == ForegroundRestoreAction::FallbackCurrentDesktop) {
+        if (HWND fallbackHwnd = findCurrentDesktopFallbackForeground(m_hwnd)) {
+            SetForegroundWindow(fallbackHwnd);
+        }
     }
-    SetForegroundWindow(prevFg);
 }
 
 void CaptureOverlay::realCancel() {
@@ -1626,11 +1826,18 @@ void CaptureOverlay::realCancel() {
     ReleaseCapture();
     SetCursor(LoadCursor(nullptr, IDC_ARROW));
 
+    const bool shouldRestoreForeground = (!editPinnedCb && !editPinnedMarkupCb && !editLongCb);
+    if (shouldRestoreForeground) {
+        // 阶段 1（隐藏前持锁直交）：覆盖层仍处前台时主动将 Foreground Lock 移交给当前虚拟桌面原窗口，
+        // 从根源阻止 ShowWindow(SW_HIDE) 触发全局 Z-Order 搜索而落到另一虚拟桌面的置顶/高权限远控窗。
+        restoreFullscreenForeground(prevFg, prevWasFullscreen);
+    }
     if (m_hwnd) {
         tools3000::core::accessibility::hideOverlay(m_hwnd);
         ShowWindow(m_hwnd, SW_HIDE);
     }
-    if (!editPinnedCb && !editPinnedMarkupCb && !editLongCb) {
+    if (shouldRestoreForeground) {
+        // 阶段 2（隐藏后防穿透复核）：若隐藏后前台悬空或飘移至跨桌面 Cloaked 窗口，立即拉回当前桌面。
         restoreFullscreenForeground(prevFg, prevWasFullscreen);
     }
     cleanupAfterDelivery();
@@ -1790,17 +1997,20 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
     HWND prevFg = std::exchange(m_prevForegroundHwnd, nullptr);
     const bool prevWasFullscreen = std::exchange(m_prevForegroundWasFullscreen, false);
 
+    const bool shouldRestoreForeground =
+        !editPinnedCb && !editPinnedMarkupCb && !editLongCb &&
+        completion.action != CaptureCompletionAction::SaveAs &&
+        completion.action != CaptureCompletionAction::Pin;
+    if (shouldRestoreForeground) {
+        restoreFullscreenForeground(prevFg, prevWasFullscreen);
+    }
+
     if (m_hwnd) {
         tools3000::core::accessibility::hideOverlay(m_hwnd);
         ShowWindow(m_hwnd, SW_HIDE);
     }
 
-    const bool shouldRestoreFullscreenFg =
-        prevWasFullscreen &&
-        !editPinnedCb && !editPinnedMarkupCb && !editLongCb &&
-        completion.action != CaptureCompletionAction::SaveAs &&
-        completion.action != CaptureCompletionAction::Pin;
-    if (shouldRestoreFullscreenFg) {
+    if (shouldRestoreForeground) {
         restoreFullscreenForeground(prevFg, prevWasFullscreen);
     }
 

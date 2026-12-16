@@ -9,9 +9,9 @@
 -- ─────────────────────────────────────────────────────────────────────────────
 
 -- 1. 安全划词复制（自动等待剪贴板序列号更新并无损恢复原剪贴板内容）
-local text = easy.clipboard.captureSelected()
+local text = t3k.clipboard.captureSelected()
 if not text or text == "" then
-    easy.log.warn("search_selected: 未检测到选中文本")
+    t3k.log.warn("search_selected: 未检测到选中文本")
     return
 end
 
@@ -19,8 +19,8 @@ end
 text = text:gsub("^%s+", ""):gsub("%s+$", "")
 
 if text:match("^https?://") then
-    easy.shell.open(text)
+    t3k.shell.open(text)
 else
-    local query = easy.url.encode(text)
-    easy.shell.open("https://www.google.com/search?q=" .. query)
+    local query = t3k.url.encode(text)
+    t3k.shell.open("https://www.google.com/search?q=" .. query)
 end
