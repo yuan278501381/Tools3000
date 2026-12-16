@@ -95,7 +95,8 @@ enum class ArrowStyle {
     Tech = 2,             // 圆润科技/流线机翼型箭头 (Modern Swept Aerodynamic Wing)
     DoubleEnded = 3,      // 双向对称箭头 (Double-ended Arrow)
     SweepFade = 4,        // 弧形渐隐扫掠箭头 (Quadratic Bezier Sweep-Fade Arrow，宽尾渐窄渐隐 + 单柄弧度)
-    CubicRibbon = 5       // S 形双柄丝带燕尾箭头 (Cubic Bezier Ribbon Swallowtail Arrow，双绿柄防自交丝带)
+    CubicRibbon = 5,      // S 形双柄丝带燕尾箭头 (Cubic Bezier Ribbon Swallowtail Arrow，双绿柄防自交丝带)
+    HollowTapered = 6     // PixPin 同款空心渐变锥形尖尾箭头 (6 顶点尖尾渐宽倒钩闭合描边，内部 100% 镂空透明)
 };
 
 /// 局部放大镜引出线样式（对标 Nature / CVPR / ISO 工程图谱四大经典范式）

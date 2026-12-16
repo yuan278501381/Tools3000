@@ -354,6 +354,114 @@ pub(crate) fn collapse_preview_single_line(raw: &str) -> String {
     out
 }
 
+/// 分组栏可见性判定（常规模式与简洁模式共用单一事实源）：
+/// 无任何分组、未处于新建态且未处于某个分组内时折叠为 0 高度；
+/// 一旦已有 >=1 个分组（或正在新建 / 处于某分组内），简洁模式也展示 28px 超紧凑分组胶囊条。
+pub(crate) fn should_show_group_bar(
+    group_count: usize,
+    creating_group: bool,
+    active_group_id: &str,
+) -> bool {
+    group_count > 0 || creating_group || !active_group_id.trim().is_empty()
+}
+
+/// 计算当前激活分组在逻辑槽位序列 `["", grp_0.id, grp_1.id, ...]` 中的下标（`0` = 全部；非法 ID 安全回退 `0`）。
+pub(crate) fn resolve_group_slot_index(groups: &[GroupDto], active_group_id: &str) -> usize {
+    if active_group_id.is_empty() {
+        return 0;
+    }
+    groups
+        .iter()
+        .position(|g| g.id == active_group_id)
+        .map(|pos| pos + 1)
+        .unwrap_or(0)
+}
+
+/// 纯函数：按逻辑序列 `["", grp_0.id, grp_1.id, ...]` 执行首尾循环（wrap-around）切分组。
+/// - `groups.is_empty()` 或 `step == 0` 时返回 `None`（静默无操作）；
+/// - 非法/已删除的 `current_group_id` 自动安全回退至槽位 `0`（全部）再步进，确保结果恒为有效槽位。
+pub(crate) fn resolve_next_group_id(
+    groups: &[GroupDto],
+    current_group_id: &str,
+    step: i32,
+) -> Option<String> {
+    if groups.is_empty() || step == 0 {
+        return None;
+    }
+    let total = groups.len() + 1;
+    let cur_idx = resolve_group_slot_index(groups, current_group_id);
+    let next_idx = (cur_idx as isize + step as isize).rem_euclid(total as isize) as usize;
+    if next_idx == 0 {
+        Some(String::new())
+    } else {
+        Some(groups[next_idx - 1].id.clone())
+    }
+}
+
+/// 纯函数：键盘切分组的焦点隔离与防误触策略（Slint 捕获路径、Win32 兜底路径与宿主无焦点转发路径统一复用）。
+/// - 编辑态（正文编辑 / 新建分组 / 重命名分组）或无自定义分组时严格屏蔽；
+/// - 组合快捷键（`Ctrl+Left/Right`、`Alt+Left/Right`、`Ctrl+Tab`、`Ctrl+Shift+Tab`）在搜索框有词时亦可无缝切组；
+/// - 裸方向键（`Left`/`Right`）仅当搜索框未聚焦或搜索词为空时才触发，绝不干扰打字移动光标。
+pub(crate) fn should_trigger_group_switch_key(
+    is_typing_in_editor: bool,
+    has_groups: bool,
+    search_focused: bool,
+    search_query_empty: bool,
+    is_chord_shortcut: bool,
+) -> bool {
+    if is_typing_in_editor || !has_groups {
+        return false;
+    }
+    if is_chord_shortcut {
+        return true;
+    }
+    !search_focused || search_query_empty
+}
+
+/// 分组条鼠标滚轮垂直滚动切组阈值（px）：普通机械滚轮单格（20~60px）一格即切，精密触控板平滑累加防连跳。
+pub(crate) const GROUP_WHEEL_THRESHOLD_PX: f32 = 18.0;
+
+#[derive(Debug, Default)]
+pub(crate) struct GroupWheelAccumulator {
+    accumulated_dy: f32,
+    last_event_at: Option<Instant>,
+}
+
+impl GroupWheelAccumulator {
+    /// 消费垂直滚轮增量（正值=向上滚 -> 上一分组 `-1`；负值=向下滚 -> 下一分组 `+1`）。
+    pub(crate) fn consume_delta(&mut self, delta_y: f32, now: Instant) -> Option<i32> {
+        if !delta_y.is_finite() || delta_y == 0.0 {
+            return None;
+        }
+        if let Some(prev) = self.last_event_at {
+            if now.duration_since(prev) > Duration::from_millis(320) {
+                self.accumulated_dy = 0.0;
+            }
+        }
+        self.last_event_at = Some(now);
+        if (self.accumulated_dy > 0.0 && delta_y < 0.0)
+            || (self.accumulated_dy < 0.0 && delta_y > 0.0)
+        {
+            self.accumulated_dy = 0.0;
+        }
+        self.accumulated_dy += delta_y;
+        if self.accumulated_dy >= GROUP_WHEEL_THRESHOLD_PX {
+            self.accumulated_dy = 0.0;
+            Some(-1)
+        } else if self.accumulated_dy <= -GROUP_WHEEL_THRESHOLD_PX {
+            self.accumulated_dy = 0.0;
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.accumulated_dy = 0.0;
+        self.last_event_at = None;
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 真视口虚拟化列表模型：O(1) 索引查询 + 按需缩略图异步解码 + 局部增量 row_changed
 // ─────────────────────────────────────────────────────────────────────────────
@@ -661,6 +769,8 @@ struct UiControllerState {
     clear_confirm_timer: Option<Timer>,
     pending_init: PendingHwndInit,
     pending_fixed_toast: bool,
+    group_wheel_acc: GroupWheelAccumulator,
+    group_scroll_revision: i32,
 }
 
 impl UiControllerState {
@@ -707,6 +817,8 @@ impl UiControllerState {
             clear_confirm_timer: None,
             pending_init: PendingHwndInit::default(),
             pending_fixed_toast: false,
+            group_wheel_acc: GroupWheelAccumulator::default(),
+            group_scroll_revision: 0,
         }
     }
 }
@@ -986,7 +1098,10 @@ fn sync_selection_bar_to_window(
 }
 
 fn sync_groups_to_window(win: &ClipboardPopupWindow) {
-    let (groups, active_id) = match with_state(|st| (st.groups.clone(), st.active_group_id.clone())) {
+    let (groups, active_id, active_slot) = match with_state(|st| {
+        let slot = resolve_group_slot_index(&st.groups, &st.active_group_id);
+        (st.groups.clone(), st.active_group_id.clone(), slot)
+    }) {
         Some(v) => v,
         None => return,
     };
@@ -1001,6 +1116,45 @@ fn sync_groups_to_window(win: &ClipboardPopupWindow) {
         .collect();
     win.set_groups(ModelRc::new(VecModel::from(chips)));
     win.set_active_group_id(SharedString::from(active_id));
+    win.set_active_group_slot(active_slot as i32);
+}
+
+fn select_group_by_id(gid: String) {
+    let creating_group = clone_window().map(|w| w.get_creating_group()).unwrap_or(false);
+    let scroll_rev = with_state(|st| {
+        st.active_group_id = gid;
+        {
+            let mut inner = st.list_model.inner.borrow_mut();
+            inner.selection.active_index = 0;
+            inner.selection.anchor_id = None;
+        }
+        if should_show_group_bar(st.groups.len(), creating_group, &st.active_group_id) {
+            st.group_scroll_revision = st.group_scroll_revision.wrapping_add(1);
+            Some(st.group_scroll_revision)
+        } else {
+            None
+        }
+    })
+    .flatten();
+    if let Some(w) = clone_window() {
+        if w.get_ctx_menu_open() {
+            w.set_ctx_menu_open(false);
+        }
+        sync_groups_to_window(&w);
+        if let Some(rev) = scroll_rev {
+            w.set_group_scroll_revision(rev);
+        }
+        w.invoke_scroll_list_to_row(0);
+    }
+    trigger_host_query();
+}
+
+fn cycle_group(step: i32) {
+    let next = with_state(|st| resolve_next_group_id(&st.groups, &st.active_group_id, step))
+        .flatten();
+    if let Some(next_gid) = next {
+        select_group_by_id(next_gid);
+    }
 }
 
 fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
@@ -1407,6 +1561,7 @@ fn perform_local_hide(win: &ClipboardPopupWindow, notify_host: bool) {
         st.suppress_next_click_item_id = 0;
         st.search_debounce_timer = None;
         st.clear_confirm_timer = None;
+        st.group_wheel_acc.reset();
         st.list_model.inner.borrow_mut().dragging_item_id = 0;
     });
     if notify_host {
@@ -1790,15 +1945,33 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
 
     // 3. 分组管理
     win.on_select_group(|gid| {
-        let g = gid.to_string();
-        with_state(|st| {
-            st.active_group_id = g;
-            st.list_model.inner.borrow_mut().selection.active_index = 0;
+        select_group_by_id(gid.to_string());
+    });
+
+    win.on_group_bar_wheel_scroll(|delta_y| {
+        run_ui_callback_guarded(|| {
+            let blocked = clone_window()
+                .map(|w| {
+                    w.get_detail_is_editing()
+                        || w.get_creating_group()
+                        || !w.get_renaming_group_id().is_empty()
+                        || w.get_group_picker_mode() != 0
+                })
+                .unwrap_or(true);
+            if blocked {
+                return;
+            }
+            let step = with_state(|st| {
+                if st.groups.is_empty() {
+                    return None;
+                }
+                st.group_wheel_acc.consume_delta(delta_y, Instant::now())
+            })
+            .flatten();
+            if let Some(s) = step {
+                cycle_group(s);
+            }
         });
-        if let Some(w) = clone_window() {
-            sync_groups_to_window(&w);
-        }
-        trigger_host_query();
     });
 
     win.on_create_group_submit(|name| {
@@ -2543,7 +2716,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     });
 }
 
-fn handle_keyboard_command(key: &str, _alt: bool, _ctrl: bool, shift: bool) {
+fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
     let Some(win) = clone_window() else { return };
 
     if key == "Escape" {
@@ -2725,6 +2898,37 @@ fn handle_keyboard_command(key: &str, _alt: bool, _ctrl: bool, shift: bool) {
         }
         "Delete" => {
             win.invoke_detail_delete();
+        }
+        "GroupPrev" | "GroupNext" => {
+            win32_host::mark_group_nav_handled_by_slint();
+            let is_typing = win.get_detail_is_editing()
+                || win.get_creating_group()
+                || !win.get_renaming_group_id().is_empty();
+            let modal_open = win.get_group_picker_mode() != 0;
+            if !is_typing && !modal_open {
+                cycle_group(if key == "GroupPrev" { -1 } else { 1 });
+            }
+        }
+        "ArrowLeft" | "ArrowRight" => {
+            let is_typing = win.get_detail_is_editing()
+                || win.get_creating_group()
+                || !win.get_renaming_group_id().is_empty();
+            let modal_open = win.get_group_picker_mode() != 0;
+            let search_focused = win.get_search_input_focused();
+            let search_empty = win.get_search_query().is_empty();
+            let has_groups = with_state(|st| !st.groups.is_empty()).unwrap_or(false);
+            if !modal_open
+                && should_trigger_group_switch_key(
+                    is_typing,
+                    has_groups,
+                    search_focused,
+                    search_empty,
+                    alt || ctrl,
+                )
+            {
+                win32_host::mark_group_nav_handled_by_slint();
+                cycle_group(if key == "ArrowLeft" { -1 } else { 1 });
+            }
         }
         _ => {}
     }
@@ -3104,6 +3308,30 @@ fn ensure_slint_thread() -> bool {
                             handle_keyboard_command(key, alt, ctrl, shift);
                         }
                     }
+                    LocalWin32Event::GroupNavFallback {
+                        step,
+                        is_bare_arrow,
+                    } => {
+                        let Some(w) = clone_window() else { return };
+                        let is_typing = w.get_detail_is_editing()
+                            || w.get_creating_group()
+                            || !w.get_renaming_group_id().is_empty();
+                        let modal_open = w.get_group_picker_mode() != 0;
+                        let search_focused = w.get_search_input_focused();
+                        let search_empty = w.get_search_query().is_empty();
+                        let has_groups = with_state(|st| !st.groups.is_empty()).unwrap_or(false);
+                        if !modal_open
+                            && should_trigger_group_switch_key(
+                                is_typing,
+                                has_groups,
+                                search_focused,
+                                search_empty,
+                                !is_bare_arrow,
+                            )
+                        {
+                            cycle_group(step);
+                        }
+                    }
                 }
             })));
             win32_host::set_native_drag_trigger_sink(Some(Rc::new(|hwnd, item_id, lbutton_down| {
@@ -3344,6 +3572,7 @@ pub fn show_window(payload: ShowPayload) -> bool {
             st.multi_select_mode = false;
             st.ctx_menu_row = -1;
             st.suppress_next_click_item_id = 0;
+            st.group_wheel_acc.reset();
             {
                 let mut inner = st.list_model.inner.borrow_mut();
                 inner.dragging_item_id = 0;
@@ -4170,6 +4399,124 @@ mod tests {
             panic!("simulated unexpected callback panic");
         });
         assert!(entered);
+    }
+
+    fn make_test_group(id: &str, name: &str) -> GroupDto {
+        GroupDto {
+            id: id.to_string(),
+            name: name.to_string(),
+            count: 3,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn resolve_next_group_id_handles_empty_single_multi_wrap_and_invalid_id_fallback() {
+        // 1. 空分组与零步进均静默无操作
+        let empty: Vec<GroupDto> = Vec::new();
+        assert_eq!(resolve_next_group_id(&empty, "", 1), None);
+        assert_eq!(resolve_next_group_id(&empty, "", -1), None);
+        assert_eq!(resolve_next_group_id(&empty, "stale", 1), None);
+
+        // 2. 单分组 ["", "g1"] 正反向首尾循环
+        let single = vec![make_test_group("g1", "Work")];
+        assert_eq!(resolve_next_group_id(&single, "", 0), None);
+        assert_eq!(resolve_next_group_id(&single, "", 1).as_deref(), Some("g1"));
+        assert_eq!(resolve_next_group_id(&single, "g1", 1).as_deref(), Some(""));
+        assert_eq!(resolve_next_group_id(&single, "", -1).as_deref(), Some("g1"));
+        assert_eq!(resolve_next_group_id(&single, "g1", -1).as_deref(), Some(""));
+
+        // 3. 多分组 ["", "g1", "g2", "g3"] 完整正反向 wrap-around
+        let multi = vec![
+            make_test_group("g1", "Work"),
+            make_test_group("g2", "Code"),
+            make_test_group("g3", "Snippets"),
+        ];
+        assert_eq!(resolve_group_slot_index(&multi, ""), 0);
+        assert_eq!(resolve_group_slot_index(&multi, "g1"), 1);
+        assert_eq!(resolve_group_slot_index(&multi, "g3"), 3);
+        assert_eq!(resolve_group_slot_index(&multi, "deleted-ghost"), 0);
+
+        let mut cur = String::new();
+        let expected_fwd = ["g1", "g2", "g3", ""];
+        for expected in expected_fwd {
+            cur = resolve_next_group_id(&multi, &cur, 1).expect("next group");
+            assert_eq!(cur, expected);
+        }
+        let expected_bwd = ["g3", "g2", "g1", ""];
+        for expected in expected_bwd {
+            cur = resolve_next_group_id(&multi, &cur, -1).expect("prev group");
+            assert_eq!(cur, expected);
+        }
+
+        // 4. 非法当前分组 ID 回退至基准槽位 0 再步进，永不落空
+        assert_eq!(resolve_next_group_id(&multi, "non-existent", 1).as_deref(), Some("g1"));
+        assert_eq!(resolve_next_group_id(&multi, "non-existent", -1).as_deref(), Some("g3"));
+    }
+
+    #[test]
+    fn group_bar_visibility_respects_zero_height_when_empty_and_shows_when_groups_exist() {
+        // 尚无分组、非新建且未处于分组内 -> 简洁/常规模式均隐藏，0 额外高度
+        assert!(!should_show_group_bar(0, false, ""));
+        assert!(!should_show_group_bar(0, false, "   "));
+        // 已有 >=1 个分组、或正在新建、或处于某分组内 -> 始终展示分组条（包含简洁模式）
+        assert!(should_show_group_bar(1, false, ""));
+        assert!(should_show_group_bar(0, true, ""));
+        assert!(should_show_group_bar(0, false, "g1"));
+    }
+
+    #[test]
+    fn group_switch_keyboard_focus_isolation_protects_typing_and_search_cursor() {
+        // 编辑态（正文编辑/新建/重命名）屏蔽一切裸方向与组合键
+        assert!(!should_trigger_group_switch_key(true, true, false, true, false));
+        assert!(!should_trigger_group_switch_key(true, true, false, true, true));
+        assert!(!should_trigger_group_switch_key(true, true, true, false, true));
+
+        // 无分组时屏蔽一切切换
+        assert!(!should_trigger_group_switch_key(false, false, false, true, false));
+        assert!(!should_trigger_group_switch_key(false, false, false, true, true));
+
+        // 搜索框未聚焦 -> 裸方向键与组合键全部放行
+        assert!(should_trigger_group_switch_key(false, true, false, false, false));
+        assert!(should_trigger_group_switch_key(false, true, false, true, false));
+
+        // 搜索框聚焦但为空（刚呼出即按左右键）-> 裸方向键与组合键全部放行
+        assert!(should_trigger_group_switch_key(false, true, true, true, false));
+        assert!(should_trigger_group_switch_key(false, true, true, true, true));
+
+        // 搜索框聚焦且已有关键词 -> 裸方向键严格透传移动光标，Ctrl/Alt 组合键与摇杆手势随时无缝切组
+        assert!(!should_trigger_group_switch_key(false, true, true, false, false));
+        assert!(should_trigger_group_switch_key(false, true, true, false, true));
+    }
+
+    #[test]
+    fn group_wheel_accumulator_steps_cleanly_for_mouse_wheel_and_touchpad() {
+        let mut acc = GroupWheelAccumulator::default();
+        let t0 = Instant::now();
+
+        // 无效/零输入忽略
+        assert_eq!(acc.consume_delta(0.0, t0), None);
+        assert_eq!(acc.consume_delta(f32::NAN, t0), None);
+        assert_eq!(acc.consume_delta(f32::INFINITY, t0), None);
+
+        // 普通机械鼠标单格滚轮：上滚(+60px)->上一组(-1)，下滚(-60px)->下一组(+1)
+        assert_eq!(acc.consume_delta(60.0, t0), Some(-1));
+        assert_eq!(acc.consume_delta(-60.0, t0), Some(1));
+
+        // 精密触控板平滑累加至阈值才切一次并清零
+        assert_eq!(acc.consume_delta(-6.0, t0), None);
+        assert_eq!(acc.consume_delta(-6.0, t0 + Duration::from_millis(20)), None);
+        assert_eq!(acc.consume_delta(-7.0, t0 + Duration::from_millis(40)), Some(1));
+        assert_eq!(acc.consume_delta(-5.0, t0 + Duration::from_millis(60)), None);
+
+        // 换向立刻清空反向残留
+        assert_eq!(acc.consume_delta(10.0, t0 + Duration::from_millis(80)), None);
+        assert_eq!(acc.consume_delta(10.0, t0 + Duration::from_millis(100)), Some(-1));
+
+        // 超时(>320ms)自动归零不把旧残留带到下次操作
+        assert_eq!(acc.consume_delta(12.0, t0 + Duration::from_millis(200)), None);
+        assert_eq!(acc.consume_delta(10.0, t0 + Duration::from_millis(700)), None);
+        assert_eq!(acc.consume_delta(10.0, t0 + Duration::from_millis(720)), Some(-1));
     }
 
     #[test]

@@ -1219,9 +1219,9 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
             }
         }
     }
-    // 箭头样式下拉菜单 (标准箭头、细线箭头、燕尾箭头、双向箭头、立体箭头、路线箭头)
+    // 箭头样式下拉菜单 (标准箭头、细线箭头、燕尾箭头、双向箭头、渐隐弧箭、丝带曲线、空心锥形)
     else if (state.openSubmenu == SubmenuType::ArrowStyle) {
-        float menuW = 142.0f * scale;
+        float menuW = 152.0f * scale;
         float itemH = 31.0f * scale;
         float itemGap = 3.5f * scale;
         float padX = 8.0f * scale;
@@ -1230,12 +1230,13 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
         struct ArrowItem { ArrowStyle style; std::wstring label; };
         const bool zh = state.toolbarLayoutChinese;
         std::vector<ArrowItem> items = {
-            { ArrowStyle::Standard,    tools3000::core::trWCstrFor(zh, L"标准箭头", L"Standard") },
-            { ArrowStyle::Thin,        tools3000::core::trWCstrFor(zh, L"细线箭头", L"Thin") },
-            { ArrowStyle::Tech,        tools3000::core::trWCstrFor(zh, L"燕尾箭头", L"Stealth") },
-            { ArrowStyle::DoubleEnded, tools3000::core::trWCstrFor(zh, L"双向箭头", L"Double") },
-            { ArrowStyle::SweepFade,   tools3000::core::trWCstrFor(zh, L"渐隐弧箭", L"Sweep Fade") },
-            { ArrowStyle::CubicRibbon, tools3000::core::trWCstrFor(zh, L"丝带曲线", L"S-Curve Ribbon") },
+            { ArrowStyle::Standard,      tools3000::core::trWCstrFor(zh, L"标准箭头", L"Standard") },
+            { ArrowStyle::Thin,          tools3000::core::trWCstrFor(zh, L"细线箭头", L"Thin") },
+            { ArrowStyle::Tech,          tools3000::core::trWCstrFor(zh, L"燕尾箭头", L"Stealth") },
+            { ArrowStyle::DoubleEnded,   tools3000::core::trWCstrFor(zh, L"双向箭头", L"Double") },
+            { ArrowStyle::SweepFade,     tools3000::core::trWCstrFor(zh, L"渐隐弧箭", L"Sweep Fade") },
+            { ArrowStyle::CubicRibbon,   tools3000::core::trWCstrFor(zh, L"丝带曲线", L"S-Curve Ribbon") },
+            { ArrowStyle::HollowTapered, tools3000::core::trWCstrFor(zh, L"空心锥形", L"Hollow Tapered") },
         };
 
         float menuH = items.size() * itemH + (items.size() - 1) * itemGap + 2.0f * padY;
@@ -1282,6 +1283,7 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
                              : (items[i].style == ArrowStyle::Tech) ? CaptureIconId::ToolArrowWing
                              : (items[i].style == ArrowStyle::SweepFade) ? CaptureIconId::ToolArrowSweepFade
                              : (items[i].style == ArrowStyle::CubicRibbon) ? CaptureIconId::ToolArrowCubicRibbon
+                             : (items[i].style == ArrowStyle::HollowTapered) ? CaptureIconId::ToolArrowHollowTapered
                              : CaptureIconId::ToolArrowStandard;
             auto arrowRect = D2D1::RectF(itemRect.left + 6.0f * scale, itemRect.top, itemRect.left + 42.0f * scale, itemRect.bottom);
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), arrowIconId, arrowRect,

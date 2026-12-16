@@ -3,7 +3,10 @@
 //                    边缘多区命中、DWM 隐形边框补偿、跨屏等比换算、离屏救援）
 // ─────────────────────────────────────────────────────────────────────────────
 
-use crate::core::constants::SNAP_MULTI_ZONE_EDGE_THRESHOLD_PX;
+use crate::core::constants::{
+    SNAP_MULTI_ZONE_EDGE_THRESHOLD_PX, STRICT_ZONE_MATCH_MAX_EDGE_DIFF_PX,
+    STRICT_ZONE_MATCH_MIN_IOU,
+};
 use crate::core::json::JsonValue;
 
 /// 物理像素矩形（左闭右开，与 Win32 RECT 完全一致）
@@ -480,46 +483,75 @@ pub fn resolve_focus_zones(work_area: RectI, count: usize, gap: i32) -> Vec<Reso
     out
 }
 
-/// 自动识别某真实窗口当前是否贴合于当前布局的某个单分区或相邻多区并集（供 Workspaces 捕获自动绑定槽位！）
-pub fn detect_matching_zone_indices(window_rect: RectI, zones: &[ResolvedZone]) -> Vec<usize> {
+/// 计算两个矩形四条边坐标的最大绝对像素偏差（用于严苛贴合与安置后稳态复核判定）
+#[inline]
+pub fn max_edge_diff_px(a: RectI, b: RectI) -> i32 {
+    (a.left - b.left)
+        .abs()
+        .max((a.top - b.top).abs())
+        .max((a.right - b.right).abs())
+        .max((a.bottom - b.bottom).abs())
+}
+
+/// 严苛分区贴合判定（专供 Workspaces 捕获使用）：
+/// 仅当窗口与单个分区或多区并集同时满足 `IoU >= 0.94` 且四边最大像素误差 `<= 16px` 时，
+/// 才判定窗口确实停靠在该 SnapZones 槽位；普通自由摆放窗口绝不会因巧合 IoU 被误绑槽位而篡改尺寸！
+pub fn detect_strict_snapped_zone_indices(
+    window_rect: RectI,
+    zones: &[ResolvedZone],
+) -> Vec<usize> {
     if !window_rect.is_valid() || zones.is_empty() {
         return Vec::new();
     }
     let win_area = window_rect.area().max(1) as f64;
 
-    // 1. 优先精确匹配单分区（IoU >= 0.84）
-    let mut best_single: Option<(f64, usize)> = None;
+    // 1. 严苛单分区匹配：IoU >= 0.94 且四边最大像素差 <= 16px
+    let mut best_single: Option<(f64, i32, usize)> = None;
     for z in zones {
+        let edge_diff = max_edge_diff_px(window_rect, z.rect);
+        if edge_diff > STRICT_ZONE_MATCH_MAX_EDGE_DIFF_PX {
+            continue;
+        }
         if let Some(inter) = window_rect.intersect(&z.rect) {
             let inter_a = inter.area() as f64;
             let union_a = (win_area + z.rect.area() as f64 - inter_a).max(1.0);
             let iou = inter_a / union_a;
-            if iou >= 0.84 && best_single.map_or(true, |(b, _)| iou > b) {
-                best_single = Some((iou, z.index));
+            if iou >= STRICT_ZONE_MATCH_MIN_IOU {
+                let better = match best_single {
+                    None => true,
+                    Some((b_iou, b_diff, _)) => {
+                        iou > b_iou || ((iou - b_iou).abs() < 1e-6 && edge_diff < b_diff)
+                    }
+                };
+                if better {
+                    best_single = Some((iou, edge_diff, z.index));
+                }
             }
         }
     }
-    if let Some((_, idx)) = best_single {
+    if let Some((_, _, idx)) = best_single {
         return vec![idx];
     }
 
-    // 2. 匹配跨多区合并停靠（窗口覆盖多个相邻分区，且并集与窗口 IoU >= 0.84）
+    // 2. 严苛跨多区合并停靠：被覆盖分区各自覆盖率 >= 0.85，且外接并集与窗口满足 IoU >= 0.94 与四边误差 <= 16px
     let mut covered: Vec<usize> = Vec::new();
     for z in zones {
         if let Some(inter) = window_rect.intersect(&z.rect) {
             let z_area = z.rect.area().max(1) as f64;
-            if (inter.area() as f64 / z_area) >= 0.72 {
+            if (inter.area() as f64 / z_area) >= 0.85 {
                 covered.push(z.index);
             }
         }
     }
     if covered.len() >= 2 {
         if let Some(merged) = merge_zone_rects(zones, &covered) {
-            if let Some(inter) = window_rect.intersect(&merged) {
-                let inter_a = inter.area() as f64;
-                let union_a = (win_area + merged.area() as f64 - inter_a).max(1.0);
-                if (inter_a / union_a) >= 0.82 {
-                    return covered;
+            if max_edge_diff_px(window_rect, merged) <= STRICT_ZONE_MATCH_MAX_EDGE_DIFF_PX {
+                if let Some(inter) = window_rect.intersect(&merged) {
+                    let inter_a = inter.area() as f64;
+                    let union_a = (win_area + merged.area() as f64 - inter_a).max(1.0);
+                    if (inter_a / union_a) >= STRICT_ZONE_MATCH_MIN_IOU {
+                        return covered;
+                    }
                 }
             }
         }
@@ -669,5 +701,44 @@ mod tests {
         assert!(moved.left >= neg_mon.left && moved.right <= neg_mon.right);
         assert!(moved.top >= neg_mon.top && moved.bottom <= neg_mon.bottom);
         assert!(!is_window_offscreen(moved, &[primary, neg_mon]));
+    }
+
+    #[test]
+    fn strict_snapped_zone_detection_rejects_free_windows_and_accepts_tight_snaps() {
+        let work = RectI::new(0, 0, 1920, 1040);
+        // Priority Grid 三栏 (25% / 50% / 25%), gap = 16
+        let zones = resolve_grid_zones(
+            work,
+            1,
+            3,
+            &[100.0],
+            &[25.0, 50.0, 25.0],
+            &[vec![0, 1, 2]],
+            16,
+        );
+        assert_eq!(zones.len(), 3);
+        let z1 = zones[1].rect;
+
+        // 1. 严丝合缝或带 <= 10px 微小阴影/边距误差的已停靠单区窗口 -> 精准命中
+        let tight_snap = RectI::new(z1.left + 4, z1.top + 2, z1.right - 4, z1.bottom - 3);
+        assert_eq!(detect_strict_snapped_zone_indices(tight_snap, &zones), vec![1]);
+
+        // 2. 自由摆放窗口：虽然大致位于中栏附近、IoU 约 0.87，但边偏移 30px -> 严禁误绑 SnapZones 槽位！
+        let free_near_zone = RectI::new(z1.left + 30, z1.top + 30, z1.right - 30, z1.bottom - 30);
+        assert!(detect_strict_snapped_zone_indices(free_near_zone, &zones).is_empty());
+
+        // 3. 边界守门：某一边差 17px（超 16px 上限）即使 IoU 极高也不误绑
+        let edge_over_16 = RectI::new(z1.left + 17, z1.top, z1.right, z1.bottom);
+        assert!(detect_strict_snapped_zone_indices(edge_over_16, &zones).is_empty());
+
+        // 4. 严格跨两区合并停靠 -> 命中 [0, 1]
+        let merged_01 = merge_zone_rects(&zones, &[0, 1]).unwrap();
+        let tight_multi = RectI::new(
+            merged_01.left + 3,
+            merged_01.top + 2,
+            merged_01.right - 3,
+            merged_01.bottom - 2,
+        );
+        assert_eq!(detect_strict_snapped_zone_indices(tight_multi, &zones), vec![0, 1]);
     }
 }

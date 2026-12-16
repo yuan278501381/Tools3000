@@ -707,9 +707,11 @@ pub(super) fn inline_hotkey_allows_system_combos(target: &str) -> bool {
     matches!(target, "gst-hotkey" | "hc-hotkey" | "rm-to" | "rm-pt")
 }
 
-/// 全局触发类内联热键（WindowKit 热键、远控急救热键等）须拦截系统硬保留键
+/// 全局触发类内联热键（WindowKit 热键、动作流热键、远控急救热键等）须拦截系统硬保留键
 pub(super) fn inline_hotkey_blocks_hard_reserved(target: &str) -> bool {
-    target.starts_with("wm-hk:") || target == "setting:rem-shortcut"
+    target.starts_with("wm-hk:")
+        || target.starts_with("workflow:")
+        || target == "setting:rem-shortcut"
 }
 
 #[cfg(test)]
@@ -837,6 +839,7 @@ pub(super) enum LazyInputSlot {
     TodoQuickAdd,
     WfName,
     WfDesc,
+    WfSampleText,
     PinGroupName,
     HistorySearch,
     HotcornerKeystroke,
@@ -873,6 +876,7 @@ impl LazyInputSlot {
             Self::TodoQuickAdd => ("快速添加一条待办至「我的一天」，支持 #标签，回车即存...", false),
             Self::WfName => ("动作流名称（如：净化文本并翻译）", false),
             Self::WfDesc => ("简要描述用途（可选）", false),
+            Self::WfSampleText => ("输入或粘贴测试文本，实时查看动作流处理结果...", false),
             Self::PinGroupName => ("输入贴图分组新名称...", false),
             Self::HistorySearch => ("按文件名、应用、窗口标题或日期筛选...", false),
             Self::HotcornerKeystroke => ("自定义快捷键（如 Win+Tab / Ctrl+Shift+S）", false),
@@ -910,6 +914,7 @@ impl LazyInputSlot {
             Self::TodoQuickAdd => "Quick add task to My Day, supports #tags, press Enter...",
             Self::WfName => "Workflow name (e.g. Clean text & translate)",
             Self::WfDesc => "Short description (optional)",
+            Self::WfSampleText => "Enter or paste sample text to preview workflow output...",
             Self::PinGroupName => "Enter new pin group name...",
             Self::HistorySearch => "Filter by filename, app, window title, or date...",
             Self::HotcornerKeystroke => "Custom shortcut (e.g. Win+Tab / Ctrl+Shift+S)",
@@ -927,7 +932,11 @@ impl LazyInputSlot {
             Self::FeedbackTitle => "Summarize the issue or suggestion in one sentence...",
             Self::FeedbackContact => "Optional email or GitHub username for follow-up",
         };
-        i18n::t_or("", zh, en)
+        let key = match self {
+            Self::WfSampleText => "workflows.sandbox_sample_placeholder",
+            _ => "",
+        };
+        i18n::t_or(key, zh, en)
     }
 
     pub(super) const fn backup_field_key(self) -> Option<&'static str> {
@@ -1878,7 +1887,11 @@ impl SettingsAppView {
                 }
             }
             "workflows" => {
-                needed.extend_from_slice(&[LazyInputSlot::WfName, LazyInputSlot::WfDesc]);
+                needed.extend_from_slice(&[
+                    LazyInputSlot::WfName,
+                    LazyInputSlot::WfDesc,
+                    LazyInputSlot::WfSampleText,
+                ]);
             }
             "todo" => {
                 needed.push(LazyInputSlot::TodoQuickAdd);
@@ -3324,6 +3337,10 @@ impl SettingsAppView {
                         self.workflows_catalog = arr.clone();
                     }
                 }
+                "_wf_dry_run" => {
+                    self.ui_flags.insert("wf_dry_run_loading".into(), false);
+                    self.ui_values.insert("wf_dry_run_result".into(), v);
+                }
                 "_pin_groups" => {
                     self.pin_group_state = v;
                 }
@@ -3885,6 +3902,9 @@ impl SettingsAppView {
                 if let Some(list) = arr {
                     self.open_windows = list.clone();
                 }
+            } else if tag == "wf_dry_run" || tag == "_wf_dry_run" {
+                self.ui_flags.insert("wf_dry_run_loading".into(), false);
+                self.ui_values.insert("wf_dry_run_result".into(), val);
             } else if let Some(page_to_refresh) = tag.strip_prefix("_refresh_page:") {
                 self.fetch_domain_for_page(page_to_refresh, cx);
             }
@@ -4433,6 +4453,82 @@ impl SettingsAppView {
                 ),
                 true,
             ));
+            cx.notify();
+            return;
+        }
+        if let Some(wf_id) = target.strip_prefix("workflow:") {
+            let wf_label = self
+                .workflows_catalog
+                .iter()
+                .find(|w| w.get("id").and_then(Value::as_str) == Some(wf_id))
+                .and_then(|w| w.get("name").and_then(Value::as_str))
+                .map(str::to_string)
+                .unwrap_or_else(|| wf_id.to_string());
+            if !combo.is_empty()
+                && classify_global_hotkey_safety(combo) == HotkeySafetyTier::DangerousCommon
+            {
+                self.open_confirm_modal(
+                    i18n::t_or_str("", "确认绑定常用通用快捷键", "Confirm Common Shortcut Binding"),
+                    fmt_bilingual(
+                        "{{combo}} 是系统与所有软件的通用常用快捷键，设为「{{name}}」的全局热键将覆盖页内查找、复制粘贴等基础操作。确定仍要强制绑定吗？",
+                        "{{combo}} is a universal shortcut across Windows and apps. Binding it globally to \"{{name}}\" will override basic actions like find, copy, or save. Force bind anyway?",
+                        &[("combo", combo), ("name", wf_label.as_str())],
+                    ),
+                    i18n::t_or_str("", "仍要强制绑定", "Force Bind Anyway"),
+                    true,
+                    "workflow.setHotkey",
+                    json!({
+                        "id": wf_id,
+                        "hotkey": combo,
+                        "allowDangerousCommon": true
+                    }),
+                    fmt_bilingual(
+                        "已将「{{name}}」强制绑定为 {{combo}}",
+                        "Force-bound \"{{name}}\" to {{combo}}",
+                        &[("name", wf_label.as_str()), ("combo", combo)],
+                    ),
+                    "workflows",
+                    cx,
+                );
+                return;
+            }
+            for item in &mut self.workflows_catalog {
+                if item.get("id").and_then(Value::as_str) == Some(wf_id) {
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert("hotkey".into(), json!(combo));
+                    }
+                }
+            }
+            let toast_msg = if combo.is_empty() {
+                fmt_bilingual(
+                    "已清空「{{name}}」快捷键",
+                    "Cleared shortcut for \"{{name}}\"",
+                    &[("name", wf_label.as_str())],
+                )
+            } else if combo.eq_ignore_ascii_case("Ctrl+Space") {
+                fmt_bilingual(
+                    "已将「{{name}}」绑定为 {{combo}}（已由底层钩子接管系统默认中英文切换键）",
+                    "Bound \"{{name}}\" to {{combo}} (system IME toggle overridden by low-level hook)",
+                    &[("name", wf_label.as_str()), ("combo", combo)],
+                )
+            } else {
+                fmt_bilingual(
+                    "已将「{{name}}」绑定为 {{combo}}",
+                    "Bound \"{{name}}\" to {{combo}}",
+                    &[("name", wf_label.as_str()), ("combo", combo)],
+                )
+            };
+            if is_ipc_connected() {
+                self.invoke_host_action_and_refresh(
+                    "workflow.setHotkey",
+                    json!({ "id": wf_id, "hotkey": combo }),
+                    toast_msg,
+                    "workflows",
+                    cx,
+                );
+            } else {
+                self.toast_text = Some((toast_msg, false));
+            }
             cx.notify();
             return;
         }
@@ -7854,8 +7950,10 @@ mod tests {
         assert!(inline_hotkey_allows_system_combos("rm-pt"));
         assert!(!inline_hotkey_allows_system_combos("rm-from"));
         assert!(!inline_hotkey_allows_system_combos("wm-hk:sameAppHotkey"));
+        assert!(!inline_hotkey_allows_system_combos("workflow:preset.clean_copy"));
         assert!(!inline_hotkey_allows_system_combos("setting:cap-sc-pin"));
         assert!(inline_hotkey_blocks_hard_reserved("wm-hk:sameAppHotkey"));
+        assert!(inline_hotkey_blocks_hard_reserved("workflow:preset.clean_copy"));
         assert!(inline_hotkey_blocks_hard_reserved("setting:rem-shortcut"));
         assert!(!inline_hotkey_blocks_hard_reserved("gst-hotkey"));
     }

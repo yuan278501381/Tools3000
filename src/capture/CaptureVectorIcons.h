@@ -23,6 +23,7 @@ enum class CaptureIconId {
     ToolArrowDouble,
     ToolArrowSweepFade,
     ToolArrowCubicRibbon,
+    ToolArrowHollowTapered,
     ToolText,
     ToolNumber,
     ToolMagnifier,

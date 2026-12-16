@@ -14248,14 +14248,15 @@ TEST(CaptureMarkupBorderAndFillTest, IndependentFillAndBorderColorAndWidthWorkAc
     EXPECT_TRUE(isToolbarButtonSelected(state.secondaryToolbarButtons[5], state));
     closeStylePopover(state);
 
-    // 2. 验证 ArrowStyle 子菜单包含全部 6 种箭头样式（含 SweepFade 渐隐弧箭与 CubicRibbon 丝带曲线）
+    // 2. 验证 ArrowStyle 子菜单包含全部 7 种箭头样式（含 SweepFade / CubicRibbon / PixPin 同款空心锥形 HollowTapered）
     state.currentTool = MarkupTool::Arrow;
     state.openSubmenu = SubmenuType::ArrowStyle;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, sel, surface);
-    ASSERT_EQ(state.submenuButtons.size(), 6u);
+    ASSERT_EQ(state.submenuButtons.size(), 7u);
     EXPECT_EQ(state.submenuButtons[4].arrowStyleParam, ArrowStyle::SweepFade);
     EXPECT_EQ(state.submenuButtons[5].arrowStyleParam, ArrowStyle::CubicRibbon);
+    EXPECT_EQ(state.submenuButtons[6].arrowStyleParam, ArrowStyle::HollowTapered);
 
     // 3. 验证实心填充矩形 + 独立黄色粗边框 (6px) vs 0px 无边框实测像素渲染
     cv::Mat baseImg(300, 400, CV_8UC3, cv::Scalar(40, 40, 40));
@@ -25792,4 +25793,356 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     EXPECT_FALSE(state.toolbarButtons[0].isSeparatorBefore);
     EXPECT_EQ(state.toolbarButtons[1].command, ToolbarCommand::Confirm);
     EXPECT_FALSE(state.toolbarButtons[1].isSeparatorBefore);
+}
+
+TEST(HollowTaperedArrowTest, SixVertexSymmetryDegeneracyHollowPixelsAndHitTest) {
+    using namespace tools3000::capture;
+
+    // 1. 几何纯函数 6 顶点对称性与三档线宽（细 2 / 中 4 / 粗 8）挺拔防塌陷校验
+    for (float sw : {2.0f, 4.0f, 8.0f}) {
+        const auto mesh = arrow_geom::buildHollowTaperedArrowGeometry({40.0f, 120.0f}, {280.0f, 120.0f}, sw);
+        ASSERT_TRUE(mesh.valid);
+        for (const auto& v : mesh.vertices) {
+            EXPECT_TRUE(std::isfinite(v.x));
+            EXPECT_TRUE(std::isfinite(v.y));
+        }
+        // [0] 尾点与 [3] 尖端精确锚定
+        EXPECT_NEAR(mesh.vertices[0].x, 40.0f, 1e-3f);
+        EXPECT_NEAR(mesh.vertices[0].y, 120.0f, 1e-3f);
+        EXPECT_NEAR(mesh.vertices[3].x, 280.0f, 1e-3f);
+        EXPECT_NEAR(mesh.vertices[3].y, 120.0f, 1e-3f);
+        // 左右颈部与左右翼尖严格关于轴线 y=120 镜像对称
+        EXPECT_NEAR(mesh.vertices[1].x, mesh.vertices[5].x, 1e-3f);
+        EXPECT_NEAR((mesh.vertices[1].y + mesh.vertices[5].y) * 0.5f, 120.0f, 1e-3f);
+        EXPECT_NEAR(mesh.vertices[2].x, mesh.vertices[4].x, 1e-3f);
+        EXPECT_NEAR((mesh.vertices[2].y + mesh.vertices[4].y) * 0.5f, 120.0f, 1e-3f);
+        // 翼尖略微后掠于颈部（leftWing.x < leftNeck.x）且翼展宽于颈宽
+        EXPECT_LT(mesh.vertices[2].x, mesh.vertices[1].x);
+        EXPECT_GT(mesh.wingHalfWidth, mesh.neckHalfWidth * 1.4f);
+        // 颈部半宽严格大于半描边宽，确保细/中/粗三档均保留清晰内部镂空不塌陷
+        EXPECT_GT(mesh.neckHalfWidth, sw * 0.5f + 0.8f);
+    }
+
+    // 2. 零长度、超短拖动与非有限输入安全退化（无 NaN/Inf）
+    const auto zeroMesh = arrow_geom::buildHollowTaperedArrowGeometry({100.0f, 100.0f}, {100.0f, 100.0f}, 4.0f);
+    EXPECT_FALSE(zeroMesh.valid);
+    for (const auto& v : zeroMesh.vertices) {
+        EXPECT_TRUE(std::isfinite(v.x));
+        EXPECT_TRUE(std::isfinite(v.y));
+    }
+    const auto tinyMesh = arrow_geom::buildHollowTaperedArrowGeometry({100.0f, 100.0f}, {100.8f, 100.2f}, 4.0f);
+    EXPECT_FALSE(tinyMesh.valid);
+    const auto nanMesh = arrow_geom::buildHollowTaperedArrowGeometry(
+        {std::numeric_limits<float>::quiet_NaN(), 10.0f}, {50.0f, 50.0f}, 4.0f);
+    EXPECT_FALSE(nanMesh.valid);
+    for (const auto& v : nanMesh.vertices) {
+        EXPECT_TRUE(std::isfinite(v.x));
+        EXPECT_TRUE(std::isfinite(v.y));
+    }
+
+    // 3. 离屏导出像素验证：轮廓鲜明着色 + 内部中心 100% 镂空透明（保持纯白底色）
+    MarkupEngine engine;
+    cv::Mat whiteCanvas(240, 360, CV_8UC3, cv::Scalar(255, 255, 255));
+    engine.setBaseImage(whiteCanvas);
+    auto* arrow = engine.drawArrow(cv::Point(40, 120), cv::Point(300, 120), MarkupColor::Red(), 4.0f);
+    ASSERT_NE(arrow, nullptr);
+    arrow->arrowStyle = ArrowStyle::HollowTapered;
+    arrow->textShadow = false;
+    arrow->hasCustomOutline = false;
+
+    const auto geom = arrow_geom::buildHollowTaperedArrowGeometry({40.0f, 120.0f}, {300.0f, 120.0f}, 4.0f);
+    ASSERT_TRUE(geom.valid);
+    const cv::Mat rendered = engine.getCompositeImage(false);
+
+    // 校验左颈部轮廓点附近存在鲜明红像素 (R > 190, B < 130)
+    auto hasRedNear = [&](FloatPoint2D p) {
+        const int cx = static_cast<int>(std::lround(p.x));
+        const int cy = static_cast<int>(std::lround(p.y));
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                const auto& px = rendered.at<cv::Vec3b>(
+                    std::clamp(cy + dy, 0, rendered.rows - 1),
+                    std::clamp(cx + dx, 0, rendered.cols - 1));
+                if (px[2] > 190 && px[0] < 130) return true;
+            }
+        }
+        return false;
+    };
+    EXPECT_TRUE(hasRedNear(geom.vertices[1])); // leftNeck
+    EXPECT_TRUE(hasRedNear(geom.vertices[2])); // leftWing
+    EXPECT_TRUE(hasRedNear(geom.vertices[4])); // rightWing
+    EXPECT_TRUE(hasRedNear(geom.vertices[5])); // rightNeck
+
+    // 校验内部核心镂空区（颈部中心轴线上，距上下边缘约 7px）严格保持纯白 100% 透明未填充！
+    const int hollowX = static_cast<int>(std::lround(geom.vertices[1].x));
+    const cv::Vec3b innerPx = rendered.at<cv::Vec3b>(120, hollowX);
+    EXPECT_EQ(innerPx[0], 255);
+    EXPECT_EQ(innerPx[1], 255);
+    EXPECT_EQ(innerPx[2], 255);
+
+    // 开启柔和投影与白色/深色外描边后依然正常渲染且颈部核心保持镂空
+    arrow->textShadow = true;
+    arrow->hasCustomOutline = true;
+    arrow->outlineThickness = 2.0f;
+    arrow->textOutlineColor = MarkupColor::Black();
+    const cv::Mat fxRendered = engine.getCompositeImage(false);
+    const cv::Vec3b fxInnerPx = fxRendered.at<cv::Vec3b>(120, hollowX);
+    EXPECT_GT(fxInnerPx[0], 240);
+    EXPECT_GT(fxInnerPx[1], 240);
+    EXPECT_GT(fxInnerPx[2], 240);
+
+    // 4. 命中测试（轮廓 + 包络内部 + 首尾锚点，无曲线中点柄）
+    arrow->isActive = false;
+    EXPECT_EQ(arrow->hitTestEx(cv::Point(hollowX, 120), 6), HitArea::Body); // 内部包络命中
+    EXPECT_EQ(arrow->hitTestEx(cv::Point(static_cast<int>(std::lround(geom.vertices[2].x)),
+                                         static_cast<int>(std::lround(geom.vertices[2].y))), 6), HitArea::Body);
+    EXPECT_EQ(arrow->hitTestEx(cv::Point(20, 20), 6), HitArea::None);
+
+    arrow->isActive = true;
+    EXPECT_EQ(arrow->hitTestEx(arrow->startPt, 8), HitArea::LT);
+    EXPECT_EQ(arrow->hitTestEx(arrow->endPt, 8), HitArea::RB);
+    EXPECT_EQ(arrow->hitTestEx(cv::Point(170, 120), 8), HitArea::Body); // 中点不冒出曲线柄 HitArea::T
+
+    // 5. 配置持久化往返 + 二级工具栏按需能力裁剪（自动隐藏曲线/线型/双端点）
+    CaptureState st{};
+    st.mode = OverlayMode::Screenshot;
+    st.isMarkupToolActive = true;
+    st.currentTool = MarkupTool::Arrow;
+    st.currentArrowStyle = ArrowStyle::HollowTapered;
+    st.dpiScale = 1.0f;
+    rebuildCaptureToolbar(st, D2D1::RectF(100.0f, 100.0f, 900.0f, 650.0f), D2D1::SizeF(1920.0f, 1080.0f));
+    for (const auto& b : st.secondaryToolbarButtons) {
+        EXPECT_NE(b.command, ToolbarCommand::ToggleCurveMode);
+        EXPECT_NE(b.command, ToolbarCommand::ToggleLineStyleDropdown);
+        EXPECT_NE(b.command, ToolbarCommand::ToggleStartCapDropdown);
+        EXPECT_NE(b.command, ToolbarCommand::ToggleEndCapDropdown);
+    }
+
+    const auto tmpDir = std::filesystem::temp_directory_path() / "tools3000_hollow_tapered_prefs_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tmpDir));
+    saveUserMarkupPreferences(st);
+    ASSERT_TRUE(cfg.flush());
+    CaptureState reloaded{};
+    loadUserMarkupPreferencesFromConfig(reloaded);
+    EXPECT_EQ(reloaded.currentArrowStyle, ArrowStyle::HollowTapered);
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST(ScrollFilmstripDockWorldClassTest, NonClippedOuterHandlesJumpPillsAutoScrollAndCutLoupePolicy) {
+    using namespace tools3000::capture;
+
+    const RECT work{0, 0, 1920, 1040};
+    const SIZE dockSz = computeScrollDockTargetSize(900, 5400, work, 1.0f);
+    // 1. 胶片舱默认宽度舒展至 276px，高分更清晰
+    EXPECT_GE(dockSz.cx, 276);
+
+    // 2. 顶部裁切柄贴于裁切线上侧、底部裁切柄贴于裁切线下侧，均永不被 viewportRect 裁剪
+    const auto topView = computeScrollDockLayout(
+        static_cast<float>(dockSz.cx), static_cast<float>(dockSz.cy),
+        900, 5400, 0, 5400, 0.0f, false, 1.0f, true);
+    EXPECT_NEAR(topView.innerPadY, 16.0f, 0.1f);
+    EXPECT_GE(topView.topHandleRect.top, topView.viewportRect.top);
+    EXPECT_NEAR(topView.topHandleRect.bottom, topView.topCropLineY, 0.1f);
+    EXPECT_FALSE(topView.topCropOutOfView);
+    EXPECT_TRUE(topView.bottomCropOutOfView);
+    EXPECT_TRUE(topView.showUndoBtn);
+
+    // 滚动到最底端：底部抓手永不被视口底边裁剪，顶部裁切线滚出视口触发吸顶回跳微胶囊
+    const auto botView = computeScrollDockLayout(
+        static_cast<float>(dockSz.cx), static_cast<float>(dockSz.cy),
+        900, 5400, 0, 5400, topView.maxScrollPx, false, 1.0f, false);
+    EXPECT_LE(botView.bottomHandleRect.bottom, botView.viewportRect.bottom);
+    EXPECT_NEAR(botView.bottomHandleRect.top, botView.bottomCropLineY, 0.1f);
+    EXPECT_TRUE(botView.topCropOutOfView);
+    EXPECT_FALSE(botView.bottomCropOutOfView);
+    EXPECT_FALSE(botView.showUndoBtn);
+
+    // 3. 全宽裁切线命中测试（左右两侧边缘 ±9px 均命中）+ 吸顶/吸底回跳胶囊 + 顶栏速度/撤回按钮命中
+    EXPECT_EQ(hitTestScrollDock(topView, topView.imageContentRect.left + 2.0f, topView.topCropLineY + 7.0f, true, 1.0f),
+              ScrollDockHitTarget::CropTopHandle);
+    EXPECT_EQ(hitTestScrollDock(topView, topView.imageContentRect.right - 2.0f, topView.topCropLineY - 7.0f, true, 1.0f),
+              ScrollDockHitTarget::CropTopHandle);
+    EXPECT_EQ(hitTestScrollDock(topView,
+        (topView.jumpToBottomRect.left + topView.jumpToBottomRect.right) * 0.5f,
+        (topView.jumpToBottomRect.top + topView.jumpToBottomRect.bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::JumpToBottomCrop);
+    EXPECT_EQ(hitTestScrollDock(botView,
+        (botView.jumpToTopRect.left + botView.jumpToTopRect.right) * 0.5f,
+        (botView.jumpToTopRect.top + botView.jumpToTopRect.bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::JumpToTopCrop);
+    EXPECT_EQ(hitTestScrollDock(topView,
+        (topView.speedBtnRect.left + topView.speedBtnRect.right) * 0.5f,
+        (topView.speedBtnRect.top + topView.speedBtnRect.bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::CycleSpeed);
+    EXPECT_EQ(hitTestScrollDock(topView,
+        (topView.undoBtnRect.left + topView.undoBtnRect.right) * 0.5f,
+        (topView.undoBtnRect.top + topView.undoBtnRect.bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::UndoSegment);
+
+    // 点击一键跳回顶部/底部后目标裁切线立刻进入视口可见范围
+    const float jumpTopOffset = computeDockScrollToRevealRow(0, 5400, botView, true, false);
+    const auto afterJumpTop = computeScrollDockLayout(
+        static_cast<float>(dockSz.cx), static_cast<float>(dockSz.cy),
+        900, 5400, 0, 5400, jumpTopOffset, false, 1.0f, true);
+    EXPECT_FALSE(afterJumpTop.topCropOutOfView);
+
+    const float jumpBotOffset = computeDockScrollToRevealRow(5400, 5400, topView, false, true);
+    const auto afterJumpBot = computeScrollDockLayout(
+        static_cast<float>(dockSz.cx), static_cast<float>(dockSz.cy),
+        900, 5400, 0, 5400, jumpBotOffset, false, 1.0f, true);
+    EXPECT_FALSE(afterJumpBot.bottomCropOutOfView);
+
+    // 4. 60fps 边缘自动滚卷速率纯函数：中间区为 0，顶边负速且越深越快，底边正速且越深越快
+    const auto& vp = topView.viewportRect;
+    EXPECT_FLOAT_EQ(computeDockAutoScrollStepPx((vp.top + vp.bottom) * 0.5f, vp, 1.0f), 0.0f);
+    const float topSlow = computeDockAutoScrollStepPx(vp.top + 20.0f, vp, 1.0f);
+    const float topFast = computeDockAutoScrollStepPx(vp.top - 30.0f, vp, 1.0f);
+    EXPECT_LT(topSlow, 0.0f);
+    EXPECT_LT(topFast, topSlow);
+    const float botSlow = computeDockAutoScrollStepPx(vp.bottom - 20.0f, vp, 1.0f);
+    const float botFast = computeDockAutoScrollStepPx(vp.bottom + 30.0f, vp, 1.0f);
+    EXPECT_GT(botSlow, 0.0f);
+    EXPECT_GT(botFast, botSlow);
+
+    // 5. 1:1 高清裁切放大带取样切片边界与防出屏坐标纯函数测试
+    const auto topSlice = computeCutLoupeSliceRange(0, 2000, 60);
+    EXPECT_EQ(topSlice.srcTopRow, 0);
+    EXPECT_EQ(topSlice.srcBottomRow, 60);
+    EXPECT_EQ(topSlice.dstOffsetRows, 60);
+    EXPECT_EQ(topSlice.cutLineInWindow, 60);
+
+    const auto midSlice = computeCutLoupeSliceRange(500, 2000, 60);
+    EXPECT_EQ(midSlice.srcTopRow, 440);
+    EXPECT_EQ(midSlice.srcBottomRow, 560);
+    EXPECT_EQ(midSlice.dstOffsetRows, 0);
+
+    const auto botSlice = computeCutLoupeSliceRange(2000, 2000, 60);
+    EXPECT_EQ(botSlice.srcTopRow, 1940);
+    EXPECT_EQ(botSlice.srcBottomRow, 2000);
+    EXPECT_EQ(botSlice.dstOffsetRows, 0);
+
+    // 胶片舱靠右 -> 放大带弹在左侧且不越界；胶片舱靠左 -> 放大带弹在右侧且不越界
+    const RECT rightDock{1620, 120, 1896, 760};
+    const RECT loupeLeft = computeCutLoupePlacement(rightDock, -100.0f, work, 380, 126, 1.0f);
+    EXPECT_LE(loupeLeft.right, rightDock.left);
+    EXPECT_GE(loupeLeft.left, work.left);
+    EXPECT_GE(loupeLeft.top, work.top);
+    EXPECT_LE(loupeLeft.bottom, work.bottom);
+
+    const RECT leftDock{24, 120, 300, 760};
+    const RECT loupeRight = computeCutLoupePlacement(leftDock, 1400.0f, work, 380, 126, 1.0f);
+    EXPECT_GE(loupeRight.left, leftDock.right);
+    EXPECT_LE(loupeRight.right, work.right);
+    EXPECT_GE(loupeRight.top, work.top);
+    EXPECT_LE(loupeRight.bottom, work.bottom);
+}
+
+TEST(ScrollCaptureEngineWorldClassTest, SpeedPresetsSourceBandSlicingAndUndoLastSegment) {
+    using namespace tools3000::capture;
+
+    auto& capture = ScrollCapture::instance();
+    capture.shutdown();
+
+    // 1. 三档滚动速度参数单调性 + 循环切换契约
+    const auto pSlow = ScrollCapture::speedProfileFor(ScrollSpeedPreset::Slow, 260);
+    const auto pNorm = ScrollCapture::speedProfileFor(ScrollSpeedPreset::Normal, 260);
+    const auto pFast = ScrollCapture::speedProfileFor(ScrollSpeedPreset::Fast, 260);
+    EXPECT_GT(pSlow.delayMs, pNorm.delayMs);
+    EXPECT_GT(pNorm.delayMs, pFast.delayMs);
+    EXPECT_LT(pSlow.targetDeltaFrac, pNorm.targetDeltaFrac);
+    EXPECT_LT(pNorm.targetDeltaFrac, pFast.targetDeltaFrac);
+
+    capture.setScrollSpeedPreset(ScrollSpeedPreset::Normal);
+    EXPECT_EQ(capture.cycleScrollSpeed(), ScrollSpeedPreset::Fast);
+    EXPECT_EQ(capture.cycleScrollSpeed(), ScrollSpeedPreset::Slow);
+    EXPECT_EQ(capture.cycleScrollSpeed(), ScrollSpeedPreset::Normal);
+
+    // 构造 3 帧带独特彩色标记行与丰富纹理的连续滚动长文档，分别在内存模式与磁盘溢出模式下验证切片提取与撤回末帧
+    constexpr int kW = 240;
+    constexpr int kH = 180;
+    constexpr int kStep = 90;
+    cv::Mat fullDoc(kH + kStep * 2, kW, CV_8UC3);
+    for (int y = 0; y < fullDoc.rows; ++y) {
+        const uchar bandR = static_cast<uchar>((y / 90) == 0 ? 220 : ((y / 90) == 1 ? 40 : 60));
+        const uchar bandG = static_cast<uchar>((y / 90) == 1 ? 210 : 60);
+        const uchar bandB = static_cast<uchar>((y / 90) >= 2 ? 230 : 50);
+        for (int x = 0; x < kW; ++x) {
+            const uchar tex = static_cast<uchar>(((x * 13 + y * 7) % 41));
+            fullDoc.at<cv::Vec3b>(y, x) = cv::Vec3b(
+                static_cast<uchar>((std::min)(255, static_cast<int>(bandB) + tex / 2)),
+                static_cast<uchar>((std::min)(255, static_cast<int>(bandG) + tex / 2)),
+                static_cast<uchar>((std::min)(255, static_cast<int>(bandR) + tex / 2)));
+        }
+    }
+    std::vector<cv::Mat> frames = {
+        fullDoc.rowRange(0, kH).clone(),
+        fullDoc.rowRange(kStep, kStep + kH).clone(),
+        fullDoc.rowRange(kStep * 2, kStep * 2 + kH).clone(),
+    };
+
+    for (std::size_t stagingLimit : {static_cast<std::size_t>(32ull * 1024ull * 1024ull), static_cast<std::size_t>(1ull)}) {
+        setCaptureBackendFactoryForTesting([frames]() {
+            return std::make_unique<SequenceCaptureBackend>(frames);
+        });
+        ScrollCaptureOptions opts{};
+        opts.mode = ScrollMode::Manual;
+        opts.captureRect = {0, 0, kW, kH};
+        opts.maxInMemoryStagingBytes = stagingLimit;
+        capture.start(opts);
+
+        capture.captureCurrentFrame();
+        EXPECT_FALSE(capture.canUndoLastSegment());
+        const SIZE dims1 = capture.stitchedDimensions();
+        EXPECT_EQ(dims1.cy, kH);
+
+        capture.captureCurrentFrame();
+        capture.captureCurrentFrame();
+        ASSERT_TRUE(capture.canUndoLastSegment());
+        const SIZE dims3 = capture.stitchedDimensions();
+        EXPECT_NEAR(dims3.cy, kH + kStep * 2, 4);
+
+        // 验证 1:1 原图条带切片跨分段精确读取（中心对准第二/三段交界处）
+        cv::Mat bandBgra;
+        int startRow = -1;
+        int outW = 0, outH = 0;
+        ASSERT_TRUE(capture.copySourceBandAroundRow(kH + 10, 30, bandBgra, startRow, &outW, &outH));
+        EXPECT_EQ(outW, kW);
+        EXPECT_EQ(outH, dims3.cy);
+        EXPECT_EQ(startRow, kH + 10 - 30);
+        EXPECT_EQ(bandBgra.cols, kW);
+        EXPECT_EQ(bandBgra.rows, 60);
+        // 核验切片中上方（原图 y=kH-20）与下方（原图 y=kH+20）像素与原文档 1:1 一致
+        const cv::Vec4b slicePxTop = bandBgra.at<cv::Vec4b>(2, 60);
+        const cv::Vec3b docPxTop = fullDoc.at<cv::Vec3b>(startRow + 2, 60);
+        EXPECT_NEAR(slicePxTop[0], docPxTop[0], 3);
+        EXPECT_NEAR(slicePxTop[1], docPxTop[1], 3);
+        EXPECT_NEAR(slicePxTop[2], docPxTop[2], 3);
+
+        // 验证一键撤回末帧：高度回退、帧数减 1、缩略胶片 revision 递增且高度同步缩短
+        ScrollFilmstripSnapshot snapBefore{};
+        ASSERT_TRUE(capture.copyFilmstripSnapshot(snapBefore, 0));
+        ASSERT_TRUE(capture.undoLastSegment());
+        EXPECT_EQ(capture.currentFrameCount(), 2);
+        const SIZE dimsAfterUndo = capture.stitchedDimensions();
+        EXPECT_LT(dimsAfterUndo.cy, dims3.cy);
+        EXPECT_NEAR(dimsAfterUndo.cy, kH + kStep, 4);
+        ScrollFilmstripSnapshot snapAfter{};
+        ASSERT_TRUE(capture.copyFilmstripSnapshot(snapAfter, snapBefore.revision));
+        EXPECT_LT(snapAfter.bgra.rows, snapBefore.bgra.rows);
+
+        // 继续撤回至首帧，再撤回返回 false（绝不撤成空图）
+        ASSERT_TRUE(capture.undoLastSegment());
+        EXPECT_EQ(capture.currentFrameCount(), 1);
+        EXPECT_FALSE(capture.canUndoLastSegment());
+        EXPECT_FALSE(capture.undoLastSegment());
+
+        capture.shutdown();
+        setCaptureBackendFactoryForTesting(nullptr);
+    }
+
+    capture.setScrollSpeedPreset(ScrollSpeedPreset::Normal);
 }
