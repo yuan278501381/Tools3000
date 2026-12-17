@@ -3814,3 +3814,110 @@ TEST(TodoReminderServiceTest, ParsesTimestampsAndReplaysWalRemindersCleanly) {
 
     std::filesystem::remove_all(tmpDir, ec);
 }
+
+// #277 防回退：无焦点剪贴板悬停滚轮策略矩阵（高精度增量保留、负坐标副屏安全、修饰键/手势让位）
+TEST(ClipboardPopupPolicyTest, HoverWheelForwardPolicyAndPayloadEncodingContractsHold) {
+    using tools3000::ui::ClipboardPopupPolicy;
+
+    // 1. 可见 + 有效句柄 + 非缩放/非拖拽 + 未获焦 + 光标在弹窗内且无遮挡 + 无冲突修饰键/手势键 -> 必须转发
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldForwardHoverWheelToPopup(
+        true, true, false, false, false, true, false, false));
+
+    // 2. 弹窗本身已是前台活动窗 -> 让 Windows 原生派发，绝不重复消费
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldForwardHoverWheelToPopup(
+        true, true, false, false, true, true, false, false));
+
+    // 3. 隐藏、无句柄、缩放拖移、OLE 原生拖拽、光标在窗外或被遮挡 -> 绝不误吞
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldForwardHoverWheelToPopup(
+        false, true, false, false, false, true, false, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldForwardHoverWheelToPopup(
+        true, false, false, false, false, true, false, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldForwardHoverWheelToPopup(
+        true, true, true, false, false, true, false, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldForwardHoverWheelToPopup(
+        true, true, false, true, false, true, false, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldForwardHoverWheelToPopup(
+        true, true, false, false, false, false, false, false));
+
+    // 4. 按住 Ctrl/Alt/Win 或鼠标右/中/侧键 -> 优先让位给缩放/WindowKit 调透明度/摇杆手势
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldForwardHoverWheelToPopup(
+        true, true, false, false, false, true, true, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldForwardHoverWheelToPopup(
+        true, true, false, false, false, true, false, true));
+
+    // 5. WPARAM 保留原始高精度分数滚轮增量（如触控板/无极滚轮 -30 / +15），并精准携带 Shift / 左键标志
+    const DWORD fineDown = static_cast<DWORD>(static_cast<uint16_t>(static_cast<int16_t>(-30))) << 16;
+    const WPARAM wpFine = ClipboardPopupPolicy::buildWheelForwardWParam(fineDown, true, false);
+    EXPECT_EQ(static_cast<short>(HIWORD(wpFine)), -30);
+    EXPECT_EQ(LOWORD(wpFine), static_cast<WORD>(MK_SHIFT));
+
+    const DWORD detentUp = static_cast<DWORD>(static_cast<uint16_t>(static_cast<int16_t>(120))) << 16;
+    const WPARAM wpDetent = ClipboardPopupPolicy::buildWheelForwardWParam(detentUp, false, true);
+    EXPECT_EQ(static_cast<short>(HIWORD(wpDetent)), 120);
+    EXPECT_EQ(LOWORD(wpDetent), static_cast<WORD>(MK_LBUTTON));
+
+    // 6. LPARAM 完整支持主屏左侧/上方副屏负坐标无损往返
+    const POINT negPt{-1280, -360};
+    const LPARAM lpNeg = ClipboardPopupPolicy::buildWheelForwardLParam(negPt);
+    EXPECT_EQ(static_cast<int>(static_cast<int16_t>(LOWORD(lpNeg))), -1280);
+    EXPECT_EQ(static_cast<int>(static_cast<int16_t>(HIWORD(lpNeg))), -360);
+}
+
+// #277 防回退：MouseHook 独立悬停滚轮拦截槽不受手势暂停与全屏让位连坐，且绝不触发于 WM_MOUSEMOVE 热路径
+TEST(MouseHookOverlayWheelTest, IndependentFromGesturePauseAndFullscreenSuspend) {
+    auto& hook = tools3000::core::MouseHook::instance();
+    const bool prevPaused = hook.isPaused();
+    const bool prevFullscreen = hook.isFullscreenSuspended();
+
+    struct CleanupGuard {
+        tools3000::core::MouseHook& h;
+        bool p;
+        bool f;
+        ~CleanupGuard() {
+            h.setOverlayWheelInterceptor(nullptr);
+            h.setPaused(p);
+            h.setFullscreenSuspended(f);
+        }
+    } guard{hook, prevPaused, prevFullscreen};
+
+    hook.setPaused(true);
+    hook.setFullscreenSuspended(true);
+
+    int wheelCalls = 0;
+    WPARAM lastMsg = 0;
+    short lastDelta = 0;
+    hook.setOverlayWheelInterceptor([&](int, WPARAM wParam, const MSLLHOOKSTRUCT& data) -> bool {
+        ++wheelCalls;
+        lastMsg = wParam;
+        lastDelta = static_cast<short>(HIWORD(data.mouseData));
+        return true;
+    });
+
+    // WM_MOUSEMOVE 热路径绝不触发滚轮拦截槽
+    MSLLHOOKSTRUCT moveData{};
+    moveData.pt = POINT{100, 200};
+    EXPECT_FALSE(hook.injectRawEventForTesting(HC_ACTION, WM_MOUSEMOVE, moveData));
+    EXPECT_EQ(wheelCalls, 0);
+
+    // 即使手势暂停且处于全屏让位，WM_MOUSEWHEEL 与 WM_MOUSEHWHEEL 依然精准直达并消费
+    MSLLHOOKSTRUCT vWheel{};
+    vWheel.pt = POINT{320, 480};
+    vWheel.mouseData = static_cast<DWORD>(static_cast<uint16_t>(static_cast<int16_t>(-120))) << 16;
+    EXPECT_TRUE(hook.injectRawEventForTesting(HC_ACTION, WM_MOUSEWHEEL, vWheel));
+    EXPECT_EQ(wheelCalls, 1);
+    EXPECT_EQ(lastMsg, static_cast<WPARAM>(WM_MOUSEWHEEL));
+    EXPECT_EQ(lastDelta, -120);
+
+    MSLLHOOKSTRUCT hWheel{};
+    hWheel.pt = POINT{-400, 120};
+    hWheel.mouseData = static_cast<DWORD>(static_cast<uint16_t>(static_cast<int16_t>(60))) << 16;
+    EXPECT_TRUE(hook.injectRawEventForTesting(HC_ACTION, WM_MOUSEHWHEEL, hWheel));
+    EXPECT_EQ(wheelCalls, 2);
+    EXPECT_EQ(lastMsg, static_cast<WPARAM>(WM_MOUSEHWHEEL));
+    EXPECT_EQ(lastDelta, 60);
+
+    // 卸载拦截槽后即刻放行
+    hook.setOverlayWheelInterceptor(nullptr);
+    EXPECT_FALSE(hook.injectRawEventForTesting(HC_ACTION, WM_MOUSEWHEEL, vWheel));
+    EXPECT_EQ(wheelCalls, 2);
+}

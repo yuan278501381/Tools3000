@@ -88,6 +88,12 @@ export global ThemeTokens {
     out property <color> border-subtle: root.dark ? #ffffff14 : #e4e4e7;
     out property <color> border-strong: root.dark ? #ffffff24 : #d1d5db;
 
+    // 现代三态独立滚动条令牌（常态清晰可视 5px -> 悬停加宽 8px 高亮 -> 拖拽扎实反馈，深浅主题自适应）
+    out property <color> scrollbar-track-hover: root.dark ? #ffffff0b : #18181b09;
+    out property <color> scrollbar-thumb: root.dark ? #ffffff3d : #18181b38;
+    out property <color> scrollbar-thumb-hover: root.dark ? #ffffff6b : #18181b5e;
+    out property <color> scrollbar-thumb-active: root.dark ? #ffffff94 : #18181b80;
+
     // 文本阶梯（WCAG AA，严格遵守字号 >= 12px、字重 >= 500）
     out property <color> text-primary: root.dark ? #f4f4f6 : #18181b;
     out property <color> text-secondary: root.dark ? #a8acb8 : #52525b;
