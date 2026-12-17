@@ -36,6 +36,14 @@ TOOLS3000CORE_API ScrollTargetStrategy classifyScrollTargetStrategy(
     std::string_view classLower,
     std::string_view titleLower) noexcept;
 
+/// 纯策略判定：浏览器场景中焦点停留在地址栏/标签栏等非网页正文壳层、而鼠标手势落在网页渲染区时，
+/// 应改走零焦点破坏的高跨度 WM_MOUSEWHEEL 定向脉冲（避免 Home/Ctrl+Home 被地址栏吞掉导致网页不动，#189）
+TOOLS3000CORE_API bool shouldUseBrowserWheelPulseFallback(
+    ScrollTargetStrategy strategy,
+    bool preferForegroundWindow,
+    bool focusInBrowserChrome,
+    bool cursorOverWebContent) noexcept;
+
 /// 执行世界级智能滚顶 (toTop=true) 或滚底 (toTop=false)
 TOOLS3000CORE_API void executeSmartScrollToEdge(
     HWND targetWindow,

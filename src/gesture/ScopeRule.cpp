@@ -283,16 +283,21 @@ bool ScopeRule::matches(HWND hwnd,
         return true;
     }
 
-    // 兼容未配置 windowTitle 的历史规则：窗口类名 / 进程名匹配
-    if (!windowClass.empty() && matchClassField()) {
-        return true;
+    // 无 windowTitle 条件时，所有已填非空条件 (windowClass / processName) 严格按 AND 校验：
+    // - 仅填 windowClass：按窗口类匹配；
+    // - 仅填 processName：按进程名匹配；
+    // - 同时填 windowClass 与 processName（如旧版 Edge 规则 msedge.exe + Chrome_WidgetWin_1）：必须同时满足，
+    //   彻底杜绝 Chrome_WidgetWin_1 误匹配所有 Chromium/Electron 窗口或截胡其他进程规则 (#189)！
+    if (windowClass.empty() && processName.empty()) {
+        return false;
     }
-
-    if (!processName.empty() && matchProcessField()) {
-        return true;
+    if (!windowClass.empty() && !matchClassField()) {
+        return false;
     }
-
-    return false;
+    if (!processName.empty() && !matchProcessField()) {
+        return false;
+    }
+    return true;
 }
 
 // ── ScopeRule JSON ───────────────────────────────────────────────────────────
@@ -369,7 +374,12 @@ std::optional<std::string> ScopeRuleEngine::evaluateUnlocked(
     bool isDesktop,
     bool isTaskbar,
     const std::wstring* knownProcessName,
-    const std::wstring* knownWindowTitle) const {
+    const std::wstring* knownWindowTitle,
+    bool* outUnresolvedProcessLookup) const {
+
+    if (outUnresolvedProcessLookup) {
+        *outUnresolvedProcessLookup = false;
+    }
 
     std::wstring cachedProc;
     bool procLoaded = false;
@@ -378,6 +388,9 @@ std::optional<std::string> ScopeRuleEngine::evaluateUnlocked(
         if (!procLoaded) {
             procLoaded = true;
             if (hwnd) cachedProc = getWindowInfo(hwnd).processName;
+        }
+        if (cachedProc.empty() && outUnresolvedProcessLookup) {
+            *outUnresolvedProcessLookup = true;
         }
         return cachedProc;
     };
@@ -424,12 +437,16 @@ std::optional<std::string> ScopeRuleEngine::evaluateUnlocked(
         }
     }
 
-    // 3. 纯窗口类名规则（显式针对类名如 Progman/WorkerW/Shell_TrayWnd 的禁用或专属配置优先于内置特殊目标）
+    // 3. 窗口类名规则（显式针对类名如 Progman/WorkerW/Shell_TrayWnd 的禁用或专属配置优先于内置特殊目标；
+    //    若同时配置了 processName，按需解析真实进程名并严格 AND 校验，杜绝 Chrome_WidgetWin_1 跨应用误命中）
     if (!className.empty()) {
         for (const auto& rule : m_rules) {
-            if (rule.windowHandle == nullptr && rule.windowTitle.empty() && !rule.windowClass.empty() &&
-                rule.matches(hwnd, L"", className)) {
-                return applyMatchedRuleEffect(rule);
+            if (rule.enabled && rule.windowHandle == nullptr && rule.windowTitle.empty() &&
+                !rule.windowClass.empty()) {
+                const std::wstring& proc = rule.processName.empty() ? cachedProc : resolveProc();
+                if (rule.matches(hwnd, proc, className)) {
+                    return applyMatchedRuleEffect(rule);
+                }
             }
         }
     }
@@ -538,17 +555,22 @@ std::optional<std::string> ScopeRuleEngine::evaluate(HWND hwnd) const {
         }
     }
 
+    bool unresolvedProcessLookup = false;
     const std::optional<std::string> result = evaluateUnlocked(
-        hwnd, className, isDesktop, isTaskbar, nullptr, hasTitleRule ? &windowTitle : nullptr);
+        hwnd, className, isDesktop, isTaskbar, nullptr, hasTitleRule ? &windowTitle : nullptr,
+        &unresolvedProcessLookup);
 
-    // 写入 LRU 缓存
-    if (m_cacheLru.size() >= MAX_CACHE_SIZE) {
-        auto evictKey = m_cacheLru.back();
-        m_cacheLru.pop_back();
-        m_evaluateCache.erase(evictKey);
+    // 关键防毒缓存护栏 (#189)：若本轮评估因进程刚预启动/瞬时权限受限未能解析出进程名，
+    // 绝不将临时回退结果永久写入 LRU 缓存，保证下一次手势自动重试并立刻命中真实应用规则！
+    if (!unresolvedProcessLookup) {
+        if (m_cacheLru.size() >= MAX_CACHE_SIZE) {
+            auto evictKey = m_cacheLru.back();
+            m_cacheLru.pop_back();
+            m_evaluateCache.erase(evictKey);
+        }
+        m_cacheLru.push_front(cacheKey);
+        m_evaluateCache[cacheKey] = {result, m_cacheLru.begin()};
     }
-    m_cacheLru.push_front(cacheKey);
-    m_evaluateCache[cacheKey] = {result, m_cacheLru.begin()};
 
     return result;
 }
@@ -617,6 +639,11 @@ void ScopeRuleEngine::clearRules() {
     invalidateCache();
 }
 
+void ScopeRuleEngine::invalidateCaches() const {
+    std::lock_guard lock(m_mutex);
+    invalidateCache();
+}
+
 ScopeRuleEngine::WindowInfo ScopeRuleEngine::getWindowInfo(HWND hwnd) const {
     WindowInfo info;
     info.hwnd = hwnd;
@@ -628,15 +655,17 @@ ScopeRuleEngine::WindowInfo ScopeRuleEngine::getWindowInfo(HWND hwnd) const {
     GetWindowThreadProcessId(hwnd, &pid);
 
     auto it = m_processNameCache.find(pid);
-    if (it != m_processNameCache.end()) {
+    if (it != m_processNameCache.end() && !it->second.empty()) {
         info.processName = it->second;
     } else {
         info.processName = tools3000::core::WinUtils::processNameFromPid(pid);
-        // 缓存上限 64 个进程名
-        if (m_processNameCache.size() >= 64) {
-            m_processNameCache.clear();  // 简单策略：满了全清
+        // 严禁缓存空进程名 (#189)：避免开机预启动/瞬时权限查询失败将某个 PID 永久毒化为全局默认
+        if (!info.processName.empty()) {
+            if (m_processNameCache.size() >= 64) {
+                m_processNameCache.clear();  // 简单策略：满了全清
+            }
+            m_processNameCache[pid] = info.processName;
         }
-        m_processNameCache[pid] = info.processName;
     }
 
     // UWP 容器外框 (ApplicationFrameHost.exe) 下探真实 CoreWindow 子进程，避免把所有商店应用混为一谈

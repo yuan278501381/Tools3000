@@ -10278,3 +10278,121 @@ TEST(GestureTier2Test, GoldenPresetsV170OrderingDefaultDisabledAndLosslessMigrat
     (void)engine.importProfilePackageJson(restorePkg, "replace", false);
     engine.syncTriggerMask();
 }
+
+TEST(ScopeRuleRegressionTest, WindowClassAndProcessRequireStrictAndWithoutChromiumCrossMatch) {
+    using namespace tools3000::gesture;
+
+    ScopeRule edgeRule;
+    edgeRule.id = "scope_edge_browser";
+    edgeRule.name = "Microsoft Edge";
+    edgeRule.enabled = true;
+    edgeRule.processName = "msedge.exe";
+    edgeRule.windowClass = "Chrome_WidgetWin_1";
+    edgeRule.matchMode = MatchMode::Exact;
+    edgeRule.effect = RuleEffect::UseProfile;
+    edgeRule.profileName = "app_msedge.exe";
+
+    // 进程名 + 窗口类名同时指定时必须严格 AND，防止所有 Chromium/Electron 窗口误命 Edge 专属规则 (#189)
+    EXPECT_TRUE(edgeRule.matches(nullptr, L"msedge.exe", L"Chrome_WidgetWin_1"));
+    EXPECT_FALSE(edgeRule.matches(nullptr, L"chrome.exe", L"Chrome_WidgetWin_1"));
+    EXPECT_FALSE(edgeRule.matches(nullptr, L"code.exe", L"Chrome_WidgetWin_1"));
+    EXPECT_FALSE(edgeRule.matches(nullptr, L"msedge.exe", L"Notepad"));
+    EXPECT_FALSE(edgeRule.matches(nullptr, L"", L"Chrome_WidgetWin_1"));
+
+    ScopeRuleEngine scopeEngine;
+    scopeEngine.addRule(edgeRule);
+
+    const auto edgeEval = scopeEngine.evaluateWindow(nullptr, L"msedge.exe", L"Chrome_WidgetWin_1");
+    ASSERT_TRUE(edgeEval.has_value());
+    EXPECT_EQ(*edgeEval, "app_msedge.exe");
+
+    const auto chromeEval = scopeEngine.evaluateWindow(nullptr, L"chrome.exe", L"Chrome_WidgetWin_1");
+    ASSERT_TRUE(chromeEval.has_value());
+    EXPECT_EQ(*chromeEval, "");
+
+    const auto unknownProcEval = scopeEngine.evaluateWindow(nullptr, L"", L"Chrome_WidgetWin_1");
+    ASSERT_TRUE(unknownProcEval.has_value());
+    EXPECT_EQ(*unknownProcEval, "");
+
+    // 纯 windowClass 规则仍匹配任意该类名窗口
+    ScopeRule classOnly;
+    classOnly.id = "scope_explorer_class";
+    classOnly.enabled = true;
+    classOnly.windowClass = "CabinetWClass";
+    classOnly.effect = RuleEffect::UseProfile;
+    classOnly.profileName = "app_explorer";
+    scopeEngine.addRule(classOnly);
+
+    const auto explorerEval = scopeEngine.evaluateWindow(nullptr, L"explorer.exe", L"CabinetWClass");
+    ASSERT_TRUE(explorerEval.has_value());
+    EXPECT_EQ(*explorerEval, "app_explorer");
+
+    // 主动失效缓存幂等安全
+    EXPECT_NO_THROW(scopeEngine.invalidateCaches());
+}
+
+TEST(GestureEngineRegressionTest, AppProfileAndScopeRulePersistAcrossConfigReload) {
+    using namespace tools3000::gesture;
+    auto& engine = GestureEngine::instance();
+    auto& config = tools3000::core::ConfigManager::instance();
+
+    const auto prevProfiles = engine.getAllProfiles();
+    const auto prevRules = engine.scopeRules().toJson();
+
+    // 构造 Edge 专属配置（U -> 回到顶部 48, D -> 滚动到底部 49）+ 作用域规则并单次落盘
+    GestureProfile edgeProf("app_msedge_test.exe");
+    GestureMapping upMap;
+    upMap.gestureCode = "U";
+    upMap.enabled = true;
+    upMap.action.type = ActionType::BuiltinCommand;
+    upMap.action.builtinCmd = BuiltinCommand::ScrollToTop;
+    upMap.action.name = "ScrollToTop";
+    edgeProf.addMapping(upMap);
+
+    GestureMapping downMap;
+    downMap.gestureCode = "D";
+    downMap.enabled = true;
+    downMap.action.type = ActionType::BuiltinCommand;
+    downMap.action.builtinCmd = BuiltinCommand::ScrollToBottom;
+    downMap.action.name = "ScrollToBottom";
+    edgeProf.addMapping(downMap);
+
+    engine.setProfile(edgeProf.name(), edgeProf);
+
+    ScopeRule edgeRule;
+    edgeRule.id = "scope_edge_reload_test";
+    edgeRule.name = "Edge Reload Test";
+    edgeRule.enabled = true;
+    edgeRule.processName = "msedge.exe";
+    edgeRule.effect = RuleEffect::UseProfile;
+    edgeRule.profileName = "app_msedge_test.exe";
+    engine.scopeRules().addRule(edgeRule);
+
+    ASSERT_TRUE(engine.saveToConfig());
+    ASSERT_TRUE(config.flush());
+
+    // 模拟重启：清空内存态后仅从磁盘配置重新加载，验证规则与专属 Profile 100% 存活 (#189)
+    engine.removeProfile("app_msedge_test.exe");
+    engine.scopeRules().removeRule("scope_edge_reload_test");
+    ASSERT_FALSE(engine.getProfile("app_msedge_test.exe").has_value());
+
+    engine.loadFromConfig();
+    const auto reloadedProf = engine.getProfile("app_msedge_test.exe");
+    ASSERT_TRUE(reloadedProf.has_value());
+    const auto uAction = reloadedProf->findAction("U");
+    const auto dAction = reloadedProf->findAction("D");
+    ASSERT_TRUE(uAction.has_value());
+    ASSERT_TRUE(dAction.has_value());
+    EXPECT_EQ(uAction->builtinCmd, BuiltinCommand::ScrollToTop);
+    EXPECT_EQ(dAction->builtinCmd, BuiltinCommand::ScrollToBottom);
+
+    const auto evalAfterReload = engine.scopeRules().evaluateWindow(nullptr, L"msedge.exe", L"Chrome_WidgetWin_1");
+    ASSERT_TRUE(evalAfterReload.has_value());
+    EXPECT_EQ(*evalAfterReload, "app_msedge_test.exe");
+
+    // 恢复原状态
+    const auto restorePkg = GestureEngine::buildProfileExportPackage(prevProfiles, prevRules);
+    (void)engine.importProfilePackageJson(restorePkg, "replace", false);
+    engine.saveToConfig();
+    engine.syncTriggerMask();
+}

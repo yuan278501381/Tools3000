@@ -1513,10 +1513,30 @@ public:
                 return {{"success", false}, {"error", "rules must be an array"}};
             }
             auto& engine = tools3000::gesture::GestureEngine::instance();
+
+            // 原子事务支持 (#189)：若携带可选 initProfile，在同一写盘事务内先初始化缺失的专属 Profile，
+            // 再更新 ScopeRules 并执行唯一一次 saveToConfig()，彻底消灭双 RPC 并发踩盘导致的重启失效！
+            std::optional<std::string> createdProfileName;
+            if (params.is_object() && params.contains("initProfile") && params["initProfile"].is_object()) {
+                const auto& ip = params["initProfile"];
+                const std::string profName = ip.value("name", "");
+                if (!profName.empty() && ip.contains("mappings") && ip["mappings"].is_array() &&
+                    !engine.getProfile(profName).has_value()) {
+                    auto initProf = tools3000::gesture::GestureProfile::fromJson(ip);
+                    if (!initProf.name().empty()) {
+                        engine.setProfile(initProf.name(), initProf);
+                        createdProfileName = initProf.name();
+                    }
+                }
+            }
+
             const auto previous = engine.scopeRules().toJson();
             engine.scopeRules().loadFromJson(rules);
             if (!engine.saveToConfig()) {
                 engine.scopeRules().loadFromJson(previous);
+                if (createdProfileName.has_value()) {
+                    engine.removeProfile(*createdProfileName);
+                }
                 engine.refreshForegroundBypass();
                 return {{"success", false}, {"error", "failed to persist scope rules"}};
             }

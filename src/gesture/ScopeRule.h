@@ -109,6 +109,9 @@ public:
     /// 清除所有规则
     void clearRules();
 
+    /// 主动清空评估与进程名缓存（线程安全：Profile 更新/规则重载时立即失效陈旧结果，杜绝毒缓存）
+    void invalidateCaches() const;
+
     /// 从 JSON 加载
     void loadFromJson(const nlohmann::json& j);
 
@@ -134,7 +137,8 @@ private:
         bool isDesktop,
         bool isTaskbar,
         const std::wstring* knownProcessName,
-        const std::wstring* knownWindowTitle = nullptr) const;
+        const std::wstring* knownWindowTitle = nullptr,
+        bool* outUnresolvedProcessLookup = nullptr) const;
 
     /// 清除所有缓存（规则变更时调用）
     void invalidateCache() const;
