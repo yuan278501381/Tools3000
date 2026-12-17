@@ -2634,21 +2634,26 @@
       });
       const total = sortedList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
 
-      // Identify latest SemVer present in this list (fallback to global latest SemVer)
+      // 优先锚定后端从官方 GitHub Release 缓存读取的权威最新正式版本号，
+      // 防止单台自编译/伪造超前版本号（如 v1.7.7）劫持「最新 vX.Y.Z 占比」标签。
+      const officialVerClean = String(data.officialLatestVersion || '').trim().replace(/^v/i, '');
+      const hasOfficialVer = Boolean(parseSemVer(officialVerClean));
       let scopeLatestVer = '';
-      for (const it of sortedList) {
-        const clean = String(it.label || '').trim().replace(/^v/i, '');
-        if (!parseSemVer(clean)) continue;
-        if (!scopeLatestVer || compareSemVer(clean, scopeLatestVer) > 0) {
-          scopeLatestVer = clean;
+      if (!hasOfficialVer) {
+        for (const it of sortedList) {
+          const clean = String(it.label || '').trim().replace(/^v/i, '');
+          if (!parseSemVer(clean)) continue;
+          if (!scopeLatestVer || compareSemVer(clean, scopeLatestVer) > 0) {
+            scopeLatestVer = clean;
+          }
         }
       }
-      const targetLatest = scopeLatestVer || detectedLatestSemVer;
+      const targetLatest = hasOfficialVer ? officialVerClean : (scopeLatestVer || detectedLatestSemVer);
       const latestEntry = sortedList.find((it) => String(it.label || '').trim().replace(/^v/i, '') === targetLatest);
 
       if (latestPillEl) {
-        if (latestEntry && total > 0) {
-          const lCount = Number(latestEntry.count) || 0;
+        if ((latestEntry || hasOfficialVer) && total > 0) {
+          const lCount = latestEntry ? (Number(latestEntry.count) || 0) : 0;
           const lPct = fmtPct((lCount / total) * 100, 1);
           latestPillEl.textContent = fmtTemplate(dict.verLatestShareFmt, {
             ver: targetLatest,
