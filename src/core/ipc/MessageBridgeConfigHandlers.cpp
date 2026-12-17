@@ -1297,6 +1297,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
             {"gestureState", safeCall("gesture.getState")},
             {"pinGroups", safeCall("capture.pinGroupControl", {{"action", "status"}})},
             {"remoteSettings", safeCall("remote.getSettings")},
+            {"screenAnnotator", safeCall("screenAnnotator.getSettings")},
         };
     });
     bridge.registerHostHandler("app.downloadUpdate", [](const json&) -> json {

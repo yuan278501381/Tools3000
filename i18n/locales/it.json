@@ -3294,7 +3294,8 @@
     "pillQuickLook": "Anteprima",
     "pillQuickLookFullDesc": "QuickLook (premi Barra spaziatrice in Esplora file, Desktop o Ricerca per l'anteprima rapida dei file)",
     "openTodo": "Elenco attività",
-    "openSuperPanel": "Super pannello"
+    "openSuperPanel": "Super pannello",
+    "screenAnnotator": "Disegno su schermo"
   },
   "dialog": {
     "title": "Assistente finestre di dialogo file",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "Mostra riquadro anteprima",
     "tipHidePreviewPane": "Nascondi riquadro anteprima",
     "tipEnableMinimalMode": "Attiva modalità minima (solo ricerca ed elenco)",
-    "tipDisableMinimalMode": "Esci dalla modalità minima (ripristina barra)"
+    "tipDisableMinimalMode": "Esci dalla modalità minima (ripristina barra)",
+    "actionPinToScreen": "Fissa su schermo"
   },
   "clipboardPage": {
     "overviewGroup": "Cronologia Appunti persistente",
@@ -10057,7 +10059,19 @@
     "schema_1021": "Schede comode (fino a 3 righe di anteprima), righe standard (2 righe) o riga singola compatta (più elementi per schermata)",
     "schema_1022": "Aggancia ai bordi dello schermo e delle finestre adiacenti",
     "schema_1023": "Aggancia automaticamente ai bordi dell'area di lavoro del monitor e delle altre finestre visibili durante lo spostamento o il ridimensionamento con Alt",
-    "schema_1024": "Comportamento incolla e visualizzazione"
+    "schema_1024": "Comportamento incolla e visualizzazione",
+    "search_scope_here": "Cerca in questa cartella",
+    "search_scope_parent": "Cerca nella cartella contenitore",
+    "search_scope_pick_tip": "Limita la ricerca a una cartella specifica (Ctrl+Shift+F)",
+    "search_scope_active_tip": "Cartella attiva: {{path}} · Fai clic per cambiare (Ctrl+Shift+F)",
+    "search_scope_applied": "Ricerca limitata a \"{{dir}}\"",
+    "search_scope_offline": "La selezione della cartella richiede il collegamento al motore principale",
+    "gesture_suffix_none": "Nessuno",
+    "gesture_suffix_title": "Modificatore a fine tratto (premi senza rilasciare)",
+    "gesture_suffix_draw_first_short": "Traccia prima una direzione",
+    "gesture_suffix_hint": "Premi senza rilasciare dopo il tratto per distinguere lo stesso gesto (es. ↑ + Clic sinistro)",
+    "gesture_suffix_draw_first_tip": "Registra o seleziona prima un tratto direzionale",
+    "gesture_suffix_same_trigger_tip": "Non può coincidere con il pulsante di attivazione corrente"
   },
   "workflows": {
     "hero_title": "Super Pannello e azioni rapide",

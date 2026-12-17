@@ -154,12 +154,23 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
                                            const CancellationCheck& isCancelled,
                                            const SearchParseOptions& parseOpts) {
     m_LastSearchPathBuildCount.store(0, std::memory_order_relaxed);
+    if (query.empty() || limit <= 0 || (isCancelled && isCancelled())) return {};
+    const auto expr = SearchExpression::parse(query, parseOpts);
+    return Search(query, expr, limit, excludeOpts, isCancelled, parseOpts);
+}
+
+std::vector<SearchResult> MftParser::Search(const std::wstring& query,
+                                           const SearchExpression& expr,
+                                           int limit,
+                                           const SearchExcludeOptions& excludeOpts,
+                                           const CancellationCheck& isCancelled,
+                                           const SearchParseOptions& parseOpts) {
+    m_LastSearchPathBuildCount.store(0, std::memory_order_relaxed);
     std::vector<SearchResult> results;
     if (query.empty() || limit <= 0 || (isCancelled && isCancelled())) return results;
 
     const std::wstring lowerQuery = normalize(query);
     const std::wstring cacheQueryKey = parseOpts.caseSensitive ? query : lowerQuery;
-    const auto expr = SearchExpression::parse(query, parseOpts);
     const bool queryExplicitRecycle = lowerQuery.find(L"recycle") != std::wstring::npos;
     const bool queryExplicitRecent = lowerQuery.find(L"recent") != std::wstring::npos ||
                                      lowerQuery.find(L"lnk") != std::wstring::npos;
@@ -2352,7 +2363,8 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
                                      const SearchExcludeOptions& excludeOpts,
                                      const CancellationCheck& isCancelled,
                                      const SearchParseOptions& parseOpts,
-                                     std::vector<ViewportSlotHit>& outHits) {
+                                     std::vector<ViewportSlotHit>& outHits,
+                                     const SearchExpression* preParsedExpr) {
     if (isCancelled && isCancelled()) return;
     if (excludeOpts.excludeFolders && excludeOpts.excludeFiles) return;
 
@@ -2374,7 +2386,14 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
 
     const bool isEmptyQuery = query.empty();
     const std::wstring lowerQuery = isEmptyQuery ? std::wstring{} : normalize(query);
-    const auto expr = isEmptyQuery ? SearchExpression{} : SearchExpression::parse(query, parseOpts);
+    std::optional<SearchExpression> ownedExpr;
+    const SearchExpression* exprPtr = preParsedExpr;
+    if (!isEmptyQuery && exprPtr == nullptr) {
+        ownedExpr.emplace(SearchExpression::parse(query, parseOpts));
+        exprPtr = &(*ownedExpr);
+    }
+    const SearchExpression emptyExpr{};
+    const SearchExpression& expr = (isEmptyQuery || exprPtr == nullptr) ? emptyExpr : *exprPtr;
     const bool queryExplicitRecycle = !isEmptyQuery && lowerQuery.find(L"recycle") != std::wstring::npos;
     const bool queryExplicitRecent = !isEmptyQuery && (lowerQuery.find(L"recent") != std::wstring::npos ||
                                                        lowerQuery.find(L"lnk") != std::wstring::npos);

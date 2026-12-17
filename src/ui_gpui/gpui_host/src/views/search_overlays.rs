@@ -2100,6 +2100,21 @@ impl SearchAppView {
         });
     }
 
+    pub(super) fn browse_folder_for_scope(&mut self, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            self.action_notice = Some(i18n::tr_zh_str("选择限定文件夹需联机主引擎运行"));
+            cx.notify();
+            return;
+        }
+        self.folder_picker_open = true;
+        let q = self.async_queue.clone();
+        self.ensure_async_pump(cx);
+        call_rpc("search", "search.browseFolder", json!({}), move |v| {
+            let picked = parse_browsed_folder_path(&v).unwrap_or_default();
+            Self::push_async(&q, AsyncUiUpdate::ScopeBrowseFolderPicked(picked));
+        });
+    }
+
     pub(super) fn browse_exclude_folder_for_settings(&mut self, cx: &mut Context<Self>) {
         if !is_ipc_connected() {
             return;

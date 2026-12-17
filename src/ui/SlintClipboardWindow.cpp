@@ -2118,7 +2118,10 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         (void)mgr.setItemsGroup(ids, msg.value("groupId", ""));
         return;
     }
-    if (action == "pinImage") {
+    if (action == "pinItem" || action == "pinImage") {
+        if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/capture/enabled", true)) {
+            return;
+        }
         const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
         const bool autoOcr = msg.value("autoOcr", false);
         const bool autoTranslate = msg.value("autoTranslate", false);
@@ -2131,6 +2134,27 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
                 autoOcr,
                 autoTranslate
             });
+            return;
+        }
+        if (action == "pinItem" && id > 0) {
+            const auto item = mgr.getItem(id);
+            if (item.is_object()) {
+                const std::string kind = item.value("kind", "");
+                if (kind == "text" || kind == "color") {
+                    std::string fullText = item.value("text", "");
+                    if (fullText.empty() && kind == "color") {
+                        fullText = item.value("colorHex", "");
+                    }
+                    if (fullText.empty()) {
+                        fullText = item.value("preview", "");
+                    }
+                    if (!fullText.empty()) {
+                        if (!m_pinned) hide();
+                        tools3000::core::EventBus::instance().publish(
+                            tools3000::core::ActionPinTextEvent{std::move(fullText)});
+                    }
+                }
+            }
         }
         return;
     }

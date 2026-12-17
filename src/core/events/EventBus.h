@@ -208,6 +208,11 @@ struct ActionPinImageFileEvent {
     bool openOcrWorkbench = false;
 };
 
+/// 请求将文本或色值悬浮贴图到桌面（不污染系统剪贴板，自动识别色卡与可划选文字卡片，跨模块零耦合桥接）
+struct ActionPinTextEvent {
+    std::string text;
+};
+
 /// 请求唤起 GPUI 原生独立翻译窗口（可选携带初始原文与自动触发翻译）
 struct ActionOpenTranslatorEvent {
     std::string text;

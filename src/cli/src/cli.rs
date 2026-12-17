@@ -4,7 +4,7 @@
 // 规范:
 //   - 100% 严禁 Unicode Emoji，状态一律使用 [OK] / [INFO] / [WARN] / [ERROR]；
 //   - 支持 --json 严格机器可读输出与默认整洁等宽对齐人类输出；
-//   - 子命令: search | content | status | mcp | --version | --help。
+//   - 子命令: search | content | status | mcp | todo | --version | --help。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::config::load_cli_config;
@@ -19,6 +19,7 @@ use crate::service_api::{
     execute_content_search, execute_file_search, execute_index_status, ApiError, ClientSource,
     ContentSearchParams, FileSearchParams,
 };
+use crate::todo_cli::run_todo_cli;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -49,6 +50,9 @@ pub enum Command {
         case_sensitive: bool,
         json: bool,
     },
+    Todo {
+        args: Vec<String>,
+    },
 }
 
 pub fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -60,6 +64,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
     match sub {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "-V" | "--version" | "version" => Ok(Command::Version),
+        "todo" => Ok(Command::Todo {
+            args: args[1..].to_vec(),
+        }),
         "mcp" => {
             if args.len() > 1 && matches!(args[1].as_str(), "-h" | "--help") {
                 return Ok(Command::Help);
@@ -212,6 +219,7 @@ pub fn print_help() {
     println!("  {} content <query> [OPTIONS]", CLI_NAME);
     println!("  {} status [--start | --no-start] [--json]", CLI_NAME);
     println!("  {} mcp", CLI_NAME);
+    println!("  {} todo <subcommand> [OPTIONS]   (run '{} todo --help')", CLI_NAME, CLI_NAME);
     println!();
     println!("OPTIONS (search / content):");
     println!("  -s, --scope <DIR>            Restrict search under directory prefix");
@@ -225,8 +233,9 @@ pub fn print_help() {
     println!("      --json                   Emit compact machine-readable JSON");
     println!();
     println!("SECURITY:");
-    println!("  Disabled by default. Enable 'External CLI & MCP Search API' in Tools3000 Settings > Search.");
+    println!("  Search & MCP are disabled by default. Enable 'External CLI & MCP Search API' in Tools3000 Settings > Search.");
     println!("  Sensitive credential directories (.ssh, .env, browser secrets, private keys) are always blocked.");
+    println!("  `todo` operates directly on your local To Do store (works out of the box, never wakes SearchService).");
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
@@ -247,6 +256,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             println!("{} {}", CLI_NAME, CLI_VERSION);
             EXIT_OK
         }
+        Command::Todo { args } => run_todo_cli(&args),
         Command::Mcp => {
             let cfg = load_cli_config();
             let backend = WinPipeBackend::from_config(&cfg);
@@ -522,6 +532,12 @@ mod tests {
                 max_snippet_chars: 180,
                 case_sensitive: true,
                 json: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&vec_s(&["todo", "list", "--view", "my_day", "--json"])).unwrap(),
+            Command::Todo {
+                args: vec_s(&["list", "--view", "my_day", "--json"]),
             }
         );
     }

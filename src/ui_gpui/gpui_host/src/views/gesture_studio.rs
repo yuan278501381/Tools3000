@@ -18,13 +18,14 @@ use std::time::Duration;
 
 use gpui_kit::component::animation::ease_out_cubic;
 use gpui_kit::{
-    canvas, div, hsla, point, px, rgb, Animation, AnimationExt as _, Bounds, Div, ElementId, Hsla,
-    IntoElement, LineCap, LineJoin, ParentElement as _, PathBuilder, PathStyle, Pixels,
-    StrokeOptions, Styled as _, Window,
+    canvas, div, hsla, point, px, rgb, Animation, AnimationExt as _, Bounds, Div, ElementId,
+    FontWeight, Hsla, IntoElement, LineCap, LineJoin, ParentElement as _, PathBuilder, PathStyle,
+    Pixels, StrokeOptions, Styled as _, Window,
 };
 
-use crate::theme_bridge::{hex_alpha, GpuiPalette};
-use crate::ui_primitives::R_CONTROL;
+use crate::i18n::ltr_isolate;
+use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
+use crate::ui_primitives::{R_CHIP, R_CONTROL};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GestureEdge {
@@ -113,12 +114,38 @@ pub struct SandboxTrailStyle {
     pub dark_bg: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GestureSuffixKind {
+    LeftClick,
+    MiddleClick,
+    RightClick,
+    WheelUp,
+    WheelDown,
+    X1Click,
+    X2Click,
+}
+
+impl GestureSuffixKind {
+    pub const fn short_badge(self) -> &'static str {
+        match self {
+            Self::LeftClick => "+L",
+            Self::MiddleClick => "+M",
+            Self::RightClick => "+R",
+            Self::WheelUp => "+W↑",
+            Self::WheelDown => "+W↓",
+            Self::X1Click => "+X1",
+            Self::X2Click => "+X2",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GestureVisualSpec {
     pub edge: GestureEdge,
     pub trigger_button: GestureTriggerBtn,
     pub modifiers: Vec<&'static str>,
     pub kind: GestureVisualKind,
+    pub suffix: Option<GestureSuffixKind>,
 }
 
 /// 预览画布渲染选项（单一配置结构体，避免调用端长布尔参数列表）
@@ -243,7 +270,34 @@ pub fn build_refined_stroke_points(dirs: &[(f32, f32)]) -> Vec<(f32, f32)> {
     smooth
 }
 
-/// 严格对齐 C++ GestureEngine 与 WebView2 gestureModel.ts 规则编码解析
+fn parse_suffix_kind(token_upper: &str) -> Option<GestureSuffixKind> {
+    match token_upper {
+        "LCLICK" => Some(GestureSuffixKind::LeftClick),
+        "MCLICK" => Some(GestureSuffixKind::MiddleClick),
+        "RCLICK" => Some(GestureSuffixKind::RightClick),
+        "WHEELUP" => Some(GestureSuffixKind::WheelUp),
+        "WHEELDOWN" => Some(GestureSuffixKind::WheelDown),
+        "X1CLICK" => Some(GestureSuffixKind::X1Click),
+        "X2CLICK" => Some(GestureSuffixKind::X2Click),
+        _ => None,
+    }
+}
+
+fn is_valid_stroke_track(token_upper: &str) -> bool {
+    if token_upper.is_empty() {
+        return false;
+    }
+    let mut count = 0usize;
+    for seg in token_upper.split('-') {
+        if dir_vector(seg).is_none() {
+            return false;
+        }
+        count += 1;
+    }
+    count > 0
+}
+
+/// 严格对齐 C++ GestureEngine 与 GestureInputPolicy 规则编码解析（支持轨迹末端修饰后缀）
 pub fn parse_gesture_visual_spec(raw_code: &str) -> GestureVisualSpec {
     let trimmed = raw_code.trim();
     let mut edge = GestureEdge::None;
@@ -256,41 +310,98 @@ pub fn parse_gesture_visual_spec(raw_code: &str) -> GestureVisualSpec {
             trigger_button,
             modifiers,
             kind: GestureVisualKind::Empty,
+            suffix: None,
         };
     }
 
-    let mut bare = String::new();
+    let mut rest_parts: Vec<&str> = Vec::new();
+    let mut in_body = false;
     for part in trimmed.split('+').map(str::trim).filter(|s| !s.is_empty()) {
-        match part.to_ascii_lowercase().as_str() {
-            "topedge" | "top" => edge = GestureEdge::Top,
-            "bottomedge" | "bottom" => edge = GestureEdge::Bottom,
-            "leftedge" => edge = GestureEdge::Left,
-            "rightedge" => edge = GestureEdge::Right,
-            "right" | "rbtn" | "rbutton" => trigger_button = GestureTriggerBtn::Right,
-            "left" | "lbtn" | "lbutton" => trigger_button = GestureTriggerBtn::Left,
-            "middle" | "mbtn" => trigger_button = GestureTriggerBtn::Middle,
-            "x1" | "xbutton1" | "side1" => trigger_button = GestureTriggerBtn::X1,
-            "x2" | "xbutton2" | "side2" => trigger_button = GestureTriggerBtn::X2,
-            "ctrl" | "control" => {
-                if !modifiers.contains(&"Ctrl") {
-                    modifiers.push("Ctrl");
+        if !in_body {
+            match part.to_ascii_lowercase().as_str() {
+                "topedge" | "top" => {
+                    edge = GestureEdge::Top;
+                    continue;
+                }
+                "bottomedge" | "bottom" => {
+                    edge = GestureEdge::Bottom;
+                    continue;
+                }
+                "leftedge" => {
+                    edge = GestureEdge::Left;
+                    continue;
+                }
+                "rightedge" => {
+                    edge = GestureEdge::Right;
+                    continue;
+                }
+                "right" | "rbtn" | "rbutton" => {
+                    trigger_button = GestureTriggerBtn::Right;
+                    continue;
+                }
+                "left" | "lbtn" | "lbutton" => {
+                    trigger_button = GestureTriggerBtn::Left;
+                    continue;
+                }
+                "middle" | "mbtn" => {
+                    trigger_button = GestureTriggerBtn::Middle;
+                    continue;
+                }
+                "x1" | "xbutton1" | "side1" => {
+                    trigger_button = GestureTriggerBtn::X1;
+                    continue;
+                }
+                "x2" | "xbutton2" | "side2" => {
+                    trigger_button = GestureTriggerBtn::X2;
+                    continue;
+                }
+                "ctrl" | "control" => {
+                    if !modifiers.contains(&"Ctrl") {
+                        modifiers.push("Ctrl");
+                    }
+                    continue;
+                }
+                "alt" => {
+                    if !modifiers.contains(&"Alt") {
+                        modifiers.push("Alt");
+                    }
+                    continue;
+                }
+                "shift" => {
+                    if !modifiers.contains(&"Shift") {
+                        modifiers.push("Shift");
+                    }
+                    continue;
+                }
+                _ => {
+                    in_body = true;
                 }
             }
-            "alt" => {
-                if !modifiers.contains(&"Alt") {
-                    modifiers.push("Alt");
-                }
-            }
-            "shift" => {
-                if !modifiers.contains(&"Shift") {
-                    modifiers.push("Shift");
-                }
-            }
-            _ => bare = part.to_string(),
         }
+        rest_parts.push(part);
     }
 
-    let bare_upper = bare.to_ascii_uppercase();
+    let mut suffix: Option<GestureSuffixKind> = None;
+    let bare_upper = if rest_parts.len() >= 2 {
+        let track_cand = rest_parts[rest_parts.len() - 2].to_ascii_uppercase();
+        let tail_cand = rest_parts[rest_parts.len() - 1].to_ascii_uppercase();
+        if is_valid_stroke_track(&track_cand) {
+            if let Some(suf) = parse_suffix_kind(&tail_cand) {
+                suffix = Some(suf);
+                track_cand
+            } else {
+                tail_cand
+            }
+        } else {
+            tail_cand
+        }
+    } else {
+        rest_parts
+            .last()
+            .map(|s| s.to_ascii_uppercase())
+            .unwrap_or_default()
+    };
+
     let kind = match bare_upper.as_str() {
         "" => GestureVisualKind::Empty,
         "WHEELUP" => GestureVisualKind::Wheel { up: true },
@@ -315,11 +426,16 @@ pub fn parse_gesture_visual_spec(raw_code: &str) -> GestureVisualSpec {
         }
     };
 
+    if !matches!(kind, GestureVisualKind::Stroke(_)) {
+        suffix = None;
+    }
+
     GestureVisualSpec {
         edge,
         trigger_button,
         modifiers,
         kind,
+        suffix,
     }
 }
 
@@ -843,10 +959,19 @@ fn paint_gesture_canvas_frame(
                     let base_px = if is_large { 28.0 } else { 12.5 };
                     let base_py = if is_large { 20.0 } else { 9.5 };
                     let edge_extra = if is_large { 8.0 } else { 4.5 };
+                    let suffix_extra = if spec.suffix.is_some() {
+                        if is_large { 10.0 } else { 4.5 }
+                    } else {
+                        0.0
+                    };
                     let pad_l = base_px + if spec.edge == GestureEdge::Left { edge_extra } else { 0.0 };
-                    let pad_r = base_px + if spec.edge == GestureEdge::Right { edge_extra } else { 0.0 };
+                    let pad_r = base_px
+                        + if spec.edge == GestureEdge::Right { edge_extra } else { 0.0 }
+                        + suffix_extra;
                     let pad_t = base_py + if spec.edge == GestureEdge::Top { edge_extra } else { 0.0 };
-                    let pad_b = base_py + if spec.edge == GestureEdge::Bottom { edge_extra } else { 0.0 };
+                    let pad_b = base_py
+                        + if spec.edge == GestureEdge::Bottom { edge_extra } else { 0.0 }
+                        + suffix_extra * 0.55;
 
                     let fitted = fit_polyline_to_box_insets(raw_pts, w, h, pad_l, pad_r, pad_t, pad_b);
                     if fitted.len() < 2 {
@@ -1406,7 +1531,9 @@ pub fn render_gesture_stroke_preview(
         pal.border_hairline
     };
 
+    let suffix_opt = spec.suffix;
     let stage_box = div()
+        .relative()
         .w(px(opts.width))
         .h(px(opts.height))
         .flex_shrink_0()
@@ -1416,26 +1543,77 @@ pub fn render_gesture_stroke_preview(
         .border_color(border_col)
         .overflow_hidden();
 
-    if opts.animate {
+    let suffix_badge_opt = suffix_opt.map(|suf| {
+        let badge_bg = if opts.dimmed {
+            pal.control_track
+        } else if pal.dark {
+            hex_alpha(pal.accent_hex, 0x38)
+        } else {
+            hex_alpha(pal.accent_hex, 0x1E)
+        };
+        let badge_border = if opts.dimmed {
+            pal.border_hairline
+        } else {
+            pal.accent_border
+        };
+        let badge_text = if opts.dimmed {
+            pal.text_muted
+        } else {
+            pal.accent_text
+        };
+        div()
+            .absolute()
+            .right(px(if is_large { 6.0 } else { 2.5 }))
+            .bottom(px(if is_large { 6.0 } else { 2.0 }))
+            .px(px(if is_large { 6.0 } else { 3.5 }))
+            .py(px(if is_large { 1.5 } else { 0.5 }))
+            .rounded(px(if is_large { R_CHIP } else { 4.0 }))
+            .bg(badge_bg)
+            .border_1()
+            .border_color(badge_border)
+            .font_family(cached_mono_font_family())
+            .text_size(px(crate::typography::TYPE_CAPTION))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(badge_text)
+            .child(ltr_isolate(suf.short_badge()))
+    });
+
+    let inner_stage = if opts.animate {
         let anim_spec = spec;
-        div().flex_shrink_0().child(stage_box.with_animation(
-            id,
-            Animation::new(Duration::from_millis(1850)).repeat(),
-            move |box_el, delta| {
-                box_el.child(paint_gesture_canvas_frame(
-                    anim_spec.clone(),
-                    delta,
-                    true,
-                    opts,
-                    pal,
-                ))
-            },
-        ))
+        stage_box
+            .with_animation(
+                id,
+                Animation::new(Duration::from_millis(1850)).repeat(),
+                move |box_el, delta| {
+                    box_el.child(paint_gesture_canvas_frame(
+                        anim_spec.clone(),
+                        delta,
+                        true,
+                        opts,
+                        pal,
+                    ))
+                },
+            )
+            .into_any_element()
     } else {
-        div().flex_shrink_0().child(stage_box.child(paint_gesture_canvas_frame(
-            spec, 0.0, false, opts, pal,
-        )))
-    }
+        stage_box
+            .child(paint_gesture_canvas_frame(
+                spec, 0.0, false, opts, pal,
+            ))
+            .into_any_element()
+    };
+
+    div().flex_shrink_0().child(if let Some(badge) = suffix_badge_opt {
+        div()
+            .relative()
+            .w(px(opts.width))
+            .h(px(opts.height))
+            .child(inner_stage)
+            .child(badge)
+            .into_any_element()
+    } else {
+        inner_stage
+    })
 }
 
 /// 将屏幕位移向量量化为 8 方向手势编码之一（支持 45° 对角与正交 8 方向）
@@ -1748,6 +1926,65 @@ mod tests {
         let r3 = parse_gesture_visual_spec("RButton+MClick");
         assert_eq!(r3.trigger_button, GestureTriggerBtn::Right);
         assert_eq!(r3.kind, GestureVisualKind::Rocker(RockerVisualKind::RightMiddle));
+        assert_eq!(r3.suffix, None);
+    }
+
+    #[test]
+    fn gesture_visual_spec_parses_stroke_suffix_modifiers_and_preserves_rockers() {
+        let u_l = parse_gesture_visual_spec("U+LClick");
+        assert_eq!(u_l.edge, GestureEdge::None);
+        assert_eq!(u_l.trigger_button, GestureTriggerBtn::Right);
+        assert!(matches!(u_l.kind, GestureVisualKind::Stroke(ref pts) if pts.len() >= 2));
+        assert_eq!(u_l.suffix, Some(GestureSuffixKind::LeftClick));
+        assert_eq!(u_l.suffix.unwrap().short_badge(), "+L");
+
+        let dr_wu = parse_gesture_visual_spec("D-R+WheelUp");
+        assert!(matches!(dr_wu.kind, GestureVisualKind::Stroke(ref pts) if pts.len() >= 4));
+        assert_eq!(dr_wu.suffix, Some(GestureSuffixKind::WheelUp));
+        assert_eq!(dr_wu.suffix.unwrap().short_badge(), "+W↑");
+
+        let mid_r_l = parse_gesture_visual_spec("Middle+R+LClick");
+        assert_eq!(mid_r_l.trigger_button, GestureTriggerBtn::Middle);
+        assert!(matches!(mid_r_l.kind, GestureVisualKind::Stroke(ref pts) if pts.len() >= 2));
+        assert_eq!(mid_r_l.suffix, Some(GestureSuffixKind::LeftClick));
+
+        let edge_x1 = parse_gesture_visual_spec("TopEdge+Ctrl+U-L+X1Click");
+        assert_eq!(edge_x1.edge, GestureEdge::Top);
+        assert_eq!(edge_x1.modifiers, vec!["Ctrl"]);
+        assert!(matches!(edge_x1.kind, GestureVisualKind::Stroke(_)));
+        assert_eq!(edge_x1.suffix, Some(GestureSuffixKind::X1Click));
+        assert_eq!(edge_x1.suffix.unwrap().short_badge(), "+X1");
+
+        let x2_wd = parse_gesture_visual_spec("X2+D+WheelDown");
+        assert_eq!(x2_wd.trigger_button, GestureTriggerBtn::X2);
+        assert!(matches!(x2_wd.kind, GestureVisualKind::Stroke(_)));
+        assert_eq!(x2_wd.suffix, Some(GestureSuffixKind::WheelDown));
+        assert_eq!(x2_wd.suffix.unwrap().short_badge(), "+W↓");
+
+        let left_r = parse_gesture_visual_spec("Left+U+RClick");
+        assert_eq!(left_r.trigger_button, GestureTriggerBtn::Left);
+        assert!(matches!(left_r.kind, GestureVisualKind::Stroke(_)));
+        assert_eq!(left_r.suffix, Some(GestureSuffixKind::RightClick));
+        assert_eq!(left_r.suffix.unwrap().short_badge(), "+R");
+
+        let d_m = parse_gesture_visual_spec("D+MClick");
+        assert!(matches!(d_m.kind, GestureVisualKind::Stroke(_)));
+        assert_eq!(d_m.suffix, Some(GestureSuffixKind::MiddleClick));
+        assert_eq!(d_m.suffix.unwrap().short_badge(), "+M");
+
+        let d_x2 = parse_gesture_visual_spec("D+X2Click");
+        assert!(matches!(d_x2.kind, GestureVisualKind::Stroke(_)));
+        assert_eq!(d_x2.suffix, Some(GestureSuffixKind::X2Click));
+        assert_eq!(d_x2.suffix.unwrap().short_badge(), "+X2");
+
+        // 无轨迹滚轮与双键摇杆绝不被误判为带轨迹后缀
+        let wheel_only = parse_gesture_visual_spec("TopEdge+WheelUp");
+        assert_eq!(wheel_only.kind, GestureVisualKind::Wheel { up: true });
+        assert_eq!(wheel_only.suffix, None);
+
+        let rocker_rl = parse_gesture_visual_spec("RButton+LClick");
+        assert_eq!(rocker_rl.kind, GestureVisualKind::Rocker(RockerVisualKind::RightLeft));
+        assert_eq!(rocker_rl.suffix, None);
     }
 
     #[test]

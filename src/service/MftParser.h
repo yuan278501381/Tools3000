@@ -201,6 +201,13 @@ public:
                                      const SearchExcludeOptions& excludeOpts = {},
                                      const CancellationCheck& isCancelled = {},
                                      const SearchParseOptions& parseOpts = {});
+    /// 复用调用方已预解析的 `SearchExpression` 执行单卷查询，避免多卷遍历触发 (V+1) 倍重复解析与路径探测
+    std::vector<SearchResult> Search(const std::wstring& query,
+                                     const SearchExpression& preParsedExpr,
+                                     int limit = 100,
+                                     const SearchExcludeOptions& excludeOpts = {},
+                                     const CancellationCheck& isCancelled = {},
+                                     const SearchParseOptions& parseOpts = {});
 
     // 全规模自适应零拷贝分块直通索引（每 4096 槽位仅 8B，0 排序 0 缓冲，支持任意文件规模无上限）
     static constexpr size_t kDirectChunkSlots = 4096;
@@ -227,7 +234,8 @@ public:
                               const SearchExcludeOptions& excludeOpts,
                               const CancellationCheck& isCancelled,
                               const SearchParseOptions& parseOpts,
-                              std::vector<ViewportSlotHit>& outHits);
+                              std::vector<ViewportSlotHit>& outHits,
+                              const SearchExpression* preParsedExpr = nullptr);
 
     // 当前卷逻辑槽位总数（供 4 字节全局槽位紧凑编码使用）
     size_t getSlotCount() const {

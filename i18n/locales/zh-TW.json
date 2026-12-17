@@ -3294,7 +3294,8 @@
     "pillQuickLook": "預覽",
     "pillQuickLookFullDesc": "空白鍵快速預覽（於檔案總管、桌面或搜尋結果按空白鍵秒看檔案內容）",
     "openTodo": "待辦清單",
-    "openSuperPanel": "超級面板"
+    "openSuperPanel": "超級面板",
+    "screenAnnotator": "螢幕畫圖"
   },
   "dialog": {
     "title": "檔案對話方塊智慧助手",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "顯示預覽面板",
     "tipHidePreviewPane": "隱藏預覽面板",
     "tipEnableMinimalMode": "開啟簡潔模式（僅保留搜尋與清單）",
-    "tipDisableMinimalMode": "退出簡潔模式（恢復完整工具列）"
+    "tipDisableMinimalMode": "退出簡潔模式（恢復完整工具列）",
+    "actionPinToScreen": "貼圖到桌面"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪貼簿歷史",
@@ -10057,7 +10059,19 @@
     "schema_1021": "寬鬆卡片（最多 3 行預覽）、標準雙行（2 行預覽）或緊湊單行（同屏展示最多條數）",
     "schema_1022": "Alt 拖移與縮放吸附螢幕與相鄰視窗邊緣",
     "schema_1023": "按住 Alt 移動或右鍵縮放時，自動吸附工作區四邊與其他可見視窗可視邊緣",
-    "schema_1024": "貼上與顯示行為"
+    "schema_1024": "貼上與顯示行為",
+    "search_scope_here": "在此資料夾內搜尋",
+    "search_scope_parent": "在所在資料夾內搜尋",
+    "search_scope_pick_tip": "限定在指定資料夾內搜尋 (Ctrl+Shift+F)",
+    "search_scope_active_tip": "目前限定目錄：{{path}} · 點擊更換資料夾 (Ctrl+Shift+F)",
+    "search_scope_applied": "已限定在「{{dir}}」內搜尋",
+    "search_scope_offline": "選擇限定資料夾需連線主引擎運作",
+    "gesture_suffix_none": "無",
+    "gesture_suffix_title": "軌跡末端修飾鍵（劃完不放手再按）",
+    "gesture_suffix_draw_first_short": "先劃出方向軌跡後可選",
+    "gesture_suffix_hint": "劃完不放手再按即可區分同名軌跡（如 ↑ + 左鍵）",
+    "gesture_suffix_draw_first_tip": "請先錄製或選擇方向軌跡",
+    "gesture_suffix_same_trigger_tip": "不能與目前主觸發鍵相同"
   },
   "workflows": {
     "hero_title": "超級面板與快捷動作",

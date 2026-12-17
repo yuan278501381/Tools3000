@@ -10,6 +10,7 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
 #include "core/utils/ArkeIntegrationClient.h"
+#include "core/utils/DirectoryOpusHelper.h"
 #include "core/utils/WindowContextResolver.h"
 #include "core/utils/WinUtils.h"
 #include <algorithm>
@@ -224,7 +225,7 @@ std::string extractWin32ThirdPartyManagerFolder(HWND topHwnd, FileManagerKind ki
                 isCandidateClass = isPreferredClass || clsView == L"Window" || clsView == L"TMyPanel";
                 break;
             case FileManagerKind::DirectoryOpus:
-                isPreferredClass = (clsView == L"dopus.lister.pathfield" || clsView == L"dopus.breadcrumb");
+                isPreferredClass = tools3000::core::isDirectoryOpusPathControlClass(clsView);
                 isCandidateClass = isPreferredClass || clsView == L"Edit";
                 break;
             case FileManagerKind::Xyplorer:
@@ -608,7 +609,27 @@ void ExplorerTracker::refreshSnapshotOnStaThread(bool includeOnDemandUiaManagers
             continue;
         }
         std::string path;
-        if (kind == FileManagerKind::OneCommander) {
+        if (kind == FileManagerKind::DirectoryOpus) {
+            if (includeOnDemandUiaManagers) {
+                const auto dopusSnap = tools3000::core::queryDirectoryOpusPaths(topHwnd, 200);
+                if (dopusSnap.valid) {
+                    if (!dopusSnap.activeFolderW.empty() && isDirectoryPathValidFast(dopusSnap.activeFolderW)) {
+                        path = tools3000::core::WinUtils::wstringToUtf8(dopusSnap.activeFolderW);
+                    }
+                    for (const auto& tabDirW : dopusSnap.allOpenFoldersW) {
+                        if (isDirectoryPathValidFast(tabDirW)) {
+                            recordPath(nullptr, tools3000::core::WinUtils::wstringToUtf8(tabDirW));
+                        }
+                    }
+                }
+            }
+            if (path.empty()) {
+                path = extractWin32ThirdPartyManagerFolder(topHwnd, kind);
+            }
+            if (path.empty() && includeOnDemandUiaManagers) {
+                path = extractModernThirdPartyManagerFolderViaUia(topHwnd, kind);
+            }
+        } else if (kind == FileManagerKind::OneCommander) {
             if (includeOnDemandUiaManagers) {
                 const std::wstring ocDir = tools3000::core::queryOneCommanderCurrentPathW(topHwnd);
                 if (!ocDir.empty() && isDirectoryPathValidFast(ocDir)) {

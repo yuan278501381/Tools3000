@@ -2951,6 +2951,83 @@ POINT PinWindow::calculateSmartSpawnPosition(int imageWidth, int imageHeight, co
     return spawnPos;
 }
 
+std::shared_ptr<PinWindow> PinWindow::createFromText(const std::wstring& text) {
+    if (text.empty()) return nullptr;
+    const size_t firstNonWs = text.find_first_not_of(L" \t\r\n");
+    if (firstNonWs == std::wstring::npos) return nullptr;
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    HMONITOR curMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    const float monScale = std::clamp(tools3000::core::dpi::scaleForMonitor(curMon), 1.0f, 3.5f);
+
+    cv::Mat img;
+    float cardCornerRadius = 0.0f;
+    std::wstring cardSourceText;
+    std::vector<TextCardBlockLayout> cardTextBlocks;
+
+    cv::Scalar colorBgr;
+    std::wstring colorLabel;
+    if (parseColorString(text, colorBgr, colorLabel)) {
+        img = renderColorSwatch(colorBgr, colorLabel, monScale);
+        if (!img.empty()) {
+            cardCornerRadius = 8.0f * monScale;
+            cardSourceText = colorLabel;
+        }
+    } else {
+        img = PinPasteCoordinator::renderTextCard(text, &cardTextBlocks, monScale);
+        if (!img.empty()) {
+            cardCornerRadius = 8.0f * monScale;
+            const size_t firstNonNl = text.find_first_not_of(L"\r\n");
+            const size_t lastNonWs = text.find_last_not_of(L" \t\r\n");
+            if (firstNonNl != std::wstring::npos && lastNonWs != std::wstring::npos && lastNonWs >= firstNonNl) {
+                cardSourceText = text.substr(firstNonNl, lastNonWs - firstNonNl + 1);
+            } else {
+                cardSourceText = text;
+            }
+        }
+    }
+    if (img.empty()) return nullptr;
+
+    PinSpawnInput spawnIn;
+    spawnIn.imageWidth = img.cols;
+    spawnIn.imageHeight = img.rows;
+    spawnIn.cursor = pt;
+    spawnIn.workArea = tools3000::core::dpi::workArea(curMon);
+    spawnIn.virtualScreen = RECT{
+        GetSystemMetrics(SM_XVIRTUALSCREEN),
+        GetSystemMetrics(SM_YVIRTUALSCREEN),
+        GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+        GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    };
+    spawnIn.stackVerticallyOnIntersect = true;
+    spawnIn.stackGap = tools3000::core::dpi::scaleMetric(8, monScale);
+    for (const auto& pin : s_instances) {
+        if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindowVisible(pin->m_hwnd)) continue;
+        RECT rc{};
+        GetWindowRect(pin->m_hwnd, &rc);
+        spawnIn.existingPins.push_back(rc);
+    }
+    const POINT spawnPos = PinSpawnCalculator::calculate(spawnIn);
+
+    std::vector<PinOcrBlock> preBlocks;
+    preBlocks.reserve(cardTextBlocks.size());
+    for (size_t i = 0; i < cardTextBlocks.size(); ++i) {
+        PinOcrBlock blk;
+        blk.text = cardTextBlocks[i].utf8Text;
+        blk.origBox = cardTextBlocks[i].lineBox;
+        blk.charBoxes = cardTextBlocks[i].charBoxes;
+        blk.layoutRegionId = 0;
+        blk.alignedRowId = static_cast<int>(i);
+        preBlocks.push_back(std::move(blk));
+    }
+
+    LOG_INFO_L("文本贴图：{}x{} @ ({},{})", "Text pin: {}x{} @ ({},{})",
+               img.cols, img.rows, spawnPos.x, spawnPos.y);
+    return create(img, spawnPos.x, spawnPos.y, cardCornerRadius, std::move(cardSourceText),
+                  {}, {}, true, std::move(preBlocks));
+}
+
 std::shared_ptr<PinWindow> PinWindow::createFromClipboard() {
     POINT pt;
     GetCursorPos(&pt);
@@ -2959,54 +3036,14 @@ std::shared_ptr<PinWindow> PinWindow::createFromClipboard() {
     const std::wstring& text = probe.text;
     const bool preferTextOverImage = probe.preferTextOverImage;
 
-    Tools3000PinMetadata meta{};
-    meta.magic = 0;
-    cv::Mat img;
-    bool generatedFromCard = false;
-    float cardCornerRadius = 0.0f;
-    std::wstring cardSourceText;
-
-    HMONITOR curMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-    const float monScale = std::clamp(tools3000::core::dpi::scaleForMonitor(curMon), 1.0f, 3.5f);
-
-    std::vector<TextCardBlockLayout> cardTextBlocks;
-
-    auto renderTextOrColor = [&](const std::wstring& s) -> cv::Mat {
-        if (s.empty()) return {};
-        cv::Scalar c;
-        std::wstring colorLabel;
-        if (parseColorString(s, c, colorLabel)) {
-            cv::Mat swatch = renderColorSwatch(c, colorLabel, monScale);
-            if (!swatch.empty()) {
-                generatedFromCard = true;
-                cardCornerRadius = 8.0f * monScale;
-                cardSourceText = colorLabel;
-                cardTextBlocks.clear();
-            }
-            return swatch;
-        }
-        cardTextBlocks.clear();
-        cv::Mat note = PinPasteCoordinator::renderTextCard(s, &cardTextBlocks, monScale);
-        if (!note.empty()) {
-            generatedFromCard = true;
-            cardCornerRadius = 8.0f * monScale;
-            const size_t firstNonNl = s.find_first_not_of(L"\r\n");
-            const size_t lastNonWs = s.find_last_not_of(L" \t\r\n");
-            if (firstNonNl != std::wstring::npos && lastNonWs != std::wstring::npos && lastNonWs >= firstNonNl) {
-                cardSourceText = s.substr(firstNonNl, lastNonWs - firstNonNl + 1);
-            } else {
-                cardSourceText = s;
-            }
-        }
-        return note;
-    };
-
     if (preferTextOverImage && !text.empty()) {
-        img = renderTextOrColor(text);
+        if (auto textPin = createFromText(text)) {
+            return textPin;
+        }
     }
 
     // 优先检测剪贴板 CF_HDROP 中的多帧动画 GIF 文件，直接以循环动图贴图呈现
-    if (img.empty() && probe.hasImageDropFiles) {
+    if (probe.hasImageDropFiles) {
         std::wstring droppedGifPath;
         if (::OpenClipboard(nullptr)) {
             if (HANDLE hDropHandle = ::GetClipboardData(CF_HDROP)) {
@@ -3032,12 +3069,12 @@ std::shared_ptr<PinWindow> PinWindow::createFromClipboard() {
         }
     }
 
-    if (img.empty()) {
-        img = ClipboardUtils::readImageFromClipboard(&meta);
-    }
+    Tools3000PinMetadata meta{};
+    meta.magic = 0;
+    cv::Mat img = ClipboardUtils::readImageFromClipboard(&meta);
 
     if (img.empty() && !text.empty()) {
-        img = renderTextOrColor(text);
+        return createFromText(text);
     }
 
     if (img.empty()) {
@@ -3045,57 +3082,20 @@ std::shared_ptr<PinWindow> PinWindow::createFromClipboard() {
         return nullptr;
     }
 
-    POINT spawnPos{};
-    if (generatedFromCard) {
-        PinSpawnInput spawnIn;
-        spawnIn.imageWidth = img.cols;
-        spawnIn.imageHeight = img.rows;
-        spawnIn.cursor = pt;
-        spawnIn.workArea = tools3000::core::dpi::workArea(curMon);
-        spawnIn.virtualScreen = RECT{
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-            GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)
-        };
-        spawnIn.stackVerticallyOnIntersect = true;
-        spawnIn.stackGap = tools3000::core::dpi::scaleMetric(8, monScale);
-        for (const auto& pin : s_instances) {
-            if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindowVisible(pin->m_hwnd)) continue;
-            RECT rc{};
-            GetWindowRect(pin->m_hwnd, &rc);
-            spawnIn.existingPins.push_back(rc);
-        }
-        spawnPos = PinSpawnCalculator::calculate(spawnIn);
-    } else {
-        CaptureRegion reg{};
-        const CaptureRegion* pReg = nullptr;
-        if (meta.magic == 0x54333030 && meta.regionW > 0 && meta.regionH > 0) {
-            reg.x = meta.regionX;
-            reg.y = meta.regionY;
-            reg.width = meta.regionW;
-            reg.height = meta.regionH;
-            reg.cornerRadius = meta.cornerRadius;
-            pReg = &reg;
-        }
-        spawnPos = calculateSmartSpawnPosition(img.cols, img.rows, &pt, pReg, meta.padX, meta.padY);
+    CaptureRegion reg{};
+    const CaptureRegion* pReg = nullptr;
+    if (meta.magic == 0x54333030 && meta.regionW > 0 && meta.regionH > 0) {
+        reg.x = meta.regionX;
+        reg.y = meta.regionY;
+        reg.width = meta.regionW;
+        reg.height = meta.regionH;
+        reg.cornerRadius = meta.cornerRadius;
+        pReg = &reg;
     }
-
-    std::vector<PinOcrBlock> preBlocks;
-    preBlocks.reserve(cardTextBlocks.size());
-    for (size_t i = 0; i < cardTextBlocks.size(); ++i) {
-        PinOcrBlock blk;
-        blk.text = cardTextBlocks[i].utf8Text;
-        blk.origBox = cardTextBlocks[i].lineBox;
-        blk.charBoxes = cardTextBlocks[i].charBoxes;
-        blk.layoutRegionId = 0;
-        blk.alignedRowId = static_cast<int>(i);
-        preBlocks.push_back(std::move(blk));
-    }
+    const POINT spawnPos = calculateSmartSpawnPosition(img.cols, img.rows, &pt, pReg, meta.padX, meta.padY);
 
     LOG_INFO("剪贴板贴图：{}x{} @ ({},{})", img.cols, img.rows, spawnPos.x, spawnPos.y);
-    return create(img, spawnPos.x, spawnPos.y, cardCornerRadius, std::move(cardSourceText),
-                  {}, {}, true, std::move(preBlocks));
+    return create(img, spawnPos.x, spawnPos.y, 0.0f, {}, {}, {}, true, {});
 }
 
 std::shared_ptr<PinWindow> PinWindow::pasteNextHistoryOrClipboard() {

@@ -3294,7 +3294,8 @@
     "pillQuickLook": "Xem trước",
     "pillQuickLookFullDesc": "QuickLook (Nhấn phím Space trong File Explorer, Màn hình nền hoặc Tìm kiếm để xem trước tệp)",
     "openTodo": "Danh sách việc cần làm",
-    "openSuperPanel": "Bảng siêu tốc"
+    "openSuperPanel": "Bảng siêu tốc",
+    "screenAnnotator": "Vẽ trên màn hình"
   },
   "dialog": {
     "title": "Trình nâng cao hộp thoại tệp",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "Hiện khung xem trước",
     "tipHidePreviewPane": "Ẩn khung xem trước",
     "tipEnableMinimalMode": "Bật chế độ tối giản (chỉ tìm kiếm và danh sách)",
-    "tipDisableMinimalMode": "Tắt chế độ tối giản (khôi phục thanh công cụ)"
+    "tipDisableMinimalMode": "Tắt chế độ tối giản (khôi phục thanh công cụ)",
+    "actionPinToScreen": "Ghim lên màn hình"
   },
   "clipboardPage": {
     "overviewGroup": "Lịch sử Bảng nhớ tạm bền vững",
@@ -10057,7 +10059,19 @@
     "schema_1021": "Thẻ rộng rãi (tối đa 3 dòng xem trước), tiêu chuẩn 2 dòng (2 dòng xem trước) hoặc gọn nhẹ 1 dòng (hiển thị nhiều mục nhất trên màn hình)",
     "schema_1022": "Hít cạnh màn hình và cửa sổ lân cận khi kéo/đổi cỡ bằng Alt",
     "schema_1023": "Tự động hít vào bốn cạnh vùng làm việc và cạnh các cửa sổ hiển thị lân cận khi giữ Alt để di chuyển hoặc kéo chuột phải đổi kích thước",
-    "schema_1024": "Hành vi dán và hiển thị"
+    "schema_1024": "Hành vi dán và hiển thị",
+    "search_scope_here": "Tìm trong thư mục này",
+    "search_scope_parent": "Tìm trong thư mục chứa tệp",
+    "search_scope_pick_tip": "Giới hạn tìm kiếm trong thư mục chỉ định (Ctrl+Shift+F)",
+    "search_scope_active_tip": "Thư mục đang giới hạn: {{path}} · Nhấn để đổi thư mục (Ctrl+Shift+F)",
+    "search_scope_applied": "Đã giới hạn tìm kiếm trong \"{{dir}}\"",
+    "search_scope_offline": "Chọn thư mục giới hạn yêu cầu kết nối với công cụ chính",
+    "gesture_suffix_none": "Không",
+    "gesture_suffix_title": "Phím phụ cuối nét vẽ (giữ nguyên rồi bấm)",
+    "gesture_suffix_draw_first_short": "Hãy vẽ nét hướng trước",
+    "gesture_suffix_hint": "Giữ nguyên sau khi vẽ rồi bấm để phân nhánh cùng nét (vd: ↑ + Chuột trái)",
+    "gesture_suffix_draw_first_tip": "Vui lòng ghi hoặc chọn một nét hướng trước",
+    "gesture_suffix_same_trigger_tip": "Không thể trùng với nút kích hoạt chính hiện tại"
   },
   "workflows": {
     "hero_title": "Siêu Bảng điều khiển & Thao tác nhanh",

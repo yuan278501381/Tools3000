@@ -3294,7 +3294,8 @@
     "pillQuickLook": "プレビュー",
     "pillQuickLookFullDesc": "スペースキー クイックプレビュー（エクスプローラーや検索結果で瞬時に中身を確認）",
     "openTodo": "To Do リスト",
-    "openSuperPanel": "スーパーパネル"
+    "openSuperPanel": "スーパーパネル",
+    "screenAnnotator": "画面描画"
   },
   "dialog": {
     "title": "ファイルダイアログ拡張",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "プレビューペインを表示",
     "tipHidePreviewPane": "プレビューペインを非表示",
     "tipEnableMinimalMode": "シンプルモードを有効化（検索とリストのみ）",
-    "tipDisableMinimalMode": "シンプルモードを終了（ツールバーを復元）"
+    "tipDisableMinimalMode": "シンプルモードを終了（ツールバーを復元）",
+    "actionPinToScreen": "画面にピン留め"
   },
   "clipboardPage": {
     "overviewGroup": "永続クリップボード履歴",
@@ -10057,7 +10059,19 @@
     "schema_1021": "ゆったりカード（最大 3 行プレビュー）、標準 2 行（2 行プレビュー）、またはコンパクト 1 行（1 画面に最多表示）",
     "schema_1022": "Alt 移動・リサイズ時に画面端・隣接ウィンドウへ吸着",
     "schema_1023": "Alt を押しながら移動または右ドラッグでリサイズするとき、作業領域の四辺と他の表示中ウィンドウの端に自動吸着します",
-    "schema_1024": "貼り付けと表示動作"
+    "schema_1024": "貼り付けと表示動作",
+    "search_scope_here": "このフォルダ内を検索",
+    "search_scope_parent": "格納フォルダ内を検索",
+    "search_scope_pick_tip": "指定フォルダ内に検索を限定 (Ctrl+Shift+F)",
+    "search_scope_active_tip": "現在の対象フォルダ：{{path}} · クリックして変更 (Ctrl+Shift+F)",
+    "search_scope_applied": "「{{dir}}」内に検索範囲を限定しました",
+    "search_scope_offline": "フォルダ選択にはメインエンジンとの接続が必要です",
+    "gesture_suffix_none": "なし",
+    "gesture_suffix_title": "軌跡末尾修飾キー（描画後そのまま押下）",
+    "gesture_suffix_draw_first_short": "先に方向軌跡を描画してください",
+    "gesture_suffix_hint": "描画後に離さず押すことで同じ軌跡を分岐できます（例: ↑ + 左クリック）",
+    "gesture_suffix_draw_first_tip": "先に方向軌跡を記録または選択してください",
+    "gesture_suffix_same_trigger_tip": "現在の主トリガーボタンと同じにはできません"
   },
   "workflows": {
     "hero_title": "スーパーパネル＆クイックアクション",

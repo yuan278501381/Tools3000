@@ -3,6 +3,7 @@
 //
 // 职责切分：
 //   - calculator.rs      : 离线零依赖科学计算器与进制/单位换算引擎
+//   - folder_scope.rs    : 目录作用域路径规范化、裸粘贴自动提取胶囊与作用域查询合成
 //   - model.rs           : 数据模型、Windows FILETIME、高亮工具、11 分类与 30 条语法目录
 //   - query_pipeline.rs  : 查询词解析合成、排序导出、异步回包泵与流式/虚拟视口检索管线
 //   - actions.rs         : 交互命令、文件操作、排除与过滤变更、键盘快捷键总控
@@ -47,33 +48,34 @@ mod search_web_rank;
 
 mod actions;
 mod calculator;
+mod folder_scope;
 mod model;
 mod query_pipeline;
 mod render;
 mod render_overlays;
 
 pub use calculator::{eval_quick_calculator, CalcKind, CalcResult};
+pub use folder_scope::{extract_leading_existing_dir_scope, normalize_folder_scope_path};
 pub use model::{
     decode_icon_data_uri, extract_highlight_keywords, format_windows_filetime_local,
     ContentSnippet, DbStatsInfo, DriveInfo, PinnedSearchItem, SearchHit, SearchHistoryItem,
     SearchUserSettings,
 };
-pub use query_pipeline::{
-    normalize_folder_scope_path, query_requests_path_match, should_dismiss_on_escape,
-};
+pub use query_pipeline::{query_requests_path_match, should_dismiss_on_escape};
 
 #[cfg(test)]
 use model::{compute_highlight_ranges, format_windows_filetime_utc};
 #[cfg(test)]
 use query_pipeline::{
-    apply_folder_scope_to_query, canonical_backend_search_mode, compose_backend_query,
-    resolve_search_debounce_ms, should_dispatch_explicit_cancel_before_query,
-    sort_progressive_content_hits, tokenize_search_query,
+    canonical_backend_search_mode, compose_backend_query, resolve_search_debounce_ms,
+    should_dispatch_explicit_cancel_before_query, sort_progressive_content_hits,
+    tokenize_search_query,
 };
 
 pub(in self) use calculator::{
     has_category_or_type_prefix, has_search_scope_prefix, normalize_fullwidth_colon,
 };
+pub(in self) use folder_scope::{apply_folder_scope_to_query, folder_scope_display_label};
 pub(in self) use model::{
     add_custom_content_formats, apply_remote_settings_to_struct, can_run_as_admin_hit,
     compose_viewport_open_payload, current_local_timestamp_compact, format_relative_dir_in_scope,
@@ -85,10 +87,10 @@ pub(in self) use model::{
 };
 pub(in self) use query_pipeline::{
     apply_local_window_topmost, build_results_csv_utf8_bom, detect_explicit_category_from_query,
-    extract_sort_directive_from_query, folder_scope_display_label, is_effective_content_search,
-    is_local_only_prefix_query, matches_preview_shortcut, normalize_category_order,
-    notify_search_shown_and_warmup, parse_hit_from_json, parse_pinned_searches_from_value,
-    sort_hits, strip_leading_category_prefix, tokenize_quote_aware,
+    extract_sort_directive_from_query, is_effective_content_search, is_local_only_prefix_query,
+    matches_preview_shortcut, normalize_category_order, notify_search_shown_and_warmup,
+    parse_hit_from_json, parse_pinned_searches_from_value, sort_hits,
+    strip_leading_category_prefix, tokenize_quote_aware,
 };
 
 pub(in self) use search_column_modals::{ColumnManagerModalState, PropertyPickerModalState};
@@ -228,6 +230,7 @@ enum AsyncUiUpdate {
         values: HashMap<String, HashMap<String, PropertyCellValue>>,
     },
     PinnedBrowseFolderPicked(String),
+    ScopeBrowseFolderPicked(String),
     ExcludeBrowseFolderPicked(String),
     ActionNotice(String),
 }
@@ -263,6 +266,8 @@ pub struct SearchAppView {
     surface_material: crate::theme_bridge::SurfaceMaterial,
     query: String,
     folder_scope: Option<String>,
+    pending_scope_from_picker: Option<String>,
+    folder_picker_open: bool,
     search_mode: &'static str, // "name" | "content" | "both"
     category: &'static str,
     content_sub_scope: Option<&'static str>, // Some("doc") | Some("code")
@@ -596,6 +601,7 @@ impl SearchAppView {
                 && this.pinned_editor_modal.is_none()
                 && !this.pinned_popover_open
                 && !this.prefs_drawer_open
+                && !this.folder_picker_open
                 && !is_foreground_exempt_from_search_blur()
             {
                 let _ = weak_blur.upgrade();
@@ -630,6 +636,42 @@ impl SearchAppView {
                                     st.set_value(rest, window, cx);
                                 });
                                 this.trigger_search(cx);
+                                return;
+                            }
+                        }
+                        // 裸粘贴/输入本地真实文件夹路径 + 空格 -> 自动转为目录作用域胶囊
+                        if this.active_web_engine_id.is_none() && this.folder_scope.is_none() {
+                            if let Some((dir, remaining)) =
+                                extract_leading_existing_dir_scope(&next)
+                            {
+                                let dir_lbl = folder_scope_display_label(&dir);
+                                this.folder_scope = Some(dir);
+                                if this.category == "app"
+                                    || this.category == "bookmark"
+                                    || this.category == "system"
+                                {
+                                    this.category = "all";
+                                }
+                                this.query = remaining.clone();
+                                this.selected_idx = None;
+                                this.syntax_completion_idx = 0;
+                                this.syntax_completion_dismissed_query.clear();
+                                this.history_dropdown_open = false;
+                                this.pinned_popover_open = false;
+                                this.web_quick_picker_open = false;
+                                this.context_menu = None;
+                                this.column_menu = None;
+                                this.cat_context_menu = None;
+                                state.update(cx, |st, cx| {
+                                    st.set_value(remaining, window, cx);
+                                });
+                                this.sync_input_placeholder(window, cx);
+                                this.trigger_search(cx);
+                                this.action_notice = Some(i18n::tr_zh_fmt_str(
+                                    "已限定在「{{dir}}」内搜索",
+                                    &[("dir", dir_lbl.as_str())],
+                                ));
+                                cx.notify();
                                 return;
                             }
                         }
@@ -739,6 +781,8 @@ impl SearchAppView {
             surface_material: crate::theme_bridge::current_surface_material(),
             query: init_q,
             folder_scope: init_scope,
+            pending_scope_from_picker: None,
+            folder_picker_open: false,
             search_mode: "name",
             category: "all",
             content_sub_scope: None,
@@ -1098,6 +1142,8 @@ impl SearchAppView {
         self.column_manager_modal = None;
         self.property_picker_modal = None;
         self.pinned_editor_modal = None;
+        self.pending_scope_from_picker = None;
+        self.folder_picker_open = false;
         self.stop_active_search(cx);
         // 仅关闭服务端分页会话（不 0ms 暴清图标与首屏前 24 条结果，连续高频 Alt+Space 零闪烁；30s 后由温瘦身回收）
         self.close_active_viewport_session();
@@ -1746,5 +1792,128 @@ mod tests {
         sort_progressive_content_hits(&mut hits);
         assert_eq!(hits[0].name, "编辑系统环境变量");
         assert!(hits[0].top_hit_pinned);
+    }
+
+    #[test]
+    fn extract_leading_existing_dir_scope_handles_spaces_quotes_and_cjk_safely() {
+        let unique = format!(
+            "Tools3000_SpaceScope_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let root = std::env::temp_dir().join(unique);
+        // 同时建立同名短前缀兄弟目录 `Adobe` 与 `Adobe Photoshop 2026`，验证防腰斩保护
+        let short_prefix_dir = root.join("Program Files").join("Adobe");
+        let space_dir = root.join("Program Files").join("Adobe Photoshop 2026");
+        let cjk_dir = root.join("项目 资料").join("设计 稿件");
+        let sample_file = space_dir.join("banner file.psd");
+        std::fs::create_dir_all(&short_prefix_dir).expect("create short_prefix_dir");
+        std::fs::create_dir_all(&space_dir).expect("create space_dir");
+        std::fs::create_dir_all(&cjk_dir).expect("create cjk_dir");
+        std::fs::write(&sample_file, b"demo").expect("create sample_file");
+
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = TempDirGuard(root);
+
+        let expected_space = normalize_folder_scope_path(&space_dir.to_string_lossy()).unwrap();
+        let expected_cjk = normalize_folder_scope_path(&cjk_dir.to_string_lossy()).unwrap();
+
+        // 1. 裸路径 + 尾随空格 -> 提取最长含空格目录，剩余为空
+        assert_eq!(
+            extract_leading_existing_dir_scope(&format!("{expected_space} ")),
+            Some((expected_space.clone(), String::new()))
+        );
+
+        // 2. 裸路径 + 空格 + 关键词 -> 提取最长含空格目录并保留剩余查询词
+        assert_eq!(
+            extract_leading_existing_dir_scope(&format!("{expected_space} psd *.png")),
+            Some((expected_space.clone(), "psd *.png".to_string()))
+        );
+
+        // 3. 裸路径末尾带反斜杠/正斜杠 + 空格 + 关键词
+        assert_eq!(
+            extract_leading_existing_dir_scope(&format!("{expected_space}\\ report")),
+            Some((expected_space.clone(), "report".to_string()))
+        );
+        let forward_slash = expected_space.replace('\\', "/");
+        assert_eq!(
+            extract_leading_existing_dir_scope(&format!("{forward_slash}/ *.psd")),
+            Some((expected_space.clone(), "*.psd".to_string()))
+        );
+
+        // 4. 双引号包裹路径 + 空格 / 关键词
+        assert_eq!(
+            extract_leading_existing_dir_scope(&format!("\"{expected_space}\" ")),
+            Some((expected_space.clone(), String::new()))
+        );
+        assert_eq!(
+            extract_leading_existing_dir_scope(&format!("\"{expected_space}\" psd")),
+            Some((expected_space.clone(), "psd".to_string()))
+        );
+
+        // 5. 中文带空格路径（UTF-8 边界安全）
+        assert_eq!(
+            extract_leading_existing_dir_scope(&format!("{expected_cjk} 方案")),
+            Some((expected_cjk, "方案".to_string()))
+        );
+
+        // 6. 保护条件：无后续空白（含同名短前缀兄弟目录时绝不腰斩）/ 双引号后无空白 / 普通文件 / 不存在目录绝不误触发
+        assert_eq!(extract_leading_existing_dir_scope(&expected_space), None);
+        assert_eq!(
+            extract_leading_existing_dir_scope(&format!("\"{expected_space}\"")),
+            None
+        );
+        assert_eq!(
+            extract_leading_existing_dir_scope(&format!("{} psd", sample_file.to_string_lossy())),
+            None
+        );
+        assert_eq!(
+            extract_leading_existing_dir_scope("Z:\\No Such Dir 2026\\Sub psd"),
+            None
+        );
+        assert_eq!(extract_leading_existing_dir_scope("plain query text"), None);
+    }
+
+    #[test]
+    fn resolve_hit_scope_folder_distinguishes_dirs_files_and_non_disk_items() {
+        let dir_hit = parse_hit_from_json(&json!({
+            "name": "Adobe Photoshop 2026",
+            "path": "C:\\Program Files\\Adobe\\Adobe Photoshop 2026",
+            "isDirectory": true,
+            "resultType": "file"
+        }))
+        .unwrap();
+        assert_eq!(
+            SearchAppView::resolve_hit_scope_folder(&dir_hit).as_deref(),
+            Some("C:\\Program Files\\Adobe\\Adobe Photoshop 2026")
+        );
+
+        let file_hit = parse_hit_from_json(&json!({
+            "name": "banner.psd",
+            "path": "C:\\Program Files\\Adobe\\Adobe Photoshop 2026\\banner.psd",
+            "isDirectory": false,
+            "resultType": "file"
+        }))
+        .unwrap();
+        assert_eq!(
+            SearchAppView::resolve_hit_scope_folder(&file_hit).as_deref(),
+            Some("C:\\Program Files\\Adobe\\Adobe Photoshop 2026")
+        );
+
+        let bm_hit = parse_hit_from_json(&json!({
+            "name": "GitHub",
+            "path": "https://github.com",
+            "resultType": "bookmark"
+        }))
+        .unwrap();
+        assert!(SearchAppView::resolve_hit_scope_folder(&bm_hit).is_none());
     }
 }

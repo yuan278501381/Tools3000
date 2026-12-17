@@ -1041,4 +1041,115 @@ mod control_page_tests {
         assert_eq!(lua_act.lua_script, "easy.ui.toast('ok')");
         assert!(format_hotcorner_action_label(&domains, &lua_act).starts_with("Lua · "));
     }
+
+    #[test]
+    fn stroke_suffix_modifiers_parse_format_edit_and_avoid_false_conflicts() {
+        // 1. split_gesture_suffix 严格区分带轨迹后缀与纯摇杆 / 纯滚轮
+        assert_eq!(split_gesture_suffix("U+LCLICK"), ("U", Some("LClick")));
+        assert_eq!(split_gesture_suffix("D-R+WHEELUP"), ("D-R", Some("WheelUp")));
+        assert_eq!(split_gesture_suffix("U+X1CLICK"), ("U", Some("X1Click")));
+        assert_eq!(split_gesture_suffix("LCLICK"), ("LCLICK", None));
+        assert_eq!(split_gesture_suffix("RCLICK"), ("RCLICK", None));
+        assert_eq!(split_gesture_suffix("MCLICK"), ("MCLICK", None));
+        assert_eq!(split_gesture_suffix("WHEELUP"), ("WHEELUP", None));
+        assert_eq!(split_gesture_suffix("WHEELDOWN"), ("WHEELDOWN", None));
+        assert!(!is_rocker_gesture_code("U+LClick"));
+        assert!(!is_rocker_gesture_code("Middle+R+LClick"));
+
+        // 2. format_gesture_code_pretty 零 Emoji 优雅排版
+        assert_eq!(format_gesture_code_pretty("U+LClick"), ("".to_string(), "↑ + 左键".to_string()));
+        assert_eq!(
+            format_gesture_code_pretty("D-R+WheelUp"),
+            ("".to_string(), "↓ → + 滚轮上".to_string())
+        );
+        assert_eq!(
+            format_gesture_code_pretty("Middle+R+LClick"),
+            ("中键".to_string(), "→ + 左键".to_string())
+        );
+        assert_eq!(
+            format_gesture_code_pretty("U+X1Click"),
+            ("".to_string(), "↑ + 侧键X1".to_string())
+        );
+        assert_eq!(
+            format_gesture_code_pretty("TopEdge+Ctrl+U+WheelDown"),
+            ("上边缘 + Ctrl".to_string(), "↑ + 滚轮下".to_string())
+        );
+
+        // 3. set_gesture_code_suffix 设置 / 替换 / 清除与同键防自叠
+        assert_eq!(set_gesture_code_suffix("U", Some("LClick")), "U+LClick");
+        assert_eq!(set_gesture_code_suffix("U+LClick", Some("WheelUp")), "U+WheelUp");
+        assert_eq!(set_gesture_code_suffix("U+LClick", None), "U");
+        // 右键手势禁止叠 +RClick
+        assert_eq!(set_gesture_code_suffix("U", Some("RClick")), "U");
+        assert!(stroke_suffix_conflicts_with_trigger("right", "RClick"));
+        assert!(stroke_suffix_conflicts_with_trigger("middle", "MClick"));
+        assert!(stroke_suffix_conflicts_with_trigger("left", "LClick"));
+        assert!(stroke_suffix_conflicts_with_trigger("x1", "X1Click"));
+        assert!(stroke_suffix_conflicts_with_trigger("x2", "X2Click"));
+        assert!(!stroke_suffix_conflicts_with_trigger("right", "LClick"));
+        assert!(!stroke_suffix_conflicts_with_trigger("middle", "LClick"));
+        assert!(!stroke_suffix_conflicts_with_trigger("middle", "WheelUp"));
+        // 非方向轨迹（纯摇杆 / 纯滚轮）不可叠后缀
+        assert_eq!(set_gesture_code_suffix("RButton+LClick", Some("WheelUp")), "RButton+LClick");
+        assert_eq!(set_gesture_code_suffix("TopEdge+WheelUp", Some("LClick")), "TopEdge+WheelUp");
+
+        // 4. 切换主触发键前缀自动保留兼容后缀、剥离冲突后缀；方向追加/退格保持后缀完整
+        assert_eq!(set_gesture_code_prefix("U+LClick", None, Some("middle"), None), "Middle+U+LClick");
+        assert_eq!(set_gesture_code_prefix("U+LClick", None, Some("left"), None), "Left+U");
+        assert_eq!(set_gesture_code_prefix("U+WheelUp", Some(Some("top")), None, Some("Ctrl")), "TopEdge+Ctrl+U+WheelUp");
+        assert_eq!(append_gesture_direction("U+LClick", "R").unwrap(), "U-R+LClick");
+        assert_eq!(pop_gesture_direction("U-R+LClick"), "U+LClick");
+        assert_eq!(pop_gesture_direction("U+LClick"), "");
+
+        // 5. 冲突检测：U 与 U+LClick 绝不报精确冲突，无 instantExecute 时也绝不误报前缀冲突
+        let mappings = vec![
+            json!({
+                "enabled": true,
+                "instantExecute": false,
+                "gestureCode": "U",
+                "action": { "type": 0, "name": "复制", "keyStroke": "Ctrl+C" }
+            }),
+            json!({
+                "enabled": true,
+                "instantExecute": false,
+                "gestureCode": "U+LClick",
+                "action": { "type": 0, "name": "剪切", "keyStroke": "Ctrl+X" }
+            }),
+            json!({
+                "enabled": true,
+                "instantExecute": false,
+                "gestureCode": "D",
+                "action": { "type": 0, "name": "粘贴", "keyStroke": "Ctrl+V" }
+            }),
+        ];
+        let (ex1, pfx1) = detect_gesture_conflicts("U+LClick", &mappings, Some(1), false);
+        assert!(ex1.is_none());
+        assert!(pfx1.is_empty());
+
+        let (ex2, pfx2) = detect_gesture_conflicts("D+LClick", &mappings, None, false);
+        assert!(ex2.is_none());
+        assert!(pfx2.is_empty());
+
+        let (ex_dup, _) = detect_gesture_conflicts("U+LClick", &mappings, None, false);
+        assert_eq!(ex_dup.as_deref(), Some("剪切"));
+
+        // 无后缀 U 开启 instantExecute 时，应警告其会抢占 U+LClick
+        let mut instant_u = mappings.clone();
+        instant_u[0]["instantExecute"] = json!(true);
+        let (ex3, pfx3) = detect_gesture_conflicts("U+LClick", &instant_u, Some(1), false);
+        assert!(ex3.is_none());
+        assert_eq!(pfx3.len(), 1);
+        assert!(pfx3[0].contains("复制"));
+
+        // 6. 分类筛选与触发器依赖推导
+        assert!(gesture_mapping_matches_category("U+LClick", "right"));
+        assert!(!gesture_mapping_matches_category("U+LClick", "rocker"));
+        assert!(!gesture_mapping_matches_category("U+LClick", "wheel"));
+        assert!(gesture_mapping_matches_category("U+WheelUp", "right"));
+        assert!(gesture_mapping_matches_category("U+WheelUp", "wheel"));
+        assert!(gesture_mapping_matches_category("Middle+R+LClick", "middle"));
+        assert_eq!(gesture_required_trigger_key("U+LClick"), "right");
+        assert_eq!(gesture_required_trigger_key("Middle+R+LClick"), "middle");
+        assert_eq!(gesture_required_trigger_key("TopEdge+U+WheelUp"), "edge_top_slide");
+    }
 }

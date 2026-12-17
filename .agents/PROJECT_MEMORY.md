@@ -5326,3 +5326,24 @@
 7. **文件搜索子句级 `matchFullPath` 隔离与多词精确主干+扩展名排序升级 (`#122`, `SearchExpression.{h,cpp}`, `MftParserQuery.cpp`)**:
    - 彻底移除 `SearchExpression::recomputePathRequirement` 中多词硬覆盖 `m_requiresFullPath = true` 的逻辑，改为子句级 `SearchClause::matchFullPath` 隔离（`matchPath=false` 下普通多词严格仅匹配文件名，仅显式 `matchPath=true`/路径分隔符/`path:`/`parent:`/跨路径通配符或单条否定排除词才查路径）；
    - 升级 `calculateRank` 与 `MftParserQuery` 跨盘 `PathTier` 排序：将完整文件名（含扩展名）纳入多词评分，目录拼凑降级至 `tier 4`、`rank == 0` 精确全文件名命中提权并叠加 `exactStemMatch` 比较，确保 `chrome exe` / `chrome` 下 `chrome.exe` 稳居首位。
+
+
+---
+
+## 2026-12-17 v1.7.0 万人发版前 6 项特性收口与「零连坐 / 零阻塞 / 原子防丢」专项加固
+1. **指定文件夹搜索 + 零慢盘冻结 (`#273`, `SearchPathPrefixCoalescer.h`, `MftParserQuery.cpp`, `views/search/folder_scope.rs`)**:
+   - **架构铁律**：无论服务端 `SearchPathPrefixCoalescer.h` 还是 GPUI 主线程 `folder_scope.rs`，执行本地目录存在性探测前**必须经过 Win32 `GetDriveTypeW` 白名单守卫（仅放行 `DRIVE_FIXED` 与 `DRIVE_RAMDISK`，绝对屏蔽 `DRIVE_REMOTE` / `DRIVE_CDROM` / `DRIVE_REMOVABLE` 与 UNC `\\...` 网络路径）**，并设置硬探测上限（前端 `<= 6` 次、服务端 `<= 12` 次），严防离线映射网盘/光驱/慢 U 盘连坐冻结单线程 GPUI 多窗口宿主；
+   - `MftParser::Search` 与 `CollectViewportSlots` 接收外层预解析的 `SearchExpression`，消除多卷 $(V+1)$ 倍重复解析与磁盘探测。
+2. **WGestures 轨迹末端修饰键 + 低层鼠标钩子零卡键自愈 (`#272`, `MouseHook.{h,cpp}`, `GestureInputPolicy.h`, `GestureEngine.cpp`)**:
+   - 支持划出方向轨迹后不松手叠加左/中/右/滚轮/侧键 X1/X2（如 `U+LClick`），严格与摇杆及纯滚轮隔离且禁止同键自叠；
+   - **低层钩子配对铁律**：任何在 `bypassModifier` / 任务栏 / 全屏 / 禁用名单 / 暂停态放行的 `WM_*BUTTONDOWN` 必须先清零对应键的 `*Swallow*Up` 位（放行 DOWN 绝不吞其配对 UP）；`resetTriggerState()` 默认结合 `GetAsyncKeyState(vk)` 校验真实物理键态自愈（根治 UAC/安全桌面丢 UP 后回到游戏或别的应用按键卡死）；`m_activeTriggerDown` 初始值恒为 `MouseEventType::Move`；空闲且未绑定边缘滚轮时 `WM_MOUSEWHEEL` 跳过 `classifyGestureHookPoint` 微秒直通。
+3. **全能力 `t3k todo` 零依赖 CLI + 原子崩溃自愈 + 后台零扫盘 (`src/cli/src/todo_{cli,store}/`, `todo_engine/src/store.rs`, `views/todo/mod.rs`, `window_shell.rs`)**:
+   - `src/cli` 保持 0 crates.io 第三方依赖且严格不触碰 `Tools3000_SearchService`（守住 `DEMAND_START`）；
+   - **数据永不归零铁律**：双端同构实现「主快照损坏自动隔离 `.corrupt.<ts>` 并回退 `.bak` 热备 + WAL 重放」、唯一临时文件 `.<pid>.<seq>.tmp` + Win32 `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` 重试（禁用非原子 `fs::copy` 降级）、PID 存活 + Token 校验 `todo.lock`、`TodoStore::with_write_tx` 持锁先合盘再修改（350ms UI 短超时防冻 GPUI，根治跨进程 Lost Update），且 `TodoView` 1200ms 监听在窗口隐藏/最小化时跳过 `fs::metadata`（切回立即同步）。
+4. **剪贴板跨条目单次无缝右键切换 + 全类型零污染文本/色值桌面贴图 (`EventBus.h`, `PinWindow.{h,cpp}`, `PluginEntry.cpp`, `SlintClipboardWindow.cpp`, `src/clipboard_ui/**/*`)**:
+   - Slint 剪贴板右键遮罩通过 `ClipListPane.row-at-window-point` 在单次右键按下时直切新条目并同步高亮（滚轮收起并 `reject` 透传滚动）；
+   - 新增解耦事件 `ActionPinTextEvent` 与单一事实源 `PinWindow::createFromText`（与 `F3` 共用 `renderTextCard` + 可划选 `PinOcrBlock` + 色卡识别 + 防重叠落位，0 剪贴板污染），打通右键菜单/悬停条/详情区三入口，并在 `capture` 插件停用时安全保护不误隐藏。
+5. **Directory Opus 13 三层目录探测 (`#216`, `DirectoryOpusHelper.{h,cpp}`, `ExplorerTracker.cpp`, `ActiveFolderDetector.cpp`, `WindowContextResolver.cpp`)**:
+   - `Tools3000Core` 统一收口 `queryDirectoryOpusPaths`（从 `dopus.exe` 同目录定位 `dopusrt.exe`，`CREATE_NO_WINDOW` + `40~350ms` 超时 + `350ms` TTL 缓存 + RAII 临时 XML 清理，精准提取双栏源窗格与全部多标签）与 `isDirectoryOpusPathControlClass`（补齐 DOpus 13 `dopus.pathfield` 类名），贯通 `Ctrl+G`、搜索自动限定与窗口上下文解析。
+6. **托盘「屏幕画图」快捷入口 + `NativeUiHostClient` 断连并发安全 (`tray_view.rs`, `main.cpp`, `NativeUiHostClient.cpp`, `install.ps1`)**:
+   - 托盘动作流新增「屏幕画图」及动态热键徽标；`NativeUiHostClient` 握手两段等待共享总截止时间、断连通过原子 PID 独立 `OpenProcess` 查退出码消除句柄竞态；`install.ps1` 补齐 `Tools3000_GpuiHost` / `Tools3000_WindowKit` / `tools3000-cli` 预清理。

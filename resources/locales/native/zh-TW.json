@@ -1551,5 +1551,6 @@
   "默认||Default": "預設",
   "鼠标自动运镜||Auto Zoom": "滑鼠自動運鏡",
   "Tools3000 Backup & Config (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)": "Tools3000 備份與設定 (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)",
-  "Import Tools3000 Config or Backup Package": "匯入 Tools3000 設定或備份封裝"
+  "Import Tools3000 Config or Backup Package": "匯入 Tools3000 設定或備份封裝",
+  "Text is empty and cannot be pinned to screen": "目前文字為空，無法產生桌面貼圖"
 }

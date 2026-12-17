@@ -3294,7 +3294,8 @@
     "pillQuickLook": "Aperçu",
     "pillQuickLookFullDesc": "QuickLook (appuyez sur Espace dans l'Explorateur, le Bureau ou la Recherche pour prévisualiser les fichiers)",
     "openTodo": "Liste de tâches",
-    "openSuperPanel": "Super panneau"
+    "openSuperPanel": "Super panneau",
+    "screenAnnotator": "Annotation écran"
   },
   "dialog": {
     "title": "Assistant de boîtes de dialogue de fichiers",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "Afficher le volet d'aperçu",
     "tipHidePreviewPane": "Masquer le volet d'aperçu",
     "tipEnableMinimalMode": "Activer le mode minimal (recherche et liste uniquement)",
-    "tipDisableMinimalMode": "Quitter le mode minimal (restaurer la barre)"
+    "tipDisableMinimalMode": "Quitter le mode minimal (restaurer la barre)",
+    "actionPinToScreen": "Épingler à l'écran"
   },
   "clipboardPage": {
     "overviewGroup": "Historique persistant du presse-papiers",
@@ -10057,7 +10059,19 @@
     "schema_1021": "Cartes confortables (jusqu'à 3 lignes d'aperçu), lignes standard (2 lignes) ou ligne unique compacte (maximum d'éléments par écran)",
     "schema_1022": "Aimanter aux bords de l'écran et des fenêtres voisines",
     "schema_1023": "Aimante automatiquement aux bords de la zone de travail et des autres fenêtres visibles lors d'un déplacement ou redimensionnement avec Alt",
-    "schema_1024": "Comportement de collage et d'affichage"
+    "schema_1024": "Comportement de collage et d'affichage",
+    "search_scope_here": "Rechercher dans ce dossier",
+    "search_scope_parent": "Rechercher dans le dossier parent",
+    "search_scope_pick_tip": "Limiter la recherche à un dossier spécifique (Ctrl+Shift+F)",
+    "search_scope_active_tip": "Dossier actif : {{path}} · Cliquer pour changer (Ctrl+Shift+F)",
+    "search_scope_applied": "Recherche limitée à « {{dir}} »",
+    "search_scope_offline": "La sélection de dossier nécessite la connexion au moteur principal",
+    "gesture_suffix_none": "Aucun",
+    "gesture_suffix_title": "Modificateur de fin de tracé (appuyer sans relâcher)",
+    "gesture_suffix_draw_first_short": "Tracez d’abord une direction",
+    "gesture_suffix_hint": "Appuyez sans relâcher après le tracé pour distinguer un même geste (ex. ↑ + Clic gauche)",
+    "gesture_suffix_draw_first_tip": "Veuillez d’abord enregistrer ou choisir une direction",
+    "gesture_suffix_same_trigger_tip": "Ne peut pas être identique au bouton déclencheur actif"
   },
   "workflows": {
     "hero_title": "Super Panneau et actions rapides",

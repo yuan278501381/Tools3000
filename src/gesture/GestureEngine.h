@@ -320,6 +320,9 @@ public:
     /// 根据当前 Profile 状态表计算综合触发掩码
     uint32_t computeTriggerMask() const;
 
+    /// 聚合所有 Profile 已启用映射中的轨迹末端后缀位掩码（供 MouseHook 原子同步）
+    uint32_t computeBoundStrokeSuffixMask() const;
+
     /// 一键将当前窗口所属应用加入手势免打扰（黑名单）的结果
     struct QuickDisableAppResult {
         enum class Status {
@@ -395,6 +398,12 @@ private:
     bool handleRightHoldRockerDownLocked(const MouseEvent& event,
                                          const char* rockerCode,
                                          bool& swallowUpFlag);
+
+    /// 处理已划出方向轨迹后的末端修饰键/滚轮后缀 (Issue #272，调用方须持 m_mutex)
+    void ensureTrackingContextResolvedLocked();
+    bool handleStrokeSuffixLocked(const MouseEvent& event);
+    void setSuffixSwallowUpLocked(MouseEventType downType) noexcept;
+    bool consumeSuffixSwallowUpLocked(MouseEventType upType) noexcept;
 
     /// 执行匹配到的手势动作
     void executeActionInternal(
@@ -491,6 +500,7 @@ private:
     bool m_profileResolvedLocally = false;
     bool m_wheelExecutedDuringTracking = false;    // 按住触发键期间是否执行过滚轮手势
     bool m_rockerExecutedDuringTracking = false;   // 按住右键期间是否执行过 RButton+LClick / RButton+MClick 摇杆手势
+    bool m_suffixExecutedDuringTracking = false;   // 按住触发键划出轨迹后是否已执行过轨迹末端修饰后缀手势
     bool m_instantExecutedDuringTracking = false;  // 按住触发键划动期间是否已触发 instantExecute
     bool m_leftHoldActive = false;                 // 摇杆用：左键按住状态
     bool m_leftHoldMovedTooFar = false;            // 摇杆用：左键按住期间位移已 >= 6px（防误伤拖拽与框选）
@@ -500,6 +510,7 @@ private:
     bool m_leftRockerSwallowRightUp = false;       // 摇杆用：LButton+RClick 消费右键后抑制配对右键抬起
     bool m_rightRockerSwallowLeftUp = false;       // 摇杆用：RButton+LClick 消费左键后抑制配对左键抬起
     bool m_rightRockerSwallowMiddleUp = false;     // 摇杆用：RButton+MClick 消费中键后抑制配对中键抬起
+    uint8_t m_suffixSwallowUpMask = 0;             // 轨迹后缀用：已消费后缀按键的配对抬起吞噬位掩码 (bit0=R,1=M,2=X1,3=X2,4=L)
     bool m_pauseCanceledDuringTracking = false;    // 本次追踪是否已因划动中途停顿超时自动取消
     bool m_speechlessShownDuringTracking = false;  // 本次追踪是否已触发 10 秒乱画红底三白点无语彩蛋
     POINT m_pauseAnchorPt{0, 0};                   // 停顿检测抗抖锚点坐标 (位移平方 >= 36px^2 时刷新)

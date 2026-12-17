@@ -5,6 +5,7 @@
 #include "core/utils/ActiveFolderDetector.h"
 #include "core/logger/Logger.h"
 #include "core/stats/StatsManager.h"
+#include "core/utils/DirectoryOpusHelper.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -343,8 +344,16 @@ std::string queryExplorerFolderOnSta(HWND targetTopHwnd) {
     return {};
 }
 
-std::string queryThirdPartyManagerFolder(HWND topHwnd, ManagerFamily family) {
+std::string queryThirdPartyManagerFolder(HWND topHwnd, ManagerFamily family, uint32_t timeoutMs) {
     if (!topHwnd || !IsWindow(topHwnd)) return {};
+
+    if (family == ManagerFamily::DirectoryOpus) {
+        const auto dopusSnap = queryDirectoryOpusPaths(topHwnd, (std::min<uint32_t>)(timeoutMs, 150u));
+        if (dopusSnap.valid && !dopusSnap.activeFolderW.empty() &&
+            isDirectoryValidFast(dopusSnap.activeFolderW)) {
+            return normalizeFolderScopePath(dopusSnap.activeFolderW);
+        }
+    }
 
     if (family == ManagerFamily::ModernThirdParty) {
         const std::wstring title = readWindowTextFast(topHwnd);
@@ -377,7 +386,7 @@ std::string queryThirdPartyManagerFolder(HWND topHwnd, ManagerFamily family) {
                 isCandidate = isPreferred || clsView == L"Window" || clsView == L"TMyPanel";
                 break;
             case ManagerFamily::DirectoryOpus:
-                isPreferred = (clsView == L"dopus.lister.pathfield" || clsView == L"dopus.breadcrumb");
+                isPreferred = isDirectoryOpusPathControlClass(clsView);
                 isCandidate = isPreferred || clsView == L"Edit";
                 break;
             case ManagerFamily::Xyplorer:
@@ -680,7 +689,7 @@ std::string detectActiveFolderForWindow(HWND fgHwnd, uint32_t timeoutMs) noexcep
         if (family == ManagerFamily::WindowsExplorer) {
             return ExplorerStaProbeService::instance().probeExplorerWithTimeout(root, timeoutMs);
         }
-        std::string resolvedPath = queryThirdPartyManagerFolder(root, family);
+        std::string resolvedPath = queryThirdPartyManagerFolder(root, family, timeoutMs);
         if (!resolvedPath.empty() && family != ManagerFamily::WinRar) {
             StatsManager::instance().recordFeatureUsage("use_fm_3p");
         }

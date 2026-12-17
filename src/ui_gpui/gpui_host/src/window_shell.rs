@@ -31,7 +31,7 @@ use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-    GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, ShowWindow,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, ShowWindow,
     WindowFromPoint, GA_ROOT, SM_REMOTESESSION, SW_SHOWNOACTIVATE,
 };
 
@@ -378,6 +378,15 @@ pub fn hide_own_window_by_title(expected_title: &str) -> bool {
 pub fn is_own_window_visible(expected_title: &str) -> bool {
     find_own_window_by_title(expected_title)
         .map(|h| unsafe { IsWindow(h).as_bool() && IsWindowVisible(h).as_bool() })
+        .unwrap_or(false)
+}
+
+/// 判断自有 GPUI 窗口当前是否处于可见且非最小化态（供后台轮询在隐藏/最小化时跳过磁盘探测）
+pub fn is_own_window_visible_and_unminimized(expected_title: &str) -> bool {
+    find_own_window_by_title(expected_title)
+        .map(|h| unsafe {
+            IsWindow(h).as_bool() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()
+        })
         .unwrap_or(false)
 }
 

@@ -3294,7 +3294,8 @@
     "pillQuickLook": "Podgląd",
     "pillQuickLookFullDesc": "QuickLook (naciśnij spację w Eksploratorze, na pulpicie lub w wyszukiwarce, aby podejrzeć pliki)",
     "openTodo": "Lista zadań",
-    "openSuperPanel": "Super panel"
+    "openSuperPanel": "Super panel",
+    "screenAnnotator": "Rysowanie na ekranie"
   },
   "dialog": {
     "title": "Asystent okien dialogowych plików",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "Pokaż panel podglądu",
     "tipHidePreviewPane": "Ukryj panel podglądu",
     "tipEnableMinimalMode": "Włącz tryb minimalistyczny (tylko wyszukiwanie i lista)",
-    "tipDisableMinimalMode": "Wyłącz tryb minimalistyczny (przywróć pasek)"
+    "tipDisableMinimalMode": "Wyłącz tryb minimalistyczny (przywróć pasek)",
+    "actionPinToScreen": "Przypnij do ekranu"
   },
   "clipboardPage": {
     "overviewGroup": "Trwała historia Schowka",
@@ -10057,7 +10059,19 @@
     "schema_1021": "Wygodne karty (do 3 wierszy podglądu), standardowe wiersze (2 wiersze) lub kompaktowy widok jednowierszowy (najwięcej pozycji na ekranie)",
     "schema_1022": "Przyciągaj do krawędzi ekranu i sąsiednich okien",
     "schema_1023": "Automatycznie przyciąga do krawędzi obszaru roboczego monitora i innych widocznych okien podczas przesuwania lub zmiany rozmiaru z klawiszem Alt",
-    "schema_1024": "Wklejanie i wyświetlanie"
+    "schema_1024": "Wklejanie i wyświetlanie",
+    "search_scope_here": "Szukaj w tym folderze",
+    "search_scope_parent": "Szukaj w folderze nadrzędnym",
+    "search_scope_pick_tip": "Ogranicz wyszukiwanie do wybranego folderu (Ctrl+Shift+F)",
+    "search_scope_active_tip": "Aktywny folder: {{path}} · Kliknij, aby zmienić (Ctrl+Shift+F)",
+    "search_scope_applied": "Ograniczono wyszukiwanie do „{{dir}}”",
+    "search_scope_offline": "Wybór folderu wymaga połączenia z głównym silnikiem",
+    "gesture_suffix_none": "Brak",
+    "gesture_suffix_title": "Modyfikator końca gestu (naciśnij bez puszczania)",
+    "gesture_suffix_draw_first_short": "Najpierw narysuj kierunek",
+    "gesture_suffix_hint": "Naciśnij bez puszczania po narysowaniu, aby rozróżnić ten sam gest (np. ↑ + Lewy przycisk)",
+    "gesture_suffix_draw_first_tip": "Najpierw nagraj lub wybierz kierunek gestu",
+    "gesture_suffix_same_trigger_tip": "Nie może być taki sam jak aktywny przycisk wyzwalający"
   },
   "workflows": {
     "hero_title": "Super Panel i szybkie akcje",

@@ -5,6 +5,7 @@
 #include "core/utils/WindowContextResolver.h"
 #include "core/logger/Logger.h"
 #include "core/utils/ArkeIntegrationClient.h"
+#include "core/utils/DirectoryOpusHelper.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -707,7 +708,17 @@ WindowContextInfo resolveWindowContext(HWND targetHwnd) {
             resolvedDirW = queryTotalCommanderActiveFolderW(root);
         } else if (cls == L"dopus.lister") {
             info.isFileManager = true;
-            resolvedDirW = queryChildControlsFolderW(root, {L"dopus.lister.pathfield", L"dopus.breadcrumb", L"Edit"});
+            const auto dopusSnap = queryDirectoryOpusPaths(root, 120);
+            if (dopusSnap.valid && !dopusSnap.activeFolderW.empty() &&
+                isDirectoryExistingFast(dopusSnap.activeFolderW)) {
+                resolvedDirW = dopusSnap.activeFolderW;
+            }
+            if (resolvedDirW.empty()) {
+                resolvedDirW = queryChildControlsFolderW(
+                    root,
+                    {L"dopus.pathfield", L"dopus.lister.pathfield", L"dopus.breadcrumb",
+                     L"dopus.lister.breadcrumb", L"Edit"});
+            }
         } else if (cls == L"ArkeWindow") {
             info.isFileManager = true;
             const auto arkeState = ArkeIntegrationClient::queryWindowState(root, /*includeSelection=*/true);

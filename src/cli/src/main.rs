@@ -12,6 +12,8 @@ mod mcp;
 mod pipe_client;
 mod policy;
 mod service_api;
+mod todo_cli;
+mod todo_store;
 
 use std::env;
 use std::process;

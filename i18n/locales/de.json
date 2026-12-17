@@ -3294,7 +3294,8 @@
     "pillQuickLook": "Vorschau",
     "pillQuickLookFullDesc": "QuickLook (Leertaste im Explorer, auf dem Desktop oder in der Suche für Dateivorschau drücken)",
     "openTodo": "Aufgabenliste",
-    "openSuperPanel": "Super-Panel"
+    "openSuperPanel": "Super-Panel",
+    "screenAnnotator": "Bildschirm-Zeichnen"
   },
   "dialog": {
     "title": "Dateidialog-Assistent",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "Vorschaubereich einblenden",
     "tipHidePreviewPane": "Vorschaubereich ausblenden",
     "tipEnableMinimalMode": "Minimalmodus aktivieren (nur Suche und Liste)",
-    "tipDisableMinimalMode": "Minimalmodus beenden (Symbolleiste wiederherstellen)"
+    "tipDisableMinimalMode": "Minimalmodus beenden (Symbolleiste wiederherstellen)",
+    "actionPinToScreen": "An Bildschirm heften"
   },
   "clipboardPage": {
     "overviewGroup": "Dauerhafter Zwischenablage-Verlauf",
@@ -10057,7 +10059,19 @@
     "schema_1021": "Komfortable Karten (bis zu 3 Vorschauzeilen), Standardzeilen (2 Zeilen) oder kompakt einzeilig (meiste Einträge pro Bildschirm)",
     "schema_1022": "An Bildschirm- und Fensterkanten einrasten",
     "schema_1023": "Rastet beim Verschieben oder Skalieren mit gedrückter Alt-Taste automatisch an Arbeitsbereichs- und sichtbaren Fensterkanten ein",
-    "schema_1024": "Einfüge- & Anzeigeverhalten"
+    "schema_1024": "Einfüge- & Anzeigeverhalten",
+    "search_scope_here": "In diesem Ordner suchen",
+    "search_scope_parent": "Im übergeordneten Ordner suchen",
+    "search_scope_pick_tip": "Suche auf einen bestimmten Ordner beschränken (Ctrl+Shift+F)",
+    "search_scope_active_tip": "Aktiver Ordnerbereich: {{path}} · Zum Ändern klicken (Ctrl+Shift+F)",
+    "search_scope_applied": "Suche auf \"{{dir}}\" beschränkt",
+    "search_scope_offline": "Für die Ordnerauswahl muss die Haupt-Engine verbunden sein",
+    "gesture_suffix_none": "Keine",
+    "gesture_suffix_title": "Strichende-Modifikator (gedrückt halten und auslösen)",
+    "gesture_suffix_draw_first_short": "Zuerst eine Richtung zeichnen",
+    "gesture_suffix_hint": "Nach dem Ziehen gedrückt halten und auslösen, um gleiche Gesten zu verzweigen (z. B. ↑ + Linksklick)",
+    "gesture_suffix_draw_first_tip": "Bitte zuerst eine Richtungsgeste aufzeichnen oder wählen",
+    "gesture_suffix_same_trigger_tip": "Darf nicht mit der aktiven Auslösetaste übereinstimmen"
   },
   "workflows": {
     "hero_title": "Super-Panel & Schnellaktionen",

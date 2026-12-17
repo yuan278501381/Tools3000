@@ -1551,5 +1551,6 @@
   "默认||Default": "Standard",
   "鼠标自动运镜||Auto Zoom": "Maus-Auto-Zoom",
   "Tools3000 Backup & Config (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)": "Tools3000-Backup und -Konfiguration (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)",
-  "Import Tools3000 Config or Backup Package": "Tools3000-Konfiguration oder Backup-Paket importieren"
+  "Import Tools3000 Config or Backup Package": "Tools3000-Konfiguration oder Backup-Paket importieren",
+  "Text is empty and cannot be pinned to screen": "Text ist leer und kann nicht an den Bildschirm geheftet werden"
 }
