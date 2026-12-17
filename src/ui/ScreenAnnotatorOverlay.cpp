@@ -17,6 +17,7 @@
 #include "core/utils/WinUtils.h"
 
 #include <dwmapi.h>
+#include <imm.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -28,6 +29,7 @@
 #pragma comment(lib, "dwrite.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "imm32.lib")
 
 namespace tools3000::ui {
 
@@ -551,11 +553,14 @@ bool ScreenAnnotatorOverlay::ensureWindowsCreated() {
                                              kCanvasWindowClass, 0, 0, 1, 1);
         }
         if (!m_canvasHwnd) return false;
+        // 彻底禁用全屏画板 IME 组合上下文，杜绝中文输入法状态下 R/B/Y/G/O/W 与 1~7 快捷键被吞成 VK_PROCESSKEY
+        ImmAssociateContext(m_canvasHwnd, nullptr);
     }
     if (!m_toolbarHwnd || !IsWindow(m_toolbarHwnd)) {
         m_toolbarHwnd = createPopupWindow(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                                           kToolbarWindowClass, 0, 0, 1, 1);
         if (!m_toolbarHwnd) return false;
+        ImmAssociateContext(m_toolbarHwnd, nullptr);
     }
     return true;
 }
@@ -1648,6 +1653,10 @@ LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM 
             break;
         }
         case WM_LBUTTONDOWN:
+            if (GetFocus() != hwnd) {
+                SetForegroundWindow(hwnd);
+                SetFocus(hwnd);
+            }
             if (m_activePointerId == 0 && !isSynthesizedPointerMouseEvent()) {
                 beginInputStroke(static_cast<float>(GET_X_LPARAM(lParam)),
                                  static_cast<float>(GET_Y_LPARAM(lParam)), 0.5f, false, false);
@@ -1672,9 +1681,17 @@ LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM 
         case WM_MOUSEWHEEL:
             handleCanvasWheel(GET_WHEEL_DELTA_WPARAM(wParam), (GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) != 0);
             return 0;
-        case WM_KEYDOWN:
-            handleCanvasKeyDown(wParam);
+        case WM_KEYDOWN: {
+            WPARAM resolvedVk = wParam;
+            if (resolvedVk == VK_PROCESSKEY) {
+                const UINT rawVk = ImmGetVirtualKey(hwnd);
+                if (rawVk != 0 && rawVk != VK_PROCESSKEY) {
+                    resolvedVk = static_cast<WPARAM>(rawVk);
+                }
+            }
+            handleCanvasKeyDown(resolvedVk);
             return 0;
+        }
         case WM_KEYUP:
             if (wParam == VK_SHIFT && m_isDrawingStroke && m_activeStroke.points.size() >= 2 &&
                 m_activeStroke.tool != AnnotatorTool::Pen && m_activeStroke.tool != AnnotatorTool::Highlighter) {
