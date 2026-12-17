@@ -2150,7 +2150,9 @@ impl SettingsAppView {
                 }
             }
             "capture:regionHistoryChanged" => {
-                self.fetch_rpc_into("_saved_regions", "capture.getRegionHistory", json!({}), cx);
+                if self.active_page == "capture" {
+                    self.fetch_rpc_into("_saved_regions", "capture.getRegionHistory", json!({}), cx);
+                }
             }
             "capture:historyChanged" | "capture.historyChanged" => {
                 if self.active_page == "history" {

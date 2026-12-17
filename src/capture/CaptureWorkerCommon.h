@@ -56,9 +56,10 @@ namespace Constants {
     inline constexpr DWORD kPipeConnectTimeoutMs        = 15000;
     inline constexpr DWORD kWorkerGracefulExitWaitMs    = 4000;
     inline constexpr int   kLowRamOcrWorkerSoftTrimSeconds  = 45;   // 低内存(<16GB)或 RDP 阶段 1 软修剪周期 45s
-    inline constexpr int   kDefaultOcrWorkerSoftTrimSeconds = 180;  // 阶段 1: >=16GB 物理机闲置 180s 后才执行软修剪 (DXGI Trim + 工作集收缩)，避免频繁换页
-    inline constexpr int   kDefaultOcrWorkerIdleSeconds     = 600;  // 阶段 2: 16GB 级桌面机默认闲置 10 分钟优雅退出，减少重复冷启与着色器重编
-    inline constexpr int   kHighRamOcrWorkerIdleSeconds     = 900;  // 阶段 2: 32GB+ 高配桌面机默认闲置 15 分钟优雅退出
+    inline constexpr int   kDefaultOcrWorkerSoftTrimSeconds = 90;   // 阶段 1: >=16GB 物理机闲置 90s 执行软修剪 (DXGI Trim + 工作集收缩)，兼顾连续截图不换页与及时瘦身
+    inline constexpr int   kDefaultOcrWorkerIdleSeconds     = 300;  // 阶段 2: 16GB 级桌面机默认闲置 5 分钟优雅退出，及时归还 DirectML 独显与提交内存
+    inline constexpr int   kHighRamOcrWorkerIdleSeconds     = 300;  // 阶段 2: 32GB+ 桌面机默认闲置 5 分钟优雅退出（告别 15 分钟死锁 1.4GB+ 独显）
+    inline constexpr int   kAutoExitPolicyOcrIdleCapSeconds = 90;   // 「智能退场归零 (auto_exit)」内存策略下的 OCR Worker 退场封顶（90s 内 100% 释放显存与提交）
     inline constexpr int   kLowRamOrRdpOcrWorkerIdleSeconds = 120;  // <=10GB 物理内存或远程桌面会话缩减至 120s
     inline constexpr uint64_t kLowRamOcrIdleThresholdBytes  = 10ULL * 1024ULL * 1024ULL * 1024ULL;
     inline constexpr uint64_t kSoftTrimHighRamThresholdBytes = 14ULL * 1024ULL * 1024ULL * 1024ULL; // 16GB 物理机扣除硬件保留后约 15.x GiB
@@ -86,7 +87,22 @@ namespace Constants {
     return Constants::kDefaultOcrWorkerIdleSeconds;
 }
 
-/// 根据硬件物理内存总量与远程桌面会话环境自适应解析阶段 1 软修剪延迟（>=16GB 机器延后至 180s）
+/// 联动用户「内存策略 (gpuiMemoryPolicy)」收敛 OCR Worker 退场超时：
+/// - "auto_exit"（智能退场归零）：封顶 90s（<=90s 硬件档保持原值），加速归还 DirectML 专用显存与虚拟提交；
+/// - "warm_standby"（极速热待命）或未知值：采用硬件自适应基准（16GB/32GB+ 为 300s，低内存/RDP 为 120s）。
+[[nodiscard]] inline constexpr int resolvePolicyAdjustedOcrWorkerIdleSeconds(
+    int hardwareBaseIdleSec,
+    std::string_view memoryPolicyId) noexcept {
+    const int safeBase = (hardwareBaseIdleSec < 1) ? 1 : hardwareBaseIdleSec;
+    if (memoryPolicyId == "auto_exit") {
+        return (safeBase < Constants::kAutoExitPolicyOcrIdleCapSeconds)
+            ? safeBase
+            : Constants::kAutoExitPolicyOcrIdleCapSeconds;
+    }
+    return safeBase;
+}
+
+/// 根据硬件物理内存总量与远程桌面会话环境自适应解析阶段 1 软修剪延迟（>=16GB 机器 90s）
 [[nodiscard]] inline constexpr int resolveAdaptiveOcrWorkerSoftTrimSeconds(
     uint64_t totalPhysMemoryBytes,
     bool isRemoteSession) noexcept {

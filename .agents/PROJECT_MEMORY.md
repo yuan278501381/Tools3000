@@ -6,6 +6,22 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-17] v1.7.0 发版前 Argus 遥测 4 项性能与内存治理收口 + 手势全开箱即用与方案 A 矢量示意图 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 长截图完成停稳后鼠标掠过主界面卡顿根治 (`ScrollCaptureOverlay.{h,cpp}`)**：
+  - *实锤根因*：覆盖 4K 虚拟全屏的 `WS_EX_LAYERED` 主选区框 `m_hwnd` 在 30Hz 驱动定时器中无脏检查，即便长截图已暂停/完成仅在预览窗调整头尾裁切，仍每秒 30 次执行 30MB `Clear` + `UpdateLayeredWindow`（~900MB/s 软件合成带宽占用）；
+  - *根治*：抽出纯函数 `ScrollCaptureOverlay::shouldRepaintMainBorderOverlay(...)` 与 `resetOverlayBorderDirtyState()`，仅在边框颜色、捕获区矩形、窗口尺寸变化，或拼接成功脉冲期内及脉冲结束首帧（清残影）重绘，停稳态 4K 全屏合成降至 0 次/秒。
+- **2. 主进程 15 分钟 1,854 万次缺页与 3 分钟 CPU 空耗根治 (`MouseFeedbackOverlayBase.cpp`)**：
+  - *实锤根因*：鼠标点击水波纹（`ClickEffectOverlay`）每次点击后 45s 退场时在 `releaseIdleCompositor()` 顺手调用进程级 `WinUtils::trimWorkingSet()`，将 124MB 热工作集瞬间砸到 6MB，随后 1000Hz 鼠标钩子与热路径立刻把页表全部缺页拉回（2 秒反复震荡触发上千万软缺页）；
+  - *根治*：严格落实冷热隔离原则——移除 `releaseIdleCompositor()` 中的进程级 `trimWorkingSet()`，仅释放其自身 D3D11/D2D/DComp 表面并调用 `dxgi3->Trim()` 释放显存。
+- **3. OCR Worker 显存窗口收敛与内存策略 SSOT 联动 + 超长截图贴图按需 OCR (`SystemResourceProfile.h`, `CaptureWorkerCommon.h`, `OcrWorkerClient.cpp`, `MessageBridgeConfigHandlers.cpp`, `PinMemoryGovernor.h`, `PinWindowInput.cpp`)**：
+  - *尊重历史避坑*：尊重 commit `ed07fbf8` 教训（45s 软修剪引发连续多图截图反复换页），阶段 1 软修剪收敛至 `90s`；阶段 2 16GB/32GB+ 退出时间从 `600s/900s` 收敛至 `300s`；
+  - *SSOT 策略联动*：在 `SystemResourceProfile.h` 沉淀 `kOcrWorkerAutoExitCapSec = 90` 与 `resolvePolicyAdjustedOcrWorkerIdleSeconds`，`OcrWorkerClient` 与 `MessageBridgeConfigHandlers` 共享同一套逻辑（并通过 `static_assert` 与 `CaptureWorkerCommon.h` 编译期锁死 0 反向依赖），当用户切换 `/general/gpuiMemoryPolicy == "auto_exit"` 时自动封顶 `90s` 快速归还 1.43GB 独显与 2GB 提交并实时同步至性能看板；
+  - *超长截图贴图按需识字*：`isTallScrollPinExplicitOcrOnly(w, h)`（`h > 2000 && h/w > 1.5`）禁止在贴图初现及鼠标路过 `WM_MOUSEMOVE` 悬停时抢跑分片 GPU OCR，仅在用户显式触发识别/翻译/划词时执行。
+- **4. GPUI 设置页背景空拉消除 (`settings_view.rs`)**：
+  - `capture:regionHistoryChanged` 增加 `if self.active_page == "capture"` 守卫，非截图页绝不后台空拉截图历史。
+- **5. 全部 48 条预置手势开箱即用 + 方案 A 矢量分镜示意图 (`GestureProfile.cpp`, `GestureInputPolicy.h`, `GestureEngine.cpp`, `views/gesture_studio/glyphs.rs`)**：
+  - 全套内置预置手势及四键位摇杆默认全部开启并置顶精选橱窗，`GestureEngine::computeTriggerMask()` 经 `requiredEdgeTriggerKeyForUpperCode` 自动联动边缘规则到 `MouseHook` 掩码；彻底移除 `+W↑/+L/+M` 遮挡角标，重构为 `70×36px` 两段时序矢量分镜（左轨迹 + 右物理鼠标 / 左起手鼠标 + 右轨迹），杜绝中键/侧键/右键撞脸。
+
 ### [2026-12-17] v1.7.0 社区收官大闭环（PR #238 / #260 / #217 / #259 / #153 / Discussion #226 / 浮层实体治理 / 备份热重载 / 统计方案 1）
 - **1. 翻译工作台下拉框飞边透字根治 + 全仓 GPUI 浮层实体化 + 静态防回退门禁 Rule 5 (`ui_primitives.rs`, `translator_view.rs`, `settings_view.rs`, `search_web_rank.rs`, `check-architecture-boundaries.mjs`)**：
   - *根因*：GPUI `Scrollable` 包装器内部会把 `.absolute().left(...).top(...)` 重挂在包装层外或丢失定高坐标，叠加半透 `surface_bg` 导致目标语言下拉框飞向最左侧且透出底层正文；

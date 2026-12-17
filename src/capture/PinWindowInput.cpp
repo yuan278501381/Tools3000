@@ -1633,9 +1633,12 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
                 // 4K 巨图 / 多贴图按需懒触发升格：用户鼠标首次移上贴图时立即以 Interactive (P0) 队首优先级启动实景识文，
                 // 若该贴图此前正在队尾 SilentWarmup 排队，同样自动插队提权至队首秒级响应！
+                // 例外：超长截图贴图（高度 > 2000px 且纵横比 > 1.5）禁止仅因光标路过悬停就抢跑多片 GPU OCR，
+                // 仅在用户显式点击右键识别/翻译/划词工具时按需触发，彻底避免贴图浏览即刻拉起大显存子进程。
+                const bool tallPinExplicitOnly = isTallScrollPinExplicitOcrOnly(self->m_origWidth, self->m_origHeight);
                 if (!wasHovering && !self->m_folded && self->m_pinnedSourceText.empty() &&
                     !self->m_ocrReady.load(std::memory_order_acquire) && self->isLiveTextEnabled() &&
-                    !isAutomatedTestProcessMode()) {
+                    !tallPinExplicitOnly && !isAutomatedTestProcessMode()) {
                     if (self->m_ocrDeferredUntilHover.exchange(false, std::memory_order_acq_rel) ||
                         self->isOcrInFlight()) {
                         self->ensureOcrExecutedAsync(true);
