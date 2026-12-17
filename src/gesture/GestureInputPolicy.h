@@ -1609,6 +1609,7 @@ inline bool isBypassModifierPhysicallyPressed(GestureBypassModifier mod) noexcep
 inline constexpr const char* kRockerCodeRightLeft = "RButton+LClick";
 inline constexpr const char* kRockerCodeLeftRight = "LButton+RClick";
 inline constexpr const char* kRockerCodeRightMiddle = "RButton+MClick";
+inline constexpr const char* kRockerCodeLeftMiddle = "LButton+MClick";
 inline constexpr int kRockerLeftDragMaxDistancePx = 6;
 inline constexpr int kRockerLeftDragMaxDistanceSq = kRockerLeftDragMaxDistancePx * kRockerLeftDragMaxDistancePx;
 
@@ -1650,6 +1651,17 @@ inline constexpr bool canTriggerLeftRightRocker(
     bool withinMoveLimit,
     bool bypassActive) noexcept {
     return rockerEnabled && leftRightBound && leftButtonHeld &&
+           withinMoveLimit && !bypassActive;
+}
+
+/// 纯策略判定：按住左键点中键摇杆 (LButton+MClick) 是否应当被拦截触发
+inline constexpr bool canTriggerLeftMiddleRocker(
+    bool rockerEnabled,
+    bool leftMiddleBound,
+    bool leftButtonHeld,
+    bool withinMoveLimit,
+    bool bypassActive) noexcept {
+    return rockerEnabled && leftMiddleBound && leftButtonHeld &&
            withinMoveLimit && !bypassActive;
 }
 

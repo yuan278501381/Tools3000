@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "Gesto rocker salvo e suporte global de Gestos Rocker ativado automaticamente",
       "shortLeftRight": "Esq + Clique Dir",
       "shortRightLeft": "Dir + Clique Esq",
-      "shortRightMiddle": "Dir + Clique Meio"
+      "shortRightMiddle": "Dir + Clique Meio",
+      "shortLeftMiddle": "Seg. Esq + Clique Meio",
+      "leftMiddleTitle": "Balanço Esq-Meio",
+      "leftMiddleStep": "Segurar botão esquerdo (sem arrastar) -> Clique do meio"
     },
     "category": {
-      "rocker": "Balanço"
+      "rocker": "Balanço",
+      "suffix": "Combo final"
     }
   },
   "hotcorner": {

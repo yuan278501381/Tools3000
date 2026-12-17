@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "Geste bascule enregistre et interrupteur global active automatiquement",
       "shortLeftRight": "Gauche + Clic D",
       "shortRightLeft": "Droit + Clic G",
-      "shortRightMiddle": "Droit + Clic M"
+      "shortRightMiddle": "Droit + Clic M",
+      "shortLeftMiddle": "G-Maint. + M-Clic",
+      "leftMiddleTitle": "Bascule Gauche-Milieu",
+      "leftMiddleStep": "Maintenir clic gauche (sans glisser) -> Clic milieu"
     },
     "category": {
-      "rocker": "Bascule"
+      "rocker": "Bascule",
+      "suffix": "Combo fin"
     }
   },
   "hotcorner": {

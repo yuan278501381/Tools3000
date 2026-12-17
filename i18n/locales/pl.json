@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "Zapisano gest kolyskowy i automatycznie wlaczono przelacznik globalny",
       "shortLeftRight": "LPM + PPM",
       "shortRightLeft": "PPM + LPM",
-      "shortRightMiddle": "PPM + SPM"
+      "shortRightMiddle": "PPM + SPM",
+      "shortLeftMiddle": "Przytrzym. L + Śr. klik",
+      "leftMiddleTitle": "Kołyska Lewo-Środek",
+      "leftMiddleStep": "Przytrzymaj LPM (bez przesuwania) -> Kliknij ŚPM"
     },
     "category": {
-      "rocker": "Kolyskowy"
+      "rocker": "Kolyskowy",
+      "suffix": "Kombo końca"
     }
   },
   "hotcorner": {

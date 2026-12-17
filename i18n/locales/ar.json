@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "تم حفظ ايماءة الارجوحة وتفعيل المفتاح العام تلقائيا",
       "shortLeftRight": "ايسر + نقر ايمن",
       "shortRightLeft": "ايمن + نقر ايسر",
-      "shortRightMiddle": "ايمن + نقر اوسط"
+      "shortRightMiddle": "ايمن + نقر اوسط",
+      "shortLeftMiddle": "ضغط يسار + نقر أوسط",
+      "leftMiddleTitle": "تأرجح يسار-أوسط",
+      "leftMiddleStep": "استمر بالضغط على الزر الأيسر (دون سحب) -> انقر الزر الأوسط"
     },
     "category": {
-      "rocker": "الارجوحة"
+      "rocker": "الارجوحة",
+      "suffix": "دمج النهاية"
     }
   },
   "hotcorner": {

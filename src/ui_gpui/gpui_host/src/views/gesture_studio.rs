@@ -53,6 +53,8 @@ pub enum RockerVisualKind {
     LeftRight,
     /// 按住右键点中键 (`RButton+MClick`)
     RightMiddle,
+    /// 按住左键点中键 (`LButton+MClick`)
+    LeftMiddle,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,7 +62,7 @@ pub enum GestureVisualKind {
     Stroke(Vec<(f32, f32)>),
     Wheel { up: bool },
     Click,
-    /// 双键摇杆手势：向右摇杆 (`RButton+LClick`) / 向左摇杆 (`LButton+RClick`) / 右中摇杆 (`RButton+MClick`)
+    /// 双键摇杆手势：向右摇杆 (`RButton+LClick`) / 向左摇杆 (`LButton+RClick`) / 右中摇杆 (`RButton+MClick`) / 左中摇杆 (`LButton+MClick`)
     Rocker(RockerVisualKind),
     Empty,
 }
@@ -409,7 +411,11 @@ pub fn parse_gesture_visual_spec(raw_code: &str) -> GestureVisualSpec {
         "CLICK" => GestureVisualKind::Click,
         "LCLICK" => GestureVisualKind::Rocker(RockerVisualKind::RightLeft),
         "RCLICK" => GestureVisualKind::Rocker(RockerVisualKind::LeftRight),
-        "MCLICK" => GestureVisualKind::Rocker(RockerVisualKind::RightMiddle),
+        "MCLICK" => GestureVisualKind::Rocker(if trigger_button == GestureTriggerBtn::Left {
+            RockerVisualKind::LeftMiddle
+        } else {
+            RockerVisualKind::RightMiddle
+        }),
         _ => {
             let mut dirs: Vec<(f32, f32)> = Vec::new();
             for seg in bare_upper.split('-').filter(|s| !s.is_empty()) {
@@ -1283,7 +1289,9 @@ fn paint_gesture_canvas_frame(
                         RockerVisualKind::RightLeft | RockerVisualKind::RightMiddle => {
                             GestureTriggerBtn::Right
                         }
-                        RockerVisualKind::LeftRight => GestureTriggerBtn::Left,
+                        RockerVisualKind::LeftRight | RockerVisualKind::LeftMiddle => {
+                            GestureTriggerBtn::Left
+                        }
                     };
                     paint_sleek_mouse_glyph(
                         window,
@@ -1301,7 +1309,9 @@ fn paint_gesture_canvas_frame(
                         RockerVisualKind::RightLeft | RockerVisualKind::RightMiddle => {
                             ox + mw * 0.75
                         }
-                        RockerVisualKind::LeftRight => ox + mw * 0.25,
+                        RockerVisualKind::LeftRight | RockerVisualKind::LeftMiddle => {
+                            ox + mw * 0.25
+                        }
                     };
 
                     match rk {
@@ -1364,7 +1374,9 @@ fn paint_gesture_canvas_frame(
                                 with_alpha(primary, 0.96),
                             );
                         }
-                        RockerVisualKind::RightMiddle => {
+                        RockerVisualKind::RightMiddle | RockerVisualKind::LeftMiddle => {
+                            let hold_right = matches!(rk, RockerVisualKind::RightMiddle);
+                            let side_sign = if hold_right { 1.0f32 } else { -1.0f32 };
                             // 在中键滚轮位置绘制高对比脉冲涟漪环与实心点
                             let tap_x = ox + mw * 0.5;
                             let tap_y = oy + mh * 0.25;
@@ -1409,20 +1421,19 @@ fn paint_gesture_canvas_frame(
                                 paint_circle_fill(window, tap_x, tap_y, 1.75 * scale, primary);
                             }
 
-                            // 右侧清晰绘制「按住右键指向中键滚轮」的矢量弧线箭头 + 中键锚点胶囊
+                            // 右侧镜像绘制「按住右/左键指向中键滚轮」的矢量弧线箭头 + 中键锚点胶囊
                             let ax = x0 + w * 0.73;
                             let ay = y0 + h * 0.5;
                             let span = 6.2 * scale;
-                            let start_x = ax + span * 0.58;
+                            let start_x = ax + side_sign * span * 0.58;
                             let start_y = ay + 2.4 * scale;
-                            let ctrl_x = ax + span * 0.28;
+                            let ctrl_x = ax + side_sign * span * 0.28;
                             let ctrl_y = ay - 3.6 * scale;
-                            let end_x = ax - span * 0.16;
+                            let end_x = ax - side_sign * span * 0.16;
                             let end_y = ay - 0.1 * scale;
                             let sw = (1.85 * scale).clamp(1.6, 2.6);
 
-                            // 中键滚轮示意微胶囊（位于弧线箭头落点左下方，一目了然指向中键）
-                            let mid_x = ax - span * 0.44;
+                            let mid_x = ax - side_sign * span * 0.44;
                             let mut mid_bar = stroke_round((2.4 * scale).clamp(2.0, 3.6));
                             mid_bar.move_to(point(px(mid_x), px(ay - 2.3 * scale)));
                             mid_bar.line_to(point(px(mid_x), px(ay + 2.3 * scale)));
@@ -1437,12 +1448,11 @@ fn paint_gesture_canvas_frame(
                                 with_alpha(primary, 0.92),
                             );
 
-                            // 从右侧按住点平滑弯向中键的矢量弧线箭头
                             let mut arc_pb = stroke_round(sw);
                             arc_pb.move_to(point(px(start_x), px(start_y)));
                             arc_pb.cubic_bezier_to(
                                 point(px(end_x), px(end_y)),
-                                point(px(start_x - 0.6 * scale), px(ctrl_y)),
+                                point(px(start_x - side_sign * 0.6 * scale), px(ctrl_y)),
                                 point(px(ctrl_x), px(ctrl_y)),
                             );
                             if let Ok(path) = arc_pb.build() {
@@ -1452,7 +1462,7 @@ fn paint_gesture_canvas_frame(
                                 window,
                                 end_x,
                                 end_y,
-                                (-0.82, 0.57),
+                                (-side_sign * 0.82, 0.57),
                                 3.5 * scale,
                                 sw,
                                 with_alpha(primary, 0.98),
@@ -1926,6 +1936,9 @@ mod tests {
         let r3 = parse_gesture_visual_spec("RButton+MClick");
         assert_eq!(r3.trigger_button, GestureTriggerBtn::Right);
         assert_eq!(r3.kind, GestureVisualKind::Rocker(RockerVisualKind::RightMiddle));
+        let r4 = parse_gesture_visual_spec("LButton+MClick");
+        assert_eq!(r4.kind, GestureVisualKind::Rocker(RockerVisualKind::LeftMiddle));
+        assert_eq!(r4.trigger_button, GestureTriggerBtn::Left);
         assert_eq!(r3.suffix, None);
     }
 

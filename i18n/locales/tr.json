@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "Cift tuslu hareket kaydedildi ve genel Rocker anahtari otomatik acildi",
       "shortLeftRight": "Sol + Sag Tik",
       "shortRightLeft": "Sag + Sol Tik",
-      "shortRightMiddle": "Sag + Orta Tik"
+      "shortRightMiddle": "Sag + Orta Tik",
+      "shortLeftMiddle": "Sol Basılı + Orta Tık",
+      "leftMiddleTitle": "Sol-Orta Rocker",
+      "leftMiddleStep": "Sol tuşu basılı tutun (sürüklemeden) -> Orta tıklayın"
     },
     "category": {
-      "rocker": "Salinim"
+      "rocker": "Salinim",
+      "suffix": "Uç Kombo"
     }
   },
   "hotcorner": {

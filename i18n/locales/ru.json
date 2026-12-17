@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "Жест-качели сохранён, глобальный переключатель качелей включён автоматически",
       "shortLeftRight": "ЛКМ + ПКМ",
       "shortRightLeft": "ПКМ + ЛКМ",
-      "shortRightMiddle": "ПКМ + СКМ"
+      "shortRightMiddle": "ПКМ + СКМ",
+      "shortLeftMiddle": "ЛКМ удерж. + СКМ",
+      "leftMiddleTitle": "Качель Лево-Центр",
+      "leftMiddleStep": "Удерживайте ЛКМ (без сдвига) -> Нажмите СКМ"
     },
     "category": {
-      "rocker": "Качели"
+      "rocker": "Качели",
+      "suffix": "Комбо конца"
     }
   },
   "hotcorner": {

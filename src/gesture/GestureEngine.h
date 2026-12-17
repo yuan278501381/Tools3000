@@ -398,6 +398,12 @@ private:
     bool handleRightHoldRockerDownLocked(const MouseEvent& event,
                                          const char* rockerCode,
                                          bool& swallowUpFlag);
+    /// 处理按住左键 (<6px) 期间的摇杆副键按下 (LButton+RClick / LButton+MClick，调用方须持 m_mutex)
+    bool handleLeftHoldRockerDownLocked(const MouseEvent& event,
+                                        const char* rockerCode,
+                                        bool& swallowUpFlag);
+    /// 统一清零双键摇杆/轨迹后缀配对抬起吞噬与左键按住锚点态（调用方须持 m_mutex）
+    void clearRockerAndSuffixSessionLocked() noexcept;
 
     /// 处理已划出方向轨迹后的末端修饰键/滚轮后缀 (Issue #272，调用方须持 m_mutex)
     void ensureTrackingContextResolvedLocked();
@@ -508,6 +514,7 @@ private:
     HWND m_leftHoldStartWindow = nullptr;          // 摇杆用：左键按下目标窗
     HWND m_leftHoldPrevFg = nullptr;               // 摇杆用：左键按下前台窗
     bool m_leftRockerSwallowRightUp = false;       // 摇杆用：LButton+RClick 消费右键后抑制配对右键抬起
+    bool m_leftRockerSwallowMiddleUp = false;      // 摇杆用：LButton+MClick 消费中键后抑制配对中键抬起
     bool m_rightRockerSwallowLeftUp = false;       // 摇杆用：RButton+LClick 消费左键后抑制配对左键抬起
     bool m_rightRockerSwallowMiddleUp = false;     // 摇杆用：RButton+MClick 消费中键后抑制配对中键抬起
     uint8_t m_suffixSwallowUpMask = 0;             // 轨迹后缀用：已消费后缀按键的配对抬起吞噬位掩码 (bit0=R,1=M,2=X1,3=X2,4=L)

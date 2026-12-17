@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "Da luu cu chi Rocker va tu dong bat cong tac tong Rocker",
       "shortLeftRight": "Giu Trai + Phai",
       "shortRightLeft": "Giu Phai + Trai",
-      "shortRightMiddle": "Giu Phai + Giua"
+      "shortRightMiddle": "Giu Phai + Giua",
+      "shortLeftMiddle": "Giữ Trái + Nhấp Giữa",
+      "leftMiddleTitle": "Bập bênh Trái-Giữa",
+      "leftMiddleStep": "Giữ chuột trái (không kéo) -> Nhấp chuột giữa"
     },
     "category": {
-      "rocker": "Bap benh"
+      "rocker": "Bap benh",
+      "suffix": "Tổ hợp cuối"
     }
   },
   "hotcorner": {

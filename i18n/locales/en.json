@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "Saved rocker gesture and automatically enabled Rocker Gestures",
       "shortLeftRight": "L-Hold + R-Click",
       "shortRightLeft": "R-Hold + L-Click",
-      "shortRightMiddle": "R-Hold + M-Click"
+      "shortRightMiddle": "R-Hold + M-Click",
+      "shortLeftMiddle": "L-Hold + M-Click",
+      "leftMiddleTitle": "Left-Middle Rocker",
+      "leftMiddleStep": "Hold Left button (no drag) -> Tap Middle click"
     },
     "category": {
-      "rocker": "Rocker"
+      "rocker": "Rocker",
+      "suffix": "Suffix Combo"
     }
   },
   "hotcorner": {

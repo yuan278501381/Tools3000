@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "Gesto rocker salvato e interruttore globale attivato automaticamente",
       "shortLeftRight": "Sin + Clic Des",
       "shortRightLeft": "Des + Clic Sin",
-      "shortRightMiddle": "Des + Clic Cen"
+      "shortRightMiddle": "Des + Clic Cen",
+      "shortLeftMiddle": "Tieni SX + Clic Centr.",
+      "leftMiddleTitle": "Bilanciere SX-Centro",
+      "leftMiddleStep": "Tieni premuto tasto SX (senza trascinare) -> Clic centrale"
     },
     "category": {
-      "rocker": "Bascula"
+      "rocker": "Bascula",
+      "suffix": "Combo finale"
     }
   },
   "hotcorner": {

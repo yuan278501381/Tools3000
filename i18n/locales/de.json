@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "Wippgeste gespeichert und globalen Wippgesten-Schalter automatisch aktiviert",
       "shortLeftRight": "L-Halt + R-Klick",
       "shortRightLeft": "R-Halt + L-Klick",
-      "shortRightMiddle": "R-Halt + M-Klick"
+      "shortRightMiddle": "R-Halt + M-Klick",
+      "shortLeftMiddle": "L-Halten + M-Klick",
+      "leftMiddleTitle": "Links-Mitte-Wippe",
+      "leftMiddleStep": "Linke Taste halten (nicht ziehen) -> Mittelklick"
     },
     "category": {
-      "rocker": "Wippe"
+      "rocker": "Wippe",
+      "suffix": "End-Kombi"
     }
   },
   "hotcorner": {

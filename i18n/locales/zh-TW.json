@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "已儲存雙鍵搖桿手勢並自動開啟搖桿總開關",
       "shortLeftRight": "左鍵+右點",
       "shortRightLeft": "右鍵+左點",
-      "shortRightMiddle": "右鍵+中點"
+      "shortRightMiddle": "右鍵+中點",
+      "shortLeftMiddle": "左鍵+中點",
+      "leftMiddleTitle": "左中搖桿",
+      "leftMiddleStep": "按住左鍵不放（勿拖曳）→ 輕點中鍵"
     },
     "category": {
-      "rocker": "搖桿"
+      "rocker": "搖桿",
+      "suffix": "末端組合"
     }
   },
   "hotcorner": {

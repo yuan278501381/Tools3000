@@ -349,13 +349,15 @@ public:
         return m_ignoreNext.exchange(false, std::memory_order_acq_rel);
     }
 
-    /// 双键摇杆手势 (RButton+LClick / LButton+RClick / RButton+MClick) 无锁原子配置同步
+    /// 双键摇杆手势 (RButton+LClick / LButton+RClick / RButton+MClick / LButton+MClick) 无锁原子配置同步
     void setRockerConfig(bool enabled, bool rightLeftBound, bool leftRightBound,
-                         int dragThresholdPx = 24, bool rightMiddleBound = false) noexcept {
+                         int dragThresholdPx = 24, bool rightMiddleBound = false,
+                         bool leftMiddleBound = false) noexcept {
         m_rockerDragThresholdPx.store(dragThresholdPx > 0 ? dragThresholdPx : 24, std::memory_order_relaxed);
         m_rockerRightLeftBound.store(rightLeftBound, std::memory_order_release);
         m_rockerLeftRightBound.store(leftRightBound, std::memory_order_release);
         m_rockerRightMiddleBound.store(rightMiddleBound, std::memory_order_release);
+        m_rockerLeftMiddleBound.store(leftMiddleBound, std::memory_order_release);
         m_rockerEnabled.store(enabled, std::memory_order_release);
         if (!enabled) {
             m_leftHoldActive.store(false, std::memory_order_release);
@@ -369,6 +371,7 @@ public:
     bool isRockerRightLeftBound() const noexcept { return m_rockerRightLeftBound.load(std::memory_order_acquire); }
     bool isRockerLeftRightBound() const noexcept { return m_rockerLeftRightBound.load(std::memory_order_acquire); }
     bool isRockerRightMiddleBound() const noexcept { return m_rockerRightMiddleBound.load(std::memory_order_acquire); }
+    bool isRockerLeftMiddleBound() const noexcept { return m_rockerLeftMiddleBound.load(std::memory_order_acquire); }
 
     /// 轨迹末端修饰键后缀 (Issue #272: +LClick/+MClick/+RClick/+WheelUp/+WheelDown/+X1Click/+X2Click) 无锁原子绑定掩码
     void setBoundStrokeSuffixMask(uint32_t mask) noexcept;
@@ -444,6 +447,7 @@ private:
     std::atomic<bool> m_rockerRightLeftBound{false};
     std::atomic<bool> m_rockerLeftRightBound{false};
     std::atomic<bool> m_rockerRightMiddleBound{false};
+    std::atomic<bool> m_rockerLeftMiddleBound{false};
     std::atomic<int> m_rockerDragThresholdPx{24};
     std::atomic<bool> m_rockerSwallowLeftUp{false};
     std::atomic<bool> m_rockerSwallowRightUp{false};

@@ -313,19 +313,11 @@ impl SettingsAppView {
             ("WheelDown", i18n::tr_zh_str("滚轮下")),
             ("Click", i18n::tr_zh_str("单击")),
         ];
-        let trigger_presets: [(&'static str, String); 9] = [
-            (
-                "RButton+LClick",
-                i18n::t_or_str("gesture.rocker.shortRightLeft", "右键+左点", "R-Hold + L-Click"),
-            ),
-            (
-                "LButton+RClick",
-                i18n::t_or_str("gesture.rocker.shortLeftRight", "左键+右点", "L-Hold + R-Click"),
-            ),
-            (
-                "RButton+MClick",
-                i18n::t_or_str("gesture.rocker.shortRightMiddle", "右键+中点", "R-Hold + M-Click"),
-            ),
+        let trigger_presets: [(&'static str, String); 10] = [
+            ("RButton+LClick", i18n::t_or_str("gesture.rocker.shortRightLeft", "右键+左点", "R-Hold + L-Click")),
+            ("LButton+RClick", i18n::t_or_str("gesture.rocker.shortLeftRight", "左键+右点", "L-Hold + R-Click")),
+            ("RButton+MClick", i18n::t_or_str("gesture.rocker.shortRightMiddle", "右键+中点", "R-Hold + M-Click")),
+            ("LButton+MClick", i18n::t_or_str("gesture.rocker.shortLeftMiddle", "左键+中点", "L-Hold + M-Click")),
             ("TopEdge+WheelUp", i18n::tr_zh_str("上边缘滚轮上")),
             ("TopEdge+WheelDown", i18n::tr_zh_str("上边缘滚轮下")),
             ("LeftEdge+WheelUp", i18n::tr_zh_str("左边缘滚轮上")),
@@ -333,46 +325,11 @@ impl SettingsAppView {
             ("TopEdge+Middle+Click", i18n::tr_zh_str("上边缘中键单击")),
             ("Middle+Click", i18n::tr_zh_str("中键单击")),
         ];
-        let rocker_presets: [(&'static str, String, String); 3] = [
-            (
-                "RButton+LClick",
-                i18n::t_or_str(
-                    "gesture.rocker.rightTitle",
-                    "向右摇杆",
-                    "Right Rocker",
-                ),
-                i18n::t_or_str(
-                    "gesture.rocker.rightStep",
-                    "按住右键不松 → 轻点左键",
-                    "Hold Right button -> Tap Left click",
-                ),
-            ),
-            (
-                "LButton+RClick",
-                i18n::t_or_str(
-                    "gesture.rocker.leftTitle",
-                    "向左摇杆",
-                    "Left Rocker",
-                ),
-                i18n::t_or_str(
-                    "gesture.rocker.leftStep",
-                    "按住左键不松（勿拖动）→ 轻点右键",
-                    "Hold Left button (no drag) -> Tap Right click",
-                ),
-            ),
-            (
-                "RButton+MClick",
-                i18n::t_or_str(
-                    "gesture.rocker.middleTitle",
-                    "右中摇杆",
-                    "Right-Middle Rocker",
-                ),
-                i18n::t_or_str(
-                    "gesture.rocker.middleStep",
-                    "按住右键不松 → 轻点中键",
-                    "Hold Right button -> Tap Middle click",
-                ),
-            ),
+        let rocker_presets: [(&'static str, String, String); 4] = [
+            ("RButton+LClick", i18n::t_or_str("gesture.rocker.rightTitle", "向右摇杆", "Right Rocker"), i18n::t_or_str("gesture.rocker.rightStep", "按住右键不松 → 轻点左键", "Hold Right button -> Tap Left click")),
+            ("LButton+RClick", i18n::t_or_str("gesture.rocker.leftTitle", "向左摇杆", "Left Rocker"), i18n::t_or_str("gesture.rocker.leftStep", "按住左键不松（勿拖动）→ 轻点右键", "Hold Left button (no drag) -> Tap Right click")),
+            ("RButton+MClick", i18n::t_or_str("gesture.rocker.middleTitle", "右中摇杆", "Right-Middle Rocker"), i18n::t_or_str("gesture.rocker.middleStep", "按住右键不松 → 轻点中键", "Hold Right button -> Tap Middle click")),
+            ("LButton+MClick", i18n::t_or_str("gesture.rocker.leftMiddleTitle", "左中摇杆", "Left-Middle Rocker"), i18n::t_or_str("gesture.rocker.leftMiddleStep", "按住左键不松（勿拖动）→ 轻点中键", "Hold Left button (no drag) -> Tap Middle click")),
         ];
         let active_builtin_count = Self::active_builtin_command_count();
         let builtin_card_sub = i18n::tr_zh_fmt_str(
@@ -780,24 +737,24 @@ impl SettingsAppView {
                                                         }),
                                                 )
                                                 .child(
-                                                    div()
+                                                    v_flex()
                                                         .w_full()
                                                         .min_w_0()
-                                                        .flex()
-                                                        .when(is_narrow, |d| d.flex_col())
-                                                        .when(!is_narrow, |d| d.flex_row_dir())
                                                         .gap(px(8.0))
-                                                        .children(rocker_presets.iter().enumerate().map(
-                                                            |(ri, (rcode, rtitle, rstep))| {
-                                                                let active = cur_code_preview
-                                                                    .trim()
-                                                                    .eq_ignore_ascii_case(rcode);
-                                                                let cin = code_in_rocker.clone();
-                                                                let rc_val = (*rcode).to_string();
-                                                                v_flex()
-                                                                    .id(SharedString::from(format!(
-                                                                        "gst-rocker-pill-{ri}"
-                                                                    )))
+                                                        .children(rocker_presets.chunks(if is_narrow { 1 } else { 2 }).enumerate().map(
+                                                            |(row_i, row_slice)| {
+                                                                h_dir().w_full().min_w_0().gap(px(8.0)).children(row_slice.iter().enumerate().map(
+                                                                    |(col_i, (rcode, rtitle, rstep))| {
+                                                                        let ri = row_i * 2 + col_i;
+                                                                        let active = cur_code_preview
+                                                                            .trim()
+                                                                            .eq_ignore_ascii_case(rcode);
+                                                                        let cin = code_in_rocker.clone();
+                                                                        let rc_val = (*rcode).to_string();
+                                                                        v_flex()
+                                                                            .id(SharedString::from(format!(
+                                                                                "gst-rocker-pill-{ri}"
+                                                                            )))
                                                                     .flex_1()
                                                                     .min_w_0()
                                                                     .px(px(10.0))
@@ -882,6 +839,8 @@ impl SettingsAppView {
                                                                             })
                                                                             .child(rstep.clone()),
                                                                     )
+                                                                    },
+                                                                ))
                                                             },
                                                         )),
                                                 )
