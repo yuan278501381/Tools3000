@@ -1428,6 +1428,8 @@ bool CaptureOverlay::freezeScreen() {
         copied = BitBlt(hdcMem, 0, 0, w, h, hdcScreen, x, y, SRCCOPY);
     }
     if (copied && pixels != nullptr) {
+        // 完成 GDI 对 DIB 的写入，再由 CPU 将 HDR 区域合成到同一块内存。
+        GdiFlush();
         // #221 混合多屏 HDR 按屏精确覆盖：非 HDR 显示器 0 开销，HDR 显示器经 FP16 + Filmic Tone Mapping 还原真实色彩
         (void)captureHdrDisplaysIntoVirtualBgra(
             static_cast<std::uint8_t*>(pixels), w, h, w * 4, x, y, 120u);
