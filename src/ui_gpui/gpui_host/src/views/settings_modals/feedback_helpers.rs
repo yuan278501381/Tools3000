@@ -173,7 +173,7 @@ pub(super) fn pbt_keycap(label: &str, pal: GpuiPalette) -> Div {
         ])
         .child(
             div()
-                .text_size(px(crate::typography::TYPE_CAPTION))
+                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.keycap_text)
                 .whitespace_nowrap()
@@ -200,7 +200,7 @@ pub(super) fn render_feedback_stepper(mode: FeedbackStepperMode, pal: GpuiPalett
                         .into_any_element()
                 } else {
                     div()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(white)
                         .child("1")
@@ -224,7 +224,7 @@ pub(super) fn render_feedback_stepper(mode: FeedbackStepperMode, pal: GpuiPalett
                 })
                 .child(
                     div()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if step1_done { white } else { pal.text_muted })
                         .child("2"),
@@ -261,7 +261,7 @@ pub(super) fn render_feedback_stepper(mode: FeedbackStepperMode, pal: GpuiPalett
                         .child(
                             div()
                                 .whitespace_nowrap()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if step1_done {
                                     pal.success
@@ -305,7 +305,7 @@ pub(super) fn render_feedback_stepper(mode: FeedbackStepperMode, pal: GpuiPalett
                         .child(
                             div()
                                 .whitespace_nowrap()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(if step1_done {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -363,7 +363,7 @@ pub(super) fn render_feedback_stepper(mode: FeedbackStepperMode, pal: GpuiPalett
                                 .into_any_element()
                         } else {
                             div()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(white)
                                 .child("1")
@@ -376,7 +376,7 @@ pub(super) fn render_feedback_stepper(mode: FeedbackStepperMode, pal: GpuiPalett
                         .min_w_0()
                         .whitespace_normal()
                         .text_start_dir()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if completed {
                             pal.success
@@ -442,7 +442,7 @@ pub(super) fn render_feedback_stepper(mode: FeedbackStepperMode, pal: GpuiPalett
                         .min_w_0()
                         .whitespace_normal()
                         .text_start_dir()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if completed {
                             pal.success

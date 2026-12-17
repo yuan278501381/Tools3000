@@ -1186,7 +1186,7 @@ impl Render for SearchAppView {
                                                 row.child(
                                                     Button::new("empty-switch-content")
                                                         .outline()
-                                                        .h(spx(BTN_H_STANDARD))
+                                                        .h(spx(BTN_H_STANDARD)).text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                         .px(spx(14.0))
                                                         .icon(t3k_btn_icon("file-text"))
                                                         .label(i18n::tr_zh("按需穿透全文内容 (Enter)"))

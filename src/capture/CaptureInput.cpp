@@ -973,16 +973,17 @@ void CaptureInput::rebuildToolbarButtons(const D2D1_RECT_F& selectionRect) {
 void CaptureInput::beginToolbarButtonPress(HWND hwnd, const ToolbarButton& button, int buttonIndex,
                                            bool isSubmenu, bool openShapeModeDropdown) {
     if (!m_state) return;
-    m_state->pressedToolbarButton.beginPress(button, buttonIndex, isSubmenu, openShapeModeDropdown);
-    if (hwnd && IsWindow(hwnd)) SetCapture(hwnd);
+    const bool alreadyCaptured = (hwnd && GetCapture() == hwnd);
+    m_state->pressedToolbarButton.beginPress(button, buttonIndex, isSubmenu, openShapeModeDropdown, !alreadyCaptured);
+    if (!alreadyCaptured && hwnd && IsWindow(hwnd)) SetCapture(hwnd);
     if (m_renderer) m_renderer->invalidate();
 }
 
 void CaptureInput::completeToolbarButtonPress(HWND hwnd, POINT releasePt) {
     if (!m_state) return;
-    // 必须先快照并复位按压态，再调用 ReleaseCapture()，防止同步 WM_CAPTURECHANGED 清空状态
+    // 必须先快照并复位按压态，且仅释放本次临时申请的捕获，严禁破坏 CaptureOverlay 常驻窗口级鼠标捕获
     const auto snap = m_state->pressedToolbarButton.takeAndReset();
-    if (hwnd && GetCapture() == hwnd) ReleaseCapture();
+    if (snap.acquiredCapture && hwnd && GetCapture() == hwnd) ReleaseCapture();
     if (!snap.active) return;
 
     const ToolbarButton* strictHit = nullptr;
@@ -998,7 +999,8 @@ void CaptureInput::completeToolbarButtonPress(HWND hwnd, POINT releasePt) {
         strictHit = hitTestToolbar(releasePt);
     }
 
-    if (CaptureToolbarPressState::shouldTriggerOnRelease(snap, releasePt, m_state->dpiScale, strictHit)) {
+    const float hitScale = (m_state->toolbarLayoutScale > 0.1f) ? m_state->toolbarLayoutScale : m_state->dpiScale;
+    if (CaptureToolbarPressState::shouldTriggerOnRelease(snap, releasePt, hitScale, strictHit)) {
         if (snap.openShapeModeDropdown) {
             openDropdownMenu(DropdownType::ShapeMode, snap.button.rect);
             if (m_renderer) m_renderer->invalidate();
@@ -1014,6 +1016,10 @@ void CaptureInput::completeToolbarButtonPress(HWND hwnd, POINT releasePt) {
                 }
                 if (m_renderer) m_renderer->markMarkupDirty();
                 syncShortcutHintContext();
+            }
+            if (isTerminalToolbarCommand(snap.button.command)) {
+                m_state->lastTerminalToolbarTriggerTick = GetTickCount();
+                m_state->lastTerminalToolbarCommand = snap.button.command;
             }
             executeToolbarCommand(snap.button);
             if (snap.isSubmenu && m_renderer) m_renderer->invalidate();

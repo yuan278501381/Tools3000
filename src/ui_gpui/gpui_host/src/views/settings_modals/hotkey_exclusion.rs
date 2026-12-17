@@ -125,7 +125,7 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .id("hk-excl-modal-title")
-                                            .text_size(px(crate::typography::TYPE_TITLE))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_TITLE))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .tooltip({
@@ -152,7 +152,7 @@ impl SettingsAppView {
                                     .min_w_0()
                                     .whitespace_normal()
                                     .text_start_dir()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or(
                                         "",
@@ -256,7 +256,7 @@ impl SettingsAppView {
                                             .gap(px(8.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(fmt_bilingual(
@@ -287,7 +287,7 @@ impl SettingsAppView {
                                             .py(px(8.0))
                                             .whitespace_normal()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(i18n::t_or(
                                                 "",
@@ -341,7 +341,7 @@ impl SettingsAppView {
                                         div()
                                             .w_full()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
                                             .child(i18n::t_or("", "常见开发 / 设计 / 游戏软件一键切换", "Quick Toggle Common Dev / Design / Game Apps")),

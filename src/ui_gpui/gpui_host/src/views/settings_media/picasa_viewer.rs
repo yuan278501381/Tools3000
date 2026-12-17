@@ -120,7 +120,7 @@ impl SettingsAppView {
                                             .flex_wrap()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::tr_zh_str("图片格式关联管理")),
@@ -219,7 +219,7 @@ impl SettingsAppView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(i18n::tr_zh_fmt_str("当前已有 {{eff_default_cnt}} 种格式作为系统默认生效；另有 {{locked_cnt}} 种格式被 Windows UserChoice 默认应用锁保护，可点击下方「打开系统默认应用」手动确认一次即可接管。", &[("eff_default_cnt", &format!("{}", eff_default_cnt)), ("locked_cnt", &format!("{}", locked_cnt))])),
@@ -386,7 +386,7 @@ impl SettingsAppView {
                                     .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh(*grp)),
@@ -425,7 +425,7 @@ impl SettingsAppView {
                                                     })
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(if is_reg {
                                                                 FontWeight::SEMIBOLD
                                                             } else {
@@ -457,7 +457,7 @@ impl SettingsAppView {
                             .child(lucide_svg("keyboard", 14.5).text_color(pal.accent_text))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_BODY))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(i18n::tr_zh_str("看图器常用操作快捷键（100% 实机键位）")),
                             ),
@@ -479,7 +479,7 @@ impl SettingsAppView {
                                     .child(kbd_cap(&i18n::tr_zh_str(keys), pal))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh(*desc)),
                                     )
@@ -512,14 +512,14 @@ impl SettingsAppView {
                             .gap(px(2.5))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_BODY))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(i18n::tr_zh_str("功能边界说明（纯 Rust 复刻轻量极速看图器）")),
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh_fmt_str("本模块专注于复刻经典 Picasa Photo Viewer 的毫秒级悬浮看图、{{supported_cnt}} 种格式解码、平滑缩放、360° 全景与一键桌面贴图体验；不包含原版 Google Picasa 的相册库索引、人脸聚类或照片修图套件。", &[("supported_cnt", &format!("{}", supported_cnt))])),

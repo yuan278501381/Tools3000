@@ -406,7 +406,7 @@ impl SettingsAppView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                 .text_color(if active { pal.accent_text } else { pal.text_primary })
                                 .child(clbl),
@@ -437,7 +437,7 @@ impl SettingsAppView {
                         .child(lucide_svg(sec_icon, 12.0).text_color(pal.text_muted))
                         .child(
                             div()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_muted)
                                 .child(format!("{sec_title} ({})", items.len())),
@@ -512,7 +512,7 @@ impl SettingsAppView {
                                     .gap(px(1.5))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .truncate()
@@ -524,7 +524,7 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .truncate()
@@ -593,7 +593,7 @@ impl SettingsAppView {
                             div()
                                 .py(px(16.0))
                                 .text_center()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(i18n::tr_zh_str("未匹配到内置功能，请尝试其他中文、英文或拼音关键词"))
                                 .into_any_element()
@@ -640,14 +640,14 @@ impl SettingsAppView {
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_secondary)
                                 .child(i18n::tr_zh_str("选择要应用的目标分屏布局")),
                         )
                         .child(if snap_layouts.is_empty() {
                             div()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(i18n::tr_zh_str("尚未加载到分屏布局，请先在「窗口管理」页配置"))
                                 .into_any_element()
@@ -687,14 +687,14 @@ impl SettingsAppView {
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_secondary)
                                 .child(i18n::tr_zh_str("选择要启动的目标工作区")),
                         )
                         .child(if workspaces_list.is_empty() {
                             div()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(i18n::tr_zh_str("当前暂无已保存的工作区，请先在「窗口管理 -> Workspaces」中创建或捕获"))
                                 .into_any_element()
@@ -734,7 +734,7 @@ impl SettingsAppView {
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_secondary)
                                 .child(i18n::t_or_str(

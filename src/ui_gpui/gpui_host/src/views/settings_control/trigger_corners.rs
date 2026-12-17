@@ -671,7 +671,7 @@ impl SettingsAppView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if active { pal.accent_text } else { pal.text_muted })
                                 .child(title),
@@ -724,13 +724,13 @@ impl SettingsAppView {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(i18n::tr_zh_str("桌面四角可视化配置")),
                     )
                     .child(
                         div()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child(fmt_bilingual(
@@ -835,7 +835,7 @@ impl SettingsAppView {
                                     .flex_wrap()
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_fmt_str("配置 {{sel_title}} 触发动作", &[("sel_title", &format!("{}", sel_title))])),
                                     )
@@ -933,7 +933,7 @@ impl SettingsAppView {
                                         .gap(px(6.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::tr_zh_fmt_str("{{target_kind}}（点选上方芯片后点击右侧保存生效）", &[("target_kind", &format!("{}", target_kind))])),
@@ -1020,7 +1020,7 @@ impl SettingsAppView {
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::tr_zh_str("高频系统组合键快捷绑定：")),
@@ -1075,7 +1075,7 @@ impl SettingsAppView {
                                                 .child(kbd_combo_compact(ks_str, pal))
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(if active {
                                                             FontWeight::SEMIBOLD
                                                         } else {
@@ -1191,7 +1191,7 @@ impl SettingsAppView {
                                                 .gap(px(3.0))
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_secondary)
                                                         .child(i18n::t_or_str("", "应用程序路径或命令", "Application Path")),
@@ -1205,7 +1205,7 @@ impl SettingsAppView {
                                                 .gap(px(3.0))
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_secondary)
                                                         .child(i18n::t_or_str("", "启动参数（可选）", "Arguments (Optional)")),
@@ -1221,7 +1221,7 @@ impl SettingsAppView {
                                         .gap(px(8.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::t_or_str(
@@ -1358,7 +1358,7 @@ impl SettingsAppView {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
                                         .child(i18n::t_or_str(
@@ -1385,7 +1385,7 @@ impl SettingsAppView {
                                 .gap(px(8.0))
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
                                         .child(i18n::t_or_str(
@@ -1403,7 +1403,7 @@ impl SettingsAppView {
                                         .items_center()
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::t_or(
@@ -1424,7 +1424,7 @@ impl SettingsAppView {
                                                 .border_color(pal.border_hairline)
                                                 .cursor_pointer()
                                                 .font_family(cached_mono_font_family())
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .hover(move |s| {

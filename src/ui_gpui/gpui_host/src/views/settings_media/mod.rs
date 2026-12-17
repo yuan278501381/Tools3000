@@ -321,7 +321,7 @@ fn inline_code_pill(text: impl Into<String>, pal: GpuiPalette) -> Div {
         .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
-        .text_size(px(crate::typography::TYPE_CAPTION))
+        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(pal.text_secondary)
         .child(display)

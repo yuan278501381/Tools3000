@@ -585,7 +585,7 @@ impl Render for TodoQuickAddView {
         let panel = v_flex()
             .id("todo-quick-add-shell")
             .size_full()
-            .rounded(px(if win11_hw_chrome { 8.0 } else { R_OVERLAY }))
+            .rounded(crate::typography::spx(if win11_hw_chrome { 8.0 } else { R_OVERLAY }))
             .bg(pal.floating_glass_bg)
             .when(!win11_hw_chrome, |el| {
                 el.border_1()
@@ -626,7 +626,7 @@ impl Render for TodoQuickAddView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.danger)
                                         .text_start_dir()
@@ -641,21 +641,21 @@ impl Render for TodoQuickAddView {
                                     r2.child(
                                         h_dir()
                                             .min_w_0()
-                                            .px(px(7.0))
-                                            .py(px(1.5))
+                                            .px(crate::typography::spx(7.0))
+                                            .py(crate::typography::spx(1.5))
                                             .rounded(px(99.0))
                                             .bg(hex_alpha(0x16A34A, if pal.dark { 0x26 } else { 0x14 }))
-                                            .gap(px(4.0))
+                                            .gap(crate::typography::spx(4.0))
                                             .items_center()
                                             .child(
-                                                lucide_svg("check", 11.0)
+                                                lucide_svg("check", crate::typography::scale_dim(11.0))
                                                     .flex_shrink_0()
                                                     .text_color(pal.success),
                                             )
                                             .child(
                                                 div()
                                                     .min_w_0()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.success)
                                                     .overflow_x_hidden()
@@ -670,16 +670,16 @@ impl Render for TodoQuickAddView {
                     .child(
                         h_dir()
                             .flex_shrink_0()
-                            .gap(px(6.0))
+                            .gap(crate::typography::spx(6.0))
                             .items_center()
                             .child(
                                 h_dir()
-                                    .gap(px(4.0))
+                                    .gap(crate::typography::spx(4.0))
                                     .items_center()
                                     .child(kbd_combo_compact("Shift+Enter", pal))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .whitespace_nowrap()
@@ -689,8 +689,8 @@ impl Render for TodoQuickAddView {
                             .child(
                                 div()
                                     .id("todo-qa-close-btn")
-                                    .size(px(22.0))
-                                    .rounded(px(R_CONTROL))
+                                    .size(crate::typography::spx(22.0))
+                                    .rounded(crate::typography::spx(R_CONTROL))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -700,7 +700,7 @@ impl Render for TodoQuickAddView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.dismiss_window(cx);
                                     }))
-                                    .child(lucide_svg("x", 13.0).text_color(pal.text_secondary)),
+                                    .child(lucide_svg("x", crate::typography::scale_dim(13.0)).text_color(pal.text_secondary)),
                             ),
                     ),
             )
@@ -710,17 +710,17 @@ impl Render for TodoQuickAddView {
                     .flex_1()
                     .w_full()
                     .min_h_0()
-                    .px(px(14.0))
-                    .py(px(10.0))
+                    .px(crate::typography::spx(14.0))
+                    .py(crate::typography::spx(10.0))
                     .items_center()
                     .child(
                         h_dir()
                             .w_full()
-                            .h(px(42.0))
-                            .px(px(12.0))
-                            .gap(px(9.0))
+                            .h(crate::typography::spx(42.0))
+                            .px(crate::typography::spx(12.0))
+                            .gap(crate::typography::spx(9.0))
                             .items_center()
-                            .rounded(px(8.0))
+                            .rounded(crate::typography::spx(8.0))
                             .bg(pal.surface_bg)
                             .border_1()
                             .border_color(if input_focused {
@@ -729,7 +729,7 @@ impl Render for TodoQuickAddView {
                                 pal.border_subtle
                             })
                             .child(
-                                lucide_svg("plus", 16.0)
+                                lucide_svg("plus", crate::typography::scale_dim(16.0))
                                     .flex_shrink_0()
                                     .text_color(if input_focused || has_text {
                                         pal.accent_text
@@ -741,14 +741,16 @@ impl Render for TodoQuickAddView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(Input::new(&self.title_input).appearance(false)),
                             )
                             .child({
                                 let add_btn = Button::new("todo-qa-submit-btn")
-                                    .h(px(BTN_H_COMPACT))
-                                    .px(px(12.0))
+                                    .h(crate::typography::spx(BTN_H_COMPACT))
+                                    .px(crate::typography::spx(12.0))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .label(i18n::tr_zh("添加"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_task(false, window, cx);
@@ -777,19 +779,19 @@ impl Render for TodoQuickAddView {
                         h_dir()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(6.0))
+                            .gap(crate::typography::spx(6.0))
                             .items_center()
                             .overflow_hidden()
                             // 目标清单切换胶囊（点击循环切换：我的一天 / 收集箱 / 自定义清单）
                             .child(
                                 h_dir()
                                     .id("todo-qa-target-list")
-                                    .max_w(px(172.0))
+                                    .max_w(crate::typography::spx(172.0))
                                     .min_w_0()
-                                    .h(px(BTN_H_COMPACT))
-                                    .px(px(9.0))
-                                    .rounded(px(R_CONTROL))
-                                    .gap(px(5.0))
+                                    .h(crate::typography::spx(BTN_H_COMPACT))
+                                    .px(crate::typography::spx(9.0))
+                                    .rounded(crate::typography::spx(R_CONTROL))
+                                    .gap(crate::typography::spx(5.0))
                                     .items_center()
                                     .cursor_pointer()
                                     .bg(pal.surface_bg)
@@ -810,14 +812,14 @@ impl Render for TodoQuickAddView {
                                         this.step_target(1, window, cx);
                                     }))
                                     .child(
-                                        lucide_svg(target_icon, 13.0)
+                                        lucide_svg(target_icon, crate::typography::scale_dim(13.0))
                                             .flex_shrink_0()
                                             .text_color(pal.accent_text),
                                     )
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_primary)
                                             .overflow_x_hidden()
@@ -827,7 +829,7 @@ impl Render for TodoQuickAddView {
                                     )
                                     .when(self.targets.len() > 1, |pill| {
                                         pill.child(
-                                            lucide_svg("chevron-down", 11.5)
+                                            lucide_svg("chevron-down", crate::typography::scale_dim(11.5))
                                                 .flex_shrink_0()
                                                 .text_color(pal.text_muted),
                                         )
@@ -838,10 +840,10 @@ impl Render for TodoQuickAddView {
                                 h_dir()
                                     .id("todo-qa-due-today")
                                     .flex_shrink_0()
-                                    .h(px(BTN_H_COMPACT))
-                                    .px(px(9.0))
-                                    .rounded(px(R_CONTROL))
-                                    .gap(px(5.0))
+                                    .h(crate::typography::spx(BTN_H_COMPACT))
+                                    .px(crate::typography::spx(9.0))
+                                    .rounded(crate::typography::spx(R_CONTROL))
+                                    .gap(crate::typography::spx(5.0))
                                     .items_center()
                                     .cursor_pointer()
                                     .bg(if self.due_today {
@@ -862,7 +864,7 @@ impl Render for TodoQuickAddView {
                                         cx.notify();
                                     }))
                                     .child(
-                                        lucide_svg("calendar", 13.0).flex_shrink_0().text_color(
+                                        lucide_svg("calendar", crate::typography::scale_dim(13.0)).flex_shrink_0().text_color(
                                             if self.due_today {
                                                 pal.accent_text
                                             } else {
@@ -872,7 +874,7 @@ impl Render for TodoQuickAddView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if self.due_today {
                                                 pal.accent_text
@@ -888,10 +890,10 @@ impl Render for TodoQuickAddView {
                                 h_dir()
                                     .id("todo-qa-important")
                                     .flex_shrink_0()
-                                    .h(px(BTN_H_COMPACT))
-                                    .px(px(9.0))
-                                    .rounded(px(R_CONTROL))
-                                    .gap(px(5.0))
+                                    .h(crate::typography::spx(BTN_H_COMPACT))
+                                    .px(crate::typography::spx(9.0))
+                                    .rounded(crate::typography::spx(R_CONTROL))
+                                    .gap(crate::typography::spx(5.0))
                                     .items_center()
                                     .cursor_pointer()
                                     .bg(if self.important {
@@ -912,7 +914,7 @@ impl Render for TodoQuickAddView {
                                         cx.notify();
                                     }))
                                     .child(
-                                        lucide_svg("star", 13.0).flex_shrink_0().text_color(
+                                        lucide_svg("star", crate::typography::scale_dim(13.0)).flex_shrink_0().text_color(
                                             if self.important {
                                                 pal.warning
                                             } else {
@@ -922,7 +924,7 @@ impl Render for TodoQuickAddView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if self.important {
                                                 pal.warning
@@ -939,10 +941,10 @@ impl Render for TodoQuickAddView {
                         h_dir()
                             .id("todo-qa-open-full")
                             .flex_shrink_0()
-                            .h(px(BTN_H_COMPACT))
-                            .px(px(9.0))
-                            .rounded(px(R_CONTROL))
-                            .gap(px(5.0))
+                            .h(crate::typography::spx(BTN_H_COMPACT))
+                            .px(crate::typography::spx(9.0))
+                            .rounded(crate::typography::spx(R_CONTROL))
+                            .gap(crate::typography::spx(5.0))
                             .items_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(pal.wash_strong))
@@ -950,13 +952,13 @@ impl Render for TodoQuickAddView {
                                 this.open_full_todo(cx);
                             }))
                             .child(
-                                lucide_svg("external-link", 12.5)
+                                lucide_svg("external-link", crate::typography::scale_dim(12.5))
                                     .flex_shrink_0()
                                     .text_color(pal.text_secondary),
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .whitespace_nowrap()

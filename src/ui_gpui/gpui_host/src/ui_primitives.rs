@@ -55,9 +55,10 @@ pub const TAB_H_STANDARD: f32 = 28.0;
 pub const TITLEBAR_H: f32 = 36.0;
 pub const STATUSBAR_H: f32 = 26.0;
 
-/// 微晶物理按钮标准字号锚点：`Size::Size(px(19.0))` 让 `gpui-component` 按钮内文走 `.text_base()` (13.0px)
-/// 并使内置图标自动落于 `19.0 * 0.75 = 14.25px` 黄金比例，彻底打破 `.text_sm()` 11.375px 细小死锁。
+/// 微晶物理按钮标准字号锚点：`Size::Size(px(19.0))` 让标准按钮内置图标落于 `19.0 * 0.75 = 14.25px` 黄金比例，
+/// 紧凑按钮 (`<= 28px`) 采用 `18.0` (`13.5px` 图标)，同时显式锁定 `.text_size(fpx(TYPE_BODY))` 杜绝任何 rem 漂移。
 pub const BTN_SIZE_TOKEN_PX: f32 = 19.0;
+pub const BTN_SIZE_TOKEN_COMPACT_PX: f32 = 18.0;
 /// 微晶物理按钮统一圆角（8px 温润现代圆角）
 pub const BTN_RADIUS_PX: f32 = 8.0;
 
@@ -153,12 +154,19 @@ pub struct T3kButton {
 #[allow(dead_code)]
 impl T3kButton {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, height: f32) -> Self {
-        let pad_x = if height >= BTN_H_STANDARD { 13.0 } else { 11.0 };
+        let is_standard = height >= BTN_H_STANDARD;
+        let pad_x = if is_standard { 12.0 } else { 10.0 };
+        let size_token = if is_standard {
+            BTN_SIZE_TOKEN_PX
+        } else {
+            BTN_SIZE_TOKEN_COMPACT_PX
+        };
         let inner = Button::new(id.into())
-            .with_size(Size::Size(spx(BTN_SIZE_TOKEN_PX)))
+            .with_size(Size::Size(spx(size_token)))
             .h(spx(height))
             .px(spx(pad_x))
             .rounded(spx(BTN_RADIUS_PX))
+            .text_size(fpx(TYPE_BODY))
             .font_weight(FontWeight::MEDIUM)
             .label(label.into());
         Self {
@@ -3761,8 +3769,11 @@ mod tests {
         assert!(BTN_H_COMPACT >= 28.0, "compact button height must be >= 28px");
         assert!(BTN_H_STANDARD > BTN_H_COMPACT);
         assert!(BTN_RADIUS_PX >= 8.0);
-        // Size::Size(19px) -> button text uses text_base() (13px) and icon is 14.25px
+        // 标准/紧凑按钮图标黄金比例（19*0.75 = 14.25px, 18*0.75 = 13.5px），且内文显式锁定 fpx(TYPE_BODY)
         assert!((BTN_SIZE_TOKEN_PX * 0.75 - 14.25).abs() < 0.01);
+        assert!((BTN_SIZE_TOKEN_COMPACT_PX * 0.75 - 13.5).abs() < 0.01);
+        let prim_src = include_str!("ui_primitives.rs");
+        assert!(prim_src.contains(".text_size(fpx(TYPE_BODY))"));
 
         for dark in [false, true] {
             let surf = button_surface_shadows(dark);

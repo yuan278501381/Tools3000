@@ -242,7 +242,7 @@ impl SettingsAppView {
                                     .min_w_0()
                                     .whitespace_normal()
                                     .text_start_dir()
-                                    .text_size(px(crate::typography::TYPE_TITLE))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_TITLE))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(if title.is_empty() {
@@ -257,7 +257,7 @@ impl SettingsAppView {
                                     .min_w_0()
                                     .whitespace_normal()
                                     .text_start_dir()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or(
                                         "",
@@ -327,7 +327,7 @@ impl SettingsAppView {
                                             .w_full()
                                             .whitespace_normal()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child(if is_screen_picking {
@@ -341,7 +341,7 @@ impl SettingsAppView {
                                             .w_full()
                                             .whitespace_normal()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(i18n::t_or(
                                                 "",
@@ -458,7 +458,7 @@ impl SettingsAppView {
                                         .child(
                                             div()
                                                 .text_center()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::t_or(
                                                     "",
@@ -551,7 +551,7 @@ impl SettingsAppView {
                                                                     .w_full()
                                                                     .min_w_0()
                                                                     .text_start_dir()
-                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(pal.text_primary)
                                                                     .truncate()
@@ -562,7 +562,7 @@ impl SettingsAppView {
                                                                     .w_full()
                                                                     .min_w_0()
                                                                     .text_start_dir()
-                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                     .text_color(pal.text_muted)
                                                                     .truncate()
                                                                     .child(ltr_isolate(wproc)),
@@ -656,14 +656,14 @@ impl SettingsAppView {
                                                             .gap(px(1.0))
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(pal.text_primary)
                                                                     .child(lbl_loc),
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                     .text_color(pal.text_muted)
                                                                     .child(ltr_isolate(preset.process)),
                                                             ),

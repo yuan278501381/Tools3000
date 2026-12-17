@@ -646,14 +646,14 @@ impl SettingsAppView {
                                                 .gap(px(2.0))
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_BODY))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_primary)
                                                         .child(i18n::tr_zh_str("未检测到 WindowKit 引擎组件 (Tools3000_WindowKit.exe)")),
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .text_color(pal.text_muted)
                                                         .child(i18n::tr_zh_str("请检查安装目录是否完整或被安全软件隔离；修复文件后点击右侧「重新检测」即可恢复全部窗口管理能力。")),
                                                 ),
@@ -852,7 +852,7 @@ impl SettingsAppView {
                                                     .flex_wrap()
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
                                                             .child(i18n::tr_zh_str("磁吸分屏布局")),
@@ -987,7 +987,7 @@ impl SettingsAppView {
                                                     .child(
                                                         div()
                                                             .flex_shrink_0()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::tr_zh_str("显示器：")),
@@ -1044,7 +1044,7 @@ impl SettingsAppView {
                                                             .child(
                                                                 div()
                                                                     .flex_shrink_0()
-                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(pal.text_muted)
                                                                     .child(i18n::tr_zh_str("虚拟桌面：")),
@@ -1157,7 +1157,7 @@ impl SettingsAppView {
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(if per_vd_enabled {
                                                                         pal.accent_text
@@ -1318,7 +1318,7 @@ impl SettingsAppView {
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::BOLD)
                                                         .text_color(pal.accent_text)
                                                         .child(z.index.to_string()),
@@ -1326,7 +1326,7 @@ impl SettingsAppView {
                                                 .when(show_dim, |z_el| {
                                                     z_el.child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(format!("{pct_w}% × {pct_h}%")),
@@ -1420,7 +1420,7 @@ impl SettingsAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::tr_zh_fmt_str("{{zone_cnt}} 分区", &[("zone_cnt", &format!("{}", zone_cnt))])),
@@ -1468,14 +1468,14 @@ impl SettingsAppView {
                                                     .gap(px(1.5))
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(if new_grid_open { pal.accent_text } else { pal.text_secondary })
                                                             .child(if new_grid_open { i18n::tr_zh_str("收起创建") } else { i18n::tr_zh_str("新建网格") }),
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::tr_zh_str("自定义行列")),
@@ -1584,7 +1584,7 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_fmt_str("共 {{count}} 套分屏模板", &[("count", &format!("{}", layouts.len()))])),
                                     ),
@@ -1653,7 +1653,7 @@ impl SettingsAppView {
                                                 .gap(px(6.0))
                                                 .flex_wrap()
                                                 .items_center()
-                                                .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(i18n::tr_zh_str("快捷网格模板：")))
+                                                .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(i18n::tr_zh_str("快捷网格模板：")))
                                                 .children(grid_tpls.iter().enumerate().map(|(ti, (tlbl, tr, tc))| {
                                                     let r_v = *tr;
                                                     let c_v = *tc;
@@ -1679,7 +1679,7 @@ impl SettingsAppView {
                                                     h_dir()
                                                         .gap(px(6.0))
                                                         .items_center()
-                                                        .child(div().text_size(px(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).child(i18n::tr_zh_str("行数 (1-6)：")))
+                                                        .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).child(i18n::tr_zh_str("行数 (1-6)：")))
                                                         .child(
                                                             std_button("wm-ng-r-dec", "-", BTN_H_COMPACT)
                                                                 .outline()
@@ -1710,7 +1710,7 @@ impl SettingsAppView {
                                                     h_dir()
                                                         .gap(px(6.0))
                                                         .items_center()
-                                                        .child(div().text_size(px(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).child(i18n::tr_zh_str("列数 (1-6)：")))
+                                                        .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).child(i18n::tr_zh_str("列数 (1-6)：")))
                                                         .child(
                                                             std_button("wm-ng-c-dec", "-", BTN_H_COMPACT)
                                                                 .outline()
@@ -1809,13 +1809,13 @@ impl SettingsAppView {
                                             .gap(px(1.5))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_fmt_str("SnapZones 排除应用名单 ({{count}})", &[("count", &format!("{}", snap_excluded_apps.len()))])),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("拖动名单中软件的窗口时绝不弹出磁吸分屏热区")),

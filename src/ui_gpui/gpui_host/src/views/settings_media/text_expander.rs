@@ -576,7 +576,7 @@ impl SettingsAppView {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(i18n::tr_zh_str("合并导入快捷短语 JSON")),
                                         ),
@@ -746,7 +746,7 @@ impl SettingsAppView {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(if is_editing {
                                             i18n::tr_zh_str("编辑快捷短语规则（完整保留触发模式与匹配属性）")
@@ -899,7 +899,7 @@ impl SettingsAppView {
                                         .child(lucide_svg("eye", 13.0).text_color(pal.accent_text))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::t_or_str(
@@ -911,7 +911,7 @@ impl SettingsAppView {
                                 )
                                 .child(if live_body_val.is_empty() {
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child(i18n::tr_zh_str("输入展开正文或点击下方动态宏芯片，将在此实时预览展开结果与光标落点。"))
                                         .into_any_element()
@@ -922,7 +922,7 @@ impl SettingsAppView {
                                         .gap(px(1.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .text_color(pal.text_primary)
                                                 .child(prev_before.replace('\n', " ↵ ")),
                                         )
@@ -946,7 +946,7 @@ impl SettingsAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.accent_text)
                                                             .child(i18n::tr_zh_str("光标")),
@@ -956,7 +956,7 @@ impl SettingsAppView {
                                         .when(!prev_after.is_empty(), |r| {
                                             r.child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .text_color(pal.text_primary)
                                                     .child(prev_after.replace('\n', " ↵ ")),
                                             )
@@ -985,7 +985,7 @@ impl SettingsAppView {
                                                 .flex_wrap()
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_secondary)
                                                         .child(i18n::t_or_str(
@@ -997,7 +997,7 @@ impl SettingsAppView {
                                                 .when(!macros_collapsed, |r| {
                                                     r.child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::t_or_str(
@@ -1057,7 +1057,7 @@ impl SettingsAppView {
                                                 .child(
                                                     div()
                                                         .min_w(px(88.0))
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
                                                         .child(i18n::tr_zh_fmt(
@@ -1204,7 +1204,7 @@ impl SettingsAppView {
                                     .child(lucide_svg("terminal", 14.5).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("实时体验沙盒")),
                                     ),
@@ -1259,7 +1259,7 @@ impl SettingsAppView {
                                     .items_center()
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("快捷试打示例（点击演示展开）：")),
                                     )
@@ -1303,7 +1303,7 @@ impl SettingsAppView {
                 elevated_card(pal).overflow_hidden().child(if filtered.is_empty() {
                     div()
                         .p(px(20.0))
-                        .text_size(px(crate::typography::TYPE_BODY)).text_start_dir()
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY)).text_start_dir()
                         .text_color(pal.text_muted)
                         .child(i18n::tr_zh_str("暂无匹配的快捷短语；点击「新建快捷短语」可自由创建，如输入 ;date 自动展开今日日期"))
                         .into_any_element()
@@ -1441,7 +1441,7 @@ impl SettingsAppView {
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
                                                         .child(i18n::tr_zh_fmt_str("命中 {{hits}} 次", &[("hits", &format!("{}", hits))])),
@@ -1575,7 +1575,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_fmt_str("自定义排除应用（{{count}} 个）", &[("count", &format!("{}", custom_excluded_procs.len()))])),
                                             ),
@@ -1621,7 +1621,7 @@ impl SettingsAppView {
                             )
                             .child(if custom_excluded_procs.is_empty() {
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh_str("暂未添加自定义排除应用；点击右侧按钮可从运行中窗口挑选或直接用屏幕准星点选目标窗口。"))
@@ -1710,7 +1710,7 @@ impl SettingsAppView {
                                             ))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_fmt_str("内置受保护敏感进程（{{count}} 个 · 密码管理器与安全终端）", &[("count", &format!("{}", sensitive_procs.len()))])),
                                             )
@@ -1792,7 +1792,7 @@ impl SettingsAppView {
                                             .child(
                                                 div()
                                                     .font_family(cached_mono_font_family())
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child(ltr_isolate(&proc_name)),

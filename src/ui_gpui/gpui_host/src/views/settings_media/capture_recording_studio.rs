@@ -327,14 +327,14 @@ impl SettingsAppView {
                                     .child(lucide_svg("video", 15.0).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("3 模式硬件加速快速录屏")),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh_str("支持自由区域、WGC 防遮挡单窗锁定或全屏录制，点击立即进入录屏准备态")),
                             ),
@@ -455,7 +455,7 @@ impl SettingsAppView {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(pal.text_primary)
                                                                 .child(title),
@@ -470,7 +470,7 @@ impl SettingsAppView {
                                             div()
                                                 .w_full()
                                                 .min_w_0()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .child(desc),
                                         )
@@ -534,7 +534,7 @@ impl SettingsAppView {
                                     .child(lucide_svg("music", 15.0).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("双路音频设备选择与音量增益")),
                                     ),
@@ -593,7 +593,7 @@ impl SettingsAppView {
                                             .gap(px(6.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::tr_zh_str("系统声音输出设备 (WASAPI Loopback)")),
@@ -653,7 +653,7 @@ impl SettingsAppView {
                                             .items_center()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("系统声音增益：")),
@@ -709,7 +709,7 @@ impl SettingsAppView {
                                             .gap(px(6.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::tr_zh_str("麦克风输入设备")),
@@ -769,7 +769,7 @@ impl SettingsAppView {
                                             .items_center()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("麦克风增益：")),
@@ -890,14 +890,14 @@ impl SettingsAppView {
                                     .child(lucide_svg("sparkles", 15.0).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("演播室自动运镜强度预设（5 参数一键联动）")),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh_str("一次性同步调节放大倍率、推进节奏、触发灵敏度、聚光暗角与稳态锁镜策略")),
                             ),
@@ -984,7 +984,7 @@ impl SettingsAppView {
                                             .justify_between()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(if active {
                                                         pal.accent_text
@@ -1002,7 +1002,7 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh(p.subtitle)),
                                     )
@@ -1027,7 +1027,7 @@ impl SettingsAppView {
                                     .child(lucide_svg("shield", 15.0).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("截图水印图片与变量模板快捷工具")),
                                     ),
@@ -1357,7 +1357,7 @@ impl SettingsAppView {
                                     .child(lucide_svg("film", 15.0).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("演播室视频水印图片与快捷同步")),
                                     )

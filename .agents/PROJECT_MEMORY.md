@@ -5388,3 +5388,15 @@
    - `Tools3000Core` 统一收口 `queryDirectoryOpusPaths`（从 `dopus.exe` 同目录定位 `dopusrt.exe`，`CREATE_NO_WINDOW` + `40~350ms` 超时 + `350ms` TTL 缓存 + RAII 临时 XML 清理，精准提取双栏源窗格与全部多标签）与 `isDirectoryOpusPathControlClass`（补齐 DOpus 13 `dopus.pathfield` 类名），贯通 `Ctrl+G`、搜索自动限定与窗口上下文解析。
 6. **托盘「屏幕画图」快捷入口 + `NativeUiHostClient` 断连并发安全 (`tray_view.rs`, `main.cpp`, `NativeUiHostClient.cpp`, `install.ps1`)**:
    - 托盘动作流新增「屏幕画图」及动态热键徽标；`NativeUiHostClient` 握手两段等待共享总截止时间、断连通过原子 PID 独立 `OpenProcess` 查退出码消除句柄竞态；`install.ps1` 补齐 `Tools3000_GpuiHost` / `Tools3000_WindowKit` / `tools3000-cli` 预清理。
+
+---
+
+## 2026-12-18 v1.7.3 GPUI 全站 rem_size/按钮缩放一致性、托盘零留白与截图工具栏保序点击根治
+1. **GPUI `rem_size` 单一事实源铁律 (`typography.rs`, `ui_primitives.rs`, 全站 60+ GPUI 视图)**:
+   - `gpui-component` 0.13 `RootPlugin::prepare()` 约定 `window.set_rem_size(cx.theme().font_size)`（`fpx(TYPE_BODY) = 13px * ui_scale`）；严禁将 `scaled_rem_size_px()` 设为 `16px * factor`，否则 `T3kButton`（`.text_base() = 1.0 rem`）、裸 `Button::new`（`.text_sm()`）与 `Tooltip`/`Input`/`Switch` 全站暴涨 +31%；
+   - `T3kButton` 显式锁定 `.text_size(fpx(TYPE_BODY))` 与紧凑/标准双档图标比例，全仓 9 窗 `render()` 统一接入 `sync_window_rem_size(window)` 且全部 60+ 视图字体/行高/按钮/芯片统一接入 `fpx`/`spx`（并由 `views_enforce_dynamic_fpx_typography_and_tray_scaled_layout_gate` 自动化单测永久锁死）。
+2. **托盘及同类浮窗内外同比缩放契约 (`tray_view.rs`, `superpanel_view.rs`, `todo/quick_add.rs`, `todo/reminder_popup.rs`)**:
+   - 凡 `window_shell` 按 `ui_scale` 缩放外部窗口宽高的浮窗，内部行高/边距/图标必须 100% 同步走 `spx`/`scale_dim`，严禁外框放大而内部固定 `px(...)` 导致底部出现空白带；`TrayMenuView` 同步跟踪 `last_synced_scale_bits` 实时贴底调高。
+3. **高回报率鼠标保序队列合并与 Press-then-Release 捕获契约 (`CaptureInputMouse.cpp`, `CaptureInput.cpp`, `CaptureState.h`, `RecordingIndicator.cpp`)**:
+   - `WM_MOUSEMOVE` 合并严禁使用仅过滤 `WM_MOUSEMOVE..WM_MOUSEMOVE` 的 `PeekMessageW(..., PM_REMOVE)` 越过排在前面的 `WM_LBUTTONUP` 偷读后续 `MK_LBUTTON == 0` 消息而误杀按压态；必须先用 `PeekMessageW(..., WM_MOUSEFIRST, WM_MOUSELAST, PM_NOREMOVE)` 确认队头确为 `WM_MOUSEMOVE` 才吸收，且工具栏按压态禁合并；
+   - `WM_MOUSEMOVE` 读到 `(wParam & MK_LBUTTON) == 0` 时若队列已存在待派发 `WM_LBUTTONUP` 绝不提前 `reset()`；`CaptureOverlay` 常驻 `SetCapture(hwnd)` 期间，`completeToolbarButtonPress` 仅释放本次临时申请的捕获（`acquiredCapture == true`），绝不误卸常驻捕获。
