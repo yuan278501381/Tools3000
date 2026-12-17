@@ -263,52 +263,48 @@ GestureProfile GestureProfile::createDefaultGlobal() {
     addBuiltin("WheelUp",   tools3000::core::trUtf8CstrFor(zh, "上一个虚拟桌面", "Previous Virtual Desktop"), BuiltinCommand::PrevVirtualDesktop, tools3000::core::trUtf8CstrFor(zh, "按住右键向上滚动滚轮切换至上一个虚拟桌面", "Hold right button and scroll up to switch to previous virtual desktop"));
     addBuiltin("WheelDown", tools3000::core::trUtf8CstrFor(zh, "下一个虚拟桌面", "Next Virtual Desktop"),     BuiltinCommand::NextVirtualDesktop, tools3000::core::trUtf8CstrFor(zh, "按住右键向下滚动滚轮切换至下一个虚拟桌面", "Hold right button and scroll down to switch to next virtual desktop"));
 
-    // WGestures 经典轨迹末端组合头牌（默认关闭零误触，首屏一眼可见、一键拨开即用）
-    addBuiltin("U+WheelUp",   tools3000::core::trUtf8CstrFor(zh, "调高系统音量", "Volume Up"),   BuiltinCommand::VolumeUp,   tools3000::core::trUtf8CstrFor(zh, "按住右键向上划出不松手并向上滚动滚轮，连续调高系统音量", "Hold Right button, swipe up, then scroll up to raise system volume"), false);
-    addBuiltin("U+WheelDown", tools3000::core::trUtf8CstrFor(zh, "调低系统音量", "Volume Down"), BuiltinCommand::VolumeDown, tools3000::core::trUtf8CstrFor(zh, "按住右键向上划出不松手并向下滚动滚轮，连续调低系统音量", "Hold Right button, swipe up, then scroll down to lower system volume"), false);
-    addKeys("L+LClick",       tools3000::core::trUtf8CstrFor(zh, "复制", "Copy"),                "Ctrl+C",                   tools3000::core::trUtf8CstrFor(zh, "按住右键向左划出不松手轻点左键，单手快速复制选中内容", "Hold Right button, swipe left, then tap Left click to copy selection"), false);
-    addKeys("R+LClick",       tools3000::core::trUtf8CstrFor(zh, "粘贴", "Paste"),               "Ctrl+V",                   tools3000::core::trUtf8CstrFor(zh, "按住右键向右划出不松手轻点左键，单手快速粘贴剪贴板内容", "Hold Right button, swipe right, then tap Left click to paste from clipboard"), false);
+    // WGestures 经典轨迹末端组合头牌（默认开启即用，首屏一眼可见）
+    addBuiltin("U+WheelUp",   tools3000::core::trUtf8CstrFor(zh, "调高系统音量", "Volume Up"),   BuiltinCommand::VolumeUp,   tools3000::core::trUtf8CstrFor(zh, "按住右键向上划出不松手并向上滚动滚轮，连续调高系统音量", "Hold Right button, swipe up, then scroll up to raise system volume"));
+    addBuiltin("U+WheelDown", tools3000::core::trUtf8CstrFor(zh, "调低系统音量", "Volume Down"), BuiltinCommand::VolumeDown, tools3000::core::trUtf8CstrFor(zh, "按住右键向上划出不松手并向下滚动滚轮，连续调低系统音量", "Hold Right button, swipe up, then scroll down to lower system volume"));
+    addKeys("L+LClick",       tools3000::core::trUtf8CstrFor(zh, "复制", "Copy"),                "Ctrl+C",                   tools3000::core::trUtf8CstrFor(zh, "按住右键向左划出不松手轻点左键，单手快速复制选中内容", "Hold Right button, swipe left, then tap Left click to copy selection"));
+    addKeys("R+LClick",       tools3000::core::trUtf8CstrFor(zh, "粘贴", "Paste"),               "Ctrl+V",                   tools3000::core::trUtf8CstrFor(zh, "按住右键向右划出不松手轻点左键，单手快速粘贴剪贴板内容", "Hold Right button, swipe right, then tap Left click to paste from clipboard"));
 
-    // 完整 4 枚对称双键摇杆预置（默认关闭零误触，拨开即自动激活双键摇杆总开关）
+    // 完整 4 枚对称双键摇杆预置（默认开启即用，左键起手内置 <6px 防框选误伤护栏）
     addKeys("RButton+LClick",
             tools3000::core::trUtf8CstrFor(zh, "后退", "Back"),
             "Alt+Left",
-            tools3000::core::trUtf8CstrFor(zh, "按住右键不松轻点左键快速后退（支持连点）", "Hold Right button and tap Left click to go back (supports repeated taps)"),
-            false);
+            tools3000::core::trUtf8CstrFor(zh, "按住右键不松轻点左键快速后退（支持连点）", "Hold Right button and tap Left click to go back (supports repeated taps)"));
     addKeys("LButton+RClick",
             tools3000::core::trUtf8CstrFor(zh, "前进", "Forward"),
             "Alt+Right",
-            tools3000::core::trUtf8CstrFor(zh, "按住左键不拖动轻点右键快速前进", "Hold Left button without dragging and tap Right click to go forward"),
-            false);
+            tools3000::core::trUtf8CstrFor(zh, "按住左键不拖动轻点右键快速前进", "Hold Left button without dragging and tap Right click to go forward"));
     addKeys("RButton+MClick",
             tools3000::core::trUtf8CstrFor(zh, "关闭标签页", "Close Tab"),
             "Ctrl+W",
-            tools3000::core::trUtf8CstrFor(zh, "按住右键不松轻点中键快速关闭当前标签页或文档", "Hold Right button and tap Middle click to close the active tab or document"),
-            false);
+            tools3000::core::trUtf8CstrFor(zh, "按住右键不松轻点中键快速关闭当前标签页或文档", "Hold Right button and tap Middle click to close the active tab or document"));
     addKeys("LButton+MClick",
             tools3000::core::trUtf8CstrFor(zh, "恢复关闭的标签页", "Restore Closed Tab"),
             "Ctrl+Shift+T",
-            tools3000::core::trUtf8CstrFor(zh, "按住左键不拖动轻点中键，快速恢复最近关闭的标签页", "Hold Left button without dragging and tap Middle click to reopen closed tab"),
-            false);
+            tools3000::core::trUtf8CstrFor(zh, "按住左键不拖动轻点中键，快速恢复最近关闭的标签页", "Hold Left button without dragging and tap Middle click to reopen closed tab"));
 
-    // 屏幕底边 / 顶边滚轮单手神技（默认关闭，拨开即自动激活对应边缘滚轮触发器）
-    addBuiltin("BottomEdge+WheelUp",   tools3000::core::trUtf8CstrFor(zh, "调高系统音量", "Volume Up"),      BuiltinCommand::VolumeUp,   tools3000::core::trUtf8CstrFor(zh, "光标移至屏幕底边向上滚动滚轮，单手快速调高系统音量", "Scroll up at the bottom screen edge to raise system volume"), false);
-    addBuiltin("BottomEdge+WheelDown", tools3000::core::trUtf8CstrFor(zh, "调低系统音量", "Volume Down"),    BuiltinCommand::VolumeDown, tools3000::core::trUtf8CstrFor(zh, "光标移至屏幕底边向下滚动滚轮，单手快速调低系统音量", "Scroll down at the bottom screen edge to lower system volume"), false);
-    addKeys("TopEdge+WheelUp",         tools3000::core::trUtf8CstrFor(zh, "上一个标签页", "Previous Tab"),   "Ctrl+Shift+Tab",           tools3000::core::trUtf8CstrFor(zh, "光标移至屏幕顶边向上滚动滚轮，快速切换至上一个标签页", "Scroll up at the top screen edge to switch to previous tab"), false);
-    addKeys("TopEdge+WheelDown",       tools3000::core::trUtf8CstrFor(zh, "下一个标签页", "Next Tab"),       "Ctrl+Tab",                 tools3000::core::trUtf8CstrFor(zh, "光标移至屏幕顶边向下滚动滚轮，快速切换至下一个标签页", "Scroll down at the top screen edge to switch to next tab"), false);
+    // 屏幕底边 / 顶边滚轮单手神技（默认开启即用，自动联动边缘滚轮触发器）
+    addBuiltin("BottomEdge+WheelUp",   tools3000::core::trUtf8CstrFor(zh, "调高系统音量", "Volume Up"),      BuiltinCommand::VolumeUp,   tools3000::core::trUtf8CstrFor(zh, "光标移至屏幕底边向上滚动滚轮，单手快速调高系统音量", "Scroll up at the bottom screen edge to raise system volume"));
+    addBuiltin("BottomEdge+WheelDown", tools3000::core::trUtf8CstrFor(zh, "调低系统音量", "Volume Down"),    BuiltinCommand::VolumeDown, tools3000::core::trUtf8CstrFor(zh, "光标移至屏幕底边向下滚动滚轮，单手快速调低系统音量", "Scroll down at the bottom screen edge to lower system volume"));
+    addKeys("TopEdge+WheelUp",         tools3000::core::trUtf8CstrFor(zh, "上一个标签页", "Previous Tab"),   "Ctrl+Shift+Tab",           tools3000::core::trUtf8CstrFor(zh, "光标移至屏幕顶边向上滚动滚轮，快速切换至上一个标签页", "Scroll up at the top screen edge to switch to previous tab"));
+    addKeys("TopEdge+WheelDown",       tools3000::core::trUtf8CstrFor(zh, "下一个标签页", "Next Tab"),       "Ctrl+Tab",                 tools3000::core::trUtf8CstrFor(zh, "光标移至屏幕顶边向下滚动滚轮，快速切换至下一个标签页", "Scroll down at the top screen edge to switch to next tab"));
 
-    // 中键十字媒体遥控闭环（左右默认开启，上下补完播放/静音默认关闭）
+    // 中键十字媒体遥控闭环（四向默认开启即用）
     addKeys("Middle+L",    tools3000::core::trUtf8CstrFor(zh, "上一曲", "Previous Track"),          "MediaPrev",                tools3000::core::trUtf8CstrFor(zh, "全局多媒体上一曲 (鼠标中键向左滑动)", "Global media previous track (middle button swipe left)"));
     addKeys("Middle+R",    tools3000::core::trUtf8CstrFor(zh, "下一曲", "Next Track"),              "MediaNext",                tools3000::core::trUtf8CstrFor(zh, "全局多媒体下一曲 (鼠标中键向右滑动)", "Global media next track (middle button swipe right)"));
-    addBuiltin("Middle+U", tools3000::core::trUtf8CstrFor(zh, "播放/暂停", "Play / Pause"),          BuiltinCommand::MediaPlayPause, tools3000::core::trUtf8CstrFor(zh, "按住鼠标中键向上滑动，全局控制多媒体播放或暂停", "Hold Middle button and swipe up to play or pause media globally"), false);
-    addBuiltin("Middle+D", tools3000::core::trUtf8CstrFor(zh, "系统静音切换", "Toggle System Mute"), BuiltinCommand::VolumeMute, tools3000::core::trUtf8CstrFor(zh, "按住鼠标中键向下滑动，全局一键静音或恢复系统音量", "Hold Middle button and swipe down to mute or unmute system volume"), false);
+    addBuiltin("Middle+U", tools3000::core::trUtf8CstrFor(zh, "播放/暂停", "Play / Pause"),          BuiltinCommand::MediaPlayPause, tools3000::core::trUtf8CstrFor(zh, "按住鼠标中键向上滑动，全局控制多媒体播放或暂停", "Hold Middle button and swipe up to play or pause media globally"));
+    addBuiltin("Middle+D", tools3000::core::trUtf8CstrFor(zh, "系统静音切换", "Toggle System Mute"), BuiltinCommand::VolumeMute, tools3000::core::trUtf8CstrFor(zh, "按住鼠标中键向下滑动，全局一键静音或恢复系统音量", "Hold Middle button and swipe down to mute or unmute system volume"));
 
-    // 其余 WGestures 轨迹末端组合预置（默认关闭，成对语义易记且与裸方向 0 冲突）
-    addBuiltin("U+MClick",    tools3000::core::trUtf8CstrFor(zh, "系统静音切换", "Toggle System Mute"), BuiltinCommand::VolumeMute,     tools3000::core::trUtf8CstrFor(zh, "按住右键向上划出不松手轻点中键，一键静音或恢复系统音量", "Hold Right button, swipe up, then tap Middle click to mute or unmute system volume"), false);
-    addBuiltin("U+LClick",    tools3000::core::trUtf8CstrFor(zh, "回到顶部", "Scroll to Top"),          BuiltinCommand::ScrollToTop,    tools3000::core::trUtf8CstrFor(zh, "按住右键向上划出不松手轻点左键，跨应用一键回到顶部", "Hold Right button, swipe up, then tap Left click to scroll to top"), false);
-    addBuiltin("D+LClick",    tools3000::core::trUtf8CstrFor(zh, "滚动到底部", "Scroll to Bottom"),     BuiltinCommand::ScrollToBottom, tools3000::core::trUtf8CstrFor(zh, "按住右键向下划出不松手轻点左键，跨应用一键滚动到底部", "Hold Right button, swipe down, then tap Left click to scroll to bottom"), false);
-    addKeys("R+WheelUp",      tools3000::core::trUtf8CstrFor(zh, "上一个标签页", "Previous Tab"),       "Ctrl+Shift+Tab",               tools3000::core::trUtf8CstrFor(zh, "按住右键向右划出不松手向上滚动滚轮，连续切换至上一个标签页", "Hold Right button, swipe right, then scroll up to switch to previous tab"), false);
-    addKeys("R+WheelDown",    tools3000::core::trUtf8CstrFor(zh, "下一个标签页", "Next Tab"),           "Ctrl+Tab",                     tools3000::core::trUtf8CstrFor(zh, "按住右键向右划出不松手向下滚动滚轮，连续切换至下一个标签页", "Hold Right button, swipe right, then scroll down to switch to next tab"), false);
+    // 其余 WGestures 轨迹末端组合预置（默认开启即用，成对语义易记且与裸方向 0 冲突）
+    addBuiltin("U+MClick",    tools3000::core::trUtf8CstrFor(zh, "系统静音切换", "Toggle System Mute"), BuiltinCommand::VolumeMute,     tools3000::core::trUtf8CstrFor(zh, "按住右键向上划出不松手轻点中键，一键静音或恢复系统音量", "Hold Right button, swipe up, then tap Middle click to mute or unmute system volume"));
+    addBuiltin("U+LClick",    tools3000::core::trUtf8CstrFor(zh, "回到顶部", "Scroll to Top"),          BuiltinCommand::ScrollToTop,    tools3000::core::trUtf8CstrFor(zh, "按住右键向上划出不松手轻点左键，跨应用一键回到顶部", "Hold Right button, swipe up, then tap Left click to scroll to top"));
+    addBuiltin("D+LClick",    tools3000::core::trUtf8CstrFor(zh, "滚动到底部", "Scroll to Bottom"),     BuiltinCommand::ScrollToBottom, tools3000::core::trUtf8CstrFor(zh, "按住右键向下划出不松手轻点左键，跨应用一键滚动到底部", "Hold Right button, swipe down, then tap Left click to scroll to bottom"));
+    addKeys("R+WheelUp",      tools3000::core::trUtf8CstrFor(zh, "上一个标签页", "Previous Tab"),       "Ctrl+Shift+Tab",               tools3000::core::trUtf8CstrFor(zh, "按住右键向右划出不松手向上滚动滚轮，连续切换至上一个标签页", "Hold Right button, swipe right, then scroll up to switch to previous tab"));
+    addKeys("R+WheelDown",    tools3000::core::trUtf8CstrFor(zh, "下一个标签页", "Next Tab"),           "Ctrl+Tab",                     tools3000::core::trUtf8CstrFor(zh, "按住右键向右划出不松手向下滚动滚轮，连续切换至下一个标签页", "Hold Right button, swipe right, then scroll down to switch to next tab"));
 
     // 经典右键窗口与标签页方向手势（默认开启）
     addBuiltin("U",     tools3000::core::trUtf8CstrFor(zh, "最大化/还原", "Maximize / Restore"),   BuiltinCommand::MaximizeWindow, tools3000::core::trUtf8CstrFor(zh, "最大化或还原当前窗口", "Maximize or restore active window"));
@@ -330,12 +326,12 @@ GestureProfile GestureProfile::createDefaultGlobal() {
     addKeys("U-D-U",    tools3000::core::trUtf8CstrFor(zh, "强制刷新", "Hard Refresh"),            "Ctrl+F5",          tools3000::core::trUtf8CstrFor(zh, "强制刷新忽略缓存", "Hard refresh bypassing cache"));
     addKeys("D-U-D",    tools3000::core::trUtf8CstrFor(zh, "任务管理器", "Task Manager"),          "Ctrl+Shift+Escape",tools3000::core::trUtf8CstrFor(zh, "打开 Windows 任务管理器", "Open Windows Task Manager"));
 
-    // 屏幕左/右边缘亮度与应用独立音量（默认关闭，拨开即自动联动对应边缘触发器）
-    addBuiltin("LeftEdge+WheelUp",    tools3000::core::trUtf8CstrFor(zh, "调高屏幕亮度", "Brightness Up"),             BuiltinCommand::BrightnessUp,  tools3000::core::trUtf8CstrFor(zh, "提高光标所在显示器的硬件亮度", "Increase brightness of the display under cursor"), false);
-    addBuiltin("LeftEdge+WheelDown",  tools3000::core::trUtf8CstrFor(zh, "调低屏幕亮度", "Brightness Down"),           BuiltinCommand::BrightnessDown,tools3000::core::trUtf8CstrFor(zh, "降低光标所在显示器的硬件亮度", "Decrease brightness of the display under cursor"), false);
-    addBuiltin("RightEdge+WheelUp",   tools3000::core::trUtf8CstrFor(zh, "调高当前应用音量", "Active App Volume Up"),  BuiltinCommand::AppVolumeUp,   tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向上滚动滚轮，独立调高当前应用音量", "Scroll up at the right screen edge to raise active app volume"), false);
-    addBuiltin("RightEdge+WheelDown", tools3000::core::trUtf8CstrFor(zh, "调低当前应用音量", "Active App Volume Down"),BuiltinCommand::AppVolumeDown, tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向下滚动滚轮，独立调低当前应用音量", "Scroll down at the right screen edge to lower active app volume"), false);
-    addBuiltin("RightEdge+L",         tools3000::core::trUtf8CstrFor(zh, "静音当前应用", "Mute Active App"),           BuiltinCommand::AppVolumeMute, tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向左滑动，一键静音或恢复当前应用音量", "Swipe left from the right screen edge to mute or unmute the active app"), false);
+    // 屏幕左/右边缘亮度与应用独立音量（默认开启即用，自动联动左/右边缘触发器）
+    addBuiltin("LeftEdge+WheelUp",    tools3000::core::trUtf8CstrFor(zh, "调高屏幕亮度", "Brightness Up"),             BuiltinCommand::BrightnessUp,  tools3000::core::trUtf8CstrFor(zh, "提高光标所在显示器的硬件亮度", "Increase brightness of the display under cursor"));
+    addBuiltin("LeftEdge+WheelDown",  tools3000::core::trUtf8CstrFor(zh, "调低屏幕亮度", "Brightness Down"),           BuiltinCommand::BrightnessDown,tools3000::core::trUtf8CstrFor(zh, "降低光标所在显示器的硬件亮度", "Decrease brightness of the display under cursor"));
+    addBuiltin("RightEdge+WheelUp",   tools3000::core::trUtf8CstrFor(zh, "调高当前应用音量", "Active App Volume Up"),  BuiltinCommand::AppVolumeUp,   tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向上滚动滚轮，独立调高当前应用音量", "Scroll up at the right screen edge to raise active app volume"));
+    addBuiltin("RightEdge+WheelDown", tools3000::core::trUtf8CstrFor(zh, "调低当前应用音量", "Active App Volume Down"),BuiltinCommand::AppVolumeDown, tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向下滚动滚轮，独立调低当前应用音量", "Scroll down at the right screen edge to lower active app volume"));
+    addBuiltin("RightEdge+L",         tools3000::core::trUtf8CstrFor(zh, "静音当前应用", "Mute Active App"),           BuiltinCommand::AppVolumeMute, tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向左滑动，一键静音或恢复当前应用音量", "Swipe left from the right screen edge to mute or unmute the active app"));
 
     LOG_INFO("创建默认全局手势配置集, 手势数量={}", profile.getMappings().size());
     return profile;

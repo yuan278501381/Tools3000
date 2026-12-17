@@ -232,7 +232,7 @@ impl SettingsAppView {
             .get("gesture")
             .and_then(|v| v.get("enableRockerGestures"))
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(true);
         let (exact_conflict, prefix_conflicts) = detect_gesture_conflicts(
             &cur_code_preview,
             &mappings,
@@ -2482,7 +2482,7 @@ impl SettingsAppView {
                                                         .get("gesture")
                                                         .and_then(|v| v.get("enableRockerGestures"))
                                                         .and_then(Value::as_bool)
-                                                        .unwrap_or(false);
+                                                        .unwrap_or(true);
                                                     // 与后端自动激活完全同步：前端立即乐观回显并在原关闭态下主动确保开启
                                                     let dom = this
                                                         .domains
