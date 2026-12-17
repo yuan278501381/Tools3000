@@ -3664,7 +3664,9 @@ pub fn show_window(payload: ShowPayload) -> bool {
             win.window().set_size(slint::PhysicalSize::new(w_px, h_px));
         }
         if let Some(hwnd) = extract_win32_hwnd(win.window()) {
-            schedule_pointer_grab_reset(hwnd, false);
+            // 呼出落位后按实时物理光标重悬停（rehover_client = true），彻底消除呼出后未晃动鼠标时
+            // cursor_pos 停留在 (-10000, -10000) 导致首格滚轮失效的问题
+            schedule_pointer_grab_reset(hwnd, true);
             set_no_activate_mode(hwnd, effective_preserve_focus);
             if !payload.maximized && payload.rect.width() >= 300 && payload.rect.height() >= 240 {
                 if is_window_maximized(hwnd) {

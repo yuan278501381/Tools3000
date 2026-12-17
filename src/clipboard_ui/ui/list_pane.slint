@@ -1277,12 +1277,15 @@ export component ClipListPane inherits Rectangle {
     }
 
     // Slint 原生真虚拟滚动 ListView：仅实例化当前视口可见卡片，500~5000 条 0 卡顿！
+    // 隐藏默认 2px Fluent 细丝滚动条，由下方现代三态自绘滚动条精准接管，并在近分栏侧留出 4px 物理隔离区防误拖分栏。
     list-view := ListView {
-        x: 10px;
+        x: ThemeTokens.is-rtl ? 4px : 10px;
         y: 4px;
-        width: parent.width - 12px;
-        height: parent.height - 8px;
+        width: max(160px, parent.width - 14px);
+        height: max(32px, parent.height - 8px);
         visible: root.items.length > 0;
+        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
         for item in root.items : ClipListCard {
             width: list-view.visible-width;
@@ -1300,6 +1303,107 @@ export component ClipListPane inherits Rectangle {
             card-context-menu(i, gx, gy) => { root.card-context-menu(i, gx, gy); }
             card-inline-action(i, act) => { root.card-inline-action(i, act); }
             hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
+        }
+    }
+
+    // 现代三态独立自绘滚动条（常态 5px 清晰圆角条 -> 14px 专属热区悬停/拖拽平滑加宽至 8px，最小滑块 >= 36px，
+    // 支持点击轨道即刻跳转并顺势跟手拖拽、热区内滚轮直通，且与中间 col-resize 分栏线保留 4px 呼吸隔离区）
+    list-scrollbar := Rectangle {
+        property <length> max-scroll: max(0px, list-view.content-height - list-view.visible-height);
+        property <bool> has-overflow: root.items.length > 0 && self.max-scroll > 1px;
+        property <length> track-pad-y: 3px;
+        property <length> track-h: max(1px, self.height - self.track-pad-y * 2);
+        property <length> thumb-h: self.has-overflow
+            ? min(
+                self.track-h,
+                max(36px, self.track-h * (list-view.visible-height / max(1px, list-view.content-height)))
+            )
+            : 0px;
+        property <length> thumb-travel: max(1px, self.track-h - self.thumb-h);
+        property <float> scroll-ratio: self.has-overflow
+            ? clamp(-list-view.content-y / max(1px, self.max-scroll), 0.0, 1.0)
+            : 0.0;
+        property <length> thumb-y: self.track-pad-y + self.thumb-travel * self.scroll-ratio;
+        property <bool> expanded: sb-ta.has-hover || sb-ta.pressed;
+        property <length> thumb-w: self.expanded ? 8px : 5px;
+
+        visible: self.has-overflow;
+        x: ThemeTokens.is-rtl ? list-view.x : (list-view.x + list-view.width - 14px);
+        y: list-view.y;
+        width: 14px;
+        height: list-view.height;
+        border-radius: 7px;
+        background: self.expanded ? ThemeTokens.scrollbar-track-hover : transparent;
+        animate background { duration: 130ms; }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.thumb-y;
+            width: parent.thumb-w;
+            height: parent.thumb-h;
+            border-radius: self.width / 2;
+            background: sb-ta.pressed
+                ? ThemeTokens.scrollbar-thumb-active
+                : (sb-ta.has-hover ? ThemeTokens.scrollbar-thumb-hover : ThemeTokens.scrollbar-thumb);
+            animate width { duration: 130ms; easing: ease-out; }
+            animate background { duration: 130ms; }
+        }
+
+        sb-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: self.pressed ? grabbing : pointer;
+            property <length> drag-anchor-y: 0px;
+            property <length> drag-anchor-offset: 0px;
+            property <length> drag-anchor-max: 0px;
+
+            pointer-event(ev) => {
+                if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                    let in-thumb = self.mouse-y >= list-scrollbar.thumb-y
+                        && self.mouse-y <= list-scrollbar.thumb-y + list-scrollbar.thumb-h;
+                    if (!in-thumb && list-scrollbar.max-scroll > 0px) {
+                        let jump-ratio = clamp(
+                            (self.mouse-y - list-scrollbar.track-pad-y - list-scrollbar.thumb-h / 2)
+                                / list-scrollbar.thumb-travel,
+                            0.0,
+                            1.0
+                        );
+                        list-view.content-y = -(list-scrollbar.max-scroll * jump-ratio);
+                    }
+                    self.drag-anchor-y = self.mouse-y;
+                    self.drag-anchor-offset = -list-view.content-y;
+                    self.drag-anchor-max = list-scrollbar.max-scroll;
+                }
+            }
+
+            moved => {
+                if (self.pressed && list-scrollbar.max-scroll > 0px) {
+                    if (self.drag-anchor-max != list-scrollbar.max-scroll) {
+                        self.drag-anchor-y = self.mouse-y;
+                        self.drag-anchor-offset = -list-view.content-y;
+                        self.drag-anchor-max = list-scrollbar.max-scroll;
+                    }
+                    let dy = self.mouse-y - self.drag-anchor-y;
+                    let next-offset = clamp(
+                        self.drag-anchor-offset + dy * (list-scrollbar.max-scroll / list-scrollbar.thumb-travel),
+                        0px,
+                        list-scrollbar.max-scroll
+                    );
+                    list-view.content-y = -next-offset;
+                }
+            }
+
+            scroll-event(ev) => {
+                if (ev.delta-y != 0px && list-scrollbar.max-scroll > 0px) {
+                    list-view.content-y = clamp(
+                        list-view.content-y + ev.delta-y,
+                        -list-scrollbar.max-scroll,
+                        0px
+                    );
+                    return accept;
+                }
+                reject
+            }
         }
     }
 }
