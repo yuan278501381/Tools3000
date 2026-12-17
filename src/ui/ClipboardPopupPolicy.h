@@ -240,6 +240,53 @@ struct ClipboardPopupPolicy {
     static constexpr bool isPopupActionEpochFresh(uint64_t requestEpoch, uint64_t currentEpoch) noexcept {
         return requestEpoch == 0 || requestEpoch >= currentEpoch;
     }
+
+    /// 判定底层物理滚轮事件 (WM_MOUSEWHEEL / WM_MOUSEHWHEEL) 是否应由无焦点剪贴板浮窗接管转发：
+    /// - 仅在浮窗可见、有效、未处拖移缩放或原生 OLE 拖拽期间触发；
+    /// - 若浮窗自身已是 Win32 前台活动窗口，直接返回 false 交由系统原生路由（零多事）；
+    /// - 若按下 Ctrl/Alt/Win（如电影放大、WindowKit 调透明度）或按住右/中/侧键（摇杆手势），优先让位；
+    /// - 仅当物理光标落在浮窗矩形内且无更高 Z 序非穿透窗口遮挡时返回 true，彻底绕开系统 MouseWheelRouting=0 限制。
+    static constexpr bool shouldForwardHoverWheelToPopup(
+        bool visible,
+        bool hasValidHwnd,
+        bool inSizeMove,
+        bool inNativeDrag,
+        bool foregroundMatchesSelf,
+        bool pointUnoccludedOnPopup,
+        bool blockedModifierDown,
+        bool mouseGestureButtonDown) noexcept {
+        if (!visible || !hasValidHwnd || inSizeMove || inNativeDrag) {
+            return false;
+        }
+        if (foregroundMatchesSelf) {
+            return false;
+        }
+        if (blockedModifierDown || mouseGestureButtonDown) {
+            return false;
+        }
+        return pointUnoccludedOnPopup;
+    }
+
+    /// 按 Win32 WM_MOUSEWHEEL / WM_MOUSEHWHEEL 契约合成转发 WPARAM：
+    /// 高 16 位原样保留 MSLLHOOKSTRUCT.mouseData 原始滚轮增量（完整兼容高精度触控板与无极滚轮），
+    /// 低 16 位精确填充 Shift / 左键状态（支持 Shift+滚轮横向滚动）。
+    static constexpr WPARAM buildWheelForwardWParam(
+        DWORD mouseData,
+        bool shiftDown,
+        bool leftButtonDown) noexcept {
+        const uint16_t wheelDeltaBits = static_cast<uint16_t>((mouseData >> 16) & 0xFFFFu);
+        uint16_t keyFlags = 0;
+        if (shiftDown) keyFlags |= static_cast<uint16_t>(MK_SHIFT);
+        if (leftButtonDown) keyFlags |= static_cast<uint16_t>(MK_LBUTTON);
+        return static_cast<WPARAM>((static_cast<uint32_t>(wheelDeltaBits) << 16) | static_cast<uint32_t>(keyFlags));
+    }
+
+    /// 按 Win32 WM_MOUSEWHEEL / WM_MOUSEHWHEEL 契约将屏幕物理坐标打包为有符号 16 位 LPARAM（副屏负坐标安全）
+    static constexpr LPARAM buildWheelForwardLParam(POINT screenPt) noexcept {
+        const uint32_t lo = static_cast<uint16_t>(static_cast<int16_t>(screenPt.x));
+        const uint32_t hi = static_cast<uint16_t>(static_cast<int16_t>(screenPt.y));
+        return static_cast<LPARAM>(lo | (hi << 16));
+    }
 };
 
 }  // namespace tools3000::ui
