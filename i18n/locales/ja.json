@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "ロッカージェスチャーを保存し、ロッカー総スイッチを自動で有効化しました",
       "shortLeftRight": "左長押し+右",
       "shortRightLeft": "右長押し+左",
-      "shortRightMiddle": "右長押し+中"
+      "shortRightMiddle": "右長押し+中",
+      "shortLeftMiddle": "左押+中クリック",
+      "leftMiddleTitle": "左中ロッカー",
+      "leftMiddleStep": "左ボタン長押し（ドラッグなし）→ 中クリック"
     },
     "category": {
-      "rocker": "ロッカー"
+      "rocker": "ロッカー",
+      "suffix": "末尾コンボ"
     }
   },
   "hotcorner": {

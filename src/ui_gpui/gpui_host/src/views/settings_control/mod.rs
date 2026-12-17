@@ -868,7 +868,7 @@ mod control_page_tests {
         assert_eq!(after_nav[1]["silentToast"], true);
         assert!(matches_rocker_scenario_preset(&after_nav, nav));
 
-        // 2. 切换为「零误触单边流」：原地更新 3 个摇杆位，不重复追加，且禁用左摇杆并绑定内置全局搜索 #16
+        // 2. 切换为「零误触单边流」：原地更新 3 个旧摇杆位并同步禁用新增左中摇杆 LButton+MClick，不重复追加，且绑定内置全局搜索 #16
         let right_only = ROCKER_SCENARIO_PRESETS
             .iter()
             .find(|p| p.id == "right_only")
@@ -876,7 +876,7 @@ mod control_page_tests {
         let (after_ro, has_enabled_ro) =
             apply_rocker_scenario_preset_to_mappings(&after_nav, right_only);
         assert!(has_enabled_ro);
-        assert_eq!(after_ro.len(), 5, "upsert must not duplicate existing rocker slots");
+        assert_eq!(after_ro.len(), 6, "upsert must not duplicate existing rocker slots");
         assert_eq!(after_ro[0], initial[0]);
         assert_eq!(after_ro[2], initial[2]);
         assert!(matches_rocker_scenario_preset(&after_ro, right_only));
@@ -886,6 +886,11 @@ mod control_page_tests {
             .find(|m| m["gestureCode"] == "LButton+RClick")
             .expect("left rocker entry");
         assert_eq!(left_rocker["enabled"], false);
+        let left_mid_rocker = after_ro
+            .iter()
+            .find(|m| m["gestureCode"] == "LButton+MClick")
+            .expect("left-middle rocker entry");
+        assert_eq!(left_mid_rocker["enabled"], false);
         let mid_rocker = after_ro
             .iter()
             .find(|m| m["gestureCode"] == "RButton+MClick")
@@ -1141,15 +1146,27 @@ mod control_page_tests {
         assert_eq!(pfx3.len(), 1);
         assert!(pfx3[0].contains("复制"));
 
-        // 6. 分类筛选与触发器依赖推导
+        // 6. 分类筛选（含新增 suffix 末端组合 Tab）、LButton+MClick 格式化重建与触发器依赖推导
         assert!(gesture_mapping_matches_category("U+LClick", "right"));
+        assert!(gesture_mapping_matches_category("U+LClick", "suffix"));
+        assert!(gesture_mapping_matches_category("U+WheelUp", "suffix"));
         assert!(!gesture_mapping_matches_category("U+LClick", "rocker"));
         assert!(!gesture_mapping_matches_category("U+LClick", "wheel"));
         assert!(gesture_mapping_matches_category("U+WheelUp", "right"));
         assert!(gesture_mapping_matches_category("U+WheelUp", "wheel"));
         assert!(gesture_mapping_matches_category("Middle+R+LClick", "middle"));
+        assert!(gesture_mapping_matches_category("LButton+MClick", "rocker"));
+        assert!(!gesture_mapping_matches_category("LButton+MClick", "suffix"));
+        assert_eq!(rebuild_gesture_code(None, "left", &[], "MCLICK", None), "LButton+MClick");
+        assert_eq!(rebuild_gesture_code(None, "right", &[], "MCLICK", None), "RButton+MClick");
+        let (_, pretty_lm) = format_gesture_code_pretty("LButton+MClick");
+        let (_, pretty_rm) = format_gesture_code_pretty("RButton+MClick");
+        assert_ne!(pretty_lm, pretty_rm);
         assert_eq!(gesture_required_trigger_key("U+LClick"), "right");
         assert_eq!(gesture_required_trigger_key("Middle+R+LClick"), "middle");
         assert_eq!(gesture_required_trigger_key("TopEdge+U+WheelUp"), "edge_top_slide");
+        assert_eq!(gesture_required_trigger_key("BottomEdge+WheelUp"), "edge_bottom_wheel");
+        assert_eq!(gesture_required_trigger_key("TopEdge+WheelUp"), "edge_top_wheel");
+        assert_eq!(gesture_required_trigger_key("Middle+U"), "middle");
     }
 }

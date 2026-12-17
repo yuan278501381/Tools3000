@@ -526,11 +526,12 @@ pub fn group_hotkey_names<'a, T>(
 // 6. 鼠标摇杆手势场景预设与单键位推荐高频动作 (SSOT)
 // ═════════════════════════════════════════════════════════════════════════════
 
-/// 全部受支持的规范摇杆手势编码（右左 / 左右 / 右中）
+/// 全部受支持的规范摇杆手势编码（右左 / 左右 / 右中 / 左中）
 pub const ROCKER_GESTURE_CODES: &[&str] = &[
     "RButton+LClick",
     "LButton+RClick",
     "RButton+MClick",
+    "LButton+MClick",
 ];
 
 /// 判断手势编码是否为合法的标准双键摇杆编码
@@ -719,6 +720,17 @@ const ROCKER_RULES_RIGHT_ONLY: &[RockerPresetRule] = &[
         desc_zh: "已停用左摇杆，彻底避免拖拽、游戏或设计误触",
         desc_en: "Left rocker disabled to avoid accidental drag, gaming, or design triggers",
         action: RockerActionTemplate::SendKeys("Alt+Right"),
+    },
+    RockerPresetRule {
+        gesture_code: "LButton+MClick",
+        enabled: false,
+        name_i18n_key: "gesture.rocker.actionReopenTab",
+        name_zh: "恢复关闭的标签页",
+        name_en: "Reopen Closed Tab",
+        desc_i18n_key: "gesture.rocker.actionLeftDisabledDesc",
+        desc_zh: "已停用左摇杆，彻底避免拖拽、游戏或设计误触",
+        desc_en: "Left rocker disabled to avoid accidental drag, gaming, or design triggers",
+        action: RockerActionTemplate::SendKeys("Ctrl+Shift+T"),
     },
 ];
 
@@ -949,6 +961,59 @@ const ROCKER_QUICK_RM: &[RockerQuickActionSpec] = &[
     },
 ];
 
+const ROCKER_QUICK_LM: &[RockerQuickActionSpec] = &[
+    RockerQuickActionSpec {
+        id: "lm_reopen_tab",
+        label_i18n_key: "gesture.rocker.actionReopenTab",
+        label_zh: "恢复关闭的标签页",
+        label_en: "Reopen Closed Tab",
+        desc_i18n_key: "gesture.rocker.actionReopenTabDesc",
+        desc_zh: "重新打开刚关闭的标签页",
+        desc_en: "Reopen the most recently closed tab",
+        action: RockerActionTemplate::SendKeys("Ctrl+Shift+T"),
+    },
+    RockerQuickActionSpec {
+        id: "lm_new_tab",
+        label_i18n_key: "gesture.rocker.actionNewTab",
+        label_zh: "新建标签页",
+        label_en: "New Tab",
+        desc_i18n_key: "gesture.rocker.actionNewTabDesc",
+        desc_zh: "新建一个空白标签页",
+        desc_en: "Open a new blank tab",
+        action: RockerActionTemplate::SendKeys("Ctrl+T"),
+    },
+    RockerQuickActionSpec {
+        id: "lm_copy",
+        label_i18n_key: "gesture.rocker.actionCopy",
+        label_zh: "复制",
+        label_en: "Copy",
+        desc_i18n_key: "gesture.rocker.actionCopyDesc",
+        desc_zh: "复制当前选中内容",
+        desc_en: "Copy current selection",
+        action: RockerActionTemplate::SendKeys("Ctrl+C"),
+    },
+    RockerQuickActionSpec {
+        id: "lm_search",
+        label_i18n_key: "gesture.rocker.actionInstantSearch",
+        label_zh: "呼出全局搜索",
+        label_en: "Instant Search",
+        desc_i18n_key: "gesture.rocker.actionInstantSearchDesc",
+        desc_zh: "随时一键呼出 Tools3000 全局快速搜索",
+        desc_en: "Open Tools3000 Instant Search anytime",
+        action: RockerActionTemplate::BuiltinCommand(16),
+    },
+    RockerQuickActionSpec {
+        id: "lm_topmost",
+        label_i18n_key: "gesture.rocker.actionToggleTopmost",
+        label_zh: "切换窗口置顶",
+        label_en: "Toggle Always on Top",
+        desc_i18n_key: "gesture.rocker.actionToggleTopmostDesc",
+        desc_zh: "将当前窗口固定在最前端或取消置顶",
+        desc_en: "Pin or unpin the active window on top",
+        action: RockerActionTemplate::BuiltinCommand(13),
+    },
+];
+
 /// 按摇杆编码分组的单键位高频推荐动作 SSOT
 pub const ROCKER_QUICK_ACTIONS: &[RockerQuickActionGroup] = &[
     RockerQuickActionGroup {
@@ -963,19 +1028,22 @@ pub const ROCKER_QUICK_ACTIONS: &[RockerQuickActionGroup] = &[
         gesture_code: "RButton+MClick",
         actions: ROCKER_QUICK_RM,
     },
+    RockerQuickActionGroup {
+        gesture_code: "LButton+MClick",
+        actions: ROCKER_QUICK_LM,
+    },
 ];
 
-/// 根据当前手势编码（忽略大小写及前缀差异）查询对应的推荐高频动作列表
+/// 根据当前手势编码（忽略大小写及前缀差异）查询对应的推荐高频动作列表；
+/// 严格区分纯双键摇杆与带方向轨迹的末端修饰手势（如 L+LClick / U+MClick 绝不误命中）。
 pub fn rocker_quick_actions_for(code: &str) -> &'static [RockerQuickActionSpec] {
     let upper = code.trim().to_ascii_uppercase();
-    let canonical = if upper.ends_with("LCLICK") {
-        "RButton+LClick"
-    } else if upper.ends_with("RCLICK") {
-        "LButton+RClick"
-    } else if upper.ends_with("MCLICK") {
-        "RButton+MClick"
-    } else {
-        return &[];
+    let canonical = match upper.as_str() {
+        "RBUTTON+LCLICK" | "RIGHT+LCLICK" | "LCLICK" => "RButton+LClick",
+        "LBUTTON+RCLICK" | "LEFT+RCLICK" | "RCLICK" => "LButton+RClick",
+        "RBUTTON+MCLICK" | "RIGHT+MCLICK" | "MCLICK" => "RButton+MClick",
+        "LBUTTON+MCLICK" | "LEFT+MCLICK" => "LButton+MClick",
+        _ => return &[],
     };
     ROCKER_QUICK_ACTIONS
         .iter()
@@ -1147,8 +1215,8 @@ mod tests {
             }
         }
 
-        // 3. 校验 3 组单键位高频推荐动作：分组代码唯一、动作 ID 全局唯一、动作模板合法
-        assert_eq!(ROCKER_QUICK_ACTIONS.len(), 3);
+        // 3. 校验 4 组单键位高频推荐动作：分组代码唯一、动作 ID 全局唯一、动作模板合法
+        assert_eq!(ROCKER_QUICK_ACTIONS.len(), 4);
         let mut group_codes = std::collections::HashSet::new();
         let mut quick_ids = std::collections::HashSet::new();
         for group in ROCKER_QUICK_ACTIONS {
@@ -1184,6 +1252,9 @@ mod tests {
         assert_eq!(rocker_quick_actions_for("RButton+LClick").len(), 5);
         assert_eq!(rocker_quick_actions_for("lbutton+rclick").len(), 5);
         assert_eq!(rocker_quick_actions_for("RButton+MClick").len(), 5);
+        assert_eq!(rocker_quick_actions_for("LButton+MClick").len(), 5);
+        assert!(rocker_quick_actions_for("L+LClick").is_empty());
+        assert!(rocker_quick_actions_for("U+MClick").is_empty());
         assert!(rocker_quick_actions_for("D-R").is_empty());
 
         // 4. 校验全部摇杆预设与推荐动作声明的 i18n key 在全 16 语种词典均非空存在

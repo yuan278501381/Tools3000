@@ -446,7 +446,11 @@ pub(super) fn format_gesture_code_pretty(code: &str) -> (String, String) {
     if bare == "MCLICK" {
         return (
             prefix_parts.join(" + "),
-            i18n::t_or_str("gesture.rocker.shortRightMiddle", "右键+中点", "R-Hold + M-Click"),
+            if btn == "left" {
+                i18n::t_or_str("gesture.rocker.shortLeftMiddle", "左键+中点", "L-Hold + M-Click")
+            } else {
+                i18n::t_or_str("gesture.rocker.shortRightMiddle", "右键+中点", "R-Hold + M-Click")
+            },
         );
     }
 
@@ -480,7 +484,7 @@ pub(super) fn format_gesture_code_pretty(code: &str) -> (String, String) {
     (prefix_parts.join(" + "), track)
 }
 
-/// 判断手势编码是否命中分类筛选 ("all" | "right" | "rocker" | "middle" | "xbutton" | "edge" | "wheel")
+/// 判断手势编码是否命中分类筛选 ("all" | "right" | "rocker" | "suffix" | "middle" | "xbutton" | "edge" | "wheel")
 pub(super) fn gesture_mapping_matches_category(code: &str, cat: &str) -> bool {
     if cat == "all" {
         return true;
@@ -489,6 +493,7 @@ pub(super) fn gesture_mapping_matches_category(code: &str, cat: &str) -> bool {
     let (_track, suffix_opt) = split_gesture_suffix(&bare);
     match cat {
         "rocker" => is_rocker_gesture_code(code),
+        "suffix" => suffix_opt.is_some(),
         "wheel" => {
             bare == "WHEELUP"
                 || bare == "WHEELDOWN"
@@ -784,7 +789,7 @@ pub(super) fn format_gesture_action_summary(
 }
 
 /// 统一按规范化顺序拼装完整手势编码: `[Edge+][Mods+][Trigger+]Bare[+Suffix]`
-fn rebuild_gesture_code(
+pub(super) fn rebuild_gesture_code(
     edge: Option<&'static str>,
     btn: &'static str,
     mods: &[&'static str],
@@ -812,7 +817,7 @@ fn rebuild_gesture_code(
         "x1" => out.push_str("X1+"),
         "x2" => out.push_str("X2+"),
         "left" => {
-            if bare_up == "RCLICK" && suffix.is_none() {
+            if (bare_up == "RCLICK" || bare_up == "MCLICK") && suffix.is_none() {
                 out.push_str("LButton+");
             } else {
                 out.push_str("Left+");

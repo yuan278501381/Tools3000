@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "已保存双键摇杆手势并自动开启摇杆总开关",
       "shortLeftRight": "左键+右点",
       "shortRightLeft": "右键+左点",
-      "shortRightMiddle": "右键+中点"
+      "shortRightMiddle": "右键+中点",
+      "shortLeftMiddle": "左键+中点",
+      "leftMiddleTitle": "左中摇杆",
+      "leftMiddleStep": "按住左键不松（勿拖动）→ 轻点中键"
     },
     "category": {
-      "rocker": "摇杆"
+      "rocker": "摇杆",
+      "suffix": "末端组合"
     }
   },
   "hotcorner": {

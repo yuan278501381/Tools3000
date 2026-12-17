@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "Gesto balancin guardado e interruptor global activado automaticamente",
       "shortLeftRight": "Izq + Clic Der",
       "shortRightLeft": "Der + Clic Izq",
-      "shortRightMiddle": "Der + Clic Cen"
+      "shortRightMiddle": "Der + Clic Cen",
+      "shortLeftMiddle": "Mant. Izq + Clic Med",
+      "leftMiddleTitle": "Balancín Izq-Centro",
+      "leftMiddleStep": "Mantener botón izquierdo (sin arrastrar) -> Clic central"
     },
     "category": {
-      "rocker": "Balancin"
+      "rocker": "Balancin",
+      "suffix": "Combo final"
     }
   },
   "hotcorner": {

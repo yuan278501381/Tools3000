@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "Gestur rocker tersimpan dan sakelar global Rocker aktif otomatis",
       "shortLeftRight": "Tahan Kiri + Kanan",
       "shortRightLeft": "Tahan Kanan + Kiri",
-      "shortRightMiddle": "Tahan Kanan + Tengah"
+      "shortRightMiddle": "Tahan Kanan + Tengah",
+      "shortLeftMiddle": "Tahan Kiri + Klik Tengah",
+      "leftMiddleTitle": "Rocker Kiri-Tengah",
+      "leftMiddleStep": "Tahan tombol kiri (tanpa seret) -> Klik tengah"
     },
     "category": {
-      "rocker": "Rocker"
+      "rocker": "Rocker",
+      "suffix": "Kombo Akhir"
     }
   },
   "hotcorner": {

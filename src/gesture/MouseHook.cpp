@@ -675,8 +675,46 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
                 break;
             }
 
-            const auto mode = m_configuredTriggerMode.load(std::memory_order_relaxed);
             const uint32_t mask = m_activeTriggerMask.load(std::memory_order_relaxed);
+            // 双键摇杆路径 D (LButton+MClick)：按住左键且位移 < 6px 时按下中键；
+            // 屏幕录制模式下只要允许右键或中键触发即支持实时录得 LButton+MClick，绝不误启动普通中键手势
+            const bool rockerReadyForLeftMiddle =
+                inScreenRecord
+                    ? ((mask & (GestureTriggerMask::Right | GestureTriggerMask::Middle)) != 0)
+                    : m_rockerEnabled.load(std::memory_order_acquire);
+            if (gestureEnabled &&
+                !wasTriggerDown &&
+                rockerReadyForLeftMiddle &&
+                m_leftHoldActive.load(std::memory_order_acquire)) {
+                const POINT leftStart{
+                    m_leftHoldStartX.load(std::memory_order_relaxed),
+                    m_leftHoldStartY.load(std::memory_order_relaxed)
+                };
+                const bool withinLimit = !m_leftHoldMovedBeyondLimit.load(std::memory_order_acquire) &&
+                                         isWithinRockerLeftMoveLimit(leftStart, data.pt);
+                const bool leftMiddleAllowed =
+                    inScreenRecord || m_rockerLeftMiddleBound.load(std::memory_order_acquire);
+                if (canTriggerLeftMiddleRocker(
+                        true,
+                        leftMiddleAllowed,
+                        true,
+                        withinLimit,
+                        false)) {
+                    if (!inScreenRecord && consumeIgnoreNext()) {
+                        clearSwallowUpForDownEvent(static_cast<UINT>(wParam), data);
+                        return false;
+                    }
+                    m_rockerSwallowMiddleUp.store(true, std::memory_order_release);
+                    shouldCapture = true;
+                    break;
+                }
+                // 左键按住但未绑定 LButton+MClick 或移动已 >= 6px：100% 透传原中键行为，绝不误启普通中键手势
+                m_rockerSwallowMiddleUp.store(false, std::memory_order_release);
+                shouldCapture = false;
+                break;
+            }
+
+            const auto mode = m_configuredTriggerMode.load(std::memory_order_relaxed);
             const ScreenEdgeZone edgeZone =
                 ((mask & GestureTriggerMask::AnyEdge) != 0)
                     ? getActiveScreenEdgeZone(data.pt, MouseEventType::MiddleDown)

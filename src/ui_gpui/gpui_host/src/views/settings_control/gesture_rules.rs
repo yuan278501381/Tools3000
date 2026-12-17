@@ -327,10 +327,11 @@ impl SettingsAppView {
         let desktop_cnt = profile_count_of(&self.gesture_profiles, "special_desktop");
         let taskbar_cnt = profile_count_of(&self.gesture_profiles, "special_taskbar");
 
-        let cat_specs: [(&'static str, String); 7] = [
+        let cat_specs: [(&'static str, String); 8] = [
             ("all", i18n::tr_zh_str("全部")),
             ("right", i18n::tr_zh_str("右键")),
             ("rocker", i18n::t_or_str("gesture.category.rocker", "摇杆", "Rocker")),
+            ("suffix", i18n::t_or_str("gesture.category.suffix", "末端组合", "Suffix Combo")),
             ("middle", i18n::tr_zh_str("中键")),
             ("xbutton", i18n::tr_zh_str("侧键")),
             ("edge", i18n::tr_zh_str("边缘")),

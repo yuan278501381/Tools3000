@@ -9929,3 +9929,299 @@ TEST(GestureAuditRegressionTest, WheelFastPathBypassesScanWhenIdleAndNoEdgeWheel
     hook.setBypassHook(prevBypass);
     hook.setPaused(prevPaused);
 }
+
+TEST(GestureTier2Test, LeftMiddleRockerFullLifecycleAndZeroConflictGuard) {
+    using namespace tools3000::gesture;
+    using tools3000::core::BuiltinCommand;
+
+    // 1. 纯策略矩阵与编码常量
+    EXPECT_STREQ(kRockerCodeLeftMiddle, "LButton+MClick");
+    EXPECT_TRUE(canTriggerLeftMiddleRocker(true, true, true, true, false));
+    EXPECT_FALSE(canTriggerLeftMiddleRocker(false, true, true, true, false));  // 总开关关
+    EXPECT_FALSE(canTriggerLeftMiddleRocker(true, false, true, true, false));  // 未绑定
+    EXPECT_FALSE(canTriggerLeftMiddleRocker(true, true, false, true, false));  // 左键未按住
+    EXPECT_FALSE(canTriggerLeftMiddleRocker(true, true, true, false, false));  // 超出 <6px 位移防误伤阈值
+    EXPECT_FALSE(canTriggerLeftMiddleRocker(true, true, true, true, true));    // 处于避让态
+
+    std::string_view baseWithoutSuffix;
+    EXPECT_TRUE(extractStrokeSuffixFromCode(kRockerCodeLeftMiddle, baseWithoutSuffix).empty());
+
+    const auto recMeta = GestureEngine::buildScreenRecordResult(
+        ScreenEdgeZone::Top, MOUSE_MOD_CTRL, MouseEventType::LeftDown, kRockerCodeLeftMiddle);
+    EXPECT_EQ(recMeta.code, kRockerCodeLeftMiddle);
+    EXPECT_EQ(recMeta.bareCode, kRockerCodeLeftMiddle);
+    EXPECT_EQ(recMeta.triggerButton, "left");
+    EXPECT_TRUE(recMeta.isClick);
+
+    // 2. 端到端 MouseHook + GestureEngine 闭环（执行 / 逆序松手 / 拖选 >=6px 防误伤 / 与 Middle+U 零冲突 / 屏幕直录）
+    auto& engine = GestureEngine::instance();
+    auto& hook = tools3000::gesture::MouseHook::instance();
+    auto& cmdDisp = BuiltinCommandDispatcher::instance();
+    auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+
+    const bool prevEnabled = engine.isEnabled();
+    const bool prevPaused = engine.isPaused();
+    const bool prevTrail = engine.trailVisible();
+    const bool prevHint = engine.showActionHint();
+    const bool prevBypass = engine.autoBypassFullscreen();
+    const bool prevRocker = engine.enableRockerGestures();
+    const int prevMinSeg = engine.minSegmentDistance();
+    const std::string prevTrigger = engine.triggerButton();
+    const std::string prevTargetMode = engine.targetMode();
+    const auto prevProfiles = engine.getProfiles();
+    const auto prevRules = engine.scopeRules().getRules();
+
+    std::atomic<int> lmHits{0};
+    std::atomic<int> middleUpHits{0};
+    cmdDisp.registerHandler(BuiltinCommand::RestoreClosedTab, [&]() { lmHits.fetch_add(1); });
+    cmdDisp.registerHandler(BuiltinCommand::MediaPlayPause, [&]() { middleUpHits.fetch_add(1); });
+
+    engine.setEnabled(true, false);
+    engine.setPaused(false);
+    engine.setTrailVisible(false);
+    engine.setShowActionHint(false);
+    engine.setAutoBypassFullscreen(false);
+    engine.setSuppressReinjectForTesting(true);
+    engine.setDpiScaleForTesting(1.0);
+    engine.setMinSegmentDistance(24);
+    engine.setTriggerButton("right");
+    engine.setTargetMode("active_window");
+    engine.scopeRules().clearRules();
+
+    GestureProfile prof("default");
+    GestureMapping lmMap;
+    lmMap.gestureCode = kRockerCodeLeftMiddle;
+    lmMap.enabled = true;
+    lmMap.action.type = ActionType::BuiltinCommand;
+    lmMap.action.builtinCmd = BuiltinCommand::RestoreClosedTab;
+    lmMap.action.name = "LeftMiddle Test";
+    prof.addMapping(lmMap);
+
+    GestureMapping midUpMap;
+    midUpMap.gestureCode = "Middle+U";
+    midUpMap.enabled = true;
+    midUpMap.action.type = ActionType::BuiltinCommand;
+    midUpMap.action.builtinCmd = BuiltinCommand::MediaPlayPause;
+    midUpMap.action.name = "MiddleUp Test";
+    prof.addMapping(midUpMap);
+
+    engine.setEnableRockerGestures(false);
+    engine.setProfile("default", prof);
+    // 启用 LButton+MClick 上升沿必须自动激活 enableRockerGestures 并同步 MouseHook 绑定标志
+    EXPECT_TRUE(engine.enableRockerGestures());
+    EXPECT_TRUE(hook.isRockerLeftMiddleBound());
+
+    hook.setBypassHook(false);
+    hook.setPaused(false);
+    hook.setTaskbarBypassState(false, false, false);
+    hook.resetTriggerState();
+    hook.resetRockerStateForTesting();
+
+    auto sendRaw = [&](WPARAM wParam, POINT pt, bool* outEngineIntercept = nullptr) {
+        MSLLHOOKSTRUCT raw{};
+        raw.pt = pt;
+        const bool hookCap = hook.handleRawMouseEvent(HC_ACTION, wParam, raw);
+        MouseEvent ev{};
+        ev.position = pt;
+        ev.timestamp = std::chrono::steady_clock::now();
+        ev.downWasSuppressed = hookCap;
+        switch (wParam) {
+            case WM_LBUTTONDOWN: ev.type = MouseEventType::LeftDown; break;
+            case WM_LBUTTONUP:   ev.type = MouseEventType::LeftUp; break;
+            case WM_MBUTTONDOWN: ev.type = MouseEventType::MiddleDown; break;
+            case WM_MBUTTONUP:   ev.type = MouseEventType::MiddleUp; break;
+            case WM_MOUSEMOVE:   ev.type = MouseEventType::Move; break;
+            default: break;
+        }
+        const bool engCap = engine.handleMouseEventForTesting(ev);
+        if (outEngineIntercept) *outEngineIntercept = engCap;
+        return hookCap;
+    };
+
+    // 2a. 标准按序触发：LeftDown 透传 -> 位移 2px (<6px) -> MiddleDown 消费 -> MiddleUp 配对消费 -> LeftUp 透传
+    bool engHit = false;
+    EXPECT_FALSE(sendRaw(WM_LBUTTONDOWN, {400, 400}));
+    EXPECT_FALSE(sendRaw(WM_MOUSEMOVE, {402, 400}));
+    EXPECT_TRUE(sendRaw(WM_MBUTTONDOWN, {402, 400}, &engHit));
+    EXPECT_TRUE(engHit);
+    EXPECT_TRUE(sendRaw(WM_MBUTTONUP, {402, 400}, &engHit));
+    EXPECT_TRUE(engHit);
+    EXPECT_FALSE(sendRaw(WM_LBUTTONUP, {402, 400}));
+    dispatcher.drain();
+    EXPECT_EQ(lmHits.load(), 1);
+
+    // 2b. 逆序松手（先松 LeftUp 透传，再松 MiddleUp 配对消费）绝不卡键
+    EXPECT_FALSE(sendRaw(WM_LBUTTONDOWN, {420, 420}));
+    EXPECT_TRUE(sendRaw(WM_MBUTTONDOWN, {421, 420}, &engHit));
+    EXPECT_TRUE(engHit);
+    EXPECT_FALSE(sendRaw(WM_LBUTTONUP, {421, 420}));
+    EXPECT_TRUE(sendRaw(WM_MBUTTONUP, {421, 420}, &engHit));
+    EXPECT_TRUE(engHit);
+    dispatcher.drain();
+    EXPECT_EQ(lmHits.load(), 2);
+
+    // 2c. 拖选 >= 6px 防误伤：左键移动 20px 后按中键，必须 100% 透传中键且不触发 LButton+MClick 也不误启普通中键手势
+    EXPECT_FALSE(sendRaw(WM_LBUTTONDOWN, {500, 500}));
+    EXPECT_FALSE(sendRaw(WM_MOUSEMOVE, {520, 500}));
+    EXPECT_FALSE(sendRaw(WM_MBUTTONDOWN, {520, 500}, &engHit));
+    EXPECT_FALSE(engHit);
+    EXPECT_FALSE(sendRaw(WM_MBUTTONUP, {520, 500}));
+    EXPECT_FALSE(sendRaw(WM_LBUTTONUP, {520, 500}));
+    dispatcher.drain();
+    EXPECT_EQ(lmHits.load(), 2);
+
+    // 2d. 左键未按下时普通中键划动 Middle+U 正常工作，与 LButton+MClick 零冲突
+    EXPECT_TRUE(sendRaw(WM_MBUTTONDOWN, {400, 400}));
+    for (int y = 390; y >= 320; y -= 10) {
+        EXPECT_FALSE(sendRaw(WM_MOUSEMOVE, {400, y}));
+    }
+    EXPECT_TRUE(sendRaw(WM_MBUTTONUP, {400, 320}));
+    dispatcher.drain();
+    EXPECT_EQ(middleUpHits.load(), 1);
+    EXPECT_EQ(lmHits.load(), 2);
+
+    // 2e. 屏幕录制模式实时录得 LButton+MClick 并吞掉配对 MiddleUp
+    {
+        ScreenRecordOptions opts{};
+        opts.timeoutMs = 0;
+        opts.watchEscapeKey = false;
+        std::optional<ScreenRecordResult> rec;
+        ASSERT_TRUE(engine.startScreenRecord([&](const ScreenRecordResult& r) { rec = r; }, nullptr, opts));
+        EXPECT_FALSE(sendRaw(WM_LBUTTONDOWN, {450, 450}));
+        EXPECT_TRUE(sendRaw(WM_MBUTTONDOWN, {451, 450}));
+        ASSERT_TRUE(rec.has_value());
+        EXPECT_EQ(rec->code, kRockerCodeLeftMiddle);
+        EXPECT_TRUE(sendRaw(WM_MBUTTONUP, {451, 450}));
+        EXPECT_FALSE(sendRaw(WM_LBUTTONUP, {451, 450}));
+        engine.cancelScreenRecord("done");
+    }
+
+    // 清理恢复
+    dispatcher.drain();
+    cmdDisp.unregisterHandler(BuiltinCommand::RestoreClosedTab);
+    cmdDisp.unregisterHandler(BuiltinCommand::MediaPlayPause);
+    engine.cancelActiveGesture();
+    hook.drainEvents(512);
+    hook.resetTriggerState();
+    hook.resetRockerStateForTesting();
+    const auto restorePkg = GestureEngine::buildProfileExportPackage(prevProfiles, prevRules);
+    (void)engine.importProfilePackageJson(restorePkg, "replace", false);
+    engine.setTargetMode(prevTargetMode);
+    engine.setEnableRockerGestures(prevRocker);
+    engine.setSuppressReinjectForTesting(false);
+    engine.setDpiScaleForTesting(0.0);
+    engine.setMinSegmentDistance(prevMinSeg);
+    engine.setAutoBypassFullscreen(prevBypass);
+    engine.setTrailVisible(prevTrail);
+    engine.setShowActionHint(prevHint);
+    engine.setPaused(prevPaused);
+    engine.setEnabled(prevEnabled, false);
+    engine.setTriggerButton(prevTrigger);
+    engine.syncTriggerMask();
+}
+
+TEST(GestureTier2Test, GoldenPresetsV170OrderingDefaultDisabledAndLosslessMigration) {
+    using namespace tools3000::gesture;
+    using tools3000::core::BuiltinCommand;
+
+    const GestureProfile globalProf = GestureProfile::createDefaultGlobal();
+    static constexpr const char* kGolden16[] = {
+        "U+WheelUp", "U+WheelDown", "U+MClick",
+        "L+LClick", "R+LClick", "U+LClick", "D+LClick",
+        "R+WheelUp", "R+WheelDown",
+        "LButton+MClick",
+        "BottomEdge+WheelUp", "BottomEdge+WheelDown",
+        "TopEdge+WheelUp", "TopEdge+WheelDown",
+        "Middle+U", "Middle+D"
+    };
+
+    // 1. 全部 16 条新增黄金预置必须存在、默认关闭且 0 段级前缀冲突
+    for (const char* code : kGolden16) {
+        const auto m = globalProf.findMapping(code);
+        ASSERT_TRUE(m.has_value()) << "missing golden preset: " << code;
+        EXPECT_FALSE(m->enabled) << "golden preset must default disabled: " << code;
+        EXPECT_FALSE(globalProf.findAction(code).has_value()) << "disabled preset must not dispatch: " << code;
+        EXPECT_TRUE(globalProf.detectConflicts(code).empty()) << "golden preset conflict: " << code;
+    }
+
+    // 2. 首屏黄金橱窗排序验证（前 12 条直接展示 方向 + 滚轮 + WG 末端组合 + 4 枚摇杆）
+    const auto& allMaps = globalProf.getMappings();
+    ASSERT_GE(allMaps.size(), 48u);
+    auto indexOf = [&](const char* code) -> int {
+        for (size_t i = 0; i < allMaps.size(); ++i) {
+            if (allMaps[i].gestureCode == code) return static_cast<int>(i);
+        }
+        return -1;
+    };
+    EXPECT_LT(indexOf("U+WheelUp"), 12);
+    EXPECT_LT(indexOf("L+LClick"), 12);
+    EXPECT_LT(indexOf("RButton+LClick"), 12);
+    EXPECT_LT(indexOf("LButton+MClick"), 12);
+    EXPECT_LT(indexOf("BottomEdge+WheelUp"), 16);
+    EXPECT_LT(indexOf("TopEdge+WheelUp"), 16);
+    EXPECT_LT(indexOf("Middle+U"), 22);
+
+    // 3. 老用户一次性无损迁移验证：保留已有自定义、缺失补齐为关闭并置顶首屏橱窗、用户删除后绝不复活
+    auto& config = tools3000::core::ConfigManager::instance();
+    auto& engine = GestureEngine::instance();
+    const auto prevProfiles = engine.getProfiles();
+    const auto prevRules = engine.scopeRules().getRules();
+    const auto prevMigrated = config.get<bool>("/gesture/goldenPresetsV170Migrated", false);
+    const auto prevCfgProfiles = config.get<nlohmann::json>("/gesture/profiles");
+
+    GestureProfile legacyDef("default");
+    GestureMapping customUWheel;
+    customUWheel.gestureCode = "U+WheelUp";
+    customUWheel.enabled = true;
+    customUWheel.action.type = ActionType::BuiltinCommand;
+    customUWheel.action.builtinCmd = BuiltinCommand::BrightnessUp;
+    customUWheel.action.name = "My Custom UWheel";
+    legacyDef.addMapping(customUWheel);
+    GestureMapping legacyL;
+    legacyL.gestureCode = "L";
+    legacyL.enabled = true;
+    legacyL.action.type = ActionType::SendKeys;
+    legacyL.action.keyStroke = KeyStroke::fromString("Alt+Left");
+    legacyL.action.name = "Back";
+    legacyDef.addMapping(legacyL);
+
+    nlohmann::json legacyArr = nlohmann::json::array();
+    legacyArr.push_back(legacyDef.toJson());
+    config.set<nlohmann::json>("/gesture/profiles", legacyArr);
+    config.set<bool>("/gesture/goldenPresetsV170Migrated", false);
+    engine.loadFromConfig();
+
+    const auto migrated = engine.getProfile("default");
+    ASSERT_TRUE(migrated.has_value());
+    // 自定义 U+WheelUp 原样保留
+    const auto keptCustom = migrated->findMapping("U+WheelUp");
+    ASSERT_TRUE(keptCustom.has_value());
+    EXPECT_TRUE(keptCustom->enabled);
+    EXPECT_EQ(keptCustom->action.builtinCmd, BuiltinCommand::BrightnessUp);
+    // 其余缺失黄金预置均以默认关闭态补齐
+    const auto addedLm = migrated->findMapping("LButton+MClick");
+    ASSERT_TRUE(addedLm.has_value());
+    EXPECT_FALSE(addedLm->enabled);
+    EXPECT_EQ(addedLm->action.keyStroke.toString(), "Ctrl+Shift+T");
+    const auto addedBottom = migrated->findMapping("BottomEdge+WheelUp");
+    ASSERT_TRUE(addedBottom.has_value());
+    EXPECT_FALSE(addedBottom->enabled);
+
+    // 删除 LButton+MClick 并重载配置后绝不复活
+    GestureProfile userTrimmed = *migrated;
+    userTrimmed.removeMapping("LButton+MClick");
+    nlohmann::json trimmedArr = nlohmann::json::array();
+    trimmedArr.push_back(userTrimmed.toJson());
+    config.set<nlohmann::json>("/gesture/profiles", trimmedArr);
+    engine.loadFromConfig();
+    const auto reloaded = engine.getProfile("default");
+    ASSERT_TRUE(reloaded.has_value());
+    EXPECT_FALSE(reloaded->hasGesture("LButton+MClick"));
+
+    // 恢复原配置与内存态
+    config.set<bool>("/gesture/goldenPresetsV170Migrated", prevMigrated);
+    if (!prevCfgProfiles.is_null()) config.set<nlohmann::json>("/gesture/profiles", prevCfgProfiles);
+    const auto restorePkg = GestureEngine::buildProfileExportPackage(prevProfiles, prevRules);
+    (void)engine.importProfilePackageJson(restorePkg, "replace", false);
+    engine.syncTriggerMask();
+}

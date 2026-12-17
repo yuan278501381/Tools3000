@@ -1822,10 +1822,14 @@
       "savedAutoEnabled": "로커 제스처를 저장하고 전역 로커 스위치를 자동으로 활성화했습니다",
       "shortLeftRight": "좌유지+우클릭",
       "shortRightLeft": "우유지+좌클릭",
-      "shortRightMiddle": "우유지+휠클릭"
+      "shortRightMiddle": "우유지+휠클릭",
+      "shortLeftMiddle": "좌클릭 유지+중클릭",
+      "leftMiddleTitle": "좌중 로커",
+      "leftMiddleStep": "왼쪽 버튼 유지(드래그 없이) -> 가운데 클릭"
     },
     "category": {
-      "rocker": "로커"
+      "rocker": "로커",
+      "suffix": "끝단 조합"
     }
   },
   "hotcorner": {
