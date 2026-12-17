@@ -465,3 +465,54 @@ TEST(ScreenAnnotatorTest, PassthroughExStyleToolbarHoleAndDoubleEscapePolicy) {
     EXPECT_FALSE(shouldExitPassthroughOnDoubleEscape(1000, 1000 + kAnnotatorDoubleEscapeWindowMs + 1));
     EXPECT_FALSE(shouldExitPassthroughOnDoubleEscape(2000, 1500));
 }
+
+TEST(ScreenAnnotatorTest, ToolbarMouseClickReentrancyAndCanvasOwnerLock) {
+    // 真实 Win32 窗口级防回退测试：锁死 ReleaseCapture() 同步重入 WM_CAPTURECHANGED 吞掉按钮点击的致命缺陷
+    auto& overlay = ScreenAnnotatorOverlay::instance();
+    ASSERT_TRUE(overlay.initialize(GetModuleHandleW(nullptr)));
+    overlay.enterDrawing();
+    ASSERT_TRUE(overlay.isActive());
+
+    const HWND canvas = overlay.canvasHwndForTesting();
+    const HWND toolbar = overlay.toolbarHwndForTesting();
+    ASSERT_NE(canvas, nullptr);
+    ASSERT_NE(toolbar, nullptr);
+    EXPECT_EQ(GetWindow(toolbar, GW_OWNER), canvas);
+
+    RECT trc{};
+    ASSERT_TRUE(GetWindowRect(toolbar, &trc));
+    const float approxScale = static_cast<float>(trc.right - trc.left) / 674.0f;
+    const auto layout = computeAnnotatorToolbarLayout(approxScale);
+    auto clickToolbarRect = [&](const AnnotatorRectF& r) {
+        const LPARAM lp = MAKELPARAM(static_cast<int>(std::lround(r.centerX())),
+                                     static_cast<int>(std::lround(r.centerY())));
+        SendMessageW(toolbar, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+        SendMessageW(toolbar, WM_LBUTTONUP, 0, lp);
+    };
+
+    // 1. 模拟点击工具栏「矩形」与「电光蓝」按钮，断言真实生效（绝不被 WM_CAPTURECHANGED 吞噬）
+    clickToolbarRect(layout.toolRects[static_cast<size_t>(AnnotatorTool::Rect)]);
+    clickToolbarRect(layout.colorRects[1]);  // #3B82F6 电光蓝
+    {
+        const auto st = overlay.getStateJson();
+        EXPECT_EQ(st["currentTool"].get<std::string>(), "rect");
+        EXPECT_EQ(st["currentColor"].get<std::string>(), "#3B82F6");
+    }
+
+    // 2. 模拟点击工具栏「穿透」按钮，断言进入穿透态且同时置位 WS_EX_LAYERED | WS_EX_TRANSPARENT
+    clickToolbarRect(layout.passthroughRect);
+    EXPECT_TRUE(overlay.isPassthrough());
+    const LONG_PTR exPass = GetWindowLongPtrW(canvas, GWL_EXSTYLE);
+    EXPECT_NE(exPass & WS_EX_LAYERED, 0);
+    EXPECT_NE(exPass & WS_EX_TRANSPARENT, 0);
+
+    // 3. 穿透态下再点击工具栏「椭圆」按钮，断言自动切回绘画态且工具切换成功
+    clickToolbarRect(layout.toolRects[static_cast<size_t>(AnnotatorTool::Ellipse)]);
+    EXPECT_FALSE(overlay.isPassthrough());
+    EXPECT_EQ(overlay.getStateJson()["currentTool"].get<std::string>(), "ellipse");
+
+    // 4. 点击工具栏最右侧「× 关闭」按钮，断言干净退出释放
+    clickToolbarRect(layout.closeRect);
+    EXPECT_FALSE(overlay.isActive());
+    overlay.shutdown();
+}

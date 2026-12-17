@@ -513,7 +513,7 @@ void ScreenAnnotatorOverlay::ensureToolbarOnTopOfCanvas() noexcept {
 }
 
 void ScreenAnnotatorOverlay::deactivateAndReleaseResources(bool resetDocument) {
-    if (GetCapture() == m_canvasHwnd || GetCapture() == m_toolbarHwnd) ReleaseCapture();
+    // 先清零所有绘制与拖拽状态位再释放鼠标捕获：防止 ReleaseCapture() 同步重入 WM_CAPTURECHANGED 误提交残余笔迹
     if (m_canvasHwnd && IsWindow(m_canvasHwnd)) KillTimer(m_canvasHwnd, kCanvasRenderTimerId);
     m_canvasRenderPending = false;
     m_lastCanvasRenderTickMs = 0;
@@ -526,6 +526,7 @@ void ScreenAnnotatorOverlay::deactivateAndReleaseResources(bool resetDocument) {
     m_hoveredEraseStrokeId.reset();
     m_hoveredToolbarItem = ToolbarItemKind::None;
     m_pressedToolbarItem = ToolbarItemKind::None;
+    if (GetCapture() == m_canvasHwnd || GetCapture() == m_toolbarHwnd) ReleaseCapture();
 
     tools3000::core::KeyboardHook::instance().setScreenAnnotatorDrawing(false);
     const bool wasActive = (m_mode.exchange(static_cast<uint8_t>(AnnotatorMode::Inactive),
@@ -1518,10 +1519,12 @@ void ScreenAnnotatorOverlay::updateInputStroke(float canvasX, float canvasY, flo
 }
 
 void ScreenAnnotatorOverlay::endInputStroke(bool commit) {
-    if (GetCapture() == m_canvasHwnd) ReleaseCapture();
+    // 必须先快照并清零绘制标志再调 ReleaseCapture()：
+    // Windows 会在 ReleaseCapture() 内同步派发 WM_CAPTURECHANGED，若顺序颠倒会导致取消笔迹被重入误提交或双提交。
     const bool wasErasing = m_isErasingDrag;
     const bool wasDrawing = m_isDrawingStroke;
     m_isErasingDrag = m_isDrawingStroke = m_tempPenTailEraser = false;
+    if (GetCapture() == m_canvasHwnd) ReleaseCapture();
 
     if (wasDrawing && commit && !m_activeStroke.points.empty()) {
         bool valid = true;
@@ -1859,12 +1862,17 @@ LRESULT ScreenAnnotatorOverlay::handleToolbarMessage(HWND hwnd, UINT msg, WPARAM
             return 0;
         }
         case WM_LBUTTONUP: {
+            // 必须先快照拖拽/按压状态并复位后再调 ReleaseCapture()：
+            // ReleaseCapture() 同步触发 WM_CAPTURECHANGED 会立即清空 m_pressedToolbarItem，
+            // 若先 ReleaseCapture 再读状态会导致全部工具栏按钮永远点击无响应！
+            const bool wasDragging = m_draggingToolbar;
+            const ToolbarItemKind pressed = m_pressedToolbarItem;
+            m_draggingToolbar = false;
+            m_pressedToolbarItem = ToolbarItemKind::None;
             if (GetCapture() == hwnd) ReleaseCapture();
-            if (m_draggingToolbar) { m_draggingToolbar = false; return 0; }
+            if (wasDragging) return 0;
             const auto hit = hitTestAnnotatorToolbar(
                 m_toolbarLayout, static_cast<float>(GET_X_LPARAM(lParam)), static_cast<float>(GET_Y_LPARAM(lParam)));
-            const ToolbarItemKind pressed = m_pressedToolbarItem;
-            m_pressedToolbarItem = ToolbarItemKind::None;
             if (pressed != ToolbarItemKind::None && pressed == hit) handleToolbarItemClick(pressed);
             else renderToolbar();
             return 0;
@@ -1879,10 +1887,13 @@ LRESULT ScreenAnnotatorOverlay::handleToolbarMessage(HWND hwnd, UINT msg, WPARAM
         case WM_MOUSEWHEEL:
             setStrokeWidth(stepAnnotatorStrokeWidthByWheel(m_activeStrokeWidth, GET_WHEEL_DELTA_WPARAM(wParam)));
             return 0;
-        case WM_CAPTURECHANGED:
+        case WM_CAPTURECHANGED: {
+            const bool needRedraw = (m_pressedToolbarItem != ToolbarItemKind::None);
             m_draggingToolbar = false;
             m_pressedToolbarItem = ToolbarItemKind::None;
+            if (needRedraw) renderToolbar();
             return 0;
+        }
         default:
             break;
     }
