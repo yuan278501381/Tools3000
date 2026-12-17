@@ -32,6 +32,63 @@
 #include "capture/PinOleDragDrop.h"
 #include "capture/PinPasteCoordinator.h"
 
+TEST(CaptureBackendTest, HdrDesktopRestoresFeishuSdrColorsAt240Nits) {
+    // Reproduce Feishu's SDR palette on an HDR desktop without a live display.
+    // Each FP16 triplet is round_to_half(sRGB_decode(rgb8 / 255) * 240 / 80).
+    constexpr std::array<std::uint16_t, 7 * 4> scRgb = {
+        0x2943, 0x2a74, 0x2c42, 0x3c00, // #1f2329
+        0x361e, 0x36eb, 0x381d, 0x3c00, // #646a73
+        0x3a98, 0x3b37, 0x3c1a, 0x3c00, // #8f959e
+        0x412e, 0x413a, 0x4147, 0x3c00, // #eff0f1
+        0x417b, 0x4188, 0x4195, 0x3c00, // #f5f6f7
+        0x255f, 0x3478, 0x413a, 0x3c00, // #1456f0
+        0x4200, 0x4200, 0x4200, 0x3c00, // white
+    };
+    constexpr std::array<std::uint8_t, scRgb.size()> expectedBgra = {
+        0x29, 0x23, 0x1f, 0xff, 0x73, 0x6a, 0x64, 0xff, 0x9e, 0x95, 0x8f, 0xff,
+        0xf1, 0xf0, 0xef, 0xff, 0xf7, 0xf6, 0xf5, 0xff, 0xf0, 0x56, 0x14, 0xff,
+        0xff, 0xff, 0xff, 0xff,
+    };
+    std::array<std::uint8_t, scRgb.size()> actual{};
+    tools3000::capture::toneMapScRgbFp16RowToBgra8(
+        scRgb.data(), actual.data(), static_cast<int>(scRgb.size() / 4), 240.0f, false);
+    EXPECT_EQ(actual, expectedBgra);
+}
+
+TEST(CaptureBackendTest, HdrDesktopUsesPerDisplayWhiteAndPreservesAdjacentPixels) {
+    // The same SDR midtone (linear 0.5) on displays with different white levels.
+    constexpr std::array<float, 5> nits = {80.f, 120.f, 160.f, 240.f, 320.f};
+    constexpr std::array<std::uint16_t, 5> halfGray = {0x3800, 0x3a00, 0x3c00, 0x3e00, 0x4000};
+    for (std::size_t i = 0; i < nits.size(); ++i) {
+        const std::uint16_t gray = halfGray[i];
+        const std::uint16_t src[] = {gray, gray, gray, 0x3c00};
+        std::array<std::uint8_t, 12> row{};
+        row.fill(0x5a);
+        tools3000::capture::toneMapScRgbFp16RowToBgra8(src, row.data() + 4, 1, nits[i], false);
+        constexpr std::array<std::uint8_t, 12> expected = {
+            0x5a, 0x5a, 0x5a, 0x5a, 188, 188, 188, 255, 0x5a, 0x5a, 0x5a, 0x5a,
+        };
+        EXPECT_EQ(row, expected) << "SDR white = " << nits[i] << " nits";
+    }
+}
+
+TEST(CaptureBackendTest, HdrHighlightsKeepSdrTextAndCompressPeaks) {
+    // Mixed HDR and SDR: the text is below the filmic knee, but the peak
+    // (linear scRGB 12.0) is four times SDR white at 240 nits.
+    constexpr std::uint16_t src[] = {
+        0x2943, 0x2a74, 0x2c42, 0x3c00,
+        0x4200, 0x4200, 0x4200, 0x3c00,
+        0x4a00, 0x4a00, 0x4a00, 0x3c00,
+    };
+    std::array<std::uint8_t, 12> row{};
+    tools3000::capture::toneMapScRgbFp16RowToBgra8(src, row.data(), 3, 240.f, true);
+    EXPECT_EQ(row[0], 0x29);
+    EXPECT_EQ(row[1], 0x23);
+    EXPECT_EQ(row[2], 0x1f);
+    EXPECT_LT(row[4], row[8]);
+    EXPECT_LT(row[8], 255);
+}
+
 TEST(CaptureBackendTest, Direct3DAndGdiSmoke) {
     const auto capabilities = tools3000::capture::captureBackendCapabilities();
     EXPECT_GE(capabilities.size(), 2u);
