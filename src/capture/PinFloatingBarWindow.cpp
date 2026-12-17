@@ -728,6 +728,13 @@ void PinFloatingBarWindow::syncOwnerPosition(HWND ownerHwnd, const RECT& pinScre
         placement.windowPos.x + static_cast<LONG>(std::lround(placement.panelRect.right)),
         placement.windowPos.y + static_cast<LONG>(std::lround(placement.panelRect.bottom))
     };
+    const bool ownerTopmost = m_ownerHwnd && IsWindow(m_ownerHwnd) &&
+        ((GetWindowLongPtrW(m_ownerHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+    const bool barTopmost = (GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (m_ownerHwnd && IsWindow(m_ownerHwnd) && ownerTopmost != barTopmost) {
+        SetWindowPos(m_hwnd, ownerTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                     0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     SetWindowPos(m_hwnd,
                  resolveInsertAfter(m_hwnd, m_ownerHwnd, PinContextMenu::instance().activeRootHwnd()),
                  placement.windowPos.x, placement.windowPos.y,
@@ -1124,6 +1131,13 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
     bf.AlphaFormat = AC_SRC_ALPHA;
 
     UpdateLayeredWindow(m_hwnd, nullptr, &ptDst, &wndSz, m_memDc, &ptSrc, 0, &bf, ULW_ALPHA);
+    const bool ownerTopmost = m_ownerHwnd && IsWindow(m_ownerHwnd) &&
+        ((GetWindowLongPtrW(m_ownerHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+    const bool barTopmost = (GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (m_ownerHwnd && IsWindow(m_ownerHwnd) && ownerTopmost != barTopmost) {
+        SetWindowPos(m_hwnd, ownerTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                     0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     SetWindowPos(m_hwnd,
                  resolveInsertAfter(m_hwnd, m_ownerHwnd, PinContextMenu::instance().activeRootHwnd()),
                  winX, winY, W, H,
@@ -1138,14 +1152,18 @@ HWND PinFloatingBarWindow::resolveInsertAfter(
         return h && IsWindow(h) && ((GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
     };
 
-    // 1. 最高优先级护栏：只要右键/分组复合菜单正在打开，外置工具栏必须严格让位在菜单根窗紧下方
-    if (activeMenuRootHwnd && activeMenuRootHwnd != barHwnd && isTopmost(activeMenuRootHwnd)) {
+    const bool ownerValid = ownerHwnd && IsWindow(ownerHwnd);
+    const bool ownerTopmost = ownerValid && isTopmost(ownerHwnd);
+
+    // 1. 置顶宿主最高优先级护栏：只要右键/分组复合菜单正在打开，外置工具栏严格让位在菜单根窗紧下方
+    if ((!ownerValid || ownerTopmost) &&
+        activeMenuRootHwnd && activeMenuRootHwnd != barHwnd && isTopmost(activeMenuRootHwnd)) {
         return activeMenuRootHwnd;
     }
 
-    // 2. 常规态：沿 GW_HWNDPREV 寻找 ownerHwnd 上方紧邻的其它可见 TOPMOST 窗口，
-    //    将外置工具栏精准插入 ownerHwnd 正上方、同时绝不越过更高的置顶弹窗/菜单。
-    if (isTopmost(ownerHwnd)) {
+    // 2. 置顶宿主常规态：沿 GW_HWNDPREV 寻找 ownerHwnd 上方紧邻的其它可见 TOPMOST 窗口，
+    //    将外置工具栏精准插入 ownerHwnd 正上方、同时绝不越过更高的置顶贴图/菜单。
+    if (ownerTopmost) {
         HWND cur = GetWindow(ownerHwnd, GW_HWNDPREV);
         int guard = 0;
         while (cur && guard++ < 128) {
@@ -1158,6 +1176,22 @@ HWND PinFloatingBarWindow::resolveInsertAfter(
             cur = GetWindow(cur, GW_HWNDPREV);
         }
         return HWND_TOPMOST;
+    }
+
+    // 3. 非置顶普通帯宿主（#204 电子相框）：严格锚定于普通帯中 ownerHwnd 正上方，绝不越过更高的普通应用窗或升回置顶帯
+    if (ownerValid) {
+        HWND cur = GetWindow(ownerHwnd, GW_HWNDPREV);
+        int guard = 0;
+        while (cur && guard++ < 128) {
+            if (cur != barHwnd &&
+                !PinBorderChromeWindow::instance().isChromeWindow(cur) &&
+                IsWindowVisible(cur) &&
+                !isTopmost(cur)) {
+                return cur;
+            }
+            cur = GetWindow(cur, GW_HWNDPREV);
+        }
+        return HWND_NOTOPMOST;
     }
 
     return HWND_TOPMOST;

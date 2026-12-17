@@ -87,6 +87,8 @@ constexpr SimpleKeyRule kActionTable[] = {
     {'M',       false, true,  false, false, PinShortcutAction::ToggleFold},
     {'T',       false, true,  false, true,  PinShortcutAction::ToggleClickThrough},
     {VK_F4,     false, true,  false, true,  PinShortcutAction::ToggleClickThrough},
+    {'P',       false, true,  false, true,  PinShortcutAction::ToggleAlwaysOnTop},
+    {'P',       true,  false, false, true,  PinShortcutAction::ToggleAlwaysOnTop},
     {'L',       false, true,  false, false, PinShortcutAction::RotateCounterClockwise90},
     {'1',       false, true,  false, true,  PinShortcutAction::RotateCounterClockwise90},
     {VK_NUMPAD1,false, true,  false, true,  PinShortcutAction::RotateCounterClockwise90},

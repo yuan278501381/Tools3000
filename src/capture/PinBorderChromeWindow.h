@@ -86,12 +86,12 @@ public:
         float dpiScale,
         float extraExtentPx = -1.0f) noexcept;
 
-    /// 纯 Z-Order 锚定策略：外扩边框永远紧锚在 ownerHwnd 紧下方且绝不高于活动菜单根窗
+    /// 纯 Z-Order 双带紧锚策略：外扩光环/投影严格紧锚在宿主贴图 ownerHwnd 正下方且与宿主同带
+    /// （置顶贴图锚定于 TOPMOST 帯、取消置顶的普通贴图锚定于普通桌面窗口帯），
+    /// 同时数学保证永不高于活动右键菜单根窗，并让上层激活贴图与下层贴图重叠时的光边 100% 完整连贯。
     static HWND resolveInsertAfter(HWND ownerHwnd, HWND activeMenuRootHwnd) noexcept;
 
-    /// 双层 Z-Order 池锚定策略：所有贴图外扩投影/光环统一锚定在「所有可见贴图本体最底那一张
-    /// (lowestPinHwnd)」与 ownerHwnd 中更靠下者的正下方（且绝不高于活动菜单根窗），
-    /// 数学保证贴图 A 的外扩阴影永不压在贴图 B 的画面像素上。
+    /// 兼容入口：单图紧锚双带感知解析（确保每张贴图的光边/投影紧贴其本体正下方，杜绝重叠处光边被下层图吃掉）
     static HWND resolveInsertAfterInPinPool(
         HWND ownerHwnd,
         HWND lowestPinHwnd,

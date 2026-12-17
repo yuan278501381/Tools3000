@@ -57,6 +57,7 @@ PinContextMenuSnapshot buildPinContextMenuSnapshot(const PinWindow* self) {
     snap.isInverted = self->isInverted();
     snap.isGrayscale = self->isGrayscale();
     snap.isClickThrough = self->isClickThrough();
+    snap.isAlwaysOnTop = self->isAlwaysOnTop();
     snap.showShadow = self->showShadow();
     snap.isTextSelectionMode = self->isTextSelectionMode();
     snap.hasSelectedText = (self->selectedTextBlockCount() > 0);
@@ -224,6 +225,9 @@ void executePinContextMenuCommand(PinWindow* self, HWND hwnd, const PinMenuComma
             break;
         case PinMenuAction::ToggleClickThrough:
             self->setClickThrough(!self->isClickThrough());
+            break;
+        case PinMenuAction::ToggleAlwaysOnTop:
+            self->setAlwaysOnTop(!self->isAlwaysOnTop());
             break;
         case PinMenuAction::ToggleShadow:
             self->setShowShadow(!self->showShadow());
@@ -1411,6 +1415,9 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     return 0;
                 case PinShortcutAction::ToggleClickThrough:
                     self->setClickThrough(!self->m_clickThrough);
+                    return 0;
+                case PinShortcutAction::ToggleAlwaysOnTop:
+                    self->setAlwaysOnTop(!self->m_alwaysOnTop);
                     return 0;
                 case PinShortcutAction::PasteHistoryOrClipboard:
                     PinWindow::pasteNextHistoryOrClipboard();
