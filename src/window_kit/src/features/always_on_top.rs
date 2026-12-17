@@ -15,8 +15,9 @@ use crate::core::win_utils::{
     is_manageable_window, is_window_cloaked, resolve_foreground_or_target_hwnd, to_wide,
 };
 use crate::features::focus_border::{
-    is_invalid_or_minimized_rect, is_layered_zero_alpha, is_mouse_drag_button_down,
-    is_rect_visible_on_any_monitor, should_resume_after_drag,
+    compute_focus_border_layout, is_border_strictly_above_target, is_invalid_or_minimized_rect,
+    is_layered_zero_alpha, is_mouse_drag_button_down, is_rect_visible_on_any_monitor,
+    query_monitor_work_bounds, resolve_border_z_anchor, should_resume_after_drag,
 };
 use crate::render::d2d::{
     ease_out_cubic, rect_f, render_layered_window_d2d, rgb_a, rounded_rect, SharedGraphics,
@@ -32,9 +33,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GetForegroundWindow,
     GetWindowLongPtrW, IsIconic, IsWindow, IsWindowVisible, IsZoomed, LoadCursorW, PostMessageW,
     RegisterClassExW, RegisterWindowMessageW, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
-    GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 /// 窗口置顶切换精确结果（用于驱动原生 D2D 边框与宿主轻量 Toast 双重闭环）
@@ -507,6 +508,32 @@ impl AlwaysOnTopManager {
                 && entry.last_visible
                 && entry.pulse_started.is_none()
             {
+                if is_border_strictly_above_target(entry.target, bh, true) {
+                    continue;
+                }
+                let z_anchor = resolve_border_z_anchor(entry.target, bh, true);
+                unsafe {
+                    if ((GetWindowLongPtrW(bh, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) == 0 {
+                        let _ = SetWindowPos(
+                            bh,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                        );
+                    }
+                    let _ = SetWindowPos(
+                        bh,
+                        z_anchor,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
                 continue;
             }
 
@@ -514,16 +541,12 @@ impl AlwaysOnTopManager {
             let scale = (dpi as f32 / 96.0).max(1.0);
             let base_bw = (cfg.always_on_top.border_width.clamp(1, 8) as f32 * scale).round();
             let bw = base_bw + pulse_factor * 1.8 * scale;
-            // 最大化时切 0px 直角并紧贴可视内缘，绝不溢出到相邻副屏
-            let pad = if is_zoomed {
-                0
-            } else {
-                (base_bw.ceil() as i32) + (4.0 * scale).round() as i32
-            };
-            let bx = rect.left - pad;
-            let by = rect.top - pad;
-            let w = rect.width() + pad * 2;
-            let h = rect.height() + pad * 2;
+            let monitor_bounds = query_monitor_work_bounds(rect);
+            let layout = compute_focus_border_layout(rect, monitor_bounds, base_bw, scale, is_zoomed);
+            let bx = layout.overlay_x;
+            let by = layout.overlay_y;
+            let w = layout.overlay_w;
+            let h = layout.overlay_h;
             let radius = if is_zoomed { 0.0 } else { 8.0 * scale };
 
             let need_redraw = entry.pulse_started.is_some()
@@ -535,12 +558,12 @@ impl AlwaysOnTopManager {
                     continue;
                 };
                 let _ = render_layered_window_d2d(g, bh, bx, by, w, h, |rt| unsafe {
-                    let inset = if is_zoomed {
-                        bw * 0.5
-                    } else {
-                        pad as f32 - base_bw * 0.5
-                    };
-                    let r = rect_f(inset, inset, w as f32 - inset, h as f32 - inset);
+                    let r = rect_f(
+                        layout.stroke_left,
+                        layout.stroke_top,
+                        layout.stroke_right,
+                        layout.stroke_bottom,
+                    );
                     let rr = rounded_rect(r, radius);
                     // 柔和外光晕（置顶开启瞬间 230ms 由 0.48 收束至 0.16 轻盈反馈）
                     if !is_zoomed {
@@ -558,23 +581,33 @@ impl AlwaysOnTopManager {
                 did_redraw = true;
             }
 
+            let z_anchor = resolve_border_z_anchor(entry.target, bh, true);
             unsafe {
+                if ((GetWindowLongPtrW(bh, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) == 0 {
+                    let _ = SetWindowPos(
+                        bh,
+                        HWND_TOPMOST,
+                        bx,
+                        by,
+                        w,
+                        h,
+                        SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
+                let show_flag = if !entry.last_visible { SWP_SHOWWINDOW } else { Default::default() };
                 let _ = SetWindowPos(
                     bh,
-                    HWND_TOPMOST,
+                    z_anchor,
                     bx,
                     by,
                     w,
                     h,
                     if need_redraw {
-                        SWP_NOACTIVATE
+                        SWP_NOACTIVATE | SWP_NOOWNERZORDER | show_flag
                     } else {
-                        SWP_NOSIZE | SWP_NOACTIVATE
+                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | show_flag
                     },
                 );
-                if !entry.last_visible {
-                    let _ = ShowWindow(bh, SW_SHOWNOACTIVATE);
-                }
             }
             entry.last_rect = rect;
             entry.last_zoomed = is_zoomed;
