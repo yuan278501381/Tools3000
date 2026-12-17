@@ -286,6 +286,8 @@ public:
             error = "BitBlt failed (" + std::to_string(err) + ")";
             return false;
         }
+        // 同步 GDI 批处理队列，确保 CPU/编码器读取 m_bits 时 DIBSection 已完整落盘
+        GdiFlush();
         frame = {
             static_cast<std::uint8_t*>(m_bits), m_stride,
             m_region.width, m_region.height, CapturePixelFormat::Bgr24
@@ -757,6 +759,8 @@ private:
 
         bool seeded = false;
         if (bltOk) {
+            // 完成 GDI 对 DIBSection 的写入，再由 CPU 读取 dibBits 拷贝至 staging texture
+            GdiFlush();
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (SUCCEEDED(m_context->Map(m_stagingTexture.Get(), 0, D3D11_MAP_READ_WRITE, 0, &mapped)) &&
                 mapped.pData) {

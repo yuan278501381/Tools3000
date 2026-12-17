@@ -1405,12 +1405,14 @@ std::unique_ptr<cv::Mat> ScreenCapture::captureScreenBitBlt(const CaptureRegion&
         return nullptr;
     }
 
+    const bool hasHdrDisplays = !enumerateHdrDisplays().empty();
+
     BITMAPINFO bitmapInfo{};
     bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bitmapInfo.bmiHeader.biWidth = region.width;
     bitmapInfo.bmiHeader.biHeight = -region.height; // top-down，避免后续翻转
+    bitmapInfo.bmiHeader.biBitCount = hasHdrDisplays ? 32 : 24; // 非 HDR 屏直接 24 位 BGR 零转换；HDR 屏 32 位 BGRA 按屏色调映射
     bitmapInfo.bmiHeader.biPlanes = 1;
-    bitmapInfo.bmiHeader.biBitCount = 24;           // 直接得到 OpenCV BGR
     bitmapInfo.bmiHeader.biCompression = BI_RGB;
     void* pixels = nullptr;
     resources.bitmap = CreateDIBSection(
@@ -1434,11 +1436,30 @@ std::unique_ptr<cv::Mat> ScreenCapture::captureScreenBitBlt(const CaptureRegion&
         return nullptr;
     }
 
-    // DIBSection 已经是顶向 BGR。由于位图内存随 HBITMAP 销毁，返回前仅需
-    // 一次紧凑 clone；相比旧路径省去 32 位临时图和 BGRA→BGR 颜色转换。
-    const size_t stride = (static_cast<size_t>(region.width) * 3U + 3U) & ~size_t{3U};
-    const cv::Mat dibView(region.height, region.width, CV_8UC3, pixels, stride);
-    auto image = std::make_unique<cv::Mat>(dibView.clone());
+    // 微软 CreateDIBSection 规范：CPU 读取或覆写 pixels 前必须调用 GdiFlush() 同步 GDI 写入
+    GdiFlush();
+
+    std::unique_ptr<cv::Mat> image;
+    if (hasHdrDisplays) {
+        (void)captureHdrDisplaysIntoVirtualBgra(
+            static_cast<std::uint8_t*>(pixels),
+            region.width,
+            region.height,
+            region.width * 4,
+            region.x,
+            region.y,
+            120u);
+        const cv::Mat bgraView(
+            region.height, region.width, CV_8UC4, pixels, static_cast<size_t>(region.width) * 4U);
+        image = std::make_unique<cv::Mat>();
+        cv::cvtColor(bgraView, *image, cv::COLOR_BGRA2BGR);
+    } else {
+        // DIBSection 已经是顶向 BGR。由于位图内存随 HBITMAP 销毁，返回前仅需
+        // 一次紧凑 clone；相比旧路径省去 32 位临时图和 BGRA→BGR 颜色转换。
+        const size_t stride = (static_cast<size_t>(region.width) * 3U + 3U) & ~size_t{3U};
+        const cv::Mat dibView(region.height, region.width, CV_8UC3, pixels, stride);
+        image = std::make_unique<cv::Mat>(dibView.clone());
+    }
 
     if (m_activeOptions.includeCursor && image && !image->empty()) {
         CaptureFrameView frameView;
