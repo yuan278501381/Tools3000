@@ -269,6 +269,7 @@ void MouseHook::inputThreadWorker(HANDLE readyEvent) {
 void MouseHook::reclaimRetiredCallbacksLocked() noexcept {
     if (m_activeHookCalls.load(std::memory_order_seq_cst) == 0) {
         m_retiredActivityCallbacks.clear();
+        m_retiredOverlayWheelInterceptors.clear();
         m_retiredPreInterceptors.clear();
         m_retiredInterceptors.clear();
         m_retiredRawMoveCallbacks.clear();
@@ -281,6 +282,8 @@ void MouseHook::uninstall() {
         std::lock_guard lock(m_callbackMutex);
         m_hasActivityCallback.store(false, std::memory_order_release);
         m_activityCallback.store(nullptr, std::memory_order_seq_cst);
+        m_hasOverlayWheelInterceptor.store(false, std::memory_order_release);
+        m_overlayWheelInterceptor.store(nullptr, std::memory_order_seq_cst);
         m_hasPreInterceptor.store(false, std::memory_order_release);
         m_preInterceptor.store(nullptr, std::memory_order_seq_cst);
         m_hasInterceptor.store(false, std::memory_order_release);
@@ -308,6 +311,9 @@ void MouseHook::uninstall() {
         std::lock_guard lock(m_callbackMutex);
         if (m_activityCallbackHolder) {
             m_retiredActivityCallbacks.push_back(std::move(m_activityCallbackHolder));
+        }
+        if (m_overlayWheelInterceptorHolder) {
+            m_retiredOverlayWheelInterceptors.push_back(std::move(m_overlayWheelInterceptorHolder));
         }
         if (m_preInterceptorHolder) {
             m_retiredPreInterceptors.push_back(std::move(m_preInterceptorHolder));
@@ -367,6 +373,22 @@ void MouseHook::setRawMoveCallback(MouseRawMoveCallback cb) {
     } else {
         m_hasRawMoveCallback.store(false, std::memory_order_release);
         m_rawMoveCallback.store(nullptr, std::memory_order_seq_cst);
+    }
+    reclaimRetiredCallbacksLocked();
+}
+
+void MouseHook::setOverlayWheelInterceptor(MouseHookRawCallback interceptor) {
+    std::lock_guard lock(m_callbackMutex);
+    if (m_overlayWheelInterceptorHolder) {
+        m_retiredOverlayWheelInterceptors.push_back(std::move(m_overlayWheelInterceptorHolder));
+    }
+    if (interceptor) {
+        m_overlayWheelInterceptorHolder = std::make_unique<MouseHookRawCallback>(std::move(interceptor));
+        m_overlayWheelInterceptor.store(m_overlayWheelInterceptorHolder.get(), std::memory_order_seq_cst);
+        m_hasOverlayWheelInterceptor.store(true, std::memory_order_release);
+    } else {
+        m_hasOverlayWheelInterceptor.store(false, std::memory_order_release);
+        m_overlayWheelInterceptor.store(nullptr, std::memory_order_seq_cst);
     }
     reclaimRetiredCallbacksLocked();
 }
@@ -467,6 +489,34 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
     }
     if (pressedButton != -1) {
         EventBus::instance().publish(MouseActivityEvent{pressedButton, data->pt.x, data->pt.y});
+    }
+
+    // 无焦点悬浮窗专属悬停滚轮拦截槽（仅 WM_MOUSEWHEEL / WM_MOUSEHWHEEL 执行单次原子读短路，
+    // 0 影响 1000Hz WM_MOUSEMOVE 热路径，且独立于手势暂停/全屏让位门控，杜绝无焦点浮窗悬停滚轮被连坐）。
+    if ((wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL) &&
+        self.m_hasOverlayWheelInterceptor.load(std::memory_order_relaxed)) {
+        struct ActiveOverlayWheelGuard {
+            std::atomic<uint32_t>& counter;
+            explicit ActiveOverlayWheelGuard(std::atomic<uint32_t>& c) noexcept : counter(c) {
+                counter.fetch_add(1, std::memory_order_seq_cst);
+            }
+            ~ActiveOverlayWheelGuard() noexcept {
+                counter.fetch_sub(1, std::memory_order_release);
+            }
+        } wheelGuard{self.m_activeHookCalls};
+
+        auto* overlayWheel = self.m_overlayWheelInterceptor.load(std::memory_order_acquire);
+        if (overlayWheel && *overlayWheel) {
+            try {
+                if ((*overlayWheel)(nCode, wParam, *data)) {
+                    return 1;
+                }
+            } catch (const std::exception& e) {
+                LOG_ERROR("MouseHook overlay-wheel interceptor exception: {}", e.what());
+            } catch (...) {
+                LOG_ERROR("MouseHook overlay-wheel interceptor unknown exception");
+            }
+        }
     }
 
     if (!self.m_paused.load(std::memory_order_relaxed) &&

@@ -52,7 +52,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED,
     WM_DWMCOMPOSITIONCHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
     WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOVING, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVING, WM_NCACTIVATE,
+    WM_NCCALCSIZE, WM_NCDESTROY,
     WM_NCPAINT, WM_SETCURSOR, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_BORDER,
     WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_SYSMENU,
@@ -1792,9 +1793,70 @@ unsafe fn clip_subclass_proc_inner(
             let _ = apply_vector_grab_cursor_if_sizeall(hwnd, wparam_lbutton && primary_down);
             return res;
         }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            // 根治 winit 0.30 忽略 WM_MOUSEWHEEL lParam 坐标导致快捷键呼出后/无焦点态首滚被
+            // Slint Flickable 因陈旧 cursor_pos=(-10000,-10000) 丢弃的顽疾：
+            // 透传滚轮前先按真实屏幕坐标同步一次轻量 WM_MOUSEMOVE 刷新 winit/Slint 悬停位。
+            let in_size_move = CLIP_IN_SIZE_MOVE.load(Ordering::Acquire);
+            if !in_size_move {
+                let wparam_lbutton = (wparam.0 & MK_LBUTTON_MASK) != 0;
+                let primary_down = is_primary_mouse_button_down();
+                if should_auto_heal_pointer_grab_on_mousemove(
+                    wparam_lbutton,
+                    primary_down,
+                    CLIP_WINIT_LBUTTON_DOWN.load(Ordering::Acquire),
+                    in_size_move,
+                ) {
+                    execute_pointer_grab_reset_at_top_level(hwnd, false);
+                }
+                sync_cursor_before_wheel(hwnd, wparam, lparam);
+            }
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
         _ => {}
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+/// 从 Win32 LPARAM 有符号解包 16 位屏幕/客户区坐标（完整支持副屏负坐标）
+#[inline]
+pub(crate) fn unpack_signed_lparam_point(lparam: LPARAM) -> (i32, i32) {
+    let x = ((lparam.0 & 0xFFFF) as u16 as i16) as i32;
+    let y = (((lparam.0 >> 16) & 0xFFFF) as u16 as i16) as i32;
+    (x, y)
+}
+
+/// 判定客户区坐标是否落在有效客户矩形内
+#[inline]
+pub(crate) fn client_point_inside_rect(x: i32, y: i32, rc: &RECT) -> bool {
+    x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
+}
+
+/// 在转发 WM_MOUSEWHEEL / WM_MOUSEHWHEEL 给 winit 前，优先以消息携带的屏幕物理坐标（失败时兜底实时物理光标）
+/// 补发一次轻量客户区 WM_MOUSEMOVE，确保左侧列表、右侧详情预览、顶部分组栏均可呼出即滚、分区零串扰。
+unsafe fn sync_cursor_before_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+    let mut rc = RECT::default();
+    if GetClientRect(hwnd, &mut rc).is_err() {
+        return;
+    }
+    let (sx, sy) = unpack_signed_lparam_point(lparam);
+    let mut pt = POINT { x: sx, y: sy };
+    let mut valid_client_pt =
+        ScreenToClient(hwnd, &mut pt).as_bool() && client_point_inside_rect(pt.x, pt.y, &rc);
+    if !valid_client_pt {
+        let mut live_pt = POINT::default();
+        if GetCursorPos(&mut live_pt).is_ok()
+            && ScreenToClient(hwnd, &mut live_pt).as_bool()
+            && client_point_inside_rect(live_pt.x, live_pt.y, &rc)
+        {
+            pt = live_pt;
+            valid_client_pt = true;
+        }
+    }
+    if valid_client_pt {
+        let move_wparam = WPARAM(wparam.0 & 0xFFFF);
+        let _ = DefSubclassProc(hwnd, WM_MOUSEMOVE, move_wparam, make_client_lparam(pt.x, pt.y));
+    }
 }
 
 #[cfg(test)]
@@ -2181,5 +2243,62 @@ mod tests {
             false,
             CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire)
         ));
+    }
+
+    #[test]
+    fn wheel_lparam_unpack_and_client_rect_check_handle_negative_multi_monitor_coords() {
+        let lp_neg = make_client_lparam(-1280, -360);
+        assert_eq!(unpack_signed_lparam_point(lp_neg), (-1280, -360));
+
+        let lp_pos = make_client_lparam(1920, 1080);
+        assert_eq!(unpack_signed_lparam_point(lp_pos), (1920, 1080));
+
+        let rc = RECT { left: 0, top: 0, right: 760, bottom: 560 };
+        assert!(client_point_inside_rect(0, 0, &rc));
+        assert!(client_point_inside_rect(759, 559, &rc));
+        assert!(!client_point_inside_rect(-1, 100, &rc));
+        assert!(!client_point_inside_rect(760, 100, &rc));
+        assert!(!client_point_inside_rect(100, 560, &rc));
+    }
+
+    #[test]
+    fn hover_wheel_cursor_sync_and_modern_three_state_scrollbar_contracts_hold() {
+        let host_src = include_str!("win32_host.rs");
+        assert!(
+            host_src.contains("WM_MOUSEWHEEL | WM_MOUSEHWHEEL =>"),
+            "clip_subclass_proc must intercept WM_MOUSEWHEEL/WM_MOUSEHWHEEL to sync real cursor position before winit dispatches to Slint"
+        );
+        assert!(
+            host_src.contains("sync_cursor_before_wheel(hwnd, wparam, lparam)"),
+            "wheel handler must sync client cursor coordinates so first-detent hover scrolling never drops"
+        );
+
+        let runtime_src = include_str!("ui_runtime.rs");
+        assert!(
+            runtime_src.contains("schedule_pointer_grab_reset(hwnd, true)"),
+            "show_window must rehover client pointer after showing so cursor_pos never stays stuck at (-10000,-10000)"
+        );
+
+        let list_src = include_str!("../ui/list_pane.slint");
+        assert!(
+            list_src.contains("vertical-scrollbar-policy: ScrollBarPolicy.always-off;"),
+            "ClipListPane must replace Slint Fluent 2px hair-thin scrollbar with modern three-state custom scrollbar"
+        );
+        assert!(
+            list_src.contains("list-scrollbar := Rectangle"),
+            "ClipListPane must render dedicated modern three-state list-scrollbar"
+        );
+        assert!(
+            list_src.contains("max(36px,"),
+            "custom scrollbar thumb must enforce >= 36px minimum height for long history lists"
+        );
+        assert!(
+            list_src.contains("self.expanded ? 8px : 5px"),
+            "custom scrollbar must expand smoothly from 5px resting indicator to 8px hover/drag bar"
+        );
+        assert!(
+            list_src.contains("ThemeTokens.is-rtl ? 4px : 10px"),
+            "ListView must keep a 4px breathing gap from the middle split-pane col-resize handle"
+        );
     }
 }
