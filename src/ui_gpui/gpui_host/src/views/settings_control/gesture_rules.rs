@@ -1404,27 +1404,17 @@ impl SettingsAppView {
                                             } else {
                                                 String::new()
                                             };
-                                            if eff == 2
-                                                && !this.gesture_profiles.iter().any(|p| {
-                                                    p.get("name").and_then(Value::as_str) == Some(prof_name.as_str())
-                                                })
-                                            {
-                                                let default_p = this.gesture_profiles.iter().find(|p| {
-                                                    p.get("name").and_then(Value::as_str) == Some("default")
-                                                });
-                                                let base_maps = default_p.and_then(|p| p.get("mappings")).cloned().unwrap_or_else(|| json!([]));
-                                                let base_trigs = default_p.and_then(|p| p.get("triggerStates")).cloned().unwrap_or_else(|| json!({}));
-                                                if is_ipc_connected() {
-                                                    call_rpc_fire_and_forget(
-                                                        "settings",
-                                                        "gesture.updateProfile",
-                                                        json!({
-                                                            "name": prof_name,
-                                                            "mappings": base_maps,
-                                                            "triggerStates": base_trigs,
-                                                        }),
-                                                    );
-                                                }
+                                            let init_profile_opt = if eff == 2 {
+                                                build_app_initial_profile(
+                                                    &this.gesture_profiles,
+                                                    &prof_name,
+                                                    &proc_norm,
+                                                )
+                                            } else {
+                                                None
+                                            };
+                                            if let Some(ref ip) = init_profile_opt {
+                                                this.gesture_profiles.push(ip.clone());
                                             }
                                             let mut next_rules = rules_for_add.clone();
                                             let new_id = edit_id_opt
@@ -1492,7 +1482,7 @@ impl SettingsAppView {
                                             name_in_save.update(cx, |s, cx| s.set_value("", window, cx));
                                             this.invoke_host_action_and_refresh(
                                                 "gesture.updateScopeRules",
-                                                json!({ "rules": next_rules }),
+                                                build_update_scope_rules_payload(next_rules, init_profile_opt),
                                                 if edit_id_opt.is_some() {
                                                     fmt_bilingual(
                                                         "已更新「{{name}}」的作用域匹配规则",
@@ -1717,27 +1707,13 @@ impl SettingsAppView {
                                                         } else {
                                                             format!("app_{}", sanitize_scope_rule_key_seed(&proc_a))
                                                         };
-                                                        if !next_prof.is_empty()
-                                                            && !this.gesture_profiles.iter().any(|p| {
-                                                                p.get("name").and_then(Value::as_str) == Some(next_prof.as_str())
-                                                            })
-                                                        {
-                                                            let default_p = this.gesture_profiles.iter().find(|p| {
-                                                                p.get("name").and_then(Value::as_str) == Some("default")
-                                                            });
-                                                            let base_maps = default_p.and_then(|p| p.get("mappings")).cloned().unwrap_or_else(|| json!([]));
-                                                            let base_trigs = default_p.and_then(|p| p.get("triggerStates")).cloned().unwrap_or_else(|| json!({}));
-                                                            if is_ipc_connected() {
-                                                                call_rpc_fire_and_forget(
-                                                                    "settings",
-                                                                    "gesture.updateProfile",
-                                                                    json!({
-                                                                        "name": next_prof,
-                                                                        "mappings": base_maps,
-                                                                        "triggerStates": base_trigs,
-                                                                    }),
-                                                                );
-                                                            }
+                                                        let init_profile_opt = build_app_initial_profile(
+                                                            &this.gesture_profiles,
+                                                            &next_prof,
+                                                            &proc_a,
+                                                        );
+                                                        if let Some(ref ip) = init_profile_opt {
+                                                            this.gesture_profiles.push(ip.clone());
                                                         }
                                                         let mut next = rules_a.clone();
                                                         if let Some(obj) = next.get_mut(rule_idx).and_then(Value::as_object_mut) {
@@ -1747,7 +1723,7 @@ impl SettingsAppView {
                                                         this.gesture_active_profile_name = next_prof;
                                                         this.invoke_host_action_and_refresh(
                                                             "gesture.updateScopeRules",
-                                                            json!({ "rules": next }),
+                                                            build_update_scope_rules_payload(next, init_profile_opt),
                                                             i18n::tr_zh_str("已切换为应用专属手势模式"),
                                                             "gesture",
                                                             cx,
@@ -1857,27 +1833,13 @@ impl SettingsAppView {
                                             } else {
                                                 format!("app_{}", normalize_exe_name(&proc_s))
                                             };
-                                            if !next_prof.is_empty()
-                                                && !this.gesture_profiles.iter().any(|p| {
-                                                    p.get("name").and_then(Value::as_str) == Some(next_prof.as_str())
-                                                })
-                                            {
-                                                let default_p = this.gesture_profiles.iter().find(|p| {
-                                                    p.get("name").and_then(Value::as_str) == Some("default")
-                                                });
-                                                let base_maps = default_p.and_then(|p| p.get("mappings")).cloned().unwrap_or_else(|| json!([]));
-                                                let base_trigs = default_p.and_then(|p| p.get("triggerStates")).cloned().unwrap_or_else(|| json!({}));
-                                                if is_ipc_connected() {
-                                                    call_rpc_fire_and_forget(
-                                                        "settings",
-                                                        "gesture.updateProfile",
-                                                        json!({
-                                                            "name": next_prof,
-                                                            "mappings": base_maps,
-                                                            "triggerStates": base_trigs,
-                                                        }),
-                                                    );
-                                                }
+                                            let init_profile_opt = build_app_initial_profile(
+                                                &this.gesture_profiles,
+                                                &next_prof,
+                                                &proc_s,
+                                            );
+                                            if let Some(ref ip) = init_profile_opt {
+                                                this.gesture_profiles.push(ip.clone());
                                             }
                                             let mut next = rules_restore.clone();
                                             if let Some(obj) = next.get_mut(ridx).and_then(Value::as_object_mut) {
@@ -1887,7 +1849,7 @@ impl SettingsAppView {
                                             this.gesture_active_profile_name = next_prof;
                                             this.invoke_host_action_and_refresh(
                                                 "gesture.updateScopeRules",
-                                                json!({ "rules": next }),
+                                                build_update_scope_rules_payload(next, init_profile_opt),
                                                 i18n::tr_zh_str("已切换为应用专属手势模式"),
                                                 "gesture",
                                                 cx,

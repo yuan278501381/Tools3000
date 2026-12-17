@@ -14558,3 +14558,29 @@ TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serializ
     stats.clearFeatureUsage();
     EXPECT_TRUE(stats.getMonthlyUsedFeatures("2026-12").empty());
 }
+
+TEST(SmartScrollControllerTest, BrowserWheelPulseFallbackPolicyMatrix) {
+    using namespace tools3000::core;
+
+    // 浏览器场景：鼠标手势落在网页正文区 + 焦点停留在地址栏/标签栏壳层 -> 必须走零焦点破坏滚轮脉冲 (#189)
+    EXPECT_TRUE(shouldUseBrowserWheelPulseFallback(
+        ScrollTargetStrategy::BrowserSmart, false, true, true));
+
+    // 键盘触发（preferForegroundWindow = true）保持标准键盘路径
+    EXPECT_FALSE(shouldUseBrowserWheelPulseFallback(
+        ScrollTargetStrategy::BrowserSmart, true, true, true));
+
+    // 焦点已在网页正文内或光标不在网页内容区 -> 无需走滚轮脉冲兜底
+    EXPECT_FALSE(shouldUseBrowserWheelPulseFallback(
+        ScrollTargetStrategy::BrowserSmart, false, false, true));
+    EXPECT_FALSE(shouldUseBrowserWheelPulseFallback(
+        ScrollTargetStrategy::BrowserSmart, false, true, false));
+
+    // 非浏览器策略（文档/演示/通用应用）不触发浏览器滚轮脉冲
+    EXPECT_FALSE(shouldUseBrowserWheelPulseFallback(
+        ScrollTargetStrategy::DocumentCtrlHome, false, true, true));
+    EXPECT_FALSE(shouldUseBrowserWheelPulseFallback(
+        ScrollTargetStrategy::PresentationHome, false, true, true));
+    EXPECT_FALSE(shouldUseBrowserWheelPulseFallback(
+        ScrollTargetStrategy::GeneralHome, false, true, true));
+}

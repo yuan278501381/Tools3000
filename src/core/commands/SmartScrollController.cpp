@@ -102,7 +102,58 @@ bool isElementOwnedByRoot(IUIAutomation* uia, IUIAutomationElement* el, HWND tar
 struct UiaProbeResult {
     bool scrolled = false;
     bool focusIsEditableText = false;
+    bool focusInBrowserChrome = false;
 };
+
+constexpr int kBrowserWheelPulseSteps = 24;
+constexpr short kBrowserWheelPulseDetent = static_cast<short>(WHEEL_DELTA * 12);
+
+bool isChromiumRenderChildWindow(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    wchar_t cls[96]{};
+    GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls)));
+    const std::wstring_view view(cls);
+    return view == L"Chrome_RenderWidgetHostHWND" ||
+           view == L"Intermediate D3D Window" ||
+           view == L"MozillaCompositorWindowClass";
+}
+
+HWND findCursorBrowserRenderTarget(HWND targetRoot, POINT* outScreenPt) noexcept {
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return nullptr;
+    HWND under = WindowFromPoint(pt);
+    if (!under || !IsWindow(under)) return nullptr;
+    HWND root = GetAncestor(under, GA_ROOT);
+    if (!root) root = under;
+    if (root != targetRoot) return nullptr;
+    if (outScreenPt) *outScreenPt = pt;
+    // 光标直接命中渲染子窗，或位于顶层 Chromium 壳窗客户区内（部分新版 Edge/DirectComposition 不暴露独立渲染子窗）
+    if (isChromiumRenderChildWindow(under)) {
+        return under;
+    }
+    RECT clientRc{};
+    if (GetClientRect(targetRoot, &clientRc)) {
+        POINT clientPt = pt;
+        if (ScreenToClient(targetRoot, &clientPt) &&
+            clientPt.x >= clientRc.left && clientPt.x < clientRc.right &&
+            clientPt.y >= clientRc.top + 80 && clientPt.y < clientRc.bottom) {
+            return under;
+        }
+    }
+    return nullptr;
+}
+
+void sendBrowserWheelPulseToEdge(HWND wheelTarget, POINT screenPt, bool toTop) noexcept {
+    if (!wheelTarget || !IsWindow(wheelTarget)) return;
+    const short signedDelta = toTop ? kBrowserWheelPulseDetent : static_cast<short>(-kBrowserWheelPulseDetent);
+    const WPARAM wp = static_cast<WPARAM>(static_cast<uint32_t>(static_cast<uint16_t>(signedDelta)) << 16);
+    const uint32_t lo = static_cast<uint16_t>(static_cast<int16_t>(screenPt.x));
+    const uint32_t hi = static_cast<uint16_t>(static_cast<int16_t>(screenPt.y));
+    const LPARAM lp = static_cast<LPARAM>(lo | (hi << 16));
+    for (int i = 0; i < kBrowserWheelPulseSteps; ++i) {
+        PostMessageW(wheelTarget, WM_MOUSEWHEEL, wp, lp);
+    }
+}
 
 UiaProbeResult tryUiaScrollToEdge(HWND targetRoot, bool toTop, bool preferForegroundWindow) noexcept {
     UiaProbeResult result{};
@@ -112,7 +163,7 @@ UiaProbeResult tryUiaScrollToEdge(HWND targetRoot, bool toTop, bool preferForegr
     auto uia = createSafeUiAutomation();
     if (!uia) return result;
 
-    // 探测当前焦点控件是否处于可编辑文本框（供浏览器回退策略准确区分 Home 与 Ctrl+Home）
+    // 探测当前焦点控件是否处于可编辑文本框或浏览器顶栏壳层（供浏览器回退策略精准区分 Home/Ctrl+Home/滚轮脉冲）
     Microsoft::WRL::ComPtr<IUIAutomationElement> focusedEl;
     if (SUCCEEDED(uia->GetFocusedElement(&focusedEl)) && focusedEl &&
         isElementOwnedByRoot(uia.Get(), focusedEl.Get(), targetRoot)) {
@@ -126,6 +177,31 @@ UiaProbeResult tryUiaScrollToEdge(HWND targetRoot, bool toTop, bool preferForegr
                 }
                 if (!isReadOnly) {
                     result.focusIsEditableText = true;
+                }
+            }
+            // 判断焦点是否位于浏览器壳层（地址栏/标签栏/工具栏/按钮）：
+            // Chromium 壳层控件的 NativeWindowHandle 指向顶层 Chrome_WidgetWin_1 或类名为 OmniboxViewViews/Tab/ToolbarButton
+            if (ctrlType == UIA_EditControlTypeId || ctrlType == UIA_TabItemControlTypeId ||
+                ctrlType == UIA_ToolBarControlTypeId || ctrlType == UIA_ButtonControlTypeId ||
+                ctrlType == UIA_MenuItemControlTypeId) {
+                UIA_HWND fHwnd = nullptr;
+                BSTR fClass = nullptr;
+                const bool sameAsRoot =
+                    SUCCEEDED(focusedEl->get_CurrentNativeWindowHandle(&fHwnd)) &&
+                    reinterpret_cast<HWND>(fHwnd) == targetRoot;
+                bool isOmniboxOrChromeUi = false;
+                if (SUCCEEDED(focusedEl->get_CurrentClassName(&fClass)) && fClass) {
+                    const std::wstring_view clsW(fClass, SysStringLen(fClass));
+                    if (clsW.find(L"Omnibox") != std::wstring_view::npos ||
+                        clsW.find(L"LocationBar") != std::wstring_view::npos ||
+                        clsW.find(L"Toolbar") != std::wstring_view::npos ||
+                        clsW.find(L"Tab") != std::wstring_view::npos) {
+                        isOmniboxOrChromeUi = true;
+                    }
+                    SysFreeString(fClass);
+                }
+                if (sameAsRoot || isOmniboxOrChromeUi) {
+                    result.focusInBrowserChrome = true;
                 }
             }
         }
@@ -306,6 +382,20 @@ ScrollTargetStrategy classifyScrollTargetStrategy(
     return ScrollTargetStrategy::GeneralHome;
 }
 
+bool shouldUseBrowserWheelPulseFallback(
+    ScrollTargetStrategy strategy,
+    bool preferForegroundWindow,
+    bool focusInBrowserChrome,
+    bool cursorOverWebContent) noexcept {
+    if (strategy != ScrollTargetStrategy::BrowserSmart) {
+        return false;
+    }
+    if (preferForegroundWindow) {
+        return false;
+    }
+    return focusInBrowserChrome && cursorOverWebContent;
+}
+
 void executeSmartScrollToEdge(HWND targetWindow, bool toTop, bool preferForegroundWindow) noexcept {
     try {
         HWND target = targetWindow;
@@ -344,6 +434,20 @@ void executeSmartScrollToEdge(HWND targetWindow, bool toTop, bool preferForegrou
 
         const ScrollTargetStrategy strategy =
             classifyScrollTargetStrategy(exeLower, classLower, titleLower);
+
+        // Layer 3a (Browser 地址栏/标签栏焦点避让 #189)：
+        // 焦点卡在地址栏/工具栏而光标正停在网页内容区画手势时，Home/Ctrl+Home 会被地址栏吞掉导致网页不动；
+        // 直接向光标所指渲染子窗定向投递零焦点破坏的高跨度 WM_MOUSEWHEEL 脉冲直达页顶/页底，0 误点链接！
+        POINT cursorPt{};
+        HWND wheelTarget = (!preferForegroundWindow) ? findCursorBrowserRenderTarget(target, &cursorPt) : nullptr;
+        if (shouldUseBrowserWheelPulseFallback(
+                strategy, preferForegroundWindow, uiaRes.focusInBrowserChrome, wheelTarget != nullptr)) {
+            sendBrowserWheelPulseToEdge(wheelTarget, cursorPt, toTop);
+            LOG_DEBUG("SmartScrollController: scrolled browser via non-intrusive wheel pulse (toTop={}, exe={})",
+                      toTop, exeLower);
+            return;
+        }
+
         const bool useCtrl =
             (strategy == ScrollTargetStrategy::DocumentCtrlHome) ||
             (strategy == ScrollTargetStrategy::BrowserSmart && uiaRes.focusIsEditableText);
