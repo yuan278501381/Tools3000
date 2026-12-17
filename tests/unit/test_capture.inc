@@ -15456,9 +15456,13 @@ TEST(PinContextMenuTest, CognitiveLoadArchitectureAndDynamicStateBadges) {
     };
     verifyCleanShortcuts(singleMenu.items, verifyCleanShortcuts);
 
+    bool hasToggleAlwaysOnTopInSingle = false;
     for (const auto& item : singleMenu.items) {
         if (item.isSelectable()) {
             ++selectableCount;
+            if (item.command.action == PinMenuAction::ToggleAlwaysOnTop) {
+                hasToggleAlwaysOnTopInSingle = true;
+            }
             if (item.label.find(L"批量") != std::wstring::npos) {
                 hasBatchManageInSingle = true;
                 for (const auto& sub : item.submenu) {
@@ -15468,7 +15472,8 @@ TEST(PinContextMenuTest, CognitiveLoadArchitectureAndDynamicStateBadges) {
             }
         }
     }
-    EXPECT_EQ(selectableCount, 7u);
+    EXPECT_EQ(selectableCount, 8u);
+    EXPECT_TRUE(hasToggleAlwaysOnTopInSingle);
     EXPECT_TRUE(hasBatchManageInSingle);
     EXPECT_TRUE(hasHideAllInSingle);
     EXPECT_FALSE(hasCloseOthersInSingle);
