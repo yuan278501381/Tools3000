@@ -3746,6 +3746,8 @@ void initializeSubsystems(HWND hwnd) {
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerScreenshotEvent{});
         } else if (action == "recording") {
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionToggleRecordingEvent{});
+        } else if (action == "screenAnnotator") {
+            tools3000::ui::ScreenAnnotatorOverlay::instance().toggle();
         } else if (action == "pauseGesture") {
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionToggleGesturePauseEvent{});
         } else if (action == "emergencyFlush") {

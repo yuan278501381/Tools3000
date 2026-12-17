@@ -26146,3 +26146,98 @@ TEST(ScrollCaptureEngineWorldClassTest, SpeedPresetsSourceBandSlicingAndUndoLast
 
     capture.setScrollSpeedPreset(ScrollSpeedPreset::Normal);
 }
+
+TEST(PinWindowTextPinTest, ActionPinTextEventCreatesLiveTextAndColorPinsAndRejectsEmpty) {
+    using namespace tools3000::capture;
+
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath = executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    const DWORD selfPid = GetCurrentProcessId();
+    auto findOwnPins = [selfPid]() -> std::vector<HWND> {
+        std::vector<HWND> out;
+        HWND cur = nullptr;
+        while ((cur = FindWindowExW(nullptr, cur, L"Tools3000_PinWindow", nullptr)) != nullptr) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(cur, &pid);
+            if (pid == selfPid) out.push_back(cur);
+        }
+        return out;
+    };
+    auto closeOwnPins = [&]() {
+        for (HWND h : findOwnPins()) {
+            SendMessageW(h, WM_KEYDOWN, VK_ESCAPE, 0);
+            if (IsWindow(h)) DestroyWindow(h);
+        }
+    };
+    auto pumpMainThread = []() {
+        MSG msg{};
+        for (int i = 0; i < 64 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        tools3000::core::MainThreadDispatcher::instance().drain();
+    };
+
+    struct PluginCleanupGuard {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        std::function<void()> closePins;
+        ~PluginCleanupGuard() {
+            if (closePins) closePins();
+            if (plugin) plugin->shutdown();
+            if (mod) FreeLibrary(mod);
+        }
+    } cleanupGuard{hMod, capturePlugin, closeOwnPins};
+
+    closeOwnPins();
+
+    // 1. 纯空白文本安全拒绝，不创建任何贴图窗口
+    tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinTextEvent{"   \t\r\n  "});
+    pumpMainThread();
+    EXPECT_TRUE(findOwnPins().empty());
+
+    // 2. 多行文本贴图：生成真实可见 Tools3000_PinWindow（零剪贴板污染）
+    tools3000::core::EventBus::instance().publish(
+        tools3000::core::ActionPinTextEvent{"项目编码 A-1024\n状态正常\nPinTextTest"});
+    pumpMainThread();
+    auto textPins = findOwnPins();
+    ASSERT_EQ(textPins.size(), 1u);
+    EXPECT_TRUE(IsWindowVisible(textPins[0]));
+    RECT textRc{};
+    ASSERT_TRUE(GetWindowRect(textPins[0], &textRc));
+    EXPECT_GT(textRc.right - textRc.left, 40);
+    EXPECT_GT(textRc.bottom - textRc.top, 24);
+    closeOwnPins();
+
+    // 3. 色值文本贴图：自动识别色卡并生成贴图窗口
+    tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinTextEvent{"#3B82F6"});
+    pumpMainThread();
+    auto colorPins = findOwnPins();
+    ASSERT_EQ(colorPins.size(), 1u);
+    EXPECT_TRUE(IsWindowVisible(colorPins[0]));
+    RECT colorRc{};
+    ASSERT_TRUE(GetWindowRect(colorPins[0], &colorRc));
+    EXPECT_GT(colorRc.right - colorRc.left, 40);
+    EXPECT_GT(colorRc.bottom - colorRc.top, 40);
+    closeOwnPins();
+}

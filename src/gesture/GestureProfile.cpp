@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "gesture/GestureProfile.h"
+#include "gesture/GestureInputPolicy.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/ThemeUtils.h"
@@ -24,25 +25,35 @@ std::string normalizeCodeKey(std::string_view code) {
     return out;
 }
 
-std::pair<std::string, std::vector<std::string>> splitPrefixAndSegments(std::string_view code) {
-    const std::string upper = normalizeCodeKey(code);
-    const size_t plusPos = upper.rfind('+');
+struct ParsedConflictKey {
     std::string prefix;
-    std::string bare = upper;
+    std::vector<std::string> segments;
+    std::string suffix;
+};
+
+ParsedConflictKey splitPrefixAndSegments(std::string_view code) {
+    ParsedConflictKey out;
+    const std::string upper = normalizeCodeKey(code);
+    std::string_view withoutSuffix;
+    const std::string_view suffix = extractStrokeSuffixFromCode(upper, withoutSuffix);
+    out.suffix = normalizeCodeKey(suffix);
+
+    const std::string base(withoutSuffix);
+    const size_t plusPos = base.rfind('+');
+    std::string bare = base;
     if (plusPos != std::string::npos) {
-        prefix = upper.substr(0, plusPos + 1);
-        bare = upper.substr(plusPos + 1);
+        out.prefix = base.substr(0, plusPos + 1);
+        bare = base.substr(plusPos + 1);
     }
-    std::vector<std::string> segs;
     size_t start = 0;
     while (start < bare.size()) {
         const size_t dash = bare.find('-', start);
         const std::string tok = bare.substr(start, dash == std::string::npos ? std::string::npos : dash - start);
-        if (!tok.empty()) segs.push_back(tok);
+        if (!tok.empty()) out.segments.push_back(tok);
         if (dash == std::string::npos) break;
         start = dash + 1;
     }
-    return {std::move(prefix), std::move(segs)};
+    return out;
 }
 
 bool isStrictSegmentPrefix(const std::vector<std::string>& shorter,
@@ -192,15 +203,15 @@ bool GestureProfile::hasGesture(const std::string& gestureCode) const {
 std::vector<std::string> GestureProfile::detectConflicts(const std::string& gestureCode) const {
     std::vector<std::string> conflicts;
     const std::string targetKey = normalizeCodeKey(gestureCode);
-    const auto [targetPrefix, targetSegs] = splitPrefixAndSegments(gestureCode);
+    const auto target = splitPrefixAndSegments(gestureCode);
     for (const auto& m : m_mappings) {
         const std::string existingKey = normalizeCodeKey(m.gestureCode);
         if (existingKey == targetKey) continue;
-        const auto [existingPrefix, existingSegs] = splitPrefixAndSegments(m.gestureCode);
-        if (existingPrefix != targetPrefix) continue;
-        // 段级前缀冲突检测：仅当同触发前缀且方向段序列严格互为前缀时才冲突（杜绝 D 与 DR-UR 误报）
-        if (isStrictSegmentPrefix(targetSegs, existingSegs) ||
-            isStrictSegmentPrefix(existingSegs, targetSegs)) {
+        const auto existing = splitPrefixAndSegments(m.gestureCode);
+        if (existing.prefix != target.prefix || existing.suffix != target.suffix) continue;
+        // 段级前缀冲突检测：仅当同触发前缀、同末端后缀且方向段序列严格互为前缀时才冲突（杜绝 D 与 DR-UR、U 与 U+LClick 误报）
+        if (isStrictSegmentPrefix(target.segments, existing.segments) ||
+            isStrictSegmentPrefix(existing.segments, target.segments)) {
             conflicts.push_back(m.gestureCode);
         }
     }

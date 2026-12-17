@@ -3294,7 +3294,8 @@
     "pillQuickLook": "Pratinjau",
     "pillQuickLookFullDesc": "QuickLook (Tekan Spasi di Explorer, Desktop, atau Pencarian untuk pratinjau berkas)",
     "openTodo": "Daftar Tugas",
-    "openSuperPanel": "Panel Super"
+    "openSuperPanel": "Panel Super",
+    "screenAnnotator": "Coretan Layar"
   },
   "dialog": {
     "title": "Pengoptimal Dialog Berkas",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "Tampilkan panel pratinjau",
     "tipHidePreviewPane": "Sembunyikan panel pratinjau",
     "tipEnableMinimalMode": "Aktifkan mode ringkas (hanya pencarian dan daftar)",
-    "tipDisableMinimalMode": "Keluar dari mode ringkas (pulihkan bilah alat)"
+    "tipDisableMinimalMode": "Keluar dari mode ringkas (pulihkan bilah alat)",
+    "actionPinToScreen": "Sematkan ke Layar"
   },
   "clipboardPage": {
     "overviewGroup": "Riwayat Papan Klip Persisten",
@@ -10057,7 +10059,19 @@
     "schema_1021": "Kartu nyaman (hingga 3 baris pratinjau), baris standar (2 baris), atau satu baris ringkas (item terbanyak per layar)",
     "schema_1022": "Tempel ke tepi layar & jendela berdekatan",
     "schema_1023": "Menempel otomatis ke tepi area kerja monitor dan tepi jendela terlihat lainnya saat menyeret atau mengubah ukuran dengan Alt",
-    "schema_1024": "Perilaku tempel & tampilan"
+    "schema_1024": "Perilaku tempel & tampilan",
+    "search_scope_here": "Cari di dalam folder ini",
+    "search_scope_parent": "Cari di folder induknya",
+    "search_scope_pick_tip": "Batasi pencarian ke folder tertentu (Ctrl+Shift+F)",
+    "search_scope_active_tip": "Folder aktif: {{path}} · Klik untuk mengganti folder (Ctrl+Shift+F)",
+    "search_scope_applied": "Pencarian dibatasi ke \"{{dir}}\"",
+    "search_scope_offline": "Memilih folder memerlukan koneksi ke mesin utama",
+    "gesture_suffix_none": "Tidak ada",
+    "gesture_suffix_title": "Pengubah Akhir Goresan (Tekan Sambil Menahan)",
+    "gesture_suffix_draw_first_short": "Gambar arah goresan terlebih dahulu",
+    "gesture_suffix_hint": "Tekan sambil menahan setelah menggambar untuk membedakan goresan sama (mis. ↑ + Klik Kiri)",
+    "gesture_suffix_draw_first_tip": "Harap rekam atau pilih goresan arah terlebih dahulu",
+    "gesture_suffix_same_trigger_tip": "Tidak boleh sama dengan tombol pemicu aktif"
   },
   "workflows": {
     "hero_title": "Super Panel & Aksi Cepat",

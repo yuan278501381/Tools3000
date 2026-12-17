@@ -136,6 +136,7 @@ export component ClipboardPopupWindow inherits Window {
     in-out property <int> ctx-menu-row: -1;
     in-out property <bool> ctx-menu-has-rich: false;
     in-out property <bool> ctx-menu-pinned: false;
+    in-out property <bool> ctx-menu-can-pin-screen: false;
     in-out property <string> toast-text: "";
 
     // ── 回调集合 ──
@@ -1971,7 +1972,12 @@ export component ClipboardPopupWindow inherits Window {
                 background: ThemeTokens.scrim;
 
                 TouchArea {
-                    clicked => { root.group-picker-mode = 0; }
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down
+                            && (ev.button == PointerEventButton.left || ev.button == PointerEventButton.right)) {
+                            root.group-picker-mode = 0;
+                        }
+                    }
                 }
 
                 Rectangle {
@@ -2096,12 +2102,35 @@ export component ClipboardPopupWindow inherits Window {
                 height: 100%;
                 background: transparent;
 
+                // 世界级跨条目无缝右键切换：
+                // - 左键点外部即刻关闭（down 态零延迟）；
+                // - 右键点另一条卡片单次直切并瞬移菜单至新条目，点空白区立即收起；
+                // - 滚轮滑动自动收起并透传滚动（reject），零卡顿。
                 TouchArea {
-                    clicked => { root.ctx-menu-open = false; }
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down) {
+                            if (ev.button == PointerEventButton.right) {
+                                let gx = self.absolute-position.x + self.mouse-x;
+                                let gy = self.absolute-position.y + self.mouse-y;
+                                let hit-row = list-pane.row-at-window-point(gx, gy);
+                                if (hit-row >= 0) {
+                                    root.card-open-context-menu(hit-row, gx / 1px, gy / 1px);
+                                } else {
+                                    root.ctx-menu-open = false;
+                                }
+                            } else if (ev.button == PointerEventButton.left) {
+                                root.ctx-menu-open = false;
+                            }
+                        }
+                    }
+                    scroll-event(ev) => {
+                        root.ctx-menu-open = false;
+                        reject
+                    }
                 }
 
                 Rectangle {
-                    width: 184px;
+                    width: 188px;
                     x: clamp(root.ctx-menu-x, 8px, max(8px, parent.width - self.width - 8px));
                     y: clamp(root.ctx-menu-y, 8px, max(8px, parent.height - self.height - 8px));
                     height: ctx-col.preferred-height + 12px;
@@ -2112,6 +2141,12 @@ export component ClipboardPopupWindow inherits Window {
                     drop-shadow-blur: 18px;
                     drop-shadow-color: ThemeTokens.menu-shadow;
 
+                    // 吸收菜单内边距与边框上的误触，防止穿透到底层 Backdrop 意外关菜单
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                    }
+
                     ctx-col := VerticalLayout {
                         padding: 6px;
                         spacing: 2px;
@@ -2120,6 +2155,7 @@ export component ClipboardPopupWindow inherits Window {
                             { id: "paste", label: I18nStrings.action-paste, icon: LucideIcons.corner-down-left, danger: false, show: true },
                             { id: "pastePlain", label: I18nStrings.action-paste-plain, icon: LucideIcons.file-text, danger: false, show: root.ctx-menu-has-rich },
                             { id: "copy", label: I18nStrings.action-copy-only, icon: LucideIcons.copy, danger: false, show: true },
+                            { id: "pinScreen", label: I18nStrings.action-pin-to-screen, icon: LucideIcons.sticky-note, danger: false, show: root.ctx-menu-can-pin-screen },
                             { id: "queue", label: "+ " + I18nStrings.action-add-to-queue, icon: LucideIcons.circle-dot, danger: false, show: true },
                             { id: "pin", label: root.ctx-menu-pinned ? I18nStrings.action-unpin : I18nStrings.action-pin, icon: root.ctx-menu-pinned ? LucideIcons.pin-off : LucideIcons.pin, danger: false, show: true },
                             { id: "group", label: I18nStrings.context-move-to-group, icon: LucideIcons.folder, danger: false, show: root.groups.length > 0 },

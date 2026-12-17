@@ -1,24 +1,27 @@
 #include "SearchExpression.h"
+#include "SearchPathPrefixCoalescer.h"
 #include "PinyinEngine.h"
 #include "SearchRequestLimits.h"
 #include "content/ContentSearchEngine.h"
 #include "content/RustContentKernel.h"
-#include <userenv.h>
 #include <algorithm>
 #include <cwctype>
 #include <sstream>
 
 namespace {
 
-inline wchar_t fastTowLower(wchar_t ch) noexcept {
-    if (ch >= L'A' && ch <= L'Z') {
-        return static_cast<wchar_t>(ch + (L'a' - L'A'));
-    }
-    if (ch < 0x80 || (ch >= 0x2000 && ch <= 0x9FFF)) {
-        return ch;
-    }
-    return static_cast<wchar_t>(std::towlower(ch));
-}
+using tools3000::service::detail::RawQueryToken;
+using tools3000::service::detail::coalesceUnquotedSpacePathTokens;
+using tools3000::service::detail::expandEnvStrings;
+using tools3000::service::detail::fastTowLower;
+using tools3000::service::detail::isDrivePathStart;
+using tools3000::service::detail::isUncPathStart;
+using tools3000::service::detail::normalizeFullwidthOperatorColon;
+using tools3000::service::detail::normalizePathSeparators;
+using tools3000::service::detail::startsWithAsciiOrExactNoCase;
+using tools3000::service::detail::stripOuterQuotes;
+using tools3000::service::detail::toLowerWide;
+using tools3000::service::detail::tokenizeRawQuery;
 
 inline bool isCaselessWideChar(wchar_t ch) noexcept {
     if (ch >= 0x2000 && ch <= 0x9FFF) {
@@ -43,12 +46,7 @@ inline bool computeIsCaselessPattern(std::wstring_view pat) noexcept {
 } // namespace
 
 std::wstring SearchExpression::normalize(std::wstring_view text) {
-    std::wstring result;
-    result.reserve(text.size());
-    for (wchar_t ch : text) {
-        result.push_back(fastTowLower(ch));
-    }
-    return result;
+    return toLowerWide(text);
 }
 
 bool SearchExpression::matchWildcard(std::wstring_view pattern, std::wstring_view text, bool caseSensitive) {
@@ -77,15 +75,6 @@ bool SearchExpression::matchWildcard(std::wstring_view pattern, std::wstring_vie
 }
 
 namespace {
-
-std::wstring normalizePathSeparators(std::wstring_view text) {
-    std::wstring result;
-    result.reserve(text.size());
-    for (wchar_t ch : text) {
-        result.push_back(ch == L'/' ? L'\\' : ch);
-    }
-    return result;
-}
 
 constexpr uint64_t kOneDayFileTime = 864000000000ULL;
 
@@ -545,11 +534,6 @@ uint64_t computePathDepth(std::wstring_view fullPath) noexcept {
     return depth;
 }
 
-struct RawQueryToken {
-    std::wstring text;
-    bool quotedLiteral = false;
-};
-
 struct CategoryMacroSpec {
     std::wstring_view canonicalId;
     const std::wstring_view* aliases;
@@ -627,54 +611,6 @@ constexpr CategoryMacroSpec kCategoryMacros[] = {
     {L"code", kCodeMacroAliases, std::size(kCodeMacroAliases), kCodeMacroExtensions, std::size(kCodeMacroExtensions)},
 };
 
-bool startsWithAsciiOrExactNoCase(std::wstring_view str, std::wstring_view prefix) noexcept {
-    if (str.size() < prefix.size()) return false;
-    for (size_t i = 0; i < prefix.size(); ++i) {
-        if (fastTowLower(str[i]) != fastTowLower(prefix[i])) return false;
-    }
-    return true;
-}
-
-// 将非引号词元中已知过滤前缀后的全角冒号 `：`（U+FF1A）归一化为半角 `:`，
-// 确保中文输入法下直接键入 `文档内容：update OWOR`、`内容：合同`、`doc：方案` 均无缝生效。
-void normalizeFullwidthOperatorColon(std::wstring& token) {
-    const size_t fwPos = token.find(L'\xFF1A');
-    if (fwPos == std::wstring::npos || fwPos == 0 || fwPos > 16) return;
-    const size_t asciiPos = token.find(L':');
-    if (asciiPos != std::wstring::npos && asciiPos < fwPos) return;
-
-    std::wstring probe = token.substr(0, fwPos);
-    probe.push_back(L':');
-    std::wstring_view pv(probe);
-    if (!pv.empty() && pv.front() == L'!') pv.remove_prefix(1);
-
-    static constexpr std::wstring_view kKnownPrefixes[] = {
-        L"content:", L"内容:", L"文档内容:", L"c:",
-        L"file:", L"文件:", L"folder:", L"dir:", L"文件夹:", L"目录:",
-        L"ext:", L"后缀:", L"path:", L"路径:", L"parent:", L"p:",
-        L"regex:", L"r:", L"exact:", L"wfn:", L"wholefilename:",
-        L"ww:", L"wholeword:", L"startwith:", L"endwith:",
-        L"empty:", L"len:", L"depth:", L"parents:",
-        L"case:", L"cs:", L"pinyin:", L"py:", L"nopy:",
-        L"size:", L"大小:",
-        L"dm:", L"datemodified:", L"date:", L"modified:", L"日期:", L"修改日期:",
-        L"dc:", L"datecreated:", L"创建日期:",
-        L"sort:", L"orderby:",
-        L"doc:", L"docs:", L"document:", L"文档:",
-        L"pic:", L"img:", L"image:", L"图片:",
-        L"video:", L"vid:", L"视频:",
-        L"audio:", L"音频:",
-        L"archive:", L"zip:", L"压缩包:",
-        L"code:", L"代码:"
-    };
-    for (std::wstring_view known : kKnownPrefixes) {
-        if (pv.size() == known.size() && startsWithAsciiOrExactNoCase(pv, known)) {
-            token[fwPos] = L':';
-            return;
-        }
-    }
-}
-
 const CategoryMacroSpec* matchCategoryMacroToken(std::wstring_view token, size_t& outPrefixLen) noexcept {
     for (const auto& spec : kCategoryMacros) {
         for (size_t i = 0; i < spec.aliasCount; ++i) {
@@ -686,14 +622,6 @@ const CategoryMacroSpec* matchCategoryMacroToken(std::wstring_view token, size_t
         }
     }
     return nullptr;
-}
-
-void stripOuterQuotes(std::wstring& value) {
-    if (value.size() >= 2 && value.front() == L'"' && value.back() == L'"') {
-        value = value.substr(1, value.size() - 2);
-    } else if (!value.empty() && value.front() == L'"') {
-        value.erase(0, 1);
-    }
 }
 
 void populateClausePinyinPattern(SearchClause& clause) {
@@ -726,8 +654,7 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
     if (token.empty()) return clause;
 
     if (rawTok.quotedLiteral) {
-        if (token.size() >= 3 && std::iswalpha(token[0]) && token[1] == L':' &&
-            (token[2] == L'\\' || token[2] == L'/')) {
+        if (isDrivePathStart(token) || isUncPathStart(token)) {
             clause.filterType = SearchFilterType::Path;
             token = normalizePathSeparators(token);
             clause.rawPattern = token;
@@ -789,6 +716,16 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
             clause.hasWildcard = clause.pattern.find(L'*') != std::wstring::npos || clause.pattern.find(L'?') != std::wstring::npos;
             return clause;
         }
+    }
+
+    if (isUncPathStart(token)) {
+        clause.filterType = SearchFilterType::Path;
+        stripOuterQuotes(token);
+        token = normalizePathSeparators(token);
+        clause.rawPattern = token;
+        clause.pattern = SearchExpression::normalize(token);
+        clause.hasWildcard = clause.pattern.find(L'*') != std::wstring::npos || clause.pattern.find(L'?') != std::wstring::npos;
+        return clause;
     }
 
     if (startsWithNoCase(token, L"file:") || startsWithNoCase(token, L"文件:")) {
@@ -1084,47 +1021,6 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
     clause.hasWildcard = clause.pattern.find(L'*') != std::wstring::npos || clause.pattern.find(L'?') != std::wstring::npos;
     populateClausePinyinPattern(clause);
     return clause;
-}
-
-static std::wstring expandEnvStrings(const std::wstring& input) {
-    if (input.find(L'%') == std::wstring::npos) return input;
-
-    // If the current thread is impersonating a pipe client user (`MED-13`), expand
-    // against that user's environment block rather than the `LocalSystem` process block.
-    HANDLE hThreadToken = nullptr;
-    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_DUPLICATE, TRUE, &hThreadToken) ||
-        OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hThreadToken)) {
-        constexpr DWORD kMaxExpanded = 4096;
-        std::vector<wchar_t> userBuf(kMaxExpanded, L'\0');
-        const BOOL ok = ExpandEnvironmentStringsForUserW(
-            hThreadToken, input.c_str(), userBuf.data(), kMaxExpanded);
-        CloseHandle(hThreadToken);
-        if (ok) {
-            userBuf.back() = L'\0';
-            std::wstring userExpanded(userBuf.data());
-            if (!userExpanded.empty()) {
-                return userExpanded;
-            }
-        }
-    }
-
-    DWORD needed = ExpandEnvironmentStringsW(input.c_str(), nullptr, 0);
-    if (needed == 0) return input;
-    std::wstring expanded(needed, L'\0');
-    DWORD result = ExpandEnvironmentStringsW(input.c_str(), &expanded[0], needed);
-    if (result == 0 || result > needed) return input;
-    expanded.resize(result - 1);
-
-    // Guard against `LocalSystem` expanding `%APPDATA%` / `%USERPROFILE%` into `systemprofile`
-    // when no user token is bound (`MED-13`).
-    const std::wstring lowerExpanded = SearchExpression::normalize(expanded);
-    if (lowerExpanded.find(L"\\system32\\config\\systemprofile") != std::wstring::npos) {
-        const std::wstring lowerInput = SearchExpression::normalize(input);
-        if (lowerInput.find(L"systemprofile") == std::wstring::npos) {
-            return input;
-        }
-    }
-    return expanded;
 }
 
 bool groupRequiresDiskStat(const SearchOrGroup& group) noexcept {
@@ -1704,42 +1600,10 @@ SearchExpression SearchExpression::parse(const std::wstring& query, const Search
     expr.m_pinyinEnabled = options.pinyinEnabled;
     expr.m_caseSensitive = options.caseSensitive;
 
-    std::vector<RawQueryToken> rawTokens;
-    size_t i = 0;
-    while (i < workingQuery.size()) {
-        while (i < workingQuery.size() && iswspace(workingQuery[i])) ++i;
-        if (i >= workingQuery.size()) break;
+    std::vector<RawQueryToken> rawTokens = tokenizeRawQuery(workingQuery);
 
-        if (workingQuery[i] == L'"') {
-            size_t start = ++i;
-            while (i < workingQuery.size() && workingQuery[i] != L'"') ++i;
-            std::wstring quoted = workingQuery.substr(start, i - start);
-            if (i < workingQuery.size()) ++i;
-            // If immediately followed by non-space characters (unlikely, e.g. "foo"bar), append them as unquoted
-            if (i < workingQuery.size() && !iswspace(workingQuery[i])) {
-                size_t tailStart = i;
-                bool inQuotes = false;
-                while (i < workingQuery.size() && (inQuotes || !iswspace(workingQuery[i]))) {
-                    if (workingQuery[i] == L'"') inQuotes = !inQuotes;
-                    ++i;
-                }
-                quoted += workingQuery.substr(tailStart, i - tailStart);
-                rawTokens.push_back(RawQueryToken{std::move(quoted), false});
-            } else {
-                rawTokens.push_back(RawQueryToken{std::move(quoted), true});
-            }
-        } else {
-            size_t start = i;
-            bool inQuotes = false;
-            while (i < workingQuery.size() && (inQuotes || !iswspace(workingQuery[i]))) {
-                if (workingQuery[i] == L'"') {
-                    inQuotes = !inQuotes;
-                }
-                ++i;
-            }
-            rawTokens.push_back(RawQueryToken{workingQuery.substr(start, i - start), false});
-        }
-    }
+    // 含空格裸路径前缀智能贪婪合并（真实磁盘目录优先 + 离线反斜杠路径段语法兜底）
+    coalesceUnquotedSpacePathTokens(rawTokens);
 
     // 展开非引号、非 ext:/regex: 词元中的紧凑管道符 '|' (如 "苏州|无锡" 或 "folder:A|B")
     {

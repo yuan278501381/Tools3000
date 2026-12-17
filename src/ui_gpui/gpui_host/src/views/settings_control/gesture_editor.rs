@@ -224,6 +224,8 @@ impl SettingsAppView {
         let cur_code_preview = gst_code_inp.read(cx).value().to_string();
         let (prev_pfx, prev_track) = format_gesture_code_pretty(&cur_code_preview);
         let (cur_edge, cur_btn, cur_mods, cur_bare) = parse_gesture_code_parts(&cur_code_preview);
+        let (cur_track, cur_suffix) = split_gesture_suffix(&cur_bare);
+        let has_dir_track = is_direction_track_code(cur_track);
         let is_rocker_code = is_rocker_gesture_code(&cur_code_preview);
         let rocker_globally_enabled = self
             .domains
@@ -239,29 +241,7 @@ impl SettingsAppView {
         );
         let adv_opts_open = *self.ui_flags.get("gst_ed_adv_open").unwrap_or(&false);
         let active_adv_count = usize::from(self.gesture_edit_instant) + usize::from(self.gesture_edit_silent);
-        let track_segs: Vec<String> = if matches!(
-            cur_bare.as_str(),
-            "" | "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK" | "MCLICK"
-        ) {
-            Vec::new()
-        } else {
-            cur_bare
-                .split('-')
-                .filter(|s| !s.is_empty())
-                .map(|seg| match seg {
-                    "U" => "↑",
-                    "D" => "↓",
-                    "L" => "←",
-                    "R" => "→",
-                    "UL" | "LU" => "↖",
-                    "UR" | "RU" => "↗",
-                    "DL" | "LD" => "↙",
-                    "DR" | "RD" => "↘",
-                    other => other,
-                })
-                .map(String::from)
-                .collect()
-        };
+        let track_segs = direction_track_arrows(cur_track);
 
         let vp = window.viewport_size();
         let modal_w = (f32::from(vp.width) - 56.0).clamp(540.0, 760.0);
@@ -277,6 +257,7 @@ impl SettingsAppView {
         let code_in_pop = gst_code_inp.clone();
         let code_in_preset = gst_code_inp.clone();
         let code_in_rocker = gst_code_inp.clone();
+        let code_in_suffix = gst_code_inp.clone();
         let ks_in_rocker_qa = gst_ks_inp.clone();
         let bcmd_in_rocker_qa = gst_bcmd_inp.clone();
         let name_in_rocker_qa = gst_name_inp.clone();
@@ -1088,6 +1069,64 @@ impl SettingsAppView {
                                                             "Saving an enabled rocker rule automatically turns on the global Rocker Gestures switch for immediate use.",
                                                         )),
                                                 ),
+                                        ),
+                                )
+                                // ── 轨迹末端修饰键药丸条（紧跟手势区下方，默认展开一键点选，Issue #272） ──
+                                .child(
+                                    v_flex()
+                                        .w_full().flex_shrink_0().p(px(12.0)).rounded(px(10.0)).gap(px(8.0))
+                                        .bg(pal.surface_bg).border_1()
+                                        .border_color(if cur_suffix.is_some() { pal.accent_border } else { pal.border_hairline })
+                                        .child(
+                                            h_dir().w_full().min_w_0().items_center().justify_between().flex_wrap().gap(px(6.0))
+                                                .child(
+                                                    h_dir().gap(px(6.0)).items_center()
+                                                        .child(lucide_svg("layers", 13.5).flex_shrink_0().text_color(if cur_suffix.is_some() { pal.accent_text } else { pal.text_secondary }))
+                                                        .child(div().text_size(px(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_primary).child(i18n::tr_zh_str("轨迹末端修饰键（划完不松手再按）"))),
+                                                )
+                                                .child(if !has_dir_track {
+                                                    micro_tag(i18n::tr_zh_str("先划出方向轨迹后可选"), false, pal).into_any_element()
+                                                } else if cur_suffix.is_some() {
+                                                    micro_tag(prev_track.clone(), true, pal).into_any_element()
+                                                } else {
+                                                    div().text_size(px(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(pal.text_muted)
+                                                        .child(i18n::tr_zh_str("划完不松手再按即可区分同名轨迹（如 ↑ + 左键）")).into_any_element()
+                                                }),
+                                        )
+                                        .child(
+                                            h_dir().w_full().min_w_0().flex_wrap().gap(px(6.0)).items_center()
+                                                .children(stroke_suffix_choices().into_iter().enumerate().map(|(si, (suf_opt, lbl))| {
+                                                    let disabled_tip = stroke_suffix_disabled_tip(has_dir_track, cur_btn, suf_opt);
+                                                    let enabled_opt = disabled_tip.is_none();
+                                                    let is_selected = has_dir_track && cur_suffix == suf_opt;
+                                                    let target_suf = suf_opt;
+                                                    let cin = code_in_suffix.clone();
+                                                    h_dir()
+                                                        .id(SharedString::from(format!("gst-stroke-suffix-{si}")))
+                                                        .px(px(10.0)).h(px(27.0)).rounded(px(99.0)).gap(px(4.5)).items_center().border_1()
+                                                        .when(is_selected, |el| el.bg(pal.accent_soft).border_color(pal.accent_border).cursor_pointer())
+                                                        .when(!is_selected && enabled_opt, |el| {
+                                                            el.bg(pal.surface_elevated).border_color(pal.border_hairline).cursor_pointer()
+                                                                .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
+                                                        })
+                                                        .when(!enabled_opt, |el| el.bg(pal.surface_elevated).border_color(pal.border_hairline).opacity(0.42).cursor_default())
+                                                        .when_some(disabled_tip, |el, tip_txt| el.tooltip(move |w, cx| Tooltip::new(tip_txt.clone()).build(w, cx)))
+                                                        .when(enabled_opt, |el| {
+                                                            el.on_click(cx.listener(move |_, _, window, cx| {
+                                                                let cur = cin.read(cx).value().to_string();
+                                                                let next = set_gesture_code_suffix(&cur, target_suf);
+                                                                cin.update(cx, |s, cx| s.set_value(next, window, cx));
+                                                                cx.notify();
+                                                            }))
+                                                        })
+                                                        .when(is_selected, |r| r.child(lucide_svg("check", 11.5).text_color(pal.accent_text)))
+                                                        .child(
+                                                            div().text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(if is_selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                                                .text_color(if is_selected { pal.accent_text } else if enabled_opt { pal.text_secondary } else { pal.text_muted })
+                                                                .child(lbl),
+                                                        )
+                                                })),
                                         ),
                                 )
                                 // 冲突 / 前缀冲突实时告警横幅

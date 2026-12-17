@@ -327,6 +327,8 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     // 异步超时守护线程：采用内核事件 WaitForMultipleObjects 零轮询守卫，
     // 管道一连上 SetEvent 0ms 立即唤醒结束，彻底消除原 40ms 轮询阻塞冷启延时；
     // 若子进程异常早退或连接超时，用 CancelSynchronousIo 立即解阻 ConnectNamedPipe。
+    const auto startDeadline = std::chrono::steady_clock::now() +
+                               std::chrono::milliseconds((std::max<uint32_t>)(timeoutMs, 100u));
     std::atomic<bool> connectDone{false};
     HANDLE connectDoneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE mainThreadDup = nullptr;
@@ -391,13 +393,17 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     m_writerThread = std::thread(&NativeUiHostClient::writerThreadLoop, this, m_c2hPipe, sid);
     m_readerThread = std::thread(&NativeUiHostClient::readerThreadLoop, this, m_h2cPipe, sid);
 
-    // 等待子进程发送 hello 帧确认 Tools3000_NativeUi.dll 已加载且事件循环已就绪
+    // 等待子进程发送 hello 帧确认原生宿主事件循环已就绪（与管道握手共享同一总截止时间，杜绝翻倍阻塞主线程）
     bool ready = false;
     {
         std::unique_lock<std::mutex> hl(m_handshakeMutex);
+        const auto nowSteady = std::chrono::steady_clock::now();
+        const auto remainingMs = (startDeadline > nowSteady)
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(startDeadline - nowSteady)
+            : std::chrono::milliseconds(150);
         ready = m_handshakeCv.wait_for(
             hl,
-            std::chrono::milliseconds(timeoutMs),
+            (std::max)(remainingMs, std::chrono::milliseconds(150)),
             [this]() { return m_helloReceived; });
     }
 
@@ -818,10 +824,16 @@ void NativeUiHostClient::onSessionDisconnected(uint64_t sessionId) {
     }
     const bool gracefulIdle = m_gracefulIdleExit.exchange(false, std::memory_order_acq_rel);
     bool exitedZero = false;
-    if (m_childProcess) {
-        DWORD exitCode = STILL_ACTIVE;
-        if (GetExitCodeProcess(m_childProcess, &exitCode) && exitCode == 0) {
-            exitedZero = true;
+    // 通过原子 PID 独立查询退出码，绝不无锁解引用 m_childProcess（杜绝与 stopSessionInternal CloseHandle 竞态）
+    const DWORD hostPid = m_hostPid.load(std::memory_order_acquire);
+    if (hostPid != 0) {
+        HANDLE hQuery = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, hostPid);
+        if (hQuery) {
+            DWORD exitCode = STILL_ACTIVE;
+            if (GetExitCodeProcess(hQuery, &exitCode) && exitCode == 0) {
+                exitedZero = true;
+            }
+            CloseHandle(hQuery);
         }
     }
     if (gracefulIdle || exitedZero) {

@@ -3294,7 +3294,8 @@
     "pillQuickLook": "预览",
     "pillQuickLookFullDesc": "空格快速预览（在资源管理器、桌面或搜索结果中按空格秒看文件内容）",
     "openTodo": "待办清单",
-    "openSuperPanel": "超级面板"
+    "openSuperPanel": "超级面板",
+    "screenAnnotator": "屏幕画图"
   },
   "dialog": {
     "title": "文件对话框智能助手",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "显示预览面板",
     "tipHidePreviewPane": "隐藏预览面板",
     "tipEnableMinimalMode": "开启简洁模式（仅保留搜索与列表）",
-    "tipDisableMinimalMode": "退出简洁模式（恢复完整工具栏）"
+    "tipDisableMinimalMode": "退出简洁模式（恢复完整工具栏）",
+    "actionPinToScreen": "贴图到桌面"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪贴板历史",
@@ -10057,7 +10059,19 @@
     "schema_1021": "宽松卡片（最多 3 行预览）、标准双行（2 行预览）或紧凑单行（同屏展示最多条数）",
     "schema_1022": "Alt 拖移与缩放吸附屏幕与相邻窗口边缘",
     "schema_1023": "按住 Alt 移动或右键缩放时，自动吸附工作区四边与其他可见窗口可视边缘",
-    "schema_1024": "粘贴与展示行为"
+    "schema_1024": "粘贴与展示行为",
+    "search_scope_here": "在此文件夹内搜索",
+    "search_scope_parent": "在所在文件夹内搜索",
+    "search_scope_pick_tip": "限定在指定文件夹内搜索 (Ctrl+Shift+F)",
+    "search_scope_active_tip": "当前限定目录：{{path}} · 点击更换文件夹 (Ctrl+Shift+F)",
+    "search_scope_applied": "已限定在「{{dir}}」内搜索",
+    "search_scope_offline": "选择限定文件夹需联机主引擎运行",
+    "gesture_suffix_none": "无",
+    "gesture_suffix_title": "轨迹末端修饰键（划完不松手再按）",
+    "gesture_suffix_draw_first_short": "先划出方向轨迹后可选",
+    "gesture_suffix_hint": "划完不松手再按即可区分同名轨迹（如 ↑ + 左键）",
+    "gesture_suffix_draw_first_tip": "请先录制或选择方向轨迹",
+    "gesture_suffix_same_trigger_tip": "不能与当前主触发键相同"
   },
   "workflows": {
     "hero_title": "超级面板与快捷动作",

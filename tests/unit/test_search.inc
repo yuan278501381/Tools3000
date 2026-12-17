@@ -5,6 +5,7 @@
 #include "service/StringArena.h"
 #include "service/PathExclusionMatcher.h"
 #include "service/SearchHistoryProtocol.h"
+#include "service/SearchPathPrefixCoalescer.h"
 #include "service/SensitivePathGuard.h"
 #include "service/VolumeIndexPolicy.h"
 
@@ -8796,6 +8797,277 @@ TEST(SearchPluginIndexExcludeDrivesTest, PersistsViaSettingsAndSetIndexExcludeDr
     const auto stRes = callSync("search.getServiceStatus", nlohmann::json::object());
     EXPECT_EQ(stRes["excludedDrives"], nlohmann::json::array({"C", "F"}));
 }
+
+TEST(SearchExpressionTest, UnquotedSpacePathPrefixCoalescingDiskAndOfflineFallback) {
+    namespace fs = std::filesystem;
+
+    // 1. 构造真实含多空格临时目录树：<temp>\Tools3000 Space Root\Adobe Photoshop 2026
+    const fs::path tempRoot = fs::temp_directory_path() /
+        (L"Tools3000 Space Root " + std::to_wstring(GetCurrentProcessId()) +
+         L" " + std::to_wstring(GetTickCount64()));
+    const fs::path spaceDir = tempRoot / L"Adobe" / L"Adobe Photoshop 2026";
+    const fs::path nestedDir = spaceDir / L"Sub Folder";
+    const fs::path siblingDir = tempRoot / L"Adobe" / L"Adobe Photoshop 2026 Beta";
+
+    std::error_code ec;
+    ASSERT_TRUE(fs::create_directories(nestedDir, ec));
+    ASSERT_TRUE(fs::create_directories(siblingDir, ec));
+
+    struct TempDirCleanup {
+        fs::path root;
+        ~TempDirCleanup() {
+            std::error_code cleanEc;
+            fs::remove_all(root, cleanEc);
+        }
+    } cleanup{tempRoot};
+
+    const std::wstring dirStr = spaceDir.wstring();
+    ASSERT_GE(dirStr.size(), 3u);
+    const wchar_t driveLetter = static_cast<wchar_t>(std::towupper(dirStr[0]));
+
+    FileRecord directPsd{101, 1, L"hero_banner.psd", L"hero_banner.psd", L"hero_banner.psd", L"hero_banner.psd", false};
+    FileRecord nestedPsd{102, 2, L"nested_banner.psd", L"nested_banner.psd", L"nested_banner.psd", L"nested_banner.psd", false};
+    FileRecord otherTxt{103, 1, L"notes.txt", L"notes.txt", L"notes.txt", L"notes.txt", false};
+    FileRecord siblingPsd{104, 3, L"hero_banner.psd", L"hero_banner.psd", L"hero_banner.psd", L"hero_banner.psd", false};
+
+    const std::wstring directPsdPath = dirStr + L"\\hero_banner.psd";
+    const std::wstring nestedPsdPath = nestedDir.wstring() + L"\\nested_banner.psd";
+    const std::wstring otherTxtPath = dirStr + L"\\notes.txt";
+    const std::wstring siblingPsdPath = siblingDir.wstring() + L"\\hero_banner.psd";
+
+    // 1a. 无前缀、无尾斜杠含空格裸路径 + 独立关键词: `<spaceDir> psd`
+    {
+        const auto expr = SearchExpression::parse(dirStr + L" psd");
+        ASSERT_EQ(expr.getOrGroups().size(), 2u);
+        ASSERT_EQ(expr.getOrGroups()[0].clauses.size(), 1u);
+        EXPECT_EQ(expr.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(expr.getOrGroups()[0].clauses[0].pattern.ends_with(L"\\"));
+        EXPECT_EQ(expr.getOrGroups()[1].clauses[0].pattern, L"psd");
+        EXPECT_TRUE(expr.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_TRUE(expr.matches(nestedPsd, driveLetter, nestedPsdPath));
+        EXPECT_FALSE(expr.matches(otherTxt, driveLetter, otherTxtPath));
+        EXPECT_FALSE(expr.matches(siblingPsd, driveLetter, siblingPsdPath))
+            << "自动补齐末尾反斜杠后不得误命中同名兄弟目录";
+    }
+
+    // 1b. 无前缀、带尾斜杠含空格裸路径 + 关键词: `<spaceDir>\ psd`
+    {
+        const auto expr = SearchExpression::parse(dirStr + L"\\ psd");
+        ASSERT_EQ(expr.getOrGroups().size(), 2u);
+        EXPECT_EQ(expr.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(expr.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_FALSE(expr.matches(siblingPsd, driveLetter, siblingPsdPath));
+    }
+
+    // 1c. `path:` / `路径:` 前缀 + 含空格裸路径 + 关键词
+    for (const std::wstring prefix : {L"path:", L"路径:"}) {
+        const auto exprWithSlash = SearchExpression::parse(prefix + dirStr + L"\\ psd");
+        ASSERT_EQ(exprWithSlash.getOrGroups().size(), 2u);
+        EXPECT_EQ(exprWithSlash.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(exprWithSlash.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_FALSE(exprWithSlash.matches(siblingPsd, driveLetter, siblingPsdPath));
+
+        const auto exprNoSlash = SearchExpression::parse(prefix + dirStr + L" psd");
+        ASSERT_EQ(exprNoSlash.getOrGroups().size(), 2u);
+        EXPECT_EQ(exprNoSlash.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(exprNoSlash.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_FALSE(exprNoSlash.matches(siblingPsd, driveLetter, siblingPsdPath));
+    }
+
+    // 1d. `parent:` / `p:` 前缀 + 含空格裸路径 + 关键词（仅命中直接子文件，不命中更深子目录）
+    for (const std::wstring prefix : {L"parent:", L"p:"}) {
+        const auto expr = SearchExpression::parse(prefix + dirStr + L" psd");
+        ASSERT_EQ(expr.getOrGroups().size(), 2u);
+        EXPECT_EQ(expr.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Parent);
+        EXPECT_TRUE(expr.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_FALSE(expr.matches(nestedPsd, driveLetter, nestedPsdPath));
+        EXPECT_FALSE(expr.matches(siblingPsd, driveLetter, siblingPsdPath));
+    }
+
+    // 1e. 停止算子边界保护：遇到 ext: / ! / | 时立即停止向后吞并
+    {
+        const auto exprOp = SearchExpression::parse(dirStr + L" ext:psd !nested");
+        ASSERT_EQ(exprOp.getOrGroups().size(), 3u);
+        EXPECT_TRUE(exprOp.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_FALSE(exprOp.matches(nestedPsd, driveLetter, nestedPsdPath));
+        EXPECT_FALSE(exprOp.matches(otherTxt, driveLetter, otherTxtPath));
+    }
+
+    // 2. 离线/未命中磁盘时的反斜杠路径段语法兜底
+    {
+        const auto offlineDir = SearchExpression::parse(
+            L"Z:\\Program Files\\Adobe\\Adobe Photoshop 2026\\ psd");
+        ASSERT_EQ(offlineDir.getOrGroups().size(), 2u);
+        EXPECT_EQ(offlineDir.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_EQ(offlineDir.getOrGroups()[0].clauses[0].pattern,
+                  L"z:\\program files\\adobe\\adobe photoshop 2026\\");
+        EXPECT_EQ(offlineDir.getOrGroups()[1].clauses[0].pattern, L"psd");
+        EXPECT_TRUE(offlineDir.matches(
+            directPsd, L'Z', L"Z:\\Program Files\\Adobe\\Adobe Photoshop 2026\\hero_banner.psd"));
+        EXPECT_FALSE(offlineDir.matches(
+            siblingPsd, L'Z', L"Z:\\Program Files\\Adobe\\Adobe Photoshop 2026 Beta\\hero_banner.psd"));
+
+        const auto offlinePathOp = SearchExpression::parse(
+            L"path:Z:/Program Files/Adobe/Adobe Photoshop 2026/ psd");
+        ASSERT_EQ(offlinePathOp.getOrGroups().size(), 2u);
+        EXPECT_EQ(offlinePathOp.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(offlinePathOp.matches(
+            directPsd, L'Z', L"Z:\\Program Files\\Adobe\\Adobe Photoshop 2026\\hero_banner.psd"));
+
+        const auto offlineUnc = SearchExpression::parse(
+            L"\\\\fileserver\\Shared Docs\\Design 2026\\ psd");
+        ASSERT_EQ(offlineUnc.getOrGroups().size(), 2u);
+        EXPECT_EQ(offlineUnc.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(offlineUnc.matches(
+            directPsd, L'C', L"\\\\fileserver\\Shared Docs\\Design 2026\\hero_banner.psd"));
+        EXPECT_FALSE(offlineUnc.matches(
+            otherTxt, L'C', L"\\\\fileserver\\Shared Docs\\Design 2026\\notes.txt"));
+    }
+
+    // 3. 普通无空格路径与斜杠结尾目录零回归（绝不将独立第二路径词元吞并）
+    {
+        const auto exprTwoPaths = SearchExpression::parse(L"C:\\logs\\ src\\main.cpp");
+        ASSERT_EQ(exprTwoPaths.getOrGroups().size(), 2u);
+        EXPECT_EQ(exprTwoPaths.getOrGroups()[0].clauses[0].pattern, L"c:\\logs\\");
+        EXPECT_EQ(exprTwoPaths.getOrGroups()[1].clauses[0].pattern, L"src\\main.cpp");
+
+        FileRecord mainCpp{201, 1, L"main.cpp", L"main.cpp", L"main.cpp", L"main.cpp", false};
+        EXPECT_TRUE(exprTwoPaths.matches(mainCpp, L'C', L"C:\\logs\\repo\\src\\main.cpp"));
+        EXPECT_FALSE(exprTwoPaths.matches(mainCpp, L'C', L"C:\\other\\src\\main.cpp"));
+    }
+}
+
+TEST(SearchExpressionTest, CoalescerProbeBudgetUncZeroDiskProbeAndPreParsedMftSearch) {
+    namespace detail = tools3000::service::detail;
+    namespace fs = std::filesystem;
+
+    // 1. 超长含数十个本机盘符路径的查询：严格受 kMaxCoalesceTotalDiskProbes (12) 探测预算约束且毫秒级完成
+    const std::wstring tempDrivePath = fs::temp_directory_path().wstring();
+    const wchar_t fastDrive = (!tempDrivePath.empty() && std::iswalpha(tempDrivePath[0]))
+        ? static_cast<wchar_t>(std::towupper(tempDrivePath[0]))
+        : L'C';
+
+    std::wstring massiveQuery;
+    massiveQuery.reserve(4096);
+    constexpr size_t kPathGroups = 50;
+    for (size_t idx = 0; idx < kPathGroups; ++idx) {
+        if (idx > 0) massiveQuery.push_back(L' ');
+        massiveQuery.push_back(fastDrive);
+        massiveQuery.append(L":\\T3KNoSuchRoot");
+        massiveQuery.append(std::to_wstring(idx));
+        massiveQuery.append(L" SpaceSegA SpaceSegB\\LeafDir");
+        massiveQuery.append(std::to_wstring(idx));
+        massiveQuery.append(L"\\ kw");
+        massiveQuery.append(std::to_wstring(idx));
+        massiveQuery.append(L" extra");
+        massiveQuery.append(std::to_wstring(idx));
+    }
+
+    auto rawTokens = detail::tokenizeRawQuery(massiveQuery);
+    ASSERT_GE(rawTokens.size(), kPathGroups * 5u);
+
+    size_t diskProbes = 9999;
+    const auto t0 = std::chrono::steady_clock::now();
+    detail::coalesceUnquotedSpacePathTokens(rawTokens, &diskProbes);
+    const auto coalesceMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+
+    EXPECT_LE(diskProbes, detail::kMaxCoalesceTotalDiskProbes)
+        << "单次路径合并磁盘探测总次数不得突破 12 次硬上限";
+    if (detail::isLocalFastDrive(fastDrive)) {
+        EXPECT_EQ(diskProbes, detail::kMaxCoalesceTotalDiskProbes)
+            << "50 组本机固定盘路径应在触达 12 次硬上限后即刻截断磁盘探测";
+    }
+    EXPECT_LT(coalesceMs, 200) << "超长多路径查询合并应在毫秒级完成";
+
+    // 预算耗尽后的末尾路径仍须通过零 I/O 反斜杠语法兜底正确合并
+    const std::wstring expectedLastPath = std::wstring(1, fastDrive) +
+        L":\\T3KNoSuchRoot49 SpaceSegA SpaceSegB\\LeafDir49\\";
+    bool foundLastOfflineMerged = false;
+    for (const auto& tok : rawTokens) {
+        if (tok.text == expectedLastPath) {
+            foundLastOfflineMerged = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(foundLastOfflineMerged)
+        << "超出磁盘探测预算后仍须通过零 I/O 反斜杠路径段兜底完整合并后续路径";
+
+    const auto t1 = std::chrono::steady_clock::now();
+    const auto massiveExpr = SearchExpression::parse(massiveQuery);
+    const auto parseMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t1).count();
+    EXPECT_FALSE(massiveExpr.isEmpty());
+    EXPECT_LT(parseMs, 500);
+
+    // 2. UNC 网络路径严格零磁盘探测，直接走纯离线反斜杠路径段合并（避免不可达主机 SMB 阻塞）
+    {
+        auto uncTokens = detail::tokenizeRawQuery(
+            L"\\\\192.0.2.1\\Shared Docs\\Design 2026\\ psd");
+        size_t uncProbes = 9999;
+        const auto u0 = std::chrono::steady_clock::now();
+        detail::coalesceUnquotedSpacePathTokens(uncTokens, &uncProbes);
+        const auto uncMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - u0).count();
+
+        EXPECT_EQ(uncProbes, 0u) << "UNC 网络路径严禁触发任何 GetFileAttributesW 磁盘探测";
+        EXPECT_LT(uncMs, 200);
+        ASSERT_EQ(uncTokens.size(), 2u);
+        EXPECT_EQ(uncTokens[0].text, L"\\\\192.0.2.1\\Shared Docs\\Design 2026\\");
+        EXPECT_TRUE(uncTokens[0].quotedLiteral);
+        EXPECT_EQ(uncTokens[1].text, L"psd");
+
+        const auto uncExpr = SearchExpression::parse(
+            L"path:\\\\192.0.2.1\\Shared Docs\\Design 2026\\ banner");
+        FileRecord uncBanner{301, 1, L"banner.psd", L"banner.psd", L"banner.psd", L"banner.psd", false};
+        EXPECT_TRUE(uncExpr.matches(
+            uncBanner, L'C', L"\\\\192.0.2.1\\Shared Docs\\Design 2026\\banner.psd"));
+        EXPECT_FALSE(uncExpr.matches(
+            uncBanner, L'C', L"\\\\192.0.2.1\\Other Share\\banner.psd"));
+    }
+
+    // 3. MftParser::Search 与 CollectViewportSlots 复用预解析 SearchExpression 必须与原始重载完全等价
+    {
+        MftParser parser;
+        std::vector<FileRecordInit> seed(3);
+        seed[0].fileReferenceNumber = 10;
+        seed[0].parentFileReferenceNumber = 0;
+        seed[0].fileName = L"Adobe Photoshop 2026";
+        seed[0].isDirectory = true;
+
+        seed[1].fileReferenceNumber = 11;
+        seed[1].parentFileReferenceNumber = 10;
+        seed[1].fileName = L"hero_banner.psd";
+        seed[1].isDirectory = false;
+
+        seed[2].fileReferenceNumber = 12;
+        seed[2].parentFileReferenceNumber = 10;
+        seed[2].fileName = L"notes.txt";
+        seed[2].isDirectory = false;
+
+        ASSERT_TRUE(parser.importSnapshot(std::move(seed), 100ULL, 0u));
+
+        const std::wstring q = L"ext:psd hero";
+        const SearchParseOptions parseOpts{};
+        const SearchExpression preParsed = SearchExpression::parse(q, parseOpts);
+
+        const auto viaStr = parser.Search(q, 20, {}, {}, parseOpts);
+        const auto viaPreParsed = parser.Search(q, preParsed, 20, {}, {}, parseOpts);
+        ASSERT_EQ(viaStr.size(), 1u);
+        ASSERT_EQ(viaPreParsed.size(), 1u);
+        EXPECT_EQ(viaStr[0].fileName, L"hero_banner.psd");
+        EXPECT_EQ(viaPreParsed[0].fileName, viaStr[0].fileName);
+
+        std::vector<ViewportSlotHit> hitsStr;
+        std::vector<ViewportSlotHit> hitsPre;
+        parser.CollectViewportSlots(0, q, {}, {}, parseOpts, hitsStr);
+        parser.CollectViewportSlots(0, q, {}, {}, parseOpts, hitsPre, &preParsed);
+        ASSERT_EQ(hitsStr.size(), 1u);
+        ASSERT_EQ(hitsPre.size(), 1u);
+        EXPECT_EQ(hitsPre[0].slotIdx, hitsStr[0].slotIdx);
+    }
+}
+
 
 
 

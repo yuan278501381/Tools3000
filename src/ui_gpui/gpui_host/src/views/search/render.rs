@@ -36,6 +36,22 @@ impl Render for SearchAppView {
             ));
         }
 
+        // 消费搜索框文件夹选择器异步返回的目录作用域并立即聚焦输入框
+        if let Some(picked_dir) = self.pending_scope_from_picker.take() {
+            let dir_lbl = folder_scope_display_label(&picked_dir);
+            if self.active_web_engine_id.is_some() {
+                self.active_web_engine_id = None;
+            }
+            self.apply_folder_scope(Some(picked_dir), window, cx);
+            self.query_input.update(cx, |st, cx| {
+                st.focus(window, cx);
+            });
+            self.action_notice = Some(i18n::tr_zh_fmt_str(
+                "已限定在「{{dir}}」内搜索",
+                &[("dir", dir_lbl.as_str())],
+            ));
+        }
+
         let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
         // 全局统一响应 5 档表面材质（云母轻透 / 深层云母 / 磨砂亚克力 / 纯净瓷纸 / 护眼暖纸）且零重复叠涂
         let canvas_bg = pal.paper_bg;
@@ -587,8 +603,10 @@ impl Render for SearchAppView {
                     // 文件夹作用域芯片 (folderScope)
                     .when_some(self.folder_scope.clone(), |row, scope| {
                         let label = folder_scope_display_label(&scope);
+                        let full_scope_tip = scope.clone();
                         row.child(
                             h_dir()
+                                .id("chip-folder-scope")
                                 .h(px(26.0))
                                 .px(px(7.0))
                                 .rounded(px(R_CONTROL))
@@ -598,6 +616,12 @@ impl Render for SearchAppView {
                                 .gap(px(5.0))
                                 .items_center()
                                 .flex_shrink_0()
+                                .tooltip(move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(ltr_isolate(
+                                        &full_scope_tip,
+                                    ))
+                                    .build(w, cx)
+                                })
                                 .child(lucide_svg("folder", 12.5).text_color(pal.accent_text))
                                 .child(
                                     div()
@@ -732,6 +756,57 @@ impl Render for SearchAppView {
                                 this.trigger_search(cx);
                             })),
                         )
+                    })
+                    // 轻巧「限定文件夹」选择器按钮 (Ctrl+Shift+F)
+                    .child({
+                        let has_scope = self.folder_scope.is_some();
+                        let scope_tip = self.folder_scope.clone();
+                        div()
+                            .id("search-pick-folder-scope")
+                            .flex_shrink_0()
+                            .size(px(26.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(if has_scope {
+                                pal.accent_soft
+                            } else {
+                                pal.surface_elevated
+                            })
+                            .border_1()
+                            .border_color(if has_scope {
+                                pal.accent_border
+                            } else {
+                                pal.border_subtle
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(pal.wash_strong))
+                            .tooltip(move |w, cx| {
+                                let tip = if let Some(ref dir) = scope_tip {
+                                    i18n::tr_zh_fmt(
+                                        "当前限定目录：{{path}} · 点击更换文件夹 (Ctrl+Shift+F)",
+                                        &[("path", dir.as_str())],
+                                    )
+                                } else {
+                                    i18n::tr_zh("限定在指定文件夹内搜索 (Ctrl+Shift+F)")
+                                };
+                                gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.browse_folder_for_scope(cx);
+                            }))
+                            .child(
+                                lucide_svg(
+                                    if has_scope { "folder-open" } else { "folder" },
+                                    13.0,
+                                )
+                                .text_color(if has_scope {
+                                    pal.accent_text
+                                } else {
+                                    pal.text_secondary
+                                }),
+                            )
                     })
                     // 浏览器网页直搜双段胶囊（一键用默认引擎搜 + 箭头速切任意引擎）
                     .when(self.settings.web_search.enabled, |row| {

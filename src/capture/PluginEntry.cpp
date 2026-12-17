@@ -3879,6 +3879,29 @@ public:
             return {{"success", false}, {"error", "unsupported or invalid image"}};
         });
 
+        m_pinTextSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ActionPinTextEvent>(
+            [](const tools3000::core::ActionPinTextEvent& ev) {
+                if (ev.text.empty()) return;
+                const std::wstring textW = tools3000::core::WinUtils::utf8ToWstring(ev.text);
+                if (textW.empty()) return;
+                auto runPin = [textW]() {
+                    if (!tools3000::capture::PinWindow::createFromText(textW)) {
+                        const bool isZh = tools3000::core::isUiLanguageChinese();
+                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                            tools3000::core::trWCstrFor(
+                                isZh,
+                                L"当前文本为空，无法生成桌面贴图",
+                                L"Text is empty and cannot be pinned to screen")});
+                    }
+                };
+                auto& disp = tools3000::core::MainThreadDispatcher::instance();
+                if (disp.isInitialized()) {
+                    disp.post(std::move(runPin));
+                } else {
+                    runPin();
+                }
+            });
+
         m_pinImageFileSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ActionPinImageFileEvent>(
             [](const tools3000::core::ActionPinImageFileEvent& ev) {
                 if (ev.path.empty()) return;
@@ -4706,11 +4729,13 @@ public:
         bus.unsubscribeAndWait(m_translateCaptureSubscription);
         bus.unsubscribeAndWait(m_themeSubscription);
         bus.unsubscribeAndWait(m_pinImageFileSubId);
+        bus.unsubscribeAndWait(m_pinTextSubId);
         m_screenshotSubscription = 0;
         m_recordingSubscription = 0;
         m_ocrSubscription = 0;
         m_translateCaptureSubscription = 0;
         m_pinImageFileSubId = 0;
+        m_pinTextSubId = 0;
         if (m_configChangeId != 0) {
             tools3000::core::ConfigManager::instance().removeOnChange(m_configChangeId);
             m_configChangeId = 0;
@@ -4762,6 +4787,7 @@ private:
     tools3000::core::SubscriptionId m_translateCaptureSubscription = 0;
     tools3000::core::SubscriptionId m_themeSubscription = 0;
     tools3000::core::SubscriptionId m_pinImageFileSubId = 0;
+    tools3000::core::SubscriptionId m_pinTextSubId = 0;
     size_t m_configChangeId = 0;
 };
 

@@ -1551,5 +1551,6 @@
   "默认||Default": "Default",
   "鼠标自动运镜||Auto Zoom": "Zoom Otomatis",
   "Tools3000 Backup & Config (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)": "Cadangan dan Konfigurasi Tools3000 (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)",
-  "Import Tools3000 Config or Backup Package": "Impor Konfigurasi atau Paket Cadangan Tools3000"
+  "Import Tools3000 Config or Backup Package": "Impor Konfigurasi atau Paket Cadangan Tools3000",
+  "Text is empty and cannot be pinned to screen": "Teks kosong dan tidak dapat disematkan ke layar"
 }

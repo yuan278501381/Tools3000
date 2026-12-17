@@ -49,7 +49,7 @@ use crate::window_shell::{
 
 pub const TRAY_WINDOW_TITLE: &str = "Tools3000 托盘菜单";
 pub const TRAY_DEFAULT_WIDTH_DIP: f32 = 356.0;
-pub const TRAY_DEFAULT_HEIGHT_DIP: f32 = 654.0;
+pub const TRAY_DEFAULT_HEIGHT_DIP: f32 = 684.0;
 const WATCHDOG_INTERVAL_MS: u64 = 80;
 const AUTO_DISMISS_GRACE_MS: u64 = 300;
 
@@ -214,6 +214,7 @@ struct TrayShortcuts {
     screenshot: String,
     delayed_capture: String,
     recording: String,
+    screen_annotator: String,
     pin_paste: String,
     pin_undo_close: String,
     translator: String,
@@ -229,6 +230,7 @@ impl Default for TrayShortcuts {
             screenshot: String::new(),
             delayed_capture: String::new(),
             recording: String::new(),
+            screen_annotator: "Ctrl+Alt+D".to_string(),
             pin_paste: String::new(),
             pin_undo_close: "Shift+F3".to_string(),
             translator: "Alt+Shift+T".to_string(),
@@ -437,6 +439,9 @@ enum TrayAsyncPatch {
     RemoteSettings {
         enabled: bool,
         emergency_shortcut: Option<String>,
+    },
+    ScreenAnnotatorState {
+        enabled: bool,
     },
     GeneralSettings {
         elevated: bool,
@@ -780,6 +785,11 @@ fn parse_remote_settings_patch(val: &Value) -> Option<TrayAsyncPatch> {
     })
 }
 
+fn parse_screen_annotator_state_patch(val: &Value) -> Option<TrayAsyncPatch> {
+    let enabled = val.get("enabled").and_then(Value::as_bool)?;
+    Some(TrayAsyncPatch::ScreenAnnotatorState { enabled })
+}
+
 fn parse_general_settings_patch(val: &Value) -> Option<TrayAsyncPatch> {
     if !val.is_object() {
         return None;
@@ -863,6 +873,12 @@ fn parse_tray_snapshot_patches(val: &Value) -> Option<Vec<TrayAsyncPatch>> {
     if let Some(pg) = obj.get("pinGroups").filter(|v| v.is_object()) {
         patches.push(TrayAsyncPatch::PinGroups(parse_pin_group_state(pg)));
     }
+    if let Some(sa) = obj
+        .get("screenAnnotator")
+        .and_then(parse_screen_annotator_state_patch)
+    {
+        patches.push(sa);
+    }
     if patches.is_empty() {
         None
     } else {
@@ -883,6 +899,7 @@ pub struct TrayMenuView {
     gesture_enabled: bool,
     gesture_paused: bool,
     remote_boost_enabled: bool,
+    screen_annotator_enabled: bool,
     elevated: bool,
     elevating: bool,
     pending_restart: bool,
@@ -1033,6 +1050,7 @@ impl TrayMenuView {
             gesture_enabled: true,
             gesture_paused: false,
             remote_boost_enabled: true,
+            screen_annotator_enabled: true,
             elevated: false,
             elevating: false,
             pending_restart: false,
@@ -1085,6 +1103,9 @@ impl TrayMenuView {
         }
         if capture_active {
             action_rows += 6;
+        }
+        if self.screen_annotator_enabled {
+            action_rows += 1;
         }
         if search_active {
             action_rows += 1;
@@ -1299,6 +1320,12 @@ impl TrayMenuView {
                     cx.notify();
                 }
             }
+            "screenAnnotator:stateChanged" => {
+                if let Some(en) = payload.get("enabled").and_then(Value::as_bool) {
+                    self.screen_annotator_enabled = en;
+                    cx.notify();
+                }
+            }
             "plugins:changed" => {
                 if payload
                     .get("restartRequired")
@@ -1421,6 +1448,9 @@ impl TrayMenuView {
                         self.shortcuts.emergency_flush = sc;
                     }
                 }
+                TrayAsyncPatch::ScreenAnnotatorState { enabled } => {
+                    self.screen_annotator_enabled = enabled;
+                }
                 TrayAsyncPatch::GeneralSettings {
                     elevated,
                     theme,
@@ -1472,6 +1502,9 @@ impl TrayMenuView {
                     }
                     if let Some(s) = map.get("Record") {
                         self.shortcuts.recording = s.clone();
+                    }
+                    if let Some(s) = map.get("Toggle Screen Annotator") {
+                        self.shortcuts.screen_annotator = s.clone();
                     }
                     if let Some(s) = map.get("Pin Paste") {
                         self.shortcuts.pin_paste = s.clone();
@@ -1596,6 +1629,13 @@ impl TrayMenuView {
         call_rpc("tray", "capture.pinGroupControl", json!({}), move |val| {
             if val.is_object() {
                 Self::push_patch(&q7, TrayAsyncPatch::PinGroups(parse_pin_group_state(&val)));
+            }
+        });
+
+        let q8 = q.clone();
+        call_rpc("tray", "screenAnnotator.getSettings", json!({}), move |val| {
+            if let Some(patch) = parse_screen_annotator_state_patch(&val) {
+                Self::push_patch(&q8, patch);
             }
         });
     }
@@ -3957,6 +3997,17 @@ impl Render for TrayMenuView {
                                     cx,
                                 ))
                             })
+                            .when(self.screen_annotator_enabled, |col| {
+                                col.child(self.render_action_row(
+                                    "screen-annotator",
+                                    "pencil",
+                                    i18n::t("tray.screenAnnotator"),
+                                    &self.shortcuts.screen_annotator,
+                                    pal,
+                                    |this, _, _, cx| this.run_tray_action("screenAnnotator", cx),
+                                    cx,
+                                ))
+                            })
                             .when(search_active, |col| {
                                 col.child(self.render_action_row(
                                     "search",
@@ -4234,12 +4285,14 @@ mod tests {
         let dft = TrayShortcuts::default();
         assert_eq!(dft.pin_undo_close, "Shift+F3");
         assert_eq!(dft.translator, "Alt+Shift+T");
+        assert_eq!(dft.screen_annotator, "Ctrl+Alt+D");
         assert!(dft.delayed_capture.is_empty());
 
         let patch = parse_hotkeys_patch(&json!([
             { "name": "Delayed Capture", "shortcut": "Ctrl+Shift+F1" },
             { "name": "Pin Undo Close", "shortcut": "Shift+F3" },
-            { "name": "Open Translator", "shortcut": "Alt+Shift+T" }
+            { "name": "Open Translator", "shortcut": "Alt+Shift+T" },
+            { "name": "Toggle Screen Annotator", "shortcut": "Ctrl+Alt+D" }
         ]))
         .expect("hotkeys patch parsed");
         match patch {
@@ -4247,10 +4300,20 @@ mod tests {
                 assert_eq!(map.get("Delayed Capture").map(String::as_str), Some("Ctrl+Shift+F1"));
                 assert_eq!(map.get("Pin Undo Close").map(String::as_str), Some("Shift+F3"));
                 assert_eq!(map.get("Open Translator").map(String::as_str), Some("Alt+Shift+T"));
+                assert_eq!(
+                    map.get("Toggle Screen Annotator").map(String::as_str),
+                    Some("Ctrl+Alt+D")
+                );
             }
             _ => panic!("expected Hotkeys patch"),
         }
-        // 核验默认托盘高度已为新增「独立翻译窗」行留足 30 DIP 空间（绝不溢出截断）
-        assert!(TRAY_DEFAULT_HEIGHT_DIP >= 654.0);
+        let sa_patch = parse_screen_annotator_state_patch(&json!({ "enabled": false }))
+            .expect("screenAnnotator patch parsed");
+        assert!(matches!(
+            sa_patch,
+            TrayAsyncPatch::ScreenAnnotatorState { enabled: false }
+        ));
+        // 核验默认托盘高度已为「独立翻译窗 + 屏幕画图」行留足空间（绝不溢出截断）
+        assert!(TRAY_DEFAULT_HEIGHT_DIP >= 684.0);
     }
 }

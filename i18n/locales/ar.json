@@ -3294,7 +3294,8 @@
     "pillQuickLook": "معاينة",
     "pillQuickLookFullDesc": "QuickLook (اضغط مفتاح المسافة في مستكشف الملفات أو سطح المكتب أو البحث لمعاينة الملفات)",
     "openTodo": "قائمة المهام",
-    "openSuperPanel": "اللوحة السريعة"
+    "openSuperPanel": "اللوحة السريعة",
+    "screenAnnotator": "الرسم على الشاشة"
   },
   "dialog": {
     "title": "محسّن مربعات حوار الملفات",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "إظهار جزء المعاينة",
     "tipHidePreviewPane": "إخفاء جزء المعاينة",
     "tipEnableMinimalMode": "تفعيل الوضع البسيط (البحث والقائمة فقط)",
-    "tipDisableMinimalMode": "إنهاء الوضع البسيط (استعادة شريط الأدوات)"
+    "tipDisableMinimalMode": "إنهاء الوضع البسيط (استعادة شريط الأدوات)",
+    "actionPinToScreen": "تثبيت على الشاشة"
   },
   "clipboardPage": {
     "overviewGroup": "سجل الحافظة الدائم",
@@ -10057,7 +10059,19 @@
     "schema_1021": "بطاقات مريحة (حتى 3 أسطر معاينة)، أو صفوف قياسية (سطران)، أو سطر واحد مضغوط (أكبر عدد من العناصر في الشاشة)",
     "schema_1022": "الالتصاق بحواف الشاشة والنوافذ المجاورة",
     "schema_1023": "الالتصاق تلقائياً بحواف مساحة عمل الشاشة وحواف النوافذ المرئية المجاورة عند السحب أو تغيير الحجم مع الضغط على Alt",
-    "schema_1024": "سلوك اللصق والعرض"
+    "schema_1024": "سلوك اللصق والعرض",
+    "search_scope_here": "البحث داخل هذا المجلد",
+    "search_scope_parent": "البحث داخل المجلد الحاضن",
+    "search_scope_pick_tip": "قصر البحث على مجلد محدد (Ctrl+Shift+F)",
+    "search_scope_active_tip": "نطاق المجلد الحالي: {{path}} · انقر للتغيير (Ctrl+Shift+F)",
+    "search_scope_applied": "تم قصر البحث على \"{{dir}}\"",
+    "search_scope_offline": "يتطلب اختيار نطاق المجلد اتصال المحرك الرئيسي",
+    "gesture_suffix_none": "بلا",
+    "gesture_suffix_title": "مُعدّل نهاية المسار (اضغط أثناء الاستمرار)",
+    "gesture_suffix_draw_first_short": "ارسم مسار اتجاه أولاً",
+    "gesture_suffix_hint": "اضغط أثناء الاستمرار بعد الرسم لتمييز نفس المسار (مثل ↑ + نقرة يسار)",
+    "gesture_suffix_draw_first_tip": "يرجى تسجيل أو اختيار مسار اتجاه أولاً",
+    "gesture_suffix_same_trigger_tip": "لا يمكن أن يتطابق مع زر التفعيل الرئيسي الحالي"
   },
   "workflows": {
     "hero_title": "اللوحة الفائقة والإجراءات السريعة",

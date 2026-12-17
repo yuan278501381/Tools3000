@@ -2789,18 +2789,20 @@ impl SettingsAppView {
                                                         )
                                                     })
                                                     .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(if enabled {
+                                                        truncated_text_with_tooltip(
+                                                            SharedString::from(format!(
+                                                                "gst-track-bdg-{orig_idx}"
+                                                            )),
+                                                            track_badge,
+                                                            crate::typography::TYPE_CAPTION,
+                                                            FontWeight::MEDIUM,
+                                                            if enabled {
                                                                 pal.text_secondary
                                                             } else {
                                                                 pal.text_muted
-                                                            })
-                                                            .child(track_badge),
+                                                            },
+                                                        )
+                                                        .flex_1(),
                                                     ),
                                             ),
                                     )

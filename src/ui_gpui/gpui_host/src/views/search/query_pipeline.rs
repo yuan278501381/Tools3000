@@ -98,93 +98,6 @@ pub(super) fn tokenize_quote_aware(query: &str) -> Vec<String> {
     tokens
 }
 
-pub fn normalize_folder_scope_path(raw: &str) -> Option<String> {
-    let mut clean = raw
-        .trim()
-        .trim_matches('"')
-        .replace('/', "\\");
-    if clean.is_empty() {
-        return None;
-    }
-    if let Some(stripped) = clean.strip_prefix("\\\\?\\") {
-        clean = stripped.to_string();
-    }
-    let bytes = clean.as_bytes();
-    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return Some(format!("{}:\\", (bytes[0] as char).to_ascii_uppercase()));
-    }
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
-        let mut norm = format!("{}{}", (bytes[0] as char).to_ascii_uppercase(), &clean[1..]);
-        while norm.len() > 3 && norm.ends_with('\\') {
-            norm.pop();
-        }
-        if !norm.contains('"') {
-            return Some(norm);
-        }
-    }
-    if clean.starts_with("\\\\") && clean.len() >= 5 {
-        while clean.len() > 2 && clean.ends_with('\\') {
-            clean.pop();
-        }
-        if !clean.contains('"') {
-            return Some(clean);
-        }
-    }
-    None
-}
-
-pub(super) fn folder_scope_display_label(scope: &str) -> String {
-    if scope.len() == 3 && scope.ends_with(":\\") {
-        return scope.to_string();
-    }
-    scope
-        .rsplit('\\')
-        .find(|s| !s.is_empty())
-        .unwrap_or(scope)
-        .to_string()
-}
-
-pub(super) fn apply_folder_scope_to_query(base_query: &str, scope_path: &str) -> String {
-    let scope_prefix = if scope_path.ends_with('\\') {
-        scope_path.to_string()
-    } else {
-        format!("{scope_path}\\")
-    };
-    let scope_token = format!("\"{scope_prefix}\"");
-    let trimmed = base_query.trim();
-    if trimmed.is_empty() {
-        return scope_token;
-    }
-    // 按引号外顶层 `|` 拆分支，防止 OR 右支逃逸目录作用域
-    let mut branches = Vec::new();
-    let mut in_quotes = false;
-    let mut start = 0usize;
-    for (idx, ch) in trimmed.char_indices() {
-        if ch == '"' {
-            in_quotes = !in_quotes;
-        } else if ch == '|' && !in_quotes {
-            let part = trimmed[start..idx].trim();
-            if !part.is_empty() {
-                branches.push(part);
-            }
-            start = idx + 1;
-        }
-    }
-    let tail = trimmed[start..].trim();
-    if !tail.is_empty() {
-        branches.push(tail);
-    }
-    if branches.len() <= 1 {
-        format!("{scope_token} {trimmed}")
-    } else {
-        branches
-            .into_iter()
-            .map(|b| format!("{scope_token} {b}"))
-            .collect::<Vec<_>>()
-            .join(" | ")
-    }
-}
-
 pub(super) fn query_has_content_syntax(query: &str) -> bool {
     for tok in tokenize_quote_aware(query) {
         let norm = normalize_fullwidth_colon(&tok);
@@ -1130,6 +1043,7 @@ impl SearchAppView {
                         if view.searching
                             || view.service_initializing
                             || view.progressive_scan.is_some()
+                            || view.folder_picker_open
                             || !view.icon_in_flight.is_empty()
                             || !view.viewport.pages_in_flight.is_empty()
                         {
@@ -1692,6 +1606,12 @@ impl SearchAppView {
                     if self.pinned_editor_modal.is_some() {
                         // 用剪贴/队列或专用字段同步；这里直接走 async_queue 专有状态在 render(window) 消费
                         self.action_notice = Some(format!("__PIN_FOLDER_PICKED__:{picked}"));
+                    }
+                }
+                AsyncUiUpdate::ScopeBrowseFolderPicked(dir) => {
+                    self.folder_picker_open = false;
+                    if let Some(norm) = normalize_folder_scope_path(&dir) {
+                        self.pending_scope_from_picker = Some(norm);
                     }
                 }
                 AsyncUiUpdate::ExcludeBrowseFolderPicked(dir) => {

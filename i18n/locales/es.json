@@ -3294,7 +3294,8 @@
     "pillQuickLook": "Vista",
     "pillQuickLookFullDesc": "Vista Previa Rápida (Pulsa Espacio en el Explorador o Búsqueda para previsualizar archivos)",
     "openTodo": "Lista de tareas",
-    "openSuperPanel": "Superpanel"
+    "openSuperPanel": "Superpanel",
+    "screenAnnotator": "Dibujar en pantalla"
   },
   "dialog": {
     "title": "Asistente de diálogos de archivo",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "Mostrar panel de vista previa",
     "tipHidePreviewPane": "Ocultar panel de vista previa",
     "tipEnableMinimalMode": "Activar modo minimalista (solo búsqueda y lista)",
-    "tipDisableMinimalMode": "Salir del modo minimalista (restaurar barra)"
+    "tipDisableMinimalMode": "Salir del modo minimalista (restaurar barra)",
+    "actionPinToScreen": "Fijar en pantalla"
   },
   "clipboardPage": {
     "overviewGroup": "Historial Persistente del Portapapeles",
@@ -10057,7 +10059,19 @@
     "schema_1021": "Tarjetas cómodas (hasta 3 líneas de vista previa), filas estándar (2 líneas) o línea única compacta (más elementos por pantalla)",
     "schema_1022": "Ajustar a los bordes de la pantalla y ventanas adyacentes",
     "schema_1023": "Ajusta automáticamente a los bordes del área de trabajo del monitor y de otras ventanas visibles al arrastrar o redimensionar con Alt",
-    "schema_1024": "Comportamiento de pegado y visualización"
+    "schema_1024": "Comportamiento de pegado y visualización",
+    "search_scope_here": "Buscar dentro de esta carpeta",
+    "search_scope_parent": "Buscar en la carpeta contenedora",
+    "search_scope_pick_tip": "Limitar la búsqueda a una carpeta específica (Ctrl+Shift+F)",
+    "search_scope_active_tip": "Carpeta activa: {{path}} · Haz clic para cambiar (Ctrl+Shift+F)",
+    "search_scope_applied": "Búsqueda limitada a \"{{dir}}\"",
+    "search_scope_offline": "Seleccionar una carpeta requiere conexión con el motor principal",
+    "gesture_suffix_none": "Ninguno",
+    "gesture_suffix_title": "Modificador al final del trazo (pulsar sin soltar)",
+    "gesture_suffix_draw_first_short": "Dibuja primero un trazo",
+    "gesture_suffix_hint": "Pulsa sin soltar tras el trazo para diferenciar gestos iguales (p. ej. ↑ + Clic izquierdo)",
+    "gesture_suffix_draw_first_tip": "Graba o selecciona primero un trazo de dirección",
+    "gesture_suffix_same_trigger_tip": "No puede coincidir con el botón de disparo activo"
   },
   "workflows": {
     "hero_title": "Super Panel y acciones rápidas",

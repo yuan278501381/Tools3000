@@ -3294,7 +3294,8 @@
     "pillQuickLook": "Önizle",
     "pillQuickLookFullDesc": "QuickLook (Dosyaları önizlemek için Dosya Gezgini, Masaüstü veya Arama'da Space tuşuna basın)",
     "openTodo": "Yapılacaklar",
-    "openSuperPanel": "Süper Panel"
+    "openSuperPanel": "Süper Panel",
+    "screenAnnotator": "Ekran Çizimi"
   },
   "dialog": {
     "title": "Dosya İletişim Kutusu Geliştiricisi",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "Önizleme bölmesini göster",
     "tipHidePreviewPane": "Önizleme bölmesini gizle",
     "tipEnableMinimalMode": "Minimal modu aç (yalnızca arama ve liste)",
-    "tipDisableMinimalMode": "Minimal moddan çık (araç çubuğunu geri yükle)"
+    "tipDisableMinimalMode": "Minimal moddan çık (araç çubuğunu geri yükle)",
+    "actionPinToScreen": "Ekrana Sabitle"
   },
   "clipboardPage": {
     "overviewGroup": "Kalıcı Pano Geçmişi",
@@ -10057,7 +10059,19 @@
     "schema_1021": "Rahat kartlar (en fazla 3 önizleme satırı), standart satırlar (2 satır) veya sıkı tek satır (ekranda en fazla öğe)",
     "schema_1022": "Ekran ve Komşu Pencere Kenarlarına Yapıştır",
     "schema_1023": "Alt tuşuyla taşırken veya sağ tuşla yeniden boyutlandırırken çalışma alanı kenarlarına ve diğer görünür pencerelerin kenarlarına otomatik yapışır",
-    "schema_1024": "Yapıştırma ve Görünüm Davranışı"
+    "schema_1024": "Yapıştırma ve Görünüm Davranışı",
+    "search_scope_here": "Bu klasörde ara",
+    "search_scope_parent": "Bulunduğu klasörde ara",
+    "search_scope_pick_tip": "Aramayı belirli bir klasörle sınırla (Ctrl+Shift+F)",
+    "search_scope_active_tip": "Etkin klasör kapsamı: {{path}} · Değiştirmek için tıklayın (Ctrl+Shift+F)",
+    "search_scope_applied": "Arama \"{{dir}}\" klasörüyle sınırlandırıldı",
+    "search_scope_offline": "Klasör seçimi için ana motorun bağlı olması gerekir",
+    "gesture_suffix_none": "Yok",
+    "gesture_suffix_title": "Hareket Sonu Değiştirici (Bırakmadan Bas)",
+    "gesture_suffix_draw_first_short": "Önce yön çizgisi çizin",
+    "gesture_suffix_hint": "Çizdikten sonra bırakmadan basarak aynı hareketi ayırın (örn. ↑ + Sol Tık)",
+    "gesture_suffix_draw_first_tip": "Lütfen önce bir yön hareketi kaydedin veya seçin",
+    "gesture_suffix_same_trigger_tip": "Etkin tetikleme düğmesiyle aynı olamaz"
   },
   "workflows": {
     "hero_title": "Süper Panel ve Hızlı Eylemler",

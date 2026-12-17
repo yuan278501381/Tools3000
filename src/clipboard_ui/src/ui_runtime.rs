@@ -14,8 +14,8 @@ mod generated {
 }
 
 use crate::domain::{
-    count_split_lines, format_bytes_compact, format_relative_time, parse_color_formats,
-    parse_file_entries,
+    count_split_lines, format_bytes_compact, format_relative_time, is_screen_pinnable_kind,
+    parse_color_formats, parse_file_entries,
 };
 use crate::font_loader;
 use crate::i18n::LocaleBundle;
@@ -945,6 +945,7 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
     tr.set_action_save_edit(SharedString::from(locale.tr("actionSaveEdit")));
     tr.set_action_cancel_edit(SharedString::from(locale.tr("actionCancelEdit")));
     tr.set_action_pin_image(SharedString::from(locale.tr("actionPinImage")));
+    tr.set_action_pin_to_screen(SharedString::from(locale.tr("actionPinToScreen")));
     tr.set_action_ocr_image(SharedString::from(locale.tr("actionOcrImage")));
     tr.set_action_translate_image(SharedString::from(locale.tr("actionTranslateImage")));
     tr.set_action_pin(SharedString::from(locale.tr("actionPin")));
@@ -2411,16 +2412,41 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
             if row_idx < 0 {
                 return;
             }
+            let idx = row_idx as usize;
             let info = with_state(|st| {
                 st.ctx_menu_row = row_idx;
-                let inner = st.list_model.inner.borrow();
-                inner.items.get(row_idx as usize).map(|i| (i.has_rich_text, i.pinned))
+                let (meta, sync_selection) = {
+                    let mut inner = st.list_model.inner.borrow_mut();
+                    let Some(item) = inner.items.get(idx) else {
+                        return None;
+                    };
+                    let item_id = item.id;
+                    let meta = (item.has_rich_text, item.pinned, is_screen_pinnable_kind(&item.kind));
+                    let mut changed_rows: Option<Vec<usize>> = None;
+                    if !st.multi_select_mode && inner.selection.selected_ids.is_empty() && inner.selection.active_index != idx {
+                        let prev = inner.selection.active_index;
+                        inner.selection.active_index = idx;
+                        inner.selection.anchor_id = Some(item_id);
+                        changed_rows = Some(vec![prev, idx]);
+                    }
+                    (meta, changed_rows)
+                };
+                if let Some(rows) = sync_selection {
+                    st.list_model.notify_rows_changed(&rows);
+                    Some((meta, true))
+                } else {
+                    Some((meta, false))
+                }
             })
             .flatten();
-            if let (Some((has_rich, pinned)), Some(w)) = (info, clone_window()) {
+            if let (Some(((has_rich, pinned, can_pin_screen), sel_changed)), Some(w)) = (info, clone_window()) {
+                if sel_changed {
+                    sync_detail_pane_to_window(&w);
+                }
                 w.set_ctx_menu_row(row_idx);
                 w.set_ctx_menu_has_rich(has_rich);
                 w.set_ctx_menu_pinned(pinned);
+                w.set_ctx_menu_can_pin_screen(can_pin_screen);
                 w.set_ctx_menu_x(gx);
                 w.set_ctx_menu_y(gy);
                 w.set_ctx_menu_open(true);
@@ -2428,50 +2454,31 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         });
     });
 
+    fn item_id_for_row(idx: usize, pinnable_only: bool) -> Option<u64> {
+        with_state(|st| {
+            st.list_model.inner.borrow().items.get(idx)
+                .filter(|i| !pinnable_only || is_screen_pinnable_kind(&i.kind))
+                .map(|i| i.id)
+        }).flatten()
+    }
+
     win.on_card_inline_action(|row_idx, act| {
-        if row_idx < 0 {
-            return;
-        }
+        if row_idx < 0 { return; }
         let idx = row_idx as usize;
         match act.as_str() {
-            "copy" => {
-                copy_item_only_keep_open(idx);
-            }
-            "pinImage" => {
-                if let Some(id) = with_state(|st| {
-                    st.list_model
-                        .inner
-                        .borrow()
-                        .items
-                        .get(idx)
-                        .filter(|i| i.kind == "image")
-                        .map(|i| i.id)
-                })
-                .flatten()
-                {
-                    emit_host_action(json!({
-                        "action": "pinImage",
-                        "id": id,
-                        "autoOcr": false,
-                        "autoTranslate": false
-                    }));
+            "copy" => copy_item_only_keep_open(idx),
+            "pinItem" | "pinImage" => {
+                if let Some(id) = item_id_for_row(idx, true) {
+                    emit_host_action(json!({ "action": "pinItem", "id": id, "autoOcr": false, "autoTranslate": false }));
                 }
             }
             "pin" => {
-                if let Some(id) = with_state(|st| {
-                    st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
-                })
-                .flatten()
-                {
+                if let Some(id) = item_id_for_row(idx, false) {
                     emit_host_action(json!({"action": "togglePin", "id": id}));
                 }
             }
             "delete" => {
-                if let Some(id) = with_state(|st| {
-                    st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
-                })
-                .flatten()
-                {
+                if let Some(id) = item_id_for_row(idx, false) {
                     emit_host_action(json!({"action": "deleteItem", "id": id}));
                 }
             }
@@ -2482,43 +2489,29 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     win.on_ctx_action(|act| {
         run_ui_callback_guarded(|| {
             let row = clone_window().map(|w| w.get_ctx_menu_row()).unwrap_or(-1);
-            if row < 0 {
-                return;
-            }
+            if row < 0 { return; }
             let idx = row as usize;
             match act.as_str() {
                 "paste" => activate_item_index(idx, None, Some(true)),
                 "pastePlain" => activate_item_index(idx, Some(true), Some(true)),
                 "copy" => activate_item_index(idx, None, Some(false)),
+                "pinScreen" => {
+                    if let Some(id) = item_id_for_row(idx, true) {
+                        emit_host_action(json!({ "action": "pinItem", "id": id, "autoOcr": false, "autoTranslate": false }));
+                    }
+                }
                 "queue" => {
-                    if let Some(id) = with_state(|st| {
-                        st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
-                    })
-                    .flatten()
-                    {
-                        emit_host_action(json!({
-                            "action": "queueEnqueueIds",
-                            "ids": [id],
-                            "append": true,
-                            "hideAfter": false
-                        }));
+                    if let Some(id) = item_id_for_row(idx, false) {
+                        emit_host_action(json!({ "action": "queueEnqueueIds", "ids": [id], "append": true, "hideAfter": false }));
                     }
                 }
                 "pin" => {
-                    if let Some(id) = with_state(|st| {
-                        st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
-                    })
-                    .flatten()
-                    {
+                    if let Some(id) = item_id_for_row(idx, false) {
                         emit_host_action(json!({"action": "togglePin", "id": id}));
                     }
                 }
                 "delete" => {
-                    if let Some(id) = with_state(|st| {
-                        st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
-                    })
-                    .flatten()
-                    {
+                    if let Some(id) = item_id_for_row(idx, false) {
                         emit_host_action(json!({"action": "deleteItem", "id": id}));
                     }
                 }
@@ -2632,12 +2625,16 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     win.on_detail_pin_image(|auto_ocr, auto_translate| {
         if let Some(id) = with_state(|st| {
             let inner = st.list_model.inner.borrow();
-            inner.items.get(inner.selection.active_index).map(|i| i.id)
+            inner
+                .items
+                .get(inner.selection.active_index)
+                .filter(|i| is_screen_pinnable_kind(&i.kind))
+                .map(|i| i.id)
         })
         .flatten()
         {
             emit_host_action(json!({
-                "action": "pinImage",
+                "action": "pinItem",
                 "id": id,
                 "autoOcr": auto_ocr,
                 "autoTranslate": auto_translate

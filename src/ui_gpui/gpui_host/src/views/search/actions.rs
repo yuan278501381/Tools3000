@@ -1267,6 +1267,58 @@ impl SearchAppView {
         }
     }
 
+    pub(super) fn resolve_hit_scope_folder(hit: &SearchHit) -> Option<String> {
+        if hit.result_type != "file" && hit.result_type != "app" {
+            return None;
+        }
+        let raw = if hit.is_dir {
+            hit.path.as_str()
+        } else {
+            hit.parent_dir.as_str()
+        };
+        normalize_folder_scope_path(raw)
+    }
+
+    /// 将当前命中项（文件夹本身或文件所在父目录）设为目录作用域并清空关键词立即可搜
+    pub(super) fn scope_to_hit_folder(
+        &mut self,
+        hit: &SearchHit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(target_dir) = Self::resolve_hit_scope_folder(hit) else {
+            return false;
+        };
+        let dir_lbl = folder_scope_display_label(&target_dir);
+        self.active_web_engine_id = None;
+        self.folder_scope = Some(target_dir);
+        if self.category == "app" || self.category == "bookmark" || self.category == "system" {
+            self.category = "all";
+        }
+        self.query.clear();
+        self.selected_idx = None;
+        self.syntax_completion_idx = 0;
+        self.syntax_completion_dismissed_query.clear();
+        self.history_dropdown_open = false;
+        self.pinned_popover_open = false;
+        self.web_quick_picker_open = false;
+        self.context_menu = None;
+        self.column_menu = None;
+        self.cat_context_menu = None;
+        self.query_input.update(cx, |st, cx| {
+            st.set_value(String::new(), window, cx);
+            st.focus(window, cx);
+        });
+        self.sync_input_placeholder(window, cx);
+        self.trigger_search(cx);
+        self.action_notice = Some(i18n::tr_zh_fmt_str(
+            "已限定在「{{dir}}」内搜索",
+            &[("dir", dir_lbl.as_str())],
+        ));
+        cx.notify();
+        true
+    }
+
     pub(super) fn exclude_hit_folder(&mut self, hit: &SearchHit, cx: &mut Context<Self>) {
         let raw_dir = if hit.is_dir {
             hit.path.as_str()
@@ -1571,7 +1623,7 @@ impl SearchAppView {
         let raw_x: f32 = ev.position.x.into();
         let raw_y: f32 = ev.position.y.into();
         let menu_w = 268.0f32;
-        let menu_h = 420.0f32;
+        let menu_h = 452.0f32;
         let clamped_x = raw_x.min((vp_w - menu_w - 10.0).max(10.0)).max(10.0);
         let clamped_y = raw_y.min((vp_h - menu_h - 10.0).max(40.0)).max(40.0);
         self.history_dropdown_open = false;
@@ -1835,7 +1887,7 @@ impl SearchAppView {
             }
         }
 
-        // 3b. Ctrl+Shift+D / N / S 快速按修改日期 / 名称 / 大小排序
+        // 3b. Ctrl+Shift+D / N / S 快速按修改日期 / 名称 / 大小排序；Ctrl+Shift+F 限定文件夹搜索
         if ctrl && shift && !alt && !platform {
             if key.eq_ignore_ascii_case("d") {
                 self.cycle_column_sort("modified", cx);
@@ -1847,6 +1899,17 @@ impl SearchAppView {
             }
             if key.eq_ignore_ascii_case("s") {
                 self.cycle_column_sort("size", cx);
+                return true;
+            }
+            if key.eq_ignore_ascii_case("f") {
+                if let Some(sel_idx) = self.selected_idx {
+                    if let Some(hit) = self.hit_cloned(sel_idx) {
+                        if self.scope_to_hit_folder(&hit, window, cx) {
+                            return true;
+                        }
+                    }
+                }
+                self.browse_folder_for_scope(cx);
                 return true;
             }
         }

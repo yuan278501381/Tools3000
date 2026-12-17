@@ -2474,6 +2474,7 @@ nlohmann::json ProcessSearchQuery(
                         sessionModeStr = "direct_chunked";
                     } else {
                         // 模式 B（有词检索或全盘显式列排序：4 字节紧凑编码 + 多核并行原地排序）
+                        const SearchExpression vpExpr = isEmptyBrowse ? SearchExpression{} : SearchExpression::parse(vpQuery, vpParseOpts);
                         std::vector<ViewportSlotHit> allHits;
                         std::vector<std::pair<size_t, size_t>> volumeSpans;
                         volumeSpans.reserve(activeVolumes.size());
@@ -2488,7 +2489,8 @@ nlohmann::json ProcessSearchQuery(
                                 vpExcludeOpts,
                                 vpCancelled,
                                 vpParseOpts,
-                                allHits);
+                                allHits,
+                                &vpExpr);
                             volumeSpans.emplace_back(before, allHits.size());
                         }
                         if (vpCancelled()) {
@@ -2938,13 +2940,18 @@ nlohmann::json ProcessSearchQuery(
             }
         }
 
+        std::optional<SearchExpression> fallbackExpr;
+        const SearchExpression& activeExpr = (queryStr == wQuery)
+            ? expr
+            : fallbackExpr.emplace(SearchExpression::parse(queryStr, parseOpts));
+
         std::vector<std::vector<SearchResult>> perVolumeResults(activeParsers.size());
         // 每个卷的 `MftParser::Search` 内部已在叶级满血调用 `QueryThreadPool::parallelFor` 并行扫描全部分片，
-        // 外层按卷顺序驱动可最大化 L3 缓存局部性，同时彻底消除外层/内层嵌套入池引发的锁层次反转风险。
+        // 外层按卷顺序驱动并复用已预解析的 `activeExpr`，彻底消除多卷 (V+1) 倍重复解析与磁盘探测。
         for (size_t i = 0; i < activeParsers.size(); ++i) {
             if (isCancelled()) break;
             perVolumeResults[i] = activeParsers[i]->Search(
-                queryStr, static_cast<int>(perVolumeCap), excludeOpts, isCancelled, parseOpts);
+                queryStr, activeExpr, static_cast<int>(perVolumeCap), excludeOpts, isCancelled, parseOpts);
         }
 
         std::vector<SearchResult> results;
@@ -2964,11 +2971,8 @@ nlohmann::json ProcessSearchQuery(
         }
 
         if (!isCancelled() && !isExplicitContent && isDriveEnabled(systemDriveLetter)) {
-            const SearchExpression localExpr = (queryStr == wQuery)
-                ? expr
-                : SearchExpression::parse(queryStr, parseOpts);
             auto uwpMatches = tools3000::service::launcher::AppsFolderCatalog::instance().queryMatchingApps(
-                localExpr,
+                activeExpr,
                 excludeOpts,
                 existingLauncherStems,
                 hClientToken,

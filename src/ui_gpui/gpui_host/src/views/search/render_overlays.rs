@@ -1327,6 +1327,8 @@ impl SearchAppView {
 
         let h1 = hit.clone();
         let h2 = hit.clone();
+        let h_scope = hit.clone();
+        let can_scope_folder = is_disk && Self::resolve_hit_scope_folder(&hit).is_some();
         let h3 = hit.clone();
         let h4 = hit.clone();
         let h5 = hit.clone();
@@ -1408,6 +1410,21 @@ impl SearchAppView {
                                 this.context_menu = None;
                                 this.open_hit(h2.clone(), true, window, cx);
                             })),
+                        )
+                    })
+                    // 2b. 在此文件夹 / 所在文件夹内搜索 (Ctrl+Shift+F)
+                    .when(can_scope_folder, |col| {
+                        let scope_lbl = if hit.is_dir {
+                            i18n::tr_zh("在此文件夹内搜索")
+                        } else {
+                            i18n::tr_zh("在所在文件夹内搜索")
+                        };
+                        col.child(
+                            menu_row("ctx-scope-folder", "search", scope_lbl, "Ctrl+Shift+F")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.context_menu = None;
+                                    this.scope_to_hit_folder(&h_scope, window, cx);
+                                })),
                         )
                     })
                     // 3. QuickLook 快速预览（动态展示用户真实 previewShortcut，无硬编码）

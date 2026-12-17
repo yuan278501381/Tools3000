@@ -3294,7 +3294,8 @@
     "pillQuickLook": "Preview",
     "pillQuickLookFullDesc": "QuickLook (Press Spacebar in Explorer, Desktop, or Search to preview files)",
     "openTodo": "To Do List",
-    "openSuperPanel": "Super Panel"
+    "openSuperPanel": "Super Panel",
+    "screenAnnotator": "Screen Annotator"
   },
   "dialog": {
     "title": "File Dialog Enhancer",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "Show preview pane",
     "tipHidePreviewPane": "Hide preview pane",
     "tipEnableMinimalMode": "Enable minimal mode (search & list only)",
-    "tipDisableMinimalMode": "Exit minimal mode (restore full toolbar)"
+    "tipDisableMinimalMode": "Exit minimal mode (restore full toolbar)",
+    "actionPinToScreen": "Pin to Screen"
   },
   "clipboardPage": {
     "overviewGroup": "Persistent Clipboard History",
@@ -10057,7 +10059,19 @@
     "schema_1021": "Comfortable cards (up to 3 preview lines), standard rows (2 lines), or compact single-line (most items per screen)",
     "schema_1022": "Snap to Screen & Window Edges",
     "schema_1023": "Automatically snap to monitor work-area edges and adjacent visible window edges when Alt-dragging or resizing",
-    "schema_1024": "Paste & Display Behavior"
+    "schema_1024": "Paste & Display Behavior",
+    "search_scope_here": "Search inside this folder",
+    "search_scope_parent": "Search inside containing folder",
+    "search_scope_pick_tip": "Limit search to a specific folder (Ctrl+Shift+F)",
+    "search_scope_active_tip": "Active folder scope: {{path}} · Click to change folder (Ctrl+Shift+F)",
+    "search_scope_applied": "Scoped search to \"{{dir}}\"",
+    "search_scope_offline": "Picking a folder scope requires the main engine to be connected",
+    "gesture_suffix_none": "None",
+    "gesture_suffix_title": "Stroke-End Modifier (Press While Holding)",
+    "gesture_suffix_draw_first_short": "Draw a stroke first",
+    "gesture_suffix_hint": "Press while holding after drawing to branch the same stroke (e.g. ↑ + Left Click)",
+    "gesture_suffix_draw_first_tip": "Please record or select a direction stroke first",
+    "gesture_suffix_same_trigger_tip": "Cannot match the active trigger button"
   },
   "workflows": {
     "hero_title": "Super Panel & Quick Actions",

@@ -81,6 +81,9 @@ public:
     static cv::Mat renderColorSwatch(const cv::Scalar& bgr, const std::wstring& label, float dpiScaleOverride = 1.0f);
     static cv::Mat renderTextToImage(const std::wstring& text);
 
+    /// 直接从纯文本或色值字符串创建高清悬浮贴图（零剪贴板污染，自动识别色卡与可划选文字卡片）
+    static std::shared_ptr<PinWindow> createFromText(const std::wstring& text);
+
     /// 根据图像大小与来源上下文，智能计算世界级最佳贴图生成坐标
     /// 若剪贴板图像与最近一次截图匹配，则精确贴在原截图坐标；
     /// 若为外部内容或无法匹配，则以光标为中心智能吸附居中，并严格限制在显示器工作区内部（杜绝超出屏幕边缘）

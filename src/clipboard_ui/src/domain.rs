@@ -241,6 +241,37 @@ pub fn resolve_thumbnail_filename(image_file: &str, width: u32, height: u32) -> 
     }
 }
 
+/// 判定剪贴板条目类型是否支持直接悬浮「贴图到桌面」（图片 / 文本 / 色值）
+pub fn is_screen_pinnable_kind(kind: &str) -> bool {
+    matches!(kind, "image" | "text" | "color")
+}
+
+/// 与 `ClipListPane.row-at-window-point` 完全同构的虚拟列表坐标命中算法（供单测与防回退验证）
+pub fn hit_test_list_row(
+    lx: f32,
+    ly: f32,
+    visible_w: f32,
+    visible_h: f32,
+    viewport_y: f32,
+    density: &str,
+    item_count: usize,
+) -> Option<usize> {
+    if item_count == 0 || lx < 0.0 || lx > visible_w || ly < 0.0 || ly > visible_h {
+        return None;
+    }
+    let row_h = match density {
+        "compact" => 34.0,
+        "standard" => 68.0,
+        _ => 116.0,
+    };
+    let idx = ((ly - viewport_y) / row_h).floor() as isize;
+    if idx >= 0 && (idx as usize) < item_count {
+        Some(idx as usize)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +318,30 @@ mod tests {
             Some("abc123_thumb.jpg")
         );
         assert_eq!(resolve_thumbnail_filename("small.png", 200, 120), None);
+    }
+
+    #[test]
+    fn screen_pinnable_kinds_cover_text_color_and_image() {
+        assert!(is_screen_pinnable_kind("image"));
+        assert!(is_screen_pinnable_kind("text"));
+        assert!(is_screen_pinnable_kind("color"));
+        assert!(!is_screen_pinnable_kind("files"));
+        assert!(!is_screen_pinnable_kind(""));
+    }
+
+    #[test]
+    fn hit_test_list_row_handles_all_densities_scroll_and_bounds() {
+        // 舒适卡片 (116px) 未滚动
+        assert_eq!(hit_test_list_row(80.0, 10.0, 320.0, 500.0, 0.0, "comfortable", 10), Some(0));
+        assert_eq!(hit_test_list_row(80.0, 120.0, 320.0, 500.0, 0.0, "comfortable", 10), Some(1));
+        // 向下滚动 116px (viewport_y = -116.0) 后顶部即第 1 条
+        assert_eq!(hit_test_list_row(80.0, 10.0, 320.0, 500.0, -116.0, "comfortable", 10), Some(1));
+        // 标准 (68px) 与 紧凑 (34px)
+        assert_eq!(hit_test_list_row(20.0, 70.0, 320.0, 500.0, 0.0, "standard", 10), Some(1));
+        assert_eq!(hit_test_list_row(20.0, 105.0, 320.0, 500.0, 0.0, "compact", 10), Some(3));
+        // 越界（滚动条右侧、列表上方、超出总条数）均返回 None
+        assert_eq!(hit_test_list_row(330.0, 10.0, 320.0, 500.0, 0.0, "comfortable", 10), None);
+        assert_eq!(hit_test_list_row(20.0, -4.0, 320.0, 500.0, 0.0, "comfortable", 10), None);
+        assert_eq!(hit_test_list_row(20.0, 300.0, 320.0, 500.0, 0.0, "comfortable", 2), None);
     }
 }

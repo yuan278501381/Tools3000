@@ -1,6 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // test_dialog.inc — DIALOG 模块化单元测试集
 // ─────────────────────────────────────────────────────────────────────────────
+#include "core/utils/DirectoryOpusHelper.h"
 
 TEST(PathMemoryManagerTest, AppMemoryAndHistory) {
     auto& mgr = tools3000::dialog::PathMemoryManager::instance();
@@ -1351,6 +1352,69 @@ TEST(PathMemoryManagerTest, AutoSwitchAndDirectTypeSettingsPersist) {
     }
     std::filesystem::remove(tmpCfg, ec);
     std::filesystem::remove(tmpCfg.wstring() + L".bak", ec);
+}
+
+TEST(DirectoryOpusHelperTest, RecognizesDopus12And13PathControlClassesCaseInsensitive) {
+    using namespace tools3000::core;
+    EXPECT_TRUE(isDirectoryOpusPathControlClass(L"dopus.pathfield"));
+    EXPECT_TRUE(isDirectoryOpusPathControlClass(L"DOPUS.PathField"));
+    EXPECT_TRUE(isDirectoryOpusPathControlClass(L"dopus.lister.pathfield"));
+    EXPECT_TRUE(isDirectoryOpusPathControlClass(L"dopus.breadcrumb"));
+    EXPECT_TRUE(isDirectoryOpusPathControlClass(L"dopus.lister.breadcrumb"));
+    EXPECT_FALSE(isDirectoryOpusPathControlClass(L"dopus.lister"));
+    EXPECT_FALSE(isDirectoryOpusPathControlClass(L"Edit"));
+    EXPECT_FALSE(isDirectoryOpusPathControlClass(L""));
+}
+
+TEST(DirectoryOpusHelperTest, ParsesDopus13DualListerMultiTabXmlWithEntitiesBomAndVirtualFilter) {
+    using namespace tools3000::core;
+
+    const std::string utf8BomXml =
+        "\xEF\xBB\xBF"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<dopusinfo>\n"
+        "  <paths>\n"
+        "    <path lister=\"0x00010020\" active_lister=\"0\" active_tab=\"1\" type=\"source\">coll://Find Results</path>\n"
+        "    <path lister=\"0x00010020\" active_lister=\"0\" active_tab=\"0\" type=\"source\">C:\\Other\\BackgroundTab</path>\n"
+        "    <path lister=\"0x00020040\" active_lister=\"1\" active_tab=\"1\" type=\"dest\">D:\\Dest\\Pane</path>\n"
+        "    <path lister=\"0x00020040\" active_lister=\"1\" active_tab=\"0\" type=\"source\">D:\\Work\\Tab2\\</path>\n"
+        "    <path lister=\"0x00020040\" active_lister=\"1\" active_tab=\"1\" type=\"source\">D:\\Projects &amp; Docs\\Tools3000</path>\n"
+        "    <path lister=\"0x00020040\" active_lister=\"1\" active_tab=\"0\" type=\"dest\">ftp://example.com/pub</path>\n"
+        "    <path lister=\"0x00020040\" active_lister=\"1\" active_tab=\"0\" type=\"dest\">\\\\fileserver\\share\\R&amp;D</path>\n"
+        "  </paths>\n"
+        "</dopusinfo>\n";
+
+    // 1. 精准命中目标 Lister 0x00020040 的 Source 活动标签页，并附带全部去重真实路径（过滤 coll:// 与 ftp://）
+    HWND targetLister = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00020040));
+    const auto snap = parseDirectoryOpusPathsXml(utf8BomXml, targetLister);
+    ASSERT_TRUE(snap.valid);
+    EXPECT_EQ(snap.activeFolderW, L"D:\\Projects & Docs\\Tools3000");
+    ASSERT_EQ(snap.allOpenFoldersW.size(), 5u);
+    EXPECT_EQ(snap.allOpenFoldersW[0], L"D:\\Projects & Docs\\Tools3000");
+    EXPECT_EQ(snap.allOpenFoldersW[1], L"D:\\Dest\\Pane");
+    EXPECT_EQ(snap.allOpenFoldersW[2], L"D:\\Work\\Tab2");
+    EXPECT_EQ(snap.allOpenFoldersW[3], L"\\\\fileserver\\share\\R&D");
+    EXPECT_EQ(snap.allOpenFoldersW[4], L"C:\\Other\\BackgroundTab");
+
+    // 2. 指定另一 Lister 0x00010020（其 active_tab 为虚拟 coll:// 时自动顺延该 Lister 真实标签）
+    HWND secondLister = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x00010020));
+    const auto snap2 = parseDirectoryOpusPathsXml(utf8BomXml, secondLister);
+    ASSERT_TRUE(snap2.valid);
+    EXPECT_EQ(snap2.activeFolderW, L"C:\\Other\\BackgroundTab");
+
+    // 3. UTF-16LE BOM 与异常/空 XML 安全处理
+    const std::wstring utf16Body =
+        L"<dopusinfo><paths><path lister=\"0x1\" active_lister=\"1\" active_tab=\"1\" side=\"1\">c:/Users/Demo/</path></paths></dopusinfo>";
+    std::string utf16Bytes;
+    utf16Bytes.push_back(static_cast<char>(0xFF));
+    utf16Bytes.push_back(static_cast<char>(0xFE));
+    utf16Bytes.append(reinterpret_cast<const char*>(utf16Body.data()), utf16Body.size() * sizeof(wchar_t));
+    const auto snap16 = parseDirectoryOpusPathsXml(utf16Bytes, nullptr);
+    ASSERT_TRUE(snap16.valid);
+    EXPECT_EQ(snap16.activeFolderW, L"C:\\Users\\Demo");
+
+    EXPECT_FALSE(parseDirectoryOpusPathsXml("", nullptr).valid);
+    EXPECT_FALSE(parseDirectoryOpusPathsXml("<broken><path", nullptr).valid);
 }
 
 // -----------------------------------------------------------------------------

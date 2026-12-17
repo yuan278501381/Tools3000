@@ -3294,7 +3294,8 @@
     "pillQuickLook": "미리보기",
     "pillQuickLookFullDesc": "스페이스바 빠른 미리보기 (탐색기·바탕화면·검색 결과에서 파일 즉시 확인)",
     "openTodo": "할 일 목록",
-    "openSuperPanel": "슈퍼 패널"
+    "openSuperPanel": "슈퍼 패널",
+    "screenAnnotator": "화면 그리기"
   },
   "dialog": {
     "title": "파일 대화상자 도우미",
@@ -4281,7 +4282,8 @@
     "tipShowPreviewPane": "미리보기 창 표시",
     "tipHidePreviewPane": "미리보기 창 숨기기",
     "tipEnableMinimalMode": "간편 모드 켜기 (검색과 목록만 표시)",
-    "tipDisableMinimalMode": "간편 모드 끄기 (전체 도구 모음 복원)"
+    "tipDisableMinimalMode": "간편 모드 끄기 (전체 도구 모음 복원)",
+    "actionPinToScreen": "화면에 고정"
   },
   "clipboardPage": {
     "overviewGroup": "영구 클립보드 기록",
@@ -10057,7 +10059,19 @@
     "schema_1021": "여유로운 카드(최대 3줄 미리보기), 표준 2줄(2줄 미리보기) 또는 조밀한 한 줄(한 화면에 최다 항목 표시)",
     "schema_1022": "Alt 이동/크기 조절 시 화면 및 인접 창 가장자리에 스냅",
     "schema_1023": "Alt를 누른 채 이동하거나 우클릭으로 크기를 조절할 때 작업 영역 네 변과 다른 보이는 창의 가장자리에 자동으로 맞춰집니다",
-    "schema_1024": "붙여넣기 및 표시 동작"
+    "schema_1024": "붙여넣기 및 표시 동작",
+    "search_scope_here": "이 폴더 안에서 검색",
+    "search_scope_parent": "상위 폴더 안에서 검색",
+    "search_scope_pick_tip": "특정 폴더로 검색 범위 제한 (Ctrl+Shift+F)",
+    "search_scope_active_tip": "현재 검색 폴더: {{path}} · 클릭하여 변경 (Ctrl+Shift+F)",
+    "search_scope_applied": "\"{{dir}}\" 폴더로 검색 범위를 제한했습니다",
+    "search_scope_offline": "폴더 범위를 선택하려면 메인 엔진에 연결되어 있어야 합니다",
+    "gesture_suffix_none": "없음",
+    "gesture_suffix_title": "궤적 끝 보조 입력 (누른 채로 추가 입력)",
+    "gesture_suffix_draw_first_short": "먼저 방향 궤적을 그리세요",
+    "gesture_suffix_hint": "그린 뒤 떼지 않고 눌러 같은 궤적을 분기합니다 (예: ↑ + 왼쪽 클릭)",
+    "gesture_suffix_draw_first_tip": "먼저 방향 궤적을 기록하거나 선택하세요",
+    "gesture_suffix_same_trigger_tip": "현재 기본 트리거 버튼과 같을 수 없습니다"
   },
   "workflows": {
     "hero_title": "슈퍼 패널 및 빠른 동작",

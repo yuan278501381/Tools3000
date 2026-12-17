@@ -613,20 +613,33 @@ export component ClipDetailPane inherits Rectangle {
                 }
             }
 
-            // Row 2B: 文本/色值专属动作（有拆行入队时单独一行 [拆行入队] [编辑]；无拆行时与置顶/删除齐整合并为 2 行）
-            if (root.kind == "text" || root.kind == "color") && root.split-line-count >= 2 : HorizontalLayout {
+            // Row 2B: 文本/色值专属动作（支持桌面贴图、拆行入队与编辑；窄栏自动双行零截断）
+            if (root.kind == "text" || root.kind == "color") && (root.split-line-count >= 2 || root.width < 340px) : VerticalLayout {
                 spacing: 7px;
-                alignment: start;
+                HorizontalLayout {
+                    spacing: 7px;
+                    alignment: start;
 
-                ActionButton {
-                    label: root.split-lines-label;
-                    icon-source: LucideIcons.split;
-                    clicked => { root.split-lines-queue-clicked(); }
+                    ActionButton {
+                        label: root.pin-image-btn-label;
+                        icon-source: LucideIcons.sticky-note;
+                        clicked => { root.pin-image-clicked(false, false); }
+                    }
+                    ActionButton {
+                        label: I18nStrings.action-edit;
+                        icon-source: LucideIcons.pencil;
+                        clicked => { root.start-edit-clicked(); }
+                    }
                 }
-                ActionButton {
-                    label: I18nStrings.action-edit;
-                    icon-source: LucideIcons.pencil;
-                    clicked => { root.start-edit-clicked(); }
+                if root.split-line-count >= 2 : HorizontalLayout {
+                    spacing: 7px;
+                    alignment: start;
+
+                    ActionButton {
+                        label: root.split-lines-label;
+                        icon-source: LucideIcons.split;
+                        clicked => { root.split-lines-queue-clicked(); }
+                    }
                 }
             }
 
@@ -647,12 +660,17 @@ export component ClipDetailPane inherits Rectangle {
                 }
             }
 
-            // Row 3: (无拆行文本时顺带收纳 [编辑] 保持整洁两行) / 置顶 / 删除(+批量删除路由)
+            // Row 3: (宽屏无拆行文本时顺带收纳 [贴图] [编辑] 保持整洁两行) / 置顶 / 删除(+批量删除路由)
             HorizontalLayout {
                 spacing: 7px;
                 alignment: start;
 
-                if (root.kind == "text" || root.kind == "color") && root.split-line-count < 2 : ActionButton {
+                if (root.kind == "text" || root.kind == "color") && root.split-line-count < 2 && root.width >= 340px : ActionButton {
+                    label: root.pin-image-btn-label;
+                    icon-source: LucideIcons.sticky-note;
+                    clicked => { root.pin-image-clicked(false, false); }
+                }
+                if (root.kind == "text" || root.kind == "color") && root.split-line-count < 2 && root.width >= 340px : ActionButton {
                     label: I18nStrings.action-edit;
                     icon-source: LucideIcons.pencil;
                     clicked => { root.start-edit-clicked(); }

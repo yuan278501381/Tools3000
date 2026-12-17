@@ -253,13 +253,167 @@ pub(super) fn parse_gesture_code_parts(code: &str) -> (Option<&'static str>, &'s
     (edge, btn, mods, upper)
 }
 
+/// 判断裸段是否为合法方向轨迹编码（由 `-` 分隔的 1+ 个 8 方向令牌）
+pub(super) fn is_direction_track_code(bare_upper: &str) -> bool {
+    if bare_upper.is_empty() {
+        return false;
+    }
+    let mut count = 0usize;
+    for seg in bare_upper.split('-') {
+        let valid = matches!(
+            seg,
+            "U" | "D" | "L" | "R" | "UL" | "UR" | "DL" | "DR" | "LU" | "RU" | "LD" | "RD"
+        );
+        if !valid {
+            return false;
+        }
+        count += 1;
+    }
+    count > 0
+}
+
+/// 将轨迹末端后缀归一化为 7 种规范编码字面量（与 C++ `GestureInputPolicy.h` 100% 同构）
+pub(super) fn canonical_stroke_suffix(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "LCLICK" => Some("LClick"),
+        "MCLICK" => Some("MClick"),
+        "RCLICK" => Some("RClick"),
+        "WHEELUP" => Some("WheelUp"),
+        "WHEELDOWN" => Some("WheelDown"),
+        "X1CLICK" => Some("X1Click"),
+        "X2CLICK" => Some("X2Click"),
+        _ => None,
+    }
+}
+
+/// 从已剥离前缀的裸编码中拆分 `(方向轨迹, 可选规范末端后缀)`：
+/// 仅当前半段是合法方向轨迹且后半段属于 7 种合法后缀之一时才识别为轨迹后缀，
+/// 严格保证纯摇杆 `LCLICK`/`RCLICK`/`MCLICK` 与纯滚轮 `WHEELUP`/`WHEELDOWN` 绝不被误判。
+pub(super) fn split_gesture_suffix(bare: &str) -> (&str, Option<&'static str>) {
+    if let Some(pos) = bare.rfind('+') {
+        let head = bare[..pos].trim();
+        let tail = bare[pos + 1..].trim();
+        let head_upper = head.to_ascii_uppercase();
+        if is_direction_track_code(&head_upper) {
+            if let Some(suf) = canonical_stroke_suffix(tail) {
+                return (head, Some(suf));
+            }
+        }
+    }
+    (bare, None)
+}
+
+/// 判定轨迹末端后缀是否与当前主触发按键同键冲突（严禁同键自叠）
+pub(super) fn stroke_suffix_conflicts_with_trigger(trigger_btn: &str, suffix: &str) -> bool {
+    let Some(canon) = canonical_stroke_suffix(suffix) else {
+        return false;
+    };
+    matches!(
+        (trigger_btn, canon),
+        ("right", "RClick")
+            | ("middle", "MClick")
+            | ("left", "LClick")
+            | ("x1", "X1Click")
+            | ("x2", "X2Click")
+    )
+}
+
+/// 轨迹末端修饰键可选药丸元数据（SSOT，对齐 Issue #272，字面量直调 tr_zh_str 兼容静态 i18n 扫描）
+pub(super) fn stroke_suffix_choices() -> [(Option<&'static str>, String); 8] {
+    [
+        (None, i18n::tr_zh_str("无")),
+        (Some("LClick"), i18n::tr_zh_str("左键")),
+        (Some("MClick"), i18n::tr_zh_str("中键")),
+        (Some("RClick"), i18n::tr_zh_str("右键")),
+        (Some("WheelUp"), i18n::tr_zh_str("滚轮上")),
+        (Some("WheelDown"), i18n::tr_zh_str("滚轮下")),
+        (Some("X1Click"), i18n::tr_zh_str("侧键 X1")),
+        (Some("X2Click"), i18n::tr_zh_str("侧键 X2")),
+    ]
+}
+
+/// 计算末端修饰键药丸项的禁用提示（返回 `None` 表示当前可选）
+pub(super) fn stroke_suffix_disabled_tip(
+    has_dir_track: bool,
+    trigger_btn: &str,
+    suffix: Option<&str>,
+) -> Option<String> {
+    if !has_dir_track {
+        Some(i18n::tr_zh_str("请先录制或选择方向轨迹"))
+    } else if suffix.is_some_and(|s| stroke_suffix_conflicts_with_trigger(trigger_btn, s)) {
+        Some(i18n::tr_zh_str("不能与当前主触发键相同"))
+    } else {
+        None
+    }
+}
+
+/// 将已验证的方向段串拆分为可视方向箭头列表（供编辑器预览胶囊渲染）
+pub(super) fn direction_track_arrows(track_upper: &str) -> Vec<String> {
+    if !is_direction_track_code(track_upper) {
+        return Vec::new();
+    }
+    track_upper
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .map(|seg| match seg {
+            "U" => "↑",
+            "D" => "↓",
+            "L" => "←",
+            "R" => "→",
+            "UL" | "LU" => "↖",
+            "UR" | "RU" => "↗",
+            "DL" | "LD" => "↙",
+            "DR" | "RD" => "↘",
+            other => other,
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// 将 7 种轨迹末端后缀格式化为人类可读本地化名称（零 Emoji）
+pub(super) fn format_stroke_suffix_label(suffix: &str) -> String {
+    match canonical_stroke_suffix(suffix) {
+        Some("LClick") => i18n::tr_zh_str("左键"),
+        Some("MClick") => i18n::tr_zh_str("中键"),
+        Some("RClick") => i18n::tr_zh_str("右键"),
+        Some("WheelUp") => i18n::tr_zh_str("滚轮上"),
+        Some("WheelDown") => i18n::tr_zh_str("滚轮下"),
+        Some("X1Click") => i18n::tr_zh_str("侧键X1"),
+        Some("X2Click") => i18n::tr_zh_str("侧键X2"),
+        _ => suffix.to_string(),
+    }
+}
+
 /// 判断手势编码是否为双键摇杆手势（`RButton+LClick` / `LButton+RClick` / `RButton+MClick`）
 pub(super) fn is_rocker_gesture_code(code: &str) -> bool {
     let (_, _, _, bare) = parse_gesture_code_parts(code);
     matches!(bare.as_str(), "LCLICK" | "RCLICK" | "MCLICK")
 }
 
-/// 将手势编码美化为 (前缀徽章文本, 可视方向箭头轨迹) — 零彩色 Emoji，优雅格式化摇杆手势
+/// 将方向段编码（如 `D-R`）格式化为可视化箭头串（如 `↓ →`）
+fn format_direction_track_arrows(track_upper: &str) -> String {
+    track_upper
+        .split('-')
+        .filter(|seg| !seg.is_empty())
+        .map(|seg| match seg {
+            "U" => "↑".to_string(),
+            "D" => "↓".to_string(),
+            "L" => "←".to_string(),
+            "R" => "→".to_string(),
+            "UL" | "LU" => "↖".to_string(),
+            "UR" | "RU" => "↗".to_string(),
+            "DL" | "LD" => "↙".to_string(),
+            "DR" | "RD" => "↘".to_string(),
+            "WHEELUP" => i18n::tr_zh_str("滚轮上"),
+            "WHEELDOWN" => i18n::tr_zh_str("滚轮下"),
+            "CLICK" => i18n::tr_zh_str("单击"),
+            other => other.to_string(),
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
+}
+
+/// 将手势编码美化为 (前缀徽章文本, 可视方向箭头轨迹) — 零彩色 Emoji，优雅格式化摇杆与轨迹末端后缀手势
 pub(super) fn format_gesture_code_pretty(code: &str) -> (String, String) {
     let (edge, btn, mods, bare) = parse_gesture_code_parts(code);
     let mut prefix_parts: Vec<String> = Vec::new();
@@ -304,6 +458,7 @@ pub(super) fn format_gesture_code_pretty(code: &str) -> (String, String) {
         _ => {}
     }
 
+    let (track_part, suffix_opt) = split_gesture_suffix(&bare);
     let track = if bare.is_empty() {
         i18n::tr_zh_str("未设置")
     } else if bare == "WHEELUP" {
@@ -312,25 +467,14 @@ pub(super) fn format_gesture_code_pretty(code: &str) -> (String, String) {
         i18n::tr_zh_str("滚轮下")
     } else if bare == "CLICK" {
         i18n::tr_zh_str("单击")
+    } else if let Some(suf) = suffix_opt {
+        format!(
+            "{} + {}",
+            format_direction_track_arrows(track_part),
+            format_stroke_suffix_label(suf)
+        )
     } else {
-        bare.split('-')
-            .filter(|seg| !seg.is_empty())
-            .map(|seg| match seg {
-                "U" => "↑".to_string(),
-                "D" => "↓".to_string(),
-                "L" => "←".to_string(),
-                "R" => "→".to_string(),
-                "UL" | "LU" => "↖".to_string(),
-                "UR" | "RU" => "↗".to_string(),
-                "DL" | "LD" => "↙".to_string(),
-                "DR" | "RD" => "↘".to_string(),
-                "WHEELUP" => i18n::tr_zh_str("滚轮上"),
-                "WHEELDOWN" => i18n::tr_zh_str("滚轮下"),
-                "CLICK" => i18n::tr_zh_str("单击"),
-                other => other.to_string(),
-            })
-            .collect::<Vec<String>>()
-            .join(" ")
+        format_direction_track_arrows(&bare)
     };
 
     (prefix_parts.join(" + "), track)
@@ -342,9 +486,14 @@ pub(super) fn gesture_mapping_matches_category(code: &str, cat: &str) -> bool {
         return true;
     }
     let (edge, btn, _mods, bare) = parse_gesture_code_parts(code);
+    let (_track, suffix_opt) = split_gesture_suffix(&bare);
     match cat {
         "rocker" => is_rocker_gesture_code(code),
-        "wheel" => bare == "WHEELUP" || bare == "WHEELDOWN",
+        "wheel" => {
+            bare == "WHEELUP"
+                || bare == "WHEELDOWN"
+                || matches!(suffix_opt, Some("WheelUp" | "WheelDown"))
+        }
         "edge" => edge.is_some(),
         "middle" => btn == "middle",
         "xbutton" => btn == "x1" || btn == "x2",
@@ -634,132 +783,14 @@ pub(super) fn format_gesture_action_summary(
     (name, badge, detail)
 }
 
-/// 手势编辑器：向手势编码追加方向段（最多 8 段，防相邻重复）或替换为滚轮/单击
-pub(super) fn append_gesture_direction(current: &str, token: &str) -> Result<String, String> {
-    let trimmed = current.trim();
-    let (prefix, bare) = match trimmed.rfind('+') {
-        Some(pos) => (&trimmed[..=pos], trimmed[pos + 1..].trim()),
-        None => ("", trimmed),
-    };
-    if matches!(token, "WheelUp" | "WheelDown" | "Click") {
-        return Ok(format!("{prefix}{token}"));
-    }
-    let bare_up = bare.to_ascii_uppercase();
-    if bare.is_empty()
-        || matches!(
-            bare_up.as_str(),
-            "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK" | "MCLICK"
-        )
-    {
-        return Ok(format!("{prefix}{token}"));
-    }
-    let segs: Vec<&str> = bare.split('-').filter(|s| !s.is_empty()).collect();
-    if let Some(last) = segs.last() {
-        if last.eq_ignore_ascii_case(token) {
-            return Err(i18n::tr_zh_str("相邻两段方向不能相同，请选择其他方向段"));
-        }
-    }
-    if segs.len() >= 8 {
-        return Err(i18n::tr_zh_str("单条手势轨迹最多支持 8 段方向"));
-    }
-    Ok(format!("{prefix}{bare}-{token}"))
-}
-
-/// 手势编辑器：退格删除最后一段方向（保留前缀）
-pub(super) fn pop_gesture_direction(current: &str) -> String {
-    let trimmed = current.trim();
-    let (prefix, bare) = match trimmed.rfind('+') {
-        Some(pos) => (&trimmed[..=pos], trimmed[pos + 1..].trim()),
-        None => ("", trimmed),
-    };
-    if bare.is_empty() {
-        return prefix.to_string();
-    }
-    let mut segs: Vec<&str> = bare.split('-').filter(|s| !s.is_empty()).collect();
-    segs.pop();
-    format!("{prefix}{}", segs.join("-"))
-}
-
-/// 检测手势编码与已有映射之间的精确冲突或「真正由即时触发引起的」前缀抢占冲突
-/// 注意：双方都未开启 `instantExecute` 时，`D` 与 `D-R` 属于完全正常共存，绝不误报！
-pub(super) fn detect_gesture_conflicts(
-    code: &str,
-    mappings: &[Value],
-    editing_idx: Option<usize>,
-    editing_instant: bool,
-) -> (Option<String>, Vec<String>) {
-    let (edge, btn, mods, bare) = parse_gesture_code_parts(code);
-    if bare.is_empty() {
-        return (None, Vec::new());
-    }
-    let mut exact_hit: Option<String> = None;
-    let mut prefix_hits: Vec<String> = Vec::new();
-    let is_dir_track = !matches!(
-        bare.as_str(),
-        "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK" | "MCLICK"
-    );
-    for (idx, m) in mappings.iter().enumerate() {
-        if editing_idx == Some(idx) {
-            continue;
-        }
-        if !m.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
-            continue;
-        }
-        let other_code = m.get("gestureCode").and_then(Value::as_str).unwrap_or("");
-        let (oe, ob, omods, obare) = parse_gesture_code_parts(other_code);
-        if oe != edge || ob != btn || omods != mods || obare.is_empty() {
-            continue;
-        }
-        let other_name = m
-            .pointer("/action/name")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(other_code)
-            .to_string();
-        if obare == bare {
-            exact_hit = Some(other_name);
-        } else if is_dir_track
-            && !matches!(
-                obare.as_str(),
-                "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK" | "MCLICK"
-            )
-        {
-            let other_instant = m
-                .get("instantExecute")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let shorter_is_instant = (bare.starts_with(&format!("{obare}-")) && other_instant)
-                || (obare.starts_with(&format!("{bare}-")) && editing_instant);
-            if shorter_is_instant {
-                let (_, pretty_other) = format_gesture_code_pretty(other_code);
-                prefix_hits.push(format!("{other_name} ({pretty_other})"));
-            }
-        }
-    }
-    (exact_hit, prefix_hits)
-}
-
-/// 手势编辑器：切换/设置前缀（边缘 / 按键 / 修饰键）并保持现有裸轨迹
-pub(super) fn set_gesture_code_prefix(
-    current: &str,
-    next_edge: Option<Option<&'static str>>,
-    next_btn: Option<&'static str>,
-    toggle_mod: Option<&'static str>,
+/// 统一按规范化顺序拼装完整手势编码: `[Edge+][Mods+][Trigger+]Bare[+Suffix]`
+fn rebuild_gesture_code(
+    edge: Option<&'static str>,
+    btn: &'static str,
+    mods: &[&'static str],
+    bare_up: &str,
+    suffix: Option<&'static str>,
 ) -> String {
-    let (mut edge, mut btn, mut mods, bare_up) = parse_gesture_code_parts(current);
-    if let Some(e) = next_edge {
-        edge = e;
-    }
-    if let Some(b) = next_btn {
-        btn = b;
-    }
-    if let Some(m) = toggle_mod {
-        if let Some(pos) = mods.iter().position(|x| *x == m) {
-            mods.remove(pos);
-        } else {
-            mods.push(m);
-        }
-    }
     let mut out = String::new();
     if let Some(e) = edge {
         out.push_str(match e {
@@ -781,19 +812,19 @@ pub(super) fn set_gesture_code_prefix(
         "x1" => out.push_str("X1+"),
         "x2" => out.push_str("X2+"),
         "left" => {
-            if bare_up == "RCLICK" {
+            if bare_up == "RCLICK" && suffix.is_none() {
                 out.push_str("LButton+");
             } else {
                 out.push_str("Left+");
             }
         }
         _ => {
-            if bare_up == "LCLICK" || bare_up == "MCLICK" {
+            if (bare_up == "LCLICK" || bare_up == "MCLICK") && suffix.is_none() {
                 out.push_str("RButton+");
             }
         }
     }
-    let bare_pretty = match bare_up.as_str() {
+    let bare_pretty = match bare_up {
         "WHEELUP" => "WheelUp".to_string(),
         "WHEELDOWN" => "WheelDown".to_string(),
         "CLICK" => "Click".to_string(),
@@ -803,7 +834,176 @@ pub(super) fn set_gesture_code_prefix(
         other => other.to_string(),
     };
     out.push_str(&bare_pretty);
+    if let Some(suf) = suffix {
+        if is_direction_track_code(bare_up) && !stroke_suffix_conflicts_with_trigger(btn, suf) {
+            out.push('+');
+            out.push_str(suf);
+        }
+    }
     out
+}
+
+/// 手势编辑器：向手势编码追加方向段（最多 8 段，防相邻重复，自动保留末端后缀）或替换为滚轮/单击
+pub(super) fn append_gesture_direction(current: &str, token: &str) -> Result<String, String> {
+    let (edge, btn, mods, bare_up) = parse_gesture_code_parts(current);
+    let (track_part, suffix_opt) = split_gesture_suffix(&bare_up);
+    if matches!(token, "WheelUp" | "WheelDown" | "Click") {
+        return Ok(rebuild_gesture_code(
+            edge,
+            btn,
+            &mods,
+            &token.to_ascii_uppercase(),
+            None,
+        ));
+    }
+    if track_part.is_empty()
+        || matches!(
+            track_part,
+            "WHEELUP" | "WHEELDOWN" | "CLICK" | "LCLICK" | "RCLICK" | "MCLICK"
+        )
+    {
+        return Ok(rebuild_gesture_code(
+            edge,
+            btn,
+            &mods,
+            &token.to_ascii_uppercase(),
+            None,
+        ));
+    }
+    let segs: Vec<&str> = track_part.split('-').filter(|s| !s.is_empty()).collect();
+    if let Some(last) = segs.last() {
+        if last.eq_ignore_ascii_case(token) {
+            return Err(i18n::tr_zh_str("相邻两段方向不能相同，请选择其他方向段"));
+        }
+    }
+    if segs.len() >= 8 {
+        return Err(i18n::tr_zh_str("单条手势轨迹最多支持 8 段方向"));
+    }
+    let next_track = format!("{track_part}-{}", token.to_ascii_uppercase());
+    Ok(rebuild_gesture_code(edge, btn, &mods, &next_track, suffix_opt))
+}
+
+/// 手势编辑器：退格删除最后一段方向（保留前缀；轨迹仍有剩余方向时保留后缀，清空方向时一并清后缀）
+pub(super) fn pop_gesture_direction(current: &str) -> String {
+    let (edge, btn, mods, bare_up) = parse_gesture_code_parts(current);
+    if bare_up.is_empty() {
+        return rebuild_gesture_code(edge, btn, &mods, "", None);
+    }
+    let (track_part, suffix_opt) = split_gesture_suffix(&bare_up);
+    let mut segs: Vec<&str> = track_part.split('-').filter(|s| !s.is_empty()).collect();
+    segs.pop();
+    let next_track = segs.join("-");
+    let next_suffix = if next_track.is_empty() { None } else { suffix_opt };
+    rebuild_gesture_code(edge, btn, &mods, &next_track, next_suffix)
+}
+
+/// 检测手势编码与已有映射之间的精确冲突或「真正由即时触发引起的」前缀抢占冲突
+/// 注意：
+///   1. 双方都未开启 `instantExecute` 时，`D` 与 `D-R`、`U` 与 `U+LClick` 属于完全正常共存，绝不误报！
+///   2. `U` 与 `U+LClick` 终止动作不同，绝不报精确冲突；仅当无后缀短轨迹开启了即时触发时才提示可能抢占。
+pub(super) fn detect_gesture_conflicts(
+    code: &str,
+    mappings: &[Value],
+    editing_idx: Option<usize>,
+    editing_instant: bool,
+) -> (Option<String>, Vec<String>) {
+    let (edge, btn, mods, bare) = parse_gesture_code_parts(code);
+    if bare.is_empty() {
+        return (None, Vec::new());
+    }
+    let (track, suffix) = split_gesture_suffix(&bare);
+    let mut exact_hit: Option<String> = None;
+    let mut prefix_hits: Vec<String> = Vec::new();
+    let is_dir_track = is_direction_track_code(track);
+    for (idx, m) in mappings.iter().enumerate() {
+        if editing_idx == Some(idx) {
+            continue;
+        }
+        if !m.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+            continue;
+        }
+        let other_code = m.get("gestureCode").and_then(Value::as_str).unwrap_or("");
+        let (oe, ob, omods, obare) = parse_gesture_code_parts(other_code);
+        if oe != edge || ob != btn || omods != mods || obare.is_empty() {
+            continue;
+        }
+        let (otrack, osuffix) = split_gesture_suffix(&obare);
+        let other_name = m
+            .pointer("/action/name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(other_code)
+            .to_string();
+        if otrack == track && osuffix == suffix {
+            exact_hit = Some(other_name);
+        } else if is_dir_track && is_direction_track_code(otrack) {
+            let other_instant = m
+                .get("instantExecute")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            // 仅无后缀的即时触发规则才会在划动途中抢跑截断更长轨迹或同起手带后缀轨迹
+            let other_preempts_cur = osuffix.is_none()
+                && other_instant
+                && (track.starts_with(&format!("{otrack}-"))
+                    || (track == otrack && suffix.is_some()));
+            let cur_preempts_other = suffix.is_none()
+                && editing_instant
+                && (otrack.starts_with(&format!("{track}-"))
+                    || (otrack == track && osuffix.is_some()));
+            if other_preempts_cur || cur_preempts_other {
+                let (_, pretty_other) = format_gesture_code_pretty(other_code);
+                prefix_hits.push(format!("{other_name} ({pretty_other})"));
+            }
+        }
+    }
+    (exact_hit, prefix_hits)
+}
+
+/// 手势编辑器：设置、切换或清除轨迹末端修饰后缀（自动阻断与主触发键冲突的同键自叠）
+pub(super) fn set_gesture_code_suffix(code: &str, suffix: Option<&str>) -> String {
+    let (edge, btn, mods, bare_up) = parse_gesture_code_parts(code);
+    let (track, existing_suffix) = split_gesture_suffix(&bare_up);
+    if !is_direction_track_code(track) {
+        return code.trim().to_string();
+    }
+    match suffix {
+        None => rebuild_gesture_code(edge, btn, &mods, track, None),
+        Some(raw) => {
+            let Some(canon) = canonical_stroke_suffix(raw) else {
+                return rebuild_gesture_code(edge, btn, &mods, track, existing_suffix);
+            };
+            if stroke_suffix_conflicts_with_trigger(btn, canon) {
+                return rebuild_gesture_code(edge, btn, &mods, track, existing_suffix);
+            }
+            rebuild_gesture_code(edge, btn, &mods, track, Some(canon))
+        }
+    }
+}
+
+/// 手势编辑器：切换/设置前缀（边缘 / 按键 / 修饰键）并保持现有裸轨迹与兼容末端后缀
+pub(super) fn set_gesture_code_prefix(
+    current: &str,
+    next_edge: Option<Option<&'static str>>,
+    next_btn: Option<&'static str>,
+    toggle_mod: Option<&'static str>,
+) -> String {
+    let (mut edge, mut btn, mut mods, bare_up) = parse_gesture_code_parts(current);
+    let (track, suffix_opt) = split_gesture_suffix(&bare_up);
+    if let Some(e) = next_edge {
+        edge = e;
+    }
+    if let Some(b) = next_btn {
+        btn = b;
+    }
+    if let Some(m) = toggle_mod {
+        if let Some(pos) = mods.iter().position(|x| *x == m) {
+            mods.remove(pos);
+        } else {
+            mods.push(m);
+        }
+    }
+    let safe_suffix = suffix_opt.filter(|s| !stroke_suffix_conflicts_with_trigger(btn, s));
+    rebuild_gesture_code(edge, btn, &mods, track, safe_suffix)
 }
 
 /// 获取当前系统 Unix 毫秒时间戳
