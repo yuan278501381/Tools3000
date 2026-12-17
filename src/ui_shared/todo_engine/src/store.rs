@@ -1890,12 +1890,17 @@ impl TodoStore {
 #[cfg(test)]
 mod sync_tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_SYNC_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
     fn temp_sync_dir(tag: &str) -> PathBuf {
+        let seq = NEXT_SYNC_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "tools3000_todo_sync_{tag}_{}_{}",
+            "tools3000_todo_sync_{tag}_{}_{}_{}",
             std::process::id(),
-            now_unix_ms()
+            now_unix_ms(),
+            seq
         ));
         let _ = fs::remove_dir_all(&dir);
         dir

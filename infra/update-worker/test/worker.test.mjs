@@ -18,6 +18,8 @@ import worker, {
   extractModIncrements,
   applyStatMutationsInD1,
   resolveTrustedR2PublicOrigin,
+  parseDownloadMirrorRequest,
+  handleReleaseAssetMirror,
   sanitizeReleasePayload,
   parseTagFromReleaseRedirect,
   buildReleasePayloadFromChecksums,
@@ -1688,4 +1690,147 @@ test('MODULE_CATALOG v4 isolates granular feature-usage denominators (c>=4), sup
   assert.ok(html.includes('10/20 (50.0%)'));
   assert.ok(html.includes('4/20 (20.0%)'));
   assert.equal(/\p{Extended_Pictographic}/u.test(html), false);
+});
+
+test('parseDownloadMirrorRequest strictly whitelists official release assets and rejects abuse paths', () => {
+  const setup = parseDownloadMirrorRequest('/releases/v1.7.0/Tools3000-v1.7.0-Setup.exe');
+  assert.ok(setup);
+  assert.equal(setup.tag, 'v1.7.0');
+  assert.equal(setup.fileName, 'Tools3000-v1.7.0-Setup.exe');
+  assert.equal(setup.isBinary, true);
+  assert.equal(setup.contentType, 'application/vnd.microsoft.portable-executable');
+  assert.equal(
+    setup.upstreamUrl,
+    'https://github.com/yuan278501381/Tools3000/releases/download/v1.7.0/Tools3000-v1.7.0-Setup.exe'
+  );
+
+  const portable = parseDownloadMirrorRequest('/releases/v1.7.0-rc.1/Tools3000-v1.7.0-rc.1-win-x64-portable.zip');
+  assert.ok(portable);
+  assert.equal(portable.contentType, 'application/zip');
+
+  const sums = parseDownloadMirrorRequest('/releases/v1.7.0/SHA256SUMS.txt');
+  assert.ok(sums);
+  assert.equal(sums.isBinary, false);
+  assert.equal(sums.contentType, 'text/plain; charset=utf-8');
+
+  // Strict open-proxy / traversal / foreign-asset rejection
+  assert.equal(parseDownloadMirrorRequest('/releases/../v1.7.0/Tools3000-v1.7.0-Setup.exe'), null);
+  assert.equal(parseDownloadMirrorRequest('/releases/v1.7.0/../../etc/passwd'), null);
+  assert.equal(parseDownloadMirrorRequest('/releases/v1.7.0/OtherApp.exe'), null);
+  assert.equal(parseDownloadMirrorRequest('/releases/v1.7.0/Tools3000-v1.7.0-Setup.msi'), null);
+  assert.equal(parseDownloadMirrorRequest('/releases/latest/Tools3000-v1.7.0-Setup.exe'), null);
+  assert.equal(parseDownloadMirrorRequest('/v1/latest'), null);
+});
+
+test('handleReleaseAssetMirror streams GET/HEAD/Range from GitHub and isolates dl.tools3000.org host', async () => {
+  const calls = [];
+  const fakeFetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url.includes('v9.9.9')) {
+      return new Response('not found', { status: 404 });
+    }
+    const isRange = Boolean(init.headers && init.headers.range);
+    const body = init.method === 'HEAD' ? null : (isRange ? 'PART' : 'FULL_SETUP_BYTES');
+    return new Response(body, {
+      status: isRange ? 206 : 200,
+      headers: {
+        'content-length': isRange ? '4' : '16',
+        'accept-ranges': 'bytes',
+        ...(isRange ? { 'content-range': 'bytes 0-3/16' } : {}),
+        etag: '"abc123"',
+      },
+    });
+  };
+
+  // 1. HEAD probe succeeds with zero body & immutable cache headers
+  const headResp = await handleReleaseAssetMirror(
+    new Request('https://dl.tools3000.org/releases/v1.7.0/Tools3000-v1.7.0-Setup.exe', { method: 'HEAD' }),
+    '/releases/v1.7.0/Tools3000-v1.7.0-Setup.exe',
+    {},
+    { waitUntil() {} },
+    fakeFetch
+  );
+  assert.equal(headResp.status, 200);
+  assert.equal(headResp.headers.get('content-length'), '16');
+  assert.equal(headResp.headers.get('x-tools3000-mirror'), 'cf-worker-stream');
+  assert.equal(headResp.headers.get('content-disposition'), 'attachment; filename="Tools3000-v1.7.0-Setup.exe"');
+  assert.equal(await headResp.text(), '');
+
+  // 2. Range GET preserves 206 Partial Content and Content-Range
+  const rangeResp = await handleReleaseAssetMirror(
+    new Request('https://dl.tools3000.org/releases/v1.7.0/Tools3000-v1.7.0-Setup.exe', {
+      method: 'GET',
+      headers: { Range: 'bytes=0-3' },
+    }),
+    '/releases/v1.7.0/Tools3000-v1.7.0-Setup.exe',
+    {},
+    { waitUntil() {} },
+    fakeFetch
+  );
+  assert.equal(rangeResp.status, 206);
+  assert.equal(rangeResp.headers.get('content-range'), 'bytes 0-3/16');
+  assert.equal(await rangeResp.text(), 'PART');
+  assert.equal(calls[1].init.headers.range, 'bytes=0-3');
+
+  // 3. Upstream 404 maps cleanly to 404 without open-proxy leak
+  const missResp = await handleReleaseAssetMirror(
+    new Request('https://dl.tools3000.org/releases/v9.9.9/Tools3000-v9.9.9-Setup.exe', { method: 'GET' }),
+    '/releases/v9.9.9/Tools3000-v9.9.9-Setup.exe',
+    {},
+    { waitUntil() {} },
+    fakeFetch
+  );
+  assert.equal(missResp.status, 404);
+
+  // 4. dl.tools3000.org host isolates API/stats/feedback endpoints
+  const dlHealth = await worker.fetch(
+    new Request('https://dl.tools3000.org/v1/health'),
+    {},
+    { waitUntil() {} }
+  );
+  assert.equal(dlHealth.status, 200);
+  const dlHealthJson = await dlHealth.json();
+  assert.equal(dlHealthJson.service, 'tools3000-download-mirror');
+
+  const dlStatsBlocked = await worker.fetch(
+    new Request('https://dl.tools3000.org/v1/stats'),
+    {},
+    { waitUntil() {} }
+  );
+  assert.equal(dlStatsBlocked.status, 404);
+});
+
+test('GET /v1/public-stats exposes officialLatestVersion from D1 release_cache so rogue versions cannot hijack latest badge', async () => {
+  const mockDb = {
+    prepare(sql) {
+      return {
+        async all() {
+          return {
+            results: [
+              { bucket_key: 'ver_day:2026-12-17:1.7.0', count: 7 },
+              { bucket_key: 'ver_day:2026-12-17:1.7.7', count: 1 },
+            ],
+          };
+        },
+        bind() {
+          return {
+            async first() {
+              if (sql.includes('FROM release_cache')) {
+                return { payload: JSON.stringify({ tag_name: 'v1.7.0' }) };
+              }
+              return null;
+            },
+          };
+        },
+      };
+    },
+  };
+  const resp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/public-stats'),
+    { STATS_DB: mockDb },
+    { waitUntil() {} }
+  );
+  assert.equal(resp.status, 200);
+  const body = await resp.json();
+  assert.equal(body.officialLatestVersion, '1.7.0');
 });
