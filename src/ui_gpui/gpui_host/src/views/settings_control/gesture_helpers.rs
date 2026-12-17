@@ -1329,3 +1329,209 @@ pub(super) fn disable_all_rocker_mappings(mappings: &[Value]) -> (Vec<Value>, us
     (next, disabled_count)
 }
 
+/// 常见桌面浏览器进程名白名单（首次新建浏览器专属 Profile 时预置网页滚顶/滚底，不动全局默认 U/D）
+const BROWSER_PROCESS_NAMES: &[&str] = &[
+    "msedge.exe",
+    "chrome.exe",
+    "firefox.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "opera.exe",
+    "arc.exe",
+    "zen.exe",
+    "360chrome.exe",
+    "360chromex.exe",
+    "qqbrowser.exe",
+    "centbrowser.exe",
+    "waterfox.exe",
+    "floorp.exe",
+    "librewolf.exe",
+    "thorium.exe",
+];
+
+pub(super) fn is_browser_process_name(proc_name: &str) -> bool {
+    let norm = normalize_exe_name(proc_name);
+    if norm.is_empty() {
+        return false;
+    }
+    let with_exe = if norm.ends_with(".exe") {
+        norm
+    } else {
+        format!("{norm}.exe")
+    };
+    BROWSER_PROCESS_NAMES
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case(&with_exe))
+}
+
+/// 构建新建应用专属 Profile 的初始负载，附带在 `gesture.updateScopeRules` 单事务 `initProfile` 字段中落盘：
+/// - 若目标 Profile 已存在或名称为空，返回 None；
+/// - 否则基于 `default` Profile 深拷贝，并对常见浏览器将单划 U/D 预置为「回到顶部 (48)」/「滚动到底部 (49)」。
+pub(super) fn build_app_initial_profile(
+    profiles: &[Value],
+    prof_name: &str,
+    process_name: &str,
+) -> Option<Value> {
+    if prof_name.is_empty()
+        || profiles
+            .iter()
+            .any(|p| p.get("name").and_then(Value::as_str) == Some(prof_name))
+    {
+        return None;
+    }
+    let default_p = profiles
+        .iter()
+        .find(|p| p.get("name").and_then(Value::as_str) == Some("default"));
+    let mut base_maps = default_p
+        .and_then(|p| p.get("mappings"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let base_trigs = default_p
+        .and_then(|p| p.get("triggerStates"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    if is_browser_process_name(process_name) {
+        let mut saw_u = false;
+        let mut saw_d = false;
+        let top_action = json!({
+            "type": 2,
+            "name": builtin_command_label(48),
+            "description": "",
+            "builtinCmd": 48,
+        });
+        let bottom_action = json!({
+            "type": 2,
+            "name": builtin_command_label(49),
+            "description": "",
+            "builtinCmd": 49,
+        });
+        for item in &mut base_maps {
+            let code = item
+                .get("gestureCode")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if code.eq_ignore_ascii_case("U") {
+                saw_u = true;
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("action".into(), top_action.clone());
+                }
+            } else if code.eq_ignore_ascii_case("D") {
+                saw_d = true;
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("action".into(), bottom_action.clone());
+                }
+            }
+        }
+        if !saw_u {
+            base_maps.push(json!({
+                "gestureCode": "U",
+                "enabled": true,
+                "action": top_action,
+            }));
+        }
+        if !saw_d {
+            base_maps.push(json!({
+                "gestureCode": "D",
+                "enabled": true,
+                "action": bottom_action,
+            }));
+        }
+    }
+
+    Some(json!({
+        "name": prof_name,
+        "mappings": base_maps,
+        "triggerStates": base_trigs,
+    }))
+}
+
+/// 组装带可选 `initProfile` 的 `gesture.updateScopeRules` 原子载荷
+pub(super) fn build_update_scope_rules_payload(
+    rules: Vec<Value>,
+    init_profile: Option<Value>,
+) -> Value {
+    match init_profile {
+        Some(ip) => json!({ "rules": rules, "initProfile": ip }),
+        None => json!({ "rules": rules }),
+    }
+}
+
+#[cfg(test)]
+mod gesture_rules_app_profile_tests {
+    use super::*;
+
+    #[test]
+    fn browser_process_detection_covers_edge_chrome_and_ignores_non_browsers() {
+        assert!(is_browser_process_name("msedge.exe"));
+        assert!(is_browser_process_name("MSEDGE"));
+        assert!(is_browser_process_name("chrome.exe"));
+        assert!(is_browser_process_name("firefox.exe"));
+        assert!(!is_browser_process_name("code.exe"));
+        assert!(!is_browser_process_name("notepad.exe"));
+        assert!(!is_browser_process_name(""));
+    }
+
+    #[test]
+    fn browser_initial_profile_overrides_u_d_to_scroll_top_bottom_and_preserves_other_mappings() {
+        let profiles = vec![json!({
+            "name": "default",
+            "mappings": [
+                {
+                    "gestureCode": "U",
+                    "enabled": true,
+                    "action": { "type": 2, "name": "最大化", "description": "最大化或还原当前窗口", "builtinCmd": 2 }
+                },
+                {
+                    "gestureCode": "D",
+                    "enabled": true,
+                    "action": { "type": 2, "name": "最小化", "description": "最小化当前窗口", "builtinCmd": 3 }
+                },
+                {
+                    "gestureCode": "L",
+                    "enabled": true,
+                    "action": { "type": 0, "name": "后退", "description": "", "keyStroke": "Alt+Left" }
+                }
+            ],
+            "triggerStates": { "rightDrag": true }
+        })];
+
+        let init = build_app_initial_profile(&profiles, "app_msedge.exe", "msedge.exe")
+            .expect("should build initial profile for Edge");
+        assert_eq!(init["name"], "app_msedge.exe");
+        let maps = init["mappings"].as_array().unwrap();
+        let u = maps.iter().find(|m| m["gestureCode"] == "U").unwrap();
+        let d = maps.iter().find(|m| m["gestureCode"] == "D").unwrap();
+        let l = maps.iter().find(|m| m["gestureCode"] == "L").unwrap();
+        assert_eq!(u["action"]["type"], 2);
+        assert_eq!(u["action"]["builtinCmd"], 48);
+        assert_eq!(u["action"]["description"], "");
+        assert_eq!(d["action"]["type"], 2);
+        assert_eq!(d["action"]["builtinCmd"], 49);
+        assert_eq!(d["action"]["description"], "");
+        assert_eq!(l["action"]["keyStroke"], "Alt+Left");
+
+        // Non-browser app keeps default U/D untouched
+        let non_browser = build_app_initial_profile(&profiles, "app_code.exe", "code.exe")
+            .expect("should build initial profile for VS Code");
+        let u_code = non_browser["mappings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["gestureCode"] == "U")
+            .unwrap();
+        assert_eq!(u_code["action"]["builtinCmd"], 2);
+
+        // Existing profile returns None to avoid overwriting customized gestures
+        let existing = vec![profiles[0].clone(), init.clone()];
+        assert!(build_app_initial_profile(&existing, "app_msedge.exe", "msedge.exe").is_none());
+
+        // Atomic payload embeds initProfile cleanly
+        let payload = build_update_scope_rules_payload(vec![json!({"id": "r1"})], Some(init));
+        assert!(payload.get("initProfile").is_some());
+        assert_eq!(payload["rules"].as_array().unwrap().len(), 1);
+    }
+}
+
