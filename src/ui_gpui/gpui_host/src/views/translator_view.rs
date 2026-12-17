@@ -1468,11 +1468,10 @@ impl TranslatorAppView {
                         continue;
                     }
                     if success {
-                        let msg = if i18n::locale_code() == "zh" {
-                            format!("已导出 {count} 条生词至：{path}")
-                        } else {
-                            format!("Exported {count} vocab entries to: {path}")
-                        };
+                        let msg = i18n::tr_zh_fmt_str(
+                            "已导出 {{count}} 条生词至：{{path}}",
+                            &[("count", &count.to_string()), ("path", path.as_str())],
+                        );
                         self.show_toast(msg, false, cx);
                     } else {
                         let err = if error.trim().is_empty() {
@@ -2491,11 +2490,10 @@ impl TranslatorAppView {
                                     .font_weight(FontWeight::MEDIUM)
                                     .tabular_nums()
                                     .text_color(pal.text_muted)
-                                    .child(if i18n::locale_code() == "zh" {
-                                        format!("{char_count} 字")
-                                    } else {
-                                        format!("{char_count} chars")
-                                    }),
+                                    .child(i18n::tr_zh_fmt_str(
+                                        "{{count}} 字",
+                                        &[("count", &char_count.to_string())],
+                                    )),
                             )
                             .when(has_text, |row| {
                                 row.child(
@@ -3380,11 +3378,10 @@ impl TranslatorAppView {
     fn render_drawer_panel(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
         let is_history = self.drawer_tab == DrawerTab::History;
         let vocab_cnt = self.vocab_items.len();
-        let vocab_label = if i18n::locale_code() == "zh" {
-            format!("生词本 ({vocab_cnt})")
-        } else {
-            format!("Vocab ({vocab_cnt})")
-        };
+        let vocab_label = i18n::tr_zh_fmt_str(
+            "生词本 ({{count}})",
+            &[("count", &vocab_cnt.to_string())],
+        );
         let filtered_history =
             filter_history_entries(&self.history_items, &self.drawer_filter_query);
         let filtered_vocab = filter_vocab_entries(&self.vocab_items, &self.drawer_filter_query);

@@ -145,26 +145,30 @@ fn parse_action_item(v: &Value) -> Option<SuperPanelActionItem> {
     if id.is_empty() {
         return None;
     }
-    let label = v
+    let raw_label = v
         .get("label")
         .or_else(|| v.get("name"))
         .or_else(|| v.get("title"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&id)
-        .to_string();
-    let subtitle = v
+        .unwrap_or(&id);
+    let label = i18n::tr_zh_str(raw_label);
+    let raw_subtitle = v
         .get("subtitle")
         .or_else(|| v.get("description"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .unwrap_or("")
-        .to_string();
+        .unwrap_or("");
+    let subtitle = if raw_subtitle.is_empty() {
+        String::new()
+    } else {
+        i18n::tr_zh_str(raw_subtitle)
+    };
     let category = v
         .get("category")
         .and_then(Value::as_str)
-        .map(String::from)
+        .map(i18n::tr_zh_str)
         .unwrap_or_else(|| i18n::tr_zh_str("动作流"));
     let raw_icon = v.get("icon").and_then(Value::as_str).unwrap_or("");
     let icon = resolve_action_lucide_icon(raw_icon, &id, &category);
@@ -214,35 +218,47 @@ fn parse_context_summary(payload: &Value) -> SuperPanelContextSummary {
                 .map(|n| n as usize)
         })
         .unwrap_or(0);
-    let badge = payload
-        .get("contextBadge")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .unwrap_or_else(|| {
-            if selected_file_count > 0 {
-                i18n::tr_zh_fmt_str(
-                    "已选 {{count}} 个文件",
-                    &[("count", &selected_file_count.to_string())],
-                )
-            } else {
-                match kind.as_str() {
-                    "selected_text" => i18n::tr_zh_str("已选中文本"),
-                    "url_text" => i18n::tr_zh_str("已识别网址"),
-                    "code_text" => i18n::tr_zh_str("代码片段"),
-                    "selected_files" => i18n::tr_zh_str("选中文件"),
-                    "clipboard_image" => i18n::tr_zh_str("剪贴板图片"),
-                    _ => i18n::tr_zh_str("上下文快捷动作"),
+    let badge = if kind == "selected_files" && selected_file_count > 0 {
+        i18n::tr_zh_fmt_str(
+            "已选 {{count}} 个文件",
+            &[("count", &selected_file_count.to_string())],
+        )
+    } else {
+        payload
+            .get("contextBadge")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(i18n::tr_zh_str)
+            .unwrap_or_else(|| {
+                if selected_file_count > 0 {
+                    i18n::tr_zh_fmt_str(
+                        "已选 {{count}} 个文件",
+                        &[("count", &selected_file_count.to_string())],
+                    )
+                } else {
+                    match kind.as_str() {
+                        "selected_text" => i18n::tr_zh_str("已选中文本"),
+                        "url_text" => i18n::tr_zh_str("已识别网址"),
+                        "code_text" => i18n::tr_zh_str("代码片段"),
+                        "selected_files" => i18n::tr_zh_str("选中文件"),
+                        "clipboard_image" => i18n::tr_zh_str("剪贴板图片"),
+                        _ => i18n::tr_zh_str("上下文快捷动作"),
+                    }
                 }
-            }
-        });
-    let preview = payload
+            })
+    };
+    let raw_preview = payload
         .get("contextPreview")
         .or_else(|| payload.get("selectedText"))
         .and_then(Value::as_str)
         .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
         .unwrap_or_default();
+    let preview = if raw_preview == "可直接悬浮贴图或提取文字" {
+        i18n::tr_zh_str("可直接悬浮贴图或提取文字")
+    } else {
+        raw_preview
+    };
 
     SuperPanelContextSummary {
         badge,
