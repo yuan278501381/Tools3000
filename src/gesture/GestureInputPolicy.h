@@ -170,6 +170,46 @@ inline constexpr const char* edgeSlideTriggerKeyForZone(ScreenEdgeZone edgeZone)
     }
 }
 
+/// 从已大写化的手势编码推导其所需的屏幕边缘触发器键名（非边缘手势返回空串）。
+/// 与前端 gesture_required_trigger_key 保持 100% 单一事实源同构，保障边缘预置与触发掩码开箱自动联动。
+inline constexpr std::string_view requiredEdgeTriggerKeyForUpperCode(std::string_view upper) noexcept {
+    enum class EdgeId { None, Top, Bottom, Left, Right };
+    EdgeId edge = EdgeId::None;
+    std::string_view rest;
+    if (upper.starts_with("TOPEDGE+")) { edge = EdgeId::Top; rest = upper.substr(8); }
+    else if (upper.starts_with("BOTTOMEDGE+")) { edge = EdgeId::Bottom; rest = upper.substr(11); }
+    else if (upper.starts_with("LEFTEDGE+")) { edge = EdgeId::Left; rest = upper.substr(9); }
+    else if (upper.starts_with("RIGHTEDGE+")) { edge = EdgeId::Right; rest = upper.substr(10); }
+    else { return {}; }
+
+    bool isMiddleBtn = false;
+    while (true) {
+        if (rest.starts_with("CTRL+")) { rest.remove_prefix(5); continue; }
+        if (rest.starts_with("ALT+")) { rest.remove_prefix(4); continue; }
+        if (rest.starts_with("SHIFT+")) { rest.remove_prefix(6); continue; }
+        if (rest.starts_with("MIDDLE+")) { isMiddleBtn = true; rest.remove_prefix(7); continue; }
+        if (rest.starts_with("LEFT+")) { rest.remove_prefix(5); continue; }
+        if (rest.starts_with("RIGHT+")) { rest.remove_prefix(6); continue; }
+        if (rest.starts_with("X1+")) { rest.remove_prefix(3); continue; }
+        if (rest.starts_with("X2+")) { rest.remove_prefix(3); continue; }
+        break;
+    }
+    const bool isWheel = (rest == "WHEELUP" || rest == "WHEELDOWN");
+    const bool isMClick = isMiddleBtn && (rest == "CLICK");
+    switch (edge) {
+        case EdgeId::Top:
+            return isWheel ? "edge_top_wheel" : (isMClick ? "edge_top_middle_click" : "edge_top_slide");
+        case EdgeId::Bottom:
+            return isWheel ? "edge_bottom_wheel" : (isMClick ? "edge_bottom_middle_click" : "edge_bottom_slide");
+        case EdgeId::Left:
+            return isWheel ? "edge_left_wheel" : (isMClick ? "edge_left_middle_click" : "edge_left_slide");
+        case EdgeId::Right:
+            return isWheel ? "edge_right_wheel" : (isMClick ? "edge_right_middle_click" : "edge_right_slide");
+        default:
+            return {};
+    }
+}
+
 /// 判定指定屏幕边缘区域是否启用了独立中键单击触发位
 inline constexpr bool isEdgeMiddleClickAllowed(uint32_t triggerMask, ScreenEdgeZone edgeZone) noexcept {
     const uint32_t bit = edgeMiddleClickMaskForZone(edgeZone);

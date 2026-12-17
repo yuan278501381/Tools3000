@@ -4938,7 +4938,7 @@ void GestureEngine::loadFromConfig() {
         : legacyMinSeg;
     setMinSegmentDistance(resolvedMinSeg);
     setShapeMatchThreshold(config.get<int>("/gesture/shapeMatchThreshold", 75));
-    setEnableRockerGestures(config.get<bool>("/gesture/enableRockerGestures", false));
+    setEnableRockerGestures(config.get<bool>("/gesture/enableRockerGestures", true));
     setBypassModifier(config.get<std::string>("/gesture/bypassModifier", "none"));
     setHudPosition(config.get<std::string>("/gesture/hudPosition", "bottom"));
 
@@ -4965,7 +4965,7 @@ void GestureEngine::loadFromConfig() {
             for (const char* code : {"LeftEdge+WheelUp", "LeftEdge+WheelDown"}) {
                 if (!itDef->second.hasGesture(code)) {
                     if (auto preset = freshDefault.findMapping(code)) {
-                        preset->enabled = false;
+                        preset->enabled = true;
                         itDef->second.addMapping(*preset);
                         injected = true;
                     }
@@ -4981,7 +4981,7 @@ void GestureEngine::loadFromConfig() {
             config.set<nlohmann::json>("/gesture/profiles", updatedProfiles);
         }
     }
-    // 一次性无损补入右边缘当前应用音量预置（默认关闭，尊重老用户已有自定义且删除后绝不复活）
+    // 一次性无损补入右边缘当前应用音量预置（默认开启即用，尊重老用户已有自定义且删除后绝不复活）
     if (!config.get<bool>("/gesture/edgeAppVolumePresetV1Migrated", false)) {
         bool injectedAppVol = false;
         if (auto itDef = loadedProfiles.find("default"); itDef != loadedProfiles.end()) {
@@ -4989,7 +4989,7 @@ void GestureEngine::loadFromConfig() {
             for (const char* code : {"RightEdge+WheelUp", "RightEdge+WheelDown", "RightEdge+L"}) {
                 if (!itDef->second.hasGesture(code)) {
                     if (auto preset = freshDefault.findMapping(code)) {
-                        preset->enabled = false;
+                        preset->enabled = true;
                         itDef->second.addMapping(*preset);
                         injectedAppVol = true;
                     }
@@ -5005,7 +5005,7 @@ void GestureEngine::loadFromConfig() {
             config.set<nlohmann::json>("/gesture/profiles", updatedProfiles);
         }
     }
-    // 一次性无损补入 3 条常用双键摇杆预置（默认关闭，尊重老用户已有自定义且删除后绝不复活）
+    // 一次性无损补入 3 条常用双键摇杆预置（默认开启即用，尊重老用户已有自定义且删除后绝不复活）
     if (!config.get<bool>("/gesture/rockerPresetsV1Migrated", false)) {
         bool injectedRocker = false;
         if (auto itDef = loadedProfiles.find("default"); itDef != loadedProfiles.end()) {
@@ -5013,7 +5013,7 @@ void GestureEngine::loadFromConfig() {
             for (const char* code : {kRockerCodeRightLeft, kRockerCodeLeftRight, kRockerCodeRightMiddle}) {
                 if (!itDef->second.hasGesture(code)) {
                     if (auto preset = freshDefault.findMapping(code)) {
-                        preset->enabled = false;
+                        preset->enabled = true;
                         itDef->second.addMapping(*preset);
                         injectedRocker = true;
                     }
@@ -5071,7 +5071,7 @@ void GestureEngine::loadFromConfig() {
         }
     }
     // 一次性无损补入 16 条 v1.7.0 黄金进阶手势预置（WG 末端组合 / 左中摇杆 / 顶底边滚轮 / 中键十字媒体，
-    // 全部默认关闭零误触），并将首屏代表手势顺滑提至前排让老用户升级后第一眼即可发现，用户删除后绝不复活。
+    // 全部默认开启即用），并将首屏代表手势顺滑提至前排让老用户升级后第一眼即可发现，用户删除后绝不复活。
     if (!config.get<bool>("/gesture/goldenPresetsV170Migrated", false)) {
         bool migratedGolden = false;
         if (auto itDef = loadedProfiles.find("default"); itDef != loadedProfiles.end()) {
@@ -5088,7 +5088,7 @@ void GestureEngine::loadFromConfig() {
             for (const char* code : kGoldenCodes) {
                 if (!itDef->second.hasGesture(code)) {
                     if (auto preset = freshDefault.findMapping(code)) {
-                        preset->enabled = false;
+                        preset->enabled = true;
                         itDef->second.addMapping(*preset);
                         migratedGolden = true;
                     }
@@ -5200,15 +5200,20 @@ uint32_t GestureEngine::computeTriggerMask() const {
                     upper.rfind("BOTTOMEDGE+", 0) == 0 ||
                     upper.rfind("LEFTEDGE+", 0) == 0 ||
                     upper.rfind("RIGHTEDGE+", 0) == 0;
-                // 屏幕边缘规则（含边缘中键单击、边缘中键滑动与边缘滚轮）统一由各自边缘开关管控，
-                // 绝不允许反向开启全局 GestureTriggerMask::Middle / X1 / X2 污染桌面中央原生按键。
-                if (hasEdgePrefix) {
-                    continue;
-                }
+                // 屏幕边缘规则统一由各自边缘开关管控，绝不反向拉起全局中键/侧键
+                if (hasEdgePrefix) continue;
                 if (upper.rfind(tokenUpper, 0) == 0 ||
-                    upper.find(std::string("+") + std::string(tokenUpper)) != std::string::npos) {
-                    return true;
-                }
+                    upper.find(std::string("+") + std::string(tokenUpper)) != std::string::npos) return true;
+            }
+        }
+        return false;
+    };
+    auto hasEnabledMappingForEdge = [&](const char* edgeKey) -> bool {
+        for (const auto& [name, prof] : m_profiles) {
+            if (prof.getTriggerState(edgeKey) == TriggerModeState::Disabled) continue;
+            for (const auto& m : prof.getMappings()) {
+                if (!m.enabled || m.action.type == ActionType::None) continue;
+                if (requiredEdgeTriggerKeyForUpperCode(toUpperAscii(m.gestureCode)) == edgeKey) return true;
             }
         }
         return false;
@@ -5253,18 +5258,18 @@ uint32_t GestureEngine::computeTriggerMask() const {
         {"xbutton1", GestureTriggerMask::X1, defaultX1},
         {"xbutton2", GestureTriggerMask::X2, defaultX2},
         {"left", GestureTriggerMask::Left, defaultLeft},
-        {"edge_top_slide", GestureTriggerMask::EdgeTopSlide, false},
-        {"edge_bottom_slide", GestureTriggerMask::EdgeBottomSlide, false},
-        {"edge_left_slide", GestureTriggerMask::EdgeLeftSlide, false},
-        {"edge_right_slide", GestureTriggerMask::EdgeRightSlide, false},
-        {"edge_top_wheel", GestureTriggerMask::EdgeTopWheel, false},
-        {"edge_bottom_wheel", GestureTriggerMask::EdgeBottomWheel, false},
-        {"edge_left_wheel", GestureTriggerMask::EdgeLeftWheel, false},
-        {"edge_right_wheel", GestureTriggerMask::EdgeRightWheel, false},
-        {"edge_top_middle_click", GestureTriggerMask::EdgeTopMiddleClick, false},
-        {"edge_bottom_middle_click", GestureTriggerMask::EdgeBottomMiddleClick, false},
-        {"edge_left_middle_click", GestureTriggerMask::EdgeLeftMiddleClick, false},
-        {"edge_right_middle_click", GestureTriggerMask::EdgeRightMiddleClick, false},
+        {"edge_top_slide", GestureTriggerMask::EdgeTopSlide, hasEnabledMappingForEdge("edge_top_slide")},
+        {"edge_bottom_slide", GestureTriggerMask::EdgeBottomSlide, hasEnabledMappingForEdge("edge_bottom_slide")},
+        {"edge_left_slide", GestureTriggerMask::EdgeLeftSlide, hasEnabledMappingForEdge("edge_left_slide")},
+        {"edge_right_slide", GestureTriggerMask::EdgeRightSlide, hasEnabledMappingForEdge("edge_right_slide")},
+        {"edge_top_wheel", GestureTriggerMask::EdgeTopWheel, hasEnabledMappingForEdge("edge_top_wheel")},
+        {"edge_bottom_wheel", GestureTriggerMask::EdgeBottomWheel, hasEnabledMappingForEdge("edge_bottom_wheel")},
+        {"edge_left_wheel", GestureTriggerMask::EdgeLeftWheel, hasEnabledMappingForEdge("edge_left_wheel")},
+        {"edge_right_wheel", GestureTriggerMask::EdgeRightWheel, hasEnabledMappingForEdge("edge_right_wheel")},
+        {"edge_top_middle_click", GestureTriggerMask::EdgeTopMiddleClick, hasEnabledMappingForEdge("edge_top_middle_click")},
+        {"edge_bottom_middle_click", GestureTriggerMask::EdgeBottomMiddleClick, hasEnabledMappingForEdge("edge_bottom_middle_click")},
+        {"edge_left_middle_click", GestureTriggerMask::EdgeLeftMiddleClick, hasEnabledMappingForEdge("edge_left_middle_click")},
+        {"edge_right_middle_click", GestureTriggerMask::EdgeRightMiddleClick, hasEnabledMappingForEdge("edge_right_middle_click")},
         {"edge_top_right", GestureTriggerMask::EdgeTopRight, false},
         {"edge_top_middle", GestureTriggerMask::EdgeTopMiddle, false},
         {"edge_top_left", GestureTriggerMask::EdgeTopLeft, false},

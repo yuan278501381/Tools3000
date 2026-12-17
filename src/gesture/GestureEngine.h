@@ -471,7 +471,7 @@ private:
     std::atomic<int> m_pauseCancelMs{kDefaultPauseCancelMs};
     std::atomic<int> m_minSegmentDistance{24};
     std::atomic<int> m_shapeMatchThreshold{75};
-    std::atomic<bool> m_enableRockerGestures{false};
+    std::atomic<bool> m_enableRockerGestures{true};
     std::atomic<GestureBypassModifier> m_bypassModifier{GestureBypassModifier::None};
     std::atomic<GestureHudPosition> m_hudPosition{GestureHudPosition::Bottom};
     std::atomic<int64_t> m_timedPauseUntilMs{0};

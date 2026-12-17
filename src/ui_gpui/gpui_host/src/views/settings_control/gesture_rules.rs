@@ -342,7 +342,7 @@ impl SettingsAppView {
             .get("gesture")
             .and_then(|v| v.get("enableRockerGestures"))
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(true);
         let has_any_enabled_rocker = mappings.iter().any(|m| {
             m.get("enabled").and_then(Value::as_bool).unwrap_or(true)
                 && m.get("gestureCode")
@@ -2432,7 +2432,7 @@ impl SettingsAppView {
                                                                     v.get("enableRockerGestures")
                                                                 })
                                                                 .and_then(Value::as_bool)
-                                                                .unwrap_or(false);
+                                                                .unwrap_or(true);
                                                             if has_enabled_rule {
                                                                 let dom = this
                                                                     .domains
@@ -2598,7 +2598,7 @@ impl SettingsAppView {
                                 .items_center()
                                 .child(
                                     div()
-                                        .w(px(152.0))
+                                        .w(px(164.0))
                                         .flex_shrink_0()
                                         .truncate()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
@@ -2755,7 +2755,7 @@ impl SettingsAppView {
                                     // 列 1：动态手势预览 + 紧贴的触发方式/方向短标签
                                     .child(
                                         h_dir()
-                                            .when(!is_narrow, |d| d.w(px(152.0)).flex_shrink_0())
+                                            .when(!is_narrow, |d| d.w(px(164.0)).flex_shrink_0())
                                             .gap(px(7.0))
                                             .items_center()
                                             .child(render_gesture_stroke_preview(
@@ -2764,7 +2764,7 @@ impl SettingsAppView {
                                                 )),
                                                 &code,
                                                 GesturePreviewOptions {
-                                                    width: 58.0,
+                                                    width: 70.0,
                                                     height: 36.0,
                                                     animate: is_row_hovered,
                                                     dimmed: !enabled,
@@ -2909,7 +2909,7 @@ impl SettingsAppView {
                                                                     v.get("enableRockerGestures")
                                                                 })
                                                                 .and_then(Value::as_bool)
-                                                                .unwrap_or(false);
+                                                                .unwrap_or(true);
                                                             let dom = this
                                                                 .domains
                                                                 .entry("gesture".into())

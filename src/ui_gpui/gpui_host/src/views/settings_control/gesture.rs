@@ -1074,7 +1074,7 @@ impl SettingsAppView {
                                             SharedString::from(format!("gst-guide-anim-{gi}")),
                                             code_tok,
                                             GesturePreviewOptions {
-                                                width: 58.0,
+                                                width: 70.0,
                                                 height: 38.0,
                                                 animate: is_hovered,
                                                 dimmed: false,

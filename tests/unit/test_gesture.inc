@@ -2133,6 +2133,8 @@ TEST(GestureModifierStuckAndAutoHealingTest, MouseHookOrphanedTriggerAutoHealing
     hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
+    hook.setRockerConfig(false, false, false, 24, false, false);
+    hook.setBoundStrokeSuffixMask(StrokeSuffixMask::None);
     hook.setEventCallback(nullptr);
     hook.setIsTracking(false);
     hook.resetTriggerState();
@@ -2161,6 +2163,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, MouseHookOrphanedTriggerAutoHealing
     // 3. 验证触发态已被完全复位
     EXPECT_FALSE(hook.handleRawMouseEvent(0, WM_LBUTTONUP, data));
     hook.setEventCallback(nullptr);
+    GestureEngine::instance().syncTriggerMask();
 }
 
 TEST(GestureModifierStuckAndAutoHealingTest, ContinuousMoveKeepsTrackingAndLeftClickAutoHeals) {
@@ -2170,6 +2173,8 @@ TEST(GestureModifierStuckAndAutoHealingTest, ContinuousMoveKeepsTrackingAndLeftC
     hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
+    hook.setRockerConfig(false, false, false, 24, false, false);
+    hook.setBoundStrokeSuffixMask(StrokeSuffixMask::None);
     hook.setEventCallback(nullptr);
     hook.setIsTracking(false);
     hook.resetTriggerState();
@@ -2219,6 +2224,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, ContinuousMoveKeepsTrackingAndLeftC
     ASSERT_EQ(receivedEvents.size(), 5u);
     EXPECT_EQ(receivedEvents.back(), MouseEventType::LeftDown);
     hook.setEventCallback(nullptr);
+    GestureEngine::instance().syncTriggerMask();
 }
 
 TEST(GestureModifierStuckAndAutoHealingTest, HumanOperationSequenceAutoHealsEngineState) {
@@ -2228,6 +2234,8 @@ TEST(GestureModifierStuckAndAutoHealingTest, HumanOperationSequenceAutoHealsEngi
     hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
+    hook.setRockerConfig(false, false, false, 24, false, false);
+    hook.setBoundStrokeSuffixMask(StrokeSuffixMask::None);
     hook.setEventCallback(nullptr);
     hook.setIsTracking(false);
     hook.resetTriggerState();
@@ -2375,6 +2383,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, HumanOperationSequenceAutoHealsEngi
     EXPECT_FALSE(hook.isTriggerButtonDown());
     EXPECT_TRUE(trajectory.empty());
     hook.setEventCallback(nullptr);
+    GestureEngine::instance().syncTriggerMask();
 }
 
 TEST(GestureModifierStuckAndAutoHealingTest, MiddleAndXButtonContinuousMoveAndAutoHeal) {
@@ -2384,6 +2393,8 @@ TEST(GestureModifierStuckAndAutoHealingTest, MiddleAndXButtonContinuousMoveAndAu
     hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::MiddleOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Middle);
+    hook.setRockerConfig(false, false, false, 24, false, false);
+    hook.setBoundStrokeSuffixMask(StrokeSuffixMask::None);
     hook.setEventCallback(nullptr);
     hook.setIsTracking(false);
     hook.resetTriggerState();
@@ -2435,6 +2446,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, MiddleAndXButtonContinuousMoveAndAu
     EXPECT_TRUE(hook.handleRawMouseEvent(0, WM_XBUTTONUP, data));
     EXPECT_FALSE(hook.isTriggerButtonDown());
     hook.setEventCallback(nullptr);
+    GestureEngine::instance().syncTriggerMask();
 }
 
 TEST(GestureModifierStuckAndAutoHealingTest, VirtualDesktopWheelThrottlingPreventsFlooding) {
@@ -4256,30 +4268,30 @@ TEST(GestureAuditRegressionTest, DefaultGlobalEdgeBrightnessPresetsDisabledByDef
     using namespace tools3000::gesture;
     using namespace tools3000::core;
 
-    // 1. 新建默认全局 Profile 必须包含屏幕左边缘滚轮亮度调节预置，但默认处于关闭态且不触发
+    // 1. 新建默认全局 Profile 必须包含屏幕左边缘滚轮亮度调节预置，默认开启即用，手动关闭后不触发
     GestureProfile globalProf = GestureProfile::createDefaultGlobal();
     const auto upMap = globalProf.findMapping("LeftEdge+WheelUp");
     const auto downMap = globalProf.findMapping("LeftEdge+WheelDown");
     ASSERT_TRUE(upMap.has_value());
     ASSERT_TRUE(downMap.has_value());
-    EXPECT_FALSE(upMap->enabled);
-    EXPECT_FALSE(downMap->enabled);
+    EXPECT_TRUE(upMap->enabled);
+    EXPECT_TRUE(downMap->enabled);
     EXPECT_EQ(upMap->action.type, ActionType::BuiltinCommand);
     EXPECT_EQ(downMap->action.type, ActionType::BuiltinCommand);
     EXPECT_EQ(upMap->action.builtinCmd, BuiltinCommand::BrightnessUp);
     EXPECT_EQ(downMap->action.builtinCmd, BuiltinCommand::BrightnessDown);
-    EXPECT_FALSE(globalProf.findAction("LeftEdge+WheelUp").has_value());
-    EXPECT_FALSE(globalProf.findAction("LeftEdge+WheelDown").has_value());
-
-    // 启用后立即返回对应亮度内置命令
-    globalProf.setMappingEnabled("LeftEdge+WheelUp", true);
-    globalProf.setMappingEnabled("LeftEdge+WheelDown", true);
     ASSERT_TRUE(globalProf.findAction("LeftEdge+WheelUp").has_value());
     ASSERT_TRUE(globalProf.findAction("LeftEdge+WheelDown").has_value());
     EXPECT_EQ(globalProf.findAction("LeftEdge+WheelUp")->builtinCmd, BuiltinCommand::BrightnessUp);
     EXPECT_EQ(globalProf.findAction("LeftEdge+WheelDown")->builtinCmd, BuiltinCommand::BrightnessDown);
 
-    // 2. 一次性老配置迁移测试：缺少亮度预置的历史 default Profile 首次加载自动补齐为关闭态；删除后二次加载绝不复活
+    // 手动关闭后不再分发
+    globalProf.setMappingEnabled("LeftEdge+WheelUp", false);
+    globalProf.setMappingEnabled("LeftEdge+WheelDown", false);
+    EXPECT_FALSE(globalProf.findAction("LeftEdge+WheelUp").has_value());
+    EXPECT_FALSE(globalProf.findAction("LeftEdge+WheelDown").has_value());
+
+    // 2. 一次性老配置迁移测试：缺少亮度预置的历史 default Profile 首次加载自动补齐为开启态并自动激活左边缘滚轮触发；删除后二次加载绝不复活
     const auto tempRoot = std::filesystem::temp_directory_path() /
         (L"tools3000_edge_brightness_migrate_" + std::to_wstring(GetCurrentProcessId()));
     std::error_code ec;
@@ -4310,12 +4322,12 @@ TEST(GestureAuditRegressionTest, DefaultGlobalEdgeBrightnessPresetsDisabledByDef
     const auto migDown = migratedProf->findMapping("LeftEdge+WheelDown");
     ASSERT_TRUE(migUp.has_value());
     ASSERT_TRUE(migDown.has_value());
-    EXPECT_FALSE(migUp->enabled);
-    EXPECT_FALSE(migDown->enabled);
-    // 默认不拦截屏幕左边缘滚轮
-    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::EdgeLeftWheel, 0u);
+    EXPECT_TRUE(migUp->enabled);
+    EXPECT_TRUE(migDown->enabled);
+    // 已启用的左边缘滚轮预置自动联动开启 EdgeLeftWheel 触发掩码
+    EXPECT_NE(engine.computeTriggerMask() & GestureTriggerMask::EdgeLeftWheel, 0u);
 
-    // 模拟用户显式删除后，二次加载绝不再强行复活
+    // 模拟用户显式删除后，二次加载绝不再强行复活，且底层左边缘滚轮掩码自动回收归零
     GestureProfile userTrimmed = *migratedProf;
     userTrimmed.removeMapping("LeftEdge+WheelUp");
     userTrimmed.removeMapping("LeftEdge+WheelDown");
@@ -4325,6 +4337,7 @@ TEST(GestureAuditRegressionTest, DefaultGlobalEdgeBrightnessPresetsDisabledByDef
     ASSERT_TRUE(reloadedProf.has_value());
     EXPECT_FALSE(reloadedProf->hasGesture("LeftEdge+WheelUp"));
     EXPECT_FALSE(reloadedProf->hasGesture("LeftEdge+WheelDown"));
+    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::EdgeLeftWheel, 0u);
 
     cfg.shutdown();
     std::filesystem::remove_all(tempRoot, ec);
@@ -4334,7 +4347,7 @@ TEST(GestureAuditRegressionTest, DefaultGlobalEdgeAppVolumePresetsDisabledByDefa
     using namespace tools3000::gesture;
     using namespace tools3000::core;
 
-    // 1. 新建默认全局 Profile 必须包含屏幕右边缘当前应用音量三件套，但全部默认关闭且不触发
+    // 1. 新建默认全局 Profile 必须包含屏幕右边缘当前应用音量三件套，默认开启即用，手动关闭后不触发
     GestureProfile globalProf = GestureProfile::createDefaultGlobal();
     const auto upMap = globalProf.findMapping("RightEdge+WheelUp");
     const auto downMap = globalProf.findMapping("RightEdge+WheelDown");
@@ -4342,20 +4355,12 @@ TEST(GestureAuditRegressionTest, DefaultGlobalEdgeAppVolumePresetsDisabledByDefa
     ASSERT_TRUE(upMap.has_value());
     ASSERT_TRUE(downMap.has_value());
     ASSERT_TRUE(muteMap.has_value());
-    EXPECT_FALSE(upMap->enabled);
-    EXPECT_FALSE(downMap->enabled);
-    EXPECT_FALSE(muteMap->enabled);
+    EXPECT_TRUE(upMap->enabled);
+    EXPECT_TRUE(downMap->enabled);
+    EXPECT_TRUE(muteMap->enabled);
     EXPECT_EQ(upMap->action.builtinCmd, BuiltinCommand::AppVolumeUp);
     EXPECT_EQ(downMap->action.builtinCmd, BuiltinCommand::AppVolumeDown);
     EXPECT_EQ(muteMap->action.builtinCmd, BuiltinCommand::AppVolumeMute);
-    EXPECT_FALSE(globalProf.findAction("RightEdge+WheelUp").has_value());
-    EXPECT_FALSE(globalProf.findAction("RightEdge+WheelDown").has_value());
-    EXPECT_FALSE(globalProf.findAction("RightEdge+L").has_value());
-
-    // 启用后立即返回对应当前应用音量内置命令
-    globalProf.setMappingEnabled("RightEdge+WheelUp", true);
-    globalProf.setMappingEnabled("RightEdge+WheelDown", true);
-    globalProf.setMappingEnabled("RightEdge+L", true);
     ASSERT_TRUE(globalProf.findAction("RightEdge+WheelUp").has_value());
     ASSERT_TRUE(globalProf.findAction("RightEdge+WheelDown").has_value());
     ASSERT_TRUE(globalProf.findAction("RightEdge+L").has_value());
@@ -4363,7 +4368,15 @@ TEST(GestureAuditRegressionTest, DefaultGlobalEdgeAppVolumePresetsDisabledByDefa
     EXPECT_EQ(globalProf.findAction("RightEdge+WheelDown")->builtinCmd, BuiltinCommand::AppVolumeDown);
     EXPECT_EQ(globalProf.findAction("RightEdge+L")->builtinCmd, BuiltinCommand::AppVolumeMute);
 
-    // 2. 一次性老配置迁移测试：缺少右边缘音量预置的历史 default Profile 首次加载自动补齐为关闭态；删除后二次加载绝不复活
+    // 手动禁用后不再分发
+    globalProf.setMappingEnabled("RightEdge+WheelUp", false);
+    globalProf.setMappingEnabled("RightEdge+WheelDown", false);
+    globalProf.setMappingEnabled("RightEdge+L", false);
+    EXPECT_FALSE(globalProf.findAction("RightEdge+WheelUp").has_value());
+    EXPECT_FALSE(globalProf.findAction("RightEdge+WheelDown").has_value());
+    EXPECT_FALSE(globalProf.findAction("RightEdge+L").has_value());
+
+    // 2. 一次性老配置迁移测试：缺少右边缘音量预置的历史 default Profile 首次加载自动补齐为开启态并自动激活右边缘触发；删除后二次加载绝不复活
     const auto tempRoot = std::filesystem::temp_directory_path() /
         (L"tools3000_edge_appvol_migrate_" + std::to_wstring(GetCurrentProcessId()));
     std::error_code ec;
@@ -4396,14 +4409,14 @@ TEST(GestureAuditRegressionTest, DefaultGlobalEdgeAppVolumePresetsDisabledByDefa
     ASSERT_TRUE(migUp.has_value());
     ASSERT_TRUE(migDown.has_value());
     ASSERT_TRUE(migMute.has_value());
-    EXPECT_FALSE(migUp->enabled);
-    EXPECT_FALSE(migDown->enabled);
-    EXPECT_FALSE(migMute->enabled);
-    // 默认绝不拦截屏幕右边缘滚轮与右边缘滑动
-    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::EdgeRightWheel, 0u);
-    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::EdgeRightSlide, 0u);
+    EXPECT_TRUE(migUp->enabled);
+    EXPECT_TRUE(migDown->enabled);
+    EXPECT_TRUE(migMute->enabled);
+    // 已启用的右边缘滚轮与右边缘滑动预置自动联动开启对应触发掩码
+    EXPECT_NE(engine.computeTriggerMask() & GestureTriggerMask::EdgeRightWheel, 0u);
+    EXPECT_NE(engine.computeTriggerMask() & GestureTriggerMask::EdgeRightSlide, 0u);
 
-    // 模拟用户显式删除后，二次加载绝不再强行复活
+    // 模拟用户显式删除后，二次加载绝不再强行复活，且右边缘触发掩码自动回收归零
     GestureProfile userTrimmed = *migratedProf;
     userTrimmed.removeMapping("RightEdge+WheelUp");
     userTrimmed.removeMapping("RightEdge+WheelDown");
@@ -4415,6 +4428,8 @@ TEST(GestureAuditRegressionTest, DefaultGlobalEdgeAppVolumePresetsDisabledByDefa
     EXPECT_FALSE(reloadedProf->hasGesture("RightEdge+WheelUp"));
     EXPECT_FALSE(reloadedProf->hasGesture("RightEdge+WheelDown"));
     EXPECT_FALSE(reloadedProf->hasGesture("RightEdge+L"));
+    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::EdgeRightWheel, 0u);
+    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::EdgeRightSlide, 0u);
 
     cfg.shutdown();
     std::filesystem::remove_all(tempRoot, ec);
@@ -6574,9 +6589,11 @@ TEST(GestureIssue80TriggerIsolationTest, RemovingMiddleMappingsReleasesMaskAndNe
     EXPECT_EQ(maskWithMiddle & GestureTriggerMask::X2, 0u);
     EXPECT_EQ(engine.triggerButton(), "right");
 
-    // 2. 删除全部 Middle+ 映射后（消除只升不降棘轮死锁）：Middle 掩码必须立即归零，底层 TriggerMode 自动回落 RightOnly
+    // 2. 删除全部 Middle+ 映射后（消除只升不降棘轮死锁）：Middle 掩码必须立即归零；再移除默认开启的边缘预置后底层 TriggerMode 自动回落 RightOnly
     prof.removeMapping("Middle+L");
     prof.removeMapping("Middle+R");
+    prof.removeMapping("Middle+U");
+    prof.removeMapping("Middle+D");
     engine.setProfile("default", prof);
     engine.syncTriggerMask();
 
@@ -6585,6 +6602,17 @@ TEST(GestureIssue80TriggerIsolationTest, RemovingMiddleMappingsReleasesMaskAndNe
     EXPECT_EQ(maskAfterRemoval & GestureTriggerMask::Middle, 0u);
     EXPECT_EQ(maskAfterRemoval & GestureTriggerMask::X1, 0u);
     EXPECT_EQ(maskAfterRemoval & GestureTriggerMask::X2, 0u);
+
+    for (const char* edgeCode : {
+             "TopEdge+WheelUp", "TopEdge+WheelDown",
+             "BottomEdge+WheelUp", "BottomEdge+WheelDown",
+             "LeftEdge+WheelUp", "LeftEdge+WheelDown",
+             "RightEdge+WheelUp", "RightEdge+WheelDown", "RightEdge+L"}) {
+        prof.removeMapping(edgeCode);
+    }
+    engine.setProfile("default", prof);
+    engine.syncTriggerMask();
+    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::AnyEdge, 0u);
     EXPECT_EQ(tools3000::gesture::MouseHook::instance().triggerMode(), TriggerMode::RightOnly);
 
     // 3. 历史旧配置毒丸治愈：即便老版本曾把 /gesture/triggerButton 污染写入 "all"，在无 Middle+/X1+/X2+ 映射时也不得误拦
@@ -9080,42 +9108,52 @@ TEST(GestureAuditRegressionTest, DefaultGlobalRockerPresetsDisabledByDefaultAndM
     using namespace tools3000::gesture;
     using namespace tools3000::core;
 
-    // 1. createDefaultGlobal() 必须包含 3 条黄金摇杆预置，且全部默认关闭、不触发动作
+    // 1. createDefaultGlobal() 必须包含全部 4 条对称摇杆预置，且全部默认开启即用，手动关闭后不触发
     GestureProfile globalProf = GestureProfile::createDefaultGlobal();
     const auto rlMap = globalProf.findMapping(kRockerCodeRightLeft);
     const auto lrMap = globalProf.findMapping(kRockerCodeLeftRight);
     const auto rmMap = globalProf.findMapping(kRockerCodeRightMiddle);
+    const auto lmMap = globalProf.findMapping(kRockerCodeLeftMiddle);
     ASSERT_TRUE(rlMap.has_value());
     ASSERT_TRUE(lrMap.has_value());
     ASSERT_TRUE(rmMap.has_value());
-    EXPECT_FALSE(rlMap->enabled);
-    EXPECT_FALSE(lrMap->enabled);
-    EXPECT_FALSE(rmMap->enabled);
+    ASSERT_TRUE(lmMap.has_value());
+    EXPECT_TRUE(rlMap->enabled);
+    EXPECT_TRUE(lrMap->enabled);
+    EXPECT_TRUE(rmMap->enabled);
+    EXPECT_TRUE(lmMap->enabled);
     EXPECT_EQ(rlMap->action.type, ActionType::SendKeys);
     EXPECT_EQ(lrMap->action.type, ActionType::SendKeys);
     EXPECT_EQ(rmMap->action.type, ActionType::SendKeys);
+    EXPECT_EQ(lmMap->action.type, ActionType::SendKeys);
     EXPECT_EQ(rlMap->action.keyStroke.toString(), "Alt+Left");
     EXPECT_EQ(lrMap->action.keyStroke.toString(), "Alt+Right");
     EXPECT_EQ(rmMap->action.keyStroke.toString(), "Ctrl+W");
+    EXPECT_EQ(lmMap->action.keyStroke.toString(), "Ctrl+Shift+T");
     EXPECT_FALSE(rlMap->action.description.empty());
     EXPECT_FALSE(lrMap->action.description.empty());
     EXPECT_FALSE(rmMap->action.description.empty());
-    EXPECT_FALSE(globalProf.findAction(kRockerCodeRightLeft).has_value());
-    EXPECT_FALSE(globalProf.findAction(kRockerCodeLeftRight).has_value());
-    EXPECT_FALSE(globalProf.findAction(kRockerCodeRightMiddle).has_value());
-
-    // 启用后立即返回对应快捷键动作
-    globalProf.setMappingEnabled(kRockerCodeRightLeft, true);
-    globalProf.setMappingEnabled(kRockerCodeLeftRight, true);
-    globalProf.setMappingEnabled(kRockerCodeRightMiddle, true);
+    EXPECT_FALSE(lmMap->action.description.empty());
     ASSERT_TRUE(globalProf.findAction(kRockerCodeRightLeft).has_value());
     ASSERT_TRUE(globalProf.findAction(kRockerCodeLeftRight).has_value());
     ASSERT_TRUE(globalProf.findAction(kRockerCodeRightMiddle).has_value());
+    ASSERT_TRUE(globalProf.findAction(kRockerCodeLeftMiddle).has_value());
     EXPECT_EQ(globalProf.findAction(kRockerCodeRightLeft)->keyStroke.toString(), "Alt+Left");
     EXPECT_EQ(globalProf.findAction(kRockerCodeLeftRight)->keyStroke.toString(), "Alt+Right");
     EXPECT_EQ(globalProf.findAction(kRockerCodeRightMiddle)->keyStroke.toString(), "Ctrl+W");
+    EXPECT_EQ(globalProf.findAction(kRockerCodeLeftMiddle)->keyStroke.toString(), "Ctrl+Shift+T");
 
-    // 2. 老用户配置一次性无损迁移：保留老用户自定义 RButton+LClick，仅补齐缺失项为关闭态；删除后绝不复活
+    // 手动禁用后不再返回动作
+    globalProf.setMappingEnabled(kRockerCodeRightLeft, false);
+    globalProf.setMappingEnabled(kRockerCodeLeftRight, false);
+    globalProf.setMappingEnabled(kRockerCodeRightMiddle, false);
+    globalProf.setMappingEnabled(kRockerCodeLeftMiddle, false);
+    EXPECT_FALSE(globalProf.findAction(kRockerCodeRightLeft).has_value());
+    EXPECT_FALSE(globalProf.findAction(kRockerCodeLeftRight).has_value());
+    EXPECT_FALSE(globalProf.findAction(kRockerCodeRightMiddle).has_value());
+    EXPECT_FALSE(globalProf.findAction(kRockerCodeLeftMiddle).has_value());
+
+    // 2. 老用户配置一次性无损迁移：保留老用户自定义 RButton+LClick 与显式关闭总开关，仅补齐缺失项为开启态；删除后绝不复活
     auto& engine = GestureEngine::instance();
     const auto prevProfiles = engine.getProfiles();
     const auto prevRules = engine.scopeRules().getRules();
@@ -9157,13 +9195,13 @@ TEST(GestureAuditRegressionTest, DefaultGlobalRockerPresetsDisabledByDefaultAndM
     EXPECT_EQ(keptRl->action.name, "Custom Rocker RL");
     EXPECT_EQ(keptRl->action.keyStroke.toString(), "Ctrl+Shift+T");
 
-    // 缺失的 LButton+RClick / RButton+MClick 无损补齐为关闭态
+    // 缺失的 LButton+RClick / RButton+MClick 无损补齐为默认开启态
     const auto migLr = migratedProf->findMapping(kRockerCodeLeftRight);
     const auto migRm = migratedProf->findMapping(kRockerCodeRightMiddle);
     ASSERT_TRUE(migLr.has_value());
     ASSERT_TRUE(migRm.has_value());
-    EXPECT_FALSE(migLr->enabled);
-    EXPECT_FALSE(migRm->enabled);
+    EXPECT_TRUE(migLr->enabled);
+    EXPECT_TRUE(migRm->enabled);
     EXPECT_EQ(migLr->action.keyStroke.toString(), "Alt+Right");
     EXPECT_EQ(migRm->action.keyStroke.toString(), "Ctrl+W");
 
@@ -10135,18 +10173,30 @@ TEST(GestureTier2Test, GoldenPresetsV170OrderingDefaultDisabledAndLosslessMigrat
         "Middle+U", "Middle+D"
     };
 
-    // 1. 全部 16 条新增黄金预置必须存在、默认关闭且 0 段级前缀冲突
+    // 1. 全部 48 条默认全局预置与 16 条新增黄金预置必须全部默认开启即用，且 16 条黄金预置 0 段级前缀冲突
+    const auto& allMaps = globalProf.getMappings();
+    ASSERT_GE(allMaps.size(), 48u);
+    for (const auto& m : allMaps) {
+        EXPECT_TRUE(m.enabled) << "all built-in presets must default enabled: " << m.gestureCode;
+    }
     for (const char* code : kGolden16) {
         const auto m = globalProf.findMapping(code);
         ASSERT_TRUE(m.has_value()) << "missing golden preset: " << code;
-        EXPECT_FALSE(m->enabled) << "golden preset must default disabled: " << code;
-        EXPECT_FALSE(globalProf.findAction(code).has_value()) << "disabled preset must not dispatch: " << code;
+        EXPECT_TRUE(m->enabled) << "golden preset must default enabled: " << code;
+        EXPECT_TRUE(globalProf.findAction(code).has_value()) << "enabled preset must dispatch immediately: " << code;
         EXPECT_TRUE(globalProf.detectConflicts(code).empty()) << "golden preset conflict: " << code;
     }
 
+    // 1b. 验证边缘触发键推导与前端 100% 同构
+    EXPECT_EQ(requiredEdgeTriggerKeyForUpperCode("BOTTOMEDGE+WHEELUP"), "edge_bottom_wheel");
+    EXPECT_EQ(requiredEdgeTriggerKeyForUpperCode("TOPEDGE+WHEELDOWN"), "edge_top_wheel");
+    EXPECT_EQ(requiredEdgeTriggerKeyForUpperCode("LEFTEDGE+WHEELUP"), "edge_left_wheel");
+    EXPECT_EQ(requiredEdgeTriggerKeyForUpperCode("RIGHTEDGE+WHEELDOWN"), "edge_right_wheel");
+    EXPECT_EQ(requiredEdgeTriggerKeyForUpperCode("RIGHTEDGE+L"), "edge_right_slide");
+    EXPECT_EQ(requiredEdgeTriggerKeyForUpperCode("TOPEDGE+MIDDLE+CLICK"), "edge_top_middle_click");
+    EXPECT_TRUE(requiredEdgeTriggerKeyForUpperCode("U+WHEELUP").empty());
+
     // 2. 首屏黄金橱窗排序验证（前 12 条直接展示 方向 + 滚轮 + WG 末端组合 + 4 枚摇杆）
-    const auto& allMaps = globalProf.getMappings();
-    ASSERT_GE(allMaps.size(), 48u);
     auto indexOf = [&](const char* code) -> int {
         for (size_t i = 0; i < allMaps.size(); ++i) {
             if (allMaps[i].gestureCode == code) return static_cast<int>(i);
@@ -10198,14 +10248,17 @@ TEST(GestureTier2Test, GoldenPresetsV170OrderingDefaultDisabledAndLosslessMigrat
     ASSERT_TRUE(keptCustom.has_value());
     EXPECT_TRUE(keptCustom->enabled);
     EXPECT_EQ(keptCustom->action.builtinCmd, BuiltinCommand::BrightnessUp);
-    // 其余缺失黄金预置均以默认关闭态补齐
+    // 其余缺失黄金预置均以默认开启态补齐，且顶/底边缘滚轮掩码自动激活
     const auto addedLm = migrated->findMapping("LButton+MClick");
     ASSERT_TRUE(addedLm.has_value());
-    EXPECT_FALSE(addedLm->enabled);
+    EXPECT_TRUE(addedLm->enabled);
     EXPECT_EQ(addedLm->action.keyStroke.toString(), "Ctrl+Shift+T");
     const auto addedBottom = migrated->findMapping("BottomEdge+WheelUp");
     ASSERT_TRUE(addedBottom.has_value());
-    EXPECT_FALSE(addedBottom->enabled);
+    EXPECT_TRUE(addedBottom->enabled);
+    const uint32_t migMask = engine.computeTriggerMask();
+    EXPECT_NE(migMask & GestureTriggerMask::EdgeBottomWheel, 0u);
+    EXPECT_NE(migMask & GestureTriggerMask::EdgeTopWheel, 0u);
 
     // 删除 LButton+MClick 并重载配置后绝不复活
     GestureProfile userTrimmed = *migrated;

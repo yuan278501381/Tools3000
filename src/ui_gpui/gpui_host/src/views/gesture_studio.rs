@@ -18,14 +18,21 @@ use std::time::Duration;
 
 use gpui_kit::component::animation::ease_out_cubic;
 use gpui_kit::{
-    canvas, div, hsla, point, px, rgb, Animation, AnimationExt as _, Bounds, Div, ElementId,
-    FontWeight, Hsla, IntoElement, LineCap, LineJoin, ParentElement as _, PathBuilder, PathStyle,
-    Pixels, StrokeOptions, Styled as _, Window,
+    canvas, div, hsla, point, px, rgb, Animation, AnimationExt as _, Bounds, Div, ElementId, Hsla,
+    IntoElement, LineCap, LineJoin, ParentElement as _, PathBuilder, PathStyle, Pixels,
+    StrokeOptions, Styled as _, Window,
 };
 
-use crate::i18n::ltr_isolate;
-use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
-use crate::ui_primitives::{R_CHIP, R_CONTROL};
+use crate::theme_bridge::{hex_alpha, GpuiPalette};
+use crate::ui_primitives::R_CONTROL;
+
+#[path = "gesture_studio/glyphs.rs"]
+mod glyphs;
+use glyphs::{
+    classify_stroke_stage_layout, paint_chevron_pair, paint_mini_dot_connector,
+    paint_mini_plus_connector, paint_mouse_button_tap_ripple, paint_sleek_mouse_glyph,
+    paint_stroke_in_rect, paint_suffix_mouse_action, StrokeStageLayout,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GestureEdge {
@@ -758,147 +765,6 @@ fn paint_edge_sensor_bar(
     }
 }
 
-/// 绘制 Apple SF Symbols 级真贝塞尔光滑胶囊鼠标轮廓（彻底消灭旧版 8 边形菱角与溢出方块）
-fn paint_sleek_mouse_glyph(
-    window: &mut Window,
-    ox: f32,
-    oy: f32,
-    scale: f32,
-    trigger: GestureTriggerBtn,
-    edge: GestureEdge,
-    wheel_offset_y: f32,
-    primary: Hsla,
-    pal: GpuiPalette,
-) {
-    let mw = 14.8 * scale;
-    let mh = 22.8 * scale;
-    let r = mw * 0.5;
-    let k = r * 0.5522848;
-    let cx = ox + r;
-    let top_cy = oy + r;
-    let bot_cy = oy + mh - r;
-    let split_y = oy + mh * 0.45;
-
-    let body_fill = if pal.dark {
-        Hsla::from(rgb(0x1B2230))
-    } else {
-        Hsla::from(rgb(0xFFFFFF))
-    };
-    let body_stroke = if pal.dark {
-        hsla(0.0, 0.0, 1.0, 0.36)
-    } else {
-        hsla(215.0 / 360.0, 0.24, 0.42, 0.48)
-    };
-    let seam_col = if pal.dark {
-        hsla(0.0, 0.0, 1.0, 0.18)
-    } else {
-        hsla(215.0 / 360.0, 0.20, 0.48, 0.26)
-    };
-
-    // 1. 胶囊本体底色（上下精确真圆弧贝塞尔）
-    let build_capsule = |pb: &mut PathBuilder| {
-        pb.move_to(point(px(ox), px(top_cy)));
-        // 顶部左半弧 -> 顶中
-        pb.cubic_bezier_to(
-            point(px(cx), px(oy)),
-            point(px(ox), px(top_cy - k)),
-            point(px(cx - k), px(oy)),
-        );
-        // 顶部右半弧 -> 右上肩
-        pb.cubic_bezier_to(
-            point(px(ox + mw), px(top_cy)),
-            point(px(cx + k), px(oy)),
-            point(px(ox + mw), px(top_cy - k)),
-        );
-        // 右侧直边 -> 右下肩
-        pb.line_to(point(px(ox + mw), px(bot_cy)));
-        // 底部右半弧 -> 底中
-        pb.cubic_bezier_to(
-            point(px(cx), px(oy + mh)),
-            point(px(ox + mw), px(bot_cy + k)),
-            point(px(cx + k), px(oy + mh)),
-        );
-        // 底部左半弧 -> 左下肩
-        pb.cubic_bezier_to(
-            point(px(ox), px(bot_cy)),
-            point(px(cx - k), px(oy + mh)),
-            point(px(ox), px(bot_cy + k)),
-        );
-        pb.line_to(point(px(ox), px(top_cy)));
-    };
-
-    let mut fill_pb = PathBuilder::fill();
-    build_capsule(&mut fill_pb);
-    fill_pb.close();
-    if let Ok(path) = fill_pb.build() {
-        window.paint_path(path, body_fill);
-    }
-
-    // 2. 精确贴合圆弧的按键象限柔光高亮（绝不溢出圆角轮廓外！）
-    let key_tint = with_alpha(primary, if pal.dark { 0.34 } else { 0.24 });
-    if trigger == GestureTriggerBtn::Right && edge == GestureEdge::None {
-        let mut pb = PathBuilder::fill();
-        pb.move_to(point(px(cx), px(oy)));
-        pb.cubic_bezier_to(
-            point(px(ox + mw), px(top_cy)),
-            point(px(cx + k), px(oy)),
-            point(px(ox + mw), px(top_cy - k)),
-        );
-        pb.line_to(point(px(ox + mw), px(split_y)));
-        pb.line_to(point(px(cx), px(split_y)));
-        pb.close();
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, key_tint);
-        }
-    } else if trigger == GestureTriggerBtn::Left {
-        let mut pb = PathBuilder::fill();
-        pb.move_to(point(px(cx), px(oy)));
-        pb.cubic_bezier_to(
-            point(px(ox), px(top_cy)),
-            point(px(cx - k), px(oy)),
-            point(px(ox), px(top_cy - k)),
-        );
-        pb.line_to(point(px(ox), px(split_y)));
-        pb.line_to(point(px(cx), px(split_y)));
-        pb.close();
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, key_tint);
-        }
-    }
-
-    // 3. 精致柔和按键分隔线（横线 + 中缝）
-    let mut h_seam = stroke_round((0.95 * scale).clamp(0.85, 1.3));
-    h_seam.move_to(point(px(ox + 1.0 * scale), px(split_y)));
-    h_seam.line_to(point(px(ox + mw - 1.0 * scale), px(split_y)));
-    if let Ok(path) = h_seam.build() {
-        window.paint_path(path, seam_col);
-    }
-    let mut v_seam = stroke_round((0.95 * scale).clamp(0.85, 1.3));
-    v_seam.move_to(point(px(cx), px(oy + 1.0 * scale)));
-    v_seam.line_to(point(px(cx), px(split_y)));
-    if let Ok(path) = v_seam.build() {
-        window.paint_path(path, seam_col);
-    }
-
-    // 4. 光滑胶囊外轮廓描边
-    let mut outline_pb = stroke_round((1.25 * scale).clamp(1.15, 1.8));
-    build_capsule(&mut outline_pb);
-    if let Ok(path) = outline_pb.build() {
-        window.paint_path(path, body_stroke);
-    }
-
-    // 5. 圆帽胶囊滚轮（支持随滚轮动效微幅柔和滑动）
-    let roller_w = (2.6 * scale).clamp(2.2, 4.0);
-    let roller_len = (4.2 * scale).clamp(3.6, 6.8);
-    let ry_center = oy + mh * 0.255 + wheel_offset_y;
-    let mut roller = stroke_round(roller_w);
-    roller.move_to(point(px(cx), px(ry_center - roller_len * 0.5)));
-    roller.line_to(point(px(cx), px(ry_center + roller_len * 0.5)));
-    if let Ok(path) = roller.build() {
-        window.paint_path(path, primary);
-    }
-}
-
 /// 编辑器大舞台底部的极微淡工作室点阵（对齐 Figma / Linear 设计感，极克制不喧宾夺主）
 fn paint_studio_dot_grid(window: &mut Window, x0: f32, y0: f32, w: f32, h: f32, pal: GpuiPalette) {
     let dot_col = if pal.dark {
@@ -962,216 +828,344 @@ fn paint_gesture_canvas_frame(
 
             match &spec.kind {
                 GestureVisualKind::Stroke(raw_pts) => {
-                    let base_px = if is_large { 28.0 } else { 12.5 };
-                    let base_py = if is_large { 20.0 } else { 9.5 };
-                    let edge_extra = if is_large { 8.0 } else { 4.5 };
-                    let suffix_extra = if spec.suffix.is_some() {
-                        if is_large { 10.0 } else { 4.5 }
-                    } else {
-                        0.0
-                    };
-                    let pad_l = base_px + if spec.edge == GestureEdge::Left { edge_extra } else { 0.0 };
-                    let pad_r = base_px
-                        + if spec.edge == GestureEdge::Right { edge_extra } else { 0.0 }
-                        + suffix_extra;
-                    let pad_t = base_py + if spec.edge == GestureEdge::Top { edge_extra } else { 0.0 };
-                    let pad_b = base_py
-                        + if spec.edge == GestureEdge::Bottom { edge_extra } else { 0.0 }
-                        + suffix_extra * 0.55;
+                    let layout = classify_stroke_stage_layout(spec.trigger_button, spec.suffix);
+                    let edge_l = if spec.edge == GestureEdge::Left { if is_large { 7.5 } else { 4.2 } } else { 0.0 };
+                    let edge_r = if spec.edge == GestureEdge::Right { if is_large { 7.5 } else { 4.2 } } else { 0.0 };
+                    let edge_t = if spec.edge == GestureEdge::Top { if is_large { 7.5 } else { 4.2 } } else { 0.0 };
+                    let edge_b = if spec.edge == GestureEdge::Bottom { if is_large { 7.5 } else { 4.2 } } else { 0.0 };
+                    let inner_x = x0 + edge_l;
+                    let inner_y = y0 + edge_t;
+                    let inner_w = (w - edge_l - edge_r).max(12.0);
+                    let inner_h = (h - edge_t - edge_b).max(12.0);
 
-                    let fitted = fit_polyline_to_box_insets(raw_pts, w, h, pad_l, pad_r, pad_t, pad_b);
-                    if fitted.len() < 2 {
-                        return;
-                    }
+                    let stroke_w = if is_large { 3.0 } else { 2.05 };
+                    let arrow_arm = if is_large { 6.5 } else { 4.0 };
+                    let anchor_r = if is_large { 4.0 } else { 2.55 };
 
-                    let stroke_w = if is_large { 3.0 } else { 2.15 };
-                    let arrow_arm = if is_large { 6.8 } else { 4.3 };
-                    let start = fitted[0];
-                    let sx = x0 + start.0;
-                    let sy = y0 + start.1;
-                    let (_, end_pt, end_tan) = sample_polyline_progress_with_tangent(&fitted, 1.0);
-                    let ex = x0 + end_pt.0;
-                    let ey = y0 + end_pt.1;
-
-                    if !animate {
-                        // ── 静谧态：极致清晰克制，无任何抖动光标 ──────────────
-                        // 1. 柔和外晕底衬
-                        paint_polyline_round(
-                            window,
-                            x0,
-                            y0,
-                            &fitted,
-                            stroke_w * 2.35,
-                            with_alpha(primary, if pal.dark { 0.14 } else { 0.11 }),
-                        );
-                        // 2. 锐利圆帽主轨迹
-                        paint_polyline_round(
-                            window,
-                            x0,
-                            y0,
-                            &fitted,
-                            stroke_w,
-                            with_alpha(primary, 0.94),
-                        );
-                        // 3. 起点极简同心锚点（白心 + 细环）
-                        let sr = if is_large { 4.0 } else { 2.75 };
-                        paint_circle_fill(window, sx, sy, sr, anchor_core_bg);
-                        paint_ring_smooth(window, sx, sy, sr, if is_large { 1.7 } else { 1.45 }, primary);
-                        // 4. 终点圆润方向箭头（一眼识别起止方向）
-                        paint_directional_arrowhead(
-                            window,
-                            ex,
-                            ey,
-                            end_tan,
-                            arrow_arm,
-                            stroke_w,
-                            with_alpha(primary, 0.96),
-                        );
-                    } else {
-                        // ── 动效态：4 段丝滑 GPU 彗星流光循环（零硬跳） ────────
-                        // 0.00..0.08 起势脉动 | 0.08..0.64 缓动流光绘制
-                        // 0.64..0.86 终点柔光绽放 | 0.86..1.00 丝滑淡出归零
-                        let fade_out = if delta > 0.86 {
-                            1.0 - ease_out_cubic((delta - 0.86) / 0.14)
-                        } else {
-                            1.0
-                        };
-                        let draw_t = if delta < 0.08 {
-                            0.0
-                        } else if delta < 0.64 {
-                            ease_in_out_cubic((delta - 0.08) / 0.56)
-                        } else {
-                            1.0
-                        };
-
-                        // 1. 底层安静基准淡轨道（全程稳定可见）
-                        paint_polyline_round(
-                            window,
-                            x0,
-                            y0,
-                            &fitted,
-                            stroke_w * 1.15,
-                            with_alpha(primary, if pal.dark { 0.22 } else { 0.17 }),
-                        );
-                        // 弱提示终点静态微箭头，让用户预判终点位置
-                        paint_directional_arrowhead(
-                            window,
-                            ex,
-                            ey,
-                            end_tan,
-                            arrow_arm * 0.92,
-                            stroke_w * 0.85,
-                            with_alpha(primary, if pal.dark { 0.24 } else { 0.20 }),
-                        );
-
-                        // 2. 起势脉冲环（0.00..0.24 柔和散开）
-                        if delta < 0.26 {
-                            let pt = (delta / 0.26).clamp(0.0, 1.0);
-                            let pr = (if is_large { 4.2 } else { 2.8 })
-                                + ease_out_cubic(pt) * (if is_large { 8.0 } else { 4.8 });
-                            paint_ring_smooth(
+                    match layout {
+                        StrokeStageLayout::SingleStroke => {
+                            let pad_x = if is_large { 28.0 } else { 15.0 };
+                            let pad_y = if is_large { 20.0 } else { 8.5 };
+                            let fade_out = if delta > 0.86 {
+                                1.0 - ease_out_cubic((delta - 0.86) / 0.14)
+                            } else {
+                                1.0
+                            };
+                            let draw_t = if delta < 0.08 {
+                                0.0
+                            } else if delta < 0.64 {
+                                ease_in_out_cubic((delta - 0.08) / 0.56)
+                            } else {
+                                1.0
+                            };
+                            let start_pulse = (delta < 0.26).then(|| (delta / 0.26).clamp(0.0, 1.0));
+                            let bloom = (delta >= 0.64).then(|| ((delta - 0.64) / 0.22).clamp(0.0, 1.0));
+                            paint_stroke_in_rect(
                                 window,
-                                sx,
-                                sy,
-                                pr,
-                                if is_large { 1.5 } else { 1.2 },
-                                with_alpha(primary, (1.0 - pt) * 0.48),
+                                raw_pts,
+                                inner_x,
+                                inner_y,
+                                inner_w,
+                                inner_h,
+                                pad_x,
+                                pad_x,
+                                pad_y,
+                                pad_y,
+                                stroke_w,
+                                arrow_arm,
+                                anchor_r,
+                                is_large,
+                                animate,
+                                draw_t,
+                                start_pulse,
+                                bloom,
+                                fade_out,
+                                primary,
+                                anchor_core_bg,
+                                pal,
                             );
                         }
-
-                        // 3. 动态生长主轨迹 + 柔性流光晕
-                        if draw_t > 0.005 {
-                            let (active_pts, tip, tan) =
-                                sample_polyline_progress_with_tangent(&fitted, draw_t);
-                            paint_polyline_round(
-                                window,
-                                x0,
-                                y0,
-                                &active_pts,
-                                stroke_w * 2.5,
-                                with_alpha(primary, (if pal.dark { 0.24 } else { 0.18 }) * fade_out),
-                            );
-                            paint_polyline_round(
-                                window,
-                                x0,
-                                y0,
-                                &active_pts,
-                                stroke_w,
-                                with_alpha(primary, 0.98 * fade_out),
-                            );
-
-                            let tx = x0 + tip.0;
-                            let ty = y0 + tip.1;
-
-                            // 4. 移动前沿：绘制阶段呈现发光彗星头，到达终点平滑转为锐利方向箭头 + 柔光波纹
-                            if delta < 0.64 {
-                                let head_r = if is_large { 3.5 } else { 2.45 };
-                                paint_circle_fill(
-                                    window,
-                                    tx,
-                                    ty,
-                                    head_r * 2.15,
-                                    with_alpha(primary, 0.22 * fade_out),
-                                );
-                                paint_circle_fill(
-                                    window,
-                                    tx,
-                                    ty,
-                                    head_r,
-                                    with_alpha(primary, 0.96 * fade_out),
-                                );
-                                paint_circle_fill(
-                                    window,
-                                    tx,
-                                    ty,
-                                    head_r * 0.48,
-                                    with_alpha(Hsla::from(rgb(0xFFFFFF)), 0.95 * fade_out),
-                                );
-                                // 前沿方向微翼提示行进方向
-                                if draw_t > 0.14 {
-                                    paint_directional_arrowhead(
-                                        window,
-                                        tx,
-                                        ty,
-                                        tan,
-                                        arrow_arm * 0.88,
-                                        stroke_w * 0.92,
-                                        with_alpha(primary, 0.78 * fade_out),
-                                    );
-                                }
+                        StrokeStageLayout::LeadingTriggerAndStroke => {
+                            // 左区物理鼠标高亮起手键（中键 / 侧键 X1/X2 / 左键）+ 右区完整轨迹
+                            let mouse_scale = if is_large { 1.68 } else { 0.86 };
+                            let mw = 14.8 * mouse_scale;
+                            let mh = 22.8 * mouse_scale;
+                            let left_w = inner_w * 0.36;
+                            let shift_x = if matches!(spec.trigger_button, GestureTriggerBtn::X1 | GestureTriggerBtn::X2) {
+                                1.4 * mouse_scale
                             } else {
-                                // 到达终点：清晰圆润方向箭头 + 柔光绽放环
-                                let bloom_t = ((delta - 0.64) / 0.22).clamp(0.0, 1.0);
-                                let bloom_r = (if is_large { 5.0 } else { 3.2 })
-                                    + ease_out_cubic(bloom_t) * (if is_large { 9.5 } else { 5.5 });
-                                paint_ring_smooth(
+                                0.0
+                            };
+                            let ox = inner_x + (left_w - mw) * 0.5 + (if is_large { 4.0 } else { 2.0 }) + shift_x;
+                            let oy = inner_y + (inner_h - mh) * 0.5;
+                            paint_sleek_mouse_glyph(
+                                window,
+                                ox,
+                                oy,
+                                mouse_scale,
+                                spec.trigger_button,
+                                GestureEdge::None,
+                                false,
+                                0.0,
+                                primary,
+                                pal,
+                            );
+                            if animate && delta < 0.28 {
+                                let p = (delta / 0.28).clamp(0.0, 1.0);
+                                paint_mouse_button_tap_ripple(
                                     window,
-                                    ex,
-                                    ey,
-                                    bloom_r,
-                                    if is_large { 1.5 } else { 1.2 },
-                                    with_alpha(primary, (1.0 - bloom_t) * 0.52 * fade_out),
+                                    ox,
+                                    oy,
+                                    mouse_scale,
+                                    spec.trigger_button,
+                                    true,
+                                    p,
+                                    0.78,
+                                    primary,
+                                    anchor_core_bg,
                                 );
-                                paint_directional_arrowhead(
+                            }
+                            paint_mini_dot_connector(
+                                window,
+                                inner_x + left_w + (if is_large { 2.0 } else { 0.5 }),
+                                inner_y + inner_h * 0.5,
+                                if is_large { 1.55 } else { 1.0 },
+                                pal,
+                            );
+
+                            let right_x = inner_x + left_w + (if is_large { 6.0 } else { 2.0 });
+                            let right_w = (inner_w - left_w - (if is_large { 6.0 } else { 2.0 })).max(12.0);
+                            let fade_out = if delta > 0.86 {
+                                1.0 - ease_out_cubic((delta - 0.86) / 0.14)
+                            } else {
+                                1.0
+                            };
+                            let draw_t = if delta < 0.12 {
+                                0.0
+                            } else if delta < 0.68 {
+                                ease_in_out_cubic((delta - 0.12) / 0.56)
+                            } else {
+                                1.0
+                            };
+                            let start_pulse = (delta >= 0.08 && delta < 0.34).then(|| ((delta - 0.08) / 0.26).clamp(0.0, 1.0));
+                            let bloom = (delta >= 0.68).then(|| ((delta - 0.68) / 0.20).clamp(0.0, 1.0));
+                            paint_stroke_in_rect(
+                                window,
+                                raw_pts,
+                                right_x,
+                                inner_y,
+                                right_w,
+                                inner_h,
+                                if is_large { 16.0 } else { 8.0 },
+                                if is_large { 18.0 } else { 9.0 },
+                                if is_large { 18.0 } else { 8.5 },
+                                if is_large { 18.0 } else { 8.5 },
+                                stroke_w,
+                                arrow_arm * 0.96,
+                                anchor_r * 0.94,
+                                is_large,
+                                animate,
+                                draw_t,
+                                start_pulse,
+                                bloom,
+                                fade_out,
+                                primary,
+                                anchor_core_bg,
+                                pal,
+                            );
+                        }
+                        StrokeStageLayout::StrokeAndSuffix => {
+                            // 两段式时序纯矢量分镜：左区方向轨迹 + 中缝细 `+` + 右区物理鼠标动作（0 缩写 0 重叠）
+                            let left_w = inner_w * 0.45;
+                            let conn_x = inner_x + inner_w * 0.495;
+                            let right_x = inner_x + inner_w * 0.53;
+                            let right_w = (inner_w - inner_w * 0.53).max(14.0);
+
+                            let fade_out = if delta > 0.90 {
+                                1.0 - ease_out_cubic((delta - 0.90) / 0.10)
+                            } else {
+                                1.0
+                            };
+                            let draw_t = if delta < 0.06 {
+                                0.0
+                            } else if delta < 0.50 {
+                                ease_in_out_cubic((delta - 0.06) / 0.44)
+                            } else {
+                                1.0
+                            };
+                            let start_pulse = (delta < 0.24).then(|| (delta / 0.24).clamp(0.0, 1.0));
+                            let bloom = (delta >= 0.50 && delta < 0.68).then(|| ((delta - 0.50) / 0.18).clamp(0.0, 1.0));
+                            let suffix_phase = if delta >= 0.52 && delta <= 0.92 {
+                                ((delta - 0.52) / 0.40).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+
+                            paint_stroke_in_rect(
+                                window,
+                                raw_pts,
+                                inner_x,
+                                inner_y,
+                                left_w,
+                                inner_h,
+                                if is_large { 16.0 } else { 7.5 },
+                                if is_large { 12.0 } else { 6.0 },
+                                if is_large { 18.0 } else { 8.5 },
+                                if is_large { 18.0 } else { 8.5 },
+                                stroke_w * 0.96,
+                                arrow_arm * 0.92,
+                                anchor_r * 0.92,
+                                is_large,
+                                animate,
+                                draw_t,
+                                start_pulse,
+                                bloom,
+                                fade_out,
+                                primary,
+                                anchor_core_bg,
+                                pal,
+                            );
+                            paint_mini_plus_connector(
+                                window,
+                                conn_x,
+                                inner_y + inner_h * 0.5,
+                                if is_large { 1.55 } else { 0.95 },
+                                pal,
+                            );
+                            if let Some(suf) = spec.suffix {
+                                let is_wheel_suf = matches!(
+                                    suf,
+                                    GestureSuffixKind::WheelUp | GestureSuffixKind::WheelDown
+                                );
+                                let m_scale = if is_large {
+                                    if is_wheel_suf { 1.50 } else { 1.64 }
+                                } else if is_wheel_suf {
+                                    0.78
+                                } else {
+                                    0.86
+                                };
+                                paint_suffix_mouse_action(
                                     window,
-                                    ex,
-                                    ey,
-                                    end_tan,
-                                    arrow_arm,
-                                    stroke_w,
-                                    with_alpha(primary, 0.98 * fade_out),
+                                    right_x,
+                                    inner_y,
+                                    right_w,
+                                    inner_h,
+                                    m_scale,
+                                    suf,
+                                    animate,
+                                    suffix_phase,
+                                    fade_out,
+                                    primary,
+                                    anchor_core_bg,
+                                    pal,
                                 );
                             }
                         }
+                        StrokeStageLayout::LeadingTriggerStrokeAndSuffix => {
+                            // 高阶三段纯矢量分镜：左起手物理鼠标 · 中方向轨迹 + 右末端物理鼠标动作
+                            let left_w = inner_w * 0.28;
+                            let mid_x = inner_x + inner_w * 0.30;
+                            let mid_w = inner_w * 0.34;
+                            let conn_x = inner_x + inner_w * 0.655;
+                            let right_x = inner_x + inner_w * 0.69;
+                            let right_w = (inner_w - inner_w * 0.69).max(14.0);
 
-                        // 5. 起点极简同心锚点（始终压在最上层，干净利落）
-                        let sr = if is_large { 4.2 } else { 2.8 };
-                        paint_circle_fill(window, sx, sy, sr, anchor_core_bg);
-                        paint_ring_smooth(window, sx, sy, sr, if is_large { 1.7 } else { 1.45 }, primary);
+                            let lead_scale = if is_large { 1.32 } else { 0.72 };
+                            let mw = 14.8 * lead_scale;
+                            let mh = 22.8 * lead_scale;
+                            let ox = inner_x + (left_w - mw) * 0.5 + (if is_large { 3.0 } else { 1.5 });
+                            let oy = inner_y + (inner_h - mh) * 0.5;
+                            paint_sleek_mouse_glyph(
+                                window,
+                                ox,
+                                oy,
+                                lead_scale,
+                                spec.trigger_button,
+                                GestureEdge::None,
+                                false,
+                                0.0,
+                                primary,
+                                pal,
+                            );
+                            paint_mini_dot_connector(
+                                window,
+                                inner_x + inner_w * 0.295,
+                                inner_y + inner_h * 0.5,
+                                if is_large { 1.35 } else { 0.85 },
+                                pal,
+                            );
+
+                            let fade_out = if delta > 0.90 {
+                                1.0 - ease_out_cubic((delta - 0.90) / 0.10)
+                            } else {
+                                1.0
+                            };
+                            let draw_t = if delta < 0.08 {
+                                0.0
+                            } else if delta < 0.52 {
+                                ease_in_out_cubic((delta - 0.08) / 0.44)
+                            } else {
+                                1.0
+                            };
+                            let suffix_phase = if delta >= 0.54 && delta <= 0.92 {
+                                ((delta - 0.54) / 0.38).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            paint_stroke_in_rect(
+                                window,
+                                raw_pts,
+                                mid_x,
+                                inner_y,
+                                mid_w,
+                                inner_h,
+                                if is_large { 10.0 } else { 5.0 },
+                                if is_large { 10.0 } else { 5.0 },
+                                if is_large { 18.0 } else { 9.0 },
+                                if is_large { 18.0 } else { 9.0 },
+                                stroke_w * 0.88,
+                                arrow_arm * 0.84,
+                                anchor_r * 0.82,
+                                is_large,
+                                animate,
+                                draw_t,
+                                None,
+                                None,
+                                fade_out,
+                                primary,
+                                anchor_core_bg,
+                                pal,
+                            );
+                            paint_mini_plus_connector(
+                                window,
+                                conn_x,
+                                inner_y + inner_h * 0.5,
+                                if is_large { 1.35 } else { 0.82 },
+                                pal,
+                            );
+                            if let Some(suf) = spec.suffix {
+                                let m_scale = if is_large { 1.28 } else { 0.70 };
+                                paint_suffix_mouse_action(
+                                    window,
+                                    right_x,
+                                    inner_y,
+                                    right_w,
+                                    inner_h,
+                                    m_scale,
+                                    suf,
+                                    animate,
+                                    suffix_phase,
+                                    fade_out,
+                                    primary,
+                                    anchor_core_bg,
+                                    pal,
+                                );
+                            }
+                        }
                     }
                 }
                 GestureVisualKind::Wheel { up } => {
-                    let scale = if is_large { 1.85 } else { 1.0 };
+                    let scale = if is_large { 1.85 } else { 0.96 };
                     let mw = 14.8 * scale;
                     let mh = 22.8 * scale;
                     let shift_x = match spec.edge {
@@ -1179,8 +1173,13 @@ fn paint_gesture_canvas_frame(
                         GestureEdge::Right => -2.2 * scale,
                         _ => 0.0,
                     };
-                    let ox = x0 + w * 0.30 - mw * 0.5 + shift_x;
-                    let oy = y0 + (h - mh) * 0.5;
+                    let shift_y = match spec.edge {
+                        GestureEdge::Top => 1.6 * scale,
+                        GestureEdge::Bottom => -1.6 * scale,
+                        _ => 0.0,
+                    };
+                    let ox = x0 + w * 0.34 - mw * 0.5 + shift_x;
+                    let oy = y0 + (h - mh) * 0.5 + shift_y;
                     let dir_sign = if *up { -1.0f32 } else { 1.0f32 };
                     let wheel_slide = if animate {
                         (delta * std::f32::consts::TAU).sin() * 1.4 * scale * dir_sign
@@ -1194,47 +1193,29 @@ fn paint_gesture_canvas_frame(
                         scale,
                         spec.trigger_button,
                         spec.edge,
+                        true,
                         wheel_slide,
                         primary,
                         pal,
                     );
 
-                    // 右侧圆帽双雪弗龙（静态端庄，动效态为无缝交错瀑布流，彻底告别硬跳回弹）
-                    let ax = x0 + w * 0.70 + shift_x * 0.4;
-                    let cy = y0 + h * 0.5;
-                    let arm = 4.6 * scale;
-                    let sw = (2.05 * scale).clamp(1.8, 3.0);
-                    let draw_chev = |window: &mut Window, y_mid: f32, alpha: f32, width_mul: f32| {
-                        if alpha <= 0.01 {
-                            return;
-                        }
-                        let mut pb = stroke_round(sw * width_mul);
-                        let tip_off = if *up { -arm * 0.56 } else { arm * 0.56 };
-                        pb.move_to(point(px(ax - arm), px(y_mid - tip_off)));
-                        pb.line_to(point(px(ax), px(y_mid + tip_off)));
-                        pb.line_to(point(px(ax + arm), px(y_mid - tip_off)));
-                        if let Ok(path) = pb.build() {
-                            window.paint_path(path, with_alpha(primary, alpha));
-                        }
-                    };
-
-                    if !animate {
-                        let gap = 3.2 * scale;
-                        // 领头箭头亮，尾随箭头柔
-                        draw_chev(window, cy + gap * dir_sign, 0.94, 1.0);
-                        draw_chev(window, cy - gap * dir_sign, 0.40, 0.88);
-                    } else {
-                        let travel = 6.2 * scale;
-                        for wave in 0..2 {
-                            let p = (delta + wave as f32 * 0.5) % 1.0;
-                            let y_mid = cy + (p * 2.0 - 1.0) * travel * dir_sign;
-                            let env = (p * std::f32::consts::PI).sin().powf(0.85);
-                            draw_chev(window, y_mid, 0.96 * env, 0.92 + 0.12 * env);
-                        }
-                    }
+                    // 右侧圆帽双雪弗龙（复用统一组件）
+                    let ax = x0 + w * 0.68 + shift_x * 0.4;
+                    let cy = y0 + h * 0.5 + shift_y;
+                    paint_chevron_pair(
+                        window,
+                        ax,
+                        cy,
+                        *up,
+                        scale,
+                        animate,
+                        delta,
+                        1.0,
+                        primary,
+                    );
                 }
                 GestureVisualKind::Click => {
-                    let scale = if is_large { 1.85 } else { 1.0 };
+                    let scale = if is_large { 1.85 } else { 0.96 };
                     let mw = 14.8 * scale;
                     let mh = 22.8 * scale;
                     let shift_x = match spec.edge {
@@ -1242,8 +1223,13 @@ fn paint_gesture_canvas_frame(
                         GestureEdge::Right => -2.2 * scale,
                         _ => 0.0,
                     };
-                    let ox = x0 + w * 0.30 - mw * 0.5 + shift_x;
-                    let oy = y0 + (h - mh) * 0.5;
+                    let shift_y = match spec.edge {
+                        GestureEdge::Top => 1.6 * scale,
+                        GestureEdge::Bottom => -1.6 * scale,
+                        _ => 0.0,
+                    };
+                    let ox = x0 + w * 0.34 - mw * 0.5 + shift_x;
+                    let oy = y0 + (h - mh) * 0.5 + shift_y;
                     paint_sleek_mouse_glyph(
                         window,
                         ox,
@@ -1251,13 +1237,14 @@ fn paint_gesture_canvas_frame(
                         scale,
                         spec.trigger_button,
                         spec.edge,
+                        false,
                         0.0,
                         primary,
                         pal,
                     );
 
-                    let cx_p = x0 + w * 0.70 + shift_x * 0.4;
-                    let cy_p = y0 + h * 0.5;
+                    let cx_p = x0 + w * 0.68 + shift_x * 0.4;
+                    let cy_p = y0 + h * 0.5 + shift_y;
                     if !animate {
                         paint_ring_smooth(window, cx_p, cy_p, 7.2 * scale, 1.3 * scale, with_alpha(primary, 0.28));
                         paint_ring_smooth(window, cx_p, cy_p, 4.4 * scale, 1.45 * scale, with_alpha(primary, 0.62));
@@ -1300,6 +1287,7 @@ fn paint_gesture_canvas_frame(
                         scale,
                         hold_btn,
                         spec.edge,
+                        false,
                         0.0,
                         primary,
                         pal,
@@ -1541,7 +1529,6 @@ pub fn render_gesture_stroke_preview(
         pal.border_hairline
     };
 
-    let suffix_opt = spec.suffix;
     let stage_box = div()
         .relative()
         .w(px(opts.width))
@@ -1552,41 +1539,6 @@ pub fn render_gesture_stroke_preview(
         .border_1()
         .border_color(border_col)
         .overflow_hidden();
-
-    let suffix_badge_opt = suffix_opt.map(|suf| {
-        let badge_bg = if opts.dimmed {
-            pal.control_track
-        } else if pal.dark {
-            hex_alpha(pal.accent_hex, 0x38)
-        } else {
-            hex_alpha(pal.accent_hex, 0x1E)
-        };
-        let badge_border = if opts.dimmed {
-            pal.border_hairline
-        } else {
-            pal.accent_border
-        };
-        let badge_text = if opts.dimmed {
-            pal.text_muted
-        } else {
-            pal.accent_text
-        };
-        div()
-            .absolute()
-            .right(px(if is_large { 6.0 } else { 2.5 }))
-            .bottom(px(if is_large { 6.0 } else { 2.0 }))
-            .px(px(if is_large { 6.0 } else { 3.5 }))
-            .py(px(if is_large { 1.5 } else { 0.5 }))
-            .rounded(px(if is_large { R_CHIP } else { 4.0 }))
-            .bg(badge_bg)
-            .border_1()
-            .border_color(badge_border)
-            .font_family(cached_mono_font_family())
-            .text_size(px(crate::typography::TYPE_CAPTION))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(badge_text)
-            .child(ltr_isolate(suf.short_badge()))
-    });
 
     let inner_stage = if opts.animate {
         let anim_spec = spec;
@@ -1613,17 +1565,7 @@ pub fn render_gesture_stroke_preview(
             .into_any_element()
     };
 
-    div().flex_shrink_0().child(if let Some(badge) = suffix_badge_opt {
-        div()
-            .relative()
-            .w(px(opts.width))
-            .h(px(opts.height))
-            .child(inner_stage)
-            .child(badge)
-            .into_any_element()
-    } else {
-        inner_stage
-    })
+    div().flex_shrink_0().child(inner_stage)
 }
 
 /// 将屏幕位移向量量化为 8 方向手势编码之一（支持 45° 对角与正交 8 方向）
@@ -2101,5 +2043,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn stroke_stage_layout_separates_right_middle_side_and_suffix_gestures() {
+        let right_u = parse_gesture_visual_spec("U");
+        assert_eq!(
+            classify_stroke_stage_layout(right_u.trigger_button, right_u.suffix),
+            StrokeStageLayout::SingleStroke
+        );
+        let mid_u = parse_gesture_visual_spec("Middle+U");
+        assert_eq!(
+            classify_stroke_stage_layout(mid_u.trigger_button, mid_u.suffix),
+            StrokeStageLayout::LeadingTriggerAndStroke
+        );
+        let x1_l = parse_gesture_visual_spec("X1+L");
+        assert_eq!(
+            classify_stroke_stage_layout(x1_l.trigger_button, x1_l.suffix),
+            StrokeStageLayout::LeadingTriggerAndStroke
+        );
+        let u_wheel = parse_gesture_visual_spec("U+WheelUp");
+        assert_eq!(
+            classify_stroke_stage_layout(u_wheel.trigger_button, u_wheel.suffix),
+            StrokeStageLayout::StrokeAndSuffix
+        );
+        let l_click = parse_gesture_visual_spec("L+LClick");
+        assert_eq!(
+            classify_stroke_stage_layout(l_click.trigger_button, l_click.suffix),
+            StrokeStageLayout::StrokeAndSuffix
+        );
+        let mid_r_l = parse_gesture_visual_spec("Middle+R+LClick");
+        assert_eq!(
+            classify_stroke_stage_layout(mid_r_l.trigger_button, mid_r_l.suffix),
+            StrokeStageLayout::LeadingTriggerStrokeAndSuffix
+        );
     }
 }
