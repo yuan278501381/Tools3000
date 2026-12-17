@@ -191,6 +191,8 @@ export component ClipboardPopupWindow inherits Window {
     callback card-drag-start(int) -> bool;
     callback card-open-context-menu(int, float, float);
     callback card-inline-action(int, string);
+    callback card-hover-changed(int, bool, float);
+    callback list-scrolled();
     callback ctx-action(string); // "paste"|"pastePlain"|"copy"|"queue"|"pin"|"group"|"delete"
 
     callback detail-paste(bool);
@@ -1742,6 +1744,8 @@ export component ClipboardPopupWindow inherits Window {
                             root.card-open-context-menu(i, gx / 1px, gy / 1px);
                         }
                         card-inline-action(i, act) => { root.card-inline-action(i, act); }
+                        card-hover-changed(i, hov, cy) => { root.card-hover-changed(i, hov, cy / 1px); }
+                        list-scrolled => { root.list-scrolled(); }
                         hover-tooltip(t, tx, ty) => {
                             root.tooltip-text = t;
                             root.tooltip-x = tx;

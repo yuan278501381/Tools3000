@@ -7,6 +7,7 @@
 pub mod domain;
 pub mod ffi;
 pub mod font_loader;
+pub mod hover_preview;
 pub mod i18n;
 pub mod media;
 pub mod protocol;

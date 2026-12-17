@@ -580,6 +580,7 @@ set_target_properties(Plugin_DialogEnhancer PROPERTIES RUNTIME_OUTPUT_DIRECTORY 
 set(HOST_OTHER_SOURCES
     src/main.cpp
     src/ui/SlintClipboardWindow.cpp
+    src/ui/ClipboardHoverPreviewWindow.cpp
     src/ui/FileLocksmithWindow.cpp
     src/ui/QuickLookWindow.cpp
     src/ui/ToastOverlay.cpp
