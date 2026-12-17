@@ -32,6 +32,63 @@
 #include "capture/PinOleDragDrop.h"
 #include "capture/PinPasteCoordinator.h"
 
+TEST(CaptureBackendTest, HdrDesktopRestoresFeishuSdrColorsAt240Nits) {
+    // Reproduce Feishu's SDR palette on an HDR desktop without a live display.
+    // Each FP16 triplet is round_to_half(sRGB_decode(rgb8 / 255) * 240 / 80).
+    constexpr std::array<std::uint16_t, 7 * 4> scRgb = {
+        0x2943, 0x2a74, 0x2c42, 0x3c00, // #1f2329
+        0x361e, 0x36eb, 0x381d, 0x3c00, // #646a73
+        0x3a98, 0x3b37, 0x3c1a, 0x3c00, // #8f959e
+        0x412e, 0x413a, 0x4147, 0x3c00, // #eff0f1
+        0x417b, 0x4188, 0x4195, 0x3c00, // #f5f6f7
+        0x255f, 0x3478, 0x413a, 0x3c00, // #1456f0
+        0x4200, 0x4200, 0x4200, 0x3c00, // white
+    };
+    constexpr std::array<std::uint8_t, scRgb.size()> expectedBgra = {
+        0x29, 0x23, 0x1f, 0xff, 0x73, 0x6a, 0x64, 0xff, 0x9e, 0x95, 0x8f, 0xff,
+        0xf1, 0xf0, 0xef, 0xff, 0xf7, 0xf6, 0xf5, 0xff, 0xf0, 0x56, 0x14, 0xff,
+        0xff, 0xff, 0xff, 0xff,
+    };
+    std::array<std::uint8_t, scRgb.size()> actual{};
+    tools3000::capture::toneMapScRgbFp16RowToBgra8(
+        scRgb.data(), actual.data(), static_cast<int>(scRgb.size() / 4), 240.0f, false);
+    EXPECT_EQ(actual, expectedBgra);
+}
+
+TEST(CaptureBackendTest, HdrDesktopUsesPerDisplayWhiteAndPreservesAdjacentPixels) {
+    // The same SDR midtone (linear 0.5) on displays with different white levels.
+    constexpr std::array<float, 5> nits = {80.f, 120.f, 160.f, 240.f, 320.f};
+    constexpr std::array<std::uint16_t, 5> halfGray = {0x3800, 0x3a00, 0x3c00, 0x3e00, 0x4000};
+    for (std::size_t i = 0; i < nits.size(); ++i) {
+        const std::uint16_t gray = halfGray[i];
+        const std::uint16_t src[] = {gray, gray, gray, 0x3c00};
+        std::array<std::uint8_t, 12> row{};
+        row.fill(0x5a);
+        tools3000::capture::toneMapScRgbFp16RowToBgra8(src, row.data() + 4, 1, nits[i], false);
+        constexpr std::array<std::uint8_t, 12> expected = {
+            0x5a, 0x5a, 0x5a, 0x5a, 188, 188, 188, 255, 0x5a, 0x5a, 0x5a, 0x5a,
+        };
+        EXPECT_EQ(row, expected) << "SDR white = " << nits[i] << " nits";
+    }
+}
+
+TEST(CaptureBackendTest, HdrHighlightsKeepSdrTextAndCompressPeaks) {
+    // Mixed HDR and SDR: the text is below the filmic knee, but the peak
+    // (linear scRGB 12.0) is four times SDR white at 240 nits.
+    constexpr std::uint16_t src[] = {
+        0x2943, 0x2a74, 0x2c42, 0x3c00,
+        0x4200, 0x4200, 0x4200, 0x3c00,
+        0x4a00, 0x4a00, 0x4a00, 0x3c00,
+    };
+    std::array<std::uint8_t, 12> row{};
+    tools3000::capture::toneMapScRgbFp16RowToBgra8(src, row.data(), 3, 240.f, true);
+    EXPECT_EQ(row[0], 0x29);
+    EXPECT_EQ(row[1], 0x23);
+    EXPECT_EQ(row[2], 0x1f);
+    EXPECT_LT(row[4], row[8]);
+    EXPECT_LT(row[8], 255);
+}
+
 TEST(CaptureBackendTest, Direct3DAndGdiSmoke) {
     const auto capabilities = tools3000::capture::captureBackendCapabilities();
     EXPECT_GE(capabilities.size(), 2u);
@@ -25408,23 +25465,37 @@ TEST(ShortcutHintOverlayTest, CompactDefaultToggleExpandedAndGhostFadeContract) 
     const auto compactRecord = hint.getVisibleItemsForContext(ShortcutHintContext::RecordSelecting, false);
     EXPECT_EQ(compactRecord.size(), 4u);
 
-    // 2. 纯逻辑近场/重叠淡隐判定：光标侵入 24px 缓冲或避让区重叠均降至 kGhostLayeredAlpha (42)
+    // 2. 纯逻辑近场/局部碰撞淡隐与全屏豁免判定：
+    //    - 全屏截图选区 / 全屏录屏区覆盖四角：必须保持 255 满清晰曜石黑，绝不误触发半隐身发灰；
+    //    - 鼠标光标侵入 24px 缓冲带或局部操作控件残余撞车：淡隐至 kGhostLayeredAlpha (30)。
+    const RECT workRc{0, 0, 1920, 1040};
     const RECT hudRc{24, 960, 480, 1012};
-    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {}, POINT{800, 400}, true, 1.0f),
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {}, POINT{800, 400}, true, 1.0f),
               ShortcutHintOverlay::kOpaqueLayeredAlpha);
-    // 光标在 24px 缓冲带内
-    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {}, POINT{200, 940}, true, 1.0f),
+    // 光标在 24px 缓冲带内 -> 平滑透视淡隐
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {}, POINT{200, 940}, true, 1.0f),
               ShortcutHintOverlay::kGhostLayeredAlpha);
-    // 光标移出 24px 缓冲带外 (960 - 25 = 935)
-    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {}, POINT{200, 935}, true, 1.0f),
+    // 光标移出 24px 缓冲带外 (960 - 25 = 935) -> 满清晰
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {}, POINT{200, 935}, true, 1.0f),
               ShortcutHintOverlay::kOpaqueLayeredAlpha);
-    // 全屏选区覆盖全部避让角导致仍与 HUD 重叠 -> 轻幽灵态
+    // 全屏选区 / 全屏录屏区覆盖全部四角且光标远离 HUD -> 必须保持满清晰 (255)
     const RECT fullScreenAvoid{0, 0, 1920, 1040};
-    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {fullScreenAvoid}, POINT{900, 200}, true, 1.0f),
+    EXPECT_TRUE(ShortcutHintOverlay::isGlobalCoverageObstacle(
+        fullScreenAvoid, workRc, hudRc.right - hudRc.left, hudRc.bottom - hudRc.top, 1.0f));
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {fullScreenAvoid}, POINT{900, 200}, true, 1.0f),
+              ShortcutHintOverlay::kOpaqueLayeredAlpha);
+    // 全屏选区下鼠标主动靠近 HUD 附近时，依然灵敏透视淡隐
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {fullScreenAvoid}, POINT{200, 950}, true, 1.0f),
+              ShortcutHintOverlay::kGhostLayeredAlpha);
+    // 局部操作控件（如放大镜/工具栏）残余重叠 -> 透视淡隐
+    const RECT localOverlapAvoid{100, 950, 320, 1020};
+    EXPECT_FALSE(ShortcutHintOverlay::isGlobalCoverageObstacle(
+        localOverlapAvoid, workRc, hudRc.right - hudRc.left, hudRc.bottom - hudRc.top, 1.0f));
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {localOverlapAvoid}, POINT{900, 200}, true, 1.0f),
               ShortcutHintOverlay::kGhostLayeredAlpha);
     // 局部不重叠选区 -> 保持正常清晰度
     const RECT nonOverlapAvoid{600, 100, 1200, 600};
-    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {nonOverlapAvoid}, POINT{900, 200}, true, 1.0f),
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {nonOverlapAvoid}, POINT{900, 200}, true, 1.0f),
               ShortcutHintOverlay::kOpaqueLayeredAlpha);
 
     // 3. 实机窗口验证：默认极简胶囊面积远小于展开完整速查表，toggleExpanded() 双向切换且 hide() 自动复位
@@ -25462,22 +25533,17 @@ TEST(ShortcutHintOverlayTest, CompactDefaultToggleExpandedAndGhostFadeContract) 
     const RECT collapsedBounds = hint.getBounds();
     EXPECT_EQ(collapsedBounds.bottom - collapsedBounds.top, compactH);
 
-    // 4. 实机窗口选区全屏覆盖重叠加淡隐平滑动画验证
+    // 4. 实机窗口防回退验证：截全屏 / 全屏录屏选区覆盖 mi.rcWork 时 HUD 必须保持满清晰 255，不发灰半隐身
     hint.updateAvoidance({mi.rcWork});
-    EXPECT_EQ(hint.targetLayeredAlpha(), ShortcutHintOverlay::kGhostLayeredAlpha);
-    for (int step = 0; step < 60 && hint.isAnimating(); ++step) {
-        hint.stepAnimationForTest(0.016f);
-    }
-    EXPECT_FALSE(hint.isAnimating());
-    EXPECT_EQ(hint.currentLayeredAlpha(), ShortcutHintOverlay::kGhostLayeredAlpha);
-
-    // 移除全屏选区重叠后平滑恢复满清晰度
-    hint.updateAvoidance({});
     EXPECT_EQ(hint.targetLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
     for (int step = 0; step < 60 && hint.isAnimating(); ++step) {
         hint.stepAnimationForTest(0.016f);
     }
-    EXPECT_FALSE(hint.isAnimating());
+    EXPECT_EQ(hint.currentLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
+
+    // 移除全屏选区重叠后仍保持满清晰度
+    hint.updateAvoidance({});
+    EXPECT_EQ(hint.targetLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
     EXPECT_EQ(hint.currentLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
 
     // 展开后 hide() 必须自动复位为默认极简态

@@ -39,7 +39,7 @@ struct ShortcutHintItem {
 class ShortcutHintOverlay {
 public:
     static constexpr BYTE kOpaqueLayeredAlpha = 255;
-    static constexpr BYTE kGhostLayeredAlpha = 42;
+    static constexpr BYTE kGhostLayeredAlpha = 30;
     static constexpr float kCursorFadeBufferDip = 24.0f;
 
     static ShortcutHintOverlay& instance();
@@ -73,7 +73,19 @@ public:
     static POINT computeOptimalPosition(int width, int height, const RECT& workArea, float scale,
                                         const std::vector<RECT>& avoidRects);
 
-    /// 计算近场光标（含 24px 缓冲）或残余避让重叠下的目标分层窗口透明度 (255 正常清晰 / 42 轻幽灵淡隐)
+    /// 判断避让矩形是否覆盖工作区全部 4 个角落（如全屏截图、最大化窗口选区或全屏录屏区，SSOT）
+    static bool isGlobalCoverageObstacle(const RECT& avoid, const RECT& workArea,
+                                         int width, int height, float scale) noexcept;
+
+    /// 计算近场光标（含 24px 缓冲）或局部障碍物残余重叠下的目标分层窗口透明度
+    /// （全屏/覆盖四角大选区与全屏录屏区恒定保持 255 满清晰，绝不误触发半隐身发灰）
+    static BYTE computeTargetAlpha(const RECT& hudBounds,
+                                   const RECT& workArea,
+                                   const std::vector<RECT>& avoidRects,
+                                   POINT cursorPos,
+                                   bool hasCursor,
+                                   float scale) noexcept;
+
     static BYTE computeTargetAlpha(const RECT& hudBounds,
                                    const std::vector<RECT>& avoidRects,
                                    POINT cursorPos,
