@@ -608,6 +608,7 @@ void ScrollCaptureOverlay::handleMainTargetDeviceLost() noexcept {
     m_brushBg.Reset();
     m_renderTarget.Reset();
     m_previewDirty = true;
+    m_overlayBorderDirty = true;
 }
 
 void ScrollCaptureOverlay::handleControlTargetDeviceLost() noexcept {
@@ -745,6 +746,7 @@ void ScrollCaptureOverlay::hide() {
     m_finishRequested = false;
     m_layoutCacheValid = false;
     m_controlBarDirty = true;
+    resetOverlayBorderDirtyState();
 
     handleLoupeTargetDeviceLost();
     handleDockTargetDeviceLost();
@@ -974,6 +976,7 @@ bool ScrollCaptureOverlay::createResources() {
     m_badgeFormat.Reset();
     m_layoutCacheValid = false;
     m_controlBarDirty = true;
+    resetOverlayBorderDirtyState();
 
     const float statusFontPx  = (std::max)(12.0f, 12.6f * m_dpiScale);
     const float metricsFontPx = (std::max)(12.0f, 12.0f * m_dpiScale);
@@ -1149,6 +1152,7 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
     m_pressedBtn = ControlButtonId::None;
     m_layoutCacheValid = false;
     m_controlBarDirty = true;
+    resetOverlayBorderDirtyState();
     m_dockVisible = false;
     m_dockCropTopRow = 0;
     m_dockCropBottomRow = 0;
@@ -1382,91 +1386,121 @@ void ScrollCaptureOverlay::render() {
     const int height = rc.bottom - rc.top;
     if (width <= 0 || height <= 0) return;
 
-    HDC hdcScreen = GetDC(nullptr);
-    if (!hdcScreen) return;
-    if (!ensureLayeredDib(hdcScreen, width, height, m_overlayDibCache)) {
-        ReleaseDC(nullptr, hdcScreen);
-        return;
-    }
-
-    RECT bindRect = {0, 0, width, height};
-    if (FAILED(m_renderTarget->BindDC(m_overlayDibCache.memDc, &bindRect))) {
-        handleMainTargetDeviceLost();
-        ReleaseDC(nullptr, hdcScreen);
-        return;
-    }
-
-    m_renderTarget->BeginDraw();
-    m_renderTarget->Clear(D2D1::ColorF(0, 0, 0, 0));
-
     const auto runtimeState = ScrollCapture::instance().runtimeState();
     const uint64_t nowOverlayTick = GetTickCount64();
     const uint64_t tooFastOverlayTick = ScrollCapture::instance().lastScrollTooFastTickMs();
     const bool overlayScrollTooFast =
         ScrollCapture::instance().isOverlapLost() ||
         (tooFastOverlayTick > 0 && nowOverlayTick >= tooFastOverlayTick && (nowOverlayTick - tooFastOverlayTick) < 1800);
-    if (overlayScrollTooFast || runtimeState == ScrollRuntimeState::HoldAtBottom) {
-        m_brushBorder->SetColor(D2D1::ColorF(0.96f, 0.62f, 0.04f, 1.0f)); // 琥珀金预警 / 触底驻留
-    } else if (runtimeState == ScrollRuntimeState::PausedManual) {
-        m_brushBorder->SetColor(D2D1::ColorF(0.22f, 0.74f, 0.97f, 1.0f)); // 手动接管天青蓝
-    } else {
-        m_brushBorder->SetColor(D2D1::ColorF(0.13f, 0.77f, 0.37f, 1.0f)); // 自动滚动翡翠绿
-    }
+    const int borderColorId =
+        (overlayScrollTooFast || runtimeState == ScrollRuntimeState::HoldAtBottom)
+            ? 2
+            : ((runtimeState == ScrollRuntimeState::PausedManual) ? 1 : 0);
 
-    const uint64_t elapsed = GetTickCount64() - m_lastFlashTime;
+    const uint64_t elapsed = (nowOverlayTick >= m_lastFlashTime) ? (nowOverlayTick - m_lastFlashTime) : 260ULL;
     float flashOpacity = 0.0f;
     if (elapsed < 260) {
         flashOpacity = 1.0f - (static_cast<float>(elapsed) / 260.0f);
     }
+    const bool hasFlashNow = (flashOpacity > 0.01f);
 
-    const int screenX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    const int screenY = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    // 脏检查守卫：停稳态（边框色/选区/尺寸未变且 260ms 脉冲已落定清零）0 绘图、0 全屏 UpdateLayeredWindow 上传，
+    // 彻底消除 4K 全屏每秒 30 次 30MB 位图同步合成拖卡底层窗口与鼠标移动。
+    const bool needRepaintBorder = shouldRepaintMainBorderOverlay(
+        m_overlayBorderDirty,
+        m_renderTarget != nullptr,
+        borderColorId,
+        m_lastOverlayBorderColorId,
+        width,
+        height,
+        m_lastOverlayClientW,
+        m_lastOverlayClientH,
+        m_captureRect,
+        m_lastOverlayCaptureRect,
+        hasFlashNow,
+        m_lastOverlayHadFlash);
 
-    const D2D1_RECT_F cRect = D2D1::RectF(
-        static_cast<float>(m_captureRect.left - screenX),
-        static_cast<float>(m_captureRect.top - screenY),
-        static_cast<float>(m_captureRect.right - screenX),
-        static_cast<float>(m_captureRect.bottom - screenY));
+    if (needRepaintBorder) {
+        HDC hdcScreen = GetDC(nullptr);
+        if (!hdcScreen) return;
+        if (!ensureLayeredDib(hdcScreen, width, height, m_overlayDibCache)) {
+            ReleaseDC(nullptr, hdcScreen);
+            return;
+        }
 
-    // 外扩绘制指示边框，绝不侵入 m_captureRect 内部像素
-    const float borderStroke = 2.5f * m_dpiScale;
-    const float borderOutset = borderStroke * 0.5f + 2.0f * m_dpiScale;
-    const D2D1_RECT_F borderRect = D2D1::RectF(
-        cRect.left - borderOutset,
-        cRect.top - borderOutset,
-        cRect.right + borderOutset,
-        cRect.bottom + borderOutset);
-    m_renderTarget->DrawRectangle(&borderRect, m_brushBorder.Get(), borderStroke);
+        RECT bindRect = {0, 0, width, height};
+        if (FAILED(m_renderTarget->BindDC(m_overlayDibCache.memDc, &bindRect))) {
+            handleMainTargetDeviceLost();
+            ReleaseDC(nullptr, hdcScreen);
+            return;
+        }
 
-    if (flashOpacity > 0.01f) {
-        const float flashStroke = 4.5f * m_dpiScale;
-        const float flashOutset = borderOutset + borderStroke * 0.5f + flashStroke * 0.5f;
-        const D2D1_RECT_F flashRect = D2D1::RectF(
-            cRect.left - flashOutset,
-            cRect.top - flashOutset,
-            cRect.right + flashOutset,
-            cRect.bottom + flashOutset);
-        m_brushFlash->SetOpacity(flashOpacity * 0.55f);
-        m_renderTarget->DrawRectangle(&flashRect, m_brushFlash.Get(), flashStroke);
-    }
+        m_renderTarget->BeginDraw();
+        m_renderTarget->Clear(D2D1::ColorF(0, 0, 0, 0));
 
-    // 实时预览缩略图已全面升维至独立硬件隐形可交互侧边胶片舱 (Tools3000_ScrollCaptureDock)，
-    // m_hwnd 专注极致轻量的外扩状态框与捕获脉冲，0 冗余像素拷贝。
-    const HRESULT endHr = m_renderTarget->EndDraw();
-    if (endHr == D2DERR_RECREATE_TARGET || endHr == DXGI_ERROR_DEVICE_REMOVED || endHr == DXGI_ERROR_DEVICE_RESET) {
-        handleMainTargetDeviceLost();
+        if (borderColorId == 2) {
+            m_brushBorder->SetColor(D2D1::ColorF(0.96f, 0.62f, 0.04f, 1.0f)); // 琥珀金预警 / 触底驻留
+        } else if (borderColorId == 1) {
+            m_brushBorder->SetColor(D2D1::ColorF(0.22f, 0.74f, 0.97f, 1.0f)); // 手动接管天青蓝
+        } else {
+            m_brushBorder->SetColor(D2D1::ColorF(0.13f, 0.77f, 0.37f, 1.0f)); // 自动滚动翡翠绿
+        }
+
+        const int screenX = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        const int screenY = GetSystemMetrics(SM_YVIRTUALSCREEN);
+
+        const D2D1_RECT_F cRect = D2D1::RectF(
+            static_cast<float>(m_captureRect.left - screenX),
+            static_cast<float>(m_captureRect.top - screenY),
+            static_cast<float>(m_captureRect.right - screenX),
+            static_cast<float>(m_captureRect.bottom - screenY));
+
+        // 外扩绘制指示边框，绝不侵入 m_captureRect 内部像素
+        const float borderStroke = 2.5f * m_dpiScale;
+        const float borderOutset = borderStroke * 0.5f + 2.0f * m_dpiScale;
+        const D2D1_RECT_F borderRect = D2D1::RectF(
+            cRect.left - borderOutset,
+            cRect.top - borderOutset,
+            cRect.right + borderOutset,
+            cRect.bottom + borderOutset);
+        m_renderTarget->DrawRectangle(&borderRect, m_brushBorder.Get(), borderStroke);
+
+        if (hasFlashNow) {
+            const float flashStroke = 4.5f * m_dpiScale;
+            const float flashOutset = borderOutset + borderStroke * 0.5f + flashStroke * 0.5f;
+            const D2D1_RECT_F flashRect = D2D1::RectF(
+                cRect.left - flashOutset,
+                cRect.top - flashOutset,
+                cRect.right + flashOutset,
+                cRect.bottom + flashOutset);
+            m_brushFlash->SetOpacity(flashOpacity * 0.55f);
+            m_renderTarget->DrawRectangle(&flashRect, m_brushFlash.Get(), flashStroke);
+        }
+
+        // 实时预览缩略图已全面升维至独立硬件隐形可交互侧边胶片舱 (Tools3000_ScrollCaptureDock)，
+        // m_hwnd 专注极致轻量的外扩状态框与捕获脉冲，0 冗余像素拷贝。
+        const HRESULT endHr = m_renderTarget->EndDraw();
+        if (endHr == D2DERR_RECREATE_TARGET || endHr == DXGI_ERROR_DEVICE_REMOVED || endHr == DXGI_ERROR_DEVICE_RESET) {
+            handleMainTargetDeviceLost();
+            ReleaseDC(nullptr, hdcScreen);
+            return;
+        }
+
+        if (SUCCEEDED(endHr)) {
+            POINT ptSrc = {0, 0};
+            SIZE size = {width, height};
+            BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            UpdateLayeredWindow(m_hwnd, hdcScreen, nullptr, &size, m_overlayDibCache.memDc, &ptSrc, 0, &blend, ULW_ALPHA);
+            m_overlayBorderDirty = false;
+            m_lastOverlayBorderColorId = borderColorId;
+            m_lastOverlayCaptureRect = m_captureRect;
+            m_lastOverlayClientW = width;
+            m_lastOverlayClientH = height;
+            m_lastOverlayHadFlash = hasFlashNow;
+        }
+
         ReleaseDC(nullptr, hdcScreen);
-        return;
     }
-
-    if (SUCCEEDED(endHr)) {
-        POINT ptSrc = {0, 0};
-        SIZE size = {width, height};
-        BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        UpdateLayeredWindow(m_hwnd, hdcScreen, nullptr, &size, m_overlayDibCache.memDc, &ptSrc, 0, &blend, ULW_ALPHA);
-    }
-
-    ReleaseDC(nullptr, hdcScreen);
 
     m_lastThumbScreenRect = {};
     m_hasThumbRect = false;

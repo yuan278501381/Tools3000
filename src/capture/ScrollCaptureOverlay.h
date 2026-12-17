@@ -321,6 +321,33 @@ public:
         return snap;
     }
 
+    /// 纯策略判定：长截图全屏主边框分层窗口在 30Hz 定时器周期内是否确实需要重绘与 UpdateLayeredWindow 上传。
+    /// 停稳态（边框色/选区/尺寸未变且 260ms 帧脉冲已彻底清零）返回 false，将全屏合成带宽从 ~900MB/s 归零至 0。
+    static constexpr bool shouldRepaintMainBorderOverlay(
+        bool explicitDirty,
+        bool hasRenderTarget,
+        int curBorderColorId,
+        int lastBorderColorId,
+        int curClientW,
+        int curClientH,
+        int lastClientW,
+        int lastClientH,
+        const RECT& curCaptureRect,
+        const RECT& lastCaptureRect,
+        bool hasFlashNow,
+        bool lastHadFlash) noexcept {
+        if (explicitDirty || !hasRenderTarget) return true;
+        if (curBorderColorId != lastBorderColorId) return true;
+        if (curClientW != lastClientW || curClientH != lastClientH) return true;
+        if (curCaptureRect.left != lastCaptureRect.left ||
+            curCaptureRect.top != lastCaptureRect.top ||
+            curCaptureRect.right != lastCaptureRect.right ||
+            curCaptureRect.bottom != lastCaptureRect.bottom) {
+            return true;
+        }
+        return hasFlashNow || lastHadFlash;
+    }
+
 private:
     enum class ControlButtonId : int {
         None = -1,
@@ -461,7 +488,22 @@ private:
     ControlButtonId m_lastRenderedHoveredBtn = ControlButtonId::None;
     ControlButtonId m_lastRenderedPressedBtn = ControlButtonId::None;
 
+    void resetOverlayBorderDirtyState() noexcept {
+        m_overlayBorderDirty = true;
+        m_lastOverlayBorderColorId = -1;
+        m_lastOverlayCaptureRect = {};
+        m_lastOverlayClientW = 0;
+        m_lastOverlayClientH = 0;
+        m_lastOverlayHadFlash = false;
+    }
+
     uint64_t m_lastFlashTime = 0;
+    bool m_overlayBorderDirty = true;
+    int m_lastOverlayBorderColorId = -1;
+    RECT m_lastOverlayCaptureRect = {};
+    int m_lastOverlayClientW = 0;
+    int m_lastOverlayClientH = 0;
+    bool m_lastOverlayHadFlash = false;
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;

@@ -18321,10 +18321,50 @@ TEST(PinMemoryGovernorTest, AutoWarmupPolicyDefers4KAndManyPins) {
     EXPECT_FALSE(shouldDeferPinAutoWarmupOcr(1920, 1080, 6));
     EXPECT_FALSE(shouldDeferPinAutoWarmupOcr(2560, 1440, 4));
 
-    // 4K 全屏巨图（8.29 MP > 3.8 MP）、超长滚动截图（h > 2800）或多贴图并存（> 6 张）：推迟至首次悬停/点击按需触发
+    // 4K 全屏巨图（8.29 MP > 3.8 MP）、超长滚动截图（h > 2000 且纵横比 > 1.5）或多贴图并存（> 6 张）：推迟自动预热
     EXPECT_TRUE(shouldDeferPinAutoWarmupOcr(3840, 2160, 1));
     EXPECT_TRUE(shouldDeferPinAutoWarmupOcr(1600, 3600, 1));
+    EXPECT_TRUE(shouldDeferPinAutoWarmupOcr(1225, 3575, 1));
+    EXPECT_TRUE(shouldDeferPinAutoWarmupOcr(1200, 2200, 1));
     EXPECT_TRUE(shouldDeferPinAutoWarmupOcr(1200, 800, 7));
+
+    // 超长截图贴图显式按需 OCR 策略：防止鼠标路过悬停抢跑多片 GPU OCR，普通横图/4K 仍保留悬停懒触发
+    EXPECT_FALSE(isTallScrollPinExplicitOcrOnly(1920, 1080));
+    EXPECT_FALSE(isTallScrollPinExplicitOcrOnly(2560, 1440));
+    EXPECT_FALSE(isTallScrollPinExplicitOcrOnly(3840, 2160));
+    EXPECT_FALSE(isTallScrollPinExplicitOcrOnly(1200, 1900));
+    EXPECT_TRUE(isTallScrollPinExplicitOcrOnly(1225, 3575));
+    EXPECT_TRUE(isTallScrollPinExplicitOcrOnly(1200, 2200));
+}
+
+TEST(ScrollCaptureOverlayDirtyGuardTest, MainBorderSkipsRedundantFullScreenUpdateWhenIdle) {
+    using tools3000::capture::ScrollCaptureOverlay;
+    const RECT rcA{100, 100, 1300, 900};
+    const RECT rcB{120, 100, 1300, 900};
+
+    // 首次绘制 / 渲染目标未就绪：必重绘
+    EXPECT_TRUE(ScrollCaptureOverlay::shouldRepaintMainBorderOverlay(
+        true, true, 0, 0, 3456, 2160, 3456, 2160, rcA, rcA, false, false));
+    EXPECT_TRUE(ScrollCaptureOverlay::shouldRepaintMainBorderOverlay(
+        false, false, 0, 0, 3456, 2160, 3456, 2160, rcA, rcA, false, false));
+
+    // 停稳静止态（边框色/尺寸/捕获矩形未变且无闪光残影）：必须跳过全屏 UpdateLayeredWindow
+    EXPECT_FALSE(ScrollCaptureOverlay::shouldRepaintMainBorderOverlay(
+        false, true, 2, 2, 3456, 2160, 3456, 2160, rcA, rcA, false, false));
+
+    // 260ms 闪光脉冲期内，以及脉冲刚结束后的首帧（清除残影）：必须重绘
+    EXPECT_TRUE(ScrollCaptureOverlay::shouldRepaintMainBorderOverlay(
+        false, true, 0, 0, 3456, 2160, 3456, 2160, rcA, rcA, true, false));
+    EXPECT_TRUE(ScrollCaptureOverlay::shouldRepaintMainBorderOverlay(
+        false, true, 2, 2, 3456, 2160, 3456, 2160, rcA, rcA, false, true));
+
+    // 状态变色 / 选区变更 / 屏幕分辨率变化：必须重绘
+    EXPECT_TRUE(ScrollCaptureOverlay::shouldRepaintMainBorderOverlay(
+        false, true, 2, 0, 3456, 2160, 3456, 2160, rcA, rcA, false, false));
+    EXPECT_TRUE(ScrollCaptureOverlay::shouldRepaintMainBorderOverlay(
+        false, true, 2, 2, 3456, 2160, 3456, 2160, rcB, rcA, false, false));
+    EXPECT_TRUE(ScrollCaptureOverlay::shouldRepaintMainBorderOverlay(
+        false, true, 2, 2, 1920, 1080, 3456, 2160, rcA, rcA, false, false));
 }
 
 TEST(PinMemoryGovernorTest, LosslessColdCompressionBitExactRoundTrip4K) {
@@ -19350,36 +19390,43 @@ TEST(OcrWorkerMemoryGovernanceTest, AdaptiveIdleTimeoutAndSoftTrimSchedule) {
     using namespace tools3000::worker;
     constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
 
-    // 1. 验证分级保活与 DirectML 桶上限常量（#250 优化：减少高频冷启与着色器重编抖动）
-    EXPECT_EQ(Constants::kDefaultOcrWorkerIdleSeconds, 600);
-    EXPECT_EQ(Constants::kHighRamOcrWorkerIdleSeconds, 900);
-    EXPECT_EQ(Constants::kDefaultOcrWorkerSoftTrimSeconds, 180);
+    // 1. 验证分级保活与 DirectML 桶上限常量（90s 防换页软修剪 + 300s 及时释放独显提交）
+    EXPECT_EQ(Constants::kDefaultOcrWorkerIdleSeconds, 300);
+    EXPECT_EQ(Constants::kHighRamOcrWorkerIdleSeconds, 300);
+    EXPECT_EQ(Constants::kAutoExitPolicyOcrIdleCapSeconds, 90);
+    EXPECT_EQ(Constants::kDefaultOcrWorkerSoftTrimSeconds, 90);
     EXPECT_EQ(Constants::kLowRamOcrWorkerSoftTrimSeconds, 45);
     EXPECT_EQ(Constants::kLowRamOrRdpOcrWorkerIdleSeconds, 120);
     EXPECT_EQ(Constants::kMaxDirectMlDetBuckets, 2u);
     EXPECT_EQ(Constants::kMaxDirectMlRecBuckets, 4u);
 
-    // 2. 验证物理内存与 RDP 自适应策略，以及显式测试覆盖最高优先级
+    // 2. 验证物理内存与 RDP 自适应策略、内存策略联动以及显式测试覆盖最高优先级
     EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(8ULL * kGiB, false, 0), 120);
     EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(10ULL * kGiB, false, 0), 120);
-    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(16ULL * kGiB, false, 0), 600);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(16ULL * kGiB, false, 0), 300);
     EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(32ULL * kGiB, true, 0), 120);
     EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(64ULL * kGiB, true, 0), 120);
-    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(24ULL * kGiB, false, 0), 600);
-    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(32ULL * kGiB, false, 0), 900);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(24ULL * kGiB, false, 0), 300);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(32ULL * kGiB, false, 0), 300);
     EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(8ULL * kGiB, true, 12), 12);
     EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(32ULL * kGiB, false, 300), 300);
 
+    // 联动「内存策略」：auto_exit 封顶 90s 迅速归还独显提交，warm_standby 维持硬件档位 300s
+    EXPECT_EQ(resolvePolicyAdjustedOcrWorkerIdleSeconds(300, "auto_exit"), 90);
+    EXPECT_EQ(resolvePolicyAdjustedOcrWorkerIdleSeconds(60, "auto_exit"), 60);
+    EXPECT_EQ(resolvePolicyAdjustedOcrWorkerIdleSeconds(300, "warm_standby"), 300);
+    EXPECT_EQ(resolvePolicyAdjustedOcrWorkerIdleSeconds(120, "warm_standby"), 120);
+
     EXPECT_EQ(resolveAdaptiveOcrWorkerSoftTrimSeconds(8ULL * kGiB, false), 45);
     EXPECT_EQ(resolveAdaptiveOcrWorkerSoftTrimSeconds(16ULL * kGiB, true), 45);
-    EXPECT_EQ(resolveAdaptiveOcrWorkerSoftTrimSeconds(16ULL * kGiB, false), 180);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerSoftTrimSeconds(16ULL * kGiB, false), 90);
 
     // 3. 验证两阶段保活与软修剪跳过规则（总退场时间绝不突破 idleSeconds）
-    const auto desktopSched = computeOcrWorkerIdleSchedule(600, 180);
+    const auto desktopSched = computeOcrWorkerIdleSchedule(300, 90);
     EXPECT_TRUE(desktopSched.enableSoftTrim);
-    EXPECT_EQ(desktopSched.stage1Seconds, 180);
-    EXPECT_EQ(desktopSched.stage2Seconds, 420);
-    EXPECT_EQ(desktopSched.stage1Seconds + desktopSched.stage2Seconds, 600);
+    EXPECT_EQ(desktopSched.stage1Seconds, 90);
+    EXPECT_EQ(desktopSched.stage2Seconds, 210);
+    EXPECT_EQ(desktopSched.stage1Seconds + desktopSched.stage2Seconds, 300);
 
     const auto lowRamSched = computeOcrWorkerIdleSchedule(120, 45);
     EXPECT_TRUE(lowRamSched.enableSoftTrim);
@@ -21739,9 +21786,9 @@ TEST(SystemResourceProfileMatrixTest, CrossOsMemoryDiskAndGpuAdaptiveBudgets) {
     EXPECT_EQ(b3.pinHotPixelBudgetBytes, 224ULL * kMiB);
     EXPECT_TRUE(b3.inpaintPlan.useDirectMlGpu);
     EXPECT_EQ(b3.inpaintPlan.maxInferSide, 384);
-    EXPECT_EQ(b3.ocrWorkerIdleSeconds, 600);
+    EXPECT_EQ(b3.ocrWorkerIdleSeconds, 300);
 
-    // 4. Win11 + 32GB + SSD + 独立显卡 (8GB VRAM)：满血 512px DirectML GPU + 384MB 贴图池 + 900s OCR 保活
+    // 4. Win11 + 32GB + SSD + 独立显卡 (8GB VRAM)：满血 512px DirectML GPU + 384MB 贴图池 + 300s OCR 保活
     HostHardwareSnapshot win11HighDgpu{};
     win11HighDgpu.totalPhysMemoryBytes = 32ULL * kGiB;
     win11HighDgpu.osBuildNumber = 26300;
@@ -21754,7 +21801,7 @@ TEST(SystemResourceProfileMatrixTest, CrossOsMemoryDiskAndGpuAdaptiveBudgets) {
     EXPECT_EQ(b4.captureHistoryMaxMemoryBytes, 48ULL * kMiB);
     EXPECT_TRUE(b4.inpaintPlan.useDirectMlGpu);
     EXPECT_EQ(b4.inpaintPlan.maxInferSide, 512);
-    EXPECT_EQ(b4.ocrWorkerIdleSeconds, 900);
+    EXPECT_EQ(b4.ocrWorkerIdleSeconds, 300);
     EXPECT_EQ(resolveRecordingAvioBufferBytes(true, b4.memoryTier), 1024 * 1024);
 
     // 5. 无 GPU 虚拟机 / RDP 会话：无论内存多大都绕过 DirectML-over-WARP 走 CPU 256px

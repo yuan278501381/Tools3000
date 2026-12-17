@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <string_view>
 
 namespace tools3000::core {
 
@@ -441,7 +442,7 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
             b.captureHistoryMaxMemoryBytes = 48ULL * kMiB;
             b.inpaintCacheMaxBytes         = 36ULL * kMiB;
             b.inpaintCacheMaxEntries       = 48u;
-            b.ocrWorkerIdleSeconds         = hw.isRemoteSession ? 60 : 900;
+            b.ocrWorkerIdleSeconds         = hw.isRemoteSession ? 60 : 300;
             b.idleTrimCooldownMs           = 90'000ULL;
             b.idlePrivateWsWatermarkBytes  = 18ULL * kMiB;
             b.idleTotalWsWatermarkBytes    = 30ULL * kMiB;
@@ -460,7 +461,7 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
             b.captureHistoryMaxMemoryBytes = 32ULL * kMiB;
             b.inpaintCacheMaxBytes         = 20ULL * kMiB;
             b.inpaintCacheMaxEntries       = 24u;
-            b.ocrWorkerIdleSeconds         = hw.isRemoteSession ? 60 : 600;
+            b.ocrWorkerIdleSeconds         = hw.isRemoteSession ? 60 : 300;
             b.idleTrimCooldownMs           = 60'000ULL;
             b.idlePrivateWsWatermarkBytes  = 14ULL * kMiB;
             b.idleTotalWsWatermarkBytes    = 24ULL * kMiB;
@@ -499,7 +500,8 @@ struct ResourceGovernanceConstants {
     static constexpr uint32_t kQuickLookIdleDestroySec   = 90u;
     static constexpr uint32_t kSearchSuspendSec          = 25u;
     static constexpr uint32_t kTraySuspendSec            = 30u;
-    static constexpr uint32_t kOcrWorkerSoftTrimSec      = 45u;
+    static constexpr uint32_t kOcrWorkerSoftTrimSec      = 90u;
+    static constexpr uint32_t kOcrWorkerAutoExitCapSec   = 90u;
     static constexpr uint32_t kDeepOcrIdleUnloadSec      = 120u;
     static constexpr uint32_t kSearchHistoryMaxRecords   = 1000u;
     static constexpr uint32_t kClipboardThumbMaxEdgePx   = 360u;
@@ -524,6 +526,18 @@ struct ResourceGovernanceConstants {
         case MemoryTier::Balanced:
         default:                       return "warm_standby";
     }
+}
+
+/// 联动用户「内存策略 (gpuiMemoryPolicy)」收敛 OCR Worker 退场超时（SSOT）
+[[nodiscard]] inline constexpr int resolvePolicyAdjustedOcrWorkerIdleSeconds(
+    int hardwareBaseIdleSec,
+    std::string_view memoryPolicyId) noexcept {
+    const int safeBase = (hardwareBaseIdleSec < 1) ? 1 : hardwareBaseIdleSec;
+    constexpr int kCap = static_cast<int>(ResourceGovernanceConstants::kOcrWorkerAutoExitCapSec);
+    if (memoryPolicyId == "auto_exit") {
+        return (safeBase < kCap) ? safeBase : kCap;
+    }
+    return safeBase;
 }
 
 [[nodiscard]] inline constexpr const char* memoryTierToString(MemoryTier tier) noexcept {

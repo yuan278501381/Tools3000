@@ -315,6 +315,10 @@ void registerConfigHandlers(MessageBridge& bridge) {
         constexpr uint64_t kMiB = 1024ULL * 1024ULL;
         const double maxMp = static_cast<double>(b.pinAutoWarmupMaxPixels / 100'000ULL) / 10.0;
         const bool isWin11 = hw.osBuildNumber >= resource_profile_detail::kWin11FirstBuild;
+        const std::string activeGpuiPolicy = ConfigManager::instance().get<std::string>(
+            "/general/gpuiMemoryPolicy", defaultGpuiMemoryPolicyId(snap.budgets.memoryTier));
+        const int effectiveOcrIdleExitSec =
+            resolvePolicyAdjustedOcrWorkerIdleSeconds(b.ocrWorkerIdleSeconds, activeGpuiPolicy);
 
         return {
             {"hardware", {
@@ -340,7 +344,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 {"inpaintMaxInferSide", b.inpaintPlan.maxInferSide},
                 {"inpaintIdleUnloadSec", b.inpaintPlan.idleUnloadTimeoutMs / 1000ULL},
                 {"ocrWorkerSoftTrimSec", C::kOcrWorkerSoftTrimSec},
-                {"ocrWorkerIdleExitSec", b.ocrWorkerIdleSeconds},
+                {"ocrWorkerIdleExitSec", effectiveOcrIdleExitSec},
                 {"deepOcrIdleUnloadSec", C::kDeepOcrIdleUnloadSec},
                 {"settingsIdleDestroyMin", snap.settingsIdleDestroyMin},
                 {"settingsIdleDestroySsdMin", C::kSettingsIdleDestroySsdMin},
@@ -361,7 +365,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 {"idleTotalWsWatermarkMB", b.idleTotalWsWatermarkBytes / kMiB},
                 {"statsSaveIntervalSec", b.statsSaveIntervalMs / 1000u},
                 {"hddPagefileGuardActive", snap.hddPagefileGuardActive},
-                {"gpuiMemoryPolicy", ConfigManager::instance().get<std::string>("/general/gpuiMemoryPolicy", defaultGpuiMemoryPolicyId(snap.budgets.memoryTier))},
+                {"gpuiMemoryPolicy", activeGpuiPolicy},
                 {"gpuiIdleExitSsdSec", snap.gpuiIdleExitSsdSec},
                 {"gpuiIdleExitHddSec", C::kGpuiIdleExitHddSec},
                 {"gpuiPopupIdleDestroySsdSec", C::kGpuiPopupIdleDestroySsdSec},

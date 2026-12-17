@@ -51,6 +51,8 @@ inline constexpr uint64_t kWarmCompressIdleMs = 30'000ULL;
 
 /// 超长截图触发条带分片 OCR 的高度阈值与条带几何参数
 inline constexpr int kTiledOcrTriggerHeight = 2800;
+/// 超长截图贴图仅在用户显式点击识别/翻译/划词工具时才触发 OCR（鼠标路过悬停绝不抢跑多片 GPU 识别）
+inline constexpr int kTallPinExplicitOcrMinHeight = 2000;
 inline constexpr int kTiledOcrSliceHeight = 2048;
 inline constexpr int kTiledOcrSliceOverlap = 160;
 inline constexpr int kTiledOcrMaxSlices = 16;
@@ -117,6 +119,14 @@ enum class PinOcrPriority : uint8_t {
     SilentWarmup = 1, ///< 普通尺寸贴图上屏静默预热：队尾排队平滑串行执行
 };
 
+/// 纯策略判定：给定尺寸是否属于超长截图贴图（高度 > 2000px 且高宽比 > 1.5）。
+/// 超长贴图绝大多数用于对照浏览，不应因贴出或鼠标路过悬停就后台抢跑多片 GPU OCR，
+/// 仅在用户显式点击「识别文字 / 翻译 / 划词」时按需 P0 触发。
+constexpr bool isTallScrollPinExplicitOcrOnly(int width, int height) noexcept {
+    return width > 0 && height > PinMemoryConstants::kTallPinExplicitOcrMinHeight &&
+           static_cast<int64_t>(height) * 2 > static_cast<int64_t>(width) * 3;
+}
+
 /// 纯策略判定：给定贴图宽高与当前桌面存活贴图总数，是否应推迟自动静默 OCR 直至用户首次悬停/点击
 constexpr bool shouldDeferPinAutoWarmupOcr(
     int width,
@@ -124,6 +134,7 @@ constexpr bool shouldDeferPinAutoWarmupOcr(
     size_t activePinCount) noexcept {
     if (width <= 0 || height <= 0) return true;
     if (height > PinMemoryConstants::kTiledOcrTriggerHeight) return true;
+    if (isTallScrollPinExplicitOcrOnly(width, height)) return true;
     const uint64_t pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
     if (pixels > PinMemoryConstants::kAutoWarmupMaxPixels) return true;
     if (activePinCount > PinMemoryConstants::kAutoWarmupMaxActivePins) return true;
