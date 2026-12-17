@@ -1574,5 +1574,9 @@
   "Hold Right button, swipe up, then tap Left click to scroll to top": "Tahan klik kanan, geser ke atas, lalu klik kiri untuk menggulir ke paling atas",
   "Hold Right button, swipe down, then tap Left click to scroll to bottom": "Tahan klik kanan, geser ke bawah, lalu klik kiri untuk menggulir ke paling bawah",
   "Hold Right button, swipe right, then scroll up to switch to previous tab": "Tahan klik kanan, geser ke kanan, lalu gulir ke atas untuk beralih ke tab sebelumnya",
-  "Hold Right button, swipe right, then scroll down to switch to next tab": "Tahan klik kanan, geser ke kanan, lalu gulir ke bawah untuk beralih ke tab berikutnya"
+  "Hold Right button, swipe right, then scroll down to switch to next tab": "Tahan klik kanan, geser ke kanan, lalu gulir ke bawah untuk beralih ke tab berikutnya",
+  "Always on Top": "Selalu di atas",
+  "Unpinned": "Tidak disematkan",
+  "Pin always on top enabled": "Selalu di atas diaktifkan untuk pin",
+  "Pin always on top disabled (normal window layer)": "Selalu di atas dinonaktifkan (lapisan jendela normal)"
 }

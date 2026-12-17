@@ -259,15 +259,34 @@ PinBorderStripGeometry PinBorderChromeWindow::computeStripGeometry(
     return out;
 }
 
+namespace {
+
+void syncSlotBandWithOwner(HWND slotHwnd, HWND ownerHwnd) noexcept {
+    if (!slotHwnd || !IsWindow(slotHwnd) || !ownerHwnd || !IsWindow(ownerHwnd)) {
+        return;
+    }
+    const bool ownerTopmost = (GetWindowLongPtrW(ownerHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    const bool slotTopmost = (GetWindowLongPtrW(slotHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (ownerTopmost != slotTopmost) {
+        SetWindowPos(slotHwnd, ownerTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                     0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+}  // namespace
+
 HWND PinBorderChromeWindow::resolveInsertAfter(HWND ownerHwnd, HWND activeMenuRootHwnd) noexcept {
     const bool menuValidTopmost = isWindowTopmost(activeMenuRootHwnd);
-    if (isWindowTopmost(ownerHwnd)) {
-        // 极端兜底：若宿主意外排在当前打开的菜单之上，则锚定到菜单根窗紧下方，绝不越过菜单
-        if (menuValidTopmost && isWindowAbove(ownerHwnd, activeMenuRootHwnd)) {
-            return activeMenuRootHwnd;
+    if (ownerHwnd && IsWindow(ownerHwnd)) {
+        if (isWindowTopmost(ownerHwnd)) {
+            // 极端兜底：若置顶宿主意外排在当前打开的右键菜单之上，则锚定到菜单根窗紧下方，绝不越过菜单
+            if (menuValidTopmost && isWindowAbove(ownerHwnd, activeMenuRootHwnd)) {
+                return activeMenuRootHwnd;
+            }
+            // 置顶帯单图紧锚：严格位于宿主贴图 ownerHwnd 正下方，上层贴图叠放时光边 100% 完整连贯
+            return ownerHwnd;
         }
-        // 标准路径：严格紧锚在宿主贴图 ownerHwnd 紧下方（仍在 TOPMOST 帯内），
-        // 数学保证永不盖住右键菜单、级联子菜单、外置工具栏或贴图本体。
+        // 非置顶普通帯单图紧锚（#204 电子相框模式）：配合 syncSlotBandWithOwner 切至 HWND_NOTOPMOST 后紧贴宿主下方
         return ownerHwnd;
     }
     if (menuValidTopmost) {
@@ -278,15 +297,11 @@ HWND PinBorderChromeWindow::resolveInsertAfter(HWND ownerHwnd, HWND activeMenuRo
 
 HWND PinBorderChromeWindow::resolveInsertAfterInPinPool(
     HWND ownerHwnd,
-    HWND lowestPinHwnd,
+    HWND /*lowestPinHwnd*/,
     HWND activeMenuRootHwnd) noexcept {
-    HWND anchor = isWindowTopmost(ownerHwnd) ? ownerHwnd : nullptr;
-    if (isWindowTopmost(lowestPinHwnd)) {
-        if (!anchor || isWindowAbove(anchor, lowestPinHwnd)) {
-            anchor = lowestPinHwnd;
-        }
-    }
-    return resolveInsertAfter(anchor ? anchor : ownerHwnd, activeMenuRootHwnd);
+    // 单图紧锚真实物理分层：[贴图 i 本体] > [贴图 i 自身光边/阴影] > [下层贴图 j 本体]，
+    // 既恢复上层激活贴图接触边缘的完整光边与景深边界，又天然隔离置顶帯与非置顶普通帯。
+    return resolveInsertAfter(ownerHwnd, activeMenuRootHwnd);
 }
 
 void PinBorderChromeWindow::setLowestPinAnchor(HWND lowestPinHwnd) noexcept {
@@ -334,7 +349,6 @@ void PinBorderChromeWindow::syncAllChromeZOrder(HWND lowestPinHwnd) noexcept {
         return;
     }
     const HWND activeMenuRoot = PinContextMenu::instance().activeRootHwnd();
-    const HWND poolAnchor = resolveEffectivePoolAnchor(lowestPinHwnd);
     const UINT swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
 
     int visibleSlotCount = 0;
@@ -344,10 +358,22 @@ void PinBorderChromeWindow::syncAllChromeZOrder(HWND lowestPinHwnd) noexcept {
     }
     if (visibleSlotCount <= 0) return;
 
+    // 跨帯预处理：若某张贴图刚刚在置顶 / 非置顶之间切换，先将其 chrome slot 同步切帯再统一紧锚，避免 DeferWindowPos 跨帯失效
+    for (auto& [ownerHwnd, entry] : m_entries) {
+        if (!entry.visible || !ownerHwnd || !IsWindow(ownerHwnd) || !IsWindowVisible(ownerHwnd)) continue;
+        if (entry.usingRoundedRing) {
+            syncSlotBandWithOwner(entry.roundedRing.hwnd, ownerHwnd);
+        } else {
+            for (const auto& slot : entry.strips) {
+                syncSlotBandWithOwner(slot.hwnd, ownerHwnd);
+            }
+        }
+    }
+
     HDWP hdwp = BeginDeferWindowPos(visibleSlotCount);
     for (auto& [ownerHwnd, entry] : m_entries) {
         if (!entry.visible || !ownerHwnd || !IsWindow(ownerHwnd) || !IsWindowVisible(ownerHwnd)) continue;
-        const HWND insertAfter = resolveInsertAfterInPinPool(ownerHwnd, poolAnchor, activeMenuRoot);
+        const HWND insertAfter = resolveInsertAfter(ownerHwnd, activeMenuRoot);
         auto placeSlot = [&](HWND chromeHwnd) {
             if (!chromeHwnd || !IsWindow(chromeHwnd)) return;
             if (hdwp) {
@@ -629,9 +655,9 @@ void PinBorderChromeWindow::presentSlot(LayerSlot& slot, HWND ownerHwnd, const R
     releaseLayerSurface(slot);
 
     if (!m_suspendedForCapture) {
-        const HWND poolAnchor = resolveEffectivePoolAnchor(ownerHwnd);
-        const HWND insertAfter = resolveInsertAfterInPinPool(
-            ownerHwnd, poolAnchor, PinContextMenu::instance().activeRootHwnd());
+        syncSlotBandWithOwner(slot.hwnd, ownerHwnd);
+        const HWND insertAfter = resolveInsertAfter(
+            ownerHwnd, PinContextMenu::instance().activeRootHwnd());
         SetWindowPos(slot.hwnd, insertAfter,
                      screenRect.left, screenRect.top, presentW, presentH,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -800,12 +826,12 @@ void PinBorderChromeWindow::syncOwnerPosition(HWND ownerHwnd, const RECT& pinScr
     }
 
     entry.pinScreenRect = pinScreenRect;
-    const HWND poolAnchor = resolveEffectivePoolAnchor(ownerHwnd);
-    const HWND insertAfter = resolveInsertAfterInPinPool(
-        ownerHwnd, poolAnchor, PinContextMenu::instance().activeRootHwnd());
+    const HWND insertAfter = resolveInsertAfter(
+        ownerHwnd, PinContextMenu::instance().activeRootHwnd());
     const UINT swpFlags = SWP_NOSIZE | SWP_NOACTIVATE | (m_suspendedForCapture ? 0u : SWP_SHOWWINDOW);
     if (entry.usingRoundedRing) {
         if (entry.roundedRing.hwnd && IsWindow(entry.roundedRing.hwnd)) {
+            syncSlotBandWithOwner(entry.roundedRing.hwnd, ownerHwnd);
             const RECT ringRect{
                 pinScreenRect.left - entry.bandPx,
                 pinScreenRect.top - entry.bandPx,
@@ -819,6 +845,9 @@ void PinBorderChromeWindow::syncOwnerPosition(HWND ownerHwnd, const RECT& pinScr
         return;
     }
 
+    for (const auto& slot : entry.strips) {
+        syncSlotBandWithOwner(slot.hwnd, ownerHwnd);
+    }
     const auto geom = computeStripGeometry(
         pinScreenRect, entry.strokeWidthPx, entry.dpiScale, static_cast<float>(entry.bandPx));
     HDWP hdwp = BeginDeferWindowPos(4);
@@ -926,20 +955,21 @@ void PinBorderChromeWindow::resumeAfterCapture() noexcept {
     }
     m_suspendedForCapture = false;
     const HWND activeMenuRoot = PinContextMenu::instance().activeRootHwnd();
-    const HWND poolAnchor = resolveEffectivePoolAnchor(m_lowestPinAnchorHwnd);
     for (auto& [ownerHwnd, entry] : m_entries) {
         if (!entry.visible || !ownerHwnd || !IsWindow(ownerHwnd) || !IsWindowVisible(ownerHwnd)) {
             continue;
         }
-        const HWND insertAfter = resolveInsertAfterInPinPool(ownerHwnd, poolAnchor, activeMenuRoot);
+        const HWND insertAfter = resolveInsertAfter(ownerHwnd, activeMenuRoot);
         if (entry.usingRoundedRing) {
             if (entry.roundedRing.hwnd && IsWindow(entry.roundedRing.hwnd)) {
+                syncSlotBandWithOwner(entry.roundedRing.hwnd, ownerHwnd);
                 SetWindowPos(entry.roundedRing.hwnd, insertAfter, 0, 0, 0, 0,
                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
         } else {
             for (auto& slot : entry.strips) {
                 if (slot.hwnd && IsWindow(slot.hwnd)) {
+                    syncSlotBandWithOwner(slot.hwnd, ownerHwnd);
                     SetWindowPos(slot.hwnd, insertAfter, 0, 0, 0, 0,
                                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 }

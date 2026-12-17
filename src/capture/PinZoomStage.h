@@ -488,24 +488,26 @@ public:
         return true;
     }
 
-    /// 解析缩放舞台相对 Z-Order 锚点：锚定于原 PinWindow 上方紧邻的窗口之后，
-    /// 避免滚轮缩放底层贴图时硬编码 HWND_TOPMOST 反压更高层级的其他贴图。
+    /// 解析缩放舞台双带相对 Z-Order 锚点：锚定于原 PinWindow 同帯上方紧邻窗口之后，
+    /// 既避免滚轮缩放底层置顶贴图反压更高贴图，也保证取消置顶的普通贴图缩放绝不升回置顶帯。
     static HWND resolveStageInsertAfter(HWND stageHwnd, HWND ownerHwnd) noexcept {
         if (!ownerHwnd || !IsWindow(ownerHwnd)) {
             return HWND_TOPMOST;
         }
+        const bool ownerTopmost = (GetWindowLongPtrW(ownerHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
         HWND prev = GetWindow(ownerHwnd, GW_HWNDPREV);
         int guard = 0;
         while (prev && prev == stageHwnd && guard++ < 16) {
             prev = GetWindow(prev, GW_HWNDPREV);
         }
         if (!prev || !IsWindow(prev)) {
-            return HWND_TOPMOST;
+            return ownerTopmost ? HWND_TOPMOST : HWND_NOTOPMOST;
         }
-        if ((GetWindowLongPtrW(prev, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
-            return HWND_TOPMOST;
+        const bool prevTopmost = (GetWindowLongPtrW(prev, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        if (ownerTopmost) {
+            return prevTopmost ? prev : HWND_TOPMOST;
         }
-        return prev;
+        return prevTopmost ? HWND_NOTOPMOST : prev;
     }
 
     /// 按原 PinWindow 相对 Z-Order 显示舞台（不抢焦点、不反压更高贴图）并启动 VSync 节拍器
@@ -531,6 +533,16 @@ public:
             return false;
         }
 
+        if (firstFrame.ownerHwnd && IsWindow(firstFrame.ownerHwnd)) {
+            const bool ownerTopmost =
+                (GetWindowLongPtrW(firstFrame.ownerHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+            const bool stageTopmost =
+                (GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+            if (ownerTopmost != stageTopmost) {
+                SetWindowPos(m_hwnd, ownerTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                             0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
         const HWND insertAfter = resolveStageInsertAfter(m_hwnd, firstFrame.ownerHwnd);
         SetWindowPos(
             m_hwnd, insertAfter,

@@ -770,6 +770,39 @@ bool PinWindow::showShadow() const {
     return m_showShadow;
 }
 
+void PinWindow::setAlwaysOnTop(bool alwaysOnTop) {
+    if (!m_hwnd || !IsWindow(m_hwnd)) {
+        m_alwaysOnTop = alwaysOnTop;
+        return;
+    }
+    if (m_alwaysOnTop == alwaysOnTop) {
+        return;
+    }
+    if (m_zoomAnimating || m_zoomStageActive) {
+        stopZoomAnimation(true);
+    }
+    m_alwaysOnTop = alwaysOnTop;
+    SetWindowPos(
+        m_hwnd,
+        alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+        0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (alwaysOnTop) {
+        syncPinZOrderPool(m_hwnd);
+    } else {
+        // 取消置顶后仍维持当前激活贴图位于普通窗口帯最前，且同步将其光边与悬浮栏降入普通帯
+        syncPinZOrderPool(m_hwnd);
+    }
+    render();
+    LOG_INFO("PinWindow: alwaysOnTop set to {}", alwaysOnTop ? "true" : "false");
+    const bool isZh = tools3000::core::isUiLanguageChinese();
+    tools3000::core::EventBus::instance().publish(
+        tools3000::core::ShowToastEvent{
+            alwaysOnTop
+                ? std::wstring(tools3000::core::trWCstrFor(isZh, L"贴图已恢复始终置顶", L"Pin always on top enabled"))
+                : std::wstring(tools3000::core::trWCstrFor(isZh, L"贴图已取消置顶（普通窗口层级）", L"Pin always on top disabled (normal window layer)"))});
+}
+
 HWND PinWindow::findLowestVisiblePinHwnd() noexcept {
     std::vector<HWND> visiblePins;
     visiblePins.reserve(s_instances.size());
@@ -807,33 +840,67 @@ void PinWindow::syncPinZOrderPool(HWND raisedPinHwnd) noexcept {
         ~SyncGuard() noexcept { flag = false; }
     } guard{s_inZOrderSync};
 
+    auto isTopmostHwnd = [](HWND h) noexcept -> bool {
+        return h && IsWindow(h) && ((GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+    };
+
     const HWND activeMenuRoot = PinContextMenu::instance().activeRootHwnd();
-    const bool menuValid = (activeMenuRoot && IsWindow(activeMenuRoot) &&
-                            (GetWindowLongPtrW(activeMenuRoot, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+    const bool menuValid = isTopmostHwnd(activeMenuRoot);
 
     const auto& floatingBar = PinFloatingBarWindow::instance();
     const HWND barHwnd = floatingBar.isVisible() ? floatingBar.hwnd() : nullptr;
-    const bool barValid = (barHwnd && IsWindow(barHwnd) && IsWindowVisible(barHwnd) &&
-                           (GetWindowLongPtrW(barHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+    const HWND barOwner = floatingBar.ownerHwnd();
+    const bool barValid = (barHwnd && IsWindow(barHwnd) && IsWindowVisible(barHwnd));
 
     if (raisedPinHwnd && IsWindow(raisedPinHwnd) && IsWindowVisible(raisedPinHwnd)) {
-        // 维护池顶边界：[活动菜单] > [悬浮工具栏] > [本次置前的贴图本体]
-        HWND insertAfter = HWND_TOPMOST;
-        if (barValid) {
-            if (menuValid) {
-                SetWindowPos(barHwnd, activeMenuRoot, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        const bool raisedTopmost = isTopmostHwnd(raisedPinHwnd);
+        const bool barOwnedByRaised = (barValid && barOwner == raisedPinHwnd);
+        if (raisedTopmost) {
+            // 置顶帯池顶边界：[活动菜单] > [宿主悬浮栏(若归属本贴图)] > [本次置前贴图本体]
+            // 关键修复：必须先把归属本贴图的 barHwnd 抬至顶部，绝不能把 raisedPinHwnd 插到还停在下层贴图底下的旧 barHwnd 后面！
+            HWND insertAfter = menuValid ? activeMenuRoot : HWND_TOPMOST;
+            if (barOwnedByRaised) {
+                if (!isTopmostHwnd(barHwnd)) {
+                    SetWindowPos(barHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                SetWindowPos(barHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                insertAfter = barHwnd;
             }
-            insertAfter = barHwnd;
-        } else if (menuValid) {
-            insertAfter = activeMenuRoot;
+            SetWindowPos(raisedPinHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (barValid && !barOwnedByRaised && barOwner && IsWindow(barOwner)) {
+                const bool otherOwnerTopmost = isTopmostHwnd(barOwner);
+                if (isTopmostHwnd(barHwnd) != otherOwnerTopmost) {
+                    SetWindowPos(barHwnd, otherOwnerTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                SetWindowPos(barHwnd,
+                             PinFloatingBarWindow::resolveInsertAfter(barHwnd, barOwner, activeMenuRoot),
+                             0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        } else {
+            // 普通帯（#204 取消置顶贴图）：严格留在普通窗口帯顶部，绝不升回 HWND_TOPMOST
+            HWND insertAfter = HWND_TOP;
+            if (barOwnedByRaised) {
+                if (isTopmostHwnd(barHwnd)) {
+                    SetWindowPos(barHwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                SetWindowPos(barHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                insertAfter = barHwnd;
+            }
+            SetWindowPos(raisedPinHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
-        SetWindowPos(raisedPinHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    } else if (barValid) {
-        SetWindowPos(barHwnd, menuValid ? activeMenuRoot : HWND_TOPMOST,
+    } else if (barValid && barOwner && IsWindow(barOwner)) {
+        const bool ownerTopmost = isTopmostHwnd(barOwner);
+        if (isTopmostHwnd(barHwnd) != ownerTopmost) {
+            SetWindowPos(barHwnd, ownerTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                         0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        SetWindowPos(barHwnd,
+                     PinFloatingBarWindow::resolveInsertAfter(barHwnd, barOwner, activeMenuRoot),
                      0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
-    // 维护池底边界：所有贴图外扩投影/光环统一沉降到最低可见贴图本体的正下方
+    // 单图紧锚同步：每张可见贴图的外扩光环/投影严格紧贴其宿主本体正下方且与宿主同帯
     const HWND lowestPin = findLowestVisiblePinHwnd();
     PinBorderChromeWindow::instance().syncAllChromeZOrder(lowestPin);
 }
@@ -992,7 +1059,8 @@ void PinWindow::arrangeAll(int groupFilter) {
         const auto& cell = cells[idx];
         ShowWindow(pin->m_hwnd, SW_SHOWNOACTIVATE);
         if (pin->m_folded) {
-            SetWindowPos(pin->m_hwnd, HWND_TOPMOST, cell.x, cell.y, cell.width, cell.height, SWP_NOACTIVATE);
+            SetWindowPos(pin->m_hwnd, pin->m_alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                         cell.x, cell.y, cell.width, cell.height, SWP_NOACTIVATE);
             pin->updateWindowCornerRegion();
             if (pin->m_renderTarget) {
                 pin->m_renderTarget->Resize(D2D1::SizeU(
@@ -1009,7 +1077,8 @@ void PinWindow::arrangeAll(int groupFilter) {
             pin->m_scale = newScale;
             pin->m_zoomCurScale = static_cast<double>(newScale);
             pin->m_zoomTargetScale = static_cast<double>(newScale);
-            SetWindowPos(pin->m_hwnd, HWND_TOPMOST, cell.x, cell.y, cell.width, cell.height, SWP_NOACTIVATE);
+            SetWindowPos(pin->m_hwnd, pin->m_alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                         cell.x, cell.y, cell.width, cell.height, SWP_NOACTIVATE);
             pin->updateWindowCornerRegion();
             if (pin->m_renderTarget) {
                 pin->m_renderTarget->Resize(D2D1::SizeU(
@@ -1501,8 +1570,10 @@ void PinWindow::focusWindowPreserveZOrder() {
 void PinWindow::focusWindowInternal(bool raiseZOrder) {
     if (!m_hwnd || !IsWindow(m_hwnd) || m_clickThrough) return;
 
-    auto isAliveVisiblePin = [](HWND candidate) noexcept -> bool {
+    auto isAliveVisiblePinInSameBand = [selfTopmost = m_alwaysOnTop](HWND candidate) noexcept -> bool {
         if (!candidate || !IsWindow(candidate) || !IsWindowVisible(candidate)) return false;
+        const bool candTopmost = (GetWindowLongPtrW(candidate, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        if (candTopmost != selfTopmost) return false;
         for (const auto& pin : s_instances) {
             if (pin && pin->isAlive() && pin->m_hwnd == candidate) {
                 return true;
@@ -1515,7 +1586,7 @@ void PinWindow::focusWindowInternal(bool raiseZOrder) {
     if (!raiseZOrder) {
         int guard = 0;
         for (HWND cur = GetWindow(m_hwnd, GW_HWNDPREV); cur && guard++ < 256; cur = GetWindow(cur, GW_HWNDPREV)) {
-            if (isAliveVisiblePin(cur)) {
+            if (isAliveVisiblePinInSameBand(cur)) {
                 prevAbovePin = cur;
                 break;
             }
@@ -1556,6 +1627,10 @@ void PinWindow::focusWindowInternal(bool raiseZOrder) {
                 AttachThreadInput(fgTid, selfTid, FALSE);
             }
         }
+    } else if (raiseZOrder) {
+        // 关键修复：此前悬停保序 (focusWindowPreserveZOrder) 已将 fg 切为 m_hwnd 时，
+        // 左键点击/开始拖动仍必须真正抬升至同帯最顶层，杜绝“拖动先截贴图反而从后截贴图底下钻过去”！
+        BringWindowToTop(m_hwnd);
     }
     SetActiveWindow(m_hwnd);
     SetFocus(m_hwnd);
@@ -1703,7 +1778,8 @@ void PinWindow::setClickThrough(bool enable) {
     SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex);
     m_clickThrough = enable;
     if (!enable) {
-        SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetWindowPos(m_hwnd, m_alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                     0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     }
     applyLayeredOpacity();
     render();
@@ -3149,8 +3225,8 @@ std::shared_ptr<PinWindow> PinWindow::pasteNextHistoryOrClipboard() {
             if (existingPin->m_folded) {
                 existingPin->toggleFold();
             }
-            SetWindowPos(existingPin->m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetWindowPos(existingPin->m_hwnd, existingPin->m_alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                         0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             existingPin->focusWindow();
             existingPin->render();
         }

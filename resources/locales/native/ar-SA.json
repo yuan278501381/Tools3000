@@ -1574,5 +1574,9 @@
   "Hold Right button, swipe up, then tap Left click to scroll to top": "اضغط مطولاً على الزر الأيمن واسحب للأعلى ثم انقر الأيسر للتمرير إلى الأعلى",
   "Hold Right button, swipe down, then tap Left click to scroll to bottom": "اضغط مطولاً على الزر الأيمن واسحب للأسفل ثم انقر الأيسر للتمرير إلى الأسفل",
   "Hold Right button, swipe right, then scroll up to switch to previous tab": "اضغط مطولاً على الزر الأيمن واسحب لليمين ثم مرر العجلة للأعلى للانتقال إلى علامة التبويب السابقة",
-  "Hold Right button, swipe right, then scroll down to switch to next tab": "اضغط مطولاً على الزر الأيمن واسحب لليمين ثم مرر العجلة للأسفل للانتقال إلى علامة التبويب التالية"
+  "Hold Right button, swipe right, then scroll down to switch to next tab": "اضغط مطولاً على الزر الأيمن واسحب لليمين ثم مرر العجلة للأسفل للانتقال إلى علامة التبويب التالية",
+  "Always on Top": "دائماً في المقدمة",
+  "Unpinned": "غير مثبت بالأعلى",
+  "Pin always on top enabled": "تم تفعيل التثبيت دائماً في المقدمة للملصق",
+  "Pin always on top disabled (normal window layer)": "تم إلغاء التثبيت في المقدمة (طبقة النافذة العادية)"
 }
