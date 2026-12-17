@@ -10336,8 +10336,33 @@ TEST(GestureEngineRegressionTest, AppProfileAndScopeRulePersistAcrossConfigReloa
     auto& engine = GestureEngine::instance();
     auto& config = tools3000::core::ConfigManager::instance();
 
-    const auto prevProfiles = engine.getAllProfiles();
-    const auto prevRules = engine.scopeRules().toJson();
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000GestureAppRuleReload_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+
+    const auto prevProfiles = engine.getProfiles();
+    const auto prevRules = engine.scopeRules().getRules();
+
+    struct ScopedCleanup {
+        GestureEngine& eng;
+        tools3000::core::ConfigManager& cfg;
+        std::vector<GestureProfile> savedProfiles;
+        std::vector<ScopeRule> savedRules;
+        std::filesystem::path dir;
+        ~ScopedCleanup() {
+            const auto restorePkg = GestureEngine::buildProfileExportPackage(savedProfiles, savedRules);
+            (void)eng.importProfilePackageJson(restorePkg, "replace", false);
+            eng.syncTriggerMask();
+            cfg.shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{engine, config, prevProfiles, prevRules, tempRoot};
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
 
     // 构造 Edge 专属配置（U -> 回到顶部 48, D -> 滚动到底部 49）+ 作用域规则并单次落盘
     GestureProfile edgeProf("app_msedge_test.exe");
@@ -10371,11 +10396,13 @@ TEST(GestureEngineRegressionTest, AppProfileAndScopeRulePersistAcrossConfigReloa
     ASSERT_TRUE(engine.saveToConfig());
     ASSERT_TRUE(config.flush());
 
-    // 模拟重启：清空内存态后仅从磁盘配置重新加载，验证规则与专属 Profile 100% 存活 (#189)
+    // 模拟重启：清空内存态并重新从磁盘加载配置文件，验证规则与专属 Profile 100% 存活 (#189)
     engine.removeProfile("app_msedge_test.exe");
     engine.scopeRules().removeRule("scope_edge_reload_test");
     ASSERT_FALSE(engine.getProfile("app_msedge_test.exe").has_value());
 
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
     engine.loadFromConfig();
     const auto reloadedProf = engine.getProfile("app_msedge_test.exe");
     ASSERT_TRUE(reloadedProf.has_value());
@@ -10389,10 +10416,4 @@ TEST(GestureEngineRegressionTest, AppProfileAndScopeRulePersistAcrossConfigReloa
     const auto evalAfterReload = engine.scopeRules().evaluateWindow(nullptr, L"msedge.exe", L"Chrome_WidgetWin_1");
     ASSERT_TRUE(evalAfterReload.has_value());
     EXPECT_EQ(*evalAfterReload, "app_msedge_test.exe");
-
-    // 恢复原状态
-    const auto restorePkg = GestureEngine::buildProfileExportPackage(prevProfiles, prevRules);
-    (void)engine.importProfilePackageJson(restorePkg, "replace", false);
-    engine.saveToConfig();
-    engine.syncTriggerMask();
 }
