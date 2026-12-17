@@ -1574,5 +1574,9 @@
   "Hold Right button, swipe up, then tap Left click to scroll to top": "En üste çıkmak için sağ tuşu basılı tutun, yukarı kaydırın ve sol tıklayın",
   "Hold Right button, swipe down, then tap Left click to scroll to bottom": "En alta inmek için sağ tuşu basılı tutun, aşağı kaydırın ve sol tıklayın",
   "Hold Right button, swipe right, then scroll up to switch to previous tab": "Önceki sekmeye geçmek için sağ tuşu basılı tutun, sağa kaydırın ve tekerleği yukarı çevirin",
-  "Hold Right button, swipe right, then scroll down to switch to next tab": "Sonraki sekmeye geçmek için sağ tuşu basılı tutun, sağa kaydırın ve tekerleği aşağı çevirin"
+  "Hold Right button, swipe right, then scroll down to switch to next tab": "Sonraki sekmeye geçmek için sağ tuşu basılı tutun, sağa kaydırın ve tekerleği aşağı çevirin",
+  "Always on Top": "Her zaman üstte",
+  "Unpinned": "Sabit değil",
+  "Pin always on top enabled": "Sabitlenen görsel için her zaman üstte açıldı",
+  "Pin always on top disabled (normal window layer)": "Her zaman üstte kapatıldı (normal pencere katmanı)"
 }

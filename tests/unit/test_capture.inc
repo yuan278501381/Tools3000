@@ -26354,3 +26354,147 @@ TEST(PinWindowTextPinTest, ActionPinTextEventCreatesLiveTextAndColorPinsAndRejec
     EXPECT_GT(colorRc.bottom - colorRc.top, 40);
     closeOwnPins();
 }
+
+// #240 后续防回退：先截贴图 Pin1 悬停获焦保序后点击拖动，必须立刻抬升至后截贴图 Pin2 之上，
+// 且 Pin1 激活外发光边框严格位于 Pin1 正下方、Pin2 之上（重叠接触边缘光边 100% 完整连贯）
+TEST(PinWindowZOrderAndGlowTest, HoveredBottomPinRaisesOnClickAboveTopPinWithIntactOverlapGlow) {
+    using namespace tools3000::capture;
+
+    auto isWindowAbove = [](HWND upper, HWND lower) -> bool {
+        if (!upper || !lower || upper == lower) return false;
+        int guard = 0;
+        for (HWND cur = GetWindow(upper, GW_HWNDNEXT); cur && guard++ < 512; cur = GetWindow(cur, GW_HWNDNEXT)) {
+            if (cur == lower) return true;
+        }
+        return false;
+    };
+
+    PinWindow::closeAll();
+    struct Cleanup {
+        ~Cleanup() { PinWindow::closeAll(); }
+    } cleanup;
+
+    cv::Mat img1(120, 180, CV_8UC3, cv::Scalar(48, 86, 168));
+    cv::Mat img2(120, 180, CV_8UC3, cv::Scalar(60, 140, 72));
+
+    auto pin1 = PinWindow::create(img1, 120, 120, /*autoStartLiveOcr=*/false);
+    auto pin2 = PinWindow::create(img2, 180, 150, /*autoStartLiveOcr=*/false);
+    ASSERT_NE(pin1, nullptr);
+    ASSERT_NE(pin2, nullptr);
+    const HWND h1 = pin1->hwnd();
+    const HWND h2 = pin2->hwnd();
+    ASSERT_NE(h1, nullptr);
+    ASSERT_NE(h2, nullptr);
+
+    // 1. 初始状态：后截的 Pin2 在 Pin1 上方
+    EXPECT_TRUE(isWindowAbove(h2, h1));
+
+    // 2. 模拟鼠标悬停底层 Pin1（不抢层）：Pin1 获焦且工具栏挂在其上，但 Pin2 仍保持在 Pin1 上方
+    pin1->focusWindowPreserveZOrder();
+    RECT rc1{};
+    ASSERT_TRUE(GetWindowRect(h1, &rc1));
+    PinFloatingBarWindow::instance().showOrUpdate(PinFloatingBarRequest{
+        h1,
+        PinFloatingBarKind::HoverToolbar,
+        rc1,
+        1.0f,
+        1.0f,
+        true,
+        false,
+        {PinFloatingBarItem{CaptureIconId::ActionCopy, L"", L"Copy", 1, false, true, false}},
+        {},
+        {},
+        {},
+        {},
+    });
+    EXPECT_TRUE(isWindowAbove(h2, h1)) << "Hovering bottom Pin1 must preserve Z-order (#240)";
+
+    // 3. 模拟在 Pin1 上左键点击/开始拖动：即使悬停已切前台焦点且悬浮栏原在 Pin2 下方，Pin1 必须立刻抬到 Pin2 之上！
+    SendMessageW(h1, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 40));
+    SendMessageW(h1, WM_LBUTTONUP, 0, MAKELPARAM(40, 40));
+    EXPECT_TRUE(isWindowAbove(h1, h2)) << "Clicking/dragging bottom Pin1 must raise it above Pin2";
+
+    // 4. 校验重叠接触处的激活光边：Pin1 的光边必须紧锚在 Pin1 正下方、且位于 Pin2 上方（不被 Pin2 遮断）
+    pin1->render();
+    const HWND chrome1 = PinBorderChromeWindow::instance().activeWindowForOwnerForTest(h1, 0);
+    ASSERT_NE(chrome1, nullptr);
+    EXPECT_TRUE(isWindowAbove(h1, chrome1)) << "Pin1 chrome must stay below Pin1 body";
+    EXPECT_TRUE(isWindowAbove(chrome1, h2)) << "Active top Pin1 glow chrome must stay above lower Pin2 so overlap border stays intact";
+}
+
+// #204 防回退：贴图独立置顶开关（P / Ctrl+P + 右键一级菜单 + 双带隔离本体/光边/穿透恢复）
+TEST(PinWindowTopmostToggleTest, ToggleAlwaysOnTopSwitchesBandAndMenuShortcut) {
+    using namespace tools3000::capture;
+
+    // 1. 快捷键契约：P 与 Ctrl+P 均映射到 ToggleAlwaysOnTop，且不冲突原有 T/Ctrl+T/Ctrl+Shift+T
+    EXPECT_EQ(PinInputController::resolveKeyDown('P', false, false, false).action,
+              PinShortcutAction::ToggleAlwaysOnTop);
+    EXPECT_EQ(PinInputController::resolveKeyDown('P', true, false, false).action,
+              PinShortcutAction::ToggleAlwaysOnTop);
+    EXPECT_EQ(PinInputController::resolveKeyDown('T', false, false, false).action,
+              PinShortcutAction::ToggleClickThrough);
+    EXPECT_EQ(PinInputController::resolveKeyDown('T', true, false, false).action,
+              PinShortcutAction::ExtractText);
+
+    // 2. 右键菜单模型契约：一级菜单含 ToggleAlwaysOnTop，勾选态与非置顶微标准确回显
+    PinContextMenuSnapshot snap{};
+    snap.isChinese = true;
+    snap.isAlwaysOnTop = true;
+    auto menuTop = PinContextMenuModel::buildContextMenu(snap);
+    auto findTopItem = [](const PinContextMenuData& d) -> const PinMenuItem* {
+        for (const auto& it : d.items) {
+            if (it.command.action == PinMenuAction::ToggleAlwaysOnTop) return &it;
+        }
+        return nullptr;
+    };
+    const PinMenuItem* itemTop = findTopItem(menuTop);
+    ASSERT_NE(itemTop, nullptr);
+    EXPECT_TRUE(itemTop->isChecked);
+    EXPECT_TRUE(itemTop->statusBadge.empty());
+
+    snap.isAlwaysOnTop = false;
+    auto menuNormal = PinContextMenuModel::buildContextMenu(snap);
+    const PinMenuItem* itemNormal = findTopItem(menuNormal);
+    ASSERT_NE(itemNormal, nullptr);
+    EXPECT_FALSE(itemNormal->isChecked);
+    EXPECT_FALSE(itemNormal->statusBadge.empty());
+    EXPECT_EQ(PinContextMenuModel::resolveShortcutKey('P', false, false, false, snap).action,
+              PinMenuAction::ToggleAlwaysOnTop);
+
+    // 3. 真实 Win32 双带隔离验真：取消置顶后本体与光边同步剥离 WS_EX_TOPMOST，且获焦/退出穿透绝不偷回置顶帯
+    PinWindow::closeAll();
+    struct Cleanup {
+        ~Cleanup() { PinWindow::closeAll(); }
+    } cleanup;
+
+    cv::Mat img(120, 180, CV_8UC3, cv::Scalar(72, 92, 132));
+    auto pin = PinWindow::create(img, 160, 160, /*autoStartLiveOcr=*/false);
+    ASSERT_NE(pin, nullptr);
+    const HWND h = pin->hwnd();
+    ASSERT_NE(h, nullptr);
+    EXPECT_TRUE(pin->isAlwaysOnTop());
+    EXPECT_NE(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+
+    pin->setAlwaysOnTop(false);
+    EXPECT_FALSE(pin->isAlwaysOnTop());
+    EXPECT_EQ(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+    const HWND chromeNormal = PinBorderChromeWindow::instance().activeWindowForOwnerForTest(h, 0);
+    ASSERT_NE(chromeNormal, nullptr);
+    EXPECT_EQ(GetWindowLongPtrW(chromeNormal, GWL_EXSTYLE) & WS_EX_TOPMOST, 0)
+        << "Non-topmost pin chrome must also drop WS_EX_TOPMOST into normal window band";
+
+    // 聚焦或开关鼠标穿透绝不得把取消置顶的电子相框意外拉回置顶帯
+    pin->focusWindow();
+    EXPECT_EQ(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+    pin->setClickThrough(true);
+    pin->setClickThrough(false);
+    EXPECT_EQ(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+
+    // 恢复置顶：本体与光边同步回归 WS_EX_TOPMOST 置顶帯
+    pin->setAlwaysOnTop(true);
+    EXPECT_TRUE(pin->isAlwaysOnTop());
+    EXPECT_NE(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+    const HWND chromeTop = PinBorderChromeWindow::instance().activeWindowForOwnerForTest(h, 0);
+    ASSERT_NE(chromeTop, nullptr);
+    EXPECT_NE(GetWindowLongPtrW(chromeTop, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+}

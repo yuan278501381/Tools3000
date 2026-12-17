@@ -417,6 +417,18 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         ghostItem.command = {PinMenuAction::ToggleClickThrough, 0};
         data.items.push_back(std::move(ghostItem));
     }
+    {
+        PinMenuItem topItem;
+        topItem.icon = CaptureIconId::ActionPinWindow;
+        topItem.isChecked = snap.isAlwaysOnTop;
+        topItem.label = tools3000::core::trWCstrFor(zh, L"始终置顶", L"Always on Top");
+        if (!snap.isAlwaysOnTop) {
+            topItem.statusBadge = tools3000::core::trWCstrFor(zh, L"未置顶", L"Unpinned");
+        }
+        topItem.shortcutText = L"P";
+        topItem.command = {PinMenuAction::ToggleAlwaysOnTop, 0};
+        data.items.push_back(std::move(topItem));
+    }
 
     data.items.push_back(makeSeparator());
 
@@ -830,6 +842,8 @@ PinMenuCommand PinContextMenuBuilder::resolveDirectKeyShortcut(WPARAM vk,
             case 'M': return {PinMenuAction::ToggleFold, 0};
             case 'T':
             case VK_F4: return {PinMenuAction::ToggleClickThrough, 0};
+            case 'P': return !shift ? PinMenuCommand{PinMenuAction::ToggleAlwaysOnTop, 0}
+                                    : PinMenuCommand{};
             case 'I': return {PinMenuAction::ToggleInvert, 0};
             case 'G': return {PinMenuAction::ToggleGrayscale, 0};
             case 'R': return shift ? PinMenuCommand{PinMenuAction::RotateLeft90, 0}

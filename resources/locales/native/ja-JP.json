@@ -1574,5 +1574,9 @@
   "Hold Right button, swipe up, then tap Left click to scroll to top": "右ボタンを押したまま上にスワイプし、左クリックでページ先頭へ移動",
   "Hold Right button, swipe down, then tap Left click to scroll to bottom": "右ボタンを押したまま下にスワイプし、左クリックでページ末尾へ移動",
   "Hold Right button, swipe right, then scroll up to switch to previous tab": "右ボタンを押したまま右にスワイプし、ホイール上回転で前のタブへ連続切替",
-  "Hold Right button, swipe right, then scroll down to switch to next tab": "右ボタンを押したまま右にスワイプし、ホイール下回転で次のタブへ連続切替"
+  "Hold Right button, swipe right, then scroll down to switch to next tab": "右ボタンを押したまま右にスワイプし、ホイール下回転で次のタブへ連続切替",
+  "Always on Top": "常に最前面に表示",
+  "Unpinned": "最前面解除",
+  "Pin always on top enabled": "ピン画像を最前面表示に戻しました",
+  "Pin always on top disabled (normal window layer)": "ピン画像の最前面表示を解除しました（通常ウィンドウ階層）"
 }
