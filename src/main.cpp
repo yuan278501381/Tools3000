@@ -4436,8 +4436,11 @@ void initializeSubsystems(HWND hwnd) {
                 {"listDensity", s.listDensity},
                 {"showPreviewPane", s.showPreviewPane},
                 {"minimalMode", s.minimalMode},
+                {"hoverPreviewMode", s.hoverPreviewMode},
                 {"windowPositionMode", s.windowPositionMode},
                 {"windowWidthDip", s.windowWidthDip},
+                {"singlePaneWidthDip", s.singlePaneWidthDip},
+                {"splitPaneWidthDip", s.splitPaneWidthDip},
                 {"windowHeightDip", s.windowHeightDip},
                 {"hasFixedAnchor", s.hasFixedAnchor},
                 {"fixedX", s.fixedX},
@@ -4489,19 +4492,38 @@ void initializeSubsystems(HWND hwnd) {
                 s.listDensity = tools3000::clipboard::ClipboardManager::normalizeListDensity(
                     params["listDensity"].get<std::string>());
             }
+            bool placementChanged = false;
             if (params.contains("showPreviewPane") && params["showPreviewPane"].is_boolean()) {
                 s.showPreviewPane = params["showPreviewPane"].get<bool>();
+                placementChanged = true;
             }
             if (params.contains("minimalMode") && params["minimalMode"].is_boolean()) {
                 s.minimalMode = params["minimalMode"].get<bool>();
+                placementChanged = true;
             }
-            bool placementChanged = false;
+            if (params.contains("hoverPreviewMode") && params["hoverPreviewMode"].is_string()) {
+                s.hoverPreviewMode = tools3000::clipboard::ClipboardManager::normalizeHoverPreviewMode(
+                    params["hoverPreviewMode"].get<std::string>());
+            }
             if (params.contains("windowPositionMode") && params["windowPositionMode"].is_string()) {
                 s.windowPositionMode = params["windowPositionMode"].get<std::string>();
                 placementChanged = true;
             }
             if (params.contains("windowWidthDip") && params["windowWidthDip"].is_number_integer()) {
                 s.windowWidthDip = params["windowWidthDip"].get<int>();
+                if (!s.showPreviewPane || s.minimalMode) {
+                    s.singlePaneWidthDip = s.windowWidthDip;
+                } else {
+                    s.splitPaneWidthDip = s.windowWidthDip;
+                }
+                placementChanged = true;
+            }
+            if (params.contains("singlePaneWidthDip") && params["singlePaneWidthDip"].is_number_integer()) {
+                s.singlePaneWidthDip = params["singlePaneWidthDip"].get<int>();
+                placementChanged = true;
+            }
+            if (params.contains("splitPaneWidthDip") && params["splitPaneWidthDip"].is_number_integer()) {
+                s.splitPaneWidthDip = params["splitPaneWidthDip"].get<int>();
                 placementChanged = true;
             }
             if (params.contains("windowHeightDip") && params["windowHeightDip"].is_number_integer()) {

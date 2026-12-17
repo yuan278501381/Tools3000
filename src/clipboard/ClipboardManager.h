@@ -70,9 +70,15 @@ struct ClipboardSettings {
     bool showPreviewPane = true;
     /// 一键简洁模式（默认关闭；开启后隐藏分类栏、分组栏、预览栏与底栏提示，仅留搜索框与纯列表）
     bool minimalMode = false;
+    /// 卡片悬停窗外放大预览策略 (#160): "off" | "single_only" (推荐默认，仅单栏/极简模式) | "always"
+    std::string hoverPreviewMode = "single_only";
     /// 窗口位置模式: "follow_mouse" (跟随光标所在显示器居中) | "remember_last" (记住上次位置与大小) | "fixed" (固定位置与大小)
     std::string windowPositionMode = "follow_mouse";
     int windowWidthDip = 760;
+    /// 单栏/极简模式独立记忆宽度 (DIP, 380..1200, 默认 420，#159)
+    int singlePaneWidthDip = 420;
+    /// 双栏预览模式独立记忆宽度 (DIP, 560..2400, 默认 760，#159)
+    int splitPaneWidthDip = 760;
     int windowHeightDip = 560;
     bool hasFixedAnchor = false;
     int fixedX = 0;
@@ -236,6 +242,14 @@ public:
     static bool isClipboardPopupHwnd(HWND hwnd) noexcept;
 
     // ── 纯静态隐私策略、来源应用名称归一化与窗口目标校验工具函数（支持离线单元测试） ──
+    /// 归一化剪贴板卡片悬停预览策略: "off" | "single_only" | "always"
+    static std::string normalizeHoverPreviewMode(std::string_view raw) {
+        if (raw == "off" || raw == "always" || raw == "single_only") {
+            return std::string(raw);
+        }
+        return "single_only";
+    }
+
     static std::string normalizeListDensity(std::string_view raw);
     static bool isExcludedProcessName(std::string_view processExeName, std::string_view excludedAppsCsv);
     static std::string normalizeProcessKey(std::string_view processExeName);
