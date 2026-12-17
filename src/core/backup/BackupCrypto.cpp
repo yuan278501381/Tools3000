@@ -255,6 +255,10 @@ bool BackupCrypto::encryptEnvelope(
         outError = "empty_passphrase";
         return false;
     }
+    if (plaintextUtf8.size() > kMaxBackupPayloadBytes) {
+        outError = "payload_too_large";
+        return false;
+    }
 
     std::array<uint8_t, 16> salt{};
     std::array<uint8_t, 12> nonce{};
@@ -350,6 +354,10 @@ bool BackupCrypto::decryptEnvelope(
     outError.clear();
     if (passphraseUtf8.empty()) {
         outError = "passphrase_required";
+        return false;
+    }
+    if (envelopeJson.size() > kMaxBackupWireBytes) {
+        outError = "payload_too_large";
         return false;
     }
 

@@ -154,12 +154,23 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
                                            const CancellationCheck& isCancelled,
                                            const SearchParseOptions& parseOpts) {
     m_LastSearchPathBuildCount.store(0, std::memory_order_relaxed);
+    if (query.empty() || limit <= 0 || (isCancelled && isCancelled())) return {};
+    const auto expr = SearchExpression::parse(query, parseOpts);
+    return Search(query, expr, limit, excludeOpts, isCancelled, parseOpts);
+}
+
+std::vector<SearchResult> MftParser::Search(const std::wstring& query,
+                                           const SearchExpression& expr,
+                                           int limit,
+                                           const SearchExcludeOptions& excludeOpts,
+                                           const CancellationCheck& isCancelled,
+                                           const SearchParseOptions& parseOpts) {
+    m_LastSearchPathBuildCount.store(0, std::memory_order_relaxed);
     std::vector<SearchResult> results;
     if (query.empty() || limit <= 0 || (isCancelled && isCancelled())) return results;
 
     const std::wstring lowerQuery = normalize(query);
     const std::wstring cacheQueryKey = parseOpts.caseSensitive ? query : lowerQuery;
-    const auto expr = SearchExpression::parse(query, parseOpts);
     const bool queryExplicitRecycle = lowerQuery.find(L"recycle") != std::wstring::npos;
     const bool queryExplicitRecent = lowerQuery.find(L"recent") != std::wstring::npos ||
                                      lowerQuery.find(L"lnk") != std::wstring::npos;
@@ -472,6 +483,12 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
         if (excludeOpts.excludeSystem && (record.fileAttributes & FILE_ATTRIBUTE_SYSTEM)) {
             return CandidateEvalResult::Rejected;
         }
+        if (excludeOpts.excludeFolders && record.isDirectory) {
+            return CandidateEvalResult::Rejected;
+        }
+        if (excludeOpts.excludeFiles && !record.isDirectory) {
+            return CandidateEvalResult::Rejected;
+        }
 
         // 1. Prune directories and unsupported extensions early for content queries.
         if (expr.hasContentFilter()) {
@@ -576,6 +593,8 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
             !expr.requiresFullPath() &&
             excludeOpts.excludeHidden == m_CachedExcludeHidden &&
             excludeOpts.excludeSystem == m_CachedExcludeSystem &&
+            excludeOpts.excludeFolders == m_CachedExcludeFolders &&
+            excludeOpts.excludeFiles == m_CachedExcludeFiles &&
             excludeOpts.patterns == m_CachedExcludePatterns &&
             parseOpts == m_CachedParseOptions &&
             cacheQueryKey.rfind(m_CachedQuery, 0) == 0 &&
@@ -893,6 +912,8 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
                 m_CachedGeneration = generation;
                 m_CachedExcludeHidden = excludeOpts.excludeHidden;
                 m_CachedExcludeSystem = excludeOpts.excludeSystem;
+                m_CachedExcludeFolders = excludeOpts.excludeFolders;
+                m_CachedExcludeFiles = excludeOpts.excludeFiles;
                 m_CachedExcludePatterns = excludeOpts.patterns;
                 m_CachedParseOptions = parseOpts;
             } else {
@@ -2065,6 +2086,7 @@ bool MftParser::BuildDirectChunkTable(const SearchExcludeOptions& excludeOpts,
     outTable.totalLive = 0;
     outTable.chunkPrefixSums.clear();
     if (isCancelled && isCancelled()) return false;
+    if (excludeOpts.excludeFolders && excludeOpts.excludeFiles) return true;
 
     flushPendingUsnChanges();
 
@@ -2169,6 +2191,9 @@ bool MftParser::BuildDirectChunkTable(const SearchExcludeOptions& excludeOpts,
                 const uint32_t attrs = stored->unpackAttributes();
                 if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
                 if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+                const bool isDir = stored->isDirectory();
+                if (excludeOpts.excludeFolders && isDir) continue;
+                if (excludeOpts.excludeFiles && !isDir) continue;
                 if (stored->isTierComputed()) {
                     if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
                         (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
@@ -2302,6 +2327,9 @@ void MftParser::ResolveDirectChunkRange(const DirectVolumeChunkTable& table,
         const uint32_t attrs = stored->unpackAttributes();
         if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
         if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+        const bool isDir = stored->isDirectory();
+        if (excludeOpts.excludeFolders && isDir) continue;
+        if (excludeOpts.excludeFiles && !isDir) continue;
         if (stored->isTierComputed()) {
             if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
                 (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
@@ -2335,8 +2363,10 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
                                      const SearchExcludeOptions& excludeOpts,
                                      const CancellationCheck& isCancelled,
                                      const SearchParseOptions& parseOpts,
-                                     std::vector<ViewportSlotHit>& outHits) {
+                                     std::vector<ViewportSlotHit>& outHits,
+                                     const SearchExpression* preParsedExpr) {
     if (isCancelled && isCancelled()) return;
+    if (excludeOpts.excludeFolders && excludeOpts.excludeFiles) return;
 
     flushPendingUsnChanges();
 
@@ -2356,7 +2386,14 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
 
     const bool isEmptyQuery = query.empty();
     const std::wstring lowerQuery = isEmptyQuery ? std::wstring{} : normalize(query);
-    const auto expr = isEmptyQuery ? SearchExpression{} : SearchExpression::parse(query, parseOpts);
+    std::optional<SearchExpression> ownedExpr;
+    const SearchExpression* exprPtr = preParsedExpr;
+    if (!isEmptyQuery && exprPtr == nullptr) {
+        ownedExpr.emplace(SearchExpression::parse(query, parseOpts));
+        exprPtr = &(*ownedExpr);
+    }
+    const SearchExpression emptyExpr{};
+    const SearchExpression& expr = (isEmptyQuery || exprPtr == nullptr) ? emptyExpr : *exprPtr;
     const bool queryExplicitRecycle = !isEmptyQuery && lowerQuery.find(L"recycle") != std::wstring::npos;
     const bool queryExplicitRecent = !isEmptyQuery && (lowerQuery.find(L"recent") != std::wstring::npos ||
                                                        lowerQuery.find(L"lnk") != std::wstring::npos);
@@ -2479,6 +2516,9 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
                 const uint32_t attrs = stored->unpackAttributes();
                 if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
                 if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+                const bool isDir = stored->isDirectory();
+                if (excludeOpts.excludeFolders && isDir) continue;
+                if (excludeOpts.excludeFiles && !isDir) continue;
                 if (stored->isTierComputed()) {
                     if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
                         (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
@@ -2711,6 +2751,9 @@ void MftParser::CollectViewportSlots(uint16_t volumeIdx,
             const uint32_t attrs = stored->unpackAttributes();
             if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
             if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+            const bool isDir = stored->isDirectory();
+            if (excludeOpts.excludeFolders && isDir) continue;
+            if (excludeOpts.excludeFiles && !isDir) continue;
 
             const FileRecord record = m_Store.view(*stored, candScratch);
             if (useOptimisticDirPreFilter) {

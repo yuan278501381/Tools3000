@@ -201,7 +201,7 @@ inline void saveUserMarkupPreferences(const CaptureState& state) {
         {"arrowOutlineWidth", std::clamp(state.currentArrowOutlineWidth, 0, 12)},
         {"arrowOutlineColor", formatMarkupColorRgbaHex(state.currentArrowOutlineColor)},
         {"families", std::move(familiesObj)},
-        {"arrowStyle", std::clamp(static_cast<int>(state.currentArrowStyle), 0, 5)},
+        {"arrowStyle", std::clamp(static_cast<int>(state.currentArrowStyle), 0, 6)},
         {"startCap", std::clamp(static_cast<int>(state.currentStartCap), 0, 9)},
         {"endCap", std::clamp(static_cast<int>(state.currentEndCap), 0, 9)},
         {"lineArrowEnabled", state.currentLineArrowEnabled},
@@ -281,7 +281,7 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
 
     // 2. 箭头与端点系统
     state.currentArrowStyle = static_cast<ArrowStyle>(
-        std::clamp(config.get<int>("/capture/markup/arrowStyle", static_cast<int>(ArrowStyle::Tech)), 0, 5));
+        std::clamp(config.get<int>("/capture/markup/arrowStyle", static_cast<int>(ArrowStyle::Tech)), 0, 6));
     state.currentStartCap = static_cast<LineCapStyle>(
         std::clamp(config.get<int>("/capture/markup/startCap", static_cast<int>(LineCapStyle::None)), 0, 9));
     state.currentEndCap = static_cast<LineCapStyle>(

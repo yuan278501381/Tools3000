@@ -32,6 +32,12 @@ struct RedactionReport {
     uint32_t totalReplacements = 0;
 };
 
+struct FeedbackScreenshotAttachment {
+    std::string name;               ///< 原始文件名（如 "crash.png"，脱敏后写入诊断报告）
+    std::string dataUri;            ///< "data:image/png;base64,..." / jpeg / webp
+    size_t byteSize = 0;            ///< 图片原始字节体积（可选）
+};
+
 struct FeedbackSubmissionInput {
     std::string feedbackType;       ///< "bug" | "feature" | "performance" | "other"
     std::string title;
@@ -39,8 +45,10 @@ struct FeedbackSubmissionInput {
     std::string stepsToReproduce;
     std::string contact;
     bool includeLogs = true;
-    std::string screenshotPath;     ///< 可选本地图片路径
-    std::string screenshotDataUri;  ///< 可选剪贴板粘贴 PNG/JPEG Data URI
+    std::string submitChannel = "github"; ///< "github"（默认）| "relay"（免登录一键直提）；未知值回退 "github"
+    std::string screenshotPath;     ///< 可选本地图片路径（向后兼容旧单图字段）
+    std::string screenshotDataUri;  ///< 可选剪贴板粘贴 PNG/JPEG Data URI（向后兼容旧单图字段）
+    std::vector<FeedbackScreenshotAttachment> screenshots; ///< 多图附件列表（最多 5 张，优先级高于旧单图字段）
 };
 
 struct FeedbackBundlePreview {
@@ -54,6 +62,7 @@ struct FeedbackBundlePreview {
     uint32_t totalRedactions = 0;
     bool relayConfigured = false;
     std::string relayEndpoint;
+    bool bundleRequired = true;
 };
 
 struct ClipboardImageAttachment {
@@ -66,11 +75,15 @@ struct ClipboardImageAttachment {
 
 struct FeedbackSubmitOutcome {
     bool ok = false;
-    std::string mode;               ///< "relay_submitted" | "fallback_local"
+    std::string mode;               ///< "relay_submitted" | "github_direct" | "fallback_local"
+    std::string requestedChannel = "github"; ///< 请求的提交通道: "github" | "relay"
+    std::string relayFallbackReason;         ///< 仅当 requestedChannel == "relay" 失败降级时填充可读错误码
+    bool bundleRequired = true;              ///< 是否落盘 .zip 诊断包并写入剪贴板
     std::string trackingId;
     std::string issueUrl;
     std::string exportedBundlePath;
     std::string exportedScreenshotPath;
+    std::vector<std::string> exportedScreenshotPaths;
     bool copiedToClipboard = false;
     std::string markdownReport;
     std::string errorMessage;
@@ -79,8 +92,19 @@ struct FeedbackSubmitOutcome {
 
 class TOOLS3000CORE_API FeedbackDiagnosticService {
 public:
+    static constexpr const char* kDefaultFeedbackRelayEndpoint = "https://api.tools3000.org/v1/feedback";
     static constexpr size_t kDefaultLogLines = 1000;
     static constexpr size_t kMaxScreenshotAttachmentBytes = 6u * 1024u * 1024u;
+    static constexpr size_t kMaxScreenshotAttachments = 5u;
+    static constexpr size_t kMaxTotalScreenshotBytes = 20u * 1024u * 1024u;
+
+    /// 从磁盘图片文件列表安全读取并编码为多图附件（仅放行 .png/.jpg/.jpeg/.webp，单张 <= 6MB，最多 5 张）
+    static std::vector<FeedbackScreenshotAttachment> loadImageFilesAsAttachments(
+        const std::vector<std::filesystem::path>& filePaths,
+        size_t maxCount = kMaxScreenshotAttachments,
+        size_t maxPerFileBytes = kMaxScreenshotAttachmentBytes,
+        size_t* outSkippedOversized = nullptr,
+        size_t* outSkippedUnsupported = nullptr);
 
     /// 对任意文本执行 10 维本地隐私正则脱敏（纯函数，可用于离线单测验证）
     static RedactionReport redactSensitiveText(const std::string& input);

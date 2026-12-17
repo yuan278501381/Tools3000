@@ -16,6 +16,7 @@
 #define TOOLS3000_CAPTURE_OCRPRESENTATIONPOLICY_H
 
 #include "core/config/ConfigManager.h"
+#include "ocr/OcrEngine.h"
 
 #include <cstdint>
 #include <string>
@@ -115,6 +116,22 @@ inline constexpr bool shouldCopyOcrResultToClipboard(
     OcrCapturePresentation presentation,
     bool configuredCopyResult) noexcept {
     return presentation == OcrCapturePresentation::SilentCopy || configuredCopyResult;
+}
+
+/// 读取生效的 OCR 文本换行处理模式（"preserve" | "smart_merge" | "single_line"，默认 "preserve"）
+inline std::string loadOcrLineBreakMode(const tools3000::core::ConfigManager& config) {
+    return tools3000::ocr::OcrEngine::normalizeLineBreakMode(
+        config.get<std::string>(
+            tools3000::ocr::OcrEngine::kLineBreakModeConfigKey,
+            tools3000::ocr::OcrEngine::kLineBreakModePreserve));
+}
+
+/// 按当前 /ocr/lineBreakMode 格式化待写入剪贴板的 OCR 文本（绝不修改 OcrResult 原位坐标框）
+inline std::string formatOcrTextForClipboard(
+    const std::string& rawMultiLineUtf8,
+    const tools3000::core::ConfigManager& config) {
+    return tools3000::ocr::OcrEngine::formatTextForLineBreakModeUtf8(
+        rawMultiLineUtf8, loadOcrLineBreakMode(config));
 }
 
 } // namespace tools3000::capture

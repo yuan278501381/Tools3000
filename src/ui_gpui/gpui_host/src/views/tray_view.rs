@@ -49,7 +49,7 @@ use crate::window_shell::{
 
 pub const TRAY_WINDOW_TITLE: &str = "Tools3000 托盘菜单";
 pub const TRAY_DEFAULT_WIDTH_DIP: f32 = 356.0;
-pub const TRAY_DEFAULT_HEIGHT_DIP: f32 = 564.0;
+pub const TRAY_DEFAULT_HEIGHT_DIP: f32 = 684.0;
 const WATCHDOG_INTERVAL_MS: u64 = 80;
 const AUTO_DISMISS_GRACE_MS: u64 = 300;
 
@@ -208,15 +208,37 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
     },
 ];
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct TrayShortcuts {
     todo: String,
     screenshot: String,
+    delayed_capture: String,
     recording: String,
+    screen_annotator: String,
     pin_paste: String,
+    pin_undo_close: String,
+    translator: String,
     search: String,
     clipboard: String,
     emergency_flush: String,
+}
+
+impl Default for TrayShortcuts {
+    fn default() -> Self {
+        Self {
+            todo: String::new(),
+            screenshot: String::new(),
+            delayed_capture: String::new(),
+            recording: String::new(),
+            screen_annotator: "Ctrl+Alt+D".to_string(),
+            pin_paste: String::new(),
+            pin_undo_close: "Shift+F3".to_string(),
+            translator: "Alt+Shift+T".to_string(),
+            search: String::new(),
+            clipboard: String::new(),
+            emergency_flush: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -417,6 +439,9 @@ enum TrayAsyncPatch {
     RemoteSettings {
         enabled: bool,
         emergency_shortcut: Option<String>,
+    },
+    ScreenAnnotatorState {
+        enabled: bool,
     },
     GeneralSettings {
         elevated: bool,
@@ -760,6 +785,11 @@ fn parse_remote_settings_patch(val: &Value) -> Option<TrayAsyncPatch> {
     })
 }
 
+fn parse_screen_annotator_state_patch(val: &Value) -> Option<TrayAsyncPatch> {
+    let enabled = val.get("enabled").and_then(Value::as_bool)?;
+    Some(TrayAsyncPatch::ScreenAnnotatorState { enabled })
+}
+
 fn parse_general_settings_patch(val: &Value) -> Option<TrayAsyncPatch> {
     if !val.is_object() {
         return None;
@@ -843,6 +873,12 @@ fn parse_tray_snapshot_patches(val: &Value) -> Option<Vec<TrayAsyncPatch>> {
     if let Some(pg) = obj.get("pinGroups").filter(|v| v.is_object()) {
         patches.push(TrayAsyncPatch::PinGroups(parse_pin_group_state(pg)));
     }
+    if let Some(sa) = obj
+        .get("screenAnnotator")
+        .and_then(parse_screen_annotator_state_patch)
+    {
+        patches.push(sa);
+    }
     if patches.is_empty() {
         None
     } else {
@@ -863,6 +899,7 @@ pub struct TrayMenuView {
     gesture_enabled: bool,
     gesture_paused: bool,
     remote_boost_enabled: bool,
+    screen_annotator_enabled: bool,
     elevated: bool,
     elevating: bool,
     pending_restart: bool,
@@ -1013,6 +1050,7 @@ impl TrayMenuView {
             gesture_enabled: true,
             gesture_paused: false,
             remote_boost_enabled: true,
+            screen_annotator_enabled: true,
             elevated: false,
             elevating: false,
             pending_restart: false,
@@ -1064,7 +1102,10 @@ impl TrayMenuView {
             action_rows += 1;
         }
         if capture_active {
-            action_rows += 3;
+            action_rows += 6;
+        }
+        if self.screen_annotator_enabled {
+            action_rows += 1;
         }
         if search_active {
             action_rows += 1;
@@ -1227,6 +1268,7 @@ impl TrayMenuView {
         self.dark = dark;
         self.accent = accent;
         self.surface_material = material;
+        let _ = sync_own_popup_backdrop_by_title(TRAY_WINDOW_TITLE, dark, material);
         cx.notify();
     }
 
@@ -1275,6 +1317,12 @@ impl TrayMenuView {
                         self.active_plugins.remove("remote_boost");
                         self.active_plugins.remove("remote");
                     }
+                    cx.notify();
+                }
+            }
+            "screenAnnotator:stateChanged" => {
+                if let Some(en) = payload.get("enabled").and_then(Value::as_bool) {
+                    self.screen_annotator_enabled = en;
                     cx.notify();
                 }
             }
@@ -1400,6 +1448,9 @@ impl TrayMenuView {
                         self.shortcuts.emergency_flush = sc;
                     }
                 }
+                TrayAsyncPatch::ScreenAnnotatorState { enabled } => {
+                    self.screen_annotator_enabled = enabled;
+                }
                 TrayAsyncPatch::GeneralSettings {
                     elevated,
                     theme,
@@ -1408,12 +1459,14 @@ impl TrayMenuView {
                 } => {
                     self.elevated = elevated;
                     self.elevating = false;
+                    let mut need_backdrop_sync = false;
                     if let Some(th) = theme {
                         self.dark = match th.as_str() {
                             "dark" => true,
                             "light" => false,
                             _ => detect_system_dark_mode(),
                         };
+                        need_backdrop_sync = true;
                     }
                     if let Some(ac) = accent_color {
                         if !ac.trim().is_empty() {
@@ -1424,7 +1477,14 @@ impl TrayMenuView {
                         let parsed = SurfaceMaterial::from_id(&mat);
                         self.surface_material = parsed;
                         set_current_surface_material(parsed);
-                        let _ = sync_own_popup_backdrop_by_title(TRAY_WINDOW_TITLE, self.dark, parsed);
+                        need_backdrop_sync = true;
+                    }
+                    if need_backdrop_sync {
+                        let _ = sync_own_popup_backdrop_by_title(
+                            TRAY_WINDOW_TITLE,
+                            self.dark,
+                            self.surface_material,
+                        );
                     }
                 }
                 TrayAsyncPatch::UpdateState(banner) => {
@@ -1437,11 +1497,23 @@ impl TrayMenuView {
                     if let Some(s) = map.get("Screenshot") {
                         self.shortcuts.screenshot = s.clone();
                     }
+                    if let Some(s) = map.get("Delayed Capture") {
+                        self.shortcuts.delayed_capture = s.clone();
+                    }
                     if let Some(s) = map.get("Record") {
                         self.shortcuts.recording = s.clone();
                     }
+                    if let Some(s) = map.get("Toggle Screen Annotator") {
+                        self.shortcuts.screen_annotator = s.clone();
+                    }
                     if let Some(s) = map.get("Pin Paste") {
                         self.shortcuts.pin_paste = s.clone();
+                    }
+                    if let Some(s) = map.get("Pin Undo Close") {
+                        self.shortcuts.pin_undo_close = s.clone();
+                    }
+                    if let Some(s) = map.get("Open Translator") {
+                        self.shortcuts.translator = s.clone();
                     }
                     if let Some(s) = map.get("Toggle Search") {
                         self.shortcuts.search = s.clone();
@@ -1557,6 +1629,13 @@ impl TrayMenuView {
         call_rpc("tray", "capture.pinGroupControl", json!({}), move |val| {
             if val.is_object() {
                 Self::push_patch(&q7, TrayAsyncPatch::PinGroups(parse_pin_group_state(&val)));
+            }
+        });
+
+        let q8 = q.clone();
+        call_rpc("tray", "screenAnnotator.getSettings", json!({}), move |val| {
+            if let Some(patch) = parse_screen_annotator_state_patch(&val) {
+                Self::push_patch(&q8, patch);
             }
         });
     }
@@ -1826,6 +1905,40 @@ impl TrayMenuView {
         hide_own_window_by_title(TRAY_WINDOW_TITLE);
         if is_ipc_connected() {
             call_rpc("tray", "capture.pasteAsPin", json!({}), |_| {});
+        }
+        cx.notify();
+    }
+
+    fn run_delayed_capture(&mut self, delay_seconds: i64, cx: &mut Context<Self>) {
+        hide_own_window_by_title(TRAY_WINDOW_TITLE);
+        if is_ipc_connected() {
+            call_rpc(
+                "tray",
+                "capture.triggerDelayed",
+                json!({ "delaySeconds": delay_seconds }),
+                |_| {},
+            );
+        }
+        cx.notify();
+    }
+
+    fn run_undo_close_pin(&mut self, cx: &mut Context<Self>) {
+        hide_own_window_by_title(TRAY_WINDOW_TITLE);
+        if is_ipc_connected() {
+            call_rpc("tray", "capture.undoClosePin", json!({}), |_| {});
+        }
+        cx.notify();
+    }
+
+    fn run_open_translator(&mut self, cx: &mut Context<Self>) {
+        hide_own_window_by_title(TRAY_WINDOW_TITLE);
+        if is_ipc_connected() {
+            call_rpc("tray", "translate.openWindow", json!({}), |_| {});
+        } else {
+            push_host_command(HostUiCommand::ShowTranslator {
+                initial_text: None,
+                auto_translate: false,
+            });
         }
         cx.notify();
     }
@@ -2149,21 +2262,8 @@ impl TrayMenuView {
         let wide_items: Vec<TrayModuleSpec> =
             TRAY_MODULES.iter().copied().filter(|m| m.wide).collect();
 
-        // 精致下凹 Bento 托盘槽 + 随 5 档材质呼吸的微晶瓷片胶囊（半透态柔化底槽释放 DWM 玻璃层次，实体/暖纸态温润利落）
-        let well_bg = if pal.translucent_active {
-            if pal.dark {
-                hsla(0.0, 0.0, 0.0, 0.22)
-            } else {
-                hex_alpha(0x18181B, 0x07)
-            }
-        } else if pal.dark {
-            hsla(0.0, 0.0, 0.0, 0.34)
-        } else {
-            match pal.material {
-                SurfaceMaterial::Warm => hex_alpha(0x292524, 0x0C),
-                _ => hex_alpha(0x18181B, 0x0A),
-            }
-        };
+        // 精致下凹 Bento 托盘槽 + 随材质呼吸的微晶瓷片胶囊（直接消费 GpuiPalette 语义令牌，零材质枚举硬编码）
+        let well_bg = pal.tray_well_bg;
         let well_border = if pal.dark {
             hsla(0.0, 0.0, 1.0, 0.065)
         } else {
@@ -2247,13 +2347,7 @@ impl TrayMenuView {
                         el.bg(gpui_kit::transparent_black())
                             .border_1()
                             .border_color(gpui_kit::transparent_black())
-                            .hover(move |s| {
-                                s.bg(if pal.dark {
-                                    hsla(0.0, 0.0, 1.0, 0.05)
-                                } else {
-                                    hex_alpha(0xFFFFFF, 0xA6)
-                                })
-                            })
+                            .hover(move |s| s.bg(pal.tray_row_hover_bg))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_module(spec_copy, cx);
@@ -2347,13 +2441,7 @@ impl TrayMenuView {
                             el.bg(gpui_kit::transparent_black())
                                 .border_1()
                                 .border_color(gpui_kit::transparent_black())
-                                .hover(move |s| {
-                                    s.bg(if pal.dark {
-                                        hsla(0.0, 0.0, 1.0, 0.05)
-                                    } else {
-                                        hex_alpha(0xFFFFFF, 0xA6)
-                                    })
-                                })
+                                .hover(move |s| s.bg(pal.tray_row_hover_bg))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if spec_copy.id == "remote_boost" {
@@ -2495,30 +2583,13 @@ impl TrayMenuView {
             editable_catalog.iter().take(4).map(|g| g.color_hex).collect()
         };
 
-        let well_bg = if pal.dark {
-            hsla(0.0, 0.0, 0.0, 0.34)
-        } else {
-            match pal.material {
-                SurfaceMaterial::Warm => hex_alpha(0x292524, 0x0C),
-                _ => hex_alpha(0x18181B, 0x0A),
-            }
-        };
+        let well_bg = pal.tray_pill_bg;
         let well_bd = if pal.dark {
             hsla(0.0, 0.0, 1.0, 0.065)
         } else {
             hex_alpha(0x18181B, 0x10)
         };
-        let tile_bg = if pal.dark {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0x282420)),
-                _ => Hsla::from(rgb(0x1E222D)),
-            }
-        } else {
-            match pal.material {
-                SurfaceMaterial::Warm => Hsla::from(rgb(0xFFFDF9)),
-                _ => Hsla::from(rgb(0xFFFFFF)),
-            }
-        };
+        let tile_bg = pal.tray_pill_surface;
         let tile_bd = if pal.dark {
             hsla(0.0, 0.0, 1.0, 0.095)
         } else {
@@ -3732,10 +3803,10 @@ impl Render for TrayMenuView {
         let exit_label = i18n::t("tray.exit");
         let exit_tip = exit_label.clone();
 
-        // 全站统一 5 档材质：半透态仅涂唯一一层 pal.window_bg 释放真 Win11 DWM 云母/深层云母/磨砂亚克力；
+        // 全站统一 5 档材质：半透态使用 pal.floating_glass_bg 释放真 Win11 DWM 云母/深层云母/Fluent 2 乳白磨砂亚克力；
         // 实体态（纯净瓷纸 / 护眼暖纸）100% 实底覆盖零透底。
         let win11_hw_chrome = probe_backdrop_capabilities().supports_win11_backdrop;
-        let tray_bg = pal.window_bg;
+        let tray_bg = pal.floating_glass_bg;
         let footer_well_bg = if pal.translucent_active {
             pal.surface_bg
         } else if pal.dark {
@@ -3881,6 +3952,15 @@ impl Render for TrayMenuView {
                                     cx,
                                 ))
                                 .child(self.render_action_row(
+                                    "delayed-capture",
+                                    "alarm-clock",
+                                    i18n::t_or("", "延时截图 (3秒)", "Delayed Capture (3s)"),
+                                    &self.shortcuts.delayed_capture,
+                                    pal,
+                                    |this, _, _, cx| this.run_delayed_capture(3, cx),
+                                    cx,
+                                ))
+                                .child(self.render_action_row(
                                     "recording",
                                     "video",
                                     i18n::t("tray.recording"),
@@ -3896,6 +3976,35 @@ impl Render for TrayMenuView {
                                     &self.shortcuts.pin_paste,
                                     pal,
                                     |this, _, _, cx| this.run_pin_paste(cx),
+                                    cx,
+                                ))
+                                .child(self.render_action_row(
+                                    "pin-undo-close",
+                                    "undo-2",
+                                    i18n::t_or("", "恢复误关贴图", "Restore Closed Pin"),
+                                    &self.shortcuts.pin_undo_close,
+                                    pal,
+                                    |this, _, _, cx| this.run_undo_close_pin(cx),
+                                    cx,
+                                ))
+                                .child(self.render_action_row(
+                                    "open-translator",
+                                    "globe",
+                                    i18n::t_or("", "独立翻译窗", "Translator Window"),
+                                    &self.shortcuts.translator,
+                                    pal,
+                                    |this, _, _, cx| this.run_open_translator(cx),
+                                    cx,
+                                ))
+                            })
+                            .when(self.screen_annotator_enabled, |col| {
+                                col.child(self.render_action_row(
+                                    "screen-annotator",
+                                    "pencil",
+                                    i18n::t("tray.screenAnnotator"),
+                                    &self.shortcuts.screen_annotator,
+                                    pal,
+                                    |this, _, _, cx| this.run_tray_action("screenAnnotator", cx),
                                     cx,
                                 ))
                             })
@@ -4169,5 +4278,42 @@ mod tests {
         assert!(parse_tray_snapshot_patches(&json!({ "error": "unknown method" })).is_none());
         assert!(parse_tray_snapshot_patches(&json!({ "success": false })).is_none());
         assert!(parse_tray_snapshot_patches(&json!({})).is_none());
+    }
+
+    #[test]
+    fn tray_shortcuts_default_and_hotkey_patch_cover_delayed_capture_and_pin_undo() {
+        let dft = TrayShortcuts::default();
+        assert_eq!(dft.pin_undo_close, "Shift+F3");
+        assert_eq!(dft.translator, "Alt+Shift+T");
+        assert_eq!(dft.screen_annotator, "Ctrl+Alt+D");
+        assert!(dft.delayed_capture.is_empty());
+
+        let patch = parse_hotkeys_patch(&json!([
+            { "name": "Delayed Capture", "shortcut": "Ctrl+Shift+F1" },
+            { "name": "Pin Undo Close", "shortcut": "Shift+F3" },
+            { "name": "Open Translator", "shortcut": "Alt+Shift+T" },
+            { "name": "Toggle Screen Annotator", "shortcut": "Ctrl+Alt+D" }
+        ]))
+        .expect("hotkeys patch parsed");
+        match patch {
+            TrayAsyncPatch::Hotkeys(map) => {
+                assert_eq!(map.get("Delayed Capture").map(String::as_str), Some("Ctrl+Shift+F1"));
+                assert_eq!(map.get("Pin Undo Close").map(String::as_str), Some("Shift+F3"));
+                assert_eq!(map.get("Open Translator").map(String::as_str), Some("Alt+Shift+T"));
+                assert_eq!(
+                    map.get("Toggle Screen Annotator").map(String::as_str),
+                    Some("Ctrl+Alt+D")
+                );
+            }
+            _ => panic!("expected Hotkeys patch"),
+        }
+        let sa_patch = parse_screen_annotator_state_patch(&json!({ "enabled": false }))
+            .expect("screenAnnotator patch parsed");
+        assert!(matches!(
+            sa_patch,
+            TrayAsyncPatch::ScreenAnnotatorState { enabled: false }
+        ));
+        // 核验默认托盘高度已为「独立翻译窗 + 屏幕画图」行留足空间（绝不溢出截断）
+        assert!(TRAY_DEFAULT_HEIGHT_DIP >= 684.0);
     }
 }

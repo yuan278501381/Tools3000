@@ -32,6 +32,10 @@ struct OcrWorkbenchTranslation {
     std::string translatedText;
     std::wstring providerBadge;
     std::wstring targetLangLabel;
+    /// 每个译文块在原图坐标系中的位置 (box) 与译文文本 (text)，供双击命中内联编辑
+    std::vector<OcrResult> translatedBlocks;
+    /// 可选目标语种代码（如 "zh-CN" / "en"），供单块重渲染复用
+    std::string targetLangCode;
     bool valid() const noexcept {
         return !translatedImage.empty() || !translatedText.empty();
     }
@@ -60,6 +64,27 @@ struct OcrWorkbenchPayload {
     /// 高精度离线模型就绪后的原图重新识别回调（调用方在后台线程识别完成后于 UI 线程调用 deliver 交付新载荷）
     using ReRecognizeDeliverFn = std::function<void(OcrWorkbenchPayload refreshed)>;
     std::function<void(ReRecognizeDeliverFn deliver)> onRequestReRecognize;
+
+    /// 朗读当前选中文本或全文回调
+    std::function<void(const std::string& textUtf8)> onRequestSpeakTts;
+
+    /// 选中词直达独立翻译窗查词或默认搜索引擎搜索回调
+    std::function<void(const std::string& textUtf8)> onRequestLookupOrSearch;
+
+    /// 窗内二次框选局部 ROI 重识回调
+    using RoiReRecognizeDeliverFn = std::function<void(bool ok, std::vector<OcrResult> roiLines, std::string roiText)>;
+    std::function<void(const cv::Mat& roiImage, RoiReRecognizeDeliverFn deliver)> onRequestRoiReRecognize;
+
+    /// 一键多模态 VLM 识图回调（公式 / 复杂表 / 手写 / 竖排）
+    using VlmOcrDeliverFn = std::function<void(bool ok, std::string markdownText, std::string provider, std::string error)>;
+    std::function<void(const cv::Mat& image, int vlmMode, VlmOcrDeliverFn deliver)> onRequestVlmOcr;
+
+    /// WM_DROPFILES 文件拖放进工作台直接识字回调
+    std::function<void(const std::wstring& imageFilePath)> onDroppedImageFile;
+
+    /// 点击译图译文块修改译文并 0ms 局部重渲染回调
+    std::function<cv::Mat(const cv::Mat& currentTranslatedImg, const cv::Mat& sourceImg,
+                          size_t blockIndex, const std::string& newTranslatedText)> onEditTranslatedBlock;
 };
 
 class OcrResultWindow {
@@ -79,6 +104,50 @@ public:
             return line != other.line ? line < other.line : offset < other.offset;
         }
     };
+
+    /// 原位画布字符级划选坐标（UTF-32 码点索引）
+    struct CanvasCharPos {
+        int line = -1;
+        size_t charIdx = 0;
+
+        bool isValid() const noexcept { return line >= 0; }
+        bool operator==(const CanvasCharPos& other) const noexcept {
+            return line == other.line && charIdx == other.charIdx;
+        }
+        bool operator!=(const CanvasCharPos& other) const noexcept {
+            return !(*this == other);
+        }
+        bool operator<(const CanvasCharPos& other) const noexcept {
+            return line != other.line ? line < other.line : charIdx < other.charIdx;
+        }
+    };
+
+    /// 工作台最近 20 条历史识别快照
+    struct OcrHistorySnapshot {
+        cv::Mat sourceImageRaw;
+        std::vector<OcrResult> lines;
+        std::vector<OcrQrResult> qrCodes;
+        std::vector<OcrEngineSource> engineSources;
+        std::string fullText;
+        std::wstring statusBadge;
+        std::wstring statusDetail;
+        std::wstring timestampLabel;
+        OcrWorkbenchTranslation translation;
+    };
+
+    static constexpr size_t kMaxHistorySnapshots = 20;
+
+    /// 纯函数：OCR 文本净化（去除空行 / 折叠行内多余空白）
+    static std::string cleanOcrText(std::string_view input, bool stripBlankLines, bool collapseSpaces);
+
+    /// 纯函数：OCR 文本正则查找替换（ECMAScript 正则，非法表达式安全返回原文并置 outOk=false）
+    static std::string regexReplaceOcrText(std::string_view input,
+                                           std::string_view pattern,
+                                           std::string_view replacement,
+                                           bool& outOk);
+
+    /// 纯函数：判断拖入文件路径是否为受支持的图片格式 (.png/.jpg/.jpeg/.bmp/.webp/.tif/.tiff)
+    static bool isSupportedDroppedImagePath(const std::wstring& path) noexcept;
 
     static OcrResultWindow& instance() {
         static OcrResultWindow inst;
@@ -141,11 +210,61 @@ public:
     bool hasTranslation() const noexcept { return m_translation.valid(); }
     bool isShowingTranslated() const noexcept { return m_showingTranslated && m_translation.valid(); }
     bool isTranslating() const noexcept { return m_translatingInFlight; }
+    const std::vector<OcrResult>& translatedBlocksSnapshot() const noexcept { return m_translation.translatedBlocks; }
+    const std::string& translationTargetLangCode() const noexcept { return m_translation.targetLangCode; }
     bool triggerInWindowTranslate(const std::string& targetLangCode = {});
     bool toggleShowTranslated();
     bool triggerPinToDesktop();
     bool copyTableIfAvailable();
+    bool copyTableMarkdownIfAvailable();
+    bool exportTableCsvWithDialog();
+    bool exportTableCsvToPath(const std::wstring& filePath);
     bool copyTranslatedText();
+    bool copyTranslatedImage();
+    bool saveTranslatedImage();
+    bool saveTranslatedImageToPath(const std::wstring& filePath);
+    bool isPeekingOriginal() const noexcept { return m_peekingOriginal; }
+    void setPeekOriginal(bool peeking);
+
+    // 原位画布字符级划选、ROI 局部重识、VLM / TTS / 查词 / 拖放 / 历史 / 译文块内联编辑
+    bool hasCanvasCharSelection() const noexcept {
+        return m_canvasSelAnchor.isValid() && m_canvasSelCaret.isValid() &&
+               m_canvasSelAnchor != m_canvasSelCaret && !m_ocrLines.empty();
+    }
+    void setCanvasCharSelection(CanvasCharPos anchor, CanvasCharPos caret);
+    void clearCanvasCharSelection() noexcept;
+    CanvasCharPos canvasSelAnchor() const noexcept { return m_canvasSelAnchor; }
+    CanvasCharPos canvasSelCaret() const noexcept { return m_canvasSelCaret; }
+    std::string selectAndCopyCanvasWordAt(POINT clientPt);
+
+    void setRoiSelectMode(bool enabled);
+    bool isRoiSelectMode() const noexcept { return m_roiSelectMode; }
+    bool triggerRoiReRecognize(const cv::Rect& imageRoi);
+
+    bool triggerVlmOcr(int vlmMode = 0);
+    bool isVlmInFlight() const noexcept { return m_vlmInFlight; }
+    bool triggerSpeakTts();
+    bool triggerLookupOrSearch();
+    bool handleDroppedImageFile(const std::wstring& imageFilePath);
+
+    size_t historyCount() const noexcept { return m_history.size(); }
+    int currentHistoryIndex() const noexcept { return m_currentHistoryIndex; }
+    bool switchToHistory(size_t index);
+    void clearHistory();
+
+    bool beginEditTranslatedBlock(size_t blockIndex);
+    bool commitEditTranslatedBlock(const std::string& newTranslatedText);
+    bool commitEditTranslatedBlock();
+    void cancelEditTranslatedBlock();
+    int editingTranslatedBlockIndex() const noexcept { return m_editingTranslatedBlockIdx; }
+    const OcrWorkbenchTranslation& currentTranslation() const noexcept { return m_translation; }
+
+    // 文本净化与轻量查找替换
+    bool applyTextCleanup(bool stripBlankLines, bool collapseSpaces);
+    bool copyCleanText();
+    bool applyRegexReplace(const std::string& pattern, const std::string& replacement);
+    void toggleFindReplaceBar(bool visible);
+    bool isFindReplaceBarVisible() const noexcept { return m_findReplaceVisible; }
 
     // 高精度离线 OCR 一键引导（非打断式底栏胶囊 + 原位进度 + 下载完成自动重新识别）
     bool isDeepOcrGuideVisible() const;
@@ -159,6 +278,7 @@ public:
     // 段落智能合并、双击选词与微调编辑接口
     void setMergeParagraphs(bool enabled);
     bool isMergeParagraphsEnabled() const noexcept { return m_mergeParagraphs; }
+    const std::string& defaultLineBreakMode() const noexcept { return m_defaultLineBreakMode; }
     std::string selectAndCopyWordAt(TextPosition pos);
     void insertTextAtCaret(const std::wstring& text);
     void deleteBackwardAtCaret();
@@ -206,22 +326,69 @@ private:
     void uploadWorkbenchBitmaps();
     void releaseWorkbenchBitmaps();
     void updatePlacement();
+    enum class WorkbenchActionId : uint8_t {
+        HistoryMenu = 0,
+        RoiReOcr = 1,
+        VlmOcr = 2,
+        SpeakTts = 3,
+        LookupSearch = 4,
+        CopyTranslatedImg = 5,
+        SaveTranslatedImg = 6,
+        CopyTableMd = 7,
+        ExportTableCsv = 8,
+        StripBlankLines = 9,
+        CollapseSpaces = 10,
+        CleanCopy = 11,
+        ToggleFindReplace = 12,
+        ExecuteReplace = 13,
+        CloseFindReplace = 14,
+    };
+
+    struct ActionPill {
+        WorkbenchActionId id;
+        D2D1_RECT_F rect{};
+        std::wstring label;
+        bool active = false;
+    };
+
     void computePaneRects(int clientW, int clientH,
                           D2D1_RECT_F& outCanvasPane,
                           D2D1_RECT_F& outTextPane) const noexcept;
+    bool hasContextToolbar() const noexcept;
+    float contextToolbarHeight() const noexcept;
+    float textSubBarHeight() const noexcept;
     bool computeImageDestRect(const D2D1_RECT_F& canvasPane,
                               D2D1_RECT_F& outImageRect,
                               float& outImgScale) const noexcept;
     D2D1_RECT_F mapImageRectToCanvas(const cv::Rect& box,
                                      const D2D1_RECT_F& imgDestRect,
                                      float imgScale) const noexcept;
+    cv::Rect mapCanvasRectToImage(const D2D1_RECT_F& canvasRect,
+                                  const D2D1_RECT_F& imgDestRect,
+                                  float imgScale) const noexcept;
     int hitTestCanvasOcrLine(POINT clientPt, const D2D1_RECT_F& canvasPane) const noexcept;
+    CanvasCharPos hitTestCanvasCharPosition(POINT clientPt, const D2D1_RECT_F& canvasPane) const noexcept;
+    int hitTestTranslatedBlock(POINT clientPt, const D2D1_RECT_F& canvasPane) const noexcept;
     int hitTestCanvasQrCode(POINT clientPt, const D2D1_RECT_F& canvasPane) const noexcept;
+    int hitTestActionPill(POINT clientPt) const noexcept;
+    void executeActionPill(WorkbenchActionId id, const D2D1_RECT_F& pillRect);
+    void showHistoryPopupMenu(POINT screenPt);
+    void pushCurrentSnapshotToHistory();
     void updateMarqueeCanvasSelection(const D2D1_RECT_F& canvasPane);
     void scrollTextLineIntoView(int lineIdx);
+    void renderContextToolbar(int width, float topY, bool chinese);
+    void renderTextSubToolbar(const D2D1_RECT_F& textPaneArea, bool chinese);
     void renderCanvasPane(const D2D1_RECT_F& canvasPane, bool chinese);
+    void renderInlineBlockEditor(const D2D1_RECT_F& canvasPane, bool chinese);
+    bool handleInlineOrFindKeyDown(WPARAM wParam, bool control);
+    bool handleInlineOrFindChar(wchar_t ch, bool control);
+    std::string resolveActiveFocusTextUtf8() const;
+    void setTransientNotice(std::wstring notice, uint64_t durationMs = 2200ULL);
     void rebuildTextLayout();
     void syncFullTextFromLines();
+    void applyDefaultLineBreakMode(bool isLoadingOrPlaceholder, bool clearUndoStack = true);
+    std::wstring formatMergedWideText(const std::wstring& rawWide) const;
+    std::string formatActiveMergedModeForSelection(const std::string& rawUtf8) const;
     void pushEditUndo();
     bool undoEdit();
     bool deleteSelectionInternal();
@@ -261,10 +428,13 @@ private:
     std::vector<LineItem> m_lines;
     bool m_mergeParagraphs = false;
     bool m_editedSinceModeSwitch = false;
+    std::string m_defaultLineBreakMode = OcrEngine::kLineBreakModePreserve;
 
     // 独立原位工作台状态
     OcrViewMode m_viewMode = OcrViewMode::InPlace;
     OcrInPlaceStyle m_inPlaceStyle = OcrInPlaceStyle::Overlay;
+    cv::Mat m_sourceImageRaw;
+    cv::Mat m_translatedImageRaw;
     cv::Mat m_sourceImageBgra;
     cv::Mat m_translatedImageBgra;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_sourceBitmap;
@@ -274,6 +444,7 @@ private:
     OcrTableGrid m_detectedTable;
     OcrWorkbenchTranslation m_translation;
     bool m_showingTranslated = false;
+    bool m_peekingOriginal = false;
     bool m_translatingInFlight = false;
     uint64_t m_translateRequestId = 0;
     std::wstring m_transientNotice;
@@ -282,14 +453,66 @@ private:
     float m_canvasPanX = 0.0f;
     float m_canvasPanY = 0.0f;
     int m_hoverCanvasLine = -1;
+    int m_hoverTranslatedBlock = -1;
     int m_hoverCanvasQr = -1;
     std::vector<int> m_selectedCanvasLines;
+    CanvasCharPos m_canvasSelAnchor{};
+    CanvasCharPos m_canvasSelCaret{};
+    bool m_isCanvasCharSelecting = false;
+    bool m_canvasDragMoved = false;
+    int m_canvasMouseDownLine = -1;
+    bool m_canvasMouseDownCtrl = false;
     bool m_isMarqueeSelecting = false;
     POINT m_marqueeStartPt{};
     POINT m_marqueeCurPt{};
+
+    // 局部 ROI 二次框选重识
+    bool m_roiSelectMode = false;
+    bool m_isDrawingRoi = false;
+    bool m_roiRecognizeInFlight = false;
+    uint64_t m_roiRequestId = 0;
+    POINT m_roiStartPt{};
+    POINT m_roiCurPt{};
+
+    // VLM 多模态识图
+    bool m_vlmInFlight = false;
+    uint64_t m_vlmRequestId = 0;
+
+    // 译图译文块双击内联编辑
+    int m_editingTranslatedBlockIdx = -1;
+    std::wstring m_inlineEditText;
+    size_t m_inlineEditCaret = 0;
+    bool m_inlineEditSelectAll = false;
+    D2D1_RECT_F m_inlineEditBoxRect{};
+
+    // 轻量查找/正则替换浮层输入条
+    bool m_findReplaceVisible = false;
+    int m_findFocusField = 0; // 0=findPattern, 1=replaceText
+    std::wstring m_findPatternWide;
+    std::wstring m_replaceTextWide;
+    D2D1_RECT_F m_findInputRect{};
+    D2D1_RECT_F m_replaceInputRect{};
+
+    // 工作台最近 20 条识别历史快照
+    std::vector<OcrHistorySnapshot> m_history;
+    int m_currentHistoryIndex = -1;
+    bool m_restoringFromHistory = false;
+
+    // 统一上下文动作胶囊（历史 / 局部重识 / AI 识图 / 朗读 / 查词 / 复制保存译图 / MD & CSV / 文本净化）
+    std::vector<ActionPill> m_actionPills;
+    int m_hoverActionPill = -1;
+    int m_pressedActionPill = -1;
+
+    // DIP 外部注入回调
     std::function<bool(const RECT&, const OcrWorkbenchTranslation*)> m_onPinToDesktop;
     std::function<void(uint64_t, const std::string&, OcrWorkbenchPayload::TranslateDeliverFn)> m_onRequestTranslate;
     std::function<void(OcrWorkbenchPayload::ReRecognizeDeliverFn)> m_onRequestReRecognize;
+    std::function<void(const std::string&)> m_onRequestSpeakTts;
+    std::function<void(const std::string&)> m_onRequestLookupOrSearch;
+    std::function<void(const cv::Mat&, OcrWorkbenchPayload::RoiReRecognizeDeliverFn)> m_onRequestRoiReRecognize;
+    std::function<void(const cv::Mat&, int, OcrWorkbenchPayload::VlmOcrDeliverFn)> m_onRequestVlmOcr;
+    std::function<void(const std::wstring&)> m_onDroppedImageFile;
+    std::function<cv::Mat(const cv::Mat&, const cv::Mat&, size_t, const std::string&)> m_onEditTranslatedBlock;
     std::vector<OcrEngineSource> m_engineSources;
     D2D1_RECT_F m_btnDeepGuideRect{};
     D2D1_RECT_F m_btnDeepGuideDismissRect{};

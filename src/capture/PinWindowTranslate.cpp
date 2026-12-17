@@ -20,6 +20,7 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/translate/TranslationService.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
@@ -527,6 +528,7 @@ void PinWindow::translateInPlace(bool selectedOnly, bool forceRetranslate) {
                         self->render();
                         return;
                     }
+                    tools3000::core::StatsManager::instance().recordFeatureUsage("use_tr");
 
                     if (!renderRes.success || renderRes.renderedCount == 0 || renderRes.translatedCanvas.empty()) {
                         LOG_INFO("贴图原位翻译无变化: 全部段落与原文一致（如代码标识、文件名或路径）");

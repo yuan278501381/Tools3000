@@ -472,6 +472,7 @@ pub enum ToolbarAction {
     ToggleWindowMode,
     SetDefaultWindowMode(DefaultWindowMode),
     PinToScreen,
+    OcrImage,
     OpenViewerSettings,
     RevealInExplorer,
     OpenWithDialog,

@@ -318,19 +318,25 @@ export component FooterHintPair inherits HorizontalLayout {
 /// 顶栏 / 分类栏 / 分组栏通用空白拖动热区（SSOT 原子原语：4px 防抖拖窗 + 双击最大化 + 0 延迟矢量抓手同步）
 export component WindowDragStrip inherits TouchArea {
     in property <bool> drag-enabled: true;
+    in property <bool> wheel-enabled: false;
     in property <bool> is-maximized: false;
     in property <bool> allow-double-click-maximize: true;
     callback drag-move-requested();
     callback toggle-maximize();
     callback grab-hover-changed(bool, bool); // (hovering_grab, pressed)
+    callback wheel-scrolled(length, length) -> bool;
 
     property <length> px: 0px;
     property <length> py: 0px;
     property <bool> fired: false;
     property <bool> grab-active: root.drag-enabled && !root.is-maximized;
 
-    enabled: root.drag-enabled;
+    enabled: root.drag-enabled || root.wheel-enabled;
     mouse-cursor: root.grab-active ? (self.pressed ? grabbing : grab) : default;
+
+    scroll-event(ev) => {
+        root.wheel-scrolled(ev.delta-x, ev.delta-y) ? accept : reject
+    }
 
     changed has-hover => {
         root.grab-hover-changed(self.has-hover && root.grab-active, self.pressed);
@@ -341,6 +347,9 @@ export component WindowDragStrip inherits TouchArea {
     }
 
     pointer-event(ev) => {
+        if (!root.drag-enabled) {
+            return;
+        }
         if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
             self.px = self.mouse-x;
             self.py = self.mouse-y;
@@ -351,7 +360,7 @@ export component WindowDragStrip inherits TouchArea {
     }
 
     moved => {
-        if (self.pressed && !self.fired
+        if (root.drag-enabled && self.pressed && !self.fired
             && (abs(self.mouse-x - self.px) > 3px || abs(self.mouse-y - self.py) > 3px)) {
             self.fired = true;
             root.drag-move-requested();
@@ -359,7 +368,7 @@ export component WindowDragStrip inherits TouchArea {
     }
 
     double-clicked => {
-        if (root.allow-double-click-maximize) {
+        if (root.drag-enabled && root.allow-double-click-maximize) {
             self.fired = true;
             root.toggle-maximize();
         }

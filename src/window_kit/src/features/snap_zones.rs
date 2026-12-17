@@ -7,10 +7,13 @@
 //                          - 记住上次分区、虚拟桌面独立绑定、键盘循环切区与实时预览
 // ─────────────────────────────────────────────────────────────────────────────
 
-use crate::core::config::{parse_hex_color, SnapTriggerMode, WindowKitConfig, ZoneLayoutType};
+use crate::core::config::{
+    cycle_non_empty_layout, parse_hex_color, SnapTriggerMode, WindowKitConfig, ZoneLayoutType,
+};
 use crate::core::constants::{
-    ANIM_SNAP_OVERLAY_FADE_MS, SNAP_MULTI_ZONE_EDGE_THRESHOLD_PX, SNAP_TOP_EDGE_CANCEL_PX,
-    SNAP_TOP_EDGE_TRIGGER_PX, SNAP_UNSNAP_RESTORE_DRAG_PX, SNAP_ZONES_WINDOW_CLASS,
+    ANIM_SNAP_OVERLAY_FADE_MS, SNAP_LAYOUT_INDICATOR_FADE_MS, SNAP_LAYOUT_INDICATOR_HOLD_MS,
+    SNAP_MULTI_ZONE_EDGE_THRESHOLD_PX, SNAP_TOP_EDGE_CANCEL_PX, SNAP_TOP_EDGE_TRIGGER_PX,
+    SNAP_UNSNAP_RESTORE_DRAG_PX, SNAP_ZONES_WINDOW_CLASS,
 };
 use crate::core::geometry::{
     hit_test_zones, merge_zone_rects, resolve_zone_by_index, RectI, ResolvedZone,
@@ -27,6 +30,7 @@ use crate::render::d2d::{
 };
 use crate::{wk_debug, wk_info};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -41,6 +45,40 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+/// 拖拽吸附分屏浮层实时可见原子标志（供独立低级鼠标钩子线程 0 锁判别是否拦截滚轮切布局）
+pub static HOOK_SNAP_OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+/// 纯函数：依据滚轮指示胶囊已展示时长计算平滑淡出透明度 [0.0..=1.0]（前 1320ms 全亮，后 280ms 柔和淡出）
+#[inline]
+pub fn compute_layout_indicator_alpha(elapsed_ms: f32) -> f32 {
+    if elapsed_ms < 0.0 || elapsed_ms < SNAP_LAYOUT_INDICATOR_HOLD_MS {
+        return 1.0;
+    }
+    let fade_elapsed = elapsed_ms - SNAP_LAYOUT_INDICATOR_HOLD_MS;
+    if fade_elapsed >= SNAP_LAYOUT_INDICATOR_FADE_MS {
+        return 0.0;
+    }
+    let t = (fade_elapsed / SNAP_LAYOUT_INDICATOR_FADE_MS).clamp(0.0, 1.0);
+    (1.0 - ease_out_cubic(t)).clamp(0.0, 1.0)
+}
+
+/// 纯函数：将 Win32 滚轮 delta 转换为布局循环步进方向（向下 `< 0` -> `+1` 下一布局；向上 `> 0` -> `-1` 上一布局）
+#[inline]
+pub fn snap_wheel_step_from_delta(wheel_delta: i16) -> Option<i32> {
+    if wheel_delta < 0 {
+        Some(1)
+    } else if wheel_delta > 0 {
+        Some(-1)
+    } else {
+        None
+    }
+}
+
+struct LayoutSwitchIndicator {
+    text: String,
+    shown_at: Instant,
+}
+
 struct DragSession {
     dragged_hwnd: HWND,
     process_name: String,
@@ -51,6 +89,8 @@ struct DragSession {
     cancelled: bool,
     monitors: Vec<MonitorInfo>,
     active_monitor_id: String,
+    active_desktop_id: Option<String>,
+    active_layout_id: String,
     active_layout_name: String,
     active_highlight_distance_px: i32,
     active_layout_is_none: bool,
@@ -63,7 +103,11 @@ struct DragSession {
     overlay_fade_started: Option<Instant>,
     last_anim_tick: Instant,
     overlay_visible: bool,
-    last_render_key: (String, Vec<usize>),
+    /// 滚轮切换布局后居中顶部 1.6s 微晶指示胶囊（如 "优先网格 (3/6)"）
+    layout_indicator: Option<LayoutSwitchIndicator>,
+    /// 本次拖拽会话是否经滚轮切过布局，供拖拽结束时统一持久化至宿主配置
+    layout_binding_dirty: bool,
+    last_render_key: (String, String, Vec<usize>, u8),
 }
 
 struct PreviewAnimState {
@@ -83,6 +127,8 @@ pub struct SnapZonesManager {
     pre_snap_rects: HashMap<isize, RectI>,
     /// 记录窗口当前所处分区索引（用于 Action 5/6 顺序循环切换与拖出判定）
     current_zone_by_hwnd: HashMap<isize, usize>,
+    /// 拖拽期间滚轮切布局后待持久化回写宿主配置的脏标志
+    pending_layout_sync: bool,
 }
 
 impl SnapZonesManager {
@@ -95,11 +141,17 @@ impl SnapZonesManager {
             auto_snapped_hwnds: HashSet::new(),
             pre_snap_rects: HashMap::new(),
             current_zone_by_hwnd: HashMap::new(),
+            pending_layout_sync: false,
         }
     }
 
     pub fn is_dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// 消费拖拽会话结束时产生的布局绑定持久化同步需求
+    pub fn take_pending_layout_sync(&mut self) -> bool {
+        std::mem::replace(&mut self.pending_layout_sync, false)
     }
 
     /// 预览模式是否存在尚未收敛的 110ms 淡入动画
@@ -144,6 +196,7 @@ impl SnapZonesManager {
         let mut pt = POINT::default();
         let _ = unsafe { GetCursorPos(&mut pt) };
         self.preview_state = None;
+        HOOK_SNAP_OVERLAY_VISIBLE.store(false, Ordering::Release);
         self.drag = Some(DragSession {
             dragged_hwnd: hwnd,
             process_name,
@@ -154,6 +207,8 @@ impl SnapZonesManager {
             cancelled: false,
             monitors,
             active_monitor_id: String::new(),
+            active_desktop_id: None,
+            active_layout_id: String::new(),
             active_layout_name: String::new(),
             active_highlight_distance_px: SNAP_MULTI_ZONE_EDGE_THRESHOLD_PX,
             active_layout_is_none: false,
@@ -164,9 +219,98 @@ impl SnapZonesManager {
             overlay_fade_started: None,
             last_anim_tick: Instant::now(),
             overlay_visible: false,
-            last_render_key: (String::new(), Vec::new()),
+            layout_indicator: None,
+            layout_binding_dirty: false,
+            last_render_key: (String::new(), String::new(), Vec::new(), 0),
         });
         true
+    }
+
+    /// 拖拽吸附浮层激活期间通过鼠标滚轮即时轮换当前显示器分屏布局（对标 PowerToys FancyZones）
+    /// 返回 `Some((monitor_id, desktop_id, new_layout_id))` 表示已切换至新布局并更新内存配置
+    pub fn cycle_layout_during_drag(
+        &mut self,
+        delta: i32,
+        cfg: &mut WindowKitConfig,
+        trace_id: &str,
+    ) -> Option<(String, String, String)> {
+        if delta == 0 || !cfg.features.snap_zones || !cfg.snap_zones.scroll_wheel_switch_layout {
+            return None;
+        }
+        let drag = self.drag.as_mut()?;
+        if !drag.overlay_visible || drag.cancelled {
+            return None;
+        }
+        let mon = drag
+            .monitors
+            .iter()
+            .find(|m| m.id == drag.active_monitor_id)
+            .cloned()
+            .or_else(|| {
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                    monitor_for_point(pt.x, pt.y, &drag.monitors)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| drag.monitors.first().cloned())?;
+
+        let (next_idx, total, next_layout) =
+            cycle_non_empty_layout(&cfg.snap_zones.layouts, &drag.active_layout_id, delta)?;
+        let next_layout_cloned = next_layout.clone();
+
+        let lang = cfg.resolved_language();
+        let display_name = lang.layout_display_name(&next_layout_cloned);
+        let gap = next_layout_cloned.effective_gap(cfg.snap_zones.zone_gap);
+        let next_zones = next_layout_cloned.resolve(mon.work_rect, gap);
+        if next_zones.is_empty() {
+            return None;
+        }
+
+        let desktop_str = if cfg.snap_zones.per_virtual_desktop {
+            drag.active_desktop_id.as_deref().unwrap_or("")
+        } else {
+            ""
+        };
+        let mon_id = mon.id.clone();
+        let new_layout_id = next_layout_cloned.id.clone();
+
+        cfg.snap_zones
+            .bind_monitor_layout(&mon_id, desktop_str, &new_layout_id);
+        if cfg.snap_zones.monitor_bindings.len() <= 1 && desktop_str.is_empty() {
+            cfg.snap_zones.active_layout_id = new_layout_id.clone();
+        }
+
+        drag.active_monitor_id = mon_id.clone();
+        drag.active_layout_id = new_layout_id.clone();
+        drag.active_layout_name = display_name.clone();
+        drag.active_highlight_distance_px =
+            next_layout_cloned.effective_highlight_distance(cfg.snap_zones.edge_threshold_px);
+        drag.active_layout_is_none = false;
+        drag.active_zones = next_zones;
+        drag.zone_weights = vec![0.0; drag.active_zones.len()];
+        drag.hovered_indices.clear();
+        drag.ctrl_anchor_zone = None;
+        drag.overlay_fade_started = None;
+        drag.last_render_key = (String::new(), String::new(), Vec::new(), 0);
+        drag.layout_binding_dirty = true;
+        drag.layout_indicator = Some(LayoutSwitchIndicator {
+            text: format!("{} ({}/{})", display_name, next_idx + 1, total),
+            shown_at: Instant::now(),
+        });
+
+        wk_info!(
+            trace_id,
+            "snapZones",
+            "wheel cycled drag layout on monitor='{}' (desktop='{}') -> '{}' ({}/{})",
+            mon_id,
+            desktop_str,
+            new_layout_id,
+            next_idx + 1,
+            total
+        );
+        Some((mon_id, desktop_str.to_string(), new_layout_id))
     }
 
     /// 右键触发模式：在拖拽期间单击右键即可切换分屏叠加层显隐
@@ -279,10 +423,12 @@ impl SnapZonesManager {
             drag.ctrl_anchor_zone = None;
             if drag.overlay_visible {
                 drag.overlay_visible = false;
+                HOOK_SNAP_OVERLAY_VISIBLE.store(false, Ordering::Release);
                 drag.hovered_indices.clear();
                 drag.overlay_fade_started = None;
+                drag.layout_indicator = None;
                 drag.zone_weights.fill(0.0);
-                drag.last_render_key = (String::new(), Vec::new());
+                drag.last_render_key = (String::new(), String::new(), Vec::new(), 0);
                 if let Some(oh) = self.overlay_hwnd {
                     unsafe {
                         let _ = ShowWindow(oh, SW_HIDE);
@@ -302,6 +448,8 @@ impl SnapZonesManager {
             let layout = cfg.resolve_layout_for_monitor(&mon, desktop_id.as_deref());
             let lang = cfg.resolved_language();
             drag.active_monitor_id = mon.id.clone();
+            drag.active_desktop_id = desktop_id;
+            drag.active_layout_id = layout.id.clone();
             drag.active_layout_name = lang.layout_display_name(layout);
             drag.active_highlight_distance_px =
                 layout.effective_highlight_distance(cfg.snap_zones.edge_threshold_px);
@@ -310,7 +458,8 @@ impl SnapZonesManager {
             drag.active_zones = layout.resolve(mon.work_rect, gap);
             drag.zone_weights = vec![0.0; drag.active_zones.len()];
             drag.ctrl_anchor_zone = None;
-            drag.last_render_key = (String::new(), Vec::new());
+            drag.layout_indicator = None;
+            drag.last_render_key = (String::new(), String::new(), Vec::new(), 0);
         }
 
         // 若该屏显式配置为「无布局」，保持完全静默不干扰原生拖拽
@@ -392,7 +541,31 @@ impl SnapZonesManager {
             }
         }
 
-        let render_key = (mon.id.clone(), hovered.clone());
+        // 计算滚轮切换布局指示胶囊的停留/淡出状态（前 1320ms 静默稳定 0 冗余重绘，后 280ms 平滑淡出）
+        let mut indicator_text_opt: Option<String> = None;
+        let mut indicator_alpha: f32 = 0.0;
+        let mut indicator_bucket: u8 = 0;
+        if let Some(ind) = drag.layout_indicator.as_ref() {
+            let elapsed_ms = ind.shown_at.elapsed().as_secs_f32() * 1000.0;
+            let a = compute_layout_indicator_alpha(elapsed_ms);
+            if a <= 0.001 {
+                drag.layout_indicator = None;
+            } else {
+                indicator_text_opt = Some(ind.text.clone());
+                indicator_alpha = a;
+                indicator_bucket = (a * 255.0).round().clamp(1.0, 255.0) as u8;
+                if elapsed_ms >= SNAP_LAYOUT_INDICATOR_HOLD_MS {
+                    anim_in_progress = true;
+                }
+            }
+        }
+
+        let render_key = (
+            mon.id.clone(),
+            drag.active_layout_id.clone(),
+            hovered.clone(),
+            indicator_bucket,
+        );
         if drag.overlay_visible && drag.last_render_key == render_key && !anim_in_progress {
             return;
         }
@@ -401,6 +574,9 @@ impl SnapZonesManager {
             let zones_clone = drag.active_zones.clone();
             let weights_clone = drag.zone_weights.clone();
             let layout_name = drag.active_layout_name.clone();
+            let indicator_ref = indicator_text_opt
+                .as_deref()
+                .map(|t| (t, indicator_alpha));
             if self.ensure_and_render_overlay(
                 g,
                 &mon,
@@ -409,11 +585,13 @@ impl SnapZonesManager {
                 &weights_clone,
                 fade_alpha,
                 &layout_name,
+                indicator_ref,
                 false,
                 cfg,
             ) {
                 if let Some(d) = self.drag.as_mut() {
                     d.overlay_visible = true;
+                    HOOK_SNAP_OVERLAY_VISIBLE.store(true, Ordering::Release);
                     d.last_render_key = render_key;
                 }
             }
@@ -429,9 +607,14 @@ impl SnapZonesManager {
         trace_id: &str,
     ) -> bool {
         let Some(drag) = self.drag.take() else {
+            HOOK_SNAP_OVERLAY_VISIBLE.store(false, Ordering::Release);
             return false;
         };
+        if drag.layout_binding_dirty {
+            self.pending_layout_sync = true;
+        }
         let was_visible = drag.overlay_visible;
+        HOOK_SNAP_OVERLAY_VISIBLE.store(false, Ordering::Release);
         self.destroy_overlay_immediately();
 
         if !was_visible || drag.cancelled || drag.hovered_indices.is_empty() {
@@ -717,6 +900,7 @@ impl SnapZonesManager {
             &weights,
             0.22,
             &layout_display,
+            None,
             true,
             cfg,
         );
@@ -808,8 +992,10 @@ impl SnapZonesManager {
         if let Some(drag) = self.drag.as_mut() {
             drag.monitors = enumerate_monitors();
             drag.active_monitor_id.clear();
+            drag.active_layout_id.clear();
             drag.active_zones.clear();
-            drag.last_render_key = (String::new(), Vec::new());
+            drag.layout_indicator = None;
+            drag.last_render_key = (String::new(), String::new(), Vec::new(), 0);
         } else if self.preview_state.is_some() {
             let _ = self.show_preview_overlay(cfg, gfx, true, "topo");
         }
@@ -823,8 +1009,13 @@ impl SnapZonesManager {
     }
 
     pub fn cancel_and_cleanup(&mut self) {
-        self.drag = None;
+        if let Some(drag) = self.drag.take() {
+            if drag.layout_binding_dirty {
+                self.pending_layout_sync = true;
+            }
+        }
         self.preview_state = None;
+        HOOK_SNAP_OVERLAY_VISIBLE.store(false, Ordering::Release);
         self.destroy_overlay_immediately();
     }
 
@@ -874,12 +1065,14 @@ impl SnapZonesManager {
     }
 
     fn hide_overlay_only(&mut self) {
+        HOOK_SNAP_OVERLAY_VISIBLE.store(false, Ordering::Release);
         if let Some(d) = self.drag.as_mut() {
             d.overlay_visible = false;
             d.hovered_indices.clear();
             d.ctrl_anchor_zone = None;
             d.overlay_fade_started = None;
-            d.last_render_key = (String::new(), Vec::new());
+            d.layout_indicator = None;
+            d.last_render_key = (String::new(), String::new(), Vec::new(), 0);
         }
         if let Some(oh) = self.overlay_hwnd {
             unsafe {
@@ -911,6 +1104,7 @@ impl SnapZonesManager {
         zone_weights: &[f32],
         fade_alpha: f32,
         layout_name: &str,
+        switch_indicator: Option<(&str, f32)>,
         is_preview: bool,
         cfg: &WindowKitConfig,
     ) -> bool {
@@ -953,11 +1147,6 @@ impl SnapZonesManager {
             let idle_rgb = if dark { [0.075, 0.095, 0.14] } else { [0.975, 0.982, 0.992] };
             let idle_base_a = if dark { 0.28 } else { 0.34 };
             let stroke_idle_rgb = accent;
-            let badge_fill_col = if dark {
-                rgba(0.085, 0.105, 0.155, 0.88 * master_a)
-            } else {
-                rgba(1.0, 1.0, 1.0, 0.94 * master_a)
-            };
             let text_col = if dark {
                 rgba(0.96, 0.98, 1.0, 0.94 * master_a)
             } else {
@@ -966,13 +1155,11 @@ impl SnapZonesManager {
             let white_col = rgba(1.0, 1.0, 1.0, 0.98 * master_a);
 
             let (
-                Ok(b_badge_fill),
                 Ok(b_text),
                 Ok(b_white),
                 Ok(b_hi_stroke),
                 Ok(b_hi_glow),
             ) = (
-                rt.CreateSolidColorBrush(&badge_fill_col, None),
                 rt.CreateSolidColorBrush(&text_col, None),
                 rt.CreateSolidColorBrush(&white_col, None),
                 rt.CreateSolidColorBrush(&rgb_a(accent, 0.94 * master_a), None),
@@ -1064,44 +1251,97 @@ impl SnapZonesManager {
                 rt.DrawRoundedRectangle(&mrr, &b_hi_stroke, 2.8 * scale, None);
             }
 
-            // 仅在跨区合并或主动预览时呈现克制顶部状态微胶囊，常规拖拽保持极致干净无干扰
-            if (hovered.len() >= 2 || is_preview) && title_fmt.is_some() {
+            // 顶部居中微晶状态胶囊：在跨区合并、主动预览或滚轮切布局后 1.6s 高亮淡出期呈现，常规拖拽保持极致干净无遮挡
+            let show_banner = hovered.len() >= 2 || is_preview || switch_indicator.is_some();
+            if show_banner && title_fmt.is_some() {
                 if let Some(fmt) = &title_fmt {
-                    let banner_text = if hovered.len() >= 2 {
-                        let mut nums: Vec<usize> = hovered.iter().map(|i| i + 1).collect();
-                        nums.sort_unstable();
-                        let joined = nums
-                            .iter()
-                            .map(|n| n.to_string())
-                            .collect::<Vec<_>>()
-                            .join(" + ");
-                        format!("{layout_name}  ·  {joined}")
-                    } else {
-                        lang.snap_zones_banner(layout_name, zones.len())
+                    let (banner_text, banner_alpha, emphasized) = match switch_indicator {
+                        Some((ind_text, _)) if hovered.len() >= 2 => {
+                            let mut nums: Vec<usize> = hovered.iter().map(|i| i + 1).collect();
+                            nums.sort_unstable();
+                            let joined = nums
+                                .iter()
+                                .map(|n| n.to_string())
+                                .collect::<Vec<_>>()
+                                .join(" + ");
+                            (format!("{ind_text}  ·  {joined}"), 1.0f32, true)
+                        }
+                        Some((ind_text, ind_a)) => (ind_text.to_string(), ind_a.clamp(0.0, 1.0), true),
+                        None if hovered.len() >= 2 => {
+                            let mut nums: Vec<usize> = hovered.iter().map(|i| i + 1).collect();
+                            nums.sort_unstable();
+                            let joined = nums
+                                .iter()
+                                .map(|n| n.to_string())
+                                .collect::<Vec<_>>()
+                                .join(" + ");
+                            (format!("{layout_name}  ·  {joined}"), 1.0f32, false)
+                        }
+                        None => (lang.snap_zones_banner(layout_name, zones.len()), 1.0f32, false),
                     };
                     let measured_bw = gfx
                         .measure_text_width(&banner_text, fmt)
                         .unwrap_or_else(|| banner_text.chars().count() as f32 * 8.6 * scale);
-                    let bw = (measured_bw + 36.0 * scale)
+                    let pad_x = if emphasized { 42.0 } else { 36.0 } * scale;
+                    let bw = (measured_bw + pad_x)
                         .clamp(180.0 * scale, (w as f32 - 32.0 * scale).max(180.0 * scale));
-                    let bh = 30.0 * scale;
+                    let bh = if emphasized { 34.0 } else { 30.0 } * scale;
                     let bx = (w as f32 - bw) * 0.5;
                     let by = 14.0 * scale;
                     let br = rect_f(bx, by, bx + bw, by + bh);
                     let brr = rounded_rect(br, bh * 0.5);
-                    rt.FillRoundedRectangle(&brr, &b_badge_fill);
-                    rt.DrawRoundedRectangle(&brr, &b_hi_stroke, 1.3 * scale, None);
+
+                    let cap_fill_col = if dark {
+                        rgba(0.075, 0.095, 0.145, 0.92 * master_a * banner_alpha)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.96 * master_a * banner_alpha)
+                    };
+                    let cap_text_col = if dark {
+                        rgba(0.97, 0.99, 1.0, 0.98 * master_a * banner_alpha)
+                    } else {
+                        rgba(0.08, 0.11, 0.18, 0.96 * master_a * banner_alpha)
+                    };
+                    let cap_stroke_col = rgb_a(accent, (if emphasized { 0.98 } else { 0.90 }) * master_a * banner_alpha);
+
+                    if emphasized {
+                        let glow_col = rgb_a(accent, 0.24 * master_a * banner_alpha);
+                        if let Ok(b_cap_glow) = rt.CreateSolidColorBrush(&glow_col, None) {
+                            rt.DrawRoundedRectangle(&brr, &b_cap_glow, 4.4 * scale, None);
+                        }
+                    }
+                    if let Ok(b_cap_fill) = rt.CreateSolidColorBrush(&cap_fill_col, None) {
+                        rt.FillRoundedRectangle(&brr, &b_cap_fill);
+                    }
+                    if let Ok(b_cap_stroke) = rt.CreateSolidColorBrush(&cap_stroke_col, None) {
+                        rt.DrawRoundedRectangle(
+                            &brr,
+                            &b_cap_stroke,
+                            (if emphasized { 1.6 } else { 1.3 }) * scale,
+                            None,
+                        );
+                    }
 
                     let wide = to_wide(&banner_text);
                     let slice = &wide[..wide.len().saturating_sub(1)];
-                    rt.DrawText(
-                        slice,
-                        fmt,
-                        &br,
-                        &b_text,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                    );
+                    if let Ok(b_cap_text) = rt.CreateSolidColorBrush(&cap_text_col, None) {
+                        rt.DrawText(
+                            slice,
+                            fmt,
+                            &br,
+                            &b_cap_text,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    } else {
+                        rt.DrawText(
+                            slice,
+                            fmt,
+                            &br,
+                            &b_text,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
                 }
             }
         });
@@ -1181,4 +1421,114 @@ unsafe extern "system" fn snap_overlay_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_monitor() -> MonitorInfo {
+        MonitorInfo {
+            hmonitor: 1,
+            id: "MON-TEST-1".to_string(),
+            device_name: r"\\.\DISPLAY1".to_string(),
+            friendly_name: "Test Display".to_string(),
+            physical_rect: RectI::new(0, 0, 2560, 1440),
+            work_rect: RectI::new(0, 0, 2560, 1400),
+            dpi: 96,
+            scale_percent: 100,
+            is_primary: true,
+        }
+    }
+
+    #[test]
+    fn snap_wheel_step_and_indicator_alpha_fade_curve() {
+        assert_eq!(snap_wheel_step_from_delta(-120), Some(1));
+        assert_eq!(snap_wheel_step_from_delta(-30), Some(1));
+        assert_eq!(snap_wheel_step_from_delta(120), Some(-1));
+        assert_eq!(snap_wheel_step_from_delta(30), Some(-1));
+        assert_eq!(snap_wheel_step_from_delta(0), None);
+
+        assert!((compute_layout_indicator_alpha(0.0) - 1.0).abs() < 1e-6);
+        assert!((compute_layout_indicator_alpha(1200.0) - 1.0).abs() < 1e-6);
+        let mid = compute_layout_indicator_alpha(SNAP_LAYOUT_INDICATOR_HOLD_MS + 140.0);
+        assert!(mid > 0.0 && mid < 1.0, "mid fade alpha should decay smoothly: {mid}");
+        assert_eq!(
+            compute_layout_indicator_alpha(
+                SNAP_LAYOUT_INDICATOR_HOLD_MS + SNAP_LAYOUT_INDICATOR_FADE_MS
+            ),
+            0.0
+        );
+    }
+
+    #[test]
+    fn cycle_layout_during_drag_updates_session_binds_config_and_marks_dirty() {
+        let mut cfg = WindowKitConfig::default();
+        cfg.enabled = true;
+        cfg.features.snap_zones = true;
+        cfg.ui_lang = "en-US".to_string();
+
+        let mon = test_monitor();
+        let initial_layout = cfg.find_layout("template_columns").unwrap().clone();
+        let initial_zones = initial_layout.resolve(mon.work_rect, 16);
+
+        let mut mgr = SnapZonesManager::new();
+        mgr.drag = Some(DragSession {
+            dragged_hwnd: HWND::default(),
+            process_name: "notepad.exe".to_string(),
+            start_cursor: (100, 100),
+            unsnap_restored: false,
+            right_click_toggled: false,
+            top_edge_latched: false,
+            cancelled: false,
+            monitors: vec![mon.clone()],
+            active_monitor_id: mon.id.clone(),
+            active_desktop_id: None,
+            active_layout_id: initial_layout.id.clone(),
+            active_layout_name: "Columns".to_string(),
+            active_highlight_distance_px: 20,
+            active_layout_is_none: false,
+            active_zones: initial_zones,
+            hovered_indices: vec![0],
+            ctrl_anchor_zone: Some(0),
+            zone_weights: vec![1.0, 0.0, 0.0],
+            overlay_fade_started: None,
+            last_anim_tick: Instant::now(),
+            overlay_visible: false,
+            layout_indicator: None,
+            layout_binding_dirty: false,
+            last_render_key: (mon.id.clone(), initial_layout.id.clone(), vec![0], 0),
+        });
+
+        // 浮层未显示时不切换
+        assert!(mgr.cycle_layout_during_drag(1, &mut cfg, "t1").is_none());
+
+        // 激活浮层后关闭开关不切换
+        mgr.drag.as_mut().unwrap().overlay_visible = true;
+        cfg.snap_zones.scroll_wheel_switch_layout = false;
+        assert!(mgr.cycle_layout_during_drag(1, &mut cfg, "t2").is_none());
+
+        // 开启开关后向下滚轮 (+1)：从 template_columns -> template_rows
+        cfg.snap_zones.scroll_wheel_switch_layout = true;
+        let res = mgr
+            .cycle_layout_during_drag(1, &mut cfg, "t3")
+            .expect("should switch to next layout");
+        assert_eq!(res, ("MON-TEST-1".to_string(), String::new(), "template_rows".to_string()));
+        assert_eq!(cfg.resolve_layout_for_monitor(&mon, None).id, "template_rows");
+
+        {
+            let drag = mgr.drag.as_ref().unwrap();
+            assert_eq!(drag.active_layout_id, "template_rows");
+            assert_eq!(drag.ctrl_anchor_zone, None);
+            assert!(drag.layout_binding_dirty);
+            let ind = drag.layout_indicator.as_ref().expect("indicator capsule must be populated");
+            assert!(ind.text.contains("(3/5)"), "unexpected indicator text: {}", ind.text);
+        }
+
+        // 结束拖拽后消费脏标记同步宿主（仅消费一次）
+        mgr.cancel_and_cleanup();
+        assert!(mgr.take_pending_layout_sync());
+        assert!(!mgr.take_pending_layout_sync());
+        assert!(!HOOK_SNAP_OVERLAY_VISIBLE.load(Ordering::Acquire));
+    }
 }

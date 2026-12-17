@@ -465,10 +465,9 @@ MftParser::MftParser() : m_DriveLetter('C'), m_hVolume(INVALID_HANDLE_VALUE) {
 }
 
 MftParser::~MftParser() {
+    requestStop();
     StopListening();
-    if (m_hVolume != INVALID_HANDLE_VALUE) {
-        CloseHandle(m_hVolume);
-    }
+    releaseVolumeHandleForRemoval();
     resetParserJournalIdState(this);
 }
 
@@ -494,19 +493,25 @@ bool MftParser::queryFrnDiskMetadata(
     uint64_t& outCreationTime,
     uint64_t& outLastWriteTime
 ) const noexcept {
-    if (m_hVolume != INVALID_HANDLE_VALUE && !m_IsFallbackDirectoryWalk && frn != 0) {
-        FILE_ID_DESCRIPTOR desc{};
-        desc.dwSize = sizeof(desc);
-        desc.Type = FileIdType;
-        desc.FileId.QuadPart = static_cast<LONGLONG>(frn);
-        HANDLE hFile = OpenFileById(
-            m_hVolume,
-            &desc,
-            FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
-        );
+    if (!m_IsFallbackDirectoryWalk && frn != 0 && !m_VolumeRemoved.load(std::memory_order_acquire)) {
+        HANDLE hFile = INVALID_HANDLE_VALUE;
+        {
+            std::shared_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+            if (m_hVolume != INVALID_HANDLE_VALUE && !m_VolumeRemoved.load(std::memory_order_acquire)) {
+                FILE_ID_DESCRIPTOR desc{};
+                desc.dwSize = sizeof(desc);
+                desc.Type = FileIdType;
+                desc.FileId.QuadPart = static_cast<LONGLONG>(frn);
+                hFile = OpenFileById(
+                    m_hVolume,
+                    &desc,
+                    FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+                );
+            }
+        }
         if (hFile != INVALID_HANDLE_VALUE) {
             BY_HANDLE_FILE_INFORMATION info{};
             const BOOL ok = GetFileInformationByHandle(hFile, &info);
@@ -577,7 +582,9 @@ size_t MftParser::applyUsnEventBatchLocked(const std::vector<tools3000::service:
     std::vector<std::pair<uint64_t, std::wstring>> pendingStatRefresh;
     std::unordered_set<uint64_t> queuedFrns;
     std::unordered_set<uint64_t> deletedInBatch;
-    const bool needPathFallback = (m_hVolume == INVALID_HANDLE_VALUE || m_IsFallbackDirectoryWalk);
+    const bool needPathFallback =
+        (m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE ||
+         m_IsFallbackDirectoryWalk);
 
     {
         std::unique_lock lock(m_MapMutex);
@@ -866,9 +873,34 @@ void MftParser::UsnListenerLoop() {
     std::vector<BYTE> buffer(BUF_LEN);
     DWORD bytesReturned = 0;
 
-    while (m_IsListening.load(std::memory_order_relaxed)) {
-        if (!DeviceIoControl(m_hVolume, FSCTL_READ_USN_JOURNAL, &rujd, sizeof(rujd), buffer.data(), BUF_LEN, &bytesReturned, NULL)) {
-            const DWORD err = GetLastError();
+    while (m_IsListening.load(std::memory_order_acquire) &&
+           !m_VolumeRemoved.load(std::memory_order_acquire) &&
+           !m_StopRequested.load(std::memory_order_acquire)) {
+        BOOL ioOk = FALSE;
+        DWORD err = ERROR_SUCCESS;
+        {
+            std::shared_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+            if (m_hVolume == INVALID_HANDLE_VALUE || m_VolumeRemoved.load(std::memory_order_acquire)) {
+                break;
+            }
+            ioOk = DeviceIoControl(
+                m_hVolume, FSCTL_READ_USN_JOURNAL, &rujd, sizeof(rujd),
+                buffer.data(), BUF_LEN, &bytesReturned, NULL);
+            if (!ioOk) {
+                err = GetLastError();
+            }
+        }
+        if (!ioOk) {
+            if (!m_IsListening.load(std::memory_order_acquire) ||
+                m_VolumeRemoved.load(std::memory_order_acquire) ||
+                m_StopRequested.load(std::memory_order_acquire) ||
+                err == ERROR_OPERATION_ABORTED ||
+                err == ERROR_INVALID_HANDLE ||
+                err == ERROR_DEVICE_NOT_CONNECTED ||
+                err == ERROR_NOT_READY ||
+                err == ERROR_NO_SUCH_DEVICE) {
+                break;
+            }
             if (err == ERROR_JOURNAL_ENTRY_DELETED || err == ERROR_JOURNAL_NOT_ACTIVE) {
                 if (QueryUsnJournal()) {
                     {
@@ -936,8 +968,9 @@ void MftParser::BackgroundHydrateLoop() {
     auto shouldAbort = [this]() noexcept {
         return m_StopHydration.load(std::memory_order_acquire) ||
                m_StopRequested.load(std::memory_order_acquire) ||
+               m_VolumeRemoved.load(std::memory_order_acquire) ||
                !m_IsListening.load(std::memory_order_acquire) ||
-               m_hVolume == INVALID_HANDLE_VALUE;
+               m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE;
     };
     if (shouldAbort()) {
         return;
@@ -1009,6 +1042,16 @@ void MftParser::BackgroundHydrateLoop() {
     };
 
     auto scanDirectoryHandle = [&](HANDLE hDir) {
+        struct ScopedActiveDirHandle {
+            std::atomic<HANDLE>& slot;
+            explicit ScopedActiveDirHandle(std::atomic<HANDLE>& s, HANDLE h) noexcept : slot(s) {
+                slot.store(h, std::memory_order_release);
+            }
+            ~ScopedActiveDirHandle() noexcept {
+                slot.store(INVALID_HANDLE_VALUE, std::memory_order_release);
+            }
+        } activeDirGuard(m_ActiveDirHandleForCancel, hDir);
+
         FILE_INFO_BY_HANDLE_CLASS infoClass = FileIdBothDirectoryRestartInfo;
         while (!shouldAbort() &&
                GetFileInformationByHandleEx(hDir, infoClass, dirBuffer.data(), static_cast<DWORD>(dirBuffer.size()))) {
@@ -1061,13 +1104,19 @@ void MftParser::BackgroundHydrateLoop() {
         desc.dwSize = sizeof(desc);
         desc.Type = FileIdType;
         desc.FileId.QuadPart = static_cast<LONGLONG>(parentDirFrns[idx]);
-        HANDLE hDir = OpenFileById(
-            m_hVolume,
-            &desc,
-            FILE_LIST_DIRECTORY | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+        HANDLE hDir = INVALID_HANDLE_VALUE;
+        {
+            std::shared_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+            if (m_hVolume != INVALID_HANDLE_VALUE && !shouldAbort()) {
+                hDir = OpenFileById(
+                    m_hVolume,
+                    &desc,
+                    FILE_LIST_DIRECTORY | SYNCHRONIZE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+            }
+        }
         if (hDir != INVALID_HANDLE_VALUE) {
             scanDirectoryHandle(hDir);
             CloseHandle(hDir);
@@ -1081,10 +1130,16 @@ void MftParser::BackgroundHydrateLoop() {
 }
 
 void MftParser::StartListening() {
-    if (m_IsFallbackDirectoryWalk || m_hVolume == INVALID_HANDLE_VALUE) {
+    if (m_IsFallbackDirectoryWalk ||
+        m_VolumeRemoved.load(std::memory_order_acquire) ||
+        m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE) {
         return;
     }
     StopListening();
+    if (m_VolumeRemoved.load(std::memory_order_acquire) ||
+        m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE) {
+        return;
+    }
     m_StopHydration.store(false, std::memory_order_release);
     m_IsListening.store(true, std::memory_order_release);
     m_ListenerThread = std::make_unique<std::thread>(&MftParser::UsnListenerLoop, this);
@@ -1101,6 +1156,14 @@ void MftParser::StartListening() {
 void MftParser::StopListening() {
     m_IsListening.store(false, std::memory_order_release);
     m_StopHydration.store(true, std::memory_order_release);
+    if (HANDLE hActiveDir = m_ActiveDirHandleForCancel.load(std::memory_order_acquire);
+        hActiveDir != INVALID_HANDLE_VALUE && hActiveDir != nullptr) {
+        CancelIoEx(hActiveDir, nullptr);
+    }
+    if (HANDLE hVol = m_RawVolumeHandleForCancel.load(std::memory_order_acquire);
+        hVol != INVALID_HANDLE_VALUE && hVol != nullptr) {
+        CancelIoEx(hVol, nullptr);
+    }
     if (m_HydrationThread && m_HydrationThread->joinable()) {
         m_HydrationThread->join();
     }
@@ -1109,9 +1172,101 @@ void MftParser::StopListening() {
         m_ListenerThread->join();
     }
     m_ListenerThread.reset();
-    if (!m_StopRequested.load(std::memory_order_acquire)) {
+    if (!m_StopRequested.load(std::memory_order_acquire) &&
+        !m_VolumeRemoved.load(std::memory_order_acquire)) {
         flushPendingUsnChanges();
     }
+}
+
+bool MftParser::releaseVolumeHandleForRemoval() noexcept {
+    m_VolumeRemoved.store(true, std::memory_order_release);
+    m_StopRequested.store(true, std::memory_order_release);
+    m_StopHydration.store(true, std::memory_order_release);
+    m_IsListening.store(false, std::memory_order_release);
+
+    // 毫秒级无锁打断在途目录水合与卷设备同步 I/O，确保后续获取写锁与关句柄 < 50ms 完成
+    if (HANDLE hActiveDir = m_ActiveDirHandleForCancel.load(std::memory_order_acquire);
+        hActiveDir != INVALID_HANDLE_VALUE && hActiveDir != nullptr) {
+        CancelIoEx(hActiveDir, nullptr);
+    }
+    if (HANDLE hCancel = m_RawVolumeHandleForCancel.load(std::memory_order_acquire);
+        hCancel != INVALID_HANDLE_VALUE && hCancel != nullptr) {
+        CancelIoEx(hCancel, nullptr);
+    }
+
+    HANDLE hToClose = INVALID_HANDLE_VALUE;
+    {
+        std::unique_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+        hToClose = m_hVolume;
+        m_hVolume = INVALID_HANDLE_VALUE;
+        m_RawVolumeHandleForCancel.store(INVALID_HANDLE_VALUE, std::memory_order_release);
+    }
+    if (hToClose != INVALID_HANDLE_VALUE && hToClose != nullptr) {
+        CloseHandle(hToClose);
+        return true;
+    }
+    return false;
+}
+
+HANDLE MftParser::getVolumeHandle() const noexcept {
+    std::shared_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+    return m_hVolume;
+}
+
+bool MftParser::reopenVolumeHandleAndResume() {
+    StopListening();
+    if (m_DriveLetter == 0) return false;
+
+    std::wstring volumePath = L"\\\\.\\";
+    volumePath += static_cast<wchar_t>(m_DriveLetter);
+    volumePath += L":";
+
+    HANDLE hNew = CreateFileW(
+        volumePath.c_str(),
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL);
+    if (hNew == INVALID_HANDLE_VALUE) {
+        hNew = CreateFileW(
+            volumePath.c_str(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            NULL,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            NULL);
+    }
+    if (hNew == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    {
+        std::unique_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+        if (m_hVolume != INVALID_HANDLE_VALUE) {
+            CloseHandle(m_hVolume);
+        }
+        m_hVolume = hNew;
+        m_RawVolumeHandleForCancel.store(hNew, std::memory_order_release);
+    }
+    m_VolumeRemoved.store(false, std::memory_order_release);
+    resetStopRequest();
+
+    if (!QueryUsnJournal()) {
+        releaseVolumeHandleForRemoval();
+        return false;
+    }
+    m_IsFallbackDirectoryWalk = false;
+    if (m_InitialScanDone.load(std::memory_order_acquire)) {
+        const uint64_t lastUsn = getCurrentUsn();
+        if (lastUsn != 0) {
+            (void)catchUpUsnJournal(lastUsn);
+        }
+        StartListening();
+    }
+    return true;
 }
 
 bool MftParser::isDriveRotationalDisk(char driveLetter) noexcept {
@@ -1125,9 +1280,20 @@ bool MftParser::isDriveRotationalDisk(char driveLetter) noexcept {
 }
 
 bool MftParser::Initialize(char driveLetter) {
+    StopListening();
+    {
+        std::unique_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+        if (m_hVolume != INVALID_HANDLE_VALUE) {
+            CloseHandle(m_hVolume);
+            m_hVolume = INVALID_HANDLE_VALUE;
+        }
+        m_RawVolumeHandleForCancel.store(INVALID_HANDLE_VALUE, std::memory_order_release);
+    }
+    m_VolumeRemoved.store(false, std::memory_order_release);
     resetStopRequest();
     resetParserJournalIdState(this);
     m_InitialScanDone.store(false, std::memory_order_release);
+    m_ScanStartTickMs.store(0, std::memory_order_release);
     m_DriveLetter = driveLetter;
     m_Store.setDriveLetter(driveLetter);
     m_VolumeSerial = getVolumeSerialNumber();
@@ -1158,28 +1324,38 @@ bool MftParser::Initialize(char driveLetter) {
     volumePath += L":";
 
     // 优先尝试以直接 NTFS 卷设备句柄打开以实现 100ms 级 MFT 全盘枚举
-    m_hVolume = CreateFileW(volumePath.c_str(),
-                            GENERIC_READ | GENERIC_WRITE,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE,
-                            NULL,
-                            OPEN_EXISTING,
-                            FILE_ATTRIBUTE_NORMAL,
-                            NULL);
+    HANDLE hOpened = CreateFileW(volumePath.c_str(),
+                                 GENERIC_READ | GENERIC_WRITE,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 NULL,
+                                 OPEN_EXISTING,
+                                 FILE_ATTRIBUTE_NORMAL,
+                                 NULL);
 
-    if (m_hVolume == INVALID_HANDLE_VALUE) {
-        m_hVolume = CreateFileW(volumePath.c_str(),
-                                GENERIC_READ,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                NULL,
-                                OPEN_EXISTING,
-                                FILE_ATTRIBUTE_NORMAL,
-                                NULL);
+    if (hOpened == INVALID_HANDLE_VALUE) {
+        hOpened = CreateFileW(volumePath.c_str(),
+                              GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              NULL,
+                              OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL,
+                              NULL);
     }
 
-    if (m_hVolume == INVALID_HANDLE_VALUE || !QueryUsnJournal()) {
-        if (m_hVolume != INVALID_HANDLE_VALUE) {
-            CloseHandle(m_hVolume);
-            m_hVolume = INVALID_HANDLE_VALUE;
+    {
+        std::unique_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+        m_hVolume = hOpened;
+        m_RawVolumeHandleForCancel.store(hOpened, std::memory_order_release);
+    }
+
+    if (hOpened == INVALID_HANDLE_VALUE || !QueryUsnJournal()) {
+        {
+            std::unique_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+            if (m_hVolume != INVALID_HANDLE_VALUE) {
+                CloseHandle(m_hVolume);
+                m_hVolume = INVALID_HANDLE_VALUE;
+            }
+            m_RawVolumeHandleForCancel.store(INVALID_HANDLE_VALUE, std::memory_order_release);
         }
         // 当以非管理员或便携模式运行时，自动启用极速目录树遍历作为优雅回退
         m_IsFallbackDirectoryWalk = true;
@@ -1195,18 +1371,27 @@ bool MftParser::Initialize(char driveLetter) {
 bool MftParser::QueryUsnJournal() {
     DWORD br = 0;
     USN_JOURNAL_DATA_V0 localData{};
-    if (!DeviceIoControl(m_hVolume, FSCTL_QUERY_USN_JOURNAL, NULL, 0, &localData, sizeof(localData), &br, NULL)) {
-        // Try creating it
-        CREATE_USN_JOURNAL_DATA cujd;
-        cujd.MaximumSize = 0; // default
-        cujd.AllocationDelta = 0; // default
-        if (!DeviceIoControl(m_hVolume, FSCTL_CREATE_USN_JOURNAL, &cujd, sizeof(cujd), NULL, 0, &br, NULL)) {
+    BOOL ok = FALSE;
+    {
+        std::shared_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+        if (m_hVolume == INVALID_HANDLE_VALUE || m_VolumeRemoved.load(std::memory_order_acquire)) {
             return false;
         }
-        // Try query again
-        if (!DeviceIoControl(m_hVolume, FSCTL_QUERY_USN_JOURNAL, NULL, 0, &localData, sizeof(localData), &br, NULL)) {
-            return false;
+        ok = DeviceIoControl(m_hVolume, FSCTL_QUERY_USN_JOURNAL, NULL, 0, &localData, sizeof(localData), &br, NULL);
+        if (!ok) {
+            // Try creating it
+            CREATE_USN_JOURNAL_DATA cujd;
+            cujd.MaximumSize = 0; // default
+            cujd.AllocationDelta = 0; // default
+            if (!DeviceIoControl(m_hVolume, FSCTL_CREATE_USN_JOURNAL, &cujd, sizeof(cujd), NULL, 0, &br, NULL)) {
+                return false;
+            }
+            // Try query again
+            ok = DeviceIoControl(m_hVolume, FSCTL_QUERY_USN_JOURNAL, NULL, 0, &localData, sizeof(localData), &br, NULL);
         }
+    }
+    if (!ok) {
+        return false;
     }
     std::lock_guard<std::mutex> usnLock(m_UsnMutex);
     m_UsnJournalData = localData;
@@ -1221,6 +1406,7 @@ void MftParser::EnumerateFilesViaDirectoryWalk(char driveLetter) {
     constexpr uint32_t kHddDirYieldEvery = 64u;
     uint32_t dirsSinceYield = 0;
     ScopedScanPhaseGuard phaseGuard(m_ScanPhase, ScanPhase::Scanning);
+    m_ScanStartTickMs.store(GetTickCount64(), std::memory_order_release);
     m_ScannedRecords.store(0, std::memory_order_release);
     m_EstimatedRecords.store(0, std::memory_order_release);
     spdlog::info("Starting high-speed directory walk enumeration for drive {}: ...", driveLetter);
@@ -1336,7 +1522,10 @@ void MftParser::EnumerateFilesViaDirectoryWalk(char driveLetter) {
 }
 
 void MftParser::EnumerateFiles() {
-    if (m_StopRequested.load(std::memory_order_acquire)) return;
+    if (m_StopRequested.load(std::memory_order_acquire) ||
+        m_VolumeRemoved.load(std::memory_order_acquire)) {
+        return;
+    }
     m_InitialScanDone.store(false, std::memory_order_release);
     clearPendingUsnQueue();
     {
@@ -1345,30 +1534,40 @@ void MftParser::EnumerateFiles() {
         m_Store.setDriveLetter(m_DriveLetter);
         m_FileCount.store(0, std::memory_order_release);
     }
-    if (m_IsFallbackDirectoryWalk || m_hVolume == INVALID_HANDLE_VALUE) {
+    if (m_IsFallbackDirectoryWalk ||
+        m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE) {
         EnumerateFilesViaDirectoryWalk(m_DriveLetter);
-        if (!m_StopRequested.load(std::memory_order_acquire)) {
+        if (!m_StopRequested.load(std::memory_order_acquire) &&
+            !m_VolumeRemoved.load(std::memory_order_acquire)) {
             m_InitialScanDone.store(true, std::memory_order_release);
         }
         return;
     }
 
     ScopedScanPhaseGuard phaseGuard(m_ScanPhase, ScanPhase::Scanning);
+    m_ScanStartTickMs.store(GetTickCount64(), std::memory_order_release);
     m_ScannedRecords.store(0, std::memory_order_release);
     spdlog::info("Starting MFT enumeration...");
     {
         NTFS_VOLUME_DATA_BUFFER ntfsVolData{};
         DWORD volBytesReturned = 0;
         size_t estimatedRecords = 131072;
-        if (DeviceIoControl(
-                m_hVolume,
-                FSCTL_GET_NTFS_VOLUME_DATA,
-                nullptr,
-                0,
-                &ntfsVolData,
-                sizeof(ntfsVolData),
-                &volBytesReturned,
-                nullptr) &&
+        BOOL volInfoOk = FALSE;
+        {
+            std::shared_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+            if (m_hVolume != INVALID_HANDLE_VALUE && !m_VolumeRemoved.load(std::memory_order_acquire)) {
+                volInfoOk = DeviceIoControl(
+                    m_hVolume,
+                    FSCTL_GET_NTFS_VOLUME_DATA,
+                    nullptr,
+                    0,
+                    &ntfsVolData,
+                    sizeof(ntfsVolData),
+                    &volBytesReturned,
+                    nullptr);
+            }
+        }
+        if (volInfoOk &&
             ntfsVolData.BytesPerFileRecordSegment > 0 &&
             ntfsVolData.MftValidDataLength.QuadPart > 0) {
             const uint64_t rawSlots =
@@ -1401,7 +1600,18 @@ void MftParser::EnumerateFiles() {
     reusableRecord.fileName.reserve(128);
 
     while (!m_StopRequested.load(std::memory_order_acquire) &&
-           DeviceIoControl(m_hVolume, FSCTL_ENUM_USN_DATA, &med, sizeof(med), buffer.data(), BUF_LEN, &bytesReturned, NULL)) {
+           !m_VolumeRemoved.load(std::memory_order_acquire)) {
+        BOOL enumOk = FALSE;
+        {
+            std::shared_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+            if (m_hVolume == INVALID_HANDLE_VALUE || m_VolumeRemoved.load(std::memory_order_acquire)) {
+                break;
+            }
+            enumOk = DeviceIoControl(
+                m_hVolume, FSCTL_ENUM_USN_DATA, &med, sizeof(med),
+                buffer.data(), BUF_LEN, &bytesReturned, NULL);
+        }
+        if (!enumOk) break;
         if (bytesReturned <= sizeof(USN)) break;
         DWORD dwRetBytes = bytesReturned - sizeof(USN);
         USN* pUsn = reinterpret_cast<USN*>(buffer.data());
@@ -1410,6 +1620,7 @@ void MftParser::EnumerateFiles() {
         std::unique_lock lock(m_MapMutex);
         tools3000::service::ParsedUsnRecord parsed{};
         while (!m_StopRequested.load(std::memory_order_relaxed) &&
+               !m_VolumeRemoved.load(std::memory_order_relaxed) &&
                dwRetBytes > 0 &&
                tools3000::service::parseUsnRecord(pRecordBytes, dwRetBytes, parsed)) {
             if (parsed.isValid && !parsed.fileName.empty()) {
@@ -1422,7 +1633,7 @@ void MftParser::EnumerateFiles() {
                 reusableRecord.lastWriteTime = parsed.timeStamp;
                 reusableRecord.fileName.assign(parsed.fileName.data(), parsed.fileName.size());
 
-                // 冷扫描结束后第 1152 行统一运行 recomputeHierarchyMetadata()，此处走 bulkImport=true 跳过冗余逐条层级计算
+                // 冷扫描结束后统一运行 recomputeHierarchyMetadata()，此处走 bulkImport=true 跳过冗余逐条层级计算
                 m_Store.upsert(reusableRecord, /*metadataHydrated=*/false, /*bulkImport=*/true);
                 count++;
             }
@@ -1438,10 +1649,17 @@ void MftParser::EnumerateFiles() {
         med.StartFileReferenceNumber = *pUsn;
     }
 
+    const bool completedFullScan =
+        !m_StopRequested.load(std::memory_order_acquire) &&
+        !m_VolumeRemoved.load(std::memory_order_acquire);
+    if (!completedFullScan) {
+        spdlog::info("Drive {}: MFT enumeration interrupted by stop/removal request.", m_DriveLetter);
+        return;
+    }
+
     m_ScanPhase.store(static_cast<uint8_t>(ScanPhase::BuildingHierarchy), std::memory_order_release);
     size_t storeCount = 0;
     uint64_t storeBytes = 0;
-    const bool completedFullScan = !m_StopRequested.load(std::memory_order_acquire);
     {
         std::unique_lock lock(m_MapMutex);
         // Precompute full directory hierarchy & pathTier bitfields once after out-of-order MFT scan (`P-02`).
@@ -1456,14 +1674,10 @@ void MftParser::EnumerateFiles() {
         storeCount = m_Store.size();
         m_FileCount.store(storeCount, std::memory_order_release);
         storeBytes = m_Store.approximateBytes();
-        if (completedFullScan) {
-            m_InitialScanDone.store(true, std::memory_order_release);
-        }
+        m_InitialScanDone.store(true, std::memory_order_release);
     }
-    if (completedFullScan) {
-        m_CurrentUsn.store(static_cast<uint64_t>(enumHighUsn), std::memory_order_release);
-        setParserSnapshotJournalId(this, enumJournalId);
-    }
+    m_CurrentUsn.store(static_cast<uint64_t>(enumHighUsn), std::memory_order_release);
+    setParserSnapshotJournalId(this, enumJournalId);
     m_IndexGeneration.fetch_add(1, std::memory_order_release);
     spdlog::info("Drive {}: MFT enumeration completed. Indexed {} files ({} MB records+names, {} B/file)",
                  m_DriveLetter, storeCount, storeBytes / (1024 * 1024),
@@ -1570,6 +1784,7 @@ bool MftParser::importSnapshot(const SnapshotProducer& next, size_t expectedReco
     if (!next) return false;
 
     ScopedScanPhaseGuard phaseGuard(m_ScanPhase, ScanPhase::LoadingSnapshot);
+    m_ScanStartTickMs.store(GetTickCount64(), std::memory_order_release);
     m_ScannedRecords.store(0, std::memory_order_release);
     m_EstimatedRecords.store(static_cast<uint64_t>(expectedRecords), std::memory_order_release);
     clearPendingUsnQueue();
@@ -1688,7 +1903,8 @@ bool MftParser::trySwapMappedBaselineAfterSave(tools3000::service::MappedVolumeB
     if (concurrentChange) {
         // 纯内存/无卷句柄测试模式（或目录遍历降级模式）下，如果保存期间外部改过内存索引，保守不覆盖防丢变更；
         // 真实 NTFS 卷持有卷句柄且有有效 exportedUsn，则照常切入只读基线，放锁后立刻补跑极轻量 USN 追赶！
-        if (m_hVolume == INVALID_HANDLE_VALUE || m_IsFallbackDirectoryWalk || exportedUsn == 0) {
+        if (m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE ||
+            m_IsFallbackDirectoryWalk || exportedUsn == 0) {
             return false;
         }
         outNeedsUsnCatchUp = true;
@@ -1735,7 +1951,9 @@ uint64_t MftParser::getPrivateIndexBytes() const {
 }
 
 bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
-    if (m_hVolume == INVALID_HANDLE_VALUE || m_IsFallbackDirectoryWalk) {
+    if (m_VolumeRemoved.load(std::memory_order_acquire) ||
+        m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE ||
+        m_IsFallbackDirectoryWalk) {
         return false;
     }
     flushPendingUsnChanges();
@@ -1817,7 +2035,9 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
     std::vector<std::pair<uint64_t, std::wstring>> pendingStatRefresh;
     std::unordered_set<uint64_t> queuedFrns;
     std::unordered_set<uint64_t> deletedInCatchUp;
-    const bool needPathFallback = (m_hVolume == INVALID_HANDLE_VALUE || m_IsFallbackDirectoryWalk);
+    const bool needPathFallback =
+        (m_RawVolumeHandleForCancel.load(std::memory_order_acquire) == INVALID_HANDLE_VALUE ||
+         m_IsFallbackDirectoryWalk);
     uint32_t replayBatches = 0;
 
     // 批量回放期间合并全部目录子树重算，避免几十次目录更名触发 O(K * N * D) 级联全表扫描卡死
@@ -1834,8 +2054,23 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
         }
     } batchEndGuard{m_MapMutex, m_Store};
 
+    DWORD lastCatchUpErr = ERROR_SUCCESS;
     while (!m_StopRequested.load(std::memory_order_acquire) &&
-           DeviceIoControl(m_hVolume, FSCTL_READ_USN_JOURNAL, &rujd, sizeof(rujd), buffer.data(), BUF_LEN, &bytesReturned, NULL)) {
+           !m_VolumeRemoved.load(std::memory_order_acquire)) {
+        BOOL ioOk = FALSE;
+        {
+            std::shared_lock<std::shared_mutex> hLock(m_VolumeHandleMutex);
+            if (m_hVolume == INVALID_HANDLE_VALUE || m_VolumeRemoved.load(std::memory_order_acquire)) {
+                break;
+            }
+            ioOk = DeviceIoControl(
+                m_hVolume, FSCTL_READ_USN_JOURNAL, &rujd, sizeof(rujd),
+                buffer.data(), BUF_LEN, &bytesReturned, NULL);
+            if (!ioOk) {
+                lastCatchUpErr = GetLastError();
+            }
+        }
+        if (!ioOk) break;
         if (bytesReturned < sizeof(USN)) break;
 
         USN* pNextUsn = reinterpret_cast<USN*>(buffer.data());
@@ -1949,8 +2184,11 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
         }
     }
 
-    const DWORD ioErr = GetLastError();
-    if (ioErr == ERROR_JOURNAL_ENTRY_DELETED || ioErr == ERROR_JOURNAL_NOT_ACTIVE) {
+    if (m_StopRequested.load(std::memory_order_acquire) ||
+        m_VolumeRemoved.load(std::memory_order_acquire)) {
+        return false;
+    }
+    if (lastCatchUpErr == ERROR_JOURNAL_ENTRY_DELETED || lastCatchUpErr == ERROR_JOURNAL_NOT_ACTIVE) {
         spdlog::warn("USN journal entries deleted on drive {}:, re-enumerating files", m_DriveLetter);
         EnumerateFiles();
         m_RescannedDuringCatchUp.store(true, std::memory_order_release);

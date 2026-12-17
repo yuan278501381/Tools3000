@@ -423,6 +423,7 @@ bool MarkupEngine::elementEquivalent(const MarkupElement& a, const MarkupElement
         std::abs(a.watermarkAngle - b.watermarkAngle) > 1e-3f ||
         a.watermarkSpacing != b.watermarkSpacing ||
         a.inpaintRadius != b.inpaintRadius ||
+        a.isFreehandMask != b.isFreehandMask ||
         a.penPoints.size() != b.penPoints.size() ||
         a.textSpans.size() != b.textSpans.size()) {
         return false;
@@ -903,7 +904,7 @@ void MarkupEngine::removeElement(uint32_t id) {
 
     pushUndoSnapshot();
     m_elements.erase(std::remove_if(m_elements.begin(), m_elements.end(),
-        [id](const std::unique_ptr<MarkupElement>& e) { return e && e->id == id; }),
+        [id](const std::unique_ptr<MarkupElement>& e) { return !e || e->id == id; }),
         m_elements.end());
     m_filterRoiCache.erase(id);
     m_underlayCache.release();
@@ -915,6 +916,7 @@ void MarkupEngine::removeElement(uint32_t id) {
 HitResult MarkupEngine::getElementAtEx(cv::Point pt, int padding, float handleScale) const {
     // 倒序查找，优先命中上层元素
     for (auto it = m_elements.rbegin(); it != m_elements.rend(); ++it) {
+        if (!*it) continue;
         HitArea area = (*it)->hitTestEx(pt, padding, handleScale);
         if (area != HitArea::None) {
             return { it->get(), area };
@@ -925,6 +927,7 @@ HitResult MarkupEngine::getElementAtEx(cv::Point pt, int padding, float handleSc
 
 MarkupElement* MarkupEngine::getElementById(uint32_t id) const {
     for (const auto& elem : m_elements) {
+        if (!elem) continue;
         if (elem->id == id) return elem.get();
     }
     return nullptr;
@@ -1082,6 +1085,345 @@ MarkupElement* MarkupEngine::applyMosaic(cv::Point p1, cv::Point p2, int blockSi
     return addElement(std::move(elem));
 }
 
+namespace {
+void syncFreehandBounds(MarkupElement& elem) {
+    if (elem.penPoints.empty()) return;
+    int minX = elem.penPoints.front().x;
+    int minY = elem.penPoints.front().y;
+    int maxX = minX;
+    int maxY = minY;
+    for (const auto& p : elem.penPoints) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+    }
+    const int halfR = static_cast<int>(std::ceil(std::clamp(elem.thickness, 2.0f, 96.0f) * 0.5f)) + 2;
+    elem.startPt = cv::Point(minX - halfR, minY - halfR);
+    elem.endPt   = cv::Point(maxX + halfR, maxY + halfR);
+}
+
+uint64_t hashPointVector(const std::vector<cv::Point>& pts) noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    for (const auto& p : pts) {
+        const uint64_t packed = (static_cast<uint64_t>(static_cast<uint32_t>(p.x)) << 32) |
+                                static_cast<uint64_t>(static_cast<uint32_t>(p.y));
+        h ^= packed;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+float pointToSegmentDistSq(cv::Point2f p, cv::Point2f a, cv::Point2f b) noexcept {
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-6f) {
+        const float ex = p.x - a.x;
+        const float ey = p.y - a.y;
+        return ex * ex + ey * ey;
+    }
+    const float t = std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq, 0.0f, 1.0f);
+    const float px = a.x + t * dx;
+    const float py = a.y + t * dy;
+    const float ex = p.x - px;
+    const float ey = p.y - py;
+    return ex * ex + ey * ey;
+}
+
+float pointToRectDistSq(cv::Point2f p, const cv::Rect& rc) noexcept {
+    const float l = static_cast<float>(rc.x);
+    const float t = static_cast<float>(rc.y);
+    const float r = static_cast<float>(rc.x + rc.width);
+    const float b = static_cast<float>(rc.y + rc.height);
+    const float cx = std::clamp(p.x, l, r);
+    const float cy = std::clamp(p.y, t, b);
+    const float dx = p.x - cx;
+    const float dy = p.y - cy;
+    return dx * dx + dy * dy;
+}
+
+float pointToRectBorderDistSq(cv::Point2f p, const cv::Rect& rc) noexcept {
+    const float l = static_cast<float>(rc.x);
+    const float t = static_cast<float>(rc.y);
+    const float r = static_cast<float>(rc.x + rc.width);
+    const float b = static_cast<float>(rc.y + rc.height);
+    const cv::Point2f tl(l, t), tr(r, t), br(r, b), bl(l, b);
+    return (std::min)({
+        pointToSegmentDistSq(p, tl, tr),
+        pointToSegmentDistSq(p, tr, br),
+        pointToSegmentDistSq(p, br, bl),
+        pointToSegmentDistSq(p, bl, tl)
+    });
+}
+
+float pointToEllipseDistSq(cv::Point2f localPt, float cx, float cy, float rx, float ry, bool filled) noexcept {
+    if (rx <= 0.5f || ry <= 0.5f) {
+        const float dx = localPt.x - cx;
+        const float dy = localPt.y - cy;
+        return dx * dx + dy * dy;
+    }
+    if (filled) {
+        const float nx = (localPt.x - cx) / rx;
+        const float ny = (localPt.y - cy) / ry;
+        if (nx * nx + ny * ny <= 1.0f) {
+            return 0.0f;
+        }
+    }
+    constexpr int kSegments = 48;
+    constexpr float kStep = 2.0f * 3.14159265358979323846f / static_cast<float>(kSegments);
+    float minDistSq = std::numeric_limits<float>::max();
+    cv::Point2f prev(cx + rx, cy);
+    for (int i = 1; i <= kSegments; ++i) {
+        const float a = static_cast<float>(i) * kStep;
+        const cv::Point2f cur(cx + rx * std::cos(a), cy + ry * std::sin(a));
+        const float dSq = pointToSegmentDistSq(localPt, prev, cur);
+        if (dSq < minDistSq) {
+            minDistSq = dSq;
+        }
+        prev = cur;
+    }
+    return minDistSq;
+}
+
+bool doesEraserCircleHitObjectElement(const MarkupElement& elem, cv::Point2f pt, float radius) {
+    if (elem.tool == MarkupTool::Eraser) {
+        return false;
+    }
+    const auto* handler = MarkupToolRegistry::instance().getHandler(elem.tool);
+    if (!handler) {
+        return false;
+    }
+
+    const float safeR = (std::max)(radius, 0.5f);
+    const cv::Point ptInt(static_cast<int>(std::lround(pt.x)), static_cast<int>(std::lround(pt.y)));
+    const int padInt = (std::max)(1, static_cast<int>(std::ceil(safeR)));
+
+    auto toLocalIfRotated = [&](const cv::Rect& localBox) -> cv::Point2f {
+        if (elem.supportsRotation() && transform2d::isRotated(elem.rotationDeg)) {
+            return transform2d::worldToLocal(pt, transform2d::rectCenter(localBox), elem.rotationDeg);
+        }
+        return pt;
+    };
+
+    switch (elem.tool) {
+        case MarkupTool::Rectangle: {
+            const cv::Rect bbox = handler->getBoundingBox(elem);
+            if (bbox.width <= 0 && bbox.height <= 0) return false;
+            const cv::Point2f localPt = toLocalIfRotated(bbox);
+            const float borderW = (elem.fill && elem.hasCustomOutline) ? elem.outlineThickness : elem.thickness;
+            const float hitTol = safeR + (std::max)(borderW * 0.5f, 0.5f);
+            const float distSq = elem.fill
+                ? pointToRectDistSq(localPt, bbox)
+                : pointToRectBorderDistSq(localPt, bbox);
+            return distSq <= hitTol * hitTol;
+        }
+
+        case MarkupTool::Ellipse: {
+            const cv::Rect bbox = handler->getBoundingBox(elem);
+            if (bbox.width <= 0 || bbox.height <= 0) return false;
+            const float rx = static_cast<float>(bbox.width) * 0.5f;
+            const float ry = static_cast<float>(bbox.height) * 0.5f;
+            const float cx = static_cast<float>(bbox.x) + rx;
+            const float cy = static_cast<float>(bbox.y) + ry;
+            const cv::Point2f localPt = toLocalIfRotated(bbox);
+            const float borderW = (elem.fill && elem.hasCustomOutline) ? elem.outlineThickness : elem.thickness;
+            const float hitTol = safeR + (std::max)(borderW * 0.5f, 0.5f);
+            return pointToEllipseDistSq(localPt, cx, cy, rx, ry, elem.fill) <= hitTol * hitTol;
+        }
+
+        case MarkupTool::Line: {
+            if (!elem.textSpans.empty()) {
+                const float hitTol = safeR + (std::max)(elem.thickness * 0.5f, 0.5f) + 2.0f;
+                const float hitTolSq = hitTol * hitTol;
+                for (const auto& sp : elem.textSpans) {
+                    if (sp.width <= 0 || sp.height <= 0) continue;
+                    const cv::Rect band(sp.x, sp.y + sp.height / 2, sp.width, (std::max)(4, sp.height / 2 + 4));
+                    if (pointToRectDistSq(pt, band) <= hitTolSq) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            const float hitTol = safeR + (std::max)(elem.thickness * 0.5f, 0.5f);
+            if (!elem.isMultiPoint && !elem.smoothCurve && elem.penPoints.size() < 3) {
+                const cv::Point2f a(static_cast<float>(elem.startPt.x), static_cast<float>(elem.startPt.y));
+                const cv::Point2f b(static_cast<float>(elem.endPt.x), static_cast<float>(elem.endPt.y));
+                return pointToSegmentDistSq(pt, a, b) <= hitTol * hitTol;
+            }
+            if (!elem.smoothCurve && elem.penPoints.size() >= 2) {
+                const float hitTolSq = hitTol * hitTol;
+                for (size_t i = 1; i < elem.penPoints.size(); ++i) {
+                    const cv::Point2f a(static_cast<float>(elem.penPoints[i - 1].x), static_cast<float>(elem.penPoints[i - 1].y));
+                    const cv::Point2f b(static_cast<float>(elem.penPoints[i].x), static_cast<float>(elem.penPoints[i].y));
+                    if (pointToSegmentDistSq(pt, a, b) <= hitTolSq) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            const cv::Rect bbox = handler->getBoundingBox(elem);
+            const float coarseTol = hitTol + 16.0f;
+            if (pointToRectDistSq(pt, bbox) > coarseTol * coarseTol) {
+                return false;
+            }
+            MarkupElement probe = elem;
+            probe.isActive = false;
+            probe.isEditing = false;
+            return handler->hitTest(probe, ptInt, padInt) != HitArea::None;
+        }
+
+        case MarkupTool::Arrow: {
+            const bool isCurvedArrow =
+                (elem.arrowStyle == ArrowStyle::SweepFade ||
+                 elem.arrowStyle == ArrowStyle::CubicRibbon ||
+                 elem.arrowStyle == ArrowStyle::HollowTapered ||
+                 elem.smoothCurve ||
+                 elem.penPoints.size() >= 3);
+            const float hitTol = safeR + (std::max)(elem.thickness * 0.5f, 0.5f);
+            if (!isCurvedArrow) {
+                const cv::Point2f a(static_cast<float>(elem.startPt.x), static_cast<float>(elem.startPt.y));
+                const cv::Point2f b(static_cast<float>(elem.endPt.x), static_cast<float>(elem.endPt.y));
+                return pointToSegmentDistSq(pt, a, b) <= hitTol * hitTol;
+            }
+            const cv::Rect bbox = handler->getBoundingBox(elem);
+            const float coarseTol = hitTol + 24.0f;
+            if (pointToRectDistSq(pt, bbox) > coarseTol * coarseTol) {
+                return false;
+            }
+            MarkupElement probe = elem;
+            probe.isActive = false;
+            probe.isEditing = false;
+            return handler->hitTest(probe, ptInt, padInt) != HitArea::None;
+        }
+
+        case MarkupTool::Text: {
+            if (elem.isCurvedText) {
+                const cv::Rect bbox = handler->getBoundingBox(elem);
+                const float coarseTol = safeR + (std::max)(16.0f, elem.fontSize) + 24.0f;
+                if (pointToRectDistSq(pt, bbox) > coarseTol * coarseTol) {
+                    return false;
+                }
+                MarkupElement probe = elem;
+                probe.isActive = false;
+                probe.isEditing = false;
+                return handler->hitTest(probe, ptInt, padInt) != HitArea::None;
+            }
+            const cv::Rect bbox = handler->getBoundingBox(elem);
+            if (bbox.width <= 0 || bbox.height <= 0) return false;
+            const cv::Point2f localPt = toLocalIfRotated(bbox);
+            return pointToRectDistSq(localPt, bbox) <= safeR * safeR;
+        }
+
+        case MarkupTool::Number: {
+            const cv::Rect bbox = handler->getBoundingBox(elem);
+            const float coarseTol = safeR + 16.0f;
+            if (pointToRectDistSq(pt, bbox) > coarseTol * coarseTol) {
+                return false;
+            }
+            MarkupElement probe = elem;
+            probe.isActive = false;
+            probe.isEditing = false;
+            return handler->hitTest(probe, ptInt, padInt) != HitArea::None;
+        }
+
+        case MarkupTool::Magnifier: {
+            const bool unsetEnd = !elem.hasLeaderArrow &&
+                                  elem.endPt.x == 0 && elem.endPt.y == 0 &&
+                                  (elem.startPt.x != 0 || elem.startPt.y != 0);
+            const cv::Point lc = unsetEnd ? elem.startPt : elem.endPt;
+            const int rx = elem.effectiveMagnifierRx();
+            const int ry = elem.effectiveMagnifierRy();
+            if (elem.numberShape == NumberBadgeShape::RoundedSquare) {
+                const cv::Rect lensRc(lc.x - rx, lc.y - ry, rx * 2, ry * 2);
+                if (pointToRectDistSq(pt, lensRc) <= safeR * safeR) {
+                    return true;
+                }
+            } else {
+                if (pointToEllipseDistSq(pt, static_cast<float>(lc.x), static_cast<float>(lc.y),
+                                         static_cast<float>(rx), static_cast<float>(ry), true) <= safeR * safeR) {
+                    return true;
+                }
+            }
+            const cv::Point2f srcPt(static_cast<float>(elem.startPt.x), static_cast<float>(elem.startPt.y));
+            const cv::Point2f dstPt(static_cast<float>(lc.x), static_cast<float>(lc.y));
+            if (std::hypot(dstPt.x - srcPt.x, dstPt.y - srcPt.y) > 8.0f) {
+                const float srcHit = safeR + 10.0f;
+                if (std::hypot(pt.x - srcPt.x, pt.y - srcPt.y) <= srcHit) {
+                    return true;
+                }
+                const float leaderHit = safeR + 2.0f;
+                if (pointToSegmentDistSq(pt, srcPt, dstPt) <= leaderHit * leaderHit) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        case MarkupTool::Spotlight: {
+            const cv::Rect bbox = handler->getBoundingBox(elem);
+            if (bbox.width <= 0 || bbox.height <= 0) return false;
+            const cv::Point2f localPt = toLocalIfRotated(bbox);
+            if (elem.spotlightEllipse) {
+                const float rx = static_cast<float>(bbox.width) * 0.5f;
+                const float ry = static_cast<float>(bbox.height) * 0.5f;
+                return pointToEllipseDistSq(localPt,
+                                            static_cast<float>(bbox.x) + rx,
+                                            static_cast<float>(bbox.y) + ry,
+                                            rx, ry, true) <= safeR * safeR;
+            }
+            return pointToRectDistSq(localPt, bbox) <= safeR * safeR;
+        }
+
+        case MarkupTool::Highlight: {
+            if (!elem.textSpans.empty()) {
+                const float safeRSq = safeR * safeR;
+                for (const auto& sp : elem.textSpans) {
+                    if (sp.width <= 0 || sp.height <= 0) continue;
+                    if (pointToRectDistSq(pt, sp) <= safeRSq) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            const cv::Rect bbox = handler->getBoundingBox(elem);
+            if (bbox.width <= 0 || bbox.height <= 0) return false;
+            const cv::Point2f localPt = toLocalIfRotated(bbox);
+            return pointToRectDistSq(localPt, bbox) <= safeR * safeR;
+        }
+
+        case MarkupTool::Watermark:
+        case MarkupTool::Mosaic:
+        case MarkupTool::Blur:
+        case MarkupTool::Inpaint:
+        case MarkupTool::TextReplace: {
+            const cv::Rect bbox = handler->getBoundingBox(elem);
+            if (bbox.width <= 0 || bbox.height <= 0) return false;
+            const cv::Point2f localPt = toLocalIfRotated(bbox);
+            return pointToRectDistSq(localPt, bbox) <= safeR * safeR;
+        }
+
+        default:
+            return false;
+    }
+}
+} // namespace
+
+MarkupElement* MarkupEngine::applyFreehandMosaic(const std::vector<cv::Point>& points,
+                                                 float brushWidth,
+                                                 int blockSize) {
+    if (points.empty()) return nullptr;
+    blockSize = (std::max)(2, blockSize);
+    auto elem = std::make_unique<MarkupElement>();
+    elem->tool = MarkupTool::Mosaic;
+    elem->isFreehandMask = true;
+    elem->penPoints = points;
+    elem->thickness = std::clamp(brushWidth, 4.0f, 96.0f);
+    elem->mosaicBlockSize = blockSize;
+    syncFreehandBounds(*elem);
+    return addElement(std::move(elem));
+}
+
 MarkupElement* MarkupEngine::applyBlur(cv::Point p1, cv::Point p2, int kernelSize) {
     auto elem = std::make_unique<MarkupElement>();
     elem->tool = MarkupTool::Blur;
@@ -1089,6 +1431,20 @@ MarkupElement* MarkupEngine::applyBlur(cv::Point p1, cv::Point p2, int kernelSiz
     elem->endPt   = cv::Point((std::max)(p1.x, p2.x), (std::max)(p1.y, p2.y));
     elem->mosaicBlockSize = kernelSize;
     elem->thickness = static_cast<float>((std::max)(1, kernelSize / 3));
+    return addElement(std::move(elem));
+}
+
+MarkupElement* MarkupEngine::applyFreehandBlur(const std::vector<cv::Point>& points,
+                                               float brushWidth,
+                                               int kernelSize) {
+    if (points.empty()) return nullptr;
+    auto elem = std::make_unique<MarkupElement>();
+    elem->tool = MarkupTool::Blur;
+    elem->isFreehandMask = true;
+    elem->penPoints = points;
+    elem->thickness = std::clamp(brushWidth, 4.0f, 96.0f);
+    elem->mosaicBlockSize = (std::max)(3, kernelSize);
+    syncFreehandBounds(*elem);
     return addElement(std::move(elem));
 }
 
@@ -1124,7 +1480,9 @@ MarkupElement* MarkupEngine::drawNumberMark(cv::Point position, MarkupColor colo
     elem->numberShape = shape;
     elem->numberFormat = format;
     MarkupElement* added = addElement(std::move(elem));
-    m_nextNumbers[slot] = assigned + 1;
+    if (added) {
+        m_nextNumbers[slot] = assigned + 1;
+    }
     return added;
 }
 
@@ -1185,6 +1543,227 @@ MarkupElement* MarkupEngine::applyInpaint(cv::Point p1, cv::Point p2, int radius
     LOG_DEBUG("标注引擎: 添加智能消除 ({},{})→({},{}) radius={}",
               p1.x, p1.y, p2.x, p2.y, radius);
     return addElement(std::move(elem));
+}
+
+MarkupElement* MarkupEngine::applyFreehandInpaint(const std::vector<cv::Point>& points,
+                                                  float brushWidth,
+                                                  int radius) {
+    if (points.empty()) return nullptr;
+    radius = std::clamp(radius, 1, 32);
+    auto elem = std::make_unique<MarkupElement>();
+    elem->tool = MarkupTool::Inpaint;
+    elem->isFreehandMask = true;
+    elem->penPoints = points;
+    elem->thickness = std::clamp(brushWidth, 4.0f, 96.0f);
+    elem->inpaintRadius = radius;
+    syncFreehandBounds(*elem);
+    LOG_DEBUG("MarkupEngine: added freehand inpaint points={}, brushWidth={:.1f}, radius={}",
+              points.size(), elem->thickness, radius);
+    return addElement(std::move(elem));
+}
+
+bool MarkupEngine::eraseAtPoint(cv::Point2f pt, float radius, bool recordUndo) {
+    if (radius <= 0.5f || m_elements.empty()) {
+        return false;
+    }
+
+    auto isErasableFreehand = [](const MarkupElement& e) noexcept -> bool {
+        if (e.penPoints.empty()) return false;
+        if (e.tool == MarkupTool::Pen) return true;
+        if (e.tool == MarkupTool::Highlight) return true;
+        if (e.isFreehandMask &&
+            (e.tool == MarkupTool::Mosaic ||
+             e.tool == MarkupTool::Blur ||
+             e.tool == MarkupTool::Inpaint)) {
+            return true;
+        }
+        return false;
+    };
+
+    // 阶段 1（强异常安全只读探测）：绝不提前 std::move(m_elements[i])，
+    // 仅收集发生实质擦除/劈断的索引与替换分片。若全程未命中任何图元，
+    // m_elements 保持 100% 原样且零堆分配、零快照拷贝，根治提前 return 留空壳 nullptr 崩溃。
+    struct EraseReplacement {
+        size_t index = 0;
+        std::vector<std::unique_ptr<MarkupElement>> pieces;
+    };
+    std::vector<EraseReplacement> replacements;
+
+    for (size_t idx = 0; idx < m_elements.size(); ++idx) {
+        const auto& elemPtr = m_elements[idx];
+        if (!elemPtr) continue;
+        const MarkupElement& src = *elemPtr;
+        if (!isErasableFreehand(src)) {
+            if (doesEraserCircleHitObjectElement(src, pt, radius)) {
+                replacements.push_back({idx, {}});
+            }
+            continue;
+        }
+
+        const float effRadius = radius + (std::min)(src.thickness * 0.25f, 3.0f);
+        const float effRadiusSq = effRadius * effRadius;
+
+        // 1. AABB 快速排斥
+        int minX = src.penPoints.front().x;
+        int minY = src.penPoints.front().y;
+        int maxX = minX;
+        int maxY = minY;
+        for (const auto& p : src.penPoints) {
+            if (p.x < minX) minX = p.x;
+            if (p.y < minY) minY = p.y;
+            if (p.x > maxX) maxX = p.x;
+            if (p.y > maxY) maxY = p.y;
+        }
+        const float margin = effRadius + 4.0f;
+        if (pt.x < static_cast<float>(minX) - margin ||
+            pt.x > static_cast<float>(maxX) + margin ||
+            pt.y < static_cast<float>(minY) - margin ||
+            pt.y > static_cast<float>(maxY) + margin) {
+            continue;
+        }
+
+        // 2. 单点路径快速判定
+        if (src.penPoints.size() == 1) {
+            const float dx = static_cast<float>(src.penPoints[0].x) - pt.x;
+            const float dy = static_cast<float>(src.penPoints[0].y) - pt.y;
+            if (dx * dx + dy * dy <= effRadiusSq) {
+                // 擦除整点：替换为空分片集合
+                replacements.push_back({idx, {}});
+            }
+            continue;
+        }
+
+        // 3. 局部细分：仅对靠近橡皮擦圆的长线段按 <= 2.5px 步长插值，防止跨段跳跃漏擦
+        std::vector<cv::Point> densified;
+        densified.reserve(src.penPoints.size() + 16);
+        bool anySegmentNear = false;
+        const float nearThreshSq = (effRadius + 3.0f) * (effRadius + 3.0f);
+        densified.push_back(src.penPoints.front());
+        for (size_t i = 1; i < src.penPoints.size(); ++i) {
+            const cv::Point a = src.penPoints[i - 1];
+            const cv::Point b = src.penPoints[i];
+            const cv::Point2f af(static_cast<float>(a.x), static_cast<float>(a.y));
+            const cv::Point2f bf(static_cast<float>(b.x), static_cast<float>(b.y));
+            const float segDistSq = pointToSegmentDistSq(pt, af, bf);
+            if (segDistSq <= nearThreshSq) {
+                anySegmentNear = true;
+                const float segLen = std::hypot(bf.x - af.x, bf.y - af.y);
+                const int steps = static_cast<int>(std::ceil(segLen / 2.5f));
+                if (steps > 1) {
+                    for (int s = 1; s < steps; ++s) {
+                        const float t = static_cast<float>(s) / static_cast<float>(steps);
+                        const cv::Point mid(
+                            static_cast<int>(std::lround(af.x + (bf.x - af.x) * t)),
+                            static_cast<int>(std::lround(af.y + (bf.y - af.y) * t)));
+                        if (mid != densified.back()) {
+                            densified.push_back(mid);
+                        }
+                    }
+                }
+            }
+            if (b != densified.back()) {
+                densified.push_back(b);
+            }
+        }
+
+        if (!anySegmentNear) {
+            continue;
+        }
+
+        // 4. 逐点过滤并在断裂处拆分为独立子路径
+        bool erasedAnyPoint = false;
+        std::vector<std::vector<cv::Point>> segments;
+        std::vector<cv::Point> currentSeg;
+        for (const auto& p : densified) {
+            const float dx = static_cast<float>(p.x) - pt.x;
+            const float dy = static_cast<float>(p.y) - pt.y;
+            if (dx * dx + dy * dy <= effRadiusSq) {
+                erasedAnyPoint = true;
+                if (currentSeg.size() >= 2) {
+                    segments.push_back(std::move(currentSeg));
+                }
+                currentSeg.clear();
+            } else {
+                currentSeg.push_back(p);
+            }
+        }
+        if (currentSeg.size() >= 2) {
+            segments.push_back(std::move(currentSeg));
+        }
+
+        if (!erasedAnyPoint) {
+            continue;
+        }
+
+        EraseReplacement rep;
+        rep.index = idx;
+        rep.pieces.reserve(segments.size());
+        bool reusedOriginalId = false;
+        for (auto& seg : segments) {
+            auto piece = std::make_unique<MarkupElement>(src);
+            piece->isActive = false;
+            piece->isEditing = false;
+            piece->penPoints = std::move(seg);
+            if (reusedOriginalId) {
+                piece->id = g_elementIdCounter++;
+            } else {
+                reusedOriginalId = true;
+            }
+            if (piece->isFreehandMask) {
+                syncFreehandBounds(*piece);
+            } else {
+                piece->startPt = piece->penPoints.front();
+                piece->endPt = piece->penPoints.back();
+            }
+            rep.pieces.push_back(std::move(piece));
+        }
+        replacements.push_back(std::move(rep));
+    }
+
+    if (replacements.empty()) {
+        return false;
+    }
+
+    // 阶段 2（原子提交）：先在 m_elements 仍 100% 完整时捕获事前快照，
+    // 再预留完整容量并按原顺序无损归并，杜绝任何 nullptr 残留在 m_elements 中。
+    MarkupSnapshot beforeSnap;
+    if (recordUndo) {
+        beforeSnap = captureSnapshot();
+    }
+
+    size_t finalSize = m_elements.size();
+    for (const auto& rep : replacements) {
+        finalSize = finalSize - 1 + rep.pieces.size();
+    }
+
+    std::vector<std::unique_ptr<MarkupElement>> rebuilt;
+    rebuilt.reserve(finalSize);
+
+    size_t repCursor = 0;
+    for (size_t idx = 0; idx < m_elements.size(); ++idx) {
+        if (repCursor < replacements.size() && replacements[repCursor].index == idx) {
+            for (auto& piece : replacements[repCursor].pieces) {
+                if (piece) {
+                    rebuilt.push_back(std::move(piece));
+                }
+            }
+            ++repCursor;
+        } else if (m_elements[idx]) {
+            rebuilt.push_back(std::move(m_elements[idx]));
+        }
+    }
+
+    m_elements = std::move(rebuilt);
+    m_filterRoiCache.clear();
+    m_underlayCache.release();
+    m_underlayElements.clear();
+    m_underlayBaseRev = 0;
+    recalculateNextNumbers();
+
+    if (recordUndo) {
+        commitUndoSnapshot(std::move(beforeSnap));
+    }
+    return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1675,21 +2254,29 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
     const auto* handler = MarkupToolRegistry::instance().getHandler(elem.tool);
     if (!handler || canvas.empty()) return;
 
-    const int rawX1 = (std::min)(elem.startPt.x, elem.endPt.x);
-    const int rawY1 = (std::min)(elem.startPt.y, elem.endPt.y);
-    const int rawX2 = (std::max)(elem.startPt.x, elem.endPt.x);
-    const int rawY2 = (std::max)(elem.startPt.y, elem.endPt.y);
-    if (rawX2 <= rawX1 || rawY2 <= rawY1) return;
+    const bool isFreehand = elem.isFreehandMask && !elem.penPoints.empty();
+    cv::Rect localBox;
+    if (isFreehand) {
+        localBox = handler->getBoundingBox(elem);
+        if (localBox.width <= 0 || localBox.height <= 0) return;
+    } else {
+        const int rawX1 = (std::min)(elem.startPt.x, elem.endPt.x);
+        const int rawY1 = (std::min)(elem.startPt.y, elem.endPt.y);
+        const int rawX2 = (std::max)(elem.startPt.x, elem.endPt.x);
+        const int rawY2 = (std::max)(elem.startPt.y, elem.endPt.y);
+        if (rawX2 <= rawX1 || rawY2 <= rawY1) return;
+        localBox = cv::Rect(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
+    }
 
-    const cv::Rect localBox(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
     const cv::Rect canvasBounds(0, 0, canvas.cols, canvas.rows);
-    const bool rotated = transform2d::isRotated(elem.rotationDeg);
+    const bool rotated = !isFreehand && transform2d::isRotated(elem.rotationDeg);
     const cv::Rect dstRoi = rotated
         ? (transform2d::computeWorldAabb(localBox, elem.rotationDeg, 2) & canvasBounds)
         : (localBox & canvasBounds);
     if (dstRoi.width <= 0 || dstRoi.height <= 0) return;
 
     const int paramVal = (elem.tool == MarkupTool::Inpaint) ? elem.inpaintRadius : elem.mosaicBlockSize;
+    const uint64_t ptsHash = isFreehand ? hashPointVector(elem.penPoints) : 0ULL;
 
     cv::Rect sampleRoi = dstRoi;
     if (elem.tool == MarkupTool::Inpaint) {
@@ -1708,6 +2295,10 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
         if (it != m_filterRoiCache.end()) {
             const auto& entry = it->second;
             if (entry.tool == elem.tool &&
+                entry.isFreehandMask == isFreehand &&
+                entry.pointCount == (isFreehand ? elem.penPoints.size() : 0u) &&
+                entry.pointsHash == ptsHash &&
+                (!isFreehand || std::abs(entry.brushThickness - elem.thickness) <= 1e-2f) &&
                 entry.dstRoi == dstRoi &&
                 entry.localBox == localBox &&
                 std::abs(entry.rotationDeg - elem.rotationDeg) <= 1e-2f &&
@@ -1742,6 +2333,10 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
         updated.channels = canvas.channels();
         updated.inputChecksum = checksum;
         updated.qualityTier = renderedTier;
+        updated.isFreehandMask = isFreehand;
+        updated.pointCount = isFreehand ? elem.penPoints.size() : 0u;
+        updated.pointsHash = ptsHash;
+        updated.brushThickness = elem.thickness;
         updated.resultPatch = canvas(dstRoi).clone();
         m_filterRoiCache[elem.id] = std::move(updated);
         return;
@@ -1854,6 +2449,7 @@ void MarkupEngine::renderAll(cv::Mat& canvas, bool includeActiveHandles) const {
 }
 
 void MarkupEngine::renderElement(cv::Mat& canvas, const MarkupElement& element, bool includeActiveHandles) const {
+    if (canvas.empty()) return;
     if (const auto* handler = MarkupToolRegistry::instance().getHandler(element.tool)) {
         if (element.tool == MarkupTool::Text && !element.hasCustomTextWidth && canvas.cols > 0) {
             const float maxW = CaptureTextEditor::computeAvailableBoxWidth(

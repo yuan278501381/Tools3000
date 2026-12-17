@@ -200,11 +200,30 @@ struct QuickLookStateChangedEvent {
     bool enabled = true;
 };
 
-/// 请求将本地图片文件悬浮贴图（可选自动执行离线 OCR 或原位翻译，跨模块零耦合桥接）
+/// 请求将本地图片文件悬浮贴图（可选自动执行离线 OCR、原位翻译或直达独立 OCR 工作台，跨模块零耦合桥接）
 struct ActionPinImageFileEvent {
     std::string path;
     bool autoOcr = false;
     bool autoTranslate = false;
+    bool openOcrWorkbench = false;
+};
+
+/// 请求将文本或色值悬浮贴图到桌面（不污染系统剪贴板，自动识别色卡与可划选文字卡片，跨模块零耦合桥接）
+struct ActionPinTextEvent {
+    std::string text;
+};
+
+/// 请求唤起 GPUI 原生独立翻译窗口（可选携带初始原文与自动触发翻译）
+struct ActionOpenTranslatorEvent {
+    std::string text;
+    bool autoTranslate = false;
+};
+
+/// 翻译与划词触发设置变更事件（通知主进程热同步 SelectionTranslateTrigger 等全局钩子状态）
+struct TranslateSettingsChangedEvent {
+    bool selectionIconEnabled = false;
+    std::string selectionIconBlacklist;
+    bool tripleSpaceTranslateEnabled = false;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────// 显示全局 Toast 的事件

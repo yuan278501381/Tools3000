@@ -52,6 +52,9 @@ public:
     /// 触发一次无弹窗静默原位翻译替换（默认 5 道护栏全开）
     void triggerSilentTranslateReplace(POINT cursorPt, HWND preferredHwnd = nullptr);
 
+    /// 三连空格触发当前行静默翻译替换（严守 5 重安全护栏：先探 UIA 确认可编辑且非只读，绝不向只读控件发 Backspace）
+    void triggerTripleSpaceLineTranslate(POINT cursorPt, HWND preferredHwnd = nullptr);
+
     /// 对当前选中文本执行自定义文本变换流并静默原位替换（供 ActionPipelineEngine 复用）
     void runTransformAndReplaceAsync(
         TransformFn transformFn,

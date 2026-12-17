@@ -8,6 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/RecordingIndicator.h"
+#include "capture/PinGifDecoder.h"
 #include "capture/RecordingEnvironmentGuard.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/CaptureHudPalette.h"
@@ -333,7 +334,10 @@ void RecordingIndicator::shutdown() {
 void RecordingIndicator::show() {
     m_saving = false;
     m_completed = false;
+    m_completedIsGif = false;
     m_completedFilePath.clear();
+    m_pinGifBtn = {0, 0, 0, 0};
+    m_hoverPinGif = false;
     m_completedShowTick = 0;
 
     POINT cursor{};
@@ -461,7 +465,10 @@ void RecordingIndicator::hide() {
     m_hasRecordingRegion = false;
     m_saving = false;
     m_completed = false;
+    m_completedIsGif = false;
     m_completedFilePath.clear();
+    m_pinGifBtn = {0, 0, 0, 0};
+    m_hoverPinGif = false;
     m_completedShowTick = 0;
     if (m_hwnd) {
         KillTimer(m_hwnd, RENDER_TIMER_ID);
@@ -574,9 +581,12 @@ void RecordingIndicator::showCompleted(const std::string& filePath, double durat
     m_saving = false;
     m_completed = true;
     m_completedFilePath = filePath;
+    m_completedIsGif = PinGifDecoder::hasGifExtension(tools3000::core::WinUtils::utf8ToWstring(filePath));
+    m_hoverPinGif = false;
     m_duration = durationSec;
     m_completedShowTick = GetTickCount();
-    m_logicalWidth = INDICATOR_COMPLETED_WIDTH;
+    const int completedW = m_completedIsGif ? (INDICATOR_COMPLETED_WIDTH + BTN_SIZE + 5) : INDICATOR_COMPLETED_WIDTH;
+    m_logicalWidth = completedW;
 
     POINT cursor{};
     GetCursorPos(&cursor);
@@ -592,13 +602,18 @@ void RecordingIndicator::showCompleted(const std::string& filePath, double durat
 
     MONITORINFO monitorInfo{sizeof(monitorInfo)};
     GetMonitorInfoW(monitor, &monitorInfo);
-    const int width = scaledIndicatorMetric(INDICATOR_COMPLETED_WIDTH, m_dpiScale);
+    const int width = scaledIndicatorMetric(completedW, m_dpiScale);
     const int height = scaledIndicatorMetric(INDICATOR_HEIGHT, m_dpiScale);
 
     const int btnY = (INDICATOR_HEIGHT - BTN_SIZE) / 2;
-    m_closeBtn = {INDICATOR_COMPLETED_WIDTH - BTN_SIZE - 6, btnY, INDICATOR_COMPLETED_WIDTH - 6, btnY + BTN_SIZE};
+    m_closeBtn = {completedW - BTN_SIZE - 6, btnY, completedW - 6, btnY + BTN_SIZE};
     m_copyFileBtn = {m_closeBtn.left - BTN_SIZE - 5, btnY, m_closeBtn.left - 5, btnY + BTN_SIZE};
     m_openFolderBtn = {m_copyFileBtn.left - BTN_SIZE - 5, btnY, m_copyFileBtn.left - 5, btnY + BTN_SIZE};
+    if (m_completedIsGif) {
+        m_pinGifBtn = {m_openFolderBtn.left - BTN_SIZE - 5, btnY, m_openFolderBtn.left - 5, btnY + BTN_SIZE};
+    } else {
+        m_pinGifBtn = {0, 0, 0, 0};
+    }
 
     RECT curRect{};
     int x = 0;
@@ -924,7 +939,9 @@ void RecordingIndicator::render() {
         // 文件名或悬停动作提示（次级字阶，悬停右侧图标时即时解释按钮功能，零弹窗零遮挡）
         std::wstring doneSecondaryText;
         bool hasDoneHoverHint = true;
-        if (m_hoverOpenFolder) {
+        if (m_completedIsGif && m_hoverPinGif) {
+            doneSecondaryText = tools3000::core::trWCstrFor(isZh, L"贴图播放 GIF", L"Pin GIF");
+        } else if (m_hoverOpenFolder) {
             doneSecondaryText = tools3000::core::trWCstrFor(isZh, L"打开所在文件夹", L"Show in Folder");
         } else if (m_hoverCopyFile) {
             doneSecondaryText = tools3000::core::trWCstrFor(isZh, L"复制录屏文件", L"Copy Video File");
@@ -940,7 +957,7 @@ void RecordingIndicator::render() {
                 doneSecondaryText = tools3000::core::trWCstrFor(isZh, L"录屏文件就绪", L"Video Ready");
             }
         }
-        const float doneSepX = static_cast<float>(m_openFolderBtn.left) - 6.0f;
+        const float doneSepX = static_cast<float>(m_completedIsGif ? m_pinGifBtn.left : m_openFolderBtn.left) - 6.0f;
         m_renderTarget->DrawText(doneSecondaryText.c_str(), static_cast<UINT32>(doneSecondaryText.size()),
                                  secondaryFormat,
                                  D2D1::RectF(174, 0, (std::max)(180.0f, doneSepX - 6.0f), size.height),
@@ -949,6 +966,15 @@ void RecordingIndicator::render() {
 
         // 分隔线
         FloatingGlassBar::drawSeparator(m_renderTarget.Get(), doneSepX, 9.0f, size.height - 9.0f, 1.0f, isDark);
+
+        // 按钮0 (GIF 专属): 一键贴图循环播放 GIF
+        if (m_completedIsGif && m_pinGifBtn.right > m_pinGifBtn.left) {
+            D2D1_RECT_F pgRc = D2D1::RectF(static_cast<float>(m_pinGifBtn.left), static_cast<float>(m_pinGifBtn.top),
+                                           static_cast<float>(m_pinGifBtn.right), static_cast<float>(m_pinGifBtn.bottom));
+            FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), pgRc, INDICATOR_BTN_RADIUS, m_hoverPinGif, true, false, false, 1.0f, isDark);
+            D2D1_RECT_F pgIconRc = D2D1::RectF(pgRc.left + 4, pgRc.top + 4, pgRc.right - 4, pgRc.bottom - 4);
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionPinWindow, pgIconRc, m_textBrush.Get(), 1.0f);
+        }
 
         // 按钮1: 打开所在文件夹
         D2D1_RECT_F ofRc = D2D1::RectF(static_cast<float>(m_openFolderBtn.left), static_cast<float>(m_openFolderBtn.top),
@@ -1249,6 +1275,18 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                 static_cast<LONG>(pt.y / self->m_dpiScale)};
 
             if (self->m_completed) {
+                if (self->m_completedIsGif && PtInRect(&self->m_pinGifBtn, hitPt)) {
+                    const std::wstring widePath = tools3000::core::WinUtils::utf8ToWstring(self->m_completedFilePath);
+                    const bool ok = PinGifLauncher::launch(widePath);
+                    const bool isZh = isChineseLanguagePreferred();
+                    if (ok) {
+                        tools3000::core::EventBus::instance().publish(
+                            tools3000::core::ShowToastEvent{
+                                tools3000::core::trWCstrFor(isZh, L"已将 GIF 贴图循环播放", L"Pinned GIF animation to desktop")});
+                        LOG_INFO("RecordingIndicator: launched animated GIF pin from completed card");
+                    }
+                    return 0;
+                }
                 if (PtInRect(&self->m_openFolderBtn, hitPt)) {
                     tools3000::core::WinUtils::showInExplorer(tools3000::core::WinUtils::utf8ToWstring(self->m_completedFilePath));
                     return 0;
@@ -1352,10 +1390,13 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                 return 0;
             }
             if (self->m_completed) {
+                bool hPinGif = self->m_completedIsGif && PtInRect(&self->m_pinGifBtn, hitPt);
                 bool hOpen = PtInRect(&self->m_openFolderBtn, hitPt);
                 bool hCopy = PtInRect(&self->m_copyFileBtn, hitPt);
                 bool hClose = PtInRect(&self->m_closeBtn, hitPt);
-                if (hOpen != self->m_hoverOpenFolder || hCopy != self->m_hoverCopyFile || hClose != self->m_hoverClose) {
+                if (hPinGif != self->m_hoverPinGif || hOpen != self->m_hoverOpenFolder ||
+                    hCopy != self->m_hoverCopyFile || hClose != self->m_hoverClose) {
+                    self->m_hoverPinGif = hPinGif;
                     self->m_hoverOpenFolder = hOpen;
                     self->m_hoverCopyFile = hCopy;
                     self->m_hoverClose = hClose;
@@ -1389,13 +1430,14 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
         case WM_MOUSELEAVE: {
             if (!self) break;
             bool changed = self->m_hoverStop || self->m_hoverPause || self->m_hoverSnapshot ||
-                           self->m_hoverSysAudio || self->m_hoverMic || self->m_hoverOpenFolder ||
-                           self->m_hoverCopyFile || self->m_hoverClose;
+                           self->m_hoverSysAudio || self->m_hoverMic || self->m_hoverPinGif ||
+                           self->m_hoverOpenFolder || self->m_hoverCopyFile || self->m_hoverClose;
             self->m_hoverStop = false;
             self->m_hoverPause = false;
             self->m_hoverSnapshot = false;
             self->m_hoverSysAudio = false;
             self->m_hoverMic = false;
+            self->m_hoverPinGif = false;
             self->m_hoverOpenFolder = false;
             self->m_hoverCopyFile = false;
             self->m_hoverClose = false;
@@ -1415,7 +1457,8 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                 if (self->m_saving) {
                     overBtn = false;
                 } else if (self->m_completed) {
-                    overBtn = PtInRect(&self->m_openFolderBtn, hitPt) ||
+                    overBtn = (self->m_completedIsGif && PtInRect(&self->m_pinGifBtn, hitPt)) ||
+                              PtInRect(&self->m_openFolderBtn, hitPt) ||
                               PtInRect(&self->m_copyFileBtn, hitPt) ||
                               PtInRect(&self->m_closeBtn, hitPt);
                 } else {
@@ -1488,7 +1531,7 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
             self->m_dpiScale = std::clamp(
                 static_cast<float>(LOWORD(wParam)) / 96.0f, 1.0f, 5.0f);
             const auto* suggested = reinterpret_cast<const RECT*>(lParam);
-            const int logicalW = self->m_completed ? INDICATOR_COMPLETED_WIDTH : self->m_logicalWidth;
+            const int logicalW = self->m_logicalWidth;
             const int width = scaledIndicatorMetric(logicalW, self->m_dpiScale);
             const int height = scaledIndicatorMetric(INDICATOR_HEIGHT, self->m_dpiScale);
             SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, width, height,

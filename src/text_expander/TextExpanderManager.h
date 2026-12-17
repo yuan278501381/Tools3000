@@ -41,6 +41,9 @@ public:
     /// 初始化管理器：从 ConfigManager 与规则 JSON 加载状态；仅在 enabled==true 时挂载钩子
     void initialize();
 
+    /// 配置还原/导入/重置后线程安全热重载：重读 /textExpander 配置与磁盘规则文件并按最新启用态同步钩子
+    void reloadFromConfigAndDisk();
+
     /// 安全停机：卸载所有钩子并回收后台线程
     void shutdown();
 

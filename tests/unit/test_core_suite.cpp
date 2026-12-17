@@ -122,6 +122,7 @@ using tools3000::gesture::HotCorner;
 using tools3000::gesture::HotCornerEngine;
 
 #include "test_core.inc"
+#include "test_backup_v2.inc"
 
 TEST(ScreenWindowPickerTest, FiltersAllTools3000SuiteProcessesCaseInsensitively) {
     EXPECT_TRUE(ScreenWindowPicker::isTools3000SuiteProcess(L"Tools3000.exe"));

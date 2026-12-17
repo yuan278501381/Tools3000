@@ -5,7 +5,9 @@
 #include "service/StringArena.h"
 #include "service/PathExclusionMatcher.h"
 #include "service/SearchHistoryProtocol.h"
+#include "service/SearchPathPrefixCoalescer.h"
 #include "service/SensitivePathGuard.h"
+#include "service/VolumeIndexPolicy.h"
 
 TEST(StringArenaTest, OversizedSideBlockPreservesActiveBlockCapacity) {
     tools3000::service::StringArena arena;
@@ -8025,5 +8027,1047 @@ TEST(SearchExpressionTest, EverythingOperatorsAndPureDocumentVideoMacros) {
     EXPECT_TRUE(SearchExpression::parse(L"后缀:rs 大小:>1kb 创建日期:2026-10").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
     EXPECT_FALSE(SearchExpression::parse(L"后缀:rs 大小:>1kb 创建日期:2026-10").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 搜索设置中心 vs Alt+Space 单一事实源回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(SearchSettingsSyncTest, RankingProfileMapsOneToOneWithResultTypeOrder) {
+    using tools3000::search::RankingProfile;
+    using tools3000::search::defaultResultTypeOrderForProfile;
+    using tools3000::search::parseRankingProfile;
+
+    const std::vector<std::string> expectedBalanced = {"app", "command", "folder", "file", "bookmark", "web"};
+    const std::vector<std::string> expectedFilesFirst = {"folder", "file", "app", "command", "bookmark", "web"};
+    const std::vector<std::string> expectedLauncherFirst = {"app", "command", "bookmark", "file", "folder", "web"};
+
+    EXPECT_EQ(defaultResultTypeOrderForProfile(parseRankingProfile("balanced_frecency")), expectedBalanced);
+    EXPECT_EQ(defaultResultTypeOrderForProfile(parseRankingProfile("files_first")), expectedFilesFirst);
+    EXPECT_EQ(defaultResultTypeOrderForProfile(parseRankingProfile("launcher_first")), expectedLauncherFirst);
+    EXPECT_EQ(defaultResultTypeOrderForProfile(RankingProfile::BalancedFrecency), expectedBalanced);
+    EXPECT_EQ(defaultResultTypeOrderForProfile(RankingProfile::FilesFirst), expectedFilesFirst);
+    EXPECT_EQ(defaultResultTypeOrderForProfile(RankingProfile::LauncherFirst), expectedLauncherFirst);
+}
+
+TEST(SearchSettingsSyncTest, ReconcileResultTypeSwitchesPreventsOneWayDeadlock) {
+    using tools3000::search::ResultTypeSyncState;
+    using tools3000::search::reconcileSearchResultTypeSettings;
+
+    // 1. 显式写入 disabledResultTypes 自动反推 includeBookmarks / enableAppsAndCommands
+    {
+        ResultTypeSyncState cur;
+        cur.webSearch = {{"enabled", true}, {"showInResults", true}};
+        const nlohmann::json params = {
+            {"disabledResultTypes", nlohmann::json::array({"bookmark", "app", "command"})}
+        };
+        const auto patch = reconcileSearchResultTypeSettings(cur, params);
+        EXPECT_TRUE(patch.hasDisabledResultTypes);
+        EXPECT_TRUE(patch.hasIncludeBookmarks);
+        EXPECT_FALSE(patch.includeBookmarks);
+        EXPECT_TRUE(patch.hasEnableAppsAndCommands);
+        EXPECT_FALSE(patch.enableAppsAndCommands);
+        EXPECT_FALSE(patch.hasWebSearch);
+    }
+
+    // 2. 仅禁用 app（保留 command）时，enableAppsAndCommands 应保持 true
+    {
+        ResultTypeSyncState cur;
+        cur.webSearch = {{"enabled", true}, {"showInResults", true}};
+        const nlohmann::json params = {
+            {"disabledResultTypes", nlohmann::json::array({"app"})}
+        };
+        const auto patch = reconcileSearchResultTypeSettings(cur, params);
+        EXPECT_TRUE(patch.hasEnableAppsAndCommands);
+        EXPECT_TRUE(patch.enableAppsAndCommands);
+        EXPECT_TRUE(patch.hasIncludeBookmarks);
+        EXPECT_TRUE(patch.includeBookmarks);
+    }
+
+    // 3. 解除书签单向死锁：历史 disabledResultTypes 含 bookmark 时，打开 includeBookmarks 自动移除 bookmark
+    {
+        ResultTypeSyncState cur;
+        cur.disabledResultTypes = {"bookmark", "folder"};
+        cur.includeBookmarks = false;
+        const auto patch = reconcileSearchResultTypeSettings(cur, {{"includeBookmarks", true}});
+        EXPECT_TRUE(patch.hasIncludeBookmarks);
+        EXPECT_TRUE(patch.includeBookmarks);
+        ASSERT_TRUE(patch.hasDisabledResultTypes);
+        EXPECT_EQ(patch.disabledResultTypes, (std::vector<std::string>{"folder"}));
+    }
+
+    // 4. 解除应用与命令单向死锁：打开 enableAppsAndCommands 自动移除 app 与 command；关闭则同时加入
+    {
+        ResultTypeSyncState cur;
+        cur.disabledResultTypes = {"app", "command", "file"};
+        cur.enableAppsAndCommands = false;
+        const auto enablePatch = reconcileSearchResultTypeSettings(cur, {{"enableAppsAndCommands", true}});
+        EXPECT_TRUE(enablePatch.hasEnableAppsAndCommands);
+        EXPECT_TRUE(enablePatch.enableAppsAndCommands);
+        ASSERT_TRUE(enablePatch.hasDisabledResultTypes);
+        EXPECT_EQ(enablePatch.disabledResultTypes, (std::vector<std::string>{"file"}));
+
+        cur.disabledResultTypes = {"file"};
+        cur.enableAppsAndCommands = true;
+        const auto disablePatch = reconcileSearchResultTypeSettings(cur, {{"enableAppsAndCommands", false}});
+        EXPECT_TRUE(disablePatch.hasEnableAppsAndCommands);
+        EXPECT_FALSE(disablePatch.enableAppsAndCommands);
+        ASSERT_TRUE(disablePatch.hasDisabledResultTypes);
+        EXPECT_EQ(disablePatch.disabledResultTypes, (std::vector<std::string>{"file", "app", "command"}));
+    }
+
+    // 5. webSearch 开关与 disabledResultTypes["web"] 双向同步无脑裂
+    {
+        ResultTypeSyncState cur;
+        cur.disabledResultTypes = {};
+        cur.webSearch = {{"enabled", true}, {"showInResults", true}};
+
+        const nlohmann::json hideWeb = {{"enabled", true}, {"showInResults", false}};
+        const auto pHide = reconcileSearchResultTypeSettings(cur, {{"webSearch", hideWeb}}, &hideWeb);
+        ASSERT_TRUE(pHide.hasDisabledResultTypes);
+        EXPECT_EQ(pHide.disabledResultTypes, (std::vector<std::string>{"web"}));
+
+        cur.disabledResultTypes = {"web"};
+        cur.webSearch = hideWeb;
+        const nlohmann::json showWeb = {{"enabled", true}, {"showInResults", true}};
+        const auto pShow = reconcileSearchResultTypeSettings(cur, {{"webSearch", showWeb}}, &showWeb);
+        ASSERT_TRUE(pShow.hasDisabledResultTypes);
+        EXPECT_TRUE(pShow.disabledResultTypes.empty());
+
+        // 反向：当前 enabled=true && showInResults=false，在视图排序移除 "web" 时自动同步 showInResults=true
+        const auto pReverseEnable = reconcileSearchResultTypeSettings(
+            cur, {{"disabledResultTypes", nlohmann::json::array()}});
+        ASSERT_TRUE(pReverseEnable.hasWebSearch);
+        EXPECT_TRUE(pReverseEnable.webSearch.value("showInResults", false));
+
+        // 反向：当前 enabled=true && showInResults=true，在视图排序禁用 "web" 时自动同步 showInResults=false
+        cur.disabledResultTypes = {};
+        cur.webSearch = showWeb;
+        const auto pReverseDisable = reconcileSearchResultTypeSettings(
+            cur, {{"disabledResultTypes", nlohmann::json::array({"web"})}});
+        ASSERT_TRUE(pReverseDisable.hasWebSearch);
+        EXPECT_FALSE(pReverseDisable.webSearch.value("showInResults", true));
+
+        // 边界：总开关 webSearch.enabled=false 时，移除 "web" 不应越权打开总开关
+        cur.disabledResultTypes = {"web"};
+        cur.webSearch = {{"enabled", false}, {"showInResults", false}};
+        const auto pNoOverrideMaster = reconcileSearchResultTypeSettings(
+            cur, {{"disabledResultTypes", nlohmann::json::array()}});
+        EXPECT_FALSE(pNoOverrideMaster.hasWebSearch);
+    }
+
+    // 6. 无关配置请求不产生冗余同步写入
+    {
+        ResultTypeSyncState cur;
+        const auto pUnrelated = reconcileSearchResultTypeSettings(cur, {{"caseSensitive", true}});
+        EXPECT_FALSE(pUnrelated.hasDisabledResultTypes);
+        EXPECT_FALSE(pUnrelated.hasIncludeBookmarks);
+        EXPECT_FALSE(pUnrelated.hasEnableAppsAndCommands);
+        EXPECT_FALSE(pUnrelated.hasWebSearch);
+    }
+}
+
+TEST(SearchSettingsSyncTest, PinnedSearchesSanitizationAndViewportFilterOptions) {
+    using tools3000::search::resolveViewportFilterOptions;
+    using tools3000::search::sanitizePinnedSearchesJson;
+
+    // 1. pinnedSearches 剔除无效项并按 48 条上限截断
+    nlohmann::json rawPinned = nlohmann::json::array();
+    rawPinned.push_back("not-an-object");
+    rawPinned.push_back({{"id", "empty"}, {"query", "   "}, {"folderScope", ""}});
+    for (int i = 0; i < 60; ++i) {
+        rawPinned.push_back({
+            {"id", "pin-" + std::to_string(i)},
+            {"name", "Pin " + std::to_string(i)},
+            {"query", i % 2 == 0 ? ("report_" + std::to_string(i)) : ""},
+            {"folderScope", i % 2 == 0 ? nlohmann::json(nullptr) : nlohmann::json("C:\\Work")}
+        });
+    }
+    const auto cleanPinned = sanitizePinnedSearchesJson(rawPinned, 48u);
+    ASSERT_TRUE(cleanPinned.is_array());
+    EXPECT_EQ(cleanPinned.size(), 48u);
+    EXPECT_EQ(cleanPinned.front().value("id", ""), "pin-0");
+    EXPECT_EQ(cleanPinned.back().value("id", ""), "pin-47");
+
+    // 2. openViewport 过滤位与 maxResults 解析（配置兜底 + 请求优先 + 负数归零）
+    const auto fromConfig = resolveViewportFilterOptions(
+        nlohmann::json::object(), {"folder", "bookmark"}, 200);
+    EXPECT_TRUE(fromConfig.excludeFolders);
+    EXPECT_FALSE(fromConfig.excludeFiles);
+    EXPECT_EQ(fromConfig.maxResults, 200);
+
+    const auto fromRequest = resolveViewportFilterOptions(
+        {{"disabledResultTypes", nlohmann::json::array({"file"})}, {"maxResults", 50}},
+        {"folder"},
+        200);
+    EXPECT_FALSE(fromRequest.excludeFolders);
+    EXPECT_TRUE(fromRequest.excludeFiles);
+    EXPECT_EQ(fromRequest.maxResults, 50);
+
+    const auto unlimited = resolveViewportFilterOptions({{"maxResults", -5}}, {}, 100);
+    EXPECT_EQ(unlimited.maxResults, 0);
+}
+
+TEST(ViewportSessionTest, RespectsExcludeFoldersFilesAndMaxResultsCap) {
+    auto parser = std::make_shared<MftParser>();
+    std::vector<FileRecordInit> records;
+    records.reserve(60);
+    for (int i = 0; i < 20; ++i) {
+        FileRecordInit dir{};
+        dir.fileReferenceNumber = 1000 + static_cast<DWORDLONG>(i);
+        dir.parentFileReferenceNumber = 0;
+        dir.fileName = L"alpha_folder_" + std::to_wstring(i);
+        dir.isDirectory = true;
+        dir.fileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+        dir.fileSize = 0;
+        dir.lastWriteTime = 133600000000000000ULL + static_cast<uint64_t>(i) * 1000ULL;
+        records.push_back(std::move(dir));
+    }
+    for (int i = 0; i < 40; ++i) {
+        FileRecordInit f{};
+        f.fileReferenceNumber = 2000 + static_cast<DWORDLONG>(i);
+        f.parentFileReferenceNumber = 0;
+        f.fileName = L"alpha_doc_" + std::to_wstring(i) + L".txt";
+        f.isDirectory = false;
+        f.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+        f.fileSize = static_cast<uint64_t>(i + 1) * 1024ULL;
+        f.lastWriteTime = 133600000000000000ULL + static_cast<uint64_t>(i) * 1000ULL;
+        records.push_back(std::move(f));
+    }
+    ASSERT_TRUE(parser->importSnapshot(std::move(records), 200, 0x11223344));
+
+    auto& vpStore = tools3000::service::viewport::ViewportSessionStore::instance();
+    vpStore.clearAll();
+    const std::vector<std::shared_ptr<MftParser>> vols = {parser};
+
+    // 1. DirectChunked: excludeFolders=true 只保留 40 个普通文件
+    {
+        SearchExcludeOptions ex;
+        ex.excludeFolders = true;
+        MftParser::DirectVolumeChunkTable tbl;
+        ASSERT_TRUE(parser->BuildDirectChunkTable(ex, {}, tbl));
+        EXPECT_EQ(tbl.totalLive, 40u);
+
+        const uint64_t sid = vpStore.storeDirectChunkedSession(
+            L"S-1-5-21-vp-filter", true, false, 1, vols, ex, {tbl}, /*maxResults=*/12u);
+        auto p0 = vpStore.fetchPage(sid, 0, 10, L"S-1-5-21-vp-filter", nullptr, false);
+        ASSERT_TRUE(p0.found && !p0.stale);
+        EXPECT_EQ(p0.totalMatched, 12u);
+        ASSERT_EQ(p0.items.size(), 10u);
+        for (const auto& item : p0.items) {
+            EXPECT_FALSE(item.isDirectory);
+        }
+        auto p1 = vpStore.fetchPage(sid, 10, 10, L"S-1-5-21-vp-filter", nullptr, false);
+        ASSERT_TRUE(p1.found && !p1.stale);
+        EXPECT_EQ(p1.totalMatched, 12u);
+        EXPECT_EQ(p1.items.size(), 2u);
+        auto p2 = vpStore.fetchPage(sid, 12, 10, L"S-1-5-21-vp-filter", nullptr, false);
+        EXPECT_TRUE(p2.items.empty());
+    }
+
+    // 2. DirectChunked: excludeFiles=true 只保留 20 个文件夹；双排除直接 0 条
+    {
+        SearchExcludeOptions exFiles;
+        exFiles.excludeFiles = true;
+        MftParser::DirectVolumeChunkTable tblFiles;
+        ASSERT_TRUE(parser->BuildDirectChunkTable(exFiles, {}, tblFiles));
+        EXPECT_EQ(tblFiles.totalLive, 20u);
+        const uint64_t sid = vpStore.storeDirectChunkedSession(
+            L"S-1-5-21-vp-filter", true, false, 1, vols, exFiles, {tblFiles}, /*maxResults=*/0u);
+        auto p0 = vpStore.fetchPage(sid, 0, 32, L"S-1-5-21-vp-filter", nullptr, false);
+        ASSERT_EQ(p0.items.size(), 20u);
+        for (const auto& item : p0.items) {
+            EXPECT_TRUE(item.isDirectory);
+        }
+
+        SearchExcludeOptions exBoth;
+        exBoth.excludeFolders = true;
+        exBoth.excludeFiles = true;
+        MftParser::DirectVolumeChunkTable tblBoth;
+        ASSERT_TRUE(parser->BuildDirectChunkTable(exBoth, {}, tblBoth));
+        EXPECT_EQ(tblBoth.totalLive, 0u);
+    }
+
+    // 3. CompactSorted4B (CollectViewportSlots): 有词查询按 excludeFolders/excludeFiles 过滤并用 maxResults 封顶
+    {
+        SearchExcludeOptions exNoDirs;
+        exNoDirs.excludeFolders = true;
+        std::vector<ViewportSlotHit> hits;
+        parser->CollectViewportSlots(0, L"alpha_", exNoDirs, {}, SearchParseOptions{}, hits);
+        EXPECT_EQ(hits.size(), 40u);
+
+        std::vector<ViewportSortKeyEntry> sortKeys(hits.size());
+        parser->ExtractViewportSortKeys(
+            hits, 0, hits.size(), ViewportSortField::Size, false, nullptr, nullptr, sortKeys, {});
+        ASSERT_TRUE(tools3000::service::viewport::sortViewportKeysParallel(
+            sortKeys, ViewportSortField::Size, false, false, {}));
+
+        const uint64_t sid = vpStore.storeSortedSessionFromKeys(
+            L"S-1-5-21-vp-filter", true, false, 1, ViewportSortField::Size, false, vols, sortKeys, /*maxResults=*/7u);
+        auto p0 = vpStore.fetchPage(sid, 0, 16, L"S-1-5-21-vp-filter", nullptr, false);
+        ASSERT_TRUE(p0.found && !p0.stale);
+        EXPECT_EQ(p0.totalMatched, 7u);
+        ASSERT_EQ(p0.items.size(), 7u);
+        EXPECT_EQ(p0.items[0].fileSize, 40ULL * 1024ULL);
+        for (const auto& item : p0.items) {
+            EXPECT_FALSE(item.isDirectory);
+        }
+
+        // 双排除直接零扫描返回 0 条
+        SearchExcludeOptions exBoth;
+        exBoth.excludeFolders = true;
+        exBoth.excludeFiles = true;
+        std::vector<ViewportSlotHit> emptyHits;
+        parser->CollectViewportSlots(0, L"alpha_", exBoth, {}, SearchParseOptions{}, emptyHits);
+        EXPECT_TRUE(emptyHits.empty());
+    }
+
+    vpStore.clearAll();
+}
+
+TEST(SearchServiceExitLinkageAndIdleStopBoundsTest, StopServiceOnExitDefaultsFalseAndIdleStopAllowsOneMinute) {
+    namespace fs = std::filesystem;
+
+    // 1. 静态源码防回退契约：默认关闭 stopServiceOnExit 严格守卫 DEMAND_START，main.cpp 未开启时 0 触服
+    {
+        const fs::path repoRoot = fs::path(__FILE__).parent_path().parent_path().parent_path();
+        const fs::path pluginSrcPath = repoRoot / "src" / "search" / "SearchPlugin.cpp";
+        const fs::path mainSrcPath = repoRoot / "src" / "main.cpp";
+        ASSERT_TRUE(fs::exists(pluginSrcPath));
+        ASSERT_TRUE(fs::exists(mainSrcPath));
+
+        std::ifstream pluginIfs(pluginSrcPath, std::ios::binary);
+        const std::string pluginSrc((std::istreambuf_iterator<char>(pluginIfs)), std::istreambuf_iterator<char>());
+        EXPECT_NE(pluginSrc.find("bool stopServiceOnExit = false;"), std::string::npos);
+        EXPECT_NE(pluginSrc.find("(std::clamp)(minutes, 1, 1440)"), std::string::npos);
+        EXPECT_NE(pluginSrc.find("stopRunningSearchServiceGracefullyForExit"), std::string::npos);
+
+        std::ifstream mainIfs(mainSrcPath, std::ios::binary);
+        const std::string mainSrc((std::istreambuf_iterator<char>(mainIfs)), std::istreambuf_iterator<char>());
+        EXPECT_NE(mainSrc.find("stopSearchServiceOnExitIfConfigured"), std::string::npos);
+        EXPECT_NE(mainSrc.find("\"/search/stopServiceOnExit\", false"), std::string::npos);
+    }
+
+    // 2. 加载真实 Plugin_Search.dll 验证 getSettings/saveSettings 默认值、idleStopMinutes=1 边界与安全退出
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = fs::path(executablePath.data()).parent_path();
+    fs::path pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Search.dll";
+    if (!fs::exists(pluginDllPath)) {
+        pluginDllPath = executableDir / L"plugins" / L"Plugin_Search.dll";
+    }
+    ASSERT_TRUE(fs::exists(pluginDllPath));
+
+    const auto tempCfgDir = fs::temp_directory_path() /
+        (L"Tools3000_SearchStopOnExit_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    fs::create_directories(tempCfgDir, ec);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "search_stop_on_exit_test.json"));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (hMod == nullptr) {
+        cfg.shutdown();
+        fs::remove_all(tempCfgDir, ec);
+    }
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    if (createPlugin == nullptr) {
+        FreeLibrary(hMod);
+        cfg.shutdown();
+        fs::remove_all(tempCfgDir, ec);
+    }
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* searchPlugin = createPlugin();
+    if (searchPlugin == nullptr) {
+        FreeLibrary(hMod);
+        cfg.shutdown();
+        fs::remove_all(tempCfgDir, ec);
+    }
+    ASSERT_NE(searchPlugin, nullptr);
+
+    struct ScopedPluginCleanup {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        fs::path tempDir;
+        bool shutdownCalled = false;
+        ~ScopedPluginCleanup() {
+            if (plugin && !shutdownCalled) plugin->shutdown();
+            tools3000::core::ConfigManager::instance().clearCallbacks();
+            if (mod) FreeLibrary(mod);
+            tools3000::core::ConfigManager::instance().reset();
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code cleanupEc;
+            fs::remove_all(tempDir, cleanupEc);
+        }
+    } cleanupGuard{hMod, searchPlugin, tempCfgDir, false};
+
+    ASSERT_TRUE(searchPlugin->initialize());
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    const auto callSync = [&](const char* method, const nlohmann::json& params) -> nlohmann::json {
+        nlohmann::json req = {
+            {"id", 909},
+            {"method", method},
+            {"params", params}
+        };
+        const std::string rawResp = bridge.handleMessage(req.dump());
+        const auto parsed = nlohmann::json::parse(rawResp);
+        return parsed.value("result", nlohmann::json::object());
+    };
+
+    // 默认契约：stopServiceOnExit=false（不破坏 DEMAND_START 会话常驻），idleStopMinutes=30
+    const auto initial = callSync("search.getSettings", nlohmann::json::object());
+    EXPECT_FALSE(initial.value("stopServiceOnExit", true));
+    EXPECT_EQ(initial.value("idleStopMinutes", 0), 30);
+
+    // idleStopMinutes 下限放宽至 1 分钟，<=0 钳制为 1，>1440 钳制为 1440
+    EXPECT_TRUE(callSync("search.saveSettings", {{"idleStopMinutes", 1}}).value("success", false));
+    EXPECT_EQ(callSync("search.getSettings", nlohmann::json::object()).value("idleStopMinutes", 0), 1);
+
+    EXPECT_TRUE(callSync("search.saveSettings", {{"idleStopMinutes", 0}}).value("success", false));
+    EXPECT_EQ(callSync("search.getSettings", nlohmann::json::object()).value("idleStopMinutes", 0), 1);
+
+    EXPECT_TRUE(callSync("search.saveSettings", {{"idleStopMinutes", 2000}}).value("success", false));
+    EXPECT_EQ(callSync("search.getSettings", nlohmann::json::object()).value("idleStopMinutes", 0), 1440);
+
+    // 显式开启与关闭 stopServiceOnExit 完整持久化
+    EXPECT_TRUE(callSync("search.saveSettings", {{"stopServiceOnExit", true}}).value("success", false));
+    EXPECT_TRUE(callSync("search.getSettings", nlohmann::json::object()).value("stopServiceOnExit", false));
+    EXPECT_TRUE(cfg.get<bool>("/search/stopServiceOnExit", false));
+
+    // 开启 stopServiceOnExit 时在未启动服务的测试环境中 shutdown 必须零唤醒、零阻塞干净返回
+    searchPlugin->shutdown();
+    cleanupGuard.shutdownCalled = true;
+}
+
+TEST(VolumeSafeEjectPolicyTest, ClassifiesDeviceEventsAndResolvesHandleOrVolumeBroadcasts) {
+    namespace vp = tools3000::service::volume_policy;
+    namespace lc = tools3000::service::lifecycle;
+
+    // 1. SCM 控制码与 PnP 设备事件分类矩阵
+    EXPECT_TRUE(lc::isDeviceEventControl(SERVICE_CONTROL_DEVICEEVENT));
+    EXPECT_FALSE(lc::isDeviceEventControl(SERVICE_CONTROL_STOP));
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVICEQUERYREMOVE), vp::DeviceRemovalAction::ReleaseHandleForQueryRemove);
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVICEQUERYREMOVEFAILED), vp::DeviceRemovalAction::RestoreAfterQueryRemoveFailed);
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVICEREMOVECOMPLETE), vp::DeviceRemovalAction::UnloadRemovedVolume);
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVICEREMOVEPENDING), vp::DeviceRemovalAction::UnloadRemovedVolume);
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVICEARRIVAL), vp::DeviceRemovalAction::HotplugRefresh);
+    EXPECT_EQ(vp::classifyDeviceEvent(DBT_DEVNODES_CHANGED), vp::DeviceRemovalAction::HotplugRefresh);
+    EXPECT_EQ(vp::classifyDeviceEvent(0x9999u), vp::DeviceRemovalAction::Ignore);
+
+    // 2. DEV_BROADCAST_VOLUME 盘符位掩码解析（含高位保留位忽略）
+    EXPECT_TRUE(vp::extractDrivesFromUnitMask(0u).empty());
+    const DWORD maskCEZ = (1u << ('C' - 'A')) | (1u << ('E' - 'A')) | (1u << ('Z' - 'A')) | (1u << 28);
+    EXPECT_EQ(vp::extractDrivesFromUnitMask(maskCEZ), (std::vector<char>{'C', 'E', 'Z'}));
+
+    // 3. VolumeNotifyRegistry: DBT_DEVTYP_HANDLE（hdevnotify / handle）与释放后短期反查恢复
+    vp::VolumeNotifyRegistry registry;
+    const auto fakeNotifyE = reinterpret_cast<HDEVNOTIFY>(static_cast<uintptr_t>(0x1001));
+    const auto fakeVolE = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0x2001));
+    registry.trackMappingForTest('e', fakeNotifyE, fakeVolE);
+    EXPECT_EQ(registry.activeCount(), 1u);
+
+    DEV_BROADCAST_HANDLE evByNotify{};
+    evByNotify.dbch_size = sizeof(evByNotify);
+    evByNotify.dbch_devicetype = DBT_DEVTYP_HANDLE;
+    evByNotify.dbch_hdevnotify = fakeNotifyE;
+    EXPECT_EQ(registry.resolveDrivesFromBroadcast(reinterpret_cast<const DEV_BROADCAST_HDR*>(&evByNotify)),
+              (std::vector<char>{'E'}));
+
+    DEV_BROADCAST_HANDLE evByHandle{};
+    evByHandle.dbch_size = sizeof(evByHandle);
+    evByHandle.dbch_devicetype = DBT_DEVTYP_HANDLE;
+    evByHandle.dbch_handle = fakeVolE;
+    EXPECT_EQ(registry.resolveDrivesFromBroadcast(reinterpret_cast<const DEV_BROADCAST_HDR*>(&evByHandle)),
+              (std::vector<char>{'E'}));
+
+    // 模拟 DBT_DEVICEQUERYREMOVE 注销后，DBT_DEVICEQUERYREMOVEFAILED / DBT_DEVICEREMOVECOMPLETE 仍能反查到 E
+    registry.markReleasedForQueryRemoveForTest('E');
+    EXPECT_EQ(registry.activeCount(), 0u);
+    EXPECT_EQ(registry.resolveDrivesFromBroadcast(reinterpret_cast<const DEV_BROADCAST_HDR*>(&evByNotify)),
+              (std::vector<char>{'E'}));
+
+    DEV_BROADCAST_VOLUME volEv{};
+    volEv.dbcv_size = sizeof(volEv);
+    volEv.dbcv_devicetype = DBT_DEVTYP_VOLUME;
+    volEv.dbcv_unitmask = (1u << ('D' - 'A')) | (1u << ('F' - 'A'));
+    EXPECT_EQ(registry.resolveDrivesFromBroadcast(reinterpret_cast<const DEV_BROADCAST_HDR*>(&volEv)),
+              (std::vector<char>{'D', 'F'}));
+    registry.clearForTest();
+
+    // 4. MftParser::releaseVolumeHandleForRemoval() 幂等并立刻撤销就绪态
+    MftParser parser;
+    std::vector<FileRecordInit> seed(1);
+    seed[0].fileReferenceNumber = 100;
+    seed[0].fileName = L"usb_doc.txt";
+    ASSERT_TRUE(parser.importSnapshot(std::move(seed), 10, 0));
+    EXPECT_TRUE(parser.isReadyForQuery());
+    EXPECT_FALSE(parser.releaseVolumeHandleForRemoval());
+    EXPECT_TRUE(parser.isVolumeRemoved());
+    EXPECT_FALSE(parser.isReadyForQuery());
+
+    // 5. 静态源码防回退：确认服务主循环保留 SCM 设备通知与安全弹出三态处理
+    namespace fs = std::filesystem;
+    const fs::path repoRoot = fs::path(__FILE__).parent_path().parent_path().parent_path();
+    std::ifstream ifs(repoRoot / "src" / "service" / "main.cpp", std::ios::binary);
+    ASSERT_TRUE(ifs.is_open());
+    const std::string src((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    EXPECT_NE(src.find("DEVICE_NOTIFY_SERVICE_HANDLE"), std::string::npos);
+    EXPECT_NE(src.find("isDeviceEventControl"), std::string::npos);
+    EXPECT_NE(src.find("DBT_DEVICEQUERYREMOVE"), std::string::npos);
+    EXPECT_NE(src.find("DBT_DEVICEQUERYREMOVEFAILED"), std::string::npos);
+    EXPECT_NE(src.find("DBT_DEVICEREMOVECOMPLETE"), std::string::npos);
+}
+
+TEST(PartialVolumeReadinessTest, AllowsQueriesWhenAtLeastOneTargetVolumeReadyAndReportsIndexingDrives) {
+    namespace vp = tools3000::service::volume_policy;
+
+    const std::vector<vp::VolumeReadinessInfo> mixedVols = {
+        {'C', true, false},
+        {'D', false, true},
+        {'E', false, true},
+    };
+
+    // 1. 解析器尚未装配完毕：必须拦截
+    {
+        const auto r = vp::evaluateQueryReadiness(false, mixedVols, {}, true);
+        EXPECT_FALSE(r.allowQuery);
+        EXPECT_TRUE(r.partialIndex);
+        EXPECT_EQ(r.indexingDrives, (std::vector<char>{'D', 'E'}));
+    }
+
+    // 2. 全局查询：C 已就绪、D/E 坏盘仍在扫 -> 立即可搜且标注 partialIndex + indexingDrives
+    {
+        const auto r = vp::evaluateQueryReadiness(true, mixedVols, {}, true);
+        EXPECT_TRUE(r.allowQuery);
+        EXPECT_TRUE(r.partialIndex);
+        EXPECT_EQ(r.readyVolumeCount, 1u);
+        EXPECT_EQ(r.targetVolumeCount, 3u);
+        EXPECT_EQ(r.indexingDrives, (std::vector<char>{'D', 'E'}));
+    }
+
+    // 3. 指定仅查 C 盘 -> 放行且 C 盘已完备 (partialIndex=false)
+    {
+        const auto r = vp::evaluateQueryReadiness(true, mixedVols, {'C'}, true);
+        EXPECT_TRUE(r.allowQuery);
+        EXPECT_FALSE(r.partialIndex);
+        EXPECT_TRUE(r.indexingDrives.empty());
+    }
+
+    // 4. 指定查 C+D -> 至少 1 个目标卷就绪 -> 放行并告知 D 仍在扫描
+    {
+        const auto r = vp::evaluateQueryReadiness(true, mixedVols, {'C', 'D'}, true);
+        EXPECT_TRUE(r.allowQuery);
+        EXPECT_TRUE(r.partialIndex);
+        EXPECT_EQ(r.indexingDrives, (std::vector<char>{'D'}));
+    }
+
+    // 5. 指定仅查 D 盘 -> 所有目标卷均未就绪 -> 拦截返回 initializing
+    {
+        const auto r = vp::evaluateQueryReadiness(true, mixedVols, {'D'}, true);
+        EXPECT_FALSE(r.allowQuery);
+        EXPECT_TRUE(r.partialIndex);
+        EXPECT_EQ(r.indexingDrives, (std::vector<char>{'D'}));
+    }
+
+    // 6. 全部卷就绪 -> 放行且 partialIndex=false
+    {
+        const std::vector<vp::VolumeReadinessInfo> allReady = {{'C', true, false}, {'D', true, false}};
+        const auto r = vp::evaluateQueryReadiness(true, allReady, {}, false);
+        EXPECT_TRUE(r.allowQuery);
+        EXPECT_FALSE(r.partialIndex);
+        EXPECT_TRUE(r.indexingDrives.empty());
+    }
+
+    // 7. 所有本地卷均被排除（0 卷且无初始 worker）-> 放行返回空结果，不死卡 initializing
+    {
+        const auto r = vp::evaluateQueryReadiness(true, {}, {}, false);
+        EXPECT_TRUE(r.allowQuery);
+        EXPECT_FALSE(r.partialIndex);
+    }
+}
+
+TEST(IndexExcludeAndScanRateEtaTest, NormalizesPersistsAtomicallyAndComputesRateEta) {
+    namespace vp = tools3000::service::volume_policy;
+    namespace fs = std::filesystem;
+
+    // 1. 盘符规范化与去重
+    EXPECT_EQ(vp::normalizeDriveLetters({"e:", "D:\\", "d", "Desktop", "", "1:", "c/"}),
+              (std::vector<char>{'C', 'D', 'E'}));
+    EXPECT_EQ(vp::normalizeDriveString(" f:, d; D:\\  z "), (std::vector<char>{'D', 'F', 'Z'}));
+    EXPECT_EQ(vp::normalizeDriveJson(nlohmann::json::array({"g:", "E", "g"})),
+              (std::vector<char>{'E', 'G'}));
+
+    // 2. index_policy.json 原子落盘、重启加载、增量 diff 与损坏容错
+    const fs::path tempDir = fs::temp_directory_path() /
+        (L"Tools3000_IndexExcludePolicy_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    fs::create_directories(tempDir, ec);
+    const std::wstring fakeDbPath = (tempDir / L"Tools3000.db").wstring();
+
+    {
+        vp::IndexExcludeStore store;
+        ASSERT_TRUE(store.initAndLoad(fakeDbPath));
+        EXPECT_TRUE(store.getExcludedDrives().empty());
+
+        const auto d1 = store.update({'d', 'E', 'D'});
+        EXPECT_TRUE(d1.persisted);
+        EXPECT_EQ(d1.current, (std::vector<char>{'D', 'E'}));
+        EXPECT_EQ(d1.added, (std::vector<char>{'D', 'E'}));
+        EXPECT_TRUE(d1.removed.empty());
+        EXPECT_TRUE(store.isExcluded('d'));
+        EXPECT_FALSE(store.isExcluded('C'));
+
+        const auto d2 = store.update({'E', 'F'});
+        EXPECT_TRUE(d2.persisted);
+        EXPECT_EQ(d2.current, (std::vector<char>{'E', 'F'}));
+        EXPECT_EQ(d2.added, (std::vector<char>{'F'}));
+        EXPECT_EQ(d2.removed, (std::vector<char>{'D'}));
+    }
+
+    // 重新加载持久化文件
+    {
+        vp::IndexExcludeStore reloaded;
+        ASSERT_TRUE(reloaded.initAndLoad(fakeDbPath));
+        EXPECT_EQ(reloaded.getExcludedDrives(), (std::vector<char>{'E', 'F'}));
+        EXPECT_TRUE(reloaded.isExcluded('E'));
+        EXPECT_FALSE(reloaded.isExcluded('D'));
+    }
+
+    // 损坏 JSON 文件容错回退为空集
+    {
+        std::ofstream ofs(tempDir / L"index_policy.json", std::ios::binary | std::ios::trunc);
+        ofs << "{corrupted json";
+    }
+    {
+        vp::IndexExcludeStore broken;
+        ASSERT_TRUE(broken.initAndLoad(fakeDbPath));
+        EXPECT_TRUE(broken.getExcludedDrives().empty());
+    }
+    fs::remove_all(tempDir, ec);
+
+    // 3. 扫描速率与 ETA 纯函数边界矩阵
+    {
+        const auto doneRes = vp::computeScanRateAndEta(500000, 500000, 5000, true, false);
+        EXPECT_EQ(doneRes.recordsPerSec, 0u);
+        EXPECT_EQ(doneRes.etaSeconds, 0u);
+
+        const auto warmRes = vp::computeScanRateAndEta(1000, 100000, 100, false, false);
+        EXPECT_EQ(warmRes.recordsPerSec, 0u);
+        EXPECT_EQ(warmRes.etaSeconds, 0u);
+
+        // 2 秒扫了 100,000 条 -> 50,000 rec/s；剩余 200,000 条 -> eta = 4 秒
+        const auto normalRes = vp::computeScanRateAndEta(100000, 300000, 2000, false, false);
+        EXPECT_EQ(normalRes.recordsPerSec, 50000u);
+        EXPECT_EQ(normalRes.etaSeconds, 4u);
+
+        // 建层级阶段：eta = 1
+        const auto buildRes = vp::computeScanRateAndEta(300000, 300000, 6000, false, true);
+        EXPECT_EQ(buildRes.recordsPerSec, 50000u);
+        EXPECT_EQ(buildRes.etaSeconds, 1u);
+
+        // 目录遍历未知总量 (estimated==0)：仅报告速率，eta=0
+        const auto walkRes = vp::computeScanRateAndEta(20000, 0, 2000, false, false);
+        EXPECT_EQ(walkRes.recordsPerSec, 10000u);
+        EXPECT_EQ(walkRes.etaSeconds, 0u);
+
+        // 坏盘极慢速率 ETA 钳制上限
+        const auto badDiskRes = vp::computeScanRateAndEta(1, 50000000, 10000, false, false);
+        EXPECT_EQ(badDiskRes.recordsPerSec, 1u);
+        EXPECT_EQ(badDiskRes.etaSeconds, vp::kMaxReportedEtaSeconds);
+    }
+
+    // 4. 遥测聚合：已排除盘不计入 totalVolumes / indexedVolumes 但输出 excluded=true
+    {
+        std::vector<vp::VolumeTelemetrySample> samples = {
+            {'C', "System", 0, 200000, 200000, 200000, 1000, true, false},
+            {'D', "Data", 1, 50000, 50000, 250000, 1000, false, false},
+        };
+        const auto agg = vp::aggregateVolumeTelemetry(samples, {'E'}, 3000, true);
+        EXPECT_EQ(agg.totalVolumes, 2u);
+        EXPECT_EQ(agg.indexedVolumes, 1u);
+        EXPECT_EQ(agg.indexingDrives, (std::vector<char>{'D'}));
+        ASSERT_EQ(agg.volumesJson.size(), 3u);
+        EXPECT_EQ(agg.volumesJson[1]["recordsPerSec"].get<uint64_t>(), 25000u);
+        EXPECT_EQ(agg.volumesJson[1]["etaSeconds"].get<uint64_t>(), 8u);
+        EXPECT_FALSE(agg.volumesJson[1]["excluded"].get<bool>());
+        EXPECT_EQ(agg.volumesJson[2]["drive"].get<std::string>(), "E");
+        EXPECT_TRUE(agg.volumesJson[2]["excluded"].get<bool>());
+    }
+}
+
+TEST(SearchPluginIndexExcludeDrivesTest, PersistsViaSettingsAndSetIndexExcludeDrivesWithoutWakingService) {
+    namespace fs = std::filesystem;
+
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = fs::path(executablePath.data()).parent_path();
+    fs::path pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Search.dll";
+    if (!fs::exists(pluginDllPath)) {
+        pluginDllPath = executableDir / L"plugins" / L"Plugin_Search.dll";
+    }
+    ASSERT_TRUE(fs::exists(pluginDllPath));
+
+    const auto tempCfgDir = fs::temp_directory_path() /
+        (L"Tools3000_SearchExcludeDrives_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    fs::create_directories(tempCfgDir, ec);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "search_exclude_drives_test.json"));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (hMod == nullptr) {
+        cfg.shutdown();
+        fs::remove_all(tempCfgDir, ec);
+    }
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* searchPlugin = createPlugin();
+    ASSERT_NE(searchPlugin, nullptr);
+
+    struct ScopedCleanup {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        fs::path tempDir;
+        ~ScopedCleanup() {
+            if (plugin) plugin->shutdown();
+            tools3000::core::ConfigManager::instance().clearCallbacks();
+            if (mod) FreeLibrary(mod);
+            tools3000::core::ConfigManager::instance().reset();
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code cleanEc;
+            fs::remove_all(tempDir, cleanEc);
+        }
+    } guard{hMod, searchPlugin, tempCfgDir};
+
+    ASSERT_TRUE(searchPlugin->initialize());
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    const auto callSync = [&](const char* method, const nlohmann::json& params) -> nlohmann::json {
+        nlohmann::json req = {{"id", 910}, {"method", method}, {"params", params}};
+        const auto parsed = nlohmann::json::parse(bridge.handleMessage(req.dump()));
+        return parsed.value("result", nlohmann::json::object());
+    };
+
+    const auto initSettings = callSync("search.getSettings", nlohmann::json::object());
+    ASSERT_TRUE(initSettings.contains("indexExcludeDrives"));
+    EXPECT_TRUE(initSettings["indexExcludeDrives"].is_array());
+    EXPECT_TRUE(initSettings["indexExcludeDrives"].empty());
+
+    // 通过专用 RPC search.setIndexExcludeDrives 规范化持久化（不唤醒未运行服务）
+    const auto setRes = callSync("search.setIndexExcludeDrives", {
+        {"indexExcludeDrives", nlohmann::json::array({"e:", "D:\\", "d", "NotADrive"})}
+    });
+    EXPECT_TRUE(setRes.value("success", false));
+    EXPECT_EQ(setRes["indexExcludeDrives"], nlohmann::json::array({"D", "E"}));
+    EXPECT_EQ(cfg.get<nlohmann::json>("/search/indexExcludeDrives", nlohmann::json::array()),
+              nlohmann::json::array({"D", "E"}));
+
+    // 通过 search.updateSettings 别名也可持久化更新
+    const auto updRes = callSync("search.updateSettings", {{"indexExcludeDrives", "f:, C"}});
+    EXPECT_TRUE(updRes.value("success", false));
+    const auto afterUpd = callSync("search.getSettings", nlohmann::json::object());
+    EXPECT_EQ(afterUpd["indexExcludeDrives"], nlohmann::json::array({"C", "F"}));
+
+    // 离线态 search.getServiceStatus 透传 excludedDrives（严禁拉起服务）
+    const auto stRes = callSync("search.getServiceStatus", nlohmann::json::object());
+    EXPECT_EQ(stRes["excludedDrives"], nlohmann::json::array({"C", "F"}));
+}
+
+TEST(SearchExpressionTest, UnquotedSpacePathPrefixCoalescingDiskAndOfflineFallback) {
+    namespace fs = std::filesystem;
+
+    // 1. 构造真实含多空格临时目录树：<temp>\Tools3000 Space Root\Adobe Photoshop 2026
+    const fs::path tempRoot = fs::temp_directory_path() /
+        (L"Tools3000 Space Root " + std::to_wstring(GetCurrentProcessId()) +
+         L" " + std::to_wstring(GetTickCount64()));
+    const fs::path spaceDir = tempRoot / L"Adobe" / L"Adobe Photoshop 2026";
+    const fs::path nestedDir = spaceDir / L"Sub Folder";
+    const fs::path siblingDir = tempRoot / L"Adobe" / L"Adobe Photoshop 2026 Beta";
+
+    std::error_code ec;
+    ASSERT_TRUE(fs::create_directories(nestedDir, ec));
+    ASSERT_TRUE(fs::create_directories(siblingDir, ec));
+
+    struct TempDirCleanup {
+        fs::path root;
+        ~TempDirCleanup() {
+            std::error_code cleanEc;
+            fs::remove_all(root, cleanEc);
+        }
+    } cleanup{tempRoot};
+
+    const std::wstring dirStr = spaceDir.wstring();
+    ASSERT_GE(dirStr.size(), 3u);
+    const wchar_t driveLetter = static_cast<wchar_t>(std::towupper(dirStr[0]));
+
+    FileRecord directPsd{101, 1, L"hero_banner.psd", L"hero_banner.psd", L"hero_banner.psd", L"hero_banner.psd", false};
+    FileRecord nestedPsd{102, 2, L"nested_banner.psd", L"nested_banner.psd", L"nested_banner.psd", L"nested_banner.psd", false};
+    FileRecord otherTxt{103, 1, L"notes.txt", L"notes.txt", L"notes.txt", L"notes.txt", false};
+    FileRecord siblingPsd{104, 3, L"hero_banner.psd", L"hero_banner.psd", L"hero_banner.psd", L"hero_banner.psd", false};
+
+    const std::wstring directPsdPath = dirStr + L"\\hero_banner.psd";
+    const std::wstring nestedPsdPath = nestedDir.wstring() + L"\\nested_banner.psd";
+    const std::wstring otherTxtPath = dirStr + L"\\notes.txt";
+    const std::wstring siblingPsdPath = siblingDir.wstring() + L"\\hero_banner.psd";
+
+    // 1a. 无前缀、无尾斜杠含空格裸路径 + 独立关键词: `<spaceDir> psd`
+    {
+        const auto expr = SearchExpression::parse(dirStr + L" psd");
+        ASSERT_EQ(expr.getOrGroups().size(), 2u);
+        ASSERT_EQ(expr.getOrGroups()[0].clauses.size(), 1u);
+        EXPECT_EQ(expr.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(expr.getOrGroups()[0].clauses[0].pattern.ends_with(L"\\"));
+        EXPECT_EQ(expr.getOrGroups()[1].clauses[0].pattern, L"psd");
+        EXPECT_TRUE(expr.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_TRUE(expr.matches(nestedPsd, driveLetter, nestedPsdPath));
+        EXPECT_FALSE(expr.matches(otherTxt, driveLetter, otherTxtPath));
+        EXPECT_FALSE(expr.matches(siblingPsd, driveLetter, siblingPsdPath))
+            << "自动补齐末尾反斜杠后不得误命中同名兄弟目录";
+    }
+
+    // 1b. 无前缀、带尾斜杠含空格裸路径 + 关键词: `<spaceDir>\ psd`
+    {
+        const auto expr = SearchExpression::parse(dirStr + L"\\ psd");
+        ASSERT_EQ(expr.getOrGroups().size(), 2u);
+        EXPECT_EQ(expr.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(expr.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_FALSE(expr.matches(siblingPsd, driveLetter, siblingPsdPath));
+    }
+
+    // 1c. `path:` / `路径:` 前缀 + 含空格裸路径 + 关键词
+    for (const std::wstring prefix : {L"path:", L"路径:"}) {
+        const auto exprWithSlash = SearchExpression::parse(prefix + dirStr + L"\\ psd");
+        ASSERT_EQ(exprWithSlash.getOrGroups().size(), 2u);
+        EXPECT_EQ(exprWithSlash.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(exprWithSlash.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_FALSE(exprWithSlash.matches(siblingPsd, driveLetter, siblingPsdPath));
+
+        const auto exprNoSlash = SearchExpression::parse(prefix + dirStr + L" psd");
+        ASSERT_EQ(exprNoSlash.getOrGroups().size(), 2u);
+        EXPECT_EQ(exprNoSlash.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(exprNoSlash.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_FALSE(exprNoSlash.matches(siblingPsd, driveLetter, siblingPsdPath));
+    }
+
+    // 1d. `parent:` / `p:` 前缀 + 含空格裸路径 + 关键词（仅命中直接子文件，不命中更深子目录）
+    for (const std::wstring prefix : {L"parent:", L"p:"}) {
+        const auto expr = SearchExpression::parse(prefix + dirStr + L" psd");
+        ASSERT_EQ(expr.getOrGroups().size(), 2u);
+        EXPECT_EQ(expr.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Parent);
+        EXPECT_TRUE(expr.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_FALSE(expr.matches(nestedPsd, driveLetter, nestedPsdPath));
+        EXPECT_FALSE(expr.matches(siblingPsd, driveLetter, siblingPsdPath));
+    }
+
+    // 1e. 停止算子边界保护：遇到 ext: / ! / | 时立即停止向后吞并
+    {
+        const auto exprOp = SearchExpression::parse(dirStr + L" ext:psd !nested");
+        ASSERT_EQ(exprOp.getOrGroups().size(), 3u);
+        EXPECT_TRUE(exprOp.matches(directPsd, driveLetter, directPsdPath));
+        EXPECT_FALSE(exprOp.matches(nestedPsd, driveLetter, nestedPsdPath));
+        EXPECT_FALSE(exprOp.matches(otherTxt, driveLetter, otherTxtPath));
+    }
+
+    // 2. 离线/未命中磁盘时的反斜杠路径段语法兜底
+    {
+        const auto offlineDir = SearchExpression::parse(
+            L"Z:\\Program Files\\Adobe\\Adobe Photoshop 2026\\ psd");
+        ASSERT_EQ(offlineDir.getOrGroups().size(), 2u);
+        EXPECT_EQ(offlineDir.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_EQ(offlineDir.getOrGroups()[0].clauses[0].pattern,
+                  L"z:\\program files\\adobe\\adobe photoshop 2026\\");
+        EXPECT_EQ(offlineDir.getOrGroups()[1].clauses[0].pattern, L"psd");
+        EXPECT_TRUE(offlineDir.matches(
+            directPsd, L'Z', L"Z:\\Program Files\\Adobe\\Adobe Photoshop 2026\\hero_banner.psd"));
+        EXPECT_FALSE(offlineDir.matches(
+            siblingPsd, L'Z', L"Z:\\Program Files\\Adobe\\Adobe Photoshop 2026 Beta\\hero_banner.psd"));
+
+        const auto offlinePathOp = SearchExpression::parse(
+            L"path:Z:/Program Files/Adobe/Adobe Photoshop 2026/ psd");
+        ASSERT_EQ(offlinePathOp.getOrGroups().size(), 2u);
+        EXPECT_EQ(offlinePathOp.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(offlinePathOp.matches(
+            directPsd, L'Z', L"Z:\\Program Files\\Adobe\\Adobe Photoshop 2026\\hero_banner.psd"));
+
+        const auto offlineUnc = SearchExpression::parse(
+            L"\\\\fileserver\\Shared Docs\\Design 2026\\ psd");
+        ASSERT_EQ(offlineUnc.getOrGroups().size(), 2u);
+        EXPECT_EQ(offlineUnc.getOrGroups()[0].clauses[0].filterType, SearchFilterType::Path);
+        EXPECT_TRUE(offlineUnc.matches(
+            directPsd, L'C', L"\\\\fileserver\\Shared Docs\\Design 2026\\hero_banner.psd"));
+        EXPECT_FALSE(offlineUnc.matches(
+            otherTxt, L'C', L"\\\\fileserver\\Shared Docs\\Design 2026\\notes.txt"));
+    }
+
+    // 3. 普通无空格路径与斜杠结尾目录零回归（绝不将独立第二路径词元吞并）
+    {
+        const auto exprTwoPaths = SearchExpression::parse(L"C:\\logs\\ src\\main.cpp");
+        ASSERT_EQ(exprTwoPaths.getOrGroups().size(), 2u);
+        EXPECT_EQ(exprTwoPaths.getOrGroups()[0].clauses[0].pattern, L"c:\\logs\\");
+        EXPECT_EQ(exprTwoPaths.getOrGroups()[1].clauses[0].pattern, L"src\\main.cpp");
+
+        FileRecord mainCpp{201, 1, L"main.cpp", L"main.cpp", L"main.cpp", L"main.cpp", false};
+        EXPECT_TRUE(exprTwoPaths.matches(mainCpp, L'C', L"C:\\logs\\repo\\src\\main.cpp"));
+        EXPECT_FALSE(exprTwoPaths.matches(mainCpp, L'C', L"C:\\other\\src\\main.cpp"));
+    }
+}
+
+TEST(SearchExpressionTest, CoalescerProbeBudgetUncZeroDiskProbeAndPreParsedMftSearch) {
+    namespace detail = tools3000::service::detail;
+    namespace fs = std::filesystem;
+
+    // 1. 超长含数十个本机盘符路径的查询：严格受 kMaxCoalesceTotalDiskProbes (12) 探测预算约束且毫秒级完成
+    const std::wstring tempDrivePath = fs::temp_directory_path().wstring();
+    const wchar_t fastDrive = (!tempDrivePath.empty() && std::iswalpha(tempDrivePath[0]))
+        ? static_cast<wchar_t>(std::towupper(tempDrivePath[0]))
+        : L'C';
+
+    std::wstring massiveQuery;
+    massiveQuery.reserve(4096);
+    constexpr size_t kPathGroups = 50;
+    for (size_t idx = 0; idx < kPathGroups; ++idx) {
+        if (idx > 0) massiveQuery.push_back(L' ');
+        massiveQuery.push_back(fastDrive);
+        massiveQuery.append(L":\\T3KNoSuchRoot");
+        massiveQuery.append(std::to_wstring(idx));
+        massiveQuery.append(L" SpaceSegA SpaceSegB\\LeafDir");
+        massiveQuery.append(std::to_wstring(idx));
+        massiveQuery.append(L"\\ kw");
+        massiveQuery.append(std::to_wstring(idx));
+        massiveQuery.append(L" extra");
+        massiveQuery.append(std::to_wstring(idx));
+    }
+
+    auto rawTokens = detail::tokenizeRawQuery(massiveQuery);
+    ASSERT_GE(rawTokens.size(), kPathGroups * 5u);
+
+    size_t diskProbes = 9999;
+    const auto t0 = std::chrono::steady_clock::now();
+    detail::coalesceUnquotedSpacePathTokens(rawTokens, &diskProbes);
+    const auto coalesceMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+
+    EXPECT_LE(diskProbes, detail::kMaxCoalesceTotalDiskProbes)
+        << "单次路径合并磁盘探测总次数不得突破 12 次硬上限";
+    if (detail::isLocalFastDrive(fastDrive)) {
+        EXPECT_EQ(diskProbes, detail::kMaxCoalesceTotalDiskProbes)
+            << "50 组本机固定盘路径应在触达 12 次硬上限后即刻截断磁盘探测";
+    }
+    EXPECT_LT(coalesceMs, 200) << "超长多路径查询合并应在毫秒级完成";
+
+    // 预算耗尽后的末尾路径仍须通过零 I/O 反斜杠语法兜底正确合并
+    const std::wstring expectedLastPath = std::wstring(1, fastDrive) +
+        L":\\T3KNoSuchRoot49 SpaceSegA SpaceSegB\\LeafDir49\\";
+    bool foundLastOfflineMerged = false;
+    for (const auto& tok : rawTokens) {
+        if (tok.text == expectedLastPath) {
+            foundLastOfflineMerged = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(foundLastOfflineMerged)
+        << "超出磁盘探测预算后仍须通过零 I/O 反斜杠路径段兜底完整合并后续路径";
+
+    const auto t1 = std::chrono::steady_clock::now();
+    const auto massiveExpr = SearchExpression::parse(massiveQuery);
+    const auto parseMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t1).count();
+    EXPECT_FALSE(massiveExpr.isEmpty());
+    EXPECT_LT(parseMs, 500);
+
+    // 2. UNC 网络路径严格零磁盘探测，直接走纯离线反斜杠路径段合并（避免不可达主机 SMB 阻塞）
+    {
+        auto uncTokens = detail::tokenizeRawQuery(
+            L"\\\\192.0.2.1\\Shared Docs\\Design 2026\\ psd");
+        size_t uncProbes = 9999;
+        const auto u0 = std::chrono::steady_clock::now();
+        detail::coalesceUnquotedSpacePathTokens(uncTokens, &uncProbes);
+        const auto uncMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - u0).count();
+
+        EXPECT_EQ(uncProbes, 0u) << "UNC 网络路径严禁触发任何 GetFileAttributesW 磁盘探测";
+        EXPECT_LT(uncMs, 200);
+        ASSERT_EQ(uncTokens.size(), 2u);
+        EXPECT_EQ(uncTokens[0].text, L"\\\\192.0.2.1\\Shared Docs\\Design 2026\\");
+        EXPECT_TRUE(uncTokens[0].quotedLiteral);
+        EXPECT_EQ(uncTokens[1].text, L"psd");
+
+        const auto uncExpr = SearchExpression::parse(
+            L"path:\\\\192.0.2.1\\Shared Docs\\Design 2026\\ banner");
+        FileRecord uncBanner{301, 1, L"banner.psd", L"banner.psd", L"banner.psd", L"banner.psd", false};
+        EXPECT_TRUE(uncExpr.matches(
+            uncBanner, L'C', L"\\\\192.0.2.1\\Shared Docs\\Design 2026\\banner.psd"));
+        EXPECT_FALSE(uncExpr.matches(
+            uncBanner, L'C', L"\\\\192.0.2.1\\Other Share\\banner.psd"));
+    }
+
+    // 3. MftParser::Search 与 CollectViewportSlots 复用预解析 SearchExpression 必须与原始重载完全等价
+    {
+        MftParser parser;
+        std::vector<FileRecordInit> seed(3);
+        seed[0].fileReferenceNumber = 10;
+        seed[0].parentFileReferenceNumber = 0;
+        seed[0].fileName = L"Adobe Photoshop 2026";
+        seed[0].isDirectory = true;
+
+        seed[1].fileReferenceNumber = 11;
+        seed[1].parentFileReferenceNumber = 10;
+        seed[1].fileName = L"hero_banner.psd";
+        seed[1].isDirectory = false;
+
+        seed[2].fileReferenceNumber = 12;
+        seed[2].parentFileReferenceNumber = 10;
+        seed[2].fileName = L"notes.txt";
+        seed[2].isDirectory = false;
+
+        ASSERT_TRUE(parser.importSnapshot(std::move(seed), 100ULL, 0u));
+
+        const std::wstring q = L"ext:psd hero";
+        const SearchParseOptions parseOpts{};
+        const SearchExpression preParsed = SearchExpression::parse(q, parseOpts);
+
+        const auto viaStr = parser.Search(q, 20, {}, {}, parseOpts);
+        const auto viaPreParsed = parser.Search(q, preParsed, 20, {}, {}, parseOpts);
+        ASSERT_EQ(viaStr.size(), 1u);
+        ASSERT_EQ(viaPreParsed.size(), 1u);
+        EXPECT_EQ(viaStr[0].fileName, L"hero_banner.psd");
+        EXPECT_EQ(viaPreParsed[0].fileName, viaStr[0].fileName);
+
+        std::vector<ViewportSlotHit> hitsStr;
+        std::vector<ViewportSlotHit> hitsPre;
+        parser.CollectViewportSlots(0, q, {}, {}, parseOpts, hitsStr);
+        parser.CollectViewportSlots(0, q, {}, {}, parseOpts, hitsPre, &preParsed);
+        ASSERT_EQ(hitsStr.size(), 1u);
+        ASSERT_EQ(hitsPre.size(), 1u);
+        EXPECT_EQ(hitsPre[0].slotIdx, hitsStr[0].slotIdx);
+    }
+}
+
+
 
 

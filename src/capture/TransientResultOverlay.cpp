@@ -5,6 +5,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/TransientResultOverlay.h"
+#include "capture/ClipboardUtils.h"
+#include "capture/OcrPresentationPolicy.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/PinContextMenuModel.h"
 #include "core/config/ConfigManager.h"
@@ -15,12 +17,14 @@
 #include "core/translate/TranslationService.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
 #include "ocr/DeepOcrEngine.h"
 #include "ocr/OcrModelGuidePolicy.h"
 
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <windowsx.h>
 
@@ -28,6 +32,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <iomanip>
+#include <sstream>
 #include <thread>
 #include <utility>
 
@@ -50,6 +58,30 @@ std::atomic<uint32_t> g_activeWorkers{0};
 
 bool isZhUi() noexcept {
     return tools3000::core::isUiLanguageChinese();
+}
+
+std::wstring buildTimestampedTranslatedFileName() {
+    std::time_t now = std::time(nullptr);
+    std::tm localTm{};
+    localtime_s(&localTm, &now);
+    std::wostringstream oss;
+    oss << L"Tools3000_Translated_"
+        << std::put_time(&localTm, L"%Y%m%d_%H%M%S")
+        << L".png";
+    return oss.str();
+}
+
+std::filesystem::path resolveOverlaySaveDirectory() {
+    const std::string configured =
+        tools3000::core::ConfigManager::instance().get<std::string>("/capture/savePath", "");
+    if (!configured.empty()) {
+        std::filesystem::path p = tools3000::core::WinUtils::utf8ToPath(configured);
+        std::error_code ec;
+        if (std::filesystem::exists(p, ec) && std::filesystem::is_directory(p, ec)) {
+            return p;
+        }
+    }
+    return {};
 }
 
 cv::Mat toPremultipliedBgra(const cv::Mat& src) {
@@ -582,7 +614,7 @@ void TransientResultOverlay::layoutWindowForScale() {
     const float pad = kBaseShadowPad * m_dpiScale;
     const float barH = kBaseBarHeight * m_dpiScale;
     const float barGap = kBaseBarGap * m_dpiScale;
-    const float minBarW = (m_mode == Mode::Translate ? 360.0f : 310.0f) * m_dpiScale;
+    const float minBarW = (hasTranslation() ? 550.0f : (m_mode == Mode::Translate ? 380.0f : 310.0f)) * m_dpiScale;
 
     const int maxImgW = (std::max)(120, static_cast<int>(work.right - work.left) - static_cast<int>(pad * 2 + 24));
     const int maxImgH = (std::max)(80, static_cast<int>(work.bottom - work.top) - static_cast<int>(pad * 2 + barH + barGap + 24));
@@ -731,7 +763,9 @@ void TransientResultOverlay::startOcrAndOptionalTranslate(bool runTranslateAfter
                         self->m_providerShort = std::move(transOut.providerShort);
                         self->m_providerDetail = std::move(transOut.providerDetail);
                         self->m_showingTranslation = true;
+                        self->m_peekingOriginal = false;
                         self->uploadBitmaps();
+                        self->layoutWindowForScale();
                     } else {
                         const std::wstring err = !transOut.friendlyError.empty()
                             ? transOut.friendlyError
@@ -763,7 +797,11 @@ void TransientResultOverlay::startOcrAndOptionalTranslate(bool runTranslateAfter
                             }
                         }
                         if (!all.empty()) {
-                            tools3000::core::WinUtils::copyToClipboard(all);
+                            const std::string formatted = formatOcrTextForClipboard(
+                                all, tools3000::core::ConfigManager::instance());
+                            if (!formatted.empty()) {
+                                tools3000::core::WinUtils::copyToClipboard(formatted);
+                            }
                         }
                     }
                 }
@@ -834,8 +872,10 @@ void TransientResultOverlay::startTranslateTask(const std::string& targetLangOve
                     self->m_providerShort = std::move(transOut.providerShort);
                     self->m_providerDetail = std::move(transOut.providerDetail);
                     self->m_showingTranslation = true;
+                    self->m_peekingOriginal = false;
                     self->m_mode = Mode::Translate;
                     self->uploadBitmaps();
+                    self->layoutWindowForScale();
                 } else {
                     self->m_noticeText = !transOut.friendlyError.empty()
                         ? transOut.friendlyError
@@ -853,8 +893,26 @@ void TransientResultOverlay::toggleTranslationView() {
         triggerTranslate();
         return;
     }
+    m_peekingOriginal = false;
+    m_holdingPeekBtn = false;
+    m_holdingSpacePeek = false;
     m_showingTranslation = !m_showingTranslation;
     render();
+}
+
+void TransientResultOverlay::setPeekOriginal(bool peeking) {
+    if (!hasTranslation() || !m_showingTranslation) {
+        if (m_peekingOriginal) {
+            m_peekingOriginal = false;
+            if (m_hwnd && IsWindowVisible(m_hwnd)) render();
+        }
+        return;
+    }
+    if (m_peekingOriginal == peeking) return;
+    m_peekingOriginal = peeking;
+    if (m_hwnd && IsWindowVisible(m_hwnd)) {
+        render();
+    }
 }
 
 void TransientResultOverlay::triggerTranslate(const std::string& targetLangOverride) {
@@ -866,9 +924,13 @@ void TransientResultOverlay::injectTranslationForTest(cv::Mat translatedImage, s
     m_translatedImageBgra = toPremultipliedBgra(m_translatedImageRaw);
     m_translatedText = std::move(translatedText);
     m_showingTranslation = !m_translatedImageBgra.empty();
+    m_peekingOriginal = false;
     m_busy.store(false, std::memory_order_release);
     uploadBitmaps();
-    if (m_hwnd && IsWindowVisible(m_hwnd)) render();
+    if (m_hwnd && IsWindowVisible(m_hwnd)) {
+        layoutWindowForScale();
+        render();
+    }
 }
 
 std::string TransientResultOverlay::selectedLinesTextUtf8() const {
@@ -884,7 +946,8 @@ std::string TransientResultOverlay::selectedLinesTextUtf8() const {
 bool TransientResultOverlay::copyActiveText() {
     const bool zh = isZhUi();
     std::string payload;
-    if (isShowingTranslation() && !m_translatedText.empty()) {
+    const bool copyingTranslation = isShowingTranslation() && !m_translatedText.empty();
+    if (copyingTranslation) {
         payload = m_translatedText;
     } else if (!m_selectedLines.empty()) {
         payload = selectedLinesTextUtf8();
@@ -901,6 +964,10 @@ bool TransientResultOverlay::copyActiveText() {
         }
     }
     if (payload.empty()) return false;
+    if (!copyingTranslation) {
+        payload = formatOcrTextForClipboard(payload, tools3000::core::ConfigManager::instance());
+        if (payload.empty()) return false;
+    }
     const bool ok = tools3000::core::WinUtils::copyToClipboard(payload);
     m_noticeText = ok
         ? (isShowingTranslation()
@@ -912,6 +979,110 @@ bool TransientResultOverlay::copyActiveText() {
     m_noticeUntilTick = GetTickCount64() + 1800ULL;
     if (m_hwnd) {
         SetTimer(m_hwnd, kTimerIdNotice, 1850, nullptr);
+        render();
+    }
+    return ok;
+}
+
+bool TransientResultOverlay::copyTranslatedImage() {
+    if (m_translatedImageRaw.empty()) return false;
+    const bool zh = isZhUi();
+    const bool ok = ClipboardUtils::copyImageToClipboard(m_translatedImageRaw, L"", m_hwnd);
+    m_noticeText = ok
+        ? tools3000::core::trWCstrFor(zh, L"已复制译图", L"Translated image copied")
+        : tools3000::core::trWCstrFor(zh, L"复制失败", L"Copy failed");
+    m_noticeUntilTick = GetTickCount64() + 1800ULL;
+    if (m_hwnd) {
+        SetTimer(m_hwnd, kTimerIdNotice, 1850, nullptr);
+        render();
+    }
+    return ok;
+}
+
+bool TransientResultOverlay::saveTranslatedImageToPath(const std::wstring& filePath) {
+    if (m_translatedImageRaw.empty() || filePath.empty()) return false;
+
+    std::filesystem::path outPath(filePath);
+    std::wstring ext = tools3000::core::WinUtils::toLower(outPath.extension().wstring());
+    if (ext.empty()) {
+        ext = L".png";
+        outPath += ext;
+    }
+    if (ext == L".jpeg") ext = L".jpg";
+    std::string encodeExt = tools3000::core::WinUtils::wstringToUtf8(ext);
+    if (encodeExt != ".png" && encodeExt != ".jpg" && encodeExt != ".webp" && encodeExt != ".bmp") {
+        encodeExt = ".png";
+    }
+
+    std::vector<uchar> encoded;
+    std::vector<int> params;
+    if (encodeExt == ".jpg") {
+        params = {cv::IMWRITE_JPEG_QUALITY, 95};
+    } else if (encodeExt == ".webp") {
+        params = {cv::IMWRITE_WEBP_QUALITY, 95};
+    }
+
+    bool ok = false;
+    try {
+        if (cv::imencode(encodeExt, m_translatedImageRaw, encoded, params) && !encoded.empty()) {
+            const std::string bytes(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+            ok = tools3000::core::WinUtils::atomicWriteFileWithFlush(outPath.wstring(), bytes);
+        }
+    } catch (const std::exception& e) {
+        LOG_WARN("TransientResultOverlay: failed to encode translated image: {}", e.what());
+        ok = false;
+    }
+
+    if (ok) {
+        LOG_INFO("TransientResultOverlay: saved translated image to {}",
+                 tools3000::core::WinUtils::pathToUtf8(outPath));
+    }
+    return ok;
+}
+
+bool TransientResultOverlay::saveTranslatedImage() {
+    if (m_translatedImageRaw.empty()) return false;
+    const bool zh = isZhUi();
+
+    tools3000::core::FileDialogRequest req;
+    req.mode = tools3000::core::FileDialogMode::SaveFile;
+    req.ownerHwnd = m_hwnd;
+    req.defaultExtension = L"png";
+    req.defaultFileName = buildTimestampedTranslatedFileName();
+    req.initialDirectory = resolveOverlaySaveDirectory();
+    req.filters = {
+        {tools3000::core::trWCstrFor(zh, L"PNG 图片 (*.png)", L"PNG Image (*.png)"), L"*.png"},
+        {tools3000::core::trWCstrFor(zh, L"JPEG 图片 (*.jpg;*.jpeg)", L"JPEG Image (*.jpg;*.jpeg)"), L"*.jpg;*.jpeg"},
+        {tools3000::core::trWCstrFor(zh, L"WebP 图片 (*.webp)", L"WebP Image (*.webp)"), L"*.webp"},
+        {tools3000::core::trWCstrFor(zh, L"BMP 图片 (*.bmp)", L"BMP Image (*.bmp)"), L"*.bmp"},
+    };
+    const auto dlgRes = tools3000::core::OutOfProcessFileDialog::show(req);
+    if (dlgRes.cancelled) return false;
+    if (!dlgRes.accepted || dlgRes.selectedPath.empty()) {
+        m_noticeText = tools3000::core::trWCstrFor(zh, L"无法打开保存对话框", L"Unable to open save dialog");
+        m_noticeUntilTick = GetTickCount64() + 2200ULL;
+        if (m_hwnd) {
+            SetTimer(m_hwnd, kTimerIdNotice, 2250, nullptr);
+            render();
+        }
+        return false;
+    }
+
+    std::filesystem::path targetPath = dlgRes.selectedPath;
+    if (targetPath.extension().empty()) {
+        const wchar_t* chosenExt = (dlgRes.selectedFilterIndex == 2) ? L".jpg"
+                                 : (dlgRes.selectedFilterIndex == 3) ? L".webp"
+                                 : (dlgRes.selectedFilterIndex == 4) ? L".bmp" : L".png";
+        targetPath += chosenExt;
+    }
+
+    const bool ok = saveTranslatedImageToPath(targetPath.wstring());
+    m_noticeText = ok
+        ? tools3000::core::trWCstrFor(zh, L"译图已保存", L"Translated image saved")
+        : tools3000::core::trWCstrFor(zh, L"保存失败", L"Save failed");
+    m_noticeUntilTick = GetTickCount64() + 2000ULL;
+    if (m_hwnd) {
+        SetTimer(m_hwnd, kTimerIdNotice, 2050, nullptr);
         render();
     }
     return ok;
@@ -1138,9 +1309,22 @@ void TransientResultOverlay::renderToBoundTarget(int width, int height) {
     if (m_mode == Mode::Translate || hasTranslation()) {
         specs.push_back({ActionId::ToggleOrigTrans,
                          isShowingTranslation() ? (zh ? L"译文·Tab" : L"Trans·Tab") : (zh ? L"原文·Tab" : L"Orig·Tab"),
-                         zh ? 68.0f : 72.0f, isShowingTranslation()});
-        specs.push_back({ActionId::TargetLang, zh ? L"语种" : L"Lang", zh ? 44.0f : 48.0f, false});
-        specs.push_back({ActionId::Copy, zh ? L"复制译文" : L"Copy", zh ? 64.0f : 52.0f, false});
+                         zh ? 64.0f : 68.0f, isShowingTranslation()});
+        if (hasTranslation() && m_showingTranslation) {
+            specs.push_back({ActionId::PeekOriginal,
+                             tools3000::core::trWCstrFor(zh, L"按住看原图", L"Hold Orig"),
+                             zh ? 72.0f : 66.0f, m_peekingOriginal});
+        }
+        specs.push_back({ActionId::TargetLang, zh ? L"语种" : L"Lang", zh ? 40.0f : 44.0f, false});
+        specs.push_back({ActionId::Copy, zh ? L"复制译文" : L"Copy", zh ? 60.0f : 48.0f, false});
+        if (hasTranslation()) {
+            specs.push_back({ActionId::CopyTranslatedImg,
+                             tools3000::core::trWCstrFor(zh, L"复制译图", L"Copy Image"),
+                             zh ? 60.0f : 72.0f, false});
+            specs.push_back({ActionId::SaveTranslatedImg,
+                             tools3000::core::trWCstrFor(zh, L"保存译图", L"Save Image"),
+                             zh ? 60.0f : 70.0f, false});
+        }
     } else {
         specs.push_back({ActionId::Copy,
                          !m_selectedLines.empty() ? (zh ? L"复制选区" : L"Copy Sel") : (zh ? L"复制" : L"Copy"),
@@ -1176,10 +1360,16 @@ void TransientResultOverlay::renderToBoundTarget(int width, int height) {
 
     const float btnGap = 5.0f * s;
     const float barPadX = 6.0f * s;
-    float totalBarW = barPadX * 2.0f;
+    float rawBtnsW = 0.0f;
     for (size_t i = 0; i < specs.size(); ++i) {
-        totalBarW += specs[i].baseW * s + (i > 0 ? btnGap : 0.0f);
+        rawBtnsW += specs[i].baseW * s;
     }
+    const float gapsW = specs.size() > 1 ? static_cast<float>(specs.size() - 1) * btnGap : 0.0f;
+    const float maxAllowedBarW = (std::max)(120.0f * s, static_cast<float>(width) - pad);
+    const float fitRatio = (barPadX * 2.0f + gapsW + rawBtnsW > maxAllowedBarW && rawBtnsW > 1.0f)
+        ? (std::max)(0.62f, (maxAllowedBarW - barPadX * 2.0f - gapsW) / rawBtnsW)
+        : 1.0f;
+    const float totalBarW = barPadX * 2.0f + gapsW + rawBtnsW * fitRatio;
     const float barX = std::clamp((static_cast<float>(width) - totalBarW) * 0.5f,
                                   pad * 0.5f, (std::max)(pad * 0.5f, static_cast<float>(width) - totalBarW - pad * 0.5f));
     const float barY = m_barOnTop ? pad : (m_imageRect.bottom + barGap);
@@ -1189,7 +1379,7 @@ void TransientResultOverlay::renderToBoundTarget(int width, int height) {
     const float btnTop = barY + 4.0f * s;
     const float btnBot = barY + barH - 4.0f * s;
     for (const auto& sp : specs) {
-        const float bw = sp.baseW * s;
+        const float bw = sp.baseW * s * fitRatio;
         m_barButtons.push_back({sp.id, D2D1::RectF(cx, btnTop, cx + bw, btnBot), sp.label, sp.active});
         cx += bw + btnGap;
     }
@@ -1229,8 +1419,8 @@ void TransientResultOverlay::renderToBoundTarget(int width, int height) {
         m_renderTarget->DrawBitmap(activeBmp, m_imageRect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     }
 
-    // 2. 原图模式下的实景选字热区框
-    if (!isShowingTranslation() && !m_busy.load(std::memory_order_acquire) && !m_sourceImageBgra.empty()) {
+    // 2. 原图模式下的实景选字热区框（按住 Space/徽章透视原图时不叠干扰框）
+    if (!isShowingTranslation() && !m_peekingOriginal && !m_busy.load(std::memory_order_acquire) && !m_sourceImageBgra.empty()) {
         const float sx = (m_imageRect.right - m_imageRect.left) / static_cast<float>(m_sourceImageBgra.cols);
         const float sy = (m_imageRect.bottom - m_imageRect.top) / static_cast<float>(m_sourceImageBgra.rows);
         for (int i = 0; i < static_cast<int>(m_ocrLines.size()); ++i) {
@@ -1261,6 +1451,28 @@ void TransientResultOverlay::renderToBoundTarget(int width, int height) {
     // 图像微晶细边（明确无痕浮层身份，清爽不抢眼）
     if (brBorder) {
         m_renderTarget->DrawRectangle(m_imageRect, brBorder.Get(), 1.25f * s);
+    }
+
+    // 2.5 按住透视原图微晶角标提示
+    if (m_peekingOriginal && brBg && brText && m_hintFormat) {
+        const std::wstring peekLabel = tools3000::core::trWCstrFor(
+            zh, L"透视原图 · 松开回译图", L"Original (Release to return)");
+        const float badgeH = 24.0f * s;
+        const float badgeW = (std::min)(
+            (std::max)(60.0f * s, imgW - 16.0f * s),
+            static_cast<float>(peekLabel.size()) * (zh ? 12.0f : 7.5f) * s + 22.0f * s);
+        const D2D1_RECT_F brc = D2D1::RectF(
+            m_imageRect.left + 8.0f * s,
+            m_imageRect.top + 8.0f * s,
+            m_imageRect.left + 8.0f * s + badgeW,
+            m_imageRect.top + 8.0f * s + badgeH);
+        const auto brr = D2D1::RoundedRect(brc, badgeH * 0.5f, badgeH * 0.5f);
+        m_renderTarget->FillRoundedRectangle(&brr, brBg.Get());
+        if (brAccent) m_renderTarget->DrawRoundedRectangle(&brr, brAccent.Get(), 1.0f * s);
+        m_renderTarget->DrawTextW(
+            peekLabel.c_str(), static_cast<UINT32>(peekLabel.size()), m_hintFormat.Get(),
+            D2D1::RectF(brc.left + 9.0f * s, brc.top, brc.right - 9.0f * s, brc.bottom),
+            brText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 
     // 3. 忙碌/反馈居中轻量微胶囊
@@ -1404,6 +1616,10 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
                 if (ptInRectF(self->m_barButtons[i].rect, pt)) {
                     self->m_pressedBarIndex = i;
                     SetCapture(hwnd);
+                    if (self->m_barButtons[i].id == ActionId::PeekOriginal) {
+                        self->m_holdingPeekBtn = true;
+                        self->setPeekOriginal(true);
+                    }
                     return 0;
                 }
             }
@@ -1481,10 +1697,18 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
             const int pressedBtn = self->m_pressedBarIndex;
             const bool wasDragging = self->m_draggingWindow;
             const bool wasMarquee = self->m_isMarqueeSelecting;
+            const bool wasHoldingPeek = self->m_holdingPeekBtn;
             self->m_pressedBarIndex = -1;
             self->m_draggingWindow = false;
             self->m_isMarqueeSelecting = false;
+            self->m_holdingPeekBtn = false;
             if (GetCapture() == hwnd) ReleaseCapture();
+            if (wasHoldingPeek) {
+                if (!self->m_holdingSpacePeek) {
+                    self->setPeekOriginal(false);
+                }
+                return 0;
+            }
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             if (wasDragging || wasMarquee) {
                 self->updateHover(pt);
@@ -1498,6 +1722,8 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
                         case ActionId::ToggleOrigTrans:
                             self->toggleTranslationView();
                             break;
+                        case ActionId::PeekOriginal:
+                            break;
                         case ActionId::TargetLang: {
                             POINT sp{static_cast<LONG>(btn.rect.left), static_cast<LONG>(btn.rect.bottom)};
                             ClientToScreen(hwnd, &sp);
@@ -1506,6 +1732,12 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
                         }
                         case ActionId::Copy:
                             self->copyActiveText();
+                            break;
+                        case ActionId::CopyTranslatedImg:
+                            self->copyTranslatedImage();
+                            break;
+                        case ActionId::SaveTranslatedImg:
+                            self->saveTranslatedImage();
                             break;
                         case ActionId::TranslateNow:
                             self->triggerTranslate();
@@ -1550,6 +1782,11 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
                 }
             } else if (wParam == VK_TAB) {
                 self->toggleTranslationView();
+            } else if (wParam == VK_SPACE) {
+                if ((lParam & 0x40000000) == 0 && self->hasTranslation() && self->m_showingTranslation) {
+                    self->m_holdingSpacePeek = true;
+                    self->setPeekOriginal(true);
+                }
             } else if (ctrl && wParam == 'C') {
                 self->copyActiveText();
             } else if (ctrl && wParam == 'A' && !self->isShowingTranslation()) {
@@ -1561,6 +1798,21 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
             }
             return 0;
         }
+        case WM_KEYUP:
+            if (wParam == VK_SPACE && self->m_holdingSpacePeek) {
+                self->m_holdingSpacePeek = false;
+                if (!self->m_holdingPeekBtn) {
+                    self->setPeekOriginal(false);
+                }
+            }
+            return 0;
+        case WM_KILLFOCUS:
+            if (self->m_holdingSpacePeek || self->m_holdingPeekBtn || self->m_peekingOriginal) {
+                self->m_holdingSpacePeek = false;
+                self->m_holdingPeekBtn = false;
+                self->setPeekOriginal(false);
+            }
+            return 0;
         case WM_TIMER:
             if (wParam == kTimerIdSpin) {
                 if (self->m_busy.load(std::memory_order_acquire) && IsWindowVisible(hwnd)) {
@@ -1585,6 +1837,12 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
             self->m_pressedBarIndex = -1;
             self->m_draggingWindow = false;
             self->m_isMarqueeSelecting = false;
+            if (self->m_holdingPeekBtn) {
+                self->m_holdingPeekBtn = false;
+                if (!self->m_holdingSpacePeek) {
+                    self->setPeekOriginal(false);
+                }
+            }
             return 0;
         default:
             return DefWindowProcW(hwnd, msg, wParam, lParam);

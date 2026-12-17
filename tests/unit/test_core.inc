@@ -2,6 +2,11 @@
 // test_core.inc — CORE 模块化单元测试集
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "core/translate/TranslationService.h"
+#include "core/translate/TranslateDictionaryAndTts.h"
+#include "core/translate/VlmVisionOcr.h"
+#include "ui/SelectionTranslateTrigger.h"
+
 TEST(WinUtilsTest, SpecialAndSystemWindows) {
     using tools3000::core::WinUtils;
     // 验证空句柄与伪句柄边界安全，无崩溃
@@ -11266,10 +11271,11 @@ TEST(BuiltinCommandBusAndRemapperTest, KeyboardRemapperBuiltinCommandRuleNormali
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("54"), BuiltinCommand::CaptureRegionTranslate);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("55"), BuiltinCommand::ExecuteWorkflow);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("56"), BuiltinCommand::OpenTodo);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("57"), BuiltinCommand::ToggleScreenAnnotator);
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("03").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("-1").has_value());
-    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("57").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("58").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("abc").has_value());
 
     // 2. 规则持久化归一化（builtin 与 command 别名兼容 + commandParam 保留）
@@ -13170,6 +13176,109 @@ TEST(ClipboardManagerTest, AutoFocusSearchOnShowDefaultsFalseAndPersists) {
     EXPECT_FALSE(cfg.get<bool>("/clipboard/autoFocusSearchOnShow", true));
 }
 
+// #153 防回退：按目标进程家族与是否同进程分流失焦恢复后的焦点回稳缓冲期
+TEST(ClipboardManagerTest, ResolvePostFocusSettleDelayMsRoutesChromiumAndNativeTargets) {
+    using tools3000::clipboard::ClipboardManager;
+
+    // 1. 同进程（Tools3000 自身窗口）固定 35ms，优先级高于进程名匹配
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("Tools3000.exe", true), 35u);
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("chrome.exe", true), 35u);
+
+    // 2. Chromium / Electron / Firefox 等多进程渲染宿主大小写无关且兼容完整路径 -> 65ms
+    const char* kMultiProcessTargets[] = {
+        "chrome.exe",
+        "MSEDGE.EXE",
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+        "brave.exe",
+        "vivaldi.exe",
+        "opera.exe",
+        "arc.exe",
+        "firefox.exe",
+        "zen.exe",
+        "Code.exe",
+        "electron.exe",
+        "WeChat.exe",
+        "QQ.exe",
+        "Feishu.exe",
+        "DingTalk.exe",
+        "  msedge.exe  ",
+    };
+    for (const char* target : kMultiProcessTargets) {
+        EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs(target, false), 65u) << "target=" << target;
+    }
+
+    // 3. 原生 Win32 应用与空进程名保持 25ms 零额外延迟
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("notepad.exe", false), 25u);
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("explorer.exe", false), 25u);
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("WindowsTerminal.exe", false), 25u);
+    EXPECT_EQ(ClipboardManager::resolvePostFocusSettleDelayMs("", false), 25u);
+}
+
+// #153 防回退：软释放残留 VK_MENU 前必须前置 0xFC (VK_NONAME) Down+Up 中和脉冲，杜绝激活 Chrome/Edge 菜单栏
+TEST(ClipboardManagerTest, BuildCtrlVPasteInputsPrependsVkNoNameMaskBeforeAltRelease) {
+    using tools3000::clipboard::ClipboardManager;
+
+    // 1. 无残留修饰键：精准 4 条输入（Ctrl Down, V Down, V Up, Ctrl Up），不额外插入 0xFC
+    const auto plainInputs = ClipboardManager::buildCtrlVPasteInputs(false, false, false, false);
+    ASSERT_EQ(plainInputs.size(), 4u);
+    EXPECT_EQ(plainInputs[0].ki.wVk, VK_CONTROL);
+    EXPECT_EQ(plainInputs[0].ki.dwFlags, 0u);
+    EXPECT_EQ(plainInputs[1].ki.wVk, static_cast<WORD>('V'));
+    EXPECT_EQ(plainInputs[1].ki.dwFlags, 0u);
+    EXPECT_EQ(plainInputs[2].ki.wVk, static_cast<WORD>('V'));
+    EXPECT_EQ(plainInputs[2].ki.dwFlags, KEYEVENTF_KEYUP);
+    EXPECT_EQ(plainInputs[3].ki.wVk, VK_CONTROL);
+    EXPECT_EQ(plainInputs[3].ki.dwFlags, KEYEVENTF_KEYUP);
+    for (const auto& in : plainInputs) {
+        EXPECT_EQ(in.type, INPUT_KEYBOARD);
+        EXPECT_EQ(in.ki.dwExtraInfo, ClipboardManager::kInternalKeyboardInjectedTag);
+    }
+
+    // 2. 残留 Alt：严格按 [0xFC Down, 0xFC Up, VK_MENU Up, Ctrl Down, V Down, V Up, Ctrl Up] 顺序输出
+    const auto altInputs = ClipboardManager::buildCtrlVPasteInputs(true, false, false, false);
+    ASSERT_EQ(altInputs.size(), 7u);
+    EXPECT_EQ(altInputs[0].ki.wVk, 0xFCu);
+    EXPECT_EQ(altInputs[0].ki.dwFlags, 0u);
+    EXPECT_EQ(altInputs[1].ki.wVk, 0xFCu);
+    EXPECT_EQ(altInputs[1].ki.dwFlags, KEYEVENTF_KEYUP);
+    EXPECT_EQ(altInputs[2].ki.wVk, VK_MENU);
+    EXPECT_EQ(altInputs[2].ki.dwFlags, KEYEVENTF_KEYUP);
+    EXPECT_EQ(altInputs[3].ki.wVk, VK_CONTROL);
+    EXPECT_EQ(altInputs[3].ki.dwFlags, 0u);
+    EXPECT_EQ(altInputs[4].ki.wVk, static_cast<WORD>('V'));
+    EXPECT_EQ(altInputs[5].ki.wVk, static_cast<WORD>('V'));
+    EXPECT_EQ(altInputs[6].ki.wVk, VK_CONTROL);
+    for (const auto& in : altInputs) {
+        EXPECT_EQ(in.ki.dwExtraInfo, ClipboardManager::kInternalKeyboardInjectedTag);
+    }
+
+    // 3. Alt + Shift + LWin + RWin 全组合软释放：0xFC 紧贴在 VK_MENU KEYUP 之前
+    const auto allInputs = ClipboardManager::buildCtrlVPasteInputs(true, true, true, true);
+    ASSERT_EQ(allInputs.size(), 10u);
+    EXPECT_EQ(allInputs[0].ki.wVk, 0xFCu);
+    EXPECT_EQ(allInputs[1].ki.wVk, 0xFCu);
+    EXPECT_EQ(allInputs[2].ki.wVk, VK_MENU);
+    EXPECT_EQ(allInputs[3].ki.wVk, VK_SHIFT);
+    EXPECT_EQ(allInputs[4].ki.wVk, VK_LWIN);
+    EXPECT_EQ(allInputs[5].ki.wVk, VK_RWIN);
+    EXPECT_EQ(allInputs[6].ki.wVk, VK_CONTROL);
+}
+
+// #226 防回退：批量粘贴 promoteOnPaste 置顶逆序生成，确保浮顶后保持原有相对顺序
+TEST(ClipboardManagerTest, BuildBatchPromoteTouchOrderReversesIncludedIdsForOrderPreservation) {
+    using tools3000::clipboard::ClipboardManager;
+
+    EXPECT_TRUE(ClipboardManager::buildBatchPromoteTouchOrder({}).empty());
+
+    const std::vector<uint64_t> single = {42};
+    EXPECT_EQ(ClipboardManager::buildBatchPromoteTouchOrder(single), single);
+
+    const std::vector<uint64_t> multi = {101, 205, 309, 412};
+    const std::vector<uint64_t> expected = {412, 309, 205, 101};
+    EXPECT_EQ(ClipboardManager::buildBatchPromoteTouchOrder(multi), expected);
+}
+
 // EDR 最小权限降敏防回退：对自身窗口与桌面壳层 explorer.exe 免跨进程句柄探测，且查询仅用最小只读权限
 TEST(WinUtilsLeastPrivilegeTest, SkipsExplorerShellAndSelfCrossProcessHandleProbe) {
     using tools3000::core::WinUtils;
@@ -13235,4 +13344,1217 @@ TEST(WinCallbackGuardTest, CatchesExceptionsAndResetsScopedFlag) {
         throw std::runtime_error("simulated callback error");
     });
     EXPECT_FALSE(busyFlag);
+}
+
+#include "core/commands/ActionPipelineEngine.h"
+
+// 回归守护（战役 1）：高危键分类策略、rebindHotkey 防内部双绑、静音键 recording 作用域、
+// WindowKit 默认键与冲突校验、RemoteMaster 急救键防纯 Shift+字母、KeyboardHook 三重安全加固与超级面板文案。
+TEST(HotkeySafetyGuardTest, ClassifySafetyLevelsRebindGuardAndHookHardening) {
+    using namespace tools3000::core;
+
+    // 1. HotkeySafetyLevel 三级分类矩阵
+    const auto expectLevel = [](const char* expr, HotkeySafetyLevel expected) {
+        const auto parsed = HotkeyDef::fromString(expr);
+        ASSERT_TRUE(parsed.has_value()) << "Failed to parse: " << expr;
+        EXPECT_EQ(HotkeyManager::classifySafety(*parsed), expected) << "Unexpected level for: " << expr;
+    };
+    // HardBlocked（绝对禁止全局绑定）
+    expectLevel("Win+L", HotkeySafetyLevel::HardBlocked);
+    expectLevel("Ctrl+Alt+Delete", HotkeySafetyLevel::HardBlocked);
+    expectLevel("Alt+Tab", HotkeySafetyLevel::HardBlocked);
+    expectLevel("Ctrl+Shift+Esc", HotkeySafetyLevel::HardBlocked);
+    expectLevel("Alt+F4", HotkeySafetyLevel::HardBlocked);
+
+    // DangerousCommon（高危通用基础编辑键，需二次确认）
+    for (const char* dangerous : {
+             "Ctrl+A", "Ctrl+C", "Ctrl+F", "Ctrl+N", "Ctrl+P", "Ctrl+R", "Ctrl+S",
+             "Ctrl+T", "Ctrl+V", "Ctrl+W", "Ctrl+X", "Ctrl+Y", "Ctrl+Z",
+             "Ctrl+Tab", "Ctrl+Enter", "Ctrl+Backspace",
+             "A", "Z", "0", "9", "Space", "Shift+A", "Shift+5", "Shift+Space"}) {
+        expectLevel(dangerous, HotkeySafetyLevel::DangerousCommon);
+    }
+
+    // Safe（常规安全组合与双击修饰键）
+    for (const char* safe : {
+             "Ctrl+Shift+R", "Alt+Space", "F1", "F3", "Ctrl+Alt+Win+Right",
+             "Double+Ctrl", "Ctrl+G", "Ctrl+Shift+P", "Alt+Shift+D"}) {
+        expectLevel(safe, HotkeySafetyLevel::Safe);
+    }
+
+    // 2. 静音系统声音 / 静音麦克风纳入 WhileRecording 作用域
+    EXPECT_EQ(hotkeyArmScopeForName("Mute System Audio"), HotkeyArmScope::WhileRecording);
+    EXPECT_EQ(hotkeyArmScopeForName("Mute Microphone"), HotkeyArmScope::WhileRecording);
+    EXPECT_FALSE(hotkeyShouldBeArmed(hotkeyArmScopeForName("Mute System Audio"), false));
+    EXPECT_TRUE(hotkeyShouldBeArmed(hotkeyArmScopeForName("Mute System Audio"), true));
+
+    // 3. HotkeyManager::registerHotkey 拦截 HardBlocked（含 Win+L）
+    auto& hm = HotkeyManager::instance();
+    const std::string hardTestName = "__Campaign1HardBlockedReg";
+    hm.unregisterHotkey(hardTestName);
+    EXPECT_FALSE(hm.registerHotkey(hardTestName, *HotkeyDef::fromString("Win+L"), []() {}));
+    EXPECT_FALSE(hm.registerHotkey(hardTestName, *HotkeyDef::fromString("Alt+F4"), []() {}));
+    EXPECT_FALSE(hm.registerHotkey(hardTestName, *HotkeyDef::fromString("Alt+Tab"), []() {}));
+    EXPECT_FALSE(hm.registerHotkey(hardTestName, *HotkeyDef::fromString("Ctrl+Shift+Esc"), []() {}));
+    EXPECT_FALSE(hm.registerHotkey(hardTestName, *HotkeyDef::fromString("Ctrl+Alt+Delete"), []() {}));
+
+    // 4. rebindHotkey 堵住 m_paused / armed=false / useHook 路径的内部静默双绑漏洞
+    const std::string nameA = "__Campaign1DupA";
+    const std::string nameB = "__Campaign1DupB";
+    hm.unregisterHotkey(nameA);
+    hm.unregisterHotkey(nameB);
+    ASSERT_TRUE(hm.registerHotkey(nameA, HotkeyDef{}, []() {}));
+    ASSERT_TRUE(hm.registerHotkey(nameB, HotkeyDef{}, []() {}));
+    hm.setHotkeyArmed(nameA, false);
+    hm.setHotkeyArmed(nameB, false);
+    const HotkeyDef key1 = *HotkeyDef::fromString("Ctrl+Alt+Shift+F13");
+    const HotkeyDef key2 = *HotkeyDef::fromString("Ctrl+Alt+Shift+F14");
+    EXPECT_TRUE(hm.rebindHotkey(nameA, key1));
+    EXPECT_TRUE(hm.rebindHotkey(nameB, key2));
+    // armed=false 下尝试把 B 重绑成 A 的热键：必须拦截并保留 B 原热键
+    EXPECT_FALSE(hm.rebindHotkey(nameB, key1));
+    ASSERT_TRUE(hm.getHotkeyDef(nameB).has_value());
+    EXPECT_EQ(*hm.getHotkeyDef(nameB), key2);
+    // m_paused=true 下尝试把 B 重绑成 A 的热键：同样必须拦截
+    hm.setHotkeyArmed(nameA, true);
+    hm.setHotkeyArmed(nameB, true);
+    hm.setPaused(true);
+    EXPECT_FALSE(hm.rebindHotkey(nameB, key1));
+    ASSERT_TRUE(hm.getHotkeyDef(nameB).has_value());
+    EXPECT_EQ(*hm.getHotkeyDef(nameB), key2);
+    hm.setPaused(false);
+
+    // 5. MessageBridge hotkey.rebind 安全拦截（HardBlocked / DangerousCommon 二次确认 / 内部冲突）
+    const auto tempCfgDir = std::filesystem::temp_directory_path() / L"tools3000_campaign1_hotkey_guard_cfg";
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+    struct TempCfgCleanup {
+        std::filesystem::path dir;
+        ~TempCfgCleanup() {
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } tempCfgGuard{tempCfgDir};
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+
+    auto& bridge = MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+    auto callRebind = [&](const nlohmann::json& p) {
+        const std::string req = nlohmann::json{{"id", 9810}, {"method", "hotkey.rebind"}, {"params", p}}.dump();
+        const auto resp = nlohmann::json::parse(bridge.handleMessage(req));
+        return resp.contains("result") ? resp["result"] : nlohmann::json::object();
+    };
+    hm.setHotkeyArmed(nameB, false);
+    const auto hardResp = callRebind({{"name", nameB}, {"hotkey", "Win+L"}});
+    EXPECT_FALSE(hardResp.value("success", true));
+    EXPECT_EQ(hardResp.value("error", ""), "system_reserved_hotkey");
+    EXPECT_EQ(hardResp.value("safetyLevel", ""), "hard_blocked");
+
+    const auto dangerResp = callRebind({{"name", nameB}, {"hotkey", "Ctrl+C"}});
+    EXPECT_FALSE(dangerResp.value("success", true));
+    EXPECT_EQ(dangerResp.value("error", ""), "dangerous_common_hotkey");
+    EXPECT_EQ(dangerResp.value("safetyLevel", ""), "dangerous_common");
+    EXPECT_EQ(dangerResp.value("hotkey", ""), "Ctrl+C");
+
+    const auto confirmedDangerResp = callRebind({{"name", nameB}, {"hotkey", "Ctrl+C"}, {"allowDangerousCommon", true}});
+    EXPECT_TRUE(confirmedDangerResp.value("success", false));
+    EXPECT_EQ(confirmedDangerResp.value("shortcut", ""), "Ctrl+C");
+
+    const auto dupResp = callRebind({{"name", nameB}, {"hotkey", key1.toString()}});
+    EXPECT_FALSE(dupResp.value("success", true));
+    EXPECT_EQ(dupResp.value("conflictType", ""), "internal");
+    hm.unregisterHotkey(nameA);
+    hm.unregisterHotkey(nameB);
+    ConfigManager::instance().set("/hotkeys/" + nameB, "");
+
+    // 6. WindowKitController 默认 moveNextMonitor 避让 Windows 虚拟桌面 Ctrl+Win+Right，且无默认热键互撞
+    const auto wkDefaults = WindowKitController::buildDefaultSettingsJson();
+    ASSERT_TRUE(wkDefaults.contains("hotkeys"));
+    const auto& wkHotkeys = wkDefaults["hotkeys"];
+    EXPECT_EQ(wkHotkeys.value("moveNextMonitor", ""), "Ctrl+Alt+Win+Right");
+    std::unordered_set<std::string> seenWkHotkeys;
+    for (const auto& [k, v] : wkHotkeys.items()) {
+        ASSERT_TRUE(v.is_string()) << k;
+        const std::string s = v.get<std::string>();
+        if (s.empty()) continue;
+        const auto parsed = HotkeyDef::fromString(s);
+        ASSERT_TRUE(parsed.has_value()) << k << "=" << s;
+        EXPECT_NE(HotkeyManager::classifySafety(*parsed), HotkeySafetyLevel::HardBlocked) << k << "=" << s;
+        EXPECT_TRUE(seenWkHotkeys.insert(parsed->toString()).second) << "Duplicate WindowKit default hotkey: " << s;
+    }
+    const auto wkHardReject = WindowKitController::instance().updateSettings({
+        {"hotkeys", {{"moveNextMonitor", "Win+L"}}}
+    });
+    EXPECT_FALSE(wkHardReject.value("success", true));
+    EXPECT_EQ(wkHardReject.value("error", ""), "system_reserved_hotkey");
+
+    // 7. RemoteMasterEngine::parseEmergencyShortcut 禁止纯 Shift+<单字母/数字/空格> 及 HardBlocked
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Shift+A").valid);
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Shift+Z").valid);
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Shift+5").valid);
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Shift+Space").valid);
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Win+L").valid);
+    EXPECT_FALSE(RemoteMasterEngine::parseEmergencyShortcut("Alt+F4").valid);
+    EXPECT_TRUE(RemoteMasterEngine::parseEmergencyShortcut("Ctrl+Shift+F12").valid);
+
+    // 8. KeyboardHook 三重加固纯算法校验（自身录键进程识别、1500ms 上下文键 TTL、1500ms 软释放窗 + 150ms 物理位无条件自愈）
+    EXPECT_TRUE(KeyboardHook::isTools3000CaptureProcessName(L"C:\\Program Files\\Tools3000\\Tools3000.exe"));
+    EXPECT_TRUE(KeyboardHook::isTools3000CaptureProcessName(L"tools3000_gpuihost.exe"));
+    EXPECT_FALSE(KeyboardHook::isTools3000CaptureProcessName(L"C:\\Windows\\notepad.exe"));
+    EXPECT_FALSE(KeyboardHook::isTools3000CaptureProcessName(L""));
+
+    EXPECT_EQ(KeyboardHook::kConsumedContextVkTtlMs, 1500u);
+    EXPECT_TRUE(KeyboardHook::isConsumedContextVkAlive(1000, 2500));
+    EXPECT_FALSE(KeyboardHook::isConsumedContextVkAlive(1000, 2501));
+
+    EXPECT_EQ(KeyboardHook::kSoftReleaseWindowMs, 1500u);
+    EXPECT_EQ(KeyboardHook::kPhysicalModStaleHealMs, 150u);
+    // 软释放 80ms 内保护物理 Alt 位不误清
+    EXPECT_EQ(KeyboardHook::computeStalePhysicalModBitsToHeal(
+                  KeyboardHook::kPhysBitLAlt, 0, KeyboardHook::kModMaskAlt, 2080, 2000, 1950),
+              0u);
+    // 物理键已逻辑松开超过 150ms（即使尚在 1500ms 软释放窗内）必须无条件清零物理位自愈
+    EXPECT_EQ(KeyboardHook::computeStalePhysicalModBitsToHeal(
+                  KeyboardHook::kPhysBitLAlt, 0, KeyboardHook::kModMaskAlt, 2200, 2000, 1950),
+              KeyboardHook::kPhysBitLAlt);
+
+    // 9. ActionPipelineEngine 超级面板划词翻译文案准确性回归
+    DetectedContextSnapshot selCtx{};
+    selCtx.selectedText = "hello world";
+    const auto zhChips = ActionPipelineEngine::instance().buildRecommendedActions(selCtx, true);
+    bool foundQuickTranslate = false;
+    for (const auto& chip : zhChips) {
+        if (chip.actionId == "builtin.quick_translate") {
+            foundQuickTranslate = true;
+            EXPECT_EQ(chip.subtitle.find("多引擎对比"), std::string::npos);
+        }
+    }
+    EXPECT_TRUE(foundQuickTranslate);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 战役 4：翻译多引擎 / Claude / 词典 / 生词本 / VLM OCR / 划词触发 回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(TranslateTier2Test, ClaudeUrlNormalizationAndResponseParsing) {
+    using namespace tools3000::core::translate;
+
+    std::string fullUrl;
+    ASSERT_TRUE(TranslationService::normalizeClaudeMessagesUrl("https://api.anthropic.com", fullUrl));
+    EXPECT_EQ(fullUrl, "https://api.anthropic.com/v1/messages");
+
+    ASSERT_TRUE(TranslationService::normalizeClaudeMessagesUrl("https://api.anthropic.com/v1/", fullUrl));
+    EXPECT_EQ(fullUrl, "https://api.anthropic.com/v1/messages");
+
+    ASSERT_TRUE(TranslationService::normalizeClaudeMessagesUrl("https://proxy.example.com/v1/messages", fullUrl));
+    EXPECT_EQ(fullUrl, "https://proxy.example.com/v1/messages");
+
+    const std::string body = R"({
+        "id": "msg_01",
+        "type": "message",
+        "content": [
+            {"type": "text", "text": "<think>reasoning</think>[\"你好世界\", \"测试通过\"]"}
+        ]
+    })";
+    std::vector<std::string> outs;
+    std::string err;
+    ASSERT_TRUE(TranslationService::parseClaudeTranslateResponse(body, 2, outs, err));
+    ASSERT_EQ(outs.size(), 2u);
+    EXPECT_EQ(outs[0], "你好世界");
+    EXPECT_EQ(outs[1], "测试通过");
+}
+
+TEST(TranslateTier2Test, GlossaryParsingAndAiSystemPromptPresets) {
+    using namespace tools3000::core::translate;
+
+    const std::string glossary =
+        "# comment line\n"
+        "Tools3000 = 工具三千\n"
+        "Pin Window -> 桌面贴图\n"
+        "QuickLook: 极速预览\n";
+    const auto entries = TranslationService::parseGlossaryEntries(glossary);
+    ASSERT_EQ(entries.size(), 3u);
+    EXPECT_EQ(entries[0].first, "Tools3000");
+    EXPECT_EQ(entries[0].second, "工具三千");
+    EXPECT_EQ(entries[1].first, "Pin Window");
+    EXPECT_EQ(entries[1].second, "桌面贴图");
+
+    TranslationSettings settings;
+    settings.promptPreset = "academic";
+    settings.glossaryText = glossary;
+    const std::string academicPrompt = TranslationService::buildAiSystemPrompt(settings, "Simplified Chinese");
+    EXPECT_NE(academicPrompt.find("Tools3000"), std::string::npos);
+    EXPECT_NE(academicPrompt.find("桌面贴图"), std::string::npos);
+
+    settings.promptPreset = "custom";
+    settings.customSystemPrompt = "Translate strictly as legal contract prose.";
+    const std::string customPrompt = TranslationService::buildAiSystemPrompt(settings, "English");
+    EXPECT_NE(customPrompt.find("legal contract prose"), std::string::npos);
+}
+
+TEST(TranslateTier2Test, DictionaryEligibilityJsonParseAndVaultPersistenceExport) {
+    using namespace tools3000::core::translate;
+
+    EXPECT_TRUE(TranslateDictionary::isLookupEligibleWord("serendipity"));
+    EXPECT_TRUE(TranslateDictionary::isLookupEligibleWord("well-known"));
+    EXPECT_FALSE(TranslateDictionary::isLookupEligibleWord("two words"));
+    EXPECT_FALSE(TranslateDictionary::isLookupEligibleWord("a"));
+    EXPECT_FALSE(TranslateDictionary::isLookupEligibleWord("中文词"));
+
+    const std::string sampleDictJson = R"([{
+        "word": "ephemeral",
+        "phonetics": [
+            {"text": "/ɪˈfɛm.ə.ɹəl/", "audio": "https://cdn.example.com/us.mp3"},
+            {"text": "/ɪˈfem.ər.əl/", "audio": "https://cdn.example.com/uk.mp3"}
+        ],
+        "meanings": [{
+            "partOfSpeech": "adjective",
+            "definitions": [
+                {"definition": "Lasting for a very short time.", "example": "Fashions are ephemeral."}
+            ]
+        }]
+    }])";
+    const auto parsed = TranslateDictionary::parseFreeDictionaryApiJson("ephemeral", sampleDictJson);
+    ASSERT_TRUE(parsed.success);
+    EXPECT_TRUE(parsed.isWord);
+    EXPECT_EQ(parsed.word, "ephemeral");
+    EXPECT_FALSE(parsed.phoneticUs.empty());
+    ASSERT_EQ(parsed.meanings.size(), 1u);
+    EXPECT_EQ(parsed.meanings[0].partOfSpeech, "adjective");
+    ASSERT_FALSE(parsed.meanings[0].definitions.empty());
+
+    const auto tmpVaultDir = std::filesystem::temp_directory_path() / L"Tools3000_TranslateVaultTest";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpVaultDir, ec);
+    {
+        TranslateVault vault(tmpVaultDir);
+        const uint64_t h1 = vault.addHistory("hello", "你好", "en", "zh-CN", "edge_free");
+        EXPECT_GT(h1, 0u);
+        const auto hist = vault.listHistory(10);
+        ASSERT_EQ(hist.size(), 1u);
+        EXPECT_EQ(hist[0].translatedText, "你好");
+
+        bool saved = false;
+        ASSERT_TRUE(vault.toggleVocab("ephemeral", "/ɪˈfɛm.ə.ɹəl/", "短暂的", "note, with \"quotes\"", &saved));
+        EXPECT_TRUE(saved);
+        EXPECT_TRUE(vault.isInVocab("ephemeral"));
+
+        const auto vocab = vault.listVocab();
+        ASSERT_EQ(vocab.size(), 1u);
+        const std::string csv = TranslateVault::formatVocabAsCsv(vocab, true);
+        EXPECT_EQ(csv.compare(0, 3, "\xEF\xBB\xBF"), 0);
+        EXPECT_NE(csv.find("\"note, with \"\"quotes\"\"\""), std::string::npos);
+
+        const std::string anki = TranslateVault::formatVocabAsAnkiTsv(vocab);
+        EXPECT_NE(anki.find("ephemeral\t"), std::string::npos);
+        EXPECT_NE(anki.find("短暂的"), std::string::npos);
+
+        // 再次 toggle 移除
+        ASSERT_TRUE(vault.toggleVocab("ephemeral", "", "", "", &saved));
+        EXPECT_FALSE(saved);
+        EXPECT_FALSE(vault.isInVocab("ephemeral"));
+    }
+    std::filesystem::remove_all(tmpVaultDir, ec);
+}
+
+TEST(TranslateTier2Test, VlmVisionOcrPayloadAndSelectionTriggerPolicies) {
+    using namespace tools3000::core::translate;
+    using namespace tools3000::ui;
+
+    const std::string formulaPrompt = VlmVisionOcr::buildPromptForMode(VlmOcrMode::Formula);
+    EXPECT_NE(formulaPrompt.find("LaTeX"), std::string::npos);
+    const std::string tablePrompt = VlmVisionOcr::buildPromptForMode(VlmOcrMode::Table);
+    EXPECT_NE(tablePrompt.find("Markdown"), std::string::npos);
+
+    const std::string oaiPayload = VlmVisionOcr::buildOpenAiVisionPayload("gpt-4o-mini", formulaPrompt, "AAAA");
+    EXPECT_NE(oaiPayload.find("data:image/png;base64,AAAA"), std::string::npos);
+    const std::string claudePayload = VlmVisionOcr::buildClaudeVisionPayload("claude-3-5-haiku-latest", tablePrompt, "BBBB");
+    EXPECT_NE(claudePayload.find("\"base64\""), std::string::npos);
+    EXPECT_NE(claudePayload.find("BBBB"), std::string::npos);
+
+    // 默认免费纯文本 Index-Translate 不支持识图，应安全返回 vlm_model_required 而非发垃圾网络请求
+    TranslationSettings keylessDefault;
+    const auto vlmGuard = VlmVisionOcr::recognizePngBase64("AAAA", keylessDefault, VlmOcrMode::General);
+    EXPECT_FALSE(vlmGuard.success);
+    EXPECT_EQ(vlmGuard.errorCode, "vlm_model_required");
+
+    // 划词进程黑名单 & 三连空格时序判定
+    EXPECT_TRUE(SelectionTranslateTrigger::isProcessBlacklisted("code.exe", "Code.exe,devenv.exe"));
+    EXPECT_TRUE(SelectionTranslateTrigger::isProcessBlacklisted("C:\\Tools\\DEVENV.EXE", "Code.exe, devenv"));
+    EXPECT_FALSE(SelectionTranslateTrigger::isProcessBlacklisted("chrome.exe", "Code.exe,devenv.exe"));
+
+    EXPECT_TRUE(SelectionTranslateTrigger::isTripleSpaceDetected({1000, 1200, 1500}, 650));
+    EXPECT_FALSE(SelectionTranslateTrigger::isTripleSpaceDetected({1000, 1400, 1900}, 650));
+    EXPECT_FALSE(SelectionTranslateTrigger::isTripleSpaceDetected({0, 100, 200}, 650));
+}
+
+TEST(LuaEngineTest, T3kPrimaryNamespaceAliasesAndHotLoopPerformance) {
+    auto& lua = tools3000::core::LuaEngine::instance();
+    ASSERT_TRUE(lua.initialize());
+
+    // 1. 验证 t3k 主命名空间、顶层 t3k.toast 便捷别名及零开销兼容别名 tools3000 / easy 完全等价
+    const std::string aliasScript = R"(
+        assert(type(t3k) == "table")
+        assert(t3k == tools3000)
+        assert(t3k == easy)
+        assert(type(t3k.ui) == "table" and type(t3k.ui.toast) == "function")
+        assert(t3k.toast == t3k.ui.toast)
+        assert(tools3000.toast == t3k.toast)
+        assert(easy.toast == t3k.toast)
+        local e1 = t3k.url.encode("hello world")
+        local e2 = tools3000.url.encode("hello world")
+        local e3 = easy.url.encode("hello world")
+        assert(e1 == "hello%20world" and e1 == e2 and e2 == e3)
+    )";
+    EXPECT_TRUE(lua.executeScript(aliasScript, tools3000::core::LuaPermission::Safe));
+
+    // 2. 验证 t3k.toast 权限门禁：Safe 下拒绝，Ui 下放行
+    EXPECT_FALSE(lua.executeScript("t3k.toast('blocked')", tools3000::core::LuaPermission::Safe));
+    EXPECT_TRUE(lua.executeScript("t3k.toast('allowed')", tools3000::core::LuaPermission::Ui));
+
+    // 3. 1,000 次热脚本调用真实压测与 LRU 字节码缓存命中校验
+    const std::string hotScript =
+        "local s = t3k.url.encode('Tools3000_Perf_Test'); assert(s == 'Tools3000_Perf_Test')";
+    ASSERT_TRUE(lua.executeScript(hotScript, tools3000::core::LuaPermission::Safe));
+    const uint64_t hitsBefore = lua.chunkCacheHitsForTesting();
+    const auto t0 = std::chrono::steady_clock::now();
+    constexpr int kIterations = 1000;
+    for (int i = 0; i < kIterations; ++i) {
+        ASSERT_TRUE(lua.executeScript(hotScript, tools3000::core::LuaPermission::Safe));
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double totalMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double avgMs = totalMs / static_cast<double>(kIterations);
+    const uint64_t hitsDelta = lua.chunkCacheHitsForTesting() - hitsBefore;
+
+    std::printf("[LUA-PERF] 1000 hot calls: total=%.2f ms, avg=%.4f ms/call, lruHits=%llu, cacheSize=%zu\n",
+                totalMs, avgMs, static_cast<unsigned long long>(hitsDelta), lua.chunkCacheSizeForTesting());
+    EXPECT_GE(hitsDelta, static_cast<uint64_t>(kIterations));
+    EXPECT_LT(totalMs, 250.0) << "Hot Lua execution exceeded 250ms budget for 1000 calls: " << totalMs;
+
+    lua.shutdown();
+}
+
+#include <dwmapi.h>
+
+TEST(RemoteMasterVirtualDesktopTest, BlocksCloakedAndOffDesktopRemoteWindows) {
+    using tools3000::core::RemoteMasterEngine;
+
+    // 1. 纯策略矩阵：任何 DWMWA_CLOAKED 非零位（含跨虚拟桌面 DWM_CLOAKED_SHELL）或非当前虚拟桌面一律阻断
+    EXPECT_FALSE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(0u, true));
+    EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(1u, true));  // DWM_CLOAKED_APP
+    EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(2u, true));  // DWM_CLOAKED_SHELL (其他虚拟桌面)
+    EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(4u, true));  // DWM_CLOAKED_INHERITED
+    EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(0u, false)); // IVirtualDesktopManager 非当前桌面
+
+    // 2. 空/无效句柄一律视为不可操控
+    EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(static_cast<HWND>(nullptr)));
+
+    // 3. 真实顶层可见窗口在当前虚拟桌面未被 Cloak 时放行；被 DWMWA_CLOAK 标记后立即拦截
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Tools3000_CloakGateTestWnd";
+    RegisterClassExW(&wc);
+
+    HWND testWnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        wc.lpszClassName,
+        L"ToDesk Cloak Gate Test",
+        WS_POPUP | WS_VISIBLE,
+        -30000, -30000, 120, 80,
+        nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(testWnd, nullptr);
+    EXPECT_FALSE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(testWnd));
+
+    const BOOL cloakVal = TRUE;
+    const HRESULT hrCloak = DwmSetWindowAttribute(testWnd, DWMWA_CLOAK, &cloakVal, sizeof(cloakVal));
+    if (SUCCEEDED(hrCloak)) {
+        EXPECT_TRUE(RemoteMasterEngine::isWindowCloakedOrOffCurrentDesktop(testWnd));
+    }
+
+    DestroyWindow(testWnd);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+}
+
+TEST(ProcessAndWindowIconPipelineTest, BatchProcessIconsAndOpenWindowsIncludeIconFields) {
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+
+    const nlohmann::json res1 = bridge.invokeHandler("system.getProcessIcons", {
+        {"processNames", nlohmann::json::array({"explorer.exe", "notepad.exe", "nonexistent_t3k_app_999.exe"})}
+    });
+    ASSERT_TRUE(res1.is_object());
+    EXPECT_TRUE(res1.value("success", false));
+    ASSERT_TRUE(res1.contains("icons") && res1["icons"].is_object());
+    const auto& icons = res1["icons"];
+    ASSERT_TRUE(icons.contains("explorer.exe") || icons.contains("notepad.exe"));
+    if (icons.contains("explorer.exe")) {
+        const std::string dataUrl = icons["explorer.exe"].get<std::string>();
+        EXPECT_EQ(dataUrl.rfind("data:image/png;base64,", 0), 0u);
+    }
+    EXPECT_FALSE(icons.contains("nonexistent_t3k_app_999.exe"));
+
+    // 第二次查询应命中进程内有界 LRU 缓存并返回完全一致结果
+    const nlohmann::json res2 = bridge.invokeHandler("system.getProcessIcons", {
+        {"processNames", nlohmann::json::array({"explorer.exe"})}
+    });
+    EXPECT_EQ(res2["icons"].value("explorer.exe", ""), icons.value("explorer.exe", ""));
+
+    // 验证 window.getOpenWindows 每个条目均携带 exePath 与 iconDataUrl 键
+    const nlohmann::json winRes = bridge.invokeHandler("window.getOpenWindows", nlohmann::json::object());
+    ASSERT_TRUE(winRes.is_object() && winRes.contains("windows") && winRes["windows"].is_array());
+    for (const auto& w : winRes["windows"]) {
+        EXPECT_TRUE(w.contains("exePath"));
+        EXPECT_TRUE(w.contains("iconDataUrl"));
+    }
+}
+
+TEST(FeedbackMultiScreenshotTest, BundlesMultipleScreenshotsAndEnforcesFileFilters) {
+    using tools3000::core::FeedbackDiagnosticService;
+    using tools3000::core::FeedbackScreenshotAttachment;
+    using tools3000::core::FeedbackSubmissionInput;
+
+    const auto tmpDir = std::filesystem::temp_directory_path() / L"tools3000_feedback_multishot_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+
+    const std::string pngDataUri =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+8r8AAAAASUVORK5CYII=";
+    const std::string jpgDataUri =
+        "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==";
+    const std::string webpDataUri =
+        "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+
+    // 1. 多图预览与 ZIP 打包验证（screenshot_1.png .. screenshot_3.webp）
+    FeedbackSubmissionInput input;
+    input.feedbackType = "bug";
+    input.title = "Multi-Screenshot Diagnostic Test";
+    input.description = "Testing multi-image attachment zip bundling.";
+    input.includeLogs = false;
+    input.screenshots = {
+        {"first_shot.png", pngDataUri, 0},
+        {"second_shot.jpg", jpgDataUri, 0},
+        {"third_shot.webp", webpDataUri, 0},
+    };
+
+    const auto preview = FeedbackDiagnosticService::buildDiagnosticPreview(input, 50);
+    EXPECT_NE(preview.markdownReport.find("Attached Screenshots (3)"), std::string::npos);
+    EXPECT_NE(preview.markdownReport.find("screenshot_1.png"), std::string::npos);
+    EXPECT_NE(preview.markdownReport.find("first_shot.png"), std::string::npos);
+    EXPECT_NE(preview.markdownReport.find("screenshot_2.jpg"), std::string::npos);
+    EXPECT_NE(preview.markdownReport.find("screenshot_3.webp"), std::string::npos);
+
+    const auto zipPath = tmpDir / L"multi_bundle.zip";
+    std::string zipErr;
+    ASSERT_TRUE(FeedbackDiagnosticService::exportDiagnosticZipBundle(input, zipPath, zipErr)) << zipErr;
+    std::ifstream zfs(zipPath, std::ios::binary);
+    ASSERT_TRUE(zfs.good());
+    const std::string zipBytes((std::istreambuf_iterator<char>(zfs)), std::istreambuf_iterator<char>());
+    EXPECT_NE(zipBytes.find("screenshot_1.png"), std::string::npos);
+    EXPECT_NE(zipBytes.find("screenshot_2.jpg"), std::string::npos);
+    EXPECT_NE(zipBytes.find("screenshot_3.webp"), std::string::npos);
+
+    // 2. 磁盘图片加载过滤测试：放行 .png/.jpg/.webp，拒绝 .txt 与超限文件，上限 5 张
+    const auto p1 = tmpDir / L"a.png";
+    const auto p2 = tmpDir / L"b.jpg";
+    const auto pBadExt = tmpDir / L"notes.txt";
+    const auto pTooLarge = tmpDir / L"huge.png";
+    {
+        std::ofstream(p1, std::ios::binary) << "PNGDATA";
+        std::ofstream(p2, std::ios::binary) << "JPGDATA";
+        std::ofstream(pBadExt, std::ios::binary) << "PLAIN";
+        std::ofstream hugeOut(pTooLarge, std::ios::binary);
+        std::string chunk(1024, 'X');
+        for (int k = 0; k < 20; ++k) hugeOut.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+    }
+    size_t skippedOversized = 0;
+    size_t skippedUnsupported = 0;
+    const auto loaded = FeedbackDiagnosticService::loadImageFilesAsAttachments(
+        {p1, p2, pBadExt, pTooLarge},
+        5u,
+        10u * 1024u, // 10KB 上限测试超限过滤
+        &skippedOversized,
+        &skippedUnsupported);
+    ASSERT_EQ(loaded.size(), 2u);
+    EXPECT_EQ(loaded[0].name, "a.png");
+    EXPECT_EQ(loaded[0].dataUri.rfind("data:image/png;base64,", 0), 0u);
+    EXPECT_EQ(loaded[1].name, "b.jpg");
+    EXPECT_EQ(loaded[1].dataUri.rfind("data:image/jpeg;base64,", 0), 0u);
+    EXPECT_EQ(skippedOversized, 1u);
+    EXPECT_EQ(skippedUnsupported, 1u);
+
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST(FeedbackDualChannelTest, DefaultRelayEndpointAndGitHubDirectSkipZipWithoutAttachments) {
+    using tools3000::core::ConfigManager;
+    using tools3000::core::FeedbackDiagnosticService;
+    using tools3000::core::FeedbackSubmissionInput;
+    using tools3000::core::WinUtils;
+
+    auto& cfg = ConfigManager::instance();
+    const bool wasInitialized = !cfg.configFilePath().empty();
+    const std::filesystem::path tempCfgDir =
+        std::filesystem::temp_directory_path() /
+        (L"tools3000_feedback_dual_cfg_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code cfgEc;
+    if (!wasInitialized) {
+        std::filesystem::remove_all(tempCfgDir, cfgEc);
+        std::filesystem::create_directories(tempCfgDir, cfgEc);
+        ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    }
+
+    const std::string savedRelay = cfg.get<std::string>("/feedback/relayEndpoint", "");
+    struct RelayConfigRestoreGuard {
+        bool shouldRestore;
+        std::string orig;
+        std::filesystem::path tempDir;
+        ~RelayConfigRestoreGuard() {
+            if (shouldRestore) {
+                ConfigManager::instance().set("/feedback/relayEndpoint", orig);
+            } else {
+                ConfigManager::instance().shutdown();
+                std::error_code ec;
+                std::filesystem::remove_all(tempDir, ec);
+            }
+        }
+    } restoreGuard{wasInitialized, savedRelay, tempCfgDir};
+
+    // 1. 空配置默认启用官方中继端点，支持显式 disabled/none 关闭以及自定义 HTTPS 覆盖
+    ASSERT_TRUE(cfg.set("/feedback/relayEndpoint", std::string("")));
+    {
+        FeedbackSubmissionInput in;
+        in.feedbackType = "bug";
+        in.title = "Direct GitHub test";
+        in.description = "Pure text feedback without logs or screenshots.";
+        in.includeLogs = false;
+        const auto preview = FeedbackDiagnosticService::buildDiagnosticPreview(in, 50);
+        EXPECT_TRUE(preview.relayConfigured);
+        EXPECT_EQ(preview.relayEndpoint, FeedbackDiagnosticService::kDefaultFeedbackRelayEndpoint);
+        EXPECT_FALSE(preview.bundleRequired);
+        // github 默认模式且无需诊断包时，URL 预填不应出现误导性的 Ctrl+V 粘贴引导
+        EXPECT_EQ(preview.githubIssueUrl.find("Ctrl%2BV"), std::string::npos);
+
+        // 2. 默认 submitChannel="github" 且无日志无截图：绝不发网络请求、不落盘 .zip，走 github_direct 1 步直达
+        const auto directOutcome = FeedbackDiagnosticService::submitFeedback(in);
+        EXPECT_TRUE(directOutcome.ok);
+        EXPECT_EQ(directOutcome.requestedChannel, "github");
+        EXPECT_EQ(directOutcome.mode, "github_direct");
+        EXPECT_FALSE(directOutcome.bundleRequired);
+        EXPECT_FALSE(directOutcome.copiedToClipboard);
+        EXPECT_TRUE(directOutcome.exportedBundlePath.empty());
+        EXPECT_TRUE(directOutcome.relayFallbackReason.empty());
+        EXPECT_FALSE(directOutcome.issueUrl.empty());
+
+        // 3. 未知 submitChannel 安全回退 "github"，不触网
+        in.submitChannel = "unknown_experimental_channel";
+        const auto fallbackChannelOutcome = FeedbackDiagnosticService::submitFeedback(in);
+        EXPECT_TRUE(fallbackChannelOutcome.ok);
+        EXPECT_EQ(fallbackChannelOutcome.requestedChannel, "github");
+        EXPECT_EQ(fallbackChannelOutcome.mode, "github_direct");
+        EXPECT_FALSE(fallbackChannelOutcome.bundleRequired);
+    }
+
+    // 4. 默认 submitChannel="github" 且勾选日志：仍离线走本地 .zip 两步流（100% 兼容既有契约）
+    {
+        FeedbackSubmissionInput in;
+        in.feedbackType = "bug";
+        in.title = "GitHub with logs test";
+        in.description = "Need diagnostic zip bundle.";
+        in.includeLogs = true;
+        const auto localOutcome = FeedbackDiagnosticService::submitFeedback(in);
+        EXPECT_TRUE(localOutcome.ok);
+        EXPECT_EQ(localOutcome.requestedChannel, "github");
+        EXPECT_EQ(localOutcome.mode, "fallback_local");
+        EXPECT_TRUE(localOutcome.bundleRequired);
+        EXPECT_TRUE(localOutcome.relayFallbackReason.empty());
+        ASSERT_FALSE(localOutcome.exportedBundlePath.empty());
+        std::error_code ec;
+        const auto zipPath = WinUtils::utf8ToPath(localOutcome.exportedBundlePath);
+        EXPECT_TRUE(std::filesystem::is_regular_file(zipPath, ec));
+        std::filesystem::remove(zipPath, ec);
+    }
+
+    // 5. 显式配置 disabled/none 关闭中继 -> 选 relay 通道时立即无损降级为本地 .zip + 可读错误码（绝不发网络请求）
+    ASSERT_TRUE(cfg.set("/feedback/relayEndpoint", std::string("disabled")));
+    {
+        FeedbackSubmissionInput in;
+        in.feedbackType = "feature";
+        in.title = "Relay disabled fallback test";
+        in.description = "Should fall back locally without losing user text.";
+        in.includeLogs = false;
+        in.submitChannel = "relay";
+
+        const auto preview = FeedbackDiagnosticService::buildDiagnosticPreview(in, 50);
+        EXPECT_FALSE(preview.relayConfigured);
+        EXPECT_TRUE(preview.relayEndpoint.empty());
+
+        const auto relayFallback = FeedbackDiagnosticService::submitFeedback(in);
+        EXPECT_TRUE(relayFallback.ok);
+        EXPECT_EQ(relayFallback.requestedChannel, "relay");
+        EXPECT_EQ(relayFallback.mode, "fallback_local");
+        EXPECT_EQ(relayFallback.relayFallbackReason, "relay_not_configured");
+        EXPECT_TRUE(relayFallback.bundleRequired);
+        ASSERT_FALSE(relayFallback.exportedBundlePath.empty());
+        std::error_code ec;
+        const auto zipPath = WinUtils::utf8ToPath(relayFallback.exportedBundlePath);
+        EXPECT_TRUE(std::filesystem::is_regular_file(zipPath, ec));
+        std::filesystem::remove(zipPath, ec);
+    }
+
+    ASSERT_TRUE(cfg.set("/feedback/relayEndpoint", std::string(" none ")));
+    {
+        FeedbackSubmissionInput in;
+        in.includeLogs = false;
+        const auto pNone = FeedbackDiagnosticService::buildDiagnosticPreview(in, 20);
+        EXPECT_FALSE(pNone.relayConfigured);
+        EXPECT_TRUE(pNone.relayEndpoint.empty());
+    }
+
+    // 6. 自定义 HTTPS 覆盖生效，非 HTTPS（http://）拒绝启用
+    ASSERT_TRUE(cfg.set("/feedback/relayEndpoint", std::string("https://relay.example.org/v1/feedback")));
+    {
+        FeedbackSubmissionInput in;
+        in.includeLogs = false;
+        const auto pCustom = FeedbackDiagnosticService::buildDiagnosticPreview(in, 20);
+        EXPECT_TRUE(pCustom.relayConfigured);
+        EXPECT_EQ(pCustom.relayEndpoint, "https://relay.example.org/v1/feedback");
+    }
+    ASSERT_TRUE(cfg.set("/feedback/relayEndpoint", std::string("http://insecure.example.org/v1/feedback")));
+    {
+        FeedbackSubmissionInput in;
+        in.includeLogs = false;
+        const auto pInsecure = FeedbackDiagnosticService::buildDiagnosticPreview(in, 20);
+        EXPECT_FALSE(pInsecure.relayConfigured);
+    }
+}
+
+TEST(FeedbackClipboardTest, WritesCfDropAndPreferredDropEffectCopy) {
+    using tools3000::core::FeedbackDiagnosticService;
+
+    const std::filesystem::path tmpDir =
+        std::filesystem::temp_directory_path() /
+        (L"tools3000_feedback_clipboard_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tmpDir, ec) || std::filesystem::is_directory(tmpDir, ec));
+    struct TempDirCleanupGuard {
+        std::filesystem::path dir;
+        ~TempDirCleanupGuard() {
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanupGuard{tmpDir};
+
+    const std::filesystem::path zipPath = tmpDir / L"diagnostic_bundle_test.zip";
+    {
+        std::ofstream zout(zipPath, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(zout.good());
+        // 最小合法 ZIP End-of-Central-Directory 占位载荷
+        static constexpr unsigned char kEmptyZipEocd[22] = {
+            0x50, 0x4B, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        };
+        zout.write(reinterpret_cast<const char*>(kEmptyZipEocd), sizeof(kEmptyZipEocd));
+    }
+    ASSERT_TRUE(std::filesystem::is_regular_file(zipPath, ec));
+
+    // 1. 写入诊断包并验证进程级有效 Clipboard Owner（绝非无主 nullptr）
+    ASSERT_TRUE(FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(zipPath));
+    HWND firstOwner = GetClipboardOwner();
+    EXPECT_NE(firstOwner, nullptr);
+    EXPECT_NE(IsWindow(firstOwner), FALSE);
+
+    // 再次同线程调用必须复用同一个进程级 HWND_MESSAGE 辅助窗口，无句柄泄漏
+    ASSERT_TRUE(FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(zipPath));
+    EXPECT_EQ(GetClipboardOwner(), firstOwner);
+
+    // 2. 用 Win32 OpenClipboard / GetClipboardData 真实读回并逐项断言
+    bool opened = false;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (OpenClipboard(nullptr) != FALSE) {
+            opened = true;
+            break;
+        }
+        Sleep(12);
+    }
+    ASSERT_TRUE(opened) << "OpenClipboard failed with err=" << GetLastError();
+    struct ClipboardReadGuard {
+        ~ClipboardReadGuard() { CloseClipboard(); }
+    } readGuard;
+
+    // 2a. CF_HDROP 格式存在且 DragQueryFileW 返回精确测试文件路径
+    ASSERT_NE(IsClipboardFormatAvailable(CF_HDROP), FALSE);
+    HANDLE hDrop = GetClipboardData(CF_HDROP);
+    ASSERT_NE(hDrop, nullptr);
+    const UINT fileCount = DragQueryFileW(static_cast<HDROP>(hDrop), 0xFFFFFFFFu, nullptr, 0);
+    ASSERT_EQ(fileCount, 1u);
+    const UINT pathLen = DragQueryFileW(static_cast<HDROP>(hDrop), 0, nullptr, 0);
+    ASSERT_GT(pathLen, 0u);
+    std::wstring actualPath(pathLen, L'\0');
+    ASSERT_EQ(DragQueryFileW(static_cast<HDROP>(hDrop), 0, actualPath.data(), pathLen + 1u), pathLen);
+    std::filesystem::path expectedZipPath = zipPath;
+    expectedZipPath.make_preferred();
+    EXPECT_EQ(actualPath, expectedZipPath.wstring());
+
+    auto expectClipboardDword = [](const wchar_t* formatName, DWORD expectedValue) {
+        const UINT fmt = RegisterClipboardFormatW(formatName);
+        ASSERT_NE(fmt, 0u);
+        ASSERT_NE(IsClipboardFormatAvailable(fmt), FALSE);
+        HANDLE hData = GetClipboardData(fmt);
+        ASSERT_NE(hData, nullptr);
+        ASSERT_GE(GlobalSize(hData), sizeof(DWORD));
+        const auto* ptr = static_cast<const DWORD*>(GlobalLock(hData));
+        ASSERT_NE(ptr, nullptr);
+        const DWORD actualValue = *ptr;
+        GlobalUnlock(hData);
+        EXPECT_EQ(actualValue, expectedValue);
+    };
+
+    // 2b. Windows Shell 标准 Preferred DropEffect == DROPEFFECT_COPY (1u)
+    expectClipboardDword(L"Preferred DropEffect", static_cast<DWORD>(DROPEFFECT_COPY));
+
+    // 2c. 保留全部 3 项防自采隐私排除标记
+    expectClipboardDword(L"ExcludeClipboardContentFromMonitorProcessing", 1u);
+    expectClipboardDword(L"CanIncludeInClipboardHistory", 0u);
+    expectClipboardDword(L"Clipboard Viewer Ignore", 0u);
+
+    // 3. 边界守护：空路径 / 不存在文件安全返回 false
+    EXPECT_FALSE(FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(tmpDir / L"nonexistent_bundle.zip"));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 动作流热键持久化、内置预设覆盖单源对齐与无副作用 DryRun 试跑单测
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(ActionPipelineWorkflowTest, WorkflowHotkeyJsonRoundTripAndSceneTag) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::WorkflowDefinition;
+
+    WorkflowDefinition wf;
+    wf.id = "workflow.clean_and_copy";
+    wf.name = "净化复制";
+    wf.description = "合并硬换行后写入剪贴板";
+    wf.icon = "sparkles";
+    wf.enabled = true;
+    wf.builtinPreset = false;
+    wf.inputSource = "selected_text";
+    wf.steps = {"clean_newlines", "normalize_spaces", "trim_text"};
+    wf.outputAction = "copy_clipboard";
+    wf.targetLang = "auto";
+    wf.hotkey = "Ctrl+Alt+C";
+
+    const auto j = ActionPipelineEngine::workflowToJson(wf);
+    EXPECT_EQ(j.value("hotkey", ""), "Ctrl+Alt+C");
+    EXPECT_EQ(j.value("sceneTag", ""), "selected_text");
+
+    const auto roundTrip = ActionPipelineEngine::workflowFromJson(j);
+    EXPECT_EQ(roundTrip.id, wf.id);
+    EXPECT_EQ(roundTrip.hotkey, "Ctrl+Alt+C");
+    EXPECT_EQ(roundTrip.inputSource, "selected_text");
+    EXPECT_EQ(roundTrip.steps, wf.steps);
+    EXPECT_EQ(roundTrip.outputAction, wf.outputAction);
+
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("selected_text"), "selected_text");
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("selected_files"), "selected_files");
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("region_capture"), "region_capture");
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("clipboard"), "clipboard");
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("smart_auto"), "smart_auto");
+    EXPECT_EQ(ActionPipelineEngine::deriveSceneTag("unknown_input"), "smart_auto");
+}
+
+TEST(ActionPipelineWorkflowTest, PresetOverridesAndSingleSourceTranslateHotkeyPersistence) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::ConfigManager;
+    using tools3000::core::WorkflowDefinition;
+
+    const std::filesystem::path tempCfgDir =
+        std::filesystem::temp_directory_path() /
+        (L"tools3000_workflow_hotkey_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempCfgDir, ec) || std::filesystem::is_directory(tempCfgDir, ec));
+    struct TempCfgCleanup {
+        std::filesystem::path dir;
+        ~TempCfgCleanup() {
+            ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    auto& engine = ActionPipelineEngine::instance();
+
+    // 1. 内置预设保存 enabled 与 hotkey 覆盖至 /workflows/presetOverrides/<id>
+    WorkflowDefinition cleanPreset;
+    ASSERT_TRUE(engine.findWorkflowById("preset.clean_copy", cleanPreset));
+    cleanPreset.enabled = false;
+    cleanPreset.hotkey = "Ctrl+Alt+J";
+    std::string err;
+    ASSERT_TRUE(engine.saveUserWorkflow(cleanPreset, err)) << err;
+
+    const auto storedOv = ConfigManager::instance().get<nlohmann::json>(
+        "/workflows/presetOverrides/preset.clean_copy", nlohmann::json::object());
+    ASSERT_TRUE(storedOv.is_object());
+    EXPECT_FALSE(storedOv.value("enabled", true));
+    EXPECT_EQ(storedOv.value("hotkey", ""), "Ctrl+Alt+J");
+
+    WorkflowDefinition reloadedClean;
+    ASSERT_TRUE(engine.findWorkflowById("preset.clean_copy", reloadedClean));
+    EXPECT_FALSE(reloadedClean.enabled);
+    EXPECT_EQ(reloadedClean.hotkey, "Ctrl+Alt+J");
+    EXPECT_TRUE(reloadedClean.builtinPreset);
+
+    // 通过 setWorkflowHotkey 修改并清空 preset.clean_copy 热键
+    ASSERT_TRUE(engine.setWorkflowHotkey("preset.clean_copy", "Alt+Shift+C", err)) << err;
+    ASSERT_TRUE(engine.findWorkflowById("preset.clean_copy", reloadedClean));
+    EXPECT_EQ(reloadedClean.hotkey, "Alt+Shift+C");
+    EXPECT_FALSE(reloadedClean.enabled);
+
+    ASSERT_TRUE(engine.setWorkflowHotkey("preset.clean_copy", "", err)) << err;
+    ASSERT_TRUE(engine.findWorkflowById("preset.clean_copy", reloadedClean));
+    EXPECT_TRUE(reloadedClean.hotkey.empty());
+
+    // 2. 原位翻译预设（preset.translate_replace 与别名 preset.translate_inplace）单源对齐 /hotkeys/Translate In-Place
+    ASSERT_TRUE(engine.setWorkflowHotkey("preset.translate_inplace", "Ctrl+Shift+T", err)) << err;
+    EXPECT_EQ(ConfigManager::instance().get<std::string>("/hotkeys/Translate In-Place", ""), "Ctrl+Shift+T");
+    WorkflowDefinition translatePreset;
+    ASSERT_TRUE(engine.findWorkflowById("preset.translate_replace", translatePreset));
+    EXPECT_EQ(translatePreset.hotkey, "Ctrl+Shift+T");
+
+    // 显式清空热键后保持空串，不会错误回退复活默认值
+    ASSERT_TRUE(engine.setWorkflowHotkey("preset.translate_replace", "", err)) << err;
+    EXPECT_EQ(ConfigManager::instance().get<std::string>("/hotkeys/Translate In-Place", "unexpected"), "");
+    ASSERT_TRUE(engine.findWorkflowById("preset.translate_replace", translatePreset));
+    EXPECT_TRUE(translatePreset.hotkey.empty());
+
+    // 3. 用户自定义动作流独立热键保存、更新与删除
+    WorkflowDefinition customWf;
+    customWf.id = "workflow.test_url_grabber";
+    customWf.name = "URL 抓取器";
+    customWf.inputSource = "selected_text";
+    customWf.steps = {"extract_urls"};
+    customWf.outputAction = "copy_clipboard";
+    customWf.hotkey = "Ctrl+Alt+U";
+    ASSERT_TRUE(engine.saveUserWorkflow(customWf, err)) << err;
+
+    WorkflowDefinition loadedCustom;
+    ASSERT_TRUE(engine.findWorkflowById("workflow.test_url_grabber", loadedCustom));
+    EXPECT_EQ(loadedCustom.hotkey, "Ctrl+Alt+U");
+    EXPECT_FALSE(loadedCustom.builtinPreset);
+
+    ASSERT_TRUE(engine.setWorkflowHotkey("workflow.test_url_grabber", "Alt+Shift+U", err)) << err;
+    ASSERT_TRUE(engine.findWorkflowById("workflow.test_url_grabber", loadedCustom));
+    EXPECT_EQ(loadedCustom.hotkey, "Alt+Shift+U");
+
+    EXPECT_TRUE(engine.deleteUserWorkflow("workflow.test_url_grabber"));
+    EXPECT_FALSE(engine.findWorkflowById("workflow.test_url_grabber", loadedCustom));
+    EXPECT_FALSE(engine.setWorkflowHotkey("workflow.nonexistent", "Alt+F9", err));
+    EXPECT_EQ(err, "workflow_not_found");
+}
+
+TEST(ActionPipelineWorkflowTest, DryRunTextStepsPdfNewlinesUrlExtractAndBase64) {
+    using tools3000::core::ActionPipelineEngine;
+    using tools3000::core::WorkflowDefinition;
+
+    auto& engine = ActionPipelineEngine::instance();
+
+    // 1. PDF 乱换行 + 连字符断词 + 多余空白归一化试跑
+    WorkflowDefinition pdfWf;
+    pdfWf.id = "preset.clean_copy";
+    pdfWf.name = "PDF 净化";
+    pdfWf.steps = {"clean_newlines", "normalize_spaces", "trim_text"};
+    const std::string pdfSample =
+        "  Modern desktop work-\r\nflows   demand\ninstant text\nprocessing.\n\n第二段中文\n无缝拼接。  ";
+    const auto pdfRes = engine.runTextSteps(pdfWf, pdfSample);
+    ASSERT_TRUE(pdfRes.success) << pdfRes.error;
+    EXPECT_EQ(pdfRes.output, "Modern desktop workflows demand instant text processing.\n\n第二段中文无缝拼接。");
+
+    // 2. URL 抽取试跑（命中多条 & 未命中报错）
+    WorkflowDefinition urlWf;
+    urlWf.id = "workflow.url_dry_run";
+    urlWf.name = "URL 抽取";
+    urlWf.steps = {"extract_urls"};
+    const std::string urlSample =
+        "Visit https://github.com/yuan278501381/tools3000, and check (http://example.com/docs/v2).";
+    const auto urlRes = engine.runTextSteps(urlWf, urlSample);
+    ASSERT_TRUE(urlRes.success) << urlRes.error;
+    EXPECT_EQ(urlRes.output, "https://github.com/yuan278501381/tools3000\nhttp://example.com/docs/v2");
+
+    const auto noUrlRes = engine.runTextSteps(urlWf, "plain text without any web links");
+    EXPECT_FALSE(noUrlRes.success);
+    EXPECT_EQ(noUrlRes.error, "no_urls_found");
+
+    // 3. Base64 编码 + 解码试跑及非法输入校验
+    WorkflowDefinition b64EncWf;
+    b64EncWf.id = "workflow.b64_enc";
+    b64EncWf.name = "Base64 编码";
+    b64EncWf.steps = {"trim_text", "base64_encode"};
+    const auto encRes = engine.runTextSteps(b64EncWf, "  Tools3000 Super Panel!  ");
+    ASSERT_TRUE(encRes.success) << encRes.error;
+    EXPECT_EQ(encRes.output, "VG9vbHMzMDAwIFN1cGVyIFBhbmVsIQ==");
+
+    WorkflowDefinition b64DecWf;
+    b64DecWf.id = "workflow.b64_dec";
+    b64DecWf.name = "Base64 解码";
+    b64DecWf.steps = {"base64_decode"};
+    const auto decRes = engine.runTextSteps(b64DecWf, encRes.output);
+    ASSERT_TRUE(decRes.success) << decRes.error;
+    EXPECT_EQ(decRes.output, "Tools3000 Super Panel!");
+
+    const auto badB64Res = engine.runTextSteps(b64DecWf, "%%%not_valid_base64%%%");
+    EXPECT_FALSE(badB64Res.success);
+    EXPECT_EQ(badB64Res.error, "invalid_base64");
+}
+
+TEST(UpdateCheckerTest, R2MirrorWhitelistCandidateRankingAndZeroTrustIntegrityVerification) {
+    using tools3000::core::DownloadSourceProbe;
+    using tools3000::core::UpdateChecker;
+
+    // 1. 官方 R2 下载域名白名单与严格 /releases/<tag>/<asset> 路径校验
+    const std::string officialUrl =
+        "https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe";
+    const std::string validMirrorUrl =
+        "https://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe";
+    const std::string validBetaMirrorUrl =
+        "https://dl.tools3000.org/releases/v1.8.0-beta.1/Tools3000-v1.8.0-beta.1-win-x64-portable.zip";
+
+    EXPECT_TRUE(UpdateChecker::isTrustedMirrorDownloadUrl(validMirrorUrl));
+    EXPECT_TRUE(UpdateChecker::isTrustedMirrorDownloadUrl(validBetaMirrorUrl));
+    EXPECT_TRUE(UpdateChecker::isTrustedReleaseDownloadUrl(validMirrorUrl));
+    EXPECT_TRUE(UpdateChecker::isTrustedReleaseDownloadUrl(officialUrl));
+
+    // 非法协议、路径穿越、越界目录、开放重定向与仿冒域名一律拦截
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("http://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org/Tools3000-v1.8.0-Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org/releases/v1.8.0/sub/Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org/releases/v1.8.0/../Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org/releases/v1.8.0/Setup.exe?redirect=evil"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org.evil.com/releases/v1.8.0/Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedMirrorDownloadUrl("https://dl.tools3000.org/releases/latest/Tools3000-v1.8.0-Setup.exe"));
+    EXPECT_FALSE(UpdateChecker::isTrustedReleaseDownloadUrl("https://dl.tools3000.org/arbitrary/file.exe"));
+
+    // 2. 合法 tag 与资产名推导 R2 加速候选地址
+    EXPECT_EQ(
+        UpdateChecker::buildCandidateMirrorDownloadUrl("v1.8.0", "Tools3000-v1.8.0-Setup.exe"),
+        validMirrorUrl);
+    EXPECT_EQ(
+        UpdateChecker::buildCandidateMirrorDownloadUrl("1.8.0-beta.1", "Tools3000-v1.8.0-beta.1-win-x64-portable.zip"),
+        validBetaMirrorUrl);
+    EXPECT_TRUE(UpdateChecker::buildCandidateMirrorDownloadUrl("not-semver", "Tools3000-v1.8.0-Setup.exe").empty());
+    EXPECT_TRUE(UpdateChecker::buildCandidateMirrorDownloadUrl("v1.8.0", "../evil.exe").empty());
+
+    // 3. 双源竞速排序与镜像开关/故障回退策略
+    {
+        // 关闭镜像时仅走官方 GitHub
+        const auto disabled = UpdateChecker::rankDownloadCandidates(officialUrl, validMirrorUrl, false);
+        ASSERT_EQ(disabled.size(), 1u);
+        EXPECT_EQ(disabled[0].url, officialUrl);
+        EXPECT_FALSE(disabled[0].isMirror);
+
+        // 无探测数据时镜像优先、官方兜底
+        const auto defaultOrder = UpdateChecker::rankDownloadCandidates(officialUrl, validMirrorUrl, true);
+        ASSERT_EQ(defaultOrder.size(), 2u);
+        EXPECT_EQ(defaultOrder[0].url, validMirrorUrl);
+        EXPECT_TRUE(defaultOrder[0].isMirror);
+        EXPECT_EQ(defaultOrder[1].url, officialUrl);
+        EXPECT_FALSE(defaultOrder[1].isMirror);
+
+        // 镜像更快 (45ms vs 280ms) -> 镜像排第一，官方兜底排第二
+        const auto mirrorFaster = UpdateChecker::rankDownloadCandidates(
+            officialUrl,
+            validMirrorUrl,
+            true,
+            {
+                DownloadSourceProbe{validMirrorUrl, true, true, 200, 18000000, 45},
+                DownloadSourceProbe{officialUrl, false, true, 200, 18000000, 280},
+            });
+        ASSERT_EQ(mirrorFaster.size(), 2u);
+        EXPECT_TRUE(mirrorFaster[0].isMirror);
+        EXPECT_FALSE(mirrorFaster[1].isMirror);
+
+        // 官方更快 (55ms vs 320ms) -> 官方排第一
+        const auto officialFaster = UpdateChecker::rankDownloadCandidates(
+            officialUrl,
+            validMirrorUrl,
+            true,
+            {
+                DownloadSourceProbe{validMirrorUrl, true, true, 200, 18000000, 320},
+                DownloadSourceProbe{officialUrl, false, true, 200, 18000000, 55},
+            });
+        ASSERT_EQ(officialFaster.size(), 2u);
+        EXPECT_FALSE(officialFaster[0].isMirror);
+        EXPECT_TRUE(officialFaster[1].isMirror);
+
+        // 镜像返回 404（尚未同步）-> 自动剔除 404 镜像，直接官方 GitHub
+        const auto mirror404 = UpdateChecker::rankDownloadCandidates(
+            officialUrl,
+            validMirrorUrl,
+            true,
+            {
+                DownloadSourceProbe{validMirrorUrl, true, false, 404, 0, 30},
+                DownloadSourceProbe{officialUrl, false, true, 200, 18000000, 180},
+            });
+        ASSERT_EQ(mirror404.size(), 1u);
+        EXPECT_EQ(mirror404[0].url, officialUrl);
+        EXPECT_FALSE(mirror404[0].isMirror);
+    }
+
+    // 4. 网关响应载荷镜像字段强信任校验
+    const std::string validMirrorGatewayJson = R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.8.0",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0",
+        "mirror_origin": "https://dl.tools3000.org",
+        "assets": [
+            {
+                "name": "Tools3000-v1.8.0-Setup.exe",
+                "size": 18500000,
+                "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe",
+                "mirror_download_url": "https://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe"
+            }
+        ]
+    })";
+    EXPECT_TRUE(UpdateChecker::isTrustedGatewayReleasePayload(validMirrorGatewayJson));
+
+    // 篡改 mirror_origin 或 mirror_download_url，或把 browser_download_url 偷换为镜像，一律拒绝
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload(R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.8.0",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0",
+        "mirror_origin": "https://evil.example",
+        "assets": []
+    })"));
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload(R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.8.0",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0",
+        "assets": [{
+            "name": "Tools3000-v1.8.0-Setup.exe",
+            "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.8.0/Tools3000-v1.8.0-Setup.exe",
+            "mirror_download_url": "https://evil.example/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe"
+        }]
+    })"));
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload(R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.8.0",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0",
+        "assets": [{
+            "name": "Tools3000-v1.8.0-Setup.exe",
+            "browser_download_url": "https://dl.tools3000.org/releases/v1.8.0/Tools3000-v1.8.0-Setup.exe"
+        }]
+    })"));
+
+    // 5. 零信任下载包完整性双验真（SHA-256 哈希 + .exe Authenticode 签名）
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_r2_verify_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempDir, ec);
+    struct TempDirCleanup {
+        std::filesystem::path dir;
+        ~TempDirCleanup() {
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{tempDir};
+
+    // 标准 SHA-256("hello") = 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+    constexpr const char* kHelloSha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    const auto fakeZip = tempDir / L"Tools3000-v1.8.0-win-x64-portable.zip";
+    {
+        std::ofstream ofs(fakeZip, std::ios::binary | std::ios::trunc);
+        ofs.write("hello", 5);
+    }
+    std::string failReason;
+    EXPECT_TRUE(UpdateChecker::verifyDownloadedAssetIntegrity(
+        fakeZip, "Tools3000-v1.8.0-win-x64-portable.zip", kHelloSha256, true, failReason))
+        << failReason;
+    EXPECT_FALSE(UpdateChecker::verifyDownloadedAssetIntegrity(
+        fakeZip, "Tools3000-v1.8.0-win-x64-portable.zip",
+        "0000000000000000000000000000000000000000000000000000000000000000", true, failReason));
+    EXPECT_EQ(failReason, "checksumMismatch");
+
+    // 伪造未签名 .exe 即便哈希通过，启用 Authenticode 强校验也必须拦截（触发镜像回退官方源）
+    const auto fakeExe = tempDir / L"Tools3000-v1.8.0-Setup.exe";
+    {
+        std::ofstream ofs(fakeExe, std::ios::binary | std::ios::trunc);
+        ofs.write("hello", 5);
+    }
+    EXPECT_FALSE(UpdateChecker::verifyDownloadedAssetIntegrity(
+        fakeExe, "Tools3000-v1.8.0-Setup.exe", kHelloSha256, true, failReason));
+    EXPECT_EQ(failReason, "signatureInvalid");
+}
+
+TEST(StatsManagerTest, MonthlyFeatureUsageWhitelistIsolationAndCatalogV4Serialization) {
+    using tools3000::core::ModInsightSnapshot;
+    using tools3000::core::StatsManager;
+    using tools3000::core::UpdateChecker;
+
+    StatsDataRootSandbox sandbox;
+    auto& stats = StatsManager::instance();
+    stats.clearFeatureUsage();
+
+    // 1. 严格白名单验证（8 项合法，任意非法/隐私输入零接纳）
+    for (const char* validCode : {"use_cap", "use_rec", "use_ocr", "use_tr", "use_pq", "use_fm_3p", "use_draw", "use_wf"}) {
+        EXPECT_TRUE(StatsManager::isWhitelistedFeatureUsageCode(validCode)) << validCode;
+    }
+    for (const char* invalidCode : {"", "cap", "USE_CAP", "use_unknown", "C:\\Users\\Alice\\file.txt", "evil,use_cap"}) {
+        EXPECT_FALSE(StatsManager::isWhitelistedFeatureUsageCode(invalidCode)) << invalidCode;
+    }
+
+    // 2. 按自然月隔离记录与计数，非法月份/非法短码静默丢弃
+    stats.recordFeatureUsageForMonth("use_ocr", "2026-12");
+    stats.recordFeatureUsageForMonth("use_cap", "2026-12");
+    stats.recordFeatureUsageForMonth("use_cap", "2026-12");
+    stats.recordFeatureUsageForMonth("use_fm_3p", "2026-12");
+    stats.recordFeatureUsageForMonth("use_draw", "2026-12");
+    stats.recordFeatureUsageForMonth("use_wf", "2026-12");
+    stats.recordFeatureUsageForMonth("evil_injected", "2026-12");
+    stats.recordFeatureUsageForMonth("use_rec", "2026-11");
+    stats.recordFeatureUsageForMonth("use_pq", "invalid-month");
+
+    const auto decFeatures = stats.getMonthlyUsedFeatures("2026-12");
+    EXPECT_EQ(decFeatures, (std::vector<std::string>{"use_cap", "use_draw", "use_fm_3p", "use_ocr", "use_wf"}));
+
+    const auto novFeatures = stats.getMonthlyUsedFeatures("2026-11");
+    EXPECT_EQ(novFeatures, (std::vector<std::string>{"use_rec"}));
+
+    const auto decCounts = stats.getAllFeatureUsageCounts("2026-12");
+    EXPECT_EQ(decCounts.size(), 5u);
+    EXPECT_EQ(decCounts.at("use_cap"), 2u);
+    EXPECT_EQ(decCounts.at("use_ocr"), 1u);
+    EXPECT_EQ(decCounts.at("use_fm_3p"), 1u);
+    EXPECT_EQ(decCounts.at("use_draw"), 1u);
+    EXPECT_EQ(decCounts.at("use_wf"), 1u);
+
+    // 3. 持久化往返（shutdown 刷盘 -> initialize 重载）且不污染 getTotalStats()
+    stats.shutdown();
+    stats.initialize();
+    EXPECT_EQ(stats.getMonthlyUsedFeatures("2026-12"),
+              (std::vector<std::string>{"use_cap", "use_draw", "use_fm_3p", "use_ocr", "use_wf"}));
+    const auto totals = stats.getTotalStats();
+    EXPECT_TRUE(totals.contains("totalKeystrokes"));
+
+    // 4. MODULE_CATALOG v4 序列化与同月增量补报 (cu=1) 断言
+    EXPECT_EQ(UpdateChecker::BuiltinModuleCatalogRev, 4);
+    ModInsightSnapshot modV4{};
+    modV4.enabledModuleCodes = {"cap", "sch", "use_ocr", "use_cap", "use_fm_3p", "use_pq", "use_rec", "use_tr", "use_draw", "use_wf", "evil_code"};
+    modV4.ocrBackend = "winml_gpu";
+    modV4.indexScale = "lt500k";
+    modV4.catalogRev = UpdateChecker::BuiltinModuleCatalogRev;
+    EXPECT_EQ(
+        UpdateChecker::buildGatewayModRequest(modV4, true, false),
+        "/v1/mod?f=cap,sch,use_cap,use_draw,use_fm_3p,use_ocr,use_pq,use_rec,use_tr,use_wf&ocr=winml_gpu&idx=lt500k&c=4");
+    EXPECT_EQ(
+        UpdateChecker::buildGatewayModRequest(modV4, true, true),
+        "/v1/mod?f=cap,sch,use_cap,use_draw,use_fm_3p,use_ocr,use_pq,use_rec,use_tr,use_wf&ocr=winml_gpu&idx=lt500k&c=4&cu=1");
+
+    stats.clearFeatureUsage();
+    EXPECT_TRUE(stats.getMonthlyUsedFeatures("2026-12").empty());
 }

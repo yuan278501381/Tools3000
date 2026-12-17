@@ -19,10 +19,13 @@ use crate::core::config::{
 };
 use crate::core::constants::{
     WM_WK_INTERNAL_WORKSPACE_DONE, WM_WK_INTERNAL_WORKSPACE_PROGRESS,
-    WORKSPACE_MATCH_TIMEOUT_MS, WORKSPACE_POLL_INTERVAL_MS,
+    WORKSPACE_LAUNCH_SUPPRESSION_GRACE_MS, WORKSPACE_MATCH_TIMEOUT_MS, WORKSPACE_POLL_INTERVAL_MS,
+    WORKSPACE_POST_VERIFY_STAGE1_MS, WORKSPACE_POST_VERIFY_STAGE2_MS,
+    WORKSPACE_POST_VERIFY_TOLERANCE_PX,
 };
 use crate::core::geometry::{
-    detect_matching_zone_indices, merge_zone_rects, resolve_zone_by_index, RectI,
+    detect_strict_snapped_zone_indices, max_edge_diff_px, merge_zone_rects, resolve_zone_by_index,
+    RectI,
 };
 use crate::core::json::JsonValue;
 use crate::core::project_resolver::{
@@ -40,21 +43,24 @@ use crate::core::topology::{
 use crate::core::win_utils::{
     activate_window_or_popup, copy_text_to_clipboard, enumerate_monitors, enumerate_user_windows,
     extract_path_icon_png_data_url, extract_window_icon_png_data_url, get_window_aumid,
-    get_window_normal_placement_rect, get_window_visual_rect, is_process_elevated,
-    minimize_window_async, monitor_for_hwnd, open_directory_in_terminal, place_window_visual_rect,
-    query_process_command_line_args, spawn_process_with_elevation_policy, MonitorInfo, WindowInfo,
+    get_window_normal_placement_rect, get_window_process_info, get_window_visual_rect,
+    is_process_elevated, minimize_window_async, monitor_for_hwnd, open_directory_in_terminal,
+    place_window_visual_rect, query_process_command_line_args,
+    spawn_process_with_elevation_policy, MonitorInfo, WindowInfo,
 };
 use crate::render::d2d::SharedGraphics;
 use crate::{wk_info, wk_warn};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE,
+    IsIconic, IsWindow, IsZoomed, PostMessageW, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -112,6 +118,397 @@ pub fn drain_workspace_runtime_events() -> Vec<WorkspaceRuntimeEvent> {
         std::mem::take(&mut *q)
     } else {
         Vec::new()
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1.5 工作区启动期间 EVENT_OBJECT_SHOW 抑制门禁（消除 rememberLastZone / centerNewWindows 左右手互搏）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 单调时钟原点（用于把 Instant 映射为原子毫秒截止戳，实现非启动期 0 锁、0 进程查询的亚纳秒快路径）
+fn suppression_epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+#[inline]
+fn monotonic_ms_now() -> u64 {
+    suppression_epoch().elapsed().as_millis().min(u64::MAX as u128) as u64 + 1
+}
+
+/// 原子截止时间戳（相对 suppression_epoch 的毫秒数；0 表示当前无抑制）
+static SUPPRESSION_FAST_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// 线程安全的工作区启动抑制窗口状态机（可脱离 Win32 独立单元测试）
+#[derive(Debug, Default)]
+pub struct WorkspaceLaunchSuppression {
+    active_launches: u32,
+    grace_until: Option<Instant>,
+    suppressed_processes: HashSet<String>,
+    suppressed_hwnds: HashSet<isize>,
+    suppress_uwp_fallback: bool,
+}
+
+impl WorkspaceLaunchSuppression {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn begin_launch(
+        &mut self,
+        process_names: impl IntoIterator<Item = String>,
+        has_uwp_without_proc: bool,
+        now: Instant,
+    ) {
+        self.prune_if_expired(now);
+        self.active_launches = self.active_launches.saturating_add(1);
+        self.grace_until = None;
+        if has_uwp_without_proc {
+            self.suppress_uwp_fallback = true;
+            self.suppressed_processes
+                .insert("applicationframehost.exe".to_string());
+        }
+        for name in process_names {
+            let norm = name.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                self.suppressed_processes.insert(norm);
+            }
+        }
+    }
+
+    pub fn register_hwnd(&mut self, hwnd_raw: isize, process_name: Option<&str>, now: Instant) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        if self.active_launches == 0 && self.grace_until.map_or(true, |until| now >= until) {
+            return;
+        }
+        self.suppressed_hwnds.insert(hwnd_raw);
+        if let Some(proc_name) = process_name {
+            let norm = proc_name.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                self.suppressed_processes.insert(norm);
+            }
+        }
+    }
+
+    pub fn finish_launch(&mut self, now: Instant, grace: Duration) {
+        self.active_launches = self.active_launches.saturating_sub(1);
+        if self.active_launches == 0 {
+            let until = now + grace;
+            self.grace_until = Some(match self.grace_until {
+                Some(prev) if prev > until => prev,
+                _ => until,
+            });
+        }
+    }
+
+    pub fn is_active(&mut self, now: Instant) -> bool {
+        self.prune_if_expired(now);
+        self.active_launches > 0 || self.grace_until.map_or(false, |until| now < until)
+    }
+
+    pub fn is_suppressed(&mut self, hwnd_raw: isize, process_name: &str, now: Instant) -> bool {
+        if !self.is_active(now) {
+            return false;
+        }
+        if hwnd_raw != 0 && self.suppressed_hwnds.contains(&hwnd_raw) {
+            return true;
+        }
+        let norm = process_name.trim().to_ascii_lowercase();
+        if !norm.is_empty() && self.suppressed_processes.contains(&norm) {
+            return true;
+        }
+        self.suppress_uwp_fallback
+    }
+
+    fn prune_if_expired(&mut self, now: Instant) {
+        if self.active_launches == 0 {
+            if let Some(until) = self.grace_until {
+                if now >= until {
+                    self.grace_until = None;
+                    self.suppressed_processes.clear();
+                    self.suppressed_hwnds.clear();
+                    self.suppress_uwp_fallback = false;
+                }
+            }
+        }
+    }
+}
+
+fn global_launch_suppression() -> &'static Mutex<WorkspaceLaunchSuppression> {
+    static INSTANCE: OnceLock<Mutex<WorkspaceLaunchSuppression>> = OnceLock::new();
+    INSTANCE.get_or_init(|| Mutex::new(WorkspaceLaunchSuppression::new()))
+}
+
+fn collect_profile_suppression_processes(profile: &WorkspaceProfile) -> (Vec<String>, bool) {
+    let mut procs = Vec::new();
+    let mut has_uwp_without_proc = false;
+    for app in &profile.apps {
+        let mut added_for_app = false;
+        let pn = app.process_name.trim();
+        if !pn.is_empty() {
+            procs.push(pn.to_ascii_lowercase());
+            added_for_app = true;
+        }
+        if let Some(file_name) = Path::new(app.exe_path.trim())
+            .file_name()
+            .and_then(|s| s.to_str())
+        {
+            if !file_name.trim().is_empty() {
+                procs.push(file_name.trim().to_ascii_lowercase());
+                added_for_app = true;
+            }
+        }
+        let (eff_exe, _) = build_effective_launch_command(app);
+        if let Some(file_name) = Path::new(eff_exe.trim())
+            .file_name()
+            .and_then(|s| s.to_str())
+        {
+            if !file_name.trim().is_empty() {
+                procs.push(file_name.trim().to_ascii_lowercase());
+                added_for_app = true;
+            }
+        }
+        if is_folder_workspace_entry(app) {
+            procs.push("explorer.exe".to_string());
+            added_for_app = true;
+        }
+        if !added_for_app && !app.aumid.trim().is_empty() {
+            has_uwp_without_proc = true;
+        }
+    }
+    (procs, has_uwp_without_proc)
+}
+
+struct WorkspaceLaunchSuppressionGuard;
+
+impl WorkspaceLaunchSuppressionGuard {
+    fn enter(profile: &WorkspaceProfile) -> Self {
+        let (procs, has_uwp_without_proc) = collect_profile_suppression_processes(profile);
+        let now = Instant::now();
+        // 原子快路径截止时间设为最大可能活跃期 + 宽限期，确保整个启动轮询期间快速命中；退出时精确回写为 now + 2500ms
+        let active_horizon = monotonic_ms_now()
+            .saturating_add(WORKSPACE_MATCH_TIMEOUT_MS)
+            .saturating_add(WORKSPACE_POST_VERIFY_STAGE2_MS)
+            .saturating_add(WORKSPACE_LAUNCH_SUPPRESSION_GRACE_MS)
+            .saturating_add(2000);
+        if let Ok(mut guard) = global_launch_suppression().lock() {
+            guard.begin_launch(procs, has_uwp_without_proc, now);
+            SUPPRESSION_FAST_DEADLINE_MS.store(active_horizon, Ordering::Release);
+        }
+        Self
+    }
+
+    fn register_hwnd(&self, hwnd: HWND, process_name: Option<&str>) {
+        if hwnd.0.is_null() {
+            return;
+        }
+        let now = Instant::now();
+        if let Ok(mut guard) = global_launch_suppression().lock() {
+            guard.register_hwnd(hwnd.0 as isize, process_name, now);
+        }
+    }
+}
+
+impl Drop for WorkspaceLaunchSuppressionGuard {
+    fn drop(&mut self) {
+        let now = Instant::now();
+        let grace = Duration::from_millis(WORKSPACE_LAUNCH_SUPPRESSION_GRACE_MS);
+        if let Ok(mut guard) = global_launch_suppression().lock() {
+            guard.finish_launch(now, grace);
+            if guard.active_launches == 0 {
+                let deadline_ms =
+                    monotonic_ms_now().saturating_add(WORKSPACE_LAUNCH_SUPPRESSION_GRACE_MS);
+                SUPPRESSION_FAST_DEADLINE_MS.store(deadline_ms, Ordering::Release);
+            }
+        }
+    }
+}
+
+/// 供主线程 `EVENT_OBJECT_SHOW` 调用的高速抑制门禁：
+/// 非工作区启动期仅做 1 次原子整数读取即刻返回 `false`（零锁、零 Win32 调用）；
+/// 启动期 + 2500ms 宽限期内命中被工作区接管的进程或 HWND 返回 `true`，彻底阻止 `rememberLastZone` 与 `centerNewWindows` 抢跑移位缩放！
+pub fn is_hwnd_suppressed_by_workspace_launch(hwnd: HWND) -> bool {
+    let deadline = SUPPRESSION_FAST_DEADLINE_MS.load(Ordering::Acquire);
+    if deadline == 0 {
+        return false;
+    }
+    let now_ms = monotonic_ms_now();
+    if now_ms >= deadline {
+        // 延迟清理过期状态并重置原子哨兵
+        if let Ok(mut guard) = global_launch_suppression().lock() {
+            if !guard.is_active(Instant::now()) {
+                SUPPRESSION_FAST_DEADLINE_MS.store(0, Ordering::Release);
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    let raw = hwnd.0 as isize;
+    let (_, proc_name, _) = get_window_process_info(hwnd);
+    let now = Instant::now();
+    if let Ok(mut guard) = global_launch_suppression().lock() {
+        let suppressed = guard.is_suppressed(raw, &proc_name, now);
+        if !guard.is_active(now) {
+            SUPPRESSION_FAST_DEADLINE_MS.store(0, Ordering::Release);
+        }
+        suppressed
+    } else {
+        false
+    }
+}
+
+/// 安置后二次稳态复核动作（专治 Chrome / Edge / VS Code / Electron / Explorer / WinUI3 冷启自我复位）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostPlacementCorrection {
+    None,
+    RestoreAndReposition,
+    Maximize,
+    Minimize,
+}
+
+/// 纯函数：判断已安置窗口当前真实视觉状态是否偏离工作区期望目标（<= 8px 容差不重放，> 8px 或最大/最小化态不符触发补拉）
+pub fn evaluate_post_placement_correction(
+    target_rect: Option<RectI>,
+    expected_maximized: bool,
+    expected_minimized: bool,
+    actual_rect: Option<RectI>,
+    actual_maximized: bool,
+    actual_minimized: bool,
+    user_dragging: bool,
+) -> PostPlacementCorrection {
+    if user_dragging {
+        return PostPlacementCorrection::None;
+    }
+    if expected_minimized {
+        return if actual_minimized {
+            PostPlacementCorrection::None
+        } else {
+            PostPlacementCorrection::Minimize
+        };
+    }
+    if expected_maximized {
+        return if actual_maximized {
+            PostPlacementCorrection::None
+        } else {
+            PostPlacementCorrection::Maximize
+        };
+    }
+    // 期望普通还原态窗口：若被应用自行最大化/最小化则强力还原并重定位
+    if actual_maximized || actual_minimized {
+        return PostPlacementCorrection::RestoreAndReposition;
+    }
+    if let (Some(target), Some(actual)) = (target_rect, actual_rect) {
+        if max_edge_diff_px(target, actual) > WORKSPACE_POST_VERIFY_TOLERANCE_PX {
+            return PostPlacementCorrection::RestoreAndReposition;
+        }
+    }
+    PostPlacementCorrection::None
+}
+
+struct PlacedWindowVerification {
+    hwnd: HWND,
+    target_rect: Option<RectI>,
+    expected_maximized: bool,
+    expected_minimized: bool,
+    placed_at: Instant,
+    verify_stage: u8, // 0 -> 待 +350ms 复核, 1 -> 待 +850ms 复核, 2 -> 完成
+}
+
+fn run_due_post_placement_verifications(
+    items: &mut [PlacedWindowVerification],
+    now: Instant,
+    trace_id: &str,
+) {
+    let user_dragging = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+    for item in items.iter_mut() {
+        if item.verify_stage >= 2 {
+            continue;
+        }
+        let target_delay_ms = if item.verify_stage == 0 {
+            WORKSPACE_POST_VERIFY_STAGE1_MS
+        } else {
+            WORKSPACE_POST_VERIFY_STAGE2_MS
+        };
+        if now.saturating_duration_since(item.placed_at).as_millis() < target_delay_ms as u128 {
+            continue;
+        }
+        let stage = item.verify_stage + 1;
+        item.verify_stage = stage;
+
+        if !unsafe { IsWindow(item.hwnd).as_bool() } {
+            item.verify_stage = 2;
+            continue;
+        }
+        if user_dragging {
+            continue;
+        }
+        let actual_max = unsafe { IsZoomed(item.hwnd).as_bool() };
+        let actual_min = unsafe { IsIconic(item.hwnd).as_bool() };
+        let actual_rect = if actual_min {
+            None
+        } else {
+            get_window_visual_rect(item.hwnd)
+        };
+        let correction = evaluate_post_placement_correction(
+            item.target_rect,
+            item.expected_maximized,
+            item.expected_minimized,
+            actual_rect,
+            actual_max,
+            actual_min,
+            false,
+        );
+        match correction {
+            PostPlacementCorrection::None => {}
+            PostPlacementCorrection::Minimize => {
+                unsafe {
+                    let _ = ShowWindow(item.hwnd, SW_MINIMIZE);
+                }
+                wk_info!(
+                    trace_id,
+                    "workspaces",
+                    "re-verified hwnd=0x{:x} stage={} action=minimize",
+                    item.hwnd.0 as isize,
+                    stage
+                );
+            }
+            PostPlacementCorrection::Maximize => {
+                if let Some(rect) = item.target_rect {
+                    let _ = place_window_visual_rect(item.hwnd, rect);
+                }
+                unsafe {
+                    let _ = ShowWindow(item.hwnd, SW_MAXIMIZE);
+                }
+                wk_info!(
+                    trace_id,
+                    "workspaces",
+                    "re-verified hwnd=0x{:x} stage={} action=maximize",
+                    item.hwnd.0 as isize,
+                    stage
+                );
+            }
+            PostPlacementCorrection::RestoreAndReposition => {
+                if let Some(rect) = item.target_rect {
+                    let ok = place_window_visual_rect(item.hwnd, rect);
+                    wk_info!(
+                        trace_id,
+                        "workspaces",
+                        "re-verified hwnd=0x{:x} stage={} action=reposition ok={} target=({},{},{},{}) actual={:?}",
+                        item.hwnd.0 as isize,
+                        stage,
+                        ok,
+                        rect.left,
+                        rect.top,
+                        rect.right,
+                        rect.bottom,
+                        actual_rect
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -179,17 +576,19 @@ pub fn capture_desktop_snapshot(
     let mut vd_filter = VirtualDesktopFilter::new();
 
     let mut active_primary_layout_id = String::new();
-    if let Some(primary) = monitors.iter().find(|m| m.is_primary).or_else(|| monitors.first()) {
-        let lay = cfg.resolve_layout_for_monitor(
-            primary,
-            if cfg.snap_zones.per_virtual_desktop && !desktop_id.is_empty() {
-                Some(desktop_id.as_str())
-            } else {
-                None
-            },
-        );
-        if lay.layout_type != ZoneLayoutType::None {
-            active_primary_layout_id = lay.id.clone();
+    if cfg.features.snap_zones {
+        if let Some(primary) = monitors.iter().find(|m| m.is_primary).or_else(|| monitors.first()) {
+            let lay = cfg.resolve_layout_for_monitor(
+                primary,
+                if cfg.snap_zones.per_virtual_desktop && !desktop_id.is_empty() {
+                    Some(desktop_id.as_str())
+                } else {
+                    None
+                },
+            );
+            if lay.layout_type != ZoneLayoutType::None {
+                active_primary_layout_id = lay.id.clone();
+            }
         }
     }
 
@@ -223,18 +622,38 @@ pub fn capture_desktop_snapshot(
             .map(|m| MonitorOrientation::from_rect(m.physical_rect))
             .unwrap_or(MonitorOrientation::Landscape);
 
-        // 最小化窗使用 GetWindowPlacement 获取真实还原桌面坐标，供前端微缩舞台精确定位
-        let effective_rect = if w.is_minimized {
-            get_window_normal_placement_rect(w.hwnd).unwrap_or(w.rect)
+        // 最小化/最大化窗优先读取 GetWindowPlacement 还原坐标（换算为屏幕坐标），确保最大化窗还原尺寸也精准保留；
+        // 普通自由窗口严格记录真实视觉矩形（DWMWA_EXTENDED_FRAME_BOUNDS）。
+        let effective_rect = if w.is_minimized || w.is_maximized {
+            let normal_screen = get_window_normal_placement_rect(w.hwnd).and_then(|nr| {
+                if let Some(m) = mon_opt {
+                    let dx = m.work_rect.left - m.physical_rect.left;
+                    let dy = m.work_rect.top - m.physical_rect.top;
+                    let shifted = RectI::new(nr.left + dx, nr.top + dy, nr.right + dx, nr.bottom + dy);
+                    if shifted.intersect(&m.work_rect).is_some() {
+                        Some(shifted)
+                    } else if nr.intersect(&m.work_rect).is_some() {
+                        Some(nr)
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(nr)
+                }
+            });
+            normal_screen
+                .or_else(|| get_window_visual_rect(w.hwnd))
+                .unwrap_or(w.rect)
         } else {
             get_window_visual_rect(w.hwnd).unwrap_or(w.rect)
         };
         let rel_rect = mon_opt
             .and_then(|m| NormalizedWorkRect::from_rect_in_work_area(effective_rect, m.work_rect));
 
-        // 自动识别该窗口当前是否停靠在显示器绑定的 SnapZones 单个或多个分区槽位内
+        // 仅当 SnapZones 磁吸分屏已启用且窗口达到严苛贴合（IoU >= 0.94 且四边最大误差 <= 16px）时才绑定槽位；
+        // 普通自由摆放窗口绝不因巧合 IoU 被误绑 zone_indices 而被篡改尺寸与位置！
         let mut matched_zones: Vec<usize> = Vec::new();
-        if !w.is_minimized && !w.is_maximized {
+        if cfg.features.snap_zones && !w.is_minimized && !w.is_maximized {
             if let Some(mon) = mon_opt {
                 let lay = cfg.resolve_layout_for_monitor(
                     mon,
@@ -247,7 +666,7 @@ pub fn capture_desktop_snapshot(
                 if lay.layout_type != ZoneLayoutType::None {
                     let gap = lay.effective_gap(cfg.snap_zones.zone_gap);
                     let zones = lay.resolve(mon.work_rect, gap);
-                    matched_zones = detect_matching_zone_indices(effective_rect, &zones);
+                    matched_zones = detect_strict_snapped_zone_indices(effective_rect, &zones);
                 }
             }
         }
@@ -423,13 +842,6 @@ pub fn materialize_workspace_snapshot_json(
         total_ms: snapshot.enum_ms + t_total.elapsed().as_millis(),
     };
     (root, timing)
-}
-
-/// 兼容旧 CLI/Action 入口的默认捕获函数
-pub fn capture_workspace_json(excluded_apps: &[String]) -> JsonValue {
-    let mut cfg = WindowKitConfig::default();
-    cfg.excluded_apps = excluded_apps.to_vec();
-    capture_workspace_v2_json(&cfg, None)
 }
 
 /// 捕获当前虚拟桌面全量应用窗口快照，输出 Workspaces v2 标准 JSON
@@ -633,6 +1045,10 @@ fn execute_workspace_launch(
         return (0, 0);
     }
 
+    // 根因 1 根治：立即进入工作区启动抑制窗口（整个启动编排期 + 结束后 2500ms 宽限期），
+    // 阻断 EVENT_OBJECT_SHOW 中的 rememberLastZone 与 centerNewWindows 对工作区窗口的抢跑移位缩放！
+    let suppression_guard = WorkspaceLaunchSuppressionGuard::enter(profile);
+
     let monitors = enumerate_monitors();
     let total = profile.apps.len();
     let mut collapsed_screens = 0usize;
@@ -786,13 +1202,25 @@ fn execute_workspace_launch(
         }
     }
 
-    // 4. 先安置已经就绪的既有窗口 + 施加场景态置顶与透明度
+    // 4. 先安置已经就绪的既有窗口 + 施加场景态置顶与透明度 + 登记二次稳态复核
     let mut placed_count = 0usize;
+    let mut verifications: Vec<PlacedWindowVerification> = Vec::with_capacity(total);
     for (idx, maybe_hwnd) in assigned.iter().enumerate() {
         if let Some(hwnd) = *maybe_hwnd {
             let app = &profile.apps[idx];
-            if apply_workspace_app_placement(hwnd, app, profile, cfg, &monitors) {
+            suppression_guard.register_hwnd(hwnd, Some(&app.process_name));
+            let (ok, desired_rect) =
+                apply_workspace_app_placement(hwnd, app, profile, cfg, &monitors);
+            if ok {
                 placed_count += 1;
+                verifications.push(PlacedWindowVerification {
+                    hwnd,
+                    target_rect: desired_rect,
+                    expected_maximized: app.maximized,
+                    expected_minimized: app.minimized,
+                    placed_at: Instant::now(),
+                    verify_stage: 0,
+                });
                 dispatch_scene_window_state(ctrl_raw, hwnd, app);
                 push_runtime_event(
                     ctrl_raw,
@@ -808,7 +1236,7 @@ fn execute_workspace_launch(
         }
     }
 
-    // 5. 最长轮询 8 秒匹配新启动进程出现的主窗口并自动就位
+    // 5. 最长轮询 8 秒匹配新启动进程出现的主窗口并自动就位（期间交错推进已安置窗口的 +350ms/+850ms 稳态复核）
     let deadline = Instant::now() + Duration::from_millis(WORKSPACE_MATCH_TIMEOUT_MS);
     while !pending_indices.is_empty() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(WORKSPACE_POLL_INTERVAL_MS));
@@ -828,8 +1256,19 @@ fn execute_workspace_launch(
                 find_matching_window(app, &current_windows, &claimed_hwnds, &live_explorer_folders)
             {
                 claimed_hwnds.insert(win.hwnd.0 as isize);
-                if apply_workspace_app_placement(win.hwnd, app, profile, cfg, &monitors) {
+                suppression_guard.register_hwnd(win.hwnd, Some(&win.process_name));
+                let (ok, desired_rect) =
+                    apply_workspace_app_placement(win.hwnd, app, profile, cfg, &monitors);
+                if ok {
                     placed_count += 1;
+                    verifications.push(PlacedWindowVerification {
+                        hwnd: win.hwnd,
+                        target_rect: desired_rect,
+                        expected_maximized: app.maximized,
+                        expected_minimized: app.minimized,
+                        placed_at: Instant::now(),
+                        verify_stage: 0,
+                    });
                     dispatch_scene_window_state(ctrl_raw, win.hwnd, app);
                     push_runtime_event(
                         ctrl_raw,
@@ -847,8 +1286,20 @@ fn execute_workspace_launch(
             }
         }
         pending_indices = still_pending;
+        run_due_post_placement_verifications(&mut verifications, Instant::now(), trace_id);
     }
 
+    // 6. 根因 3 根治：对所有已安置窗口完成全部 +350ms / +850ms 二次稳态复核补偿（专治 Chrome/Edge/VS Code/Electron 冷启自我复位）
+    while verifications.iter().any(|v| v.verify_stage < 2) {
+        let now = Instant::now();
+        run_due_post_placement_verifications(&mut verifications, now, trace_id);
+        if !verifications.iter().any(|v| v.verify_stage < 2) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    drop(suppression_guard);
     (placed_count, collapsed_screens)
 }
 
@@ -1006,23 +1457,28 @@ pub fn resolve_workspace_app_target_rect(
         }
     }
 
-    // 3. 精确同屏且有绝对矩形 -> 钳制在当前有效工作区内防止分辨率变小后溢屏
+    // 3. 精确同屏且有绝对矩形：当窗口尺寸不超出当前显示器工作区时像素级精确恢复；
+    //    若同屏分辨率大幅缩水导致原绝对尺寸溢屏，则自动走 rel_rect 按比例无损还原
     if let Some(raw) = app.rect {
         if matched.quality == MonitorMatchQuality::ExactId && mon.work_rect.intersect(&raw).is_some()
         {
-            return Some(clamp_rect_inside_work(raw, mon.work_rect));
+            let fits_current_resolution =
+                raw.width() <= mon.work_rect.width() + 24 && raw.height() <= mon.work_rect.height() + 24;
+            if fits_current_resolution || app.rel_rect.is_none() {
+                return Some(clamp_rect_inside_work(raw, mon.work_rect));
+            }
         }
     }
 
     // 4. 最终回退归一化相对坐标
     app.rel_rect
-        .map(|rel| rel.resolve_in_work_area(mon.work_rect, 240, 160))
+        .map(|rel| rel.resolve_in_work_area(mon.work_rect, 120, 80))
         .or_else(|| app.rect.map(|r| clamp_rect_inside_work(r, mon.work_rect)))
 }
 
 fn clamp_rect_inside_work(rect: RectI, work: RectI) -> RectI {
-    let w = rect.width().clamp(240.min(work.width()), work.width());
-    let h = rect.height().clamp(160.min(work.height()), work.height());
+    let w = rect.width().clamp(120.min(work.width()), work.width());
+    let h = rect.height().clamp(80.min(work.height()), work.height());
     let x = rect.left.clamp(work.left, (work.right - w).max(work.left));
     let y = rect.top.clamp(work.top, (work.bottom - h).max(work.top));
     RectI::from_xywh(x, y, w, h)
@@ -1034,7 +1490,7 @@ fn apply_workspace_app_placement(
     profile: &WorkspaceProfile,
     cfg: &WindowKitConfig,
     monitors: &[MonitorInfo],
-) -> bool {
+) -> (bool, Option<RectI>) {
     // 若窗口在其他虚拟桌面，自动迁回当前活动虚拟桌面
     if !is_window_on_current_virtual_desktop(hwnd) {
         let _ = move_window_to_current_virtual_desktop(hwnd);
@@ -1044,7 +1500,7 @@ fn apply_workspace_app_placement(
         unsafe {
             let _ = ShowWindow(hwnd, SW_MINIMIZE);
         }
-        return true;
+        return (true, None);
     }
 
     let desired_rect = resolve_workspace_app_target_rect(app, profile, cfg, monitors);
@@ -1057,7 +1513,7 @@ fn apply_workspace_app_placement(
             let _ = ShowWindow(hwnd, SW_MAXIMIZE);
         }
     }
-    ok
+    (ok, desired_rect)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1205,5 +1661,147 @@ mod tests {
         assert_eq!(resolved.left, 0);
         assert_eq!(resolved.right, 960);
         assert_eq!(resolved.bottom, 1040);
+    }
+
+    #[test]
+    fn workspace_launch_suppression_blocks_target_processes_and_releases_after_grace() {
+        let mut sup = WorkspaceLaunchSuppression::new();
+        let t0 = Instant::now();
+        assert!(!sup.is_suppressed(0x1001, "Code.exe", t0));
+
+        // 启动工作区并登记进程与 HWND
+        sup.begin_launch(vec!["Code.exe".to_string(), "chrome.exe".to_string()], false, t0);
+        sup.register_hwnd(0x2002, Some("notepad.exe"), t0);
+
+        assert!(sup.is_suppressed(0x9999, "code.exe", t0 + Duration::from_millis(50)));
+        assert!(sup.is_suppressed(0x9999, "CHROME.EXE", t0 + Duration::from_millis(50)));
+        assert!(sup.is_suppressed(0x2002, "other.exe", t0 + Duration::from_millis(50)));
+        assert!(!sup.is_suppressed(0x9999, "calc.exe", t0 + Duration::from_millis(50)));
+
+        // 并发二次启动引用计数：首次 finish 不提前退出
+        sup.begin_launch(vec!["explorer.exe".to_string()], false, t0 + Duration::from_millis(100));
+        sup.finish_launch(
+            t0 + Duration::from_millis(200),
+            Duration::from_millis(WORKSPACE_LAUNCH_SUPPRESSION_GRACE_MS),
+        );
+        assert!(sup.is_suppressed(0x9999, "code.exe", t0 + Duration::from_millis(5000)));
+
+        // 全部启动完成后进入 2500ms 宽限期，超时后自动过期释放
+        let t_end = t0 + Duration::from_millis(5000);
+        sup.finish_launch(
+            t_end,
+            Duration::from_millis(WORKSPACE_LAUNCH_SUPPRESSION_GRACE_MS),
+        );
+        assert!(sup.is_suppressed(0x9999, "code.exe", t_end + Duration::from_millis(2499)));
+        assert!(!sup.is_suppressed(0x9999, "code.exe", t_end + Duration::from_millis(2500)));
+        assert!(!sup.is_suppressed(0x2002, "notepad.exe", t_end + Duration::from_millis(2501)));
+    }
+
+    #[test]
+    fn same_monitor_free_window_restores_exact_rect_without_zone_distortion() {
+        let primary = MonitorInfo {
+            hmonitor: 1,
+            id: "DISPLAY#MAIN".to_string(),
+            device_name: r"\\.\DISPLAY1".to_string(),
+            friendly_name: "Main 2K".to_string(),
+            physical_rect: RectI::new(0, 0, 2560, 1440),
+            work_rect: RectI::new(0, 0, 2560, 1392),
+            dpi: 96,
+            scale_percent: 100,
+            is_primary: true,
+        };
+        let captured_rect = RectI::from_xywh(412, 188, 1180, 760);
+        let app = WorkspaceAppEntry {
+            entry_kind: "app".to_string(),
+            project_path: String::new(),
+            app_name: "Notepad".to_string(),
+            process_name: "notepad.exe".to_string(),
+            exe_path: r"C:\Windows\notepad.exe".to_string(),
+            args: String::new(),
+            title_hint: String::new(),
+            aumid: String::new(),
+            monitor_id: "DISPLAY#MAIN".to_string(),
+            monitor_friendly: "Main 2K".to_string(),
+            monitor_orientation: Some(MonitorOrientation::Landscape),
+            monitor_index: Some(0),
+            rect: Some(captured_rect),
+            rel_rect: NormalizedWorkRect::from_rect_in_work_area(captured_rect, primary.work_rect),
+            zone_index: None,
+            zone_indices: Vec::new(),
+            maximized: false,
+            minimized: false,
+            run_as_admin: false,
+            always_on_top: false,
+            opacity_percent: None,
+        };
+        let profile = WorkspaceProfile {
+            id: "ws-single".to_string(),
+            name: "Single Free Window".to_string(),
+            bound_layout_id: String::new(),
+            move_existing_windows: true,
+            minimize_unrelated: None,
+            unrelated_action: None,
+            apps: vec![app.clone()],
+        };
+        let mut cfg = WindowKitConfig::default();
+        cfg.features.snap_zones = true;
+        // 同屏自由单窗必须像素级精确还原 rect，绝不因 SnapZones 开启而被移位或缩放！
+        let resolved =
+            resolve_workspace_app_target_rect(&app, &profile, &cfg, &[primary.clone()]).unwrap();
+        assert_eq!(resolved, captured_rect);
+
+        // 同屏分辨率大幅缩小（例如 2560x1392 -> 1024x720）时自动按 rel_rect 无损缩放
+        let shrunk_same_id = MonitorInfo {
+            work_rect: RectI::new(0, 0, 1024, 720),
+            physical_rect: RectI::new(0, 0, 1024, 768),
+            ..primary
+        };
+        let scaled =
+            resolve_workspace_app_target_rect(&app, &profile, &cfg, &[shrunk_same_id]).unwrap();
+        assert!(scaled.width() < 600 && scaled.height() < 500);
+        assert!(scaled.left >= 0 && scaled.right <= 1024 && scaled.bottom <= 720);
+    }
+
+    #[test]
+    fn post_placement_verification_tolerates_8px_and_corrects_drift_or_state_mismatch() {
+        let target = RectI::from_xywh(200, 150, 1000, 700);
+
+        // <= 8px 偏差不重放
+        let within_8 = RectI::new(target.left + 8, target.top - 5, target.right + 4, target.bottom - 8);
+        assert_eq!(
+            evaluate_post_placement_correction(Some(target), false, false, Some(within_8), false, false, false),
+            PostPlacementCorrection::None
+        );
+
+        // > 8px 偏差（9px 或浏览器冷启自移）触发补拉
+        let drifted_9 = RectI::new(target.left + 9, target.top, target.right + 9, target.bottom);
+        assert_eq!(
+            evaluate_post_placement_correction(Some(target), false, false, Some(drifted_9), false, false, false),
+            PostPlacementCorrection::RestoreAndReposition
+        );
+
+        // 期望正常态却被应用自行最大化 -> 还原并重定位
+        assert_eq!(
+            evaluate_post_placement_correction(Some(target), false, false, Some(target), true, false, false),
+            PostPlacementCorrection::RestoreAndReposition
+        );
+
+        // 期望最大化但当前非最大化 -> 补最大化
+        assert_eq!(
+            evaluate_post_placement_correction(Some(target), true, false, Some(target), false, false, false),
+            PostPlacementCorrection::Maximize
+        );
+
+        // 期望最小化但当前未最小化 -> 补最小化
+        assert_eq!(
+            evaluate_post_placement_correction(Some(target), false, true, Some(target), false, false, false),
+            PostPlacementCorrection::Minimize
+        );
+
+        // 用户正在拖拽中 -> 绝不抢鼠标
+        assert_eq!(
+            evaluate_post_placement_correction(Some(target), false, false, Some(drifted_9), false, false, true),
+            PostPlacementCorrection::None
+        );
     }
 }

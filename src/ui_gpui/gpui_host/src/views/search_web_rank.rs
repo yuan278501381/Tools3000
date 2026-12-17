@@ -62,7 +62,6 @@ pub struct WebSearchConfig {
 pub struct ResultTypeSpec {
     pub id: &'static str,
     pub label: &'static str,
-    pub desc: &'static str,
     pub icon: &'static str,
     pub sample: &'static str,
 }
@@ -72,64 +71,130 @@ pub const RESULT_TYPE_SPECS: &[ResultTypeSpec] = &[
     ResultTypeSpec {
         id: "app",
         label: "应用程序",
-        desc: "已安装软件、开始菜单快捷方式与便携应用",
         icon: "app-window",
         sample: "微信 / Code",
     },
     ResultTypeSpec {
         id: "command",
         label: "系统设置与命令",
-        desc: "Windows 系统设置、控制面板与 Tools3000 工作区",
         icon: "sliders-horizontal",
         sample: "env / 环境变量",
     },
     ResultTypeSpec {
         id: "folder",
         label: "文件夹",
-        desc: "本地磁盘目录与项目工作区文件夹",
         icon: "folder",
         sample: "Tools3000",
     },
     ResultTypeSpec {
         id: "file",
         label: "文件",
-        desc: "文档、代码、图片、压缩包等本地文件",
         icon: "file-text",
         sample: "README.md",
     },
     ResultTypeSpec {
         id: "bookmark",
         label: "浏览器书签",
-        desc: "Chrome / Edge / Firefox 收藏的网页书签",
         icon: "bookmark",
         sample: "GitHub",
     },
     ResultTypeSpec {
         id: "web",
         label: "网页搜索",
-        desc: "通过默认或指定搜索引擎在浏览器中检索",
         icon: "globe",
         sample: "Bing / Google",
     },
 ];
 
-pub const RESULT_ORDER_PRESETS: &[(&str, &str, &[&str])] = &[
-    (
-        "launcher",
-        "启动器优先 (默认)",
-        &["app", "command", "folder", "file", "bookmark", "web"],
-    ),
-    (
-        "files",
-        "文件优先",
-        &["folder", "file", "app", "command", "bookmark", "web"],
-    ),
-    (
-        "knowledge",
-        "书签与开发",
-        &["app", "command", "bookmark", "file", "folder", "web"],
-    ),
+#[derive(Debug, Clone, Copy)]
+pub struct ResultOrderPreset {
+    pub id: &'static str,
+    pub ranking_profile: &'static str,
+    pub label_zh: &'static str,
+    pub label_en: &'static str,
+    pub order: &'static [&'static str],
+}
+
+/// 3 套场景排序预设（1:1 严格对齐 `settings_model::schema::SEARCH_RANKING_CHOICES`）
+pub const RESULT_ORDER_PRESETS: &[ResultOrderPreset] = &[
+    ResultOrderPreset {
+        id: "launcher",
+        ranking_profile: "balanced_frecency",
+        label_zh: "启动器优先",
+        label_en: "Launcher First",
+        order: &["app", "command", "folder", "file", "bookmark", "web"],
+    },
+    ResultOrderPreset {
+        id: "files",
+        ranking_profile: "files_first",
+        label_zh: "文件优先",
+        label_en: "Files First",
+        order: &["folder", "file", "app", "command", "bookmark", "web"],
+    },
+    ResultOrderPreset {
+        id: "knowledge",
+        ranking_profile: "launcher_first",
+        label_zh: "书签与开发",
+        label_en: "Bookmarks & Dev",
+        order: &["app", "command", "bookmark", "file", "folder", "web"],
+    },
 ];
+
+/// 以规范化后的 `result_type_order` 精确匹配当前激活的排序预设
+pub fn active_result_order_preset(order: &[String]) -> Option<&'static str> {
+    let norm = normalize_result_type_order(order);
+    RESULT_ORDER_PRESETS.iter().find_map(|p| {
+        if norm.len() == p.order.len() && norm.iter().zip(p.order.iter()).all(|(a, b)| a == b) {
+            Some(p.id)
+        } else {
+            None
+        }
+    })
+}
+
+/// 将搜索窗预设 ID 映射为底层 `rankingProfile` 枚举值
+pub fn ranking_profile_for_preset(preset_id: &str) -> &'static str {
+    RESULT_ORDER_PRESETS
+        .iter()
+        .find(|p| p.id == preset_id)
+        .map(|p| p.ranking_profile)
+        .unwrap_or("balanced_frecency")
+}
+
+/// 双端 SSOT 同步：根据 `WebSearchConfig` 状态同步维护 `disabled_result_types` 中的 `"web"`
+pub fn sync_web_disabled_from_web_search(web: &WebSearchConfig, disabled: &mut Vec<String>) {
+    let web_visible_in_results = web.enabled && web.show_in_results;
+    if web_visible_in_results {
+        disabled.retain(|x| x != "web");
+    } else if !disabled.iter().any(|x| x == "web") {
+        disabled.push("web".to_string());
+    }
+}
+
+/// 双端 SSOT 同步：在「视图与排序」切换 `"web"` 开关时同步更新 `web_search`
+pub fn sync_web_search_from_result_type_toggle(
+    type_id: &str,
+    now_enabled: bool,
+    web: &mut WebSearchConfig,
+) {
+    if type_id != "web" {
+        return;
+    }
+    if now_enabled {
+        web.enabled = true;
+        web.show_in_results = true;
+    } else {
+        web.show_in_results = false;
+    }
+}
+
+fn localized_preset_label(preset: &ResultOrderPreset) -> String {
+    if preset.id == "launcher" {
+        i18n::t_or_str("", preset.label_zh, preset.label_en)
+    } else {
+        i18n::tr_zh_str(preset.label_zh)
+    }
+}
 
 /// 内置 13 款精选搜索引擎（默认 Bing）
 pub fn default_web_search_engines() -> Vec<WebSearchEngine> {
@@ -388,6 +453,45 @@ pub(super) struct ResultOrderDrag {
     pub cur_y: f32,
     pub active: bool,
     pub drop_idx: usize,
+}
+
+impl ResultOrderDrag {
+    pub(super) fn start(type_id: String, src_idx: usize, start_x: f32, start_y: f32) -> Self {
+        Self {
+            type_id,
+            src_idx,
+            start_y,
+            cur_x: start_x,
+            cur_y: start_y,
+            active: false,
+            drop_idx: src_idx,
+        }
+    }
+
+    /// 推进一次指针移动；返回是否触发了需要重绘的状态变化（死区激活、目标槽位或有效位移变化）
+    pub(super) fn update_pointer(&mut self, cur_x: f32, cur_y: f32, list_len: usize) -> bool {
+        let prev_active = self.active;
+        let prev_drop = self.drop_idx;
+        let moved = (cur_x - self.cur_x).abs() >= 0.01 || (cur_y - self.cur_y).abs() >= 0.01;
+        self.cur_x = cur_x;
+        self.cur_y = cur_y;
+        if !self.active && (cur_y - self.start_y).abs() >= RESULT_ORDER_DRAG_THRESHOLD_PX {
+            self.active = true;
+        }
+        if self.active {
+            self.drop_idx =
+                compute_result_order_drop_index(self.src_idx, list_len, self.start_y, cur_y);
+        }
+        self.active != prev_active || self.drop_idx != prev_drop || (self.active && moved)
+    }
+
+    /// 结束拖拽并计算新排序序列（未跨越死区或顺序未实质变化时返回 `None`）
+    pub(super) fn finish(self, order: &[String]) -> Option<Vec<String>> {
+        if !self.active {
+            return None;
+        }
+        reorder_result_type_slice(order, self.src_idx, self.drop_idx)
+    }
 }
 
 /// 纯函数：根据起始行索引与垂直位移计算精确插入槽位 (`0..=len`)，与滚动容器偏移完全解耦零漂移
@@ -694,6 +798,7 @@ impl SearchAppView {
             "disabledResultTypes": self.settings.disabled_result_types,
             "enableAppsAndCommands": self.settings.enable_apps_and_commands,
             "includeBookmarks": self.settings.include_bookmarks,
+            "webSearch": self.settings.web_search.to_json(),
         }));
         self.trigger_search(cx);
     }
@@ -734,15 +839,7 @@ impl SearchAppView {
         cur_y: f32,
         cx: &mut Context<Self>,
     ) {
-        self.result_order_drag = Some(ResultOrderDrag {
-            type_id,
-            src_idx,
-            start_y: cur_y,
-            cur_x,
-            cur_y,
-            active: false,
-            drop_idx: src_idx,
-        });
+        self.result_order_drag = Some(ResultOrderDrag::start(type_id, src_idx, cur_x, cur_y));
         cx.notify();
     }
 
@@ -751,46 +848,46 @@ impl SearchAppView {
         ev: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
+        if self.result_order_drag.is_none() {
+            return;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.finish_result_order_drag(cx);
+            return;
+        }
         let Some(mut drag) = self.result_order_drag.clone() else {
             return;
         };
         let cur_x = f32::from(ev.position.x);
         let cur_y = f32::from(ev.position.y);
-        drag.cur_x = cur_x;
-        drag.cur_y = cur_y;
-        if !drag.active && (cur_y - drag.start_y).abs() >= RESULT_ORDER_DRAG_THRESHOLD_PX {
-            drag.active = true;
-        }
-        if drag.active {
-            let len = normalize_result_type_order(&self.settings.result_type_order).len();
-            drag.drop_idx = compute_result_order_drop_index(drag.src_idx, len, drag.start_y, cur_y);
-        }
+        let len = normalize_result_type_order(&self.settings.result_type_order).len();
+        let changed = drag.update_pointer(cur_x, cur_y, len);
         self.result_order_drag = Some(drag);
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
     }
 
     pub(super) fn finish_result_order_drag(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = self.result_order_drag.take() else {
             return;
         };
-        if drag.active {
-            let order = normalize_result_type_order(&self.settings.result_type_order);
-            if let Some(next_order) = reorder_result_type_slice(&order, drag.src_idx, drag.drop_idx)
-            {
-                let final_rank = next_order
-                    .iter()
-                    .position(|x| x == &drag.type_id)
-                    .map(|i| i + 1)
-                    .unwrap_or(1);
-                self.settings.result_type_order = next_order;
-                self.persist_result_type_ranking(cx);
-                if let Some(spec) = result_type_spec(&drag.type_id) {
-                    let lbl = i18n::tr_zh_str(spec.label);
-                    self.action_notice = Some(i18n::tr_zh_fmt_str(
-                        "已将「{{label}}」调至第 {{rank}} 优先级",
-                        &[("label", &lbl), ("rank", &final_rank.to_string())],
-                    ));
-                }
+        let type_id = drag.type_id.clone();
+        let order = normalize_result_type_order(&self.settings.result_type_order);
+        if let Some(next_order) = drag.finish(&order) {
+            let final_rank = next_order
+                .iter()
+                .position(|x| x == &type_id)
+                .map(|i| i + 1)
+                .unwrap_or(1);
+            self.settings.result_type_order = next_order;
+            self.persist_result_type_ranking(cx);
+            if let Some(spec) = result_type_spec(&type_id) {
+                let lbl = i18n::tr_zh_str(spec.label);
+                self.action_notice = Some(i18n::tr_zh_fmt_str(
+                    "已将「{{label}}」调至第 {{rank}} 优先级",
+                    &[("label", &lbl), ("rank", &final_rank.to_string())],
+                ));
             }
         }
         cx.notify();
@@ -802,7 +899,7 @@ impl SearchAppView {
         }
     }
 
-    /// 渲染结果排序拖拽时的全窗透明接管遮罩与跟随鼠标悬浮预览行（防拖出边界丢松手事件）
+    /// 渲染结果排序拖拽时的全窗透明接管遮罩与跟随鼠标悬浮预览行（未跨 4px 死区时仅轻捕获不闪幽灵卡）
     pub(super) fn render_result_order_drag_scrim(
         &self,
         window: &Window,
@@ -812,25 +909,73 @@ impl SearchAppView {
         let Some(drag) = self.result_order_drag.as_ref() else {
             return div().into_any_element();
         };
-        let spec = result_type_spec(&drag.type_id).unwrap_or(&RESULT_TYPE_SPECS[0]);
-        let vp = window.viewport_size();
-        let vp_w = f32::from(vp.width).max(320.0);
-        let vp_h = f32::from(vp.height).max(240.0);
-        let ghost_w = 248.0f32;
-        let ghost_h = 34.0f32;
-        let gx = (drag.cur_x - 36.0).clamp(8.0, (vp_w - ghost_w - 8.0).max(8.0));
-        let gy = (drag.cur_y - ghost_h * 0.5).clamp(8.0, (vp_h - ghost_h - 8.0).max(8.0));
-        let display_rank = if drag.drop_idx > drag.src_idx {
-            drag.drop_idx
-        } else {
-            drag.drop_idx + 1
-        };
+        let is_active = drag.active;
+        let ghost = is_active.then(|| {
+            let spec = result_type_spec(&drag.type_id).unwrap_or(&RESULT_TYPE_SPECS[0]);
+            let vp = window.viewport_size();
+            let vp_w = f32::from(vp.width).max(320.0);
+            let vp_h = f32::from(vp.height).max(240.0);
+            let ghost_w = 248.0f32;
+            let ghost_h = 34.0f32;
+            let gx = (drag.cur_x - 36.0).clamp(8.0, (vp_w - ghost_w - 8.0).max(8.0));
+            let gy = (drag.cur_y - ghost_h * 0.5).clamp(8.0, (vp_h - ghost_h - 8.0).max(8.0));
+            let display_rank = if drag.drop_idx > drag.src_idx {
+                drag.drop_idx
+            } else {
+                drag.drop_idx + 1
+            };
+
+            h_dir()
+                .absolute()
+                .left(px(gx))
+                .top(px(gy))
+                .w(px(ghost_w))
+                .h(px(ghost_h))
+                .px(px(10.0))
+                .gap(px(7.0))
+                .rounded(px(R_CONTROL + 2.0))
+                .items_center()
+                .bg(pal.popover_bg)
+                .border_1()
+                .border_color(pal.accent_border)
+                .shadow(floating_shadows(pal.dark))
+                .occlude()
+                .child(lucide_svg("grip-vertical", 12.5).text_color(pal.accent_text))
+                .child(
+                    div()
+                        .size(px(19.0))
+                        .flex_shrink_0()
+                        .rounded(px(99.0))
+                        .bg(pal.accent)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_family(cached_mono_font_family())
+                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(gpui_kit::white())
+                        .child(ltr_isolate(&format!("{display_rank}"))),
+                )
+                .child(lucide_svg(spec.icon, 13.5).text_color(pal.accent_text))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_start_dir()
+                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(i18n::tr_zh(spec.label)),
+                )
+        });
 
         div()
             .id("result-order-drag-scrim")
             .absolute()
             .inset_0()
-            .cursor_grabbing()
+            .occlude()
+            .when(is_active, |d| d.cursor_grabbing())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 this.handle_result_order_drag_move(ev, cx);
             }))
@@ -846,50 +991,14 @@ impl SearchAppView {
                     this.finish_result_order_drag(cx);
                 }),
             )
-            .child(
-                h_dir()
-                    .absolute()
-                    .left(px(gx))
-                    .top(px(gy))
-                    .w(px(ghost_w))
-                    .h(px(ghost_h))
-                    .px(px(10.0))
-                    .gap(px(7.0))
-                    .rounded(px(R_CONTROL + 2.0))
-                    .items_center()
-                    .bg(pal.surface_bg)
-                    .border_1()
-                    .border_color(pal.accent_border)
-                    .shadow(floating_shadows(pal.dark))
-                    .child(lucide_svg("grip-vertical", 12.5).text_color(pal.accent_text))
-                    .child(
-                        div()
-                            .size(px(19.0))
-                            .flex_shrink_0()
-                            .rounded(px(99.0))
-                            .bg(pal.accent)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_family(cached_mono_font_family())
-                            .text_size(px(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(gpui_kit::white())
-                            .child(ltr_isolate(&format!("{display_rank}"))),
-                    )
-                    .child(lucide_svg(spec.icon, 13.5).text_color(pal.accent_text))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_start_dir()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text_primary)
-                            .child(i18n::tr_zh(spec.label)),
-                    ),
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.cancel_result_order_drag(cx);
+                }),
             )
+            .when_some(ghost, |root, card| root.child(card))
             .into_any_element()
     }
 
@@ -906,6 +1015,7 @@ impl SearchAppView {
             self.settings
                 .disabled_result_types
                 .retain(|x| x != type_id);
+            sync_web_search_from_result_type_toggle(type_id, true, &mut self.settings.web_search);
         } else {
             // 保护至少保留 1 类参与「全部」综合检索，防止列表永久空白
             let active_count = RESULT_TYPE_SPECS
@@ -917,6 +1027,7 @@ impl SearchAppView {
                 return;
             }
             self.settings.disabled_result_types.push(type_id.to_string());
+            sync_web_search_from_result_type_toggle(type_id, false, &mut self.settings.web_search);
         }
         self.persist_result_type_ranking(cx);
         cx.notify();
@@ -927,31 +1038,27 @@ impl SearchAppView {
         preset_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(&(_, label, order)) = RESULT_ORDER_PRESETS
-            .iter()
-            .find(|&&(id, _, _)| id == preset_id)
-        else {
+        let Some(preset) = RESULT_ORDER_PRESETS.iter().find(|p| p.id == preset_id) else {
             return;
         };
-        self.settings.result_type_order = order.iter().map(|s| (*s).to_string()).collect();
+        self.settings.result_type_order = preset.order.iter().map(|s| (*s).to_string()).collect();
         self.settings.disabled_result_types.clear();
-        // 同步对应底层 rankingProfile，确保两层协同
-        let next_profile = match preset_id {
-            "files" => "files_first",
-            "knowledge" => "launcher_first",
-            _ => "balanced_frecency",
-        };
+        // 同步对应底层 rankingProfile 与 webSearch 可见性，确保全链路协同
+        let next_profile = ranking_profile_for_preset(preset.id);
         self.settings.ranking_profile = next_profile.into();
         self.settings.enable_apps_and_commands = true;
         self.settings.include_bookmarks = true;
+        self.settings.web_search.enabled = true;
+        self.settings.web_search.show_in_results = true;
         self.save_settings_patch(json!({
             "rankingProfile": next_profile,
             "resultTypeOrder": self.settings.result_type_order,
             "disabledResultTypes": [],
             "enableAppsAndCommands": true,
             "includeBookmarks": true,
+            "webSearch": self.settings.web_search.to_json(),
         }));
-        let preset_lbl = i18n::tr_zh_str(label);
+        let preset_lbl = localized_preset_label(preset);
         self.action_notice = Some(i18n::tr_zh_fmt_str(
             "已套用排序预设：{{label}}",
             &[("label", &preset_lbl)],
@@ -959,10 +1066,15 @@ impl SearchAppView {
         self.trigger_search(cx);
     }
 
-    /// 持久化整个 `webSearch` 配置到后端
+    /// 持久化整个 `webSearch` 配置到后端，并同步维护 `disabledResultTypes` 中的 `"web"`
     pub(super) fn persist_web_search_config(&mut self, cx: &mut Context<Self>) {
+        sync_web_disabled_from_web_search(
+            &self.settings.web_search,
+            &mut self.settings.disabled_result_types,
+        );
         self.save_settings_patch(json!({
-            "webSearch": self.settings.web_search.to_json()
+            "webSearch": self.settings.web_search.to_json(),
+            "disabledResultTypes": self.settings.disabled_result_types,
         }));
         cx.notify();
     }
@@ -1506,16 +1618,7 @@ impl SearchAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let order = normalize_result_type_order(&self.settings.result_type_order);
-        let active_preset = RESULT_ORDER_PRESETS.iter().find_map(|&(pid, _, p_ord)| {
-            if self.settings.disabled_result_types.is_empty()
-                && order.len() == p_ord.len()
-                && order.iter().zip(p_ord.iter()).all(|(a, b)| a == b)
-            {
-                Some(pid)
-            } else {
-                None
-            }
-        });
+        let active_preset = active_result_order_preset(&order);
 
         v_flex()
             .w_full()
@@ -1537,10 +1640,11 @@ impl SearchAppView {
                     )
                     .child(
                         segmented_track(pal).flex_wrap().children(RESULT_ORDER_PRESETS.iter().map(
-                            |&(pid, plbl, _)| {
+                            |preset| {
+                                let pid = preset.id;
                                 segmented_item(
                                     SharedString::from(format!("prefs-rord-pre-{pid}")),
-                                    i18n::tr_zh_str(plbl),
+                                    localized_preset_label(preset),
                                     active_preset == Some(pid),
                                     22.0,
                                     pal,
@@ -1558,7 +1662,11 @@ impl SearchAppView {
                     .text_start_dir()
                     .text_size(px(crate::typography::TYPE_CAPTION))
                     .text_color(pal.text_muted)
-                    .child(i18n::tr_zh("按住拖拽即可调整先后优先级（文件夹与文件同步驱动全盘排序），右侧开关可控制是否参与「全部」混排")),
+                    .child(i18n::t_or(
+                        "",
+                        "拖拽调整显示优先级，右侧开关控制是否参与「全部」混排",
+                        "Drag rows to set priority; toggle switches to include in All",
+                    )),
             )
             .child({
                 let active_drag = self.result_order_drag.as_ref().filter(|d| d.active);
@@ -1608,7 +1716,6 @@ impl SearchAppView {
                         let tid_tg = tid.clone();
                         let row_group: SharedString = format!("rord-grp-{tid}").into();
 
-                        let spec_desc = i18n::tr_zh(spec.desc);
                         let spec_label = i18n::tr_zh(spec.label);
                         let spec_sample = i18n::tr_zh(spec.sample);
 
@@ -1632,10 +1739,6 @@ impl SearchAppView {
                                     .when(!enabled && !is_dragging_self, |r| r.opacity(0.56))
                                     .when(is_dragging_self, |r| r.opacity(0.32).bg(pal.control_track))
                                     .when(active_drag.is_none(), |r| r.hover(|s| s.bg(pal.wash)))
-                                    .tooltip(move |w, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(spec_desc.clone())
-                                            .build(w, cx)
-                                    })
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -2682,5 +2785,133 @@ mod tests {
         let slot_up =
             compute_result_order_drop_index(5, 6, 300.0, 300.0 - RESULT_ORDER_ROW_H * 6.0);
         assert_eq!(slot_up, 0);
+    }
+
+    #[test]
+    fn result_order_presets_align_one_to_one_with_settings_schema() {
+        assert_eq!(RESULT_ORDER_PRESETS.len(), 3);
+        assert_eq!(ranking_profile_for_preset("launcher"), "balanced_frecency");
+        assert_eq!(ranking_profile_for_preset("files"), "files_first");
+        assert_eq!(ranking_profile_for_preset("knowledge"), "launcher_first");
+
+        assert_eq!(
+            active_result_order_preset(&default_result_type_order()),
+            Some("launcher")
+        );
+        let files_ord: Vec<String> = ["folder", "file", "app", "command", "bookmark", "web"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(active_result_order_preset(&files_ord), Some("files"));
+        let know_ord: Vec<String> = ["app", "command", "bookmark", "file", "folder", "web"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(active_result_order_preset(&know_ord), Some("knowledge"));
+
+        let custom_ord: Vec<String> = ["web", "file", "folder", "app", "command", "bookmark"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(active_result_order_preset(&custom_ord), None);
+
+        // 与 settings_model 的 SEARCH_RANKING_CHOICES 1:1 对齐校验
+        let srch_rank = tools3000_settings_model::find_setting_by_id("srch-ranking")
+            .expect("srch-ranking must exist");
+        assert_eq!(srch_rank.choices.len(), RESULT_ORDER_PRESETS.len());
+        for (choice, preset) in srch_rank.choices.iter().zip(RESULT_ORDER_PRESETS.iter()) {
+            assert_eq!(choice.value, preset.ranking_profile);
+            assert_eq!(choice.fallback_zh, preset.label_zh);
+            assert_eq!(choice.fallback_en, preset.label_en);
+        }
+    }
+
+    #[test]
+    fn web_search_and_disabled_result_types_stay_bidirectionally_synchronized() {
+        let mut cfg = WebSearchConfig::default();
+        let mut disabled: Vec<String> = Vec::new();
+
+        // 关闭网页搜索总开关 -> 自动写入 disabled_result_types["web"]
+        cfg.enabled = false;
+        sync_web_disabled_from_web_search(&cfg, &mut disabled);
+        assert!(disabled.iter().any(|x| x == "web"));
+
+        // 仅重新打开总开关（show_in_results 仍为 true）-> 自动移除 "web"
+        cfg.enabled = true;
+        sync_web_disabled_from_web_search(&cfg, &mut disabled);
+        assert!(!disabled.iter().any(|x| x == "web"));
+
+        // 关闭列表直达条 -> 写入 "web"
+        cfg.show_in_results = false;
+        sync_web_disabled_from_web_search(&cfg, &mut disabled);
+        assert!(disabled.iter().any(|x| x == "web"));
+
+        // 反向：在「视图与排序」重新打开 "web" -> 同时激活 enabled 与 show_in_results
+        cfg.enabled = false;
+        cfg.show_in_results = false;
+        sync_web_search_from_result_type_toggle("web", true, &mut cfg);
+        assert!(cfg.enabled);
+        assert!(cfg.show_in_results);
+
+        // 反向：在「视图与排序」关闭 "web" -> 关闭列表直达条（保留显式引擎触发能力）
+        sync_web_search_from_result_type_toggle("web", false, &mut cfg);
+        assert!(cfg.enabled);
+        assert!(!cfg.show_in_results);
+    }
+
+    #[test]
+    fn result_order_drag_state_machine_covers_deadzone_activation_and_drop_lifecycle() {
+        let base = default_result_type_order();
+        let len = base.len();
+
+        // 1. 死区内微动 (< 4px)：不激活、不重绘、松手不改序
+        let mut click_only = ResultOrderDrag::start("folder".into(), 2, 180.0, 200.0);
+        assert!(!click_only.active);
+        assert_eq!(click_only.drop_idx, 2);
+        assert!(!click_only.update_pointer(182.0, 203.9, len));
+        assert!(!click_only.active);
+        assert_eq!(click_only.finish(&base), None);
+
+        // 2. 完整拖拽生命周期：active=false -> move >= 4px 激活 -> 拖至顶部 -> drop 重排
+        let mut drag_up = ResultOrderDrag::start("web".into(), 5, 160.0, 300.0);
+        assert!(!drag_up.active);
+        // 死区边界内 (< 4px) 保持未激活
+        assert!(!drag_up.update_pointer(160.0, 296.5, len));
+        assert!(!drag_up.active);
+        // 恰好跨越 4px 阈值 -> 立即激活
+        assert!(drag_up.update_pointer(160.0, 296.0, len));
+        assert!(drag_up.active);
+        // 相同坐标重复事件（双保险冒泡幂等去重）-> 返回 false 不做多余重绘
+        assert!(!drag_up.update_pointer(160.0, 296.0, len));
+        // 向上拖动至第 0 行中线（插在第 0 行下方 -> drop_idx = 1），继续越过中线至顶部（drop_idx = 0）
+        assert!(drag_up.update_pointer(162.0, 300.0 - RESULT_ORDER_ROW_H * 5.0, len));
+        assert_eq!(drag_up.drop_idx, 1);
+        assert!(drag_up.update_pointer(162.0, 300.0 - RESULT_ORDER_ROW_H * 5.5, len));
+        assert_eq!(drag_up.drop_idx, 0);
+        let reordered_up = drag_up.finish(&base).expect("must reorder web to top");
+        assert_eq!(
+            reordered_up,
+            vec!["web", "app", "command", "folder", "file", "bookmark"]
+        );
+
+        // 3. 向下拖拽完整生命周期：第 0 行 ("app") 拖至最底槽位 (drop_idx = 6)
+        let mut drag_down = ResultOrderDrag::start("app".into(), 0, 140.0, 120.0);
+        assert!(drag_down.update_pointer(140.0, 124.0, len));
+        assert!(drag_down.active);
+        assert!(drag_down.update_pointer(140.0, 120.0 + RESULT_ORDER_ROW_H * 6.0, len));
+        assert_eq!(drag_down.drop_idx, len);
+        let reordered_down = drag_down.finish(&base).expect("must reorder app to bottom");
+        assert_eq!(
+            reordered_down,
+            vec!["command", "folder", "file", "bookmark", "web", "app"]
+        );
+
+        // 4. 激活后拖回原位松手 -> 槽位落在原项相邻边 (src_idx 或 src_idx + 1)，finish 返回 None 不触发冗余持久化
+        let mut drag_back = ResultOrderDrag::start("file".into(), 3, 150.0, 220.0);
+        assert!(drag_back.update_pointer(150.0, 220.0 + RESULT_ORDER_ROW_H * 2.0, len));
+        assert!(drag_back.active);
+        assert!(drag_back.update_pointer(150.0, 220.0, len));
+        assert_eq!(drag_back.drop_idx, 4);
+        assert_eq!(drag_back.finish(&base), None);
     }
 }

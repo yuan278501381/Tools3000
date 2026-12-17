@@ -34,6 +34,29 @@ constexpr UINT_PTR kWatchdogTimerId = 1;
 constexpr UINT_PTR kAnimTimerId = 2;
 constexpr UINT kAnimIntervalMs = 16;
 
+// Compact 默认极简单行黑曜石胶囊度量（96-DPI 逻辑像素，总高 36px，面积比旧面板缩小 85%+）
+constexpr float kCompactKeyFont = 12.5f;
+constexpr float kCompactLabelFont = 13.0f;
+constexpr float kCompactKeyHeight = 22.0f;
+constexpr float kCompactKeyMinWidth = 22.0f;
+constexpr float kCompactKeyPadX = 6.5f;
+constexpr float kCompactKeyCornerRadius = 5.5f;
+constexpr float kCompactPadX = 14.0f;
+constexpr float kCompactPadY = 7.0f;
+constexpr float kCompactCornerRadius = 11.0f;
+constexpr float kCompactLabelGap = 6.0f;
+constexpr float kCompactItemGap = 15.0f;
+constexpr float kCompactDotRadius = 1.5f;
+constexpr float kCompactToggleGap = 10.0f;
+constexpr float kCompactChipPadX = 7.0f;
+constexpr float kCompactChipHeight = 22.0f;
+constexpr float kCompactChipCornerRadius = 6.5f;
+constexpr float kCompactShadowPadding = 8.0f;
+
+// Expanded 展开态底部「? 收起为极简条」页脚度量
+constexpr float kExpandedFooterGap = 10.0f;
+constexpr float kExpandedFooterHeight = 24.0f;
+
 bool useChineseLabels() {
     return tools3000::core::isUiLanguageChinese();
 }
@@ -366,6 +389,131 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
     return {};
 }
 
+bool ShortcutHintOverlay::contextSupportsExpand(ShortcutHintContext context) const {
+    return context != ShortcutHintContext::Recording &&
+           context != ShortcutHintContext::RecordingPaused;
+}
+
+std::vector<ShortcutHintItem>
+ShortcutHintOverlay::compactItemsFor(ShortcutHintContext context) const {
+    const bool zh = useChineseLabels();
+    switch (context) {
+        case ShortcutHintContext::CaptureSelecting:
+            return {
+                {tools3000::core::trWCstrFor(zh, L"拖拽", L"Drag"),
+                 tools3000::core::trWCstrFor(zh, L"框选", L"Select")},
+                {tools3000::core::trWCstrFor(zh, L"单击", L"Click"),
+                 tools3000::core::trWCstrFor(zh, L"选窗口", L"Window")},
+                {L"C",
+                 tools3000::core::trWCstrFor(zh, L"取色", L"Color")},
+                {L"Esc",
+                 tools3000::core::trWCstrFor(zh, L"退出", L"Exit")},
+            };
+        case ShortcutHintContext::CaptureDragging:
+            return {
+                {L"WASD",
+                 tools3000::core::trWCstrFor(zh, L"微调", L"Nudge")},
+                {L"Shift",
+                 tools3000::core::trWCstrFor(zh, L"对齐", L"Snap")},
+                {L"Space",
+                 tools3000::core::trWCstrFor(zh, L"平移", L"Pan")},
+                {L"Esc",
+                 tools3000::core::trWCstrFor(zh, L"取消", L"Cancel")},
+            };
+        case ShortcutHintContext::CaptureSelected: {
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            CaptureOptions cfgOpts{};
+            cfgOpts.copyToClipboard = cfg.get<bool>("/capture/copyToClipboard", true);
+            cfgOpts.saveToFile = cfg.get<bool>("/capture/saveToFile", true);
+            const auto confirmDecision = resolveCaptureDeliveryDecision(
+                cfgOpts, CaptureCompletion{CaptureCompletionAction::Default});
+            const std::wstring enterActionLabel =
+                (confirmDecision.shouldCopyToClipboard && confirmDecision.shouldSaveAutomatically)
+                    ? tools3000::core::trWCstrFor(zh, L"复制并保存", L"Copy & save")
+                    : (confirmDecision.shouldSaveAutomatically && !confirmDecision.shouldCopyToClipboard)
+                        ? tools3000::core::trWCstrFor(zh, L"保存并完成", L"Save & finish")
+                        : confirmDecision.shouldCopyToClipboard
+                            ? tools3000::core::trWCstrFor(zh, L"完成并复制", L"Copy & finish")
+                            : tools3000::core::trWCstrFor(zh, L"完成", L"Done");
+            const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
+            std::vector<ShortcutHintItem> items;
+            items.reserve(5);
+            items.push_back({L"Enter", enterActionLabel});
+            items.push_back({L"Ctrl+S", tools3000::core::trWCstrFor(zh, L"保存", L"Save")});
+            if (const auto kPin = actionShortcuts.pin.toWString(); !kPin.empty()) {
+                items.push_back({kPin, tools3000::core::trWCstrFor(zh, L"贴图", L"Pin")});
+            }
+            if (const auto kOcr = actionShortcuts.ocr.toWString(); !kOcr.empty()) {
+                items.push_back({kOcr, L"OCR"});
+            }
+            items.push_back({L"Esc", tools3000::core::trWCstrFor(zh, L"退出", L"Exit")});
+            return items;
+        }
+        case ShortcutHintContext::CaptureMarking:
+            return {
+                {tools3000::core::trWCstrFor(zh, L"滚轮", L"Wheel"),
+                 tools3000::core::trWCstrFor(zh, L"粗细", L"Size")},
+                {L"Shift",
+                 tools3000::core::trWCstrFor(zh, L"正圆/45°", L"Snap 45°")},
+                {L"Ctrl+Z",
+                 tools3000::core::trWCstrFor(zh, L"撤销", L"Undo")},
+                {L"Esc",
+                 tools3000::core::trWCstrFor(zh, L"退出工具", L"Exit tool")},
+            };
+        case ShortcutHintContext::CaptureMarkingNumber:
+            return {
+                {tools3000::core::trWCstrFor(zh, L"单击", L"Click"),
+                 tools3000::core::trWCstrFor(zh, L"序号", L"Badge")},
+                {tools3000::core::trWCstrFor(zh, L"拖拽", L"Drag"),
+                 tools3000::core::trWCstrFor(zh, L"引线", L"Leader")},
+                {L"[ / ]",
+                 tools3000::core::trWCstrFor(zh, L"增减", L"- / +")},
+                {L"Esc",
+                 tools3000::core::trWCstrFor(zh, L"退出", L"Exit")},
+            };
+        case ShortcutHintContext::CaptureEditingText:
+            return {
+                {L"Enter",
+                 tools3000::core::trWCstrFor(zh, L"换行", L"Newline")},
+                {L"Ctrl+Enter",
+                 tools3000::core::trWCstrFor(zh, L"完成", L"Done")},
+                {L"Esc",
+                 tools3000::core::trWCstrFor(zh, L"退出", L"Exit")},
+            };
+        case ShortcutHintContext::RecordSelecting:
+            return {
+                {tools3000::core::trWCstrFor(zh, L"拖拽", L"Drag"),
+                 tools3000::core::trWCstrFor(zh, L"框选", L"Select")},
+                {L"Space",
+                 tools3000::core::trWCstrFor(zh, L"平移", L"Pan")},
+                {L"Enter",
+                 tools3000::core::trWCstrFor(zh, L"确认", L"Confirm")},
+                {L"Esc",
+                 tools3000::core::trWCstrFor(zh, L"退出", L"Exit")},
+            };
+        case ShortcutHintContext::ScrollCapture:
+            return {
+                {L"Space",
+                 tools3000::core::trWCstrFor(zh, L"暂停", L"Pause")},
+                {L"Ctrl+C",
+                 tools3000::core::trWCstrFor(zh, L"复制", L"Copy")},
+                {L"Enter",
+                 tools3000::core::trWCstrFor(zh, L"完成", L"Done")},
+                {L"Esc",
+                 tools3000::core::trWCstrFor(zh, L"取消", L"Cancel")},
+            };
+        case ShortcutHintContext::Recording:
+        case ShortcutHintContext::RecordingPaused:
+            return itemsFor(context);
+    }
+    return {};
+}
+
+std::vector<ShortcutHintItem>
+ShortcutHintOverlay::getVisibleItemsForContext(ShortcutHintContext context, bool expanded) const {
+    return expanded ? itemsFor(context) : compactItemsFor(context);
+}
+
 bool ShortcutHintOverlay::createWindow() {
     if (!GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -410,6 +558,8 @@ bool ShortcutHintOverlay::createResources(float scale) {
 
     const float keySize = ShortcutHintStyle::BaseKeyFont * scale;
     const float labelSize = ShortcutHintStyle::BaseLabelFont * scale;
+    const float compactKeySize = kCompactKeyFont * scale;
+    const float compactLabelSize = kCompactLabelFont * scale;
     const float headerSize = ShortcutHintStyle::BaseHeaderFont * scale;
     const float badgeSize = ShortcutHintStyle::BaseBadgeFont * scale;
     const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
@@ -421,6 +571,12 @@ bool ShortcutHintOverlay::createResources(float scale) {
     if (FAILED(m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL, labelSize, localeName, m_labelFormat.ReleaseAndGetAddressOf()))) return false;
+    if (FAILED(m_dwriteFactory->CreateTextFormat(
+            uiFont, nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, compactKeySize, localeName, m_compactKeyFormat.ReleaseAndGetAddressOf()))) return false;
+    if (FAILED(m_dwriteFactory->CreateTextFormat(
+            uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, compactLabelSize, localeName, m_compactLabelFormat.ReleaseAndGetAddressOf()))) return false;
     if (FAILED(m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL, headerSize, localeName, m_headerFormat.ReleaseAndGetAddressOf()))) return false;
@@ -437,6 +593,15 @@ bool ShortcutHintOverlay::createResources(float scale) {
     m_labelFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     tools3000::core::applyUiReadingDirection(m_labelFormat.Get());
 
+    m_compactKeyFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    m_compactKeyFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    m_compactKeyFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+    m_compactLabelFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    m_compactLabelFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    m_compactLabelFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(m_compactLabelFormat.Get());
+
     m_headerFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     m_headerFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     m_headerFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -449,31 +614,44 @@ bool ShortcutHintOverlay::createResources(float scale) {
 
     if (highContrastEnabled()) {
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOW), &m_panelBrush);
+        m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_outerBorderBrush);
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_borderBrush);
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_HIGHLIGHT), &m_keyBrush);
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_keyBevelBrush);
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_keyBorderBrush);
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_HIGHLIGHTTEXT), &m_keyTextBrush);
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_labelBrush);
+        m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_dividerBrush);
+        m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOW), &m_toggleChipBgBrush);
+        m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_toggleChipBorderBrush);
+        m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_toggleChipTextBrush);
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_headerBrush);
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_HIGHLIGHT), &m_accentBrush);
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_sheenBrush);
     } else {
+        // Obsidian Ink 高定黑曜石视觉体系 (CleanShot X / Raycast / macOS 原生 HUD 标杆)：
+        // 无论桌面浅色还是深色，恒定采用纯粹曜石黑底板 (#0B0D11 @ 0.90) + 双层微光刃口边 +
+        // 深炭黑微凸键帽 (#1E222A) + 高级亮白字 (#FFFFFF / #F8FAFC)，彻底摒弃发灰发脏观感。
         const auto pal = FloatingGlassBar::resolveHudPalette();
-        // 恒定黑曜石暗房玻璃底舱 + 立体微晶暗银键帽（Raycast / Apple Pro 级质感，彻底告别黑纸贴刺眼大白块）
-        m_renderTarget->CreateSolidColorBrush(pal.panelBg, &m_panelBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.panelOuterBorder, &m_borderBrush);
-        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(44.0f / 255.0f, 48.0f / 255.0f, 60.0f / 255.0f, 0.96f), &m_keyBrush);
-        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.48f), &m_keyBevelBrush);
-        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f), &m_keyBorderBrush);
-        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(248.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, 0.98f), &m_keyTextBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.textPrimary, &m_labelBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.textPrimary, &m_headerBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutPanelBg, &m_panelBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutPanelOuterBorder, &m_outerBorderBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutPanelBorder, &m_borderBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutKeyBg, &m_keyBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutKeyBevel, &m_keyBevelBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutKeyBorder, &m_keyBorderBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutKeyText, &m_keyTextBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutLabelText, &m_labelBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutDivider, &m_dividerBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutToggleChipBg, &m_toggleChipBgBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutToggleChipBorder, &m_toggleChipBorderBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutToggleChipText, &m_toggleChipTextBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutHeaderText, &m_headerBrush);
         m_renderTarget->CreateSolidColorBrush(pal.accent, &m_accentBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.panelInnerHighlight, &m_sheenBrush);
+        m_renderTarget->CreateSolidColorBrush(CaptureHudPalette::kShortcutPanelBorder, &m_sheenBrush);
     }
     m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), &m_scratchBrush);
-    return m_panelBrush && m_keyBrush && m_keyBorderBrush && m_keyTextBrush && m_labelBrush && m_headerBrush;
+    return m_panelBrush && m_keyBrush && m_keyBorderBrush && m_keyTextBrush && m_labelBrush &&
+           m_headerBrush && m_compactKeyFormat && m_compactLabelFormat;
 }
 
 float ShortcutHintOverlay::measureText(const std::wstring& text, IDWriteTextFormat* format) const {
@@ -490,7 +668,154 @@ float ShortcutHintOverlay::measureText(const std::wstring& text, IDWriteTextForm
 bool ShortcutHintOverlay::layout(ShortcutHintContext context,
                                  const std::vector<ShortcutHintItem>& items,
                                  int workWidth, float scale, int& width, int& height) {
+    if (isExpanded()) {
+        return layoutExpanded(context, items, workWidth, scale, width, height);
+    }
+    return layoutCompact(context, items, workWidth, scale, width, height);
+}
+
+bool ShortcutHintOverlay::layoutCompact(ShortcutHintContext context,
+                                        const std::vector<ShortcutHintItem>& items,
+                                        int workWidth, float scale, int& width, int& height) {
     m_items.clear();
+    m_compactDotXs.clear();
+    m_compactLayout = true;
+    m_twoColumnLayout = false;
+    m_columnDividerX = 0.0f;
+    m_headerDividerY = 0.0f;
+    m_footerDividerY = 0.0f;
+    m_hasToggleBadge = false;
+    m_toggleItem = {};
+    m_toggleChipRect = {};
+    m_toggleDividerX = 0.0f;
+    if (items.empty()) return false;
+
+    const float padX = kCompactPadX * scale;
+    const float padY = kCompactPadY * scale;
+    const float keyPadX = kCompactKeyPadX * scale;
+    const float keyMinW = kCompactKeyMinWidth * scale;
+    const float keyH = kCompactKeyHeight * scale;
+    const float labelGap = kCompactLabelGap * scale;
+    const float itemGap = kCompactItemGap * scale;
+    const float toggleGap = kCompactToggleGap * scale;
+    const float chipPadX = kCompactChipPadX * scale;
+    const float chipH = kCompactChipHeight * scale;
+    const float shadowPad = kCompactShadowPadding * scale;
+    const float screenMargin = ShortcutHintStyle::BaseScreenMargin * scale;
+
+    m_headerTitle = headerTitleFor(context);
+    m_headerBadge.clear();
+
+    IDWriteTextFormat* keyFmt = m_compactKeyFormat ? m_compactKeyFormat.Get() : m_keyFormat.Get();
+    IDWriteTextFormat* labelFmt = m_compactLabelFormat ? m_compactLabelFormat.Get() : m_labelFormat.Get();
+
+    struct CompactMetric {
+        ShortcutHintItem item;
+        float keyW = 0.0f;
+        float labelW = 0.0f;
+        float totalW = 0.0f;
+    };
+
+    std::vector<CompactMetric> metrics;
+    metrics.reserve(items.size());
+    for (const auto& it : items) {
+        const float kw = (std::max)(keyMinW, measureText(it.key, keyFmt) + keyPadX * 2.0f);
+        const float lw = measureText(it.label, labelFmt);
+        metrics.push_back({it, kw, lw, kw + labelGap + lw});
+    }
+
+    const bool zh = useChineseLabels();
+    const bool showToggleChip = contextSupportsExpand(context);
+    ShortcutHintItem toggleHint{
+        L"?",
+        tools3000::core::trWCstrFor(zh, L"全部快捷键", L"All shortcuts")
+    };
+    float toggleKeyW = 0.0f;
+    float toggleLabelW = 0.0f;
+    float toggleChipW = 0.0f;
+    float toggleExtraW = 0.0f;
+    auto recomputeToggleMetrics = [&]() {
+        if (!showToggleChip) {
+            toggleKeyW = toggleLabelW = toggleChipW = toggleExtraW = 0.0f;
+            return;
+        }
+        toggleKeyW = (std::max)(18.0f * scale, measureText(toggleHint.key, keyFmt) + 5.0f * scale * 2.0f);
+        toggleLabelW = measureText(toggleHint.label, labelFmt);
+        toggleChipW = chipPadX + toggleKeyW + (5.0f * scale) + toggleLabelW + chipPadX;
+        toggleExtraW = toggleGap + (1.0f * scale) + toggleGap + toggleChipW;
+    };
+    recomputeToggleMetrics();
+
+    auto computeItemsWidth = [&](const std::vector<CompactMetric>& list) -> float {
+        float sum = 0.0f;
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (i > 0) sum += itemGap;
+            sum += list[i].totalW;
+        }
+        return sum;
+    };
+
+    // 窄屏宽度自愈：若显示器过窄，优先缩窄末端芯片文案再依次省略靠后非 Esc 项，确保永不出屏
+    const float maxAllowedCardW = (workWidth > 0)
+        ? (std::max)(240.0f * scale, static_cast<float>(workWidth) - screenMargin * 2.0f - shadowPad * 2.0f)
+        : 100000.0f;
+    if (showToggleChip && (padX * 2.0f + computeItemsWidth(metrics) + toggleExtraW) > maxAllowedCardW) {
+        toggleHint.label = tools3000::core::trWCstrFor(zh, L"全部", L"All");
+        recomputeToggleMetrics();
+    }
+    while (metrics.size() > 2 &&
+           (padX * 2.0f + computeItemsWidth(metrics) + toggleExtraW) > maxAllowedCardW) {
+        // 保留首项（核心确认/框选）与末项（Esc 退出），优先裁掉倒数第二项
+        metrics.erase(metrics.end() - 2);
+    }
+
+    const float itemsTotalW = computeItemsWidth(metrics);
+    const float cardW = padX * 2.0f + itemsTotalW + toggleExtraW;
+    const float cardH = padY * 2.0f + keyH;
+
+    m_cardRect = D2D1::RectF(shadowPad, shadowPad, shadowPad + cardW, shadowPad + cardH);
+
+    float curX = m_cardRect.left + padX;
+    const float rowY = m_cardRect.top + padY;
+    for (size_t i = 0; i < metrics.size(); ++i) {
+        if (i > 0) {
+            m_compactDotXs.push_back(curX + itemGap * 0.5f);
+            curX += itemGap;
+        }
+        const float lblX = curX + metrics[i].keyW + labelGap;
+        m_items.push_back({metrics[i].item, curX, rowY, metrics[i].keyW, metrics[i].labelW, lblX});
+        curX += metrics[i].totalW;
+    }
+
+    if (showToggleChip) {
+        m_hasToggleBadge = true;
+        m_toggleDividerX = curX + toggleGap;
+        const float chipLeft = m_toggleDividerX + (1.0f * scale) + toggleGap;
+        const float chipTop = m_cardRect.top + (cardH - chipH) * 0.5f;
+        m_toggleChipRect = D2D1::RectF(chipLeft, chipTop, chipLeft + toggleChipW, chipTop + chipH);
+        const float keyX = chipLeft + chipPadX;
+        const float lblX = keyX + toggleKeyW + 5.0f * scale;
+        m_toggleItem = {toggleHint, keyX, rowY, toggleKeyW, toggleLabelW, lblX};
+    }
+
+    const float totalW = (m_cardRect.right - m_cardRect.left) + shadowPad * 2.0f;
+    const float totalH = (m_cardRect.bottom - m_cardRect.top) + shadowPad * 2.0f;
+    width = static_cast<int>(std::ceil(totalW));
+    height = static_cast<int>(std::ceil(totalH));
+    return width > 0 && height > 0;
+}
+
+bool ShortcutHintOverlay::layoutExpanded(ShortcutHintContext context,
+                                         const std::vector<ShortcutHintItem>& items,
+                                         int workWidth, float scale, int& width, int& height) {
+    m_items.clear();
+    m_compactDotXs.clear();
+    m_compactLayout = false;
+    m_hasToggleBadge = false;
+    m_toggleItem = {};
+    m_toggleChipRect = {};
+    m_toggleDividerX = 0.0f;
+    m_footerDividerY = 0.0f;
     if (items.empty()) return false;
 
     const float padX = ShortcutHintStyle::BaseHorizontalPadding * scale;
@@ -503,7 +828,6 @@ bool ShortcutHintOverlay::layout(ShortcutHintContext context,
     const float colGap = ShortcutHintStyle::BaseColumnGap * scale;
     const float shadowPad = ShortcutHintStyle::BaseShadowPadding * scale;
 
-    // 保留语义标题供无障碍 UIA 播报使用，视觉上采用无冗余抬头的紧凑明亮矩阵（对标 PixPin）
     m_headerTitle = headerTitleFor(context);
     m_headerBadge.clear();
 
@@ -521,6 +845,11 @@ bool ShortcutHintOverlay::layout(ShortcutHintContext context,
         const float lw = measureText(it.label, m_labelFormat.Get());
         metrics.push_back({it, kw, lw});
     }
+
+    const bool showCollapseFooter = contextSupportsExpand(context);
+    const float footerBlockH = showCollapseFooter
+        ? (kExpandedFooterGap * scale + 1.0f * scale + kExpandedFooterGap * scale + kExpandedFooterHeight * scale)
+        : 0.0f;
 
     // 自适应双栏 Bento 网格判定：条目数 >= 5 且显示器工作区足以舒展容纳双栏
     const bool wantTwoCols = (items.size() >= ShortcutHintStyle::TwoColumnMinItems) &&
@@ -557,7 +886,7 @@ bool ShortcutHintOverlay::layout(ShortcutHintContext context,
         const float cardW = padX * 2.0f + bodyContentW;
         const float bodyH = static_cast<float>(rowCount) * keyHeight +
                             static_cast<float>(rowCount > 0 ? rowCount - 1 : 0) * rowGap;
-        const float cardH = padY * 2.0f + bodyH;
+        const float cardH = padY * 2.0f + bodyH + footerBlockH;
 
         m_cardRect = D2D1::RectF(shadowPad, shadowPad, shadowPad + cardW, shadowPad + cardH);
         m_headerDividerY = m_cardRect.top + padY;
@@ -591,7 +920,7 @@ bool ShortcutHintOverlay::layout(ShortcutHintContext context,
         const float cardW = padX * 2.0f + bodyContentW;
         const float bodyH = static_cast<float>(metrics.size()) * keyHeight +
                             static_cast<float>(metrics.size() > 0 ? metrics.size() - 1 : 0) * rowGap;
-        const float cardH = padY * 2.0f + bodyH;
+        const float cardH = padY * 2.0f + bodyH + footerBlockH;
 
         m_cardRect = D2D1::RectF(shadowPad, shadowPad, shadowPad + cardW, shadowPad + cardH);
         m_headerDividerY = m_cardRect.top + padY;
@@ -602,6 +931,28 @@ bool ShortcutHintOverlay::layout(ShortcutHintContext context,
             m_items.push_back({m.item, m_cardRect.left + padX, curY, m.keyW, m.labelW, labelStartX});
             curY += keyHeight + rowGap;
         }
+    }
+
+    if (showCollapseFooter) {
+        const bool zh = useChineseLabels();
+        IDWriteTextFormat* cKeyFmt = m_compactKeyFormat ? m_compactKeyFormat.Get() : m_keyFormat.Get();
+        IDWriteTextFormat* cLblFmt = m_compactLabelFormat ? m_compactLabelFormat.Get() : m_labelFormat.Get();
+        ShortcutHintItem collapseHint{
+            L"?",
+            tools3000::core::trWCstrFor(zh, L"收起为极简条", L"Compact view")
+        };
+        const float cKeyW = (std::max)(20.0f * scale, measureText(collapseHint.key, cKeyFmt) + 6.0f * scale * 2.0f);
+        const float cLblW = measureText(collapseHint.label, cLblFmt);
+        const float cGap = 7.0f * scale;
+        const float chipPad = 8.0f * scale;
+        const float chipW = chipPad + cKeyW + cGap + cLblW + chipPad;
+        const float chipH = kExpandedFooterHeight * scale;
+        m_footerDividerY = m_cardRect.bottom - padY - chipH - kExpandedFooterGap * scale;
+        const float chipLeft = m_cardRect.left + (m_cardRect.right - m_cardRect.left - chipW) * 0.5f;
+        const float chipTop = m_footerDividerY + kExpandedFooterGap * scale;
+        m_hasToggleBadge = true;
+        m_toggleChipRect = D2D1::RectF(chipLeft, chipTop, chipLeft + chipW, chipTop + chipH);
+        m_toggleItem = {collapseHint, chipLeft + chipPad, chipTop, cKeyW, cLblW, chipLeft + chipPad + cKeyW + cGap};
     }
 
     const float totalW = (m_cardRect.right - m_cardRect.left) + shadowPad * 2.0f;
@@ -774,12 +1125,49 @@ POINT ShortcutHintOverlay::computeOptimalPosition(int width, int height, const R
     return bestPos;
 }
 
-std::vector<RECT> ShortcutHintOverlay::effectiveAvoidRects() const {
-    std::vector<RECT> combined;
-    {
-        std::lock_guard<std::mutex> lock(m_avoidMutex);
-        combined = m_avoidRects;
+BYTE ShortcutHintOverlay::computeTargetAlpha(const RECT& hudBounds,
+                                             const std::vector<RECT>& avoidRects,
+                                             POINT cursorPos,
+                                             bool hasCursor,
+                                             float scale) noexcept {
+    if (hudBounds.right <= hudBounds.left || hudBounds.bottom <= hudBounds.top) {
+        return kOpaqueLayeredAlpha;
     }
+    const float safeScale = (scale > 0.0f) ? scale : 1.0f;
+
+    // 1. 鼠标光标近场侵入判定（含 24px 缓冲）：光标接近或经过 HUD 时自动平滑退为轻幽灵态
+    if (hasCursor && cursorPos.x != LONG_MIN && cursorPos.y != LONG_MIN) {
+        const LONG cursorPad = static_cast<LONG>(std::lround(kCursorFadeBufferDip * safeScale));
+        if (cursorPos.x >= hudBounds.left - cursorPad &&
+            cursorPos.x <= hudBounds.right + cursorPad &&
+            cursorPos.y >= hudBounds.top - cursorPad &&
+            cursorPos.y <= hudBounds.bottom + cursorPad) {
+            return kGhostLayeredAlpha;
+        }
+    }
+
+    // 2. 残余避让重叠判定（如全屏选区或覆盖全部四角的超大选区，HUD 退回左下角后仍与选区重叠）
+    for (const auto& avoid : avoidRects) {
+        if (avoid.right <= avoid.left || avoid.bottom <= avoid.top) continue;
+        const LONG il = (std::max)(hudBounds.left, avoid.left);
+        const LONG it = (std::max)(hudBounds.top, avoid.top);
+        const LONG ir = (std::min)(hudBounds.right, avoid.right);
+        const LONG ib = (std::min)(hudBounds.bottom, avoid.bottom);
+        if (il < ir && it < ib) {
+            return kGhostLayeredAlpha;
+        }
+    }
+
+    return kOpaqueLayeredAlpha;
+}
+
+std::vector<RECT> ShortcutHintOverlay::rawAvoidRectsSnapshot() const {
+    std::lock_guard<std::mutex> lock(m_avoidMutex);
+    return m_avoidRects;
+}
+
+std::vector<RECT> ShortcutHintOverlay::effectiveAvoidRects() const {
+    std::vector<RECT> combined = rawAvoidRectsSnapshot();
     if (m_hasTrackedCursor && m_trackedCursorPos.x != LONG_MIN && m_trackedCursorPos.y != LONG_MIN) {
         const int pad = std::max(44, static_cast<int>(std::lround(60.0f * m_scale)));
         combined.push_back(RECT{
@@ -792,18 +1180,83 @@ std::vector<RECT> ShortcutHintOverlay::effectiveAvoidRects() const {
     return combined;
 }
 
+void ShortcutHintOverlay::applyLayeredPositionAndAlpha(int x, int y, BYTE alpha) {
+    if (!m_hwnd || !IsWindowVisible(m_hwnd)) return;
+    m_currentLayeredAlpha.store(alpha, std::memory_order_release);
+    POINT destination{x, y};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
+    if (!UpdateLayeredWindow(m_hwnd, nullptr, &destination, nullptr, nullptr,
+                             nullptr, 0, &blend, ULW_ALPHA)) {
+        SetWindowPos(m_hwnd, nullptr, x, y, 0, 0,
+                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
+        render();
+    }
+}
+
+void ShortcutHintOverlay::updateProximityFadeTarget(bool allowAnimate) {
+    if (!m_hwnd || m_width <= 0 || m_height <= 0) return;
+
+    const RECT targetRect{
+        m_targetPos.x,
+        m_targetPos.y,
+        m_targetPos.x + m_width,
+        m_targetPos.y + m_height
+    };
+    // 展开完整速查表时属于用户主动按 '?' 查阅：免除全屏选区重叠淡隐，仅在鼠标靠近卡片本身时淡隐；
+    // 默认极简胶囊态下，光标近场或任何残余选区重叠均自动淡隐至轻幽灵态，确保画面一览无余。
+    const std::vector<RECT> overlapRects = isExpanded() ? std::vector<RECT>{} : rawAvoidRectsSnapshot();
+    const BYTE desiredAlpha = computeTargetAlpha(
+        targetRect, overlapRects, m_trackedCursorPos, m_hasTrackedCursor, m_scale);
+    m_targetLayeredAlpha.store(desiredAlpha, std::memory_order_release);
+
+    if (!allowAnimate || !IsWindowVisible(m_hwnd)) {
+        m_animAlpha = static_cast<float>(desiredAlpha);
+        m_currentLayeredAlpha.store(desiredAlpha, std::memory_order_release);
+        if (IsWindowVisible(m_hwnd)) {
+            applyLayeredPositionAndAlpha(
+                static_cast<int>(std::lround(m_animX)),
+                static_cast<int>(std::lround(m_animY)),
+                desiredAlpha);
+        }
+        return;
+    }
+
+    const float diff = std::abs(static_cast<float>(desiredAlpha) - m_animAlpha);
+    if (diff <= 0.8f) {
+        m_animAlpha = static_cast<float>(desiredAlpha);
+        if (m_currentLayeredAlpha.load(std::memory_order_acquire) != desiredAlpha) {
+            applyLayeredPositionAndAlpha(
+                static_cast<int>(std::lround(m_animX)),
+                static_cast<int>(std::lround(m_animY)),
+                desiredAlpha);
+        }
+        return;
+    }
+
+    m_lastAnimTick = GetTickCount64();
+    if (!m_animating.load(std::memory_order_relaxed)) {
+        m_animating.store(true, std::memory_order_release);
+        SetTimer(m_hwnd, kAnimTimerId, kAnimIntervalMs, nullptr);
+    }
+}
+
 void ShortcutHintOverlay::startOrSnapToTarget(POINT targetPos, bool allowAnimate) {
     m_targetPos = targetPos;
+    const float targetAlphaF = static_cast<float>(m_targetLayeredAlpha.load(std::memory_order_acquire));
+    const bool alphaNeedsAnim = std::abs(targetAlphaF - m_animAlpha) > 0.8f;
+
     if (!allowAnimate || !m_hwnd || !IsWindowVisible(m_hwnd)) {
         m_animX = static_cast<float>(targetPos.x);
         m_animY = static_cast<float>(targetPos.y);
+        m_animAlpha = targetAlphaF;
         if (m_animating.load(std::memory_order_relaxed) && m_hwnd) {
             KillTimer(m_hwnd, kAnimTimerId);
             m_animating.store(false, std::memory_order_release);
         }
         if (m_hwnd && IsWindowVisible(m_hwnd)) {
-            SetWindowPos(m_hwnd, nullptr, targetPos.x, targetPos.y, 0, 0,
-                         SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
+            applyLayeredPositionAndAlpha(
+                targetPos.x, targetPos.y,
+                static_cast<BYTE>(std::clamp<int>(static_cast<int>(std::lround(m_animAlpha)), 0, 255)));
         }
         return;
     }
@@ -813,13 +1266,16 @@ void ShortcutHintOverlay::startOrSnapToTarget(POINT targetPos, bool allowAnimate
     if (dx * dx + dy * dy <= 0.64f) {
         m_animX = static_cast<float>(targetPos.x);
         m_animY = static_cast<float>(targetPos.y);
-        if (m_animating.load(std::memory_order_relaxed)) {
-            KillTimer(m_hwnd, kAnimTimerId);
-            m_animating.store(false, std::memory_order_release);
+        if (!alphaNeedsAnim) {
+            if (m_animating.load(std::memory_order_relaxed)) {
+                KillTimer(m_hwnd, kAnimTimerId);
+                m_animating.store(false, std::memory_order_release);
+            }
+            applyLayeredPositionAndAlpha(
+                targetPos.x, targetPos.y,
+                static_cast<BYTE>(std::clamp<int>(static_cast<int>(std::lround(m_animAlpha)), 0, 255)));
+            return;
         }
-        SetWindowPos(m_hwnd, nullptr, targetPos.x, targetPos.y, 0, 0,
-                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
-        return;
     }
 
     m_lastAnimTick = GetTickCount64();
@@ -832,18 +1288,30 @@ void ShortcutHintOverlay::startOrSnapToTarget(POINT targetPos, bool allowAnimate
 void ShortcutHintOverlay::advanceAnimation(float dtSeconds) {
     if (!m_animating.load(std::memory_order_relaxed)) return;
     const float clampedDt = std::clamp(dtSeconds, 0.001f, 0.08f);
-    // 60fps 指数阻尼平滑位移 (Ease-Out)：16ms 步进约推进 25%，约 170ms 灵动停稳，到位即停表零 CPU 开销
+    // 60fps 指数阻尼平滑位移与透明淡隐 (Ease-Out)：16ms 步进约推进 25%，到位即停表零 CPU 开销
     const float factor = 1.0f - std::exp(-18.0f * clampedDt);
     const float tx = static_cast<float>(m_targetPos.x);
     const float ty = static_cast<float>(m_targetPos.y);
+    const float ta = static_cast<float>(m_targetLayeredAlpha.load(std::memory_order_acquire));
+
     m_animX += (tx - m_animX) * factor;
     m_animY += (ty - m_animY) * factor;
+    m_animAlpha += (ta - m_animAlpha) * factor;
 
     const float remX = tx - m_animX;
     const float remY = ty - m_animY;
-    if (remX * remX + remY * remY <= 0.64f) {
+    const bool posSettled = (remX * remX + remY * remY <= 0.64f);
+    if (posSettled) {
         m_animX = tx;
         m_animY = ty;
+    }
+
+    const bool alphaSettled = (std::abs(ta - m_animAlpha) <= 0.8f);
+    if (alphaSettled) {
+        m_animAlpha = ta;
+    }
+
+    if (posSettled && alphaSettled) {
         m_animating.store(false, std::memory_order_release);
         if (m_hwnd) {
             KillTimer(m_hwnd, kAnimTimerId);
@@ -851,10 +1319,12 @@ void ShortcutHintOverlay::advanceAnimation(float dtSeconds) {
     }
 
     if (m_hwnd && IsWindowVisible(m_hwnd)) {
-        SetWindowPos(m_hwnd, nullptr,
-                     static_cast<int>(std::lround(m_animX)),
-                     static_cast<int>(std::lround(m_animY)),
-                     0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
+        const BYTE curAlpha = static_cast<BYTE>(std::clamp<int>(
+            static_cast<int>(std::lround(m_animAlpha)), 0, 255));
+        applyLayeredPositionAndAlpha(
+            static_cast<int>(std::lround(m_animX)),
+            static_cast<int>(std::lround(m_animY)),
+            curAlpha);
     }
 }
 
@@ -928,6 +1398,7 @@ void ShortcutHintOverlay::syncPosition() {
                 }
             }
             if (stayClear) {
+                updateProximityFadeTarget(true);
                 return;
             }
         }
@@ -936,6 +1407,45 @@ void ShortcutHintOverlay::syncPosition() {
     if (curRect.left != pos.x || curRect.top != pos.y) {
         startOrSnapToTarget(pos, true);
     }
+    updateProximityFadeTarget(true);
+}
+
+void ShortcutHintOverlay::setExpanded(bool expanded) {
+    if ((m_hwnd && IsWindow(m_hwnd) && GetWindowThreadProcessId(m_hwnd, nullptr) != GetCurrentThreadId()) ||
+        (tools3000::core::MainThreadDispatcher::instance().isInitialized() &&
+         !tools3000::core::MainThreadDispatcher::instance().isOwnerThread())) {
+        tools3000::core::MainThreadDispatcher::instance().post([expanded]() {
+            ShortcutHintOverlay::instance().setExpanded(expanded);
+        });
+        return;
+    }
+
+    const bool prev = m_expanded.exchange(expanded, std::memory_order_acq_rel);
+    if (prev == expanded) return;
+    if (!isVisible() || !m_hasContext.load(std::memory_order_acquire)) return;
+
+    const auto items = getVisibleItemsForContext(m_context, expanded);
+    if (items.empty()) return;
+    if (!layout(m_context, items, m_workArea.right - m_workArea.left, m_scale, m_width, m_height)) {
+        return;
+    }
+
+    POINT pos = computeOptimalPosition(m_width, m_height, m_workArea, m_scale, effectiveAvoidRects());
+    m_targetPos = pos;
+    m_animX = static_cast<float>(pos.x);
+    m_animY = static_cast<float>(pos.y);
+    if (m_animating.load(std::memory_order_relaxed) && m_hwnd) {
+        KillTimer(m_hwnd, kAnimTimerId);
+        m_animating.store(false, std::memory_order_release);
+    }
+    updateProximityFadeTarget(/*allowAnimate=*/false);
+    SetWindowPos(m_hwnd, HWND_TOPMOST, pos.x, pos.y, m_width, m_height,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    render();
+}
+
+void ShortcutHintOverlay::toggleExpanded() {
+    setExpanded(!isExpanded());
 }
 
 void ShortcutHintOverlay::updateAvoidance(const std::vector<RECT>& avoidRects) {
@@ -979,7 +1489,7 @@ void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
         hide();
         return;
     }
-    auto items = itemsFor(context);
+    auto items = getVisibleItemsForContext(context, isExpanded());
     if (items.empty()) {
         hide();
         return;
@@ -1016,7 +1526,8 @@ void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
         m_trackedCursorPos = m_initialCursorPos;
     }
     if (hasCtx && m_context == context && wasAlreadyVisible &&
-        std::abs(scale - m_scale) <= 0.01f) {
+        std::abs(scale - m_scale) <= 0.01f &&
+        m_compactLayout == !isExpanded()) {
         if (ownerActiveNow) m_observedOwnerActive = true;
         if (!isContextSwitchOnly) {
             updateAvoidance(avoidRects);
@@ -1052,6 +1563,7 @@ void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
         m_animX = static_cast<float>(pos.x);
         m_animY = static_cast<float>(pos.y);
         m_animating.store(false, std::memory_order_release);
+        updateProximityFadeTarget(/*allowAnimate=*/false);
         SetWindowPos(m_hwnd, HWND_TOPMOST, pos.x, pos.y, m_width, m_height,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
         render();
@@ -1062,6 +1574,7 @@ void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
         render();
         startOrSnapToTarget(pos, true);
+        updateProximityFadeTarget(/*allowAnimate=*/true);
     }
 
     const bool isZh = tools3000::core::isUiLanguageChinese();
@@ -1102,11 +1615,11 @@ void ShortcutHintOverlay::render(int retryDepth) {
     m_renderTarget->BeginDraw();
     m_renderTarget->Clear(D2D1::ColorF(0, 0, 0, 0));
 
-    const float cornerR = ShortcutHintStyle::BaseCornerRadius * m_scale;
-    const float padY = ShortcutHintStyle::BaseVerticalPadding * m_scale;
+    const float cornerR = (m_compactLayout ? kCompactCornerRadius : ShortcutHintStyle::BaseCornerRadius) * m_scale;
+    const float padY = (m_compactLayout ? kCompactPadY : ShortcutHintStyle::BaseVerticalPadding) * m_scale;
     const bool isHC = highContrastEnabled();
 
-    // 1. 双层物理分层高斯微阴影 (Dual-Layer Ambient & Key Shadows)
+    // 1. 克制柔和底层微阴影（浅/深主题间仅微调外阴影强度，底板恒定高级曜石纯黑）
     if (!isHC) {
         struct ShadowStep {
             float dx;
@@ -1115,66 +1628,171 @@ void ShortcutHintOverlay::render(int retryDepth) {
             float alpha;
         };
 
-        static const ShadowStep ambientSteps[] = {
-            { 0.0f, 2.5f, 3.5f, 0.055f },
-            { 0.0f, 4.0f, 6.5f, 0.036f },
-            { 0.0f, 5.5f, 9.5f, 0.022f },
+        const float themeShadowScale = FloatingGlassBar::isEffectiveDarkMode() ? 1.15f : 0.85f;
+        static const ShadowStep compactShadows[] = {
+            { 0.0f, 1.0f, 0.8f, 0.11f },
+            { 0.0f, 2.2f, 2.4f, 0.065f },
+            { 0.0f, 3.6f, 5.2f, 0.032f },
         };
-        static const ShadowStep keySteps[] = {
-            { 0.0f, 1.0f, 0.6f, 0.085f },
-            { 0.0f, 1.8f, 1.6f, 0.055f },
-            { 0.0f, 2.5f, 2.6f, 0.032f },
+        static const ShadowStep expandedShadows[] = {
+            { 0.0f, 1.2f, 0.8f, 0.10f },
+            { 0.0f, 2.5f, 2.8f, 0.060f },
+            { 0.0f, 4.5f, 6.2f, 0.034f },
+            { 0.0f, 6.5f, 9.6f, 0.018f },
         };
 
         if (!m_scratchBrush) {
             m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), &m_scratchBrush);
         }
         if (m_scratchBrush) {
-            for (const auto& step : ambientSteps) {
-                m_scratchBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, step.alpha));
+            const ShadowStep* steps = m_compactLayout ? compactShadows : expandedShadows;
+            const size_t stepCount = m_compactLayout ? std::size(compactShadows) : std::size(expandedShadows);
+            for (size_t i = 0; i < stepCount; ++i) {
+                const auto& step = steps[i];
+                m_scratchBrush->SetColor(D2D1::ColorF(
+                    0.0f, 0.0f, 0.0f, std::clamp(step.alpha * themeShadowScale, 0.0f, 0.45f)));
                 const float exp = step.expand * m_scale;
                 const auto sRect = D2D1::RectF(
                     m_cardRect.left - exp + step.dx * m_scale,
                     m_cardRect.top - exp + step.dy * m_scale,
                     m_cardRect.right + exp + step.dx * m_scale,
                     m_cardRect.bottom + exp + step.dy * m_scale);
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(sRect, cornerR + exp, cornerR + exp), m_scratchBrush.Get());
-            }
-            for (const auto& step : keySteps) {
-                m_scratchBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, step.alpha));
-                const float exp = step.expand * m_scale;
-                const auto sRect = D2D1::RectF(
-                    m_cardRect.left - exp + step.dx * m_scale,
-                    m_cardRect.top - exp + step.dy * m_scale,
-                    m_cardRect.right + exp + step.dx * m_scale,
-                    m_cardRect.bottom + exp + step.dy * m_scale);
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(sRect, cornerR + exp, cornerR + exp), m_scratchBrush.Get());
+                m_renderTarget->FillRoundedRectangle(
+                    D2D1::RoundedRect(sRect, cornerR + exp, cornerR + exp), m_scratchBrush.Get());
             }
         }
     }
 
-    // 2. 高通透曜石纯黑底舱 + 极细微晶冷白边界 (对标 PixPin 图 1 明亮清晰效果)
+    // 2. Obsidian Ink 高级曜石纯黑底板 + 双层微光刃口边（外层收敛微暗边 + 内层 1px 清脆微白高光描边）
     const auto panel = D2D1::RoundedRect(m_cardRect, cornerR, cornerR);
     if (m_panelBrush) {
         m_renderTarget->FillRoundedRectangle(panel, m_panelBrush.Get());
     }
+    if (!isHC && m_outerBorderBrush) {
+        const float outOff = 0.5f * m_scale;
+        const auto outerRect = D2D1::RectF(
+            m_cardRect.left - outOff,
+            m_cardRect.top - outOff,
+            m_cardRect.right + outOff,
+            m_cardRect.bottom + outOff);
+        m_renderTarget->DrawRoundedRectangle(
+            D2D1::RoundedRect(outerRect, cornerR + outOff, cornerR + outOff),
+            m_outerBorderBrush.Get(), 1.0f * m_scale);
+    }
     if (m_borderBrush) {
-        m_renderTarget->DrawRoundedRectangle(panel, m_borderBrush.Get(), isHC ? 1.5f : (1.0f * m_scale));
+        const float inset = 0.5f * m_scale;
+        const auto innerRect = D2D1::RectF(
+            m_cardRect.left + inset,
+            m_cardRect.top + inset,
+            m_cardRect.right - inset,
+            m_cardRect.bottom - inset);
+        m_renderTarget->DrawRoundedRectangle(
+            D2D1::RoundedRect(innerRect, (std::max)(1.0f, cornerR - inset), (std::max)(1.0f, cornerR - inset)),
+            m_borderBrush.Get(), isHC ? 1.5f : (1.0f * m_scale));
     }
 
-    // 双栏模式下极柔和中轴视觉分隔丝
-    if (m_twoColumnLayout && m_columnDividerX > m_cardRect.left) {
-        ID2D1SolidColorBrush* divBrush = nullptr;
-        if (isHC) {
-            divBrush = m_borderBrush.Get();
-        } else if (m_scratchBrush) {
-            const auto pal = FloatingGlassBar::resolveHudPalette();
-            m_scratchBrush->SetColor(pal.divider);
-            divBrush = m_scratchBrush.Get();
+    // 辅助：绘制高定深炭黑微凸键帽 (#1E222A) + 1px 清脆微白边 + 亮白粗体键字
+    auto drawKeycap = [&](const D2D1_RECT_F& rect, const std::wstring& keyText,
+                          float radius, IDWriteTextFormat* fmt) {
+        const auto rr = D2D1::RoundedRect(rect, radius, radius);
+        if (m_keyBevelBrush) {
+            const auto bevelRect = D2D1::RectF(
+                rect.left,
+                rect.top + 0.8f * m_scale,
+                rect.right,
+                rect.bottom + 1.2f * m_scale);
+            m_renderTarget->FillRoundedRectangle(
+                D2D1::RoundedRect(bevelRect, radius, radius), m_keyBevelBrush.Get());
         }
-        if (divBrush) {
+        if (m_keyBrush) {
+            m_renderTarget->FillRoundedRectangle(rr, m_keyBrush.Get());
+        }
+        if (m_keyBorderBrush) {
+            m_renderTarget->DrawRoundedRectangle(rr, m_keyBorderBrush.Get(), 0.9f * m_scale);
+        }
+        if (fmt && m_keyTextBrush) {
+            m_renderTarget->DrawTextW(
+                keyText.c_str(), static_cast<UINT32>(keyText.size()),
+                fmt, rect, m_keyTextBrush.Get());
+        }
+    };
+
+    if (m_compactLayout) {
+        // 3A. Compact 默认极简单行黑曜石胶囊渲染
+        const float keyH = kCompactKeyHeight * m_scale;
+        const float keyCornerR = kCompactKeyCornerRadius * m_scale;
+        const float labelGap = kCompactLabelGap * m_scale;
+        IDWriteTextFormat* keyFmt = m_compactKeyFormat ? m_compactKeyFormat.Get() : m_keyFormat.Get();
+        IDWriteTextFormat* labelFmt = m_compactLabelFormat ? m_compactLabelFormat.Get() : m_labelFormat.Get();
+
+        for (const auto& positioned : m_items) {
+            const auto keyFaceRect = D2D1::RectF(
+                positioned.x, positioned.y,
+                positioned.x + positioned.keyWidth, positioned.y + keyH);
+            drawKeycap(keyFaceRect, positioned.item.key, keyCornerR, keyFmt);
+
+            const float labelStartX = positioned.labelX > 0.0f
+                ? positioned.labelX
+                : (positioned.x + positioned.keyWidth + labelGap);
+            const auto labelRect = D2D1::RectF(
+                labelStartX, positioned.y,
+                labelStartX + positioned.labelWidth + 4.0f * m_scale, positioned.y + keyH);
+            m_renderTarget->DrawTextW(
+                positioned.item.label.c_str(), static_cast<UINT32>(positioned.item.label.size()),
+                labelFmt, labelRect, m_labelBrush.Get());
+        }
+
+        // 条目间极克制微白圆点分隔 (#FFFFFF @ 0.18)
+        if (m_dividerBrush && !m_compactDotXs.empty()) {
+            const float cy = (m_cardRect.top + m_cardRect.bottom) * 0.5f;
+            const float dotR = kCompactDotRadius * m_scale;
+            for (float dx : m_compactDotXs) {
+                m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dx, cy), dotR, dotR), m_dividerBrush.Get());
+            }
+        }
+
+        // 右端极简「? 全部快捷键」微晶芯片
+        if (m_hasToggleBadge) {
+            if (m_dividerBrush && m_toggleDividerX > m_cardRect.left) {
+                const float divPad = 9.0f * m_scale;
+                m_renderTarget->DrawLine(
+                    D2D1::Point2F(m_toggleDividerX, m_cardRect.top + divPad),
+                    D2D1::Point2F(m_toggleDividerX, m_cardRect.bottom - divPad),
+                    m_dividerBrush.Get(), 1.0f * m_scale);
+            }
+            const float chipR = kCompactChipCornerRadius * m_scale;
+            const auto chipRR = D2D1::RoundedRect(m_toggleChipRect, chipR, chipR);
+            if (m_toggleChipBgBrush) {
+                m_renderTarget->FillRoundedRectangle(chipRR, m_toggleChipBgBrush.Get());
+            }
+            if (m_toggleChipBorderBrush) {
+                m_renderTarget->DrawRoundedRectangle(chipRR, m_toggleChipBorderBrush.Get(), 0.9f * m_scale);
+            }
+            const float qInset = 2.0f * m_scale;
+            const auto qRect = D2D1::RectF(
+                m_toggleItem.x,
+                m_toggleChipRect.top + qInset,
+                m_toggleItem.x + m_toggleItem.keyWidth,
+                m_toggleChipRect.bottom - qInset);
+            drawKeycap(qRect, m_toggleItem.item.key, 4.0f * m_scale, keyFmt);
+
+            const auto lblRect = D2D1::RectF(
+                m_toggleItem.labelX,
+                m_toggleChipRect.top,
+                m_toggleItem.labelX + m_toggleItem.labelWidth + 4.0f * m_scale,
+                m_toggleChipRect.bottom);
+            m_renderTarget->DrawTextW(
+                m_toggleItem.item.label.c_str(), static_cast<UINT32>(m_toggleItem.item.label.size()),
+                labelFmt, lblRect, m_toggleChipTextBrush ? m_toggleChipTextBrush.Get() : m_labelBrush.Get());
+        }
+    } else {
+        // 3B. Expanded 展开完整速查卡片渲染（延续同一套曜石纯黑 + 亮白字高定体系）
+        ID2D1SolidColorBrush* divBrush = isHC ? m_borderBrush.Get() : m_dividerBrush.Get();
+        if (m_twoColumnLayout && m_columnDividerX > m_cardRect.left && divBrush) {
             const float colDivTop = m_cardRect.top + padY + 2.0f * m_scale;
-            const float colDivBottom = m_cardRect.bottom - padY - 2.0f * m_scale;
+            const float colDivBottom = (m_hasToggleBadge && m_footerDividerY > colDivTop)
+                ? (m_footerDividerY - 8.0f * m_scale)
+                : (m_cardRect.bottom - padY - 2.0f * m_scale);
             if (colDivBottom > colDivTop) {
                 m_renderTarget->DrawLine(
                     D2D1::Point2F(m_columnDividerX, colDivTop),
@@ -1182,48 +1800,64 @@ void ShortcutHintOverlay::render(int retryDepth) {
                     divBrush, 1.0f * m_scale);
             }
         }
-    }
 
-    // 3. 渲染暗房立体微晶暗银圆角键帽（含底部物理阴影棱与纯白锐利键名）与清晰说明文字
-    const float keyHeight = ShortcutHintStyle::BaseKeyHeight * m_scale;
-    const float keyCornerR = ShortcutHintStyle::BaseKeyCornerRadius * m_scale;
-    const float labelGap = ShortcutHintStyle::BaseLabelGap * m_scale;
+        const float keyHeight = ShortcutHintStyle::BaseKeyHeight * m_scale;
+        const float keyCornerR = ShortcutHintStyle::BaseKeyCornerRadius * m_scale;
+        const float labelGap = ShortcutHintStyle::BaseLabelGap * m_scale;
 
-    for (const auto& positioned : m_items) {
-        const auto keyFaceRect = D2D1::RectF(
-            positioned.x,
-            positioned.y,
-            positioned.x + positioned.keyWidth,
-            positioned.y + keyHeight);
+        for (const auto& positioned : m_items) {
+            const auto keyFaceRect = D2D1::RectF(
+                positioned.x, positioned.y,
+                positioned.x + positioned.keyWidth, positioned.y + keyHeight);
+            drawKeycap(keyFaceRect, positioned.item.key, keyCornerR, m_keyFormat.Get());
 
-        const auto keyRR = D2D1::RoundedRect(keyFaceRect, keyCornerR, keyCornerR);
-        if (m_keyBevelBrush) {
-            const auto bevelRect = D2D1::RectF(
-                keyFaceRect.left,
-                keyFaceRect.top + 1.0f * m_scale,
-                keyFaceRect.right,
-                keyFaceRect.bottom + 1.4f * m_scale);
-            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(bevelRect, keyCornerR, keyCornerR), m_keyBevelBrush.Get());
+            const float labelStartX = positioned.labelX > 0.0f
+                ? positioned.labelX
+                : (positioned.x + positioned.keyWidth + labelGap);
+            const auto labelRect = D2D1::RectF(
+                labelStartX, positioned.y,
+                labelStartX + positioned.labelWidth + 6.0f * m_scale, positioned.y + keyHeight);
+            m_renderTarget->DrawTextW(
+                positioned.item.label.c_str(), static_cast<UINT32>(positioned.item.label.size()),
+                m_labelFormat.Get(), labelRect, m_labelBrush.Get());
         }
-        m_renderTarget->FillRoundedRectangle(keyRR, m_keyBrush.Get());
-        if (m_keyBorderBrush) {
-            m_renderTarget->DrawRoundedRectangle(keyRR, m_keyBorderBrush.Get(), 0.9f * m_scale);
-        }
-        m_renderTarget->DrawTextW(
-            positioned.item.key.c_str(), static_cast<UINT32>(positioned.item.key.size()),
-            m_keyFormat.Get(), keyFaceRect, m_keyTextBrush.Get());
 
-        const float labelStartX = positioned.labelX > 0.0f
-            ? positioned.labelX
-            : (positioned.x + positioned.keyWidth + labelGap);
-        const auto labelRect = D2D1::RectF(
-            labelStartX,
-            positioned.y,
-            labelStartX + positioned.labelWidth + 6.0f * m_scale,
-            positioned.y + keyHeight);
-        m_renderTarget->DrawTextW(
-            positioned.item.label.c_str(), static_cast<UINT32>(positioned.item.label.size()),
-            m_labelFormat.Get(), labelRect, m_labelBrush.Get());
+        // 页脚极简「? 收起为极简条」引导芯片
+        if (m_hasToggleBadge && m_footerDividerY > m_cardRect.top) {
+            if (divBrush) {
+                const float hPad = ShortcutHintStyle::BaseHorizontalPadding * m_scale;
+                m_renderTarget->DrawLine(
+                    D2D1::Point2F(m_cardRect.left + hPad, m_footerDividerY),
+                    D2D1::Point2F(m_cardRect.right - hPad, m_footerDividerY),
+                    divBrush, 1.0f * m_scale);
+            }
+            IDWriteTextFormat* cKeyFmt = m_compactKeyFormat ? m_compactKeyFormat.Get() : m_keyFormat.Get();
+            IDWriteTextFormat* cLblFmt = m_compactLabelFormat ? m_compactLabelFormat.Get() : m_labelFormat.Get();
+            const float chipR = kCompactChipCornerRadius * m_scale;
+            const auto chipRR = D2D1::RoundedRect(m_toggleChipRect, chipR, chipR);
+            if (m_toggleChipBgBrush) {
+                m_renderTarget->FillRoundedRectangle(chipRR, m_toggleChipBgBrush.Get());
+            }
+            if (m_toggleChipBorderBrush) {
+                m_renderTarget->DrawRoundedRectangle(chipRR, m_toggleChipBorderBrush.Get(), 0.9f * m_scale);
+            }
+            const float qInset = 2.0f * m_scale;
+            const auto qRect = D2D1::RectF(
+                m_toggleItem.x,
+                m_toggleChipRect.top + qInset,
+                m_toggleItem.x + m_toggleItem.keyWidth,
+                m_toggleChipRect.bottom - qInset);
+            drawKeycap(qRect, m_toggleItem.item.key, 4.0f * m_scale, cKeyFmt);
+
+            const auto lblRect = D2D1::RectF(
+                m_toggleItem.labelX,
+                m_toggleChipRect.top,
+                m_toggleItem.labelX + m_toggleItem.labelWidth + 6.0f * m_scale,
+                m_toggleChipRect.bottom);
+            m_renderTarget->DrawTextW(
+                m_toggleItem.item.label.c_str(), static_cast<UINT32>(m_toggleItem.item.label.size()),
+                cLblFmt, lblRect, m_toggleChipTextBrush ? m_toggleChipTextBrush.Get() : m_labelBrush.Get());
+        }
     }
 
     const HRESULT drawResult = m_renderTarget->EndDraw();
@@ -1234,7 +1868,10 @@ void ShortcutHintOverlay::render(int retryDepth) {
             static_cast<LONG>(std::lround(m_animX)),
             static_cast<LONG>(std::lround(m_animY))
         };
-        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        const BYTE curAlpha = static_cast<BYTE>(std::clamp<int>(
+            static_cast<int>(std::lround(m_animAlpha)), 0, 255));
+        m_currentLayeredAlpha.store(curAlpha, std::memory_order_release);
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, curAlpha, AC_SRC_ALPHA};
         UpdateLayeredWindow(m_hwnd, screen, &destination, &size, memory,
                             &source, 0, &blend, ULW_ALPHA);
     }
@@ -1256,15 +1893,22 @@ void ShortcutHintOverlay::discardResources() {
     m_sheenBrush.Reset();
     m_accentBrush.Reset();
     m_headerBrush.Reset();
+    m_toggleChipTextBrush.Reset();
+    m_toggleChipBorderBrush.Reset();
+    m_toggleChipBgBrush.Reset();
+    m_dividerBrush.Reset();
     m_labelBrush.Reset();
     m_keyTextBrush.Reset();
     m_keyBorderBrush.Reset();
     m_keyBevelBrush.Reset();
     m_keyBrush.Reset();
     m_borderBrush.Reset();
+    m_outerBorderBrush.Reset();
     m_panelBrush.Reset();
     m_badgeFormat.Reset();
     m_headerFormat.Reset();
+    m_compactLabelFormat.Reset();
+    m_compactKeyFormat.Reset();
     m_labelFormat.Reset();
     m_keyFormat.Reset();
     m_renderTarget.Reset();
@@ -1282,6 +1926,11 @@ void ShortcutHintOverlay::reloadTheme() {
 
 void ShortcutHintOverlay::hide() {
     m_hasContext.store(false, std::memory_order_release);
+    // 隐藏退出时自动复位为默认极简胶囊态与满清晰透明度，避免下次截图残留展开大卡片
+    m_expanded.store(false, std::memory_order_release);
+    m_targetLayeredAlpha.store(kOpaqueLayeredAlpha, std::memory_order_release);
+    m_currentLayeredAlpha.store(kOpaqueLayeredAlpha, std::memory_order_release);
+    m_animAlpha = static_cast<float>(kOpaqueLayeredAlpha);
     {
         std::lock_guard<std::mutex> lock(m_avoidMutex);
         m_avoidRects.clear();
@@ -1314,6 +1963,8 @@ void ShortcutHintOverlay::hide() {
         m_hwnd = nullptr;
     }
     m_items.clear();
+    m_compactDotXs.clear();
+    m_hasToggleBadge = false;
     discardResources();
     if (m_hwnd) {
         HWND hwndToDestroy = m_hwnd;
@@ -1335,8 +1986,8 @@ ShortcutHintOverlay::accessibilityActions() const {
     std::vector<tools3000::core::accessibility::OverlayUiaAction> actions;
     if (!m_hwnd || m_items.empty()) return actions;
     const RECT window = getBounds();
-    const float labelGap = ShortcutHintStyle::BaseLabelGap * m_scale;
-    const float itemHeight = ShortcutHintStyle::BaseKeyHeight * m_scale;
+    const float labelGap = (m_compactLayout ? kCompactLabelGap : ShortcutHintStyle::BaseLabelGap) * m_scale;
+    const float itemHeight = (m_compactLayout ? kCompactKeyHeight : ShortcutHintStyle::BaseKeyHeight) * m_scale;
     actions.reserve(m_items.size());
     for (std::size_t index = 0; index < m_items.size(); ++index) {
         const auto& item = m_items[index];

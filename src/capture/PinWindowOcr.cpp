@@ -8,6 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/PinWindowInternal.h"
+#include "capture/OcrPresentationPolicy.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/PinPasteCoordinator.h"
 #include "capture/TextAnnotationHelper.h"
@@ -487,7 +488,9 @@ void PinWindow::ensureOcrExecutedAsync(bool silentPreload) {
             const bool isZh = tools3000::core::isUiLanguageChinese();
             if (wantCopyAll) {
                 if (!fullText.empty()) {
-                    const std::wstring wtext = tools3000::core::WinUtils::utf8ToWstring(fullText);
+                    const std::string formattedText =
+                        formatOcrTextForClipboard(fullText, tools3000::core::ConfigManager::instance());
+                    const std::wstring wtext = tools3000::core::WinUtils::utf8ToWstring(formattedText);
                     tools3000::core::WinUtils::copyToClipboard(wtext);
                     tools3000::core::EventBus::instance().publish(
                         tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"已提取文本并复制到剪贴板", L"Text extracted and copied to clipboard")});

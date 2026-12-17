@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/StudioPreviewWindowInternal.h"
+#include "capture/PinGifDecoder.h"
 #include "capture/StudioExportWorker.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/StudioBackdropCatalog.h"
@@ -512,14 +513,20 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
                 D2D1::RectF(infoBox.left + 14.0f, infoBox.top + 64.0f, infoBox.right - 14.0f, infoBox.top + 86.0f),
                 colSecondary);
 
-        // 快捷文件操作栏：复制文件 / 直接打开预览 / 打开所在文件夹
+        // 快捷文件操作栏：复制文件 / [GIF 专属: 贴图播放] / 直接打开预览 / 打开所在文件夹
+        const bool exportedIsGif =
+            m_lastExportedFormat == StudioExportFormat::GIF_WeChat ||
+            m_lastExportedFormat == StudioExportFormat::GIF_HD ||
+            PinGifDecoder::hasGifExtension(expFs.wstring());
         const float actTop = cardT + 166.0f;
         const float actH = 38.0f;
-        const float actGap = 10.0f;
-        const float actW = (inR - inL - actGap * 2.0f) / 3.0f;
+        const int chipCount = exportedIsGif ? 4 : 3;
+        const float actGap = exportedIsGif ? 8.0f : 10.0f;
+        const float actW = (inR - inL - actGap * static_cast<float>(chipCount - 1)) / static_cast<float>(chipCount);
         const bool copiedNow = (GetTickCount64() < m_copyFeedbackUntilTick);
 
-        auto drawActionChip = [&](int hitId, int idx, const std::wstring& label, bool highlightGreen = false) {
+        auto drawActionChip = [&](int hitId, int idx, const std::wstring& label,
+                                  bool highlightGreen = false, bool accentTint = false) {
             const float bx = inL + static_cast<float>(idx) * (actW + actGap);
             const D2D1_RECT_F brc = D2D1::RectF(bx, actTop, bx + actW, actTop + actH);
             m_hitZones.push_back({hitId, brc, -1});
@@ -527,24 +534,36 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
             if (highlightGreen) {
                 setBrush(D2D1::ColorF(0.13f, 0.77f, 0.44f, dark ? 0.24f : 0.16f));
             } else if (hov) {
-                setBrush(D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, dark ? 0.22f : 0.12f));
+                setBrush(D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, dark ? 0.24f : 0.14f));
+            } else if (accentTint) {
+                setBrush(D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, dark ? 0.14f : 0.08f));
             } else {
                 setBrush(colFieldBg);
             }
             m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(brc, 8.0f, 8.0f), brush);
-            setBrush(highlightGreen ? D2D1::ColorF(0.13f, 0.77f, 0.44f, 0.85f) : (hov ? colAccent : colBorder));
+            setBrush(highlightGreen ? D2D1::ColorF(0.13f, 0.77f, 0.44f, 0.85f)
+                                    : ((hov || accentTint) ? colAccent : colBorder));
             m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(brc, 8.0f, 8.0f), brush, 1.0f);
             drawTxt(label, m_bodyFmt.Get(), brc,
-                    highlightGreen ? D2D1::ColorF(0.16f, 0.82f, 0.48f, 1.0f) : colPrimary,
+                    highlightGreen ? D2D1::ColorF(0.16f, 0.82f, 0.48f, 1.0f)
+                                   : (accentTint ? colAccent : colPrimary),
                     DWRITE_TEXT_ALIGNMENT_CENTER);
         };
 
+        int chipIdx = 0;
         drawActionChip(
-            Hit_ModalResultCopyFileBtn, 0,
-            copiedNow ? (tools3000::core::trWCstrFor(isZh, L"已复制到剪贴板", L"Copied")) : (tools3000::core::trWCstrFor(isZh, L"复制文件 (Ctrl+C)", L"Copy File")),
+            Hit_ModalResultCopyFileBtn, chipIdx++,
+            copiedNow ? (tools3000::core::trWCstrFor(isZh, L"已复制到剪贴板", L"Copied"))
+                      : (tools3000::core::trWCstrFor(isZh, L"复制文件 (Ctrl+C)", L"Copy File")),
             copiedNow);
-        drawActionChip(Hit_ModalResultOpenPlayBtn, 1, tools3000::core::trWCstrFor(isZh, L"打开预览", L"Open File"));
-        drawActionChip(Hit_ModalResultRevealBtn, 2, tools3000::core::trWCstrFor(isZh, L"打开所在位置", L"Show in Folder"));
+        if (exportedIsGif) {
+            drawActionChip(
+                Hit_ToggleRawModeBtn, chipIdx++,
+                tools3000::core::trWCstrFor(isZh, L"贴图播放 GIF", L"Pin GIF"),
+                /*highlightGreen=*/false, /*accentTint=*/true);
+        }
+        drawActionChip(Hit_ModalResultOpenPlayBtn, chipIdx++, tools3000::core::trWCstrFor(isZh, L"打开预览", L"Open File"));
+        drawActionChip(Hit_ModalResultRevealBtn, chipIdx++, tools3000::core::trWCstrFor(isZh, L"打开所在位置", L"Show in Folder"));
 
         // 提示小字：告知可随时点遮罩回画布微调，或继续导出其他格式对比（支持双行折行，零溢出）
         drawTxt(tools3000::core::trWCstrFor(isZh, L"演播室母带保持无损就绪：可继续导出 GIF / 其他参数对比，或点击外侧遮罩回画布微调", L"Master recording stays intact: export another format (e.g. GIF) or click backdrop to tweak canvas"),
@@ -1331,6 +1350,16 @@ bool StudioPreviewWindow::isRawOutputModeActive() const noexcept {
 
 void StudioPreviewWindow::toggleRawOutputPreset() {
     const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
+    // 导出完成卡片 GIF 专属“贴图播放”入口（复用模态遮罩下的空闲 Hit_ToggleRawModeBtn，不触碰 StudioPreviewWindowInput.cpp）
+    if (m_exportModalOpen && m_exportCompletedCard && !m_lastExportedFilePath.empty()) {
+        const std::wstring widePath = tools3000::core::WinUtils::utf8ToWstring(m_lastExportedFilePath);
+        if (PinGifDecoder::hasGifExtension(widePath) && PinGifLauncher::launch(widePath)) {
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                tools3000::core::trWCstrFor(isZh, L"已将 GIF 贴图循环播放", L"Pinned GIF animation to desktop")});
+            LOG_INFO("StudioPreviewWindow: launched animated GIF pin from export completed card");
+        }
+        return;
+    }
     if (!isRawOutputModeActive()) {
         m_config.autoFrameEnabled = false;
         m_config.autoZoomEnabled = false;

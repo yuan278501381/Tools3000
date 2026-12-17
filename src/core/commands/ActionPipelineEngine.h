@@ -70,6 +70,7 @@ struct WorkflowDefinition {
     /// "web_search" | "pin_clipboard" | "send_to_todo" | "toast"
     std::string outputAction = "copy_clipboard";
     std::string targetLang = "auto";
+    std::string hotkey;
     std::vector<std::string> appWhitelist;
     std::vector<std::string> appBlacklist;
 };
@@ -118,6 +119,9 @@ public:
     /// 删除指定用户自定义工作流（内置预设不允许删除，仅可禁用）
     bool deleteUserWorkflow(std::string_view id);
 
+    /// 更新指定工作流（支持 preset.* 与 workflow.*）的独立全局快捷键并持久化
+    bool setWorkflowHotkey(std::string_view workflowId, const std::string& hotkey, std::string& outError);
+
     /// 序列化工作流列表及可用步骤/输入/输出目录（供设置页与超级面板 IPC）
     nlohmann::json buildCatalogJson() const;
 
@@ -161,6 +165,7 @@ public:
     static std::string extractUrls(std::string_view input);
     static bool looksLikeUrl(std::string_view text) noexcept;
     static bool looksLikeCodeOrJson(std::string_view text) noexcept;
+    static std::string deriveSceneTag(std::string_view inputSource);
     static WorkflowDefinition workflowFromJson(const nlohmann::json& obj);
     static nlohmann::json workflowToJson(const WorkflowDefinition& wf);
 

@@ -99,6 +99,26 @@ public:
     static constexpr uint8_t kPhysBitLWin   = 0x40;
     static constexpr uint8_t kPhysBitRWin   = 0x80;
 
+    /// 安全自愈时间窗常量（单一事实源）
+    static constexpr uint64_t kSoftReleaseWindowMs = 1500;
+    static constexpr uint64_t kPhysicalModStaleHealMs = 150;
+    static constexpr uint64_t kConsumedContextVkTtlMs = 1500;
+
+    /// 纯算法：判定进程可执行路径/文件名是否属于 Tools3000 自身录键宿主（Tools3000.exe / Tools3000_GpuiHost.exe）
+    static bool isTools3000CaptureProcessName(std::wstring_view imagePathOrName) noexcept;
+
+    /// 纯算法：判定上下文快捷键已消费键码记录是否仍在 TTL 有效期内（超时自动自愈防吞后续打字）
+    static bool isConsumedContextVkAlive(uint64_t consumedTickMs, uint64_t nowTickMs) noexcept;
+
+    /// 纯算法：计算需无条件自愈清零的陈旧物理修饰键位图（逻辑松开超过 150ms 即自愈，绝不被软释放掩码抑制 30 秒）
+    static uint8_t computeStalePhysicalModBitsToHeal(
+        uint8_t curPhysBits,
+        uint8_t liveLogicalMask,
+        uint8_t softReleasedMask,
+        uint64_t nowTickMs,
+        uint64_t softReleasedTickMs,
+        uint64_t lastPhysicalModDownTickMs) noexcept;
+
     /// 通知钩子引擎：以下修饰键因我方 SendInput 合成（如粘贴队列或键盘映射）被临时软弹起，
     /// 在用户物理松开前保持其物理真态参与钩子热键与改键连射判定（绝不漏出裸字母、绝不激活菜单栏）。
     void notifyModifiersSoftReleased(uint8_t modMask) noexcept;
@@ -178,6 +198,10 @@ public:
     void setScrollCaptureOverlayVisible(bool visible) noexcept;
     bool isAnyCaptureOverlayVisible() const noexcept;
 
+    /// 屏幕实时画图绘画态原子标记：绘画期间供鼠标水波纹/流光/双击 Ctrl 聚光灯 1ns 零锁自动静默（穿透态复位放行）
+    void setScreenAnnotatorDrawing(bool drawing) noexcept;
+    bool isScreenAnnotatorDrawing() const noexcept;
+
     /// 受控自动化测试按键注入入口（严格仅在 TOOLS3000_ALLOW_INJECTED_KEYBOARD=1 时生效，供无活动输入桌面的后台 CI 会话驱动完整回显管线）
     bool injectTestKeyEvent(DWORD vkCode, UINT scanCode, bool isKeyUp, DWORD flags = LLKHF_INJECTED);
 
@@ -227,6 +251,7 @@ private:
     std::atomic<bool> m_recordingMode{false};
     std::atomic<bool> m_captureOverlayVisible{false};
     std::atomic<bool> m_scrollCaptureOverlayVisible{false};
+    std::atomic<bool> m_screenAnnotatorDrawing{false};
     std::atomic<bool> m_realLCtrlDown{false};
     std::atomic<bool> m_realRCtrlDown{false};
     std::atomic<bool> m_syntheticAltGrCtrlDown{false};
@@ -235,6 +260,7 @@ private:
     // 被我方 SendInput 临时软释放的修饰键掩码（仅在对应物理位仍为 1 且处于有效时间窗内时生效）
     std::atomic<uint8_t> m_softReleasedModMask{0};
     std::atomic<uint64_t> m_softReleasedTickMs{0};
+    std::atomic<uint64_t> m_lastPhysicalModDownTickMs{0};
     std::atomic<uint8_t> m_testModifierMask{0}; // 0x01:Ctrl, 0x02:Alt, 0x04:Shift, 0x08:Win
     std::atomic<uint8_t> m_filterMode{0}; // 0: smart_shortcuts, 1: all_keys, 2: shortcuts_only
     std::atomic<bool> m_includeFunctionKeys{false};
@@ -257,7 +283,7 @@ private:
     std::unique_ptr<ContextPriorityInterceptorFn> m_contextPriorityInterceptorHolder;
     std::vector<std::unique_ptr<ContextPriorityInterceptorFn>> m_retiredContextPriorityInterceptors;
     std::atomic<bool> m_hasConsumedContextVk{false};
-    std::unordered_set<DWORD> m_consumedContextVks;
+    std::unordered_map<DWORD, uint64_t> m_consumedContextVks;
     std::mutex m_contextConsumeMutex;
     std::atomic<uint64_t> m_packedSearchPreviewShortcut{0};
 

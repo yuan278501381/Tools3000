@@ -1,22 +1,23 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // LuaEngine.cpp — Lua 脚本运行时实现
 //
-// 暴露给脚本的 API 命名空间 (对齐 implementation_plan.md §2.4):
-//   easy.log       info / warn / error
-//   easy.keyboard  sendKeys / keyDown / keyUp
-//   easy.mouse     moveTo / click / scroll
-//   easy.clipboard getText / setText
-//   easy.shell     open / run / runAsync
-//   easy.window    getForeground / getTitle / getClass / getProcess /
-//                  minimize / maximize / restore / close / setTopmost /
-//                  activateByExe / toggleByExe / focusByTitle
-//   easy.screen    getPixelColor
-//   easy.fs        readFile / writeFile / exists
-//   easy.http      get / post
-//   easy.ui        toast / notify / confirm / inputBox
-//   easy.url       encode / decode
+// 暴露给脚本的 API 主命名空间 (t3k.*):
+//   t3k.log       info / warn / error
+//   t3k.keyboard  sendKeys / keyDown / keyUp / typeText
+//   t3k.mouse     moveTo / click / scroll
+//   t3k.clipboard getText / setText / captureSelected
+//   t3k.shell     open / run / runAsync
+//   t3k.window    getForeground / getTitle / getClass / getProcess /
+//                 minimize / maximize / restore / close / setTopmost /
+//                 activateByExe / toggleByExe / focusByTitle
+//   t3k.screen    getPixelColor
+//   t3k.fs        readFile / writeFile / exists
+//   t3k.http      get / post
+//   t3k.ui        toast / notify / confirm / inputBox
+//   t3k.toast     顶层零开销便捷别名 (等同 t3k.ui.toast)
+//   t3k.url       encode / decode
 //
-// 兼容旧脚本: 同时保留 tools3000.* 别名 (指向 easy 表)。
+// 兼容旧脚本: 零开销保留 tools3000.* 与 easy.* 别名 (共享同一 t3k 表)。
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/lua/LuaEngine.h"
@@ -544,7 +545,7 @@ bool LuaEngine::initializeLocked() {
             }
         }
         bindApi();
-        LOG_INFO("Lua 脚本引擎初始化成功 (easy.* API 已注入并启用细粒度沙箱权限防御)");
+        LOG_INFO("Lua 脚本引擎初始化成功 (t3k.* API 已注入并启用细粒度沙箱权限防御)");
         return true;
     } catch (const std::exception& e) {
         LOG_ERROR("Lua 引擎初始化失败: {}", e.what());
@@ -698,8 +699,9 @@ bool LuaEngine::runProtected(const std::function<sol::protected_function_result(
     s_currentGuard.cancelToken = cancelToken;
     s_currentGuard.permissions = permissions;
 
-    // 每执行 1000 条 Lua 字节码指令检查一次超时与取消
-    lua_sethook(L, luaTimeoutHook, LUA_MASKCOUNT, 1000);
+    // 每执行 16384 条 Lua 字节码指令检查一次超时与取消，大幅削减热路径时钟系统调用开销同时保证 5000ms 超时与取消亚毫秒响应
+    constexpr int kLuaTimeoutHookInstructionStep = 16384;
+    lua_sethook(L, luaTimeoutHook, LUA_MASKCOUNT, kLuaTimeoutHookInstructionStep);
 
     bool ok = false;
     try {
@@ -858,21 +860,27 @@ bool LuaEngine::executeFile(const std::string& utf8Path,
 // ── API 绑定 ──────────────────────────────────────────────────────────────────
 
 void LuaEngine::bindApi() {
-    sol::table easy = m_lua->create_named_table("easy");
-    bindLog(easy);
-    bindKeyboard(easy);
-    bindMouse(easy);
-    bindClipboard(easy);
-    bindShell(easy);
-    bindWindow(easy);
-    bindScreen(easy);
-    bindFs(easy);
-    bindHttp(easy);
-    bindUi(easy);
-    bindUrl(easy);
+    sol::table t3k = m_lua->create_named_table("t3k");
+    bindLog(t3k);
+    bindKeyboard(t3k);
+    bindMouse(t3k);
+    bindClipboard(t3k);
+    bindShell(t3k);
+    bindWindow(t3k);
+    bindScreen(t3k);
+    bindFs(t3k);
+    bindHttp(t3k);
+    bindUi(t3k);
+    bindUrl(t3k);
 
-    // 模块注册: tools3000 作为核心模块暴露
-    (*m_lua)["tools3000"] = easy;
+    // 顶层零开销便捷别名: t3k.toast -> t3k.ui.toast
+    if (sol::optional<sol::table> ui = t3k["ui"]) {
+        t3k["toast"] = (*ui)["toast"];
+    }
+
+    // 零开销向后兼容别名: tools3000.* 与 easy.* 与 t3k.* 共享同一张表
+    (*m_lua)["tools3000"] = t3k;
+    (*m_lua)["easy"] = t3k;
 }
 
 LuaPermission parseLuaPermissions(const std::vector<std::string>& permStrings) {
@@ -912,30 +920,30 @@ std::vector<std::string> formatLuaPermissions(LuaPermission perms) {
     return res;
 }
 
-void LuaEngine::bindLog(sol::table& easy) {
-    sol::table t = easy.create_named("log");
+void LuaEngine::bindLog(sol::table& t3k) {
+    sol::table t = t3k.create_named("log");
     t.set_function("info",  [this](const std::string& m) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Log, "easy.log");
+        requirePermission(m_lua->lua_state(), LuaPermission::Log, "t3k.log");
         LOG_INFO("[Lua] {}", m);
     });
     t.set_function("warn",  [this](const std::string& m) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Log, "easy.log");
+        requirePermission(m_lua->lua_state(), LuaPermission::Log, "t3k.log");
         LOG_WARN("[Lua] {}", m);
     });
     t.set_function("error", [this](const std::string& m) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Log, "easy.log");
+        requirePermission(m_lua->lua_state(), LuaPermission::Log, "t3k.log");
         LOG_ERROR("[Lua] {}", m);
     });
 }
 
-void LuaEngine::bindKeyboard(sol::table& easy) {
-    sol::table t = easy.create_named("keyboard");
+void LuaEngine::bindKeyboard(sol::table& t3k) {
+    sol::table t = t3k.create_named("keyboard");
     t.set_function("sendKeys", [this](const std::string& combo) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Keyboard, "easy.keyboard");
+        requirePermission(m_lua->lua_state(), LuaPermission::Keyboard, "t3k.keyboard");
         sendKeys(combo);
     });
     t.set_function("keyDown", [this](int vk) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Keyboard, "easy.keyboard");
+        requirePermission(m_lua->lua_state(), LuaPermission::Keyboard, "t3k.keyboard");
         const WORD wvk = static_cast<WORD>(vk);
         INPUT in{};
         in.type = INPUT_KEYBOARD;
@@ -944,7 +952,7 @@ void LuaEngine::bindKeyboard(sol::table& easy) {
         SendInput(1, &in, sizeof(INPUT));
     });
     t.set_function("keyUp", [this](int vk) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Keyboard, "easy.keyboard");
+        requirePermission(m_lua->lua_state(), LuaPermission::Keyboard, "t3k.keyboard");
         const WORD wvk = static_cast<WORD>(vk);
         INPUT in{};
         in.type = INPUT_KEYBOARD;
@@ -952,16 +960,20 @@ void LuaEngine::bindKeyboard(sol::table& easy) {
         in.ki.dwFlags = KEYEVENTF_KEYUP | (isExtendedVirtualKey(wvk) ? KEYEVENTF_EXTENDEDKEY : 0);
         SendInput(1, &in, sizeof(INPUT));
     });
+    t.set_function("typeText", [this](const std::string& text) -> bool {
+        requirePermission(m_lua->lua_state(), LuaPermission::Keyboard, "t3k.keyboard");
+        return WinUtils::typeUnicodeText(text);
+    });
 }
 
-void LuaEngine::bindMouse(sol::table& easy) {
-    sol::table t = easy.create_named("mouse");
+void LuaEngine::bindMouse(sol::table& t3k) {
+    sol::table t = t3k.create_named("mouse");
     t.set_function("moveTo", [this](int x, int y) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Mouse, "easy.mouse");
+        requirePermission(m_lua->lua_state(), LuaPermission::Mouse, "t3k.mouse");
         SetCursorPos(x, y);
     });
     t.set_function("click", [this](int button) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Mouse, "easy.mouse");
+        requirePermission(m_lua->lua_state(), LuaPermission::Mouse, "t3k.mouse");
         DWORD down = MOUSEEVENTF_LEFTDOWN, up = MOUSEEVENTF_LEFTUP;
         if (button == 2)      { down = MOUSEEVENTF_RIGHTDOWN;  up = MOUSEEVENTF_RIGHTUP; }
         else if (button == 3) { down = MOUSEEVENTF_MIDDLEDOWN; up = MOUSEEVENTF_MIDDLEUP; }
@@ -971,40 +983,40 @@ void LuaEngine::bindMouse(sol::table& easy) {
         SendInput(2, in, sizeof(INPUT));
     });
     t.set_function("scroll", [this](int amount) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Mouse, "easy.mouse");
+        requirePermission(m_lua->lua_state(), LuaPermission::Mouse, "t3k.mouse");
         INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = MOUSEEVENTF_WHEEL;
         in.mi.mouseData = static_cast<DWORD>(amount * WHEEL_DELTA);
         SendInput(1, &in, sizeof(INPUT));
     });
 }
 
-void LuaEngine::bindClipboard(sol::table& easy) {
-    sol::table t = easy.create_named("clipboard");
+void LuaEngine::bindClipboard(sol::table& t3k) {
+    sol::table t = t3k.create_named("clipboard");
     t.set_function("getText", [this]() {
-        requirePermission(m_lua->lua_state(), LuaPermission::Clipboard, "easy.clipboard");
+        requirePermission(m_lua->lua_state(), LuaPermission::Clipboard, "t3k.clipboard");
         return clipboardGetText();
     });
     t.set_function("setText", [this](const std::string& s) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Clipboard, "easy.clipboard");
+        requirePermission(m_lua->lua_state(), LuaPermission::Clipboard, "t3k.clipboard");
         return WinUtils::copyToClipboard(s);
     });
     t.set_function("captureSelected", [this]() {
-        requirePermission(m_lua->lua_state(), LuaPermission::Clipboard, "easy.clipboard");
-        requirePermission(m_lua->lua_state(), LuaPermission::Keyboard, "easy.keyboard");
+        requirePermission(m_lua->lua_state(), LuaPermission::Clipboard, "t3k.clipboard");
+        requirePermission(m_lua->lua_state(), LuaPermission::Keyboard, "t3k.keyboard");
         ScopedGuardTimerPause pauseGuard;
         return WinUtils::captureSelectedText();
     });
 }
 
-void LuaEngine::bindShell(sol::table& easy) {
-    sol::table t = easy.create_named("shell");
+void LuaEngine::bindShell(sol::table& t3k) {
+    sol::table t = t3k.create_named("shell");
     t.set_function("open", [this](const std::string& target) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Shell, "easy.shell");
+        requirePermission(m_lua->lua_state(), LuaPermission::Shell, "t3k.shell");
         ShellExecuteW(nullptr, L"open", WinUtils::utf8ToWstring(target).c_str(),
                       nullptr, nullptr, SW_SHOWNORMAL);
     });
     auto runImpl = [this](const std::string& cmd, bool wait) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Shell, "easy.shell");
+        requirePermission(m_lua->lua_state(), LuaPermission::Shell, "t3k.shell");
         std::wstring wcmd = WinUtils::utf8ToWstring(cmd);
         STARTUPINFOW si{}; si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
@@ -1028,49 +1040,49 @@ void LuaEngine::bindShell(sol::table& easy) {
     t.set_function("runAsync", [runImpl](const std::string& cmd) { return runImpl(cmd, false); });
 }
 
-void LuaEngine::bindWindow(sol::table& easy) {
-    sol::table t = easy.create_named("window");
+void LuaEngine::bindWindow(sol::table& t3k) {
+    sol::table t = t3k.create_named("window");
     t.set_function("getForeground", [this]() -> int64_t {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         return static_cast<int64_t>(reinterpret_cast<uintptr_t>(resolveHwnd(sol::optional<int64_t>{})));
     });
     t.set_function("getTitle", [this](sol::optional<int64_t> h) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         return WinUtils::wstringToUtf8(WinUtils::getWindowTitle(resolveHwnd(h)));
     });
     t.set_function("getClass", [this](sol::optional<int64_t> h) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         return WinUtils::wstringToUtf8(WinUtils::getWindowClassName(resolveHwnd(h)));
     });
     t.set_function("getProcess", [this](sol::optional<int64_t> h) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         return WinUtils::getProcessNameFromWindow(resolveHwnd(h));
     });
     t.set_function("minimize", [this](sol::optional<int64_t> h) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         ShowWindow(resolveHwnd(h), SW_MINIMIZE);
     });
     t.set_function("maximize", [this](sol::optional<int64_t> h) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         ShowWindow(resolveHwnd(h), SW_MAXIMIZE);
     });
     t.set_function("restore",  [this](sol::optional<int64_t> h) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         ShowWindow(resolveHwnd(h), SW_RESTORE);
     });
     t.set_function("close",    [this](sol::optional<int64_t> h) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         if (HWND w = resolveHwnd(h)) PostMessageW(w, WM_CLOSE, 0, 0);
     });
     t.set_function("setTopmost", [this](bool topmost, sol::optional<int64_t> h) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         if (HWND w = resolveHwnd(h))
             SetWindowPos(w, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     });
     t.set_function("activateByExe", [this](const std::string& exeName,
                                            sol::optional<std::string> cmdLineContains) -> bool {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         const auto outcome = WinUtils::activateOrToggleWindowByExe(
             WinUtils::utf8ToWstring(exeName),
             /*toggleIfForeground=*/false,
@@ -1079,7 +1091,7 @@ void LuaEngine::bindWindow(sol::table& easy) {
     });
     t.set_function("toggleByExe", [this](const std::string& exeName,
                                          sol::optional<std::string> cmdLineContains) -> std::string {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         const auto outcome = WinUtils::activateOrToggleWindowByExe(
             WinUtils::utf8ToWstring(exeName),
             /*toggleIfForeground=*/true,
@@ -1092,18 +1104,18 @@ void LuaEngine::bindWindow(sol::table& easy) {
     });
     t.set_function("focusByTitle", [this](const std::string& titleSubstr,
                                           sol::optional<std::string> optionalExeName) -> bool {
-        requirePermission(m_lua->lua_state(), LuaPermission::Window, "easy.window");
+        requirePermission(m_lua->lua_state(), LuaPermission::Window, "t3k.window");
         return WinUtils::focusWindowByTitle(
             WinUtils::utf8ToWstring(titleSubstr),
             WinUtils::utf8ToWstring(optionalExeName.value_or("")));
     });
 }
 
-void LuaEngine::bindScreen(sol::table& easy) {
-    sol::table t = easy.create_named("screen");
+void LuaEngine::bindScreen(sol::table& t3k) {
+    sol::table t = t3k.create_named("screen");
     // 返回 {r, g, b}
     t.set_function("getPixelColor", [this](int x, int y) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Screen, "easy.screen");
+        requirePermission(m_lua->lua_state(), LuaPermission::Screen, "t3k.screen");
         HDC hdc = GetDC(nullptr);
         COLORREF c = GetPixel(hdc, x, y);
         ReleaseDC(nullptr, hdc);
@@ -1115,10 +1127,10 @@ void LuaEngine::bindScreen(sol::table& easy) {
     });
 }
 
-void LuaEngine::bindFs(sol::table& easy) {
-    sol::table t = easy.create_named("fs");
+void LuaEngine::bindFs(sol::table& t3k) {
+    sol::table t = t3k.create_named("fs");
     t.set_function("exists", [this](const std::string& p) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Fs, "easy.fs");
+        requirePermission(m_lua->lua_state(), LuaPermission::Fs, "t3k.fs");
         if (p.find('\0') != std::string::npos) {
             return false;
         }
@@ -1126,14 +1138,14 @@ void LuaEngine::bindFs(sol::table& easy) {
         return std::filesystem::exists(WinUtils::utf8ToWstring(p), ec) && !ec;
     });
     t.set_function("readFile", [this](const std::string& p) -> std::string {
-        requirePermission(m_lua->lua_state(), LuaPermission::Fs, "easy.fs");
+        requirePermission(m_lua->lua_state(), LuaPermission::Fs, "t3k.fs");
         std::ifstream f(WinUtils::utf8ToWstring(p).c_str(), std::ios::binary);
         if (!f) return {};
         std::stringstream buf; buf << f.rdbuf();
         return buf.str();
     });
     t.set_function("writeFile", [this](const std::string& p, const std::string& content) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Fs, "easy.fs");
+        requirePermission(m_lua->lua_state(), LuaPermission::Fs, "t3k.fs");
         std::ofstream f(WinUtils::utf8ToWstring(p).c_str(), std::ios::binary | std::ios::trunc);
         if (!f) return false;
         f.write(content.data(), static_cast<std::streamsize>(content.size()));
@@ -1141,10 +1153,10 @@ void LuaEngine::bindFs(sol::table& easy) {
     });
 }
 
-void LuaEngine::bindHttp(sol::table& easy) {
-    sol::table t = easy.create_named("http");
+void LuaEngine::bindHttp(sol::table& t3k) {
+    sol::table t = t3k.create_named("http");
     t.set_function("get", [this](const std::string& url) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Http, "easy.http");
+        requirePermission(m_lua->lua_state(), LuaPermission::Http, "t3k.http");
         HttpResult r = httpRequest(L"GET", url, {});
         sol::table out = m_lua->create_table();
         out["status"] = r.status;
@@ -1152,7 +1164,7 @@ void LuaEngine::bindHttp(sol::table& easy) {
         return out;
     });
     t.set_function("post", [this](const std::string& url, sol::optional<std::string> body) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Http, "easy.http");
+        requirePermission(m_lua->lua_state(), LuaPermission::Http, "t3k.http");
         HttpResult r = httpRequest(L"POST", url, body.value_or(""));
         sol::table out = m_lua->create_table();
         out["status"] = r.status;
@@ -1161,8 +1173,8 @@ void LuaEngine::bindHttp(sol::table& easy) {
     });
 }
 
-void LuaEngine::bindUi(sol::table& easy) {
-    sol::table t = easy.create_named("ui");
+void LuaEngine::bindUi(sol::table& t3k) {
+    sol::table t = t3k.create_named("ui");
     auto runModal = [this](auto&& modalFn) {
         ScopedGuardTimerPause pauseGuard;
         struct ScopedModalUnlock {
@@ -1194,34 +1206,34 @@ void LuaEngine::bindUi(sol::table& easy) {
         });
     };
     t.set_function("toast", [this](const std::string& msg) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Ui, "easy.ui");
+        requirePermission(m_lua->lua_state(), LuaPermission::Ui, "t3k.ui");
         EventBus::instance().publish(ShowToastEvent{WinUtils::utf8ToWstring(msg)});
     });
     t.set_function("notify", [this](const std::string& title, const std::string& msg) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Ui, "easy.ui");
+        requirePermission(m_lua->lua_state(), LuaPermission::Ui, "t3k.ui");
         const std::string combined = title.empty() ? msg : (title + ": " + msg);
         EventBus::instance().publish(ShowToastEvent{WinUtils::utf8ToWstring(combined)});
     });
     t.set_function("confirm", [this, box](const std::string& msg) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Ui, "easy.ui");
+        requirePermission(m_lua->lua_state(), LuaPermission::Ui, "t3k.ui");
         return box(msg, "Tools3000", MB_YESNO | MB_ICONQUESTION) == IDYES;
     });
     // inputBox: 使用真实轻量 Win32 内存模板输入对话框，仅需 Ui 弹窗权限，绝不暗中读取剪贴板
     t.set_function("inputBox", [this, runModal](sol::optional<std::string> prompt) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Ui, "easy.ui");
+        requirePermission(m_lua->lua_state(), LuaPermission::Ui, "t3k.ui");
         const std::string text = prompt.value_or("");
         return runModal([&]() { return showWin32InputBoxDialog(text); });
     });
 }
 
-void LuaEngine::bindUrl(sol::table& easy) {
-    sol::table t = easy.create_named("url");
+void LuaEngine::bindUrl(sol::table& t3k) {
+    sol::table t = t3k.create_named("url");
     t.set_function("encode", [this](const std::string& s) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Url, "easy.url");
+        requirePermission(m_lua->lua_state(), LuaPermission::Url, "t3k.url");
         return urlEncode(s);
     });
     t.set_function("decode", [this](const std::string& s) {
-        requirePermission(m_lua->lua_state(), LuaPermission::Url, "easy.url");
+        requirePermission(m_lua->lua_state(), LuaPermission::Url, "t3k.url");
         return urlDecode(s);
     });
 }

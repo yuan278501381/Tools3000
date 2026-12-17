@@ -7,6 +7,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 #include <atomic>
@@ -41,6 +42,16 @@ public:
     void recordScroll();
     void recordMouseDistance(double pixels);
 
+    // 细粒度子功能真实月活记录（严格仅接受白名单短码，零路径/零内容/零窗口名/零时间戳）
+    static bool isWhitelistedFeatureUsageCode(std::string_view featureCode) noexcept;
+    static std::vector<std::string> whitelistedFeatureUsageCodes();
+    static std::string currentUtcMonthKey();
+    void recordFeatureUsage(std::string_view featureCode);
+    void recordFeatureUsageForMonth(std::string_view featureCode, std::string_view monthKey);
+    std::vector<std::string> getMonthlyUsedFeatures(const std::string& monthKey = "");
+    std::unordered_map<std::string, uint64_t> getAllFeatureUsageCounts(const std::string& monthKey = "");
+    void clearFeatureUsage(const std::string& monthKey = "");
+
     // 获取数据
     DailyStats getTodayStats();
     nlohmann::json getHistory(int days);
@@ -65,6 +76,9 @@ private:
 
     // 保存所有历史数据的 JSON 对象 (或者只加载当天，但由于要返回 history，我们把所有的都存一个大 json)
     nlohmann::json m_historyData;
+
+    // 按 UTC 自然月 (YYYY-MM) 记录的白名单子功能使用次数（仅用于本地诊断与月度匿名白名单去重）
+    std::unordered_map<std::string, std::unordered_map<std::string, uint64_t>> m_featureUsageByMonth;
     
     std::atomic<bool> m_initialized{false};
     uint64_t m_lastSaveTick = 0;

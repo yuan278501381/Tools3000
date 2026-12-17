@@ -65,6 +65,15 @@ pub enum HostUiCommand {
     StepQuickLookSibling {
         delta: i32,
     },
+    ShowTranslator {
+        initial_text: Option<String>,
+        auto_translate: bool,
+    },
+    ToggleTranslator {
+        initial_text: Option<String>,
+        auto_translate: bool,
+    },
+    HideTranslator,
     SetAppearance {
         dark: Option<bool>,
         accent: Option<String>,
@@ -310,6 +319,35 @@ fn handle_envelope(env: HostEnvelope) {
                 delta: if delta < 0 { -1 } else { 1 },
             });
         }
+        ("translator", "show") | ("translator", "toggle") => {
+            let initial_text = env
+                .payload
+                .get("text")
+                .or_else(|| env.payload.get("initialText"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            let auto_translate = env
+                .payload
+                .get("autoTranslate")
+                .and_then(Value::as_bool)
+                .unwrap_or(initial_text.is_some());
+            if method == "toggle" {
+                push_host_command(HostUiCommand::ToggleTranslator {
+                    initial_text,
+                    auto_translate,
+                });
+            } else {
+                push_host_command(HostUiCommand::ShowTranslator {
+                    initial_text,
+                    auto_translate,
+                });
+            }
+        }
+        ("translator", "hide") | ("translator", "destroy") => {
+            push_host_command(HostUiCommand::HideTranslator);
+        }
         (_, "setMemoryPolicy") => {
             let default_policy = crate::memory_governor::GpuiMemoryPolicy::default_for_tier(
                 crate::memory_governor::detect_host_memory_tier(),
@@ -358,7 +396,16 @@ pub fn try_connect_parent_pipe(diag: &GpuiHostDiagnostics) -> bool {
         return false;
     };
 
-    for target in ["settings", "search", "todo", "tray", "superpanel", "quicklook", "*"] {
+    for target in [
+        "settings",
+        "search",
+        "todo",
+        "tray",
+        "superpanel",
+        "quicklook",
+        "translator",
+        "*",
+    ] {
         register_target_handler(target, Arc::new(handle_envelope));
     }
 
@@ -524,5 +571,57 @@ mod tests {
         assert_eq!(parse_effective_dark(&json!({ "theme": "light" })), Some(false));
         assert_eq!(parse_effective_dark(&json!({ "dark": true, "theme": "light" })), Some(true));
         assert_eq!(parse_effective_dark(&json!({})), None);
+    }
+
+    #[test]
+    fn translator_pipe_routes_show_toggle_and_hide_commands() {
+        let _guard = TEST_CHAN_LOCK.lock().unwrap();
+        let rx = init_command_channel();
+        while rx.try_recv().is_ok() {}
+
+        handle_envelope(HostEnvelope {
+            id: 0,
+            kind: "cmd".into(),
+            target: "translator".into(),
+            method: "show".into(),
+            payload: json!({ "text": "  hello  ", "autoTranslate": true }),
+        });
+        match rx.try_recv().expect("expected ShowTranslator") {
+            HostUiCommand::ShowTranslator {
+                initial_text,
+                auto_translate,
+            } => {
+                assert_eq!(initial_text.as_deref(), Some("hello"));
+                assert!(auto_translate);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        handle_envelope(HostEnvelope {
+            id: 0,
+            kind: "cmd".into(),
+            target: "translator".into(),
+            method: "toggle".into(),
+            payload: json!({}),
+        });
+        assert!(matches!(
+            rx.try_recv().expect("expected ToggleTranslator"),
+            HostUiCommand::ToggleTranslator {
+                initial_text: None,
+                auto_translate: false,
+            }
+        ));
+
+        handle_envelope(HostEnvelope {
+            id: 0,
+            kind: "cmd".into(),
+            target: "translator".into(),
+            method: "hide".into(),
+            payload: json!({}),
+        });
+        assert!(matches!(
+            rx.try_recv().expect("expected HideTranslator"),
+            HostUiCommand::HideTranslator
+        ));
     }
 }

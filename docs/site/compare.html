@@ -283,6 +283,37 @@
       display: none;
     }
     body.research-mode .kpi-research-note { display: block; }
+    .arch-notice {
+      margin: 0 auto 24px;
+      padding: 14px 18px;
+      border-radius: 14px;
+      border: 1px solid rgba(16, 185, 129, 0.36);
+      background: linear-gradient(135deg, var(--emerald-soft), var(--bg-card));
+      text-align: left;
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      box-shadow: var(--shadow-card);
+      font-size: 0.88rem;
+      line-height: 1.54;
+      color: var(--text-secondary);
+    }
+    .arch-notice__tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--emerald-soft);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: var(--emerald-bright);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 750;
+      white-space: nowrap;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+    .arch-notice strong { color: var(--text); }
 
     /* ── Sections ── */
     section { padding: 34px 0; scroll-margin-top: 72px; }
@@ -1152,6 +1183,11 @@
           <span class="kpi-research-note mono" data-i18n="kpi4Note">仅计入商业付费项（FocuSee + PixPin Pro + WGestures 2）</span>
         </div>
       </div>
+
+      <div class="arch-notice" role="note">
+        <span class="arch-notice__tag">v1.7.0 PURE NATIVE</span>
+        <div data-i18n-html="archNotice"><strong>架构升级诚实公告（现行 v1.7.0 已 100% 物理移除 WebView2）：</strong>本页 40 组实机隔离内存原账严格保留自 <strong>v1.5.7 / v1.6.x</strong> 治理版 WebView2 时期（绝不编造未实测的新跑分）。而在现行 <strong>Tools3000 v1.7.0+</strong> 中，全套桌面界面已全面升级为 <strong>C++20 + Rust（GPUI 0.3 / Slint / Direct2D）纯原生架构</strong>，零 Electron、零 WebView2 运行时，当年实测披露的 ~312 MB 隐藏 WebView2 预热 Commit 与 155s 冷毁等待已彻底消除。</div>
+      </div>
     </section>
 
     <!-- Section 1: Interactive Stack RAM Calculator -->
@@ -1268,8 +1304,8 @@
       <div class="sec-head">
         <div>
           <div class="sec-kicker" data-i18n="matrixKicker">研究级全景对比 · Full Feature Matrix</div>
-          <h2 data-i18n="matrixTitle">11 款软件 · 9 大功能域 · 源码级实证全景矩阵</h2>
-          <p data-i18n="matrixSub">功能状态同步至最新正式版 Tools3000 v1.5.8，竞品数据核验自官方最新文档与发版日志。你可以一键筛出「竞品独有优势项」，直接检验我们的诚实度。</p>
+          <h2 data-i18n="matrixTitle">11 款实测软件 · 7 大核心功能域 · 源码级明细矩阵</h2>
+          <p data-i18n="matrixSub">架构与能力说明已同步至纯原生 Tools3000 v1.7.0（40 组内存原账保留自 v1.5.7 实测档案，不虚构未测数据），竞品数据核验自官方最新文档。可一键筛出「竞品独有优势项」，直接检验诚实度。</p>
         </div>
         <div class="seg-group" id="matrixViewMode" role="tablist">
           <button type="button" class="seg-btn active" data-mview="domain" data-i18n="mviewDomain">按赛道全景矩阵</button>
@@ -1345,11 +1381,11 @@
           <p data-i18n="ctaSub">支持标准安装版、绿色便携包与 Scoop 一行命令安装；每一项功能都可以独立开启或关闭，100% 免费开源（GPL-3.0）、0 广告、0 账号、无个人数据收集。</p>
         </div>
         <div class="cta-actions">
-          <a class="btn-primary" href="https://github.com/yuan278501381/Tools3000/releases/latest/download/Tools3000-v1.6.0-Setup.exe">
+          <a class="btn-primary" href="https://github.com/yuan278501381/Tools3000/releases/latest" target="_blank" rel="noopener">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span data-i18n="ctaInstall">下载安装版 v1.6.0</span>
+            <span data-i18n="ctaInstall">下载最新纯原生版 (v1.7.0+)</span>
           </a>
-          <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/releases/latest/download/Tools3000-v1.6.0-win-x64-portable.zip" data-i18n="ctaPortable">绿色便携包</a>
+          <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/releases/latest" target="_blank" rel="noopener" data-i18n="ctaPortable">安装版 / 绿色便携包</a>
           <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/blob/main/docs/BENCHMARK_AND_COMPARISON.md" target="_blank" rel="noopener" data-i18n="ctaDoc">查看 Markdown 完整报告</a>
         </div>
       </div>
@@ -1371,8 +1407,8 @@
   <script>
     // =========================================================================
     // 1. SINGLE SOURCE OF TRUTH: REAL HARDWARE BENCHMARK & COMPETITOR DATA
-    //    Memory baseline: Tools3000 v1.5.7 (2026-11-28, 36 isolated runs)
-    //    Feature baseline: Tools3000 v1.5.8 (source-verified) & latest rivals
+    //    Memory archive: Tools3000 v1.5.7 (2026-11-28/29, 40 isolated runs, verbatim)
+    //    Architecture status: Tools3000 v1.7.0 (100% pure native, zero WebView2)
     // =========================================================================
     const TOOLS3000_BASE = {
       defaultIdle: { ws: 7.57, commit: 383.03, procs: 8, disk: 96.9, vram: 0 },
@@ -1625,28 +1661,28 @@
       },
       {
         id: 'webview',
-        tabZh: '同 WebView2 治理对照',
-        tabEn: 'WebView2 Governance',
-        titleZh: '破除偏见：同样使用 WebView2，工程治理水平相差 15~42 倍',
-        titleEn: 'Same WebView2 Runtime, 15x–42x Different Engineering Discipline',
+        tabZh: 'WebView2 历史治理档案 (v1.6.x)',
+        tabEn: 'WebView2 Archive (v1.6.x)',
+        titleZh: '历史档案 (v1.5.7)：同样曾用 WebView2 时已领先 15~42 倍；v1.7.0 已彻底归零 WebView2',
+        titleEn: 'v1.5.7 Archive: 15x–42x Leaner Even with WV2 — Now 100% Zero-WebView2 in v1.7.0',
         type: 'grouped',
         items: [
-          { name: 'Tools3000 (16 模块全开)', nameEn: 'Tools3000 (16 Modules On)', peakWs: 19.68, postWs: 13.08, peakCmt: 1004.50, postCmt: 619.02, vram: '冷毁+休眠+修剪', color: '#10b981' },
+          { name: 'Tools3000 (v1.5.7 历史档案)', nameEn: 'Tools3000 (v1.5.7 Archive)', peakWs: 19.68, postWs: 13.08, peakCmt: 1004.50, postCmt: 619.02, vram: 'v1.7.0 已 0 WV2', color: '#10b981' },
           { name: 'Keyviz 2.1.2 (仅 1 项功能)', nameEn: 'Keyviz 2.1.2 (1 Feature)', peakWs: 210.49, postWs: 206.10, peakCmt: 287.81, postCmt: 283.04, vram: 'Tauri+WV2 常驻', color: '#8b5cf6' },
           { name: 'PowerToys 0.102 (7 模块)', nameEn: 'PowerToys 0.102 (7 Mods)', peakWs: 619.30, postWs: 286.94, peakCmt: 926.42, postCmt: 502.71, vram: 'WinUI3+WV2 不释', color: '#ef4444' }
         ],
         insightsZh: [
           '二进制审计实证：Keyviz 2.1.2 采用 Tauri + WebView2，仅承担「按键回显」单一功能就常驻 7 个进程吃掉 206.1 MB WS / 283.0 MB Commit。',
           '微软官方 PowerToys 0.102 待机 286.9 MB，触发一次 Peek 后 15 进程长期滞留 619.3 MB WS。',
-          'Tools3000 独创「TrySuspend 冻结 + 隐藏窗冷毁 + 冷路径 trimWorkingSet + 独立 Worker 隔离」，证明决定轻重的不是 UI 框架，而是内存工程纪律！'
+          'v1.5.7 时期 Tools3000 凭 TrySuspend + 冷毁 + trimWorkingSet 便已领先 15~42 倍；现行 v1.7.0 更进一步彻底物理移除 WebView2，全套升级为 Rust GPUI 0.3 / Slint 纯原生渲染。'
         ],
         insightsEn: [
           'Binary audit confirmed Keyviz 2.1.2 uses Tauri + WebView2: 7 processes taking 206.1 MB WS / 283.0 MB Commit for keystroke display alone.',
           'Microsoft PowerToys 0.102 idles at 286.9 MB and stays stuck at 619.3 MB WS after a single Peek session.',
-          'Tools3000 combines TrySuspend + idle WebView2 teardown + cold-path trimWorkingSet + isolated workers — proving discipline beats framework prejudice.'
+          'Even in the v1.5.7 archive Tools3000 led by 15x–42x; in v1.7.0 WebView2 has been physically removed in favor of 100% pure-native Rust GPUI 0.3 / Slint rendering.'
         ],
-        honestZh: '自我检讨：即便物理内存大幅领跑，我们自检仍发现了冷启预热隐藏 WebView2 带来约 312 MB 虚拟 Commit 基座，已记入内部优化清单持续打磨。',
-        honestEn: 'Self-Audit: Despite leading Private WS by orders of magnitude, our own profiler flagged ~312 MB Commit from preloaded hidden WebView2 instances, logged on our internal optimization roadmap.'
+        honestZh: '历史自检已闭环：v1.5.7 实测曾暴露冷启隐藏 WebView2 预热占约 312 MB 虚拟 Commit——该债务已在 v1.7.0 彻底移除 WebView2 后永久清零（上方柱状图严格保留 v1.5.7 原始实测值，不虚构未测数字）。',
+        honestEn: 'Self-Audit Closed in v1.7.0: The ~312 MB Commit from hidden WebView2 preloading flagged in v1.5.7 has been permanently eliminated by removing WebView2 in v1.7.0 (chart preserves original v1.5.7 measurements verbatim).'
       }
     ];
 
@@ -1735,7 +1771,7 @@
           {
             featZh: '核验版本基线', featEn: 'Verified Version', tag: '',
             cells: {
-              t3k: ['free', 'v1.6.0 (内存 40 组实测)', 'v1.6.0 (40 measured runs)'],
+              t3k: ['free', 'v1.7.0 纯原生 (内存原账采自 v1.5.7)', 'v1.7.0 Pure Native (RAM from v1.5.7)'],
               everything: ['free', '1.4.1.1032 + 1.5α', '1.4.1.1032 + 1.5α'],
               snipaste: ['free', '2.11.3', '2.11.3'],
               pixpin: ['free', '3.6.6.0', '3.6.6.0'],
@@ -1767,7 +1803,7 @@
           {
             featZh: '底层技术栈（实证）', featEn: 'Verified Tech Stack', tag: '',
             cells: {
-              t3k: ['free', 'C++20 + Rust + 治理 WV2', 'C++20 + Rust + WV2'],
+              t3k: ['free', 'C++20 + Rust (GPUI 0.3 / Slint / D2D) · 0 WV2', 'C++20 + Rust (GPUI 0.3 / Slint / D2D) · 0 WV2'],
               everything: ['free', '纯 C / Win32', 'Pure C / Win32'],
               snipaste: ['free', 'C++ / Qt', 'C++ / Qt'],
               pixpin: ['free', 'C++ / Qt + CPU OCR', 'C++ / Qt + CPU OCR'],
@@ -1847,7 +1883,7 @@
           {
             featZh: '真绿色便携版 & 多语言 UI', featEn: 'True Portable & Multi-Lang UI', tag: '',
             cells: {
-              t3k: ['free', '便携+Scoop · 8 国语言', 'Portable+Scoop · 8 langs'],
+              t3k: ['free', '便携+Scoop · 16 国语言 (含 RTL)', 'Portable+Scoop · 16 langs (RTL)'],
               everything: ['free', '便携+MSI · 多语言', 'Portable+MSI · Multi'],
               snipaste: ['free', '便携+Store · 多语言', 'Portable+Store · Multi'],
               pixpin: ['free', '便携+Store · 多语言', 'Portable+Store · Multi'],
@@ -2465,7 +2501,7 @@
     ];
 
     const COL_META = {
-      t3k:        { name: 'Tools3000', sub: 'v1.6.0' },
+      t3k:        { name: 'Tools3000', sub: 'v1.7.0 (0 WV2)' },
       everything: { name: 'Everything', sub: '1.4 / 1.5α' },
       snipaste:   { name: 'Snipaste', sub: '2.11.3' },
       pixpin:     { name: 'PixPin', sub: '3.6.6' },
@@ -2489,6 +2525,7 @@
         kpi2Lbl: '安装目录总磁盘占用', kpi2Meta: '省 91.9% 空间（已含 AI OCR 模型与 FFmpeg）', kpi2Note: 'PowerToys 单款目录即占 1,012.9 MB',
         kpi3Lbl: '演播室录屏退场 GPU 显存残留', kpi3Meta: '演播室峰值 397.5M vs FocuSee 1,134.1M', kpi3Note: 'OCR DirectML 显存 698–826M 保活 120s 后自动归零',
         kpi4Lbl: '开源免费 vs 商业买断组合成本', kpi4Meta: 'GPL-3.0 全功能无水印 · 0 广告 0 账号 · 零隐私追踪', kpi4Note: '仅计入商业付费项（FocuSee + PixPin Pro + WGestures 2）',
+        archNotice: '<strong>架构升级诚实公告（现行 v1.7.0 已 100% 物理移除 WebView2）：</strong>本页 40 组实机隔离内存原账严格保留自 <strong>v1.5.7 / v1.6.x</strong> 治理版 WebView2 时期（绝不编造未实测的新跑分）。而在现行 <strong>Tools3000 v1.7.0+</strong> 中，全套桌面界面已全面升级为 <strong>C++20 + Rust（GPUI 0.3 / Slint / Direct2D）纯原生架构</strong>，零 Electron、零 WebView2 运行时，当年实测披露的 ~312 MB 隐藏 WebView2 预热 Commit 与 155s 冷毁等待已彻底消除。',
         calcKicker: '交互式内存测算 · INTERACTIVE STACK RAM CALCULATOR', calcTitle: '自由组合内存测算：你的工具组合 vs Tools3000', calcSub: '勾选你目前同时常驻的同类效率软件（或一键切换常见组合），基于 40 组单软件物理隔离实测数据，即时对比活动物理内存、虚拟总账、安装体积与商业授权成本。',
         atomicKicker: '28 项具体原子能力逐条核对 · 28-FEATURE PARITY WORKBENCH', atomicTitle: '你手头的每一项具体工具，Tools3000 能不能平替？', atomicSub: '不打包糊弄，把 6 大高频场景拆成 28 项独立原子功能（含贴图分组、手势脚本、文档正文搜、书签启动、Ctrl+G 对话框快跳、鼠标演示放大、磁吸分屏、工作区快照、独立看图器等），支持关键词秒搜并如实标注每一项的专精边界。',
         avAll: '全部 28 项', avDirect: '直接平替', avPaywall: '免付费墙平替', avBounded: '覆盖 90%+ · 含边界',
@@ -2497,13 +2534,13 @@
         chartKicker: '真实压测轨迹 · VISUAL LAB', chartTitle: '为什么传统工具越用越胖，Tools3000 却能潮汐秒回个位数？', chartSub: '所有数据点均 1:1 映射自单软件物理隔离黑匣子采集 CSV，无模拟、无美化插值。',
         cmWs: 'Private WS', cmCommit: 'Private Commit',
         guideKicker: '30 秒选型决策 · KEEP OR REPLACE', guideTitle: '一图看懂：哪些能直接平替，哪些建议继续留着？', guideSub: 'Tools3000 从不靠贬低老牌神器推销自己。每个模块均可独立关闭（关闭 = 0 进程 / 0 钩子 / 0 内存），你可以一软走天下，也可以只开自己最爱的几项与老牌单品零冲突共存。',
-        matrixKicker: '研究级全景对比 · FULL FEATURE MATRIX', matrixTitle: '11 款实测软件 · 7 大核心功能域 · 源码级明细矩阵', matrixSub: '功能状态同步至最新正式版 Tools3000 v1.6.0，竞品数据核验自官方最新文档与发版日志。可一键筛出「竞品独有优势项」，直接检验我们的诚实度。',
+        matrixKicker: '研究级全景对比 · FULL FEATURE MATRIX', matrixTitle: '11 款实测软件 · 7 大核心功能域 · 源码级明细矩阵', matrixSub: '架构与能力说明已同步至纯原生 Tools3000 v1.7.0（40 组内存原账保留自 v1.5.7 实测档案，不虚构未测数据），竞品数据核验自官方最新文档。可一键筛出「竞品独有优势项」，直接检验诚实度。',
         mviewDomain: '按赛道全景矩阵', mviewDuel: '1v1 指定竞品直面对决',
         mfAll: '全部项', mfWin: 'Tools3000 领先 / 免费解锁', mfEdge: '仅看竞品独有优势（诚实边界）',
         auditTitle: '科研级黑匣子审计档案：硬件指纹、诚实边界披露与 40 条完整原始实测记录',
         fpHeading: '1. 实机软硬件指纹（100% 原始采集）', discHeading: '2. 实验前提、边界条件与诚实披露（含自我检讨）', rawHeading: '3. 全部 40 条单软件物理隔离实测原始记录（零删改保留）',
         ctaTitle: '让你的 Windows 系统托盘，重新回归清净与轻盈', ctaSub: '支持标准安装版、绿色便携包与 Scoop 一行命令安装；每一项功能都可以独立开启或关闭，100% 免费开源（GPL-3.0）、0 广告、0 账号、无个人数据收集（网络行为全披露于 PRIVACY.md）。',
-        ctaInstall: '下载安装版 v1.6.0', ctaPortable: '绿色便携包', ctaDoc: '查看 Markdown 完整报告',
+        ctaInstall: '下载最新纯原生版 (v1.7.0+)', ctaPortable: '安装版 / 绿色便携包', ctaDoc: '查看 Markdown 完整报告',
         searchPlaceholder: '搜索功能（OCR、贴图分组、Lua、Ctrl+G、ETP）...',
         badgeLabels: { free: '免费原生', pro: '付费 / Pro', partial: '部分 / 有界', plugin: '需插件', none: '无 / 非定位' },
         keepPrefix: '保留原单品边界：', viewTrack: '查看本赛道对比矩阵 ->',
@@ -2519,6 +2556,7 @@
         kpi2Lbl: 'Total Install Disk Footprint', kpi2Meta: '91.9% smaller (includes AI OCR models & FFmpeg)', kpi2Note: 'PowerToys alone occupies 1,012.9 MB on disk',
         kpi3Lbl: 'Post-Studio GPU VRAM Retained', kpi3Meta: 'Studio peak 397.5M vs FocuSee 1,134.1M', kpi3Note: 'DirectML OCR holds 698–826M VRAM for 120s then drops to 0 MB',
         kpi4Lbl: 'FOSS vs Paid Pro Licenses', kpi4Meta: 'GPL-3.0 watermark-free · 0 ads, 0 accounts, zero-PII', kpi4Note: 'Counts only paid commercial apps (FocuSee + PixPin Pro + WGestures 2)',
+        archNotice: '<strong>v1.7.0 Pure-Native Architecture Notice (Zero WebView2):</strong> All 40 isolated memory runs below are preserved verbatim from our <strong>v1.5.7 / v1.6.x</strong> audit (when Tools3000 still hosted a managed WebView2 runtime — we never fabricate unmeasured scores). In <strong>Tools3000 v1.7.0+</strong>, all WebView2 / Edge runtimes have been physically removed in favor of <strong>100% pure-native C++20 + Rust (GPUI 0.3 / Slint / Direct2D)</strong>, permanently eliminating the historical ~312 MB hidden WebView2 commit and 155s teardown wait.',
         calcKicker: 'INTERACTIVE STACK RAM CALCULATOR', calcTitle: 'Interactive Stack RAM Calculator: Your Stack vs Tools3000', calcSub: 'Toggle the utilities currently running in your tray (or pick a preset) to compare real isolated Private WS, Private Commit, disk size, and commercial license cost.',
         atomicKicker: '28-FEATURE PARITY WORKBENCH', atomicTitle: 'Which Specific Tools in Your Stack Can Tools3000 Replace?', atomicSub: 'No vague category bundles. Every single capability — from pin groups and Lua gesture scripts to Ctrl+G dialog jump, live presenter zoom, SnapZones, Workspaces, and our <2 MB photo viewer — mapped against popular Windows tools with honest boundaries.',
         avAll: 'All 28 Features', avDirect: 'Direct Replace', avPaywall: 'Free vs Paywall', avBounded: '90%+ Daily · Bounded',
@@ -2527,13 +2565,13 @@
         chartKicker: 'MEASURED TRAJECTORIES · VISUAL LAB', chartTitle: 'Why Classic Tools Grow Heavier While Tools3000 Reclaims Back to Single Digits', chartSub: 'Every data point maps 1:1 from our single-app isolated Win32 blackbox CSV traces (PixPin 3.6.6 represents a native C++/Qt capture & OCR suite).',
         cmWs: 'Private WS', cmCommit: 'Private Commit',
         guideKicker: '30-SECOND DECISION GUIDE', guideTitle: 'What Tools3000 Replaces — And When to Keep Your Dedicated Tool', guideSub: 'Every module toggles independently (off = 0 processes, 0 hooks, 0 RAM). Use Tools3000 all-in-one or pair it seamlessly alongside your favorite specialist apps.',
-        matrixKicker: 'SOURCE-VERIFIED COMPARISON', matrixTitle: '11 Measured Utilities · 7 Core Domains · Full Interactive Matrix', matrixSub: 'Capabilities updated to Tools3000 v1.6.0; rivals verified against latest official docs. Filter by "Competitor Unique Edges" to inspect our radical honesty.',
+        matrixKicker: 'SOURCE-VERIFIED COMPARISON', matrixTitle: '11 Measured Utilities · 7 Core Domains · Full Interactive Matrix', matrixSub: 'Architecture & capabilities updated for pure-native Tools3000 v1.7.0 (40 hardware memory rows preserved verbatim from v1.5.7); rivals verified against official docs. Filter by "Competitor Unique Edges" to inspect our radical honesty.',
         mviewDomain: 'Domain Matrix', mviewDuel: '1v1 Head-to-Head Duel',
         mfAll: 'All Rows', mfWin: 'Tools3000 Leads / Free', mfEdge: 'Competitor Unique Edges Only',
         auditTitle: 'Research Blackbox Archive: Hardware Fingerprint, Honest Disclosures & All 40 Raw Runs',
         fpHeading: '1. Hardware & OS Fingerprint (Captured Live)', discHeading: '2. Test Assumptions, Boundaries & Honest Self-Audit', rawHeading: '3. All 40 Isolated Raw Benchmark Records (Unedited)',
         ctaTitle: 'Reclaim a Calm, Lightweight Windows System Tray', ctaSub: 'Installer, true portable ZIP, or one-line Scoop install. Toggle any module independently — 100% free & GPL-3.0 open source, zero-PII & auditable networking.',
-        ctaInstall: 'Download Setup v1.6.0', ctaPortable: 'Portable ZIP', ctaDoc: 'Read Full Markdown Report',
+        ctaInstall: 'Download Pure-Native v1.7.0+', ctaPortable: 'Setup / Portable Releases', ctaDoc: 'Read Full Markdown Report',
         searchPlaceholder: 'Filter features (e.g. OCR, pin groups, Lua, Ctrl+G, ETP)...',
         badgeLabels: { free: 'Free Native', pro: 'Paid / Pro', partial: 'Partial / Bounded', plugin: 'Plugin Req.', none: 'None / N/A' },
         keepPrefix: 'Keep Dedicated Tool If:', viewTrack: 'Inspect Domain Matrix ->',
@@ -2837,10 +2875,10 @@
         enB: 'With 64 GB RAM, OS paging pressure is minimal; Tools3000 actively trims cold working sets while keeping committed virtual pages in Standby/compressed memory (383–1,004 MB Commit). Both metrics are shown everywhere.'
       },
       {
-        zhT: '2. 内存实测基线 (40 组) vs 功能矩阵基线 (v1.6.0)',
-        zhB: '#1~#36 采集于 2026-11-28（v1.5.7），#37~#40 于 2026-11-29 在同一物理机补测 SnapZones / Workspaces vs PowerToys 0.102 FancyZones / Workspaces，全部 40 组零篡改保留；功能矩阵同步至最新 v1.6.0。',
-        enT: '2. RAM Baseline (40 Runs) vs Feature Baseline (v1.6.0)',
-        enB: 'Runs #1–#36 were captured on 2026-11-28 (v1.5.7) and #37–#40 on 2026-11-29 (SnapZones & Workspaces vs PowerToys 0.102), preserved verbatim. The feature matrix reflects v1.6.0.'
+        zhT: '2. 内存实测基线 (v1.5.7 · 40 组) vs 现行纯原生架构 (v1.7.0)',
+        zhB: '#1~#36 采集于 2026-11-28（v1.5.7 治理版 WebView2 时期），#37~#40 于 2026-11-29 补测 SnapZones / Workspaces，全部 40 组零篡改保留；现行 v1.7.0 已 100% 物理移除 WebView2 并全面切换为 Rust GPUI 0.3 / Slint 纯原生渲染（未重跑全量跨竞品实测前绝不伪造新跑分）。',
+        enT: '2. RAM Archive (v1.5.7 · 40 Runs) vs Current Pure-Native v1.7.0',
+        enB: 'Runs #1–#36 (2026-11-28, v1.5.7 managed WV2) and #37–#40 (2026-11-29, WindowKit) are preserved verbatim. Tools3000 v1.7.0 has physically removed WebView2 in favor of pure-native Rust GPUI 0.3 / Slint (no unmeasured numbers fabricated).'
       },
       {
         zhT: '3. DirectML GPU OCR vs PixPin 纯 CPU 工程取舍',
@@ -2849,10 +2887,10 @@
         enB: 'Tools3000 uses DirectML GPU for half the CPU load and 1,012x less 3x-OCR disk read (0.12M vs 121.5M), trading 698–826M VRAM during its 120s warm TTL before auto-teardown to 0 MB.'
       },
       {
-        zhT: '4. 冷却窗与单品测试边界说明',
-        zhB: 'Tools3000 冷启测完整 180s（覆盖 155s WebView2 冷毁与 60s 服务修剪），竞品稳态在 30–60s 内呈水平直线；WGestures/Ditto/Keyviz/Espanso 仅测待机稳态（组合用后账单使用的是最保守下限）。',
-        enT: '4. Idle Windows & Conservative Light-App Bounds',
-        enB: 'Tools3000 idled 180s to cover its 155s WV2 teardown & 60s service trim; rivals were flat lines across 30–60s. WGestures/Ditto/Keyviz/Espanso use conservative idle numbers in post-use totals.'
+        zhT: '4. 冷却窗（历史档案）与单品测试边界说明',
+        zhB: 'v1.5.7 实测时 Tools3000 冷启测完整 180s（覆盖当时 155s WebView2 冷毁与 60s 服务修剪），v1.7.0 彻底移除 WebView2 后 155s 冷却等待已成历史；竞品稳态在 30–60s 内呈水平直线，WGestures/Ditto/Keyviz/Espanso 仅测待机稳态（组合用后账单使用的是最保守下限）。',
+        enT: '4. Idle Windows (Archive) & Conservative Light-App Bounds',
+        enB: 'In the v1.5.7 archive, Tools3000 idled 180s to cover its 155s WV2 teardown & 60s service trim — that 155s WV2 wait is gone in pure-native v1.7.0. Rivals were flat lines across 30–60s, and light utilities use conservative idle bounds.'
       },
       {
         zhT: '5. FocuSee 镜像对比与 PowerToys Win+Shift+T 冲突剔除',
@@ -2861,10 +2899,10 @@
         enB: 'Both Tools3000 and FocuSee UC09a recorded 15s + previewed without export; Win11 hijacked Win+Shift+T from PowerToys OCR so that empty trace was audited and excluded.'
       },
       {
-        zhT: '6. 自我检讨：黑匣子挖出的 Tools3000 自身优化靶点',
-        zhB: '我们公开承认自身仍有改进空间：冷启预热隐藏 WebView2 带来约 312M Commit、贴图自动预跑 GPU OCR 抬高瞬间峰值、搜索滚动写盘 61.4M 等 5 项均已精准定位至源码行号列入迭代清单。',
-        enT: '6. Radical Self-Audit: Our Own Known Optimization Targets',
-        enB: 'Our profiler also exposed 5 internal targets on Tools3000 itself (e.g. ~312M Commit from preloaded hidden WebView2, instant GPU OCR on pin, 61.4M search icon cache write) — all tracked for future releases.'
+        zhT: '6. 自我检讨闭环：v1.5.7 暴露的 WebView2 预热债务已在 v1.7.0 清零',
+        zhB: '当年黑匣子自检暴露的头号 Commit 优化靶点——冷启预热隐藏 WebView2 带来约 312M Commit——已在 v1.7.0 通过彻底物理移除 WebView2 并全面切换为 Rust GPUI 0.3 / Slint 纯原生架构实现永久归零。',
+        enT: '6. Self-Audit Closed: v1.5.7 WebView2 Commit Eliminated in v1.7.0',
+        enB: 'The top internal target exposed by our v1.5.7 profiler (~312M Commit from hidden WebView2 preloading) has been permanently resolved in v1.7.0 by removing WebView2 completely and migrating to pure-native Rust GPUI 0.3 / Slint.'
       }
     ];
 

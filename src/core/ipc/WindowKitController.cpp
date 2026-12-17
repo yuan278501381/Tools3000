@@ -231,6 +231,24 @@ const char* const kWindowKitHotkeyNames[] = {
     "WindowKit: Open Workspace Hub",
 };
 
+const char* mapWindowKitConfigKeyToRegName(const std::string& configKey) noexcept {
+    if (configKey == "toggleAlwaysOnTop") return kWindowKitHotkeyNames[0];
+    if (configKey == "moveNextZone") return kWindowKitHotkeyNames[1];
+    if (configKey == "movePrevZone") return kWindowKitHotkeyNames[2];
+    if (configKey == "restoreFromZone") return kWindowKitHotkeyNames[3];
+    if (configKey == "moveNextMonitor") return kWindowKitHotkeyNames[4];
+    if (configKey == "rescueOffscreen") return kWindowKitHotkeyNames[5];
+    if (configKey == "minimizeToTray") return kWindowKitHotkeyNames[6];
+    if (configKey == "restoreAllTray") return kWindowKitHotkeyNames[7];
+    if (configKey == "opacityUp") return kWindowKitHotkeyNames[8];
+    if (configKey == "opacityDown") return kWindowKitHotkeyNames[9];
+    if (configKey == "opacityReset") return kWindowKitHotkeyNames[10];
+    if (configKey == "openLayoutEditor") return kWindowKitHotkeyNames[11];
+    if (configKey == "openQuickSwitch") return kWindowKitHotkeyNames[12];
+    if (configKey == "openWorkspaceHub") return kWindowKitHotkeyNames[13];
+    return nullptr;
+}
+
 const char* mapWindowKitHotkeyRegNameToConfigKey(const std::string& regName) noexcept {
     if (regName == kWindowKitHotkeyNames[0]) return "toggleAlwaysOnTop";
     if (regName == kWindowKitHotkeyNames[1]) return "moveNextZone";
@@ -802,6 +820,7 @@ nlohmann::json WindowKitController::buildDefaultSettingsJson() {
             {"restoreOriginalSize", true},
             {"perVirtualDesktop", false},
             {"showOnAllMonitors", false},
+            {"scrollWheelSwitchLayout", true},
             {"overrideWinArrows", false},
             {"moveByPosition", false},
             {"activeLayoutId", "template_priority_grid"},
@@ -845,6 +864,7 @@ nlohmann::json WindowKitController::buildDefaultSettingsJson() {
         {"altDrag", {
             {"modifier", "alt"},
             {"snapToZones", true},
+            {"snapToEdges", true},
             {"excludedApps", nlohmann::json::array({
                 "blender.exe", "photoshop.exe", "acad.exe", "revit.exe", "maya.exe",
                 "3dsmax.exe", "houdini.exe", "mstsc.exe", "vmware.exe", "cs2.exe", "dota2.exe"
@@ -864,7 +884,7 @@ nlohmann::json WindowKitController::buildDefaultSettingsJson() {
             {"moveNextZone", "Win+Alt+Right"},
             {"movePrevZone", "Win+Alt+Left"},
             {"restoreFromZone", "Win+Alt+Down"},
-            {"moveNextMonitor", "Ctrl+Win+Right"},
+            {"moveNextMonitor", "Ctrl+Alt+Win+Right"},
             {"rescueOffscreen", "Ctrl+Win+G"},
             {"minimizeToTray", "Ctrl+Win+Down"},
             {"restoreAllTray", "Ctrl+Win+Shift+Down"},
@@ -1282,6 +1302,7 @@ nlohmann::json WindowKitController::buildRustRuntimePayloadLocked(const std::str
             {"restoreOriginalSize", sz.value("restoreOriginalSize", true)},
             {"perVirtualDesktop", sz.value("perVirtualDesktop", false)},
             {"showOnAllMonitors", sz.value("showOnAllMonitors", false)},
+            {"scrollWheelSwitchLayout", sz.value("scrollWheelSwitchLayout", true)},
             {"overrideWinArrows", sz.value("overrideWinArrows", false)},
             {"moveByPosition", sz.value("moveByPosition", false)},
             {"excludedApps", snapExcluded},
@@ -1303,6 +1324,7 @@ nlohmann::json WindowKitController::buildRustRuntimePayloadLocked(const std::str
             {"bringToFront", true},
             {"modifier", ad.value("modifier", std::string("alt"))},
             {"snapToZones", ad.value("snapToZones", true)},
+            {"snapToEdges", ad.value("snapToEdges", true)},
             {"excludedApps", altDragExcluded}
         }},
         {"focusBorder", {
@@ -1869,6 +1891,79 @@ nlohmann::json WindowKitController::getSettingsJson() const {
 nlohmann::json WindowKitController::updateSettings(const nlohmann::json& params) {
     if (!params.is_object()) {
         return {{"success", false}, {"error", "invalid params"}};
+    }
+
+    // 锁外前置校验所有提交的热键字段（避免在持 m_mutex 期间跨线程派发 checkConflict 引发锁序反转，
+    // 且一旦存在非法/系统保留/冲突热键，立即拒绝并回传原因，绝不静默覆写配置）
+    const nlohmann::json* incomingHotkeys = nullptr;
+    if (params.contains("settings") && params["settings"].is_object() &&
+        params["settings"].contains("hotkeys") && params["settings"]["hotkeys"].is_object()) {
+        incomingHotkeys = &params["settings"]["hotkeys"];
+    } else if (params.contains("hotkeys") && params["hotkeys"].is_object()) {
+        incomingHotkeys = &params["hotkeys"];
+    }
+    if (incomingHotkeys != nullptr) {
+        auto& hm = HotkeyManager::instance();
+        std::unordered_map<std::string, std::string> batchCanonicalToKey;
+        for (const auto& [hkKey, hkVal] : incomingHotkeys->items()) {
+            if (!hkVal.is_string()) {
+                return {
+                    {"success", false},
+                    {"error", "invalid hotkey"},
+                    {"hotkeyKey", hkKey}
+                };
+            }
+            const std::string raw = hkVal.get<std::string>();
+            if (raw.empty()) {
+                continue;
+            }
+            const auto parsed = HotkeyDef::fromString(raw);
+            if (!parsed || !parsed->isSafe()) {
+                return {
+                    {"success", false},
+                    {"error", "invalid hotkey"},
+                    {"conflictType", "unsafe"},
+                    {"hotkeyKey", hkKey},
+                    {"hotkey", raw}
+                };
+            }
+            if (HotkeyManager::classifySafety(*parsed) == HotkeySafetyLevel::HardBlocked) {
+                return {
+                    {"success", false},
+                    {"error", "system_reserved_hotkey"},
+                    {"safetyLevel", "hard_blocked"},
+                    {"conflictType", "unsafe"},
+                    {"hotkeyKey", hkKey},
+                    {"hotkey", raw}
+                };
+            }
+            const std::string canonical = parsed->toString();
+            if (const auto dupIt = batchCanonicalToKey.find(canonical); dupIt != batchCanonicalToKey.end()) {
+                return {
+                    {"success", false},
+                    {"error", UiI18n::trFmtUtf8("与 [{0}] 冲突", "Conflicts with [{0}]", {dupIt->second})},
+                    {"conflictType", "internal"},
+                    {"conflictWith", dupIt->second},
+                    {"hotkeyKey", hkKey},
+                    {"hotkey", canonical}
+                };
+            }
+            batchCanonicalToKey.emplace(canonical, hkKey);
+
+            const char* regNamePtr = mapWindowKitConfigKeyToRegName(hkKey);
+            const std::string currentRegName = regNamePtr ? std::string(regNamePtr) : std::string{};
+            const auto conflict = hm.checkConflict(*parsed, currentRegName);
+            if (conflict.hasConflict) {
+                return {
+                    {"success", false},
+                    {"error", conflict.conflictWith.empty() ? std::string("hotkey conflict") : conflict.conflictWith},
+                    {"conflictType", conflict.conflictType},
+                    {"conflictWith", conflict.conflictWith},
+                    {"hotkeyKey", hkKey},
+                    {"hotkey", canonical}
+                };
+            }
+        }
     }
 
     bool shouldWatch = false;
@@ -3357,7 +3452,22 @@ nlohmann::json WindowKitController::launchWorkspaceById(const std::string& works
 
 nlohmann::json WindowKitController::captureWorkspaceJson(const std::string& name) {
     const auto outFile = makeUniqueOneShotTempPath(L"wk_capture_");
-    const auto res = runBoundedOneShotCli(L"--capture-workspace \"" + outFile.wstring() + L"\"", outFile, 4500);
+    std::filesystem::path cfgPath;
+    {
+        std::lock_guard lock(m_mutex);
+        if (!m_initialized) {
+            loadFromConfigLocked();
+            m_initialized = true;
+        }
+        if (writeRuntimeConfigAtomicLocked(TraceId::generate())) {
+            cfgPath = resolveRuntimeConfigPath();
+        }
+    }
+    std::wstring cliArgs = L"--capture-workspace \"" + outFile.wstring() + L"\"";
+    if (!cfgPath.empty()) {
+        cliArgs += L" --config \"" + cfgPath.wstring() + L"\"";
+    }
+    const auto res = runBoundedOneShotCli(cliArgs, outFile, 4500);
     if (!res.value("success", false)) {
         return res;
     }

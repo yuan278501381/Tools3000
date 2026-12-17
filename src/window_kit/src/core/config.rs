@@ -895,6 +895,7 @@ pub struct SnapZonesConfig {
     pub restore_original_size: bool,
     pub per_virtual_desktop: bool,
     pub show_on_all_monitors: bool,
+    pub scroll_wheel_switch_layout: bool,
     pub override_win_arrows: bool,
     pub move_by_position: bool,
     pub active_layout_id: String,
@@ -924,6 +925,50 @@ impl SnapZonesConfig {
             });
         }
     }
+
+    /// 判断当前配置是否存在至少 2 个非空（非 `ZoneLayoutType::None`）的可循环布局
+    pub fn has_multiple_cyclable_layouts(&self) -> bool {
+        self.layouts
+            .iter()
+            .filter(|l| l.layout_type != ZoneLayoutType::None)
+            .take(2)
+            .count()
+            >= 2
+    }
+}
+
+/// 纯函数：在保持原始顺序（含自定义布局）的前提下，跳过 `ZoneLayoutType::None`，
+/// 按 `delta`（`> 0` 下一布局，`< 0` 上一布局）首尾循环选出目标布局。
+/// 若可用非空布局数量 `< 2` 或 `delta == 0`，返回 `None`。
+/// 返回值：`(new_zero_based_index, total_non_empty_count, target_layout)`。
+pub fn cycle_non_empty_layout<'a>(
+    layouts: &'a [ZoneLayout],
+    current_id: &str,
+    delta: i32,
+) -> Option<(usize, usize, &'a ZoneLayout)> {
+    if delta == 0 {
+        return None;
+    }
+    let cyclable: Vec<&ZoneLayout> = layouts
+        .iter()
+        .filter(|l| l.layout_type != ZoneLayoutType::None)
+        .collect();
+    let total = cyclable.len();
+    if total < 2 {
+        return None;
+    }
+    let step: isize = if delta > 0 { 1 } else { -1 };
+    let next_idx = match cyclable.iter().position(|l| l.id == current_id) {
+        Some(cur) => (cur as isize + step).rem_euclid(total as isize) as usize,
+        None => {
+            if step > 0 {
+                0
+            } else {
+                total - 1
+            }
+        }
+    };
+    Some((next_idx, total, cyclable[next_idx]))
 }
 
 impl Default for SnapZonesConfig {
@@ -939,6 +984,7 @@ impl Default for SnapZonesConfig {
             restore_original_size: true,
             per_virtual_desktop: false,
             show_on_all_monitors: false,
+            scroll_wheel_switch_layout: true,
             override_win_arrows: false,
             move_by_position: false,
             active_layout_id: "template_priority_grid".to_string(),
@@ -990,6 +1036,7 @@ pub struct AltDragConfig {
     pub bring_to_front: bool,
     pub require_ctrl: bool,
     pub snap_to_zones: bool,
+    pub snap_to_edges: bool,
     pub excluded_apps: Vec<String>,
 }
 
@@ -1001,6 +1048,7 @@ impl Default for AltDragConfig {
             bring_to_front: true,
             require_ctrl: false,
             snap_to_zones: true,
+            snap_to_edges: true,
             excluded_apps: Vec::new(),
         }
     }
@@ -1389,6 +1437,8 @@ impl WindowKitConfig {
             cfg.snap_zones.restore_original_size = sz.get_bool("restoreOriginalSize", true);
             cfg.snap_zones.per_virtual_desktop = sz.get_bool("perVirtualDesktop", false);
             cfg.snap_zones.show_on_all_monitors = sz.get_bool("showOnAllMonitors", false);
+            cfg.snap_zones.scroll_wheel_switch_layout =
+                sz.get_bool("scrollWheelSwitchLayout", true);
             cfg.snap_zones.override_win_arrows = sz.get_bool("overrideWinArrows", false);
             cfg.snap_zones.move_by_position = sz.get_bool("moveByPosition", false);
             cfg.snap_zones.active_layout_id =
@@ -1487,6 +1537,7 @@ impl WindowKitConfig {
             cfg.alt_drag.require_ctrl = modifier_raw.eq_ignore_ascii_case("ctrl_alt")
                 || modifier_raw.eq_ignore_ascii_case("ctrl+alt");
             cfg.alt_drag.snap_to_zones = ad.get_bool("snapToZones", true);
+            cfg.alt_drag.snap_to_edges = ad.get_bool("snapToEdges", true);
             if let Some(arr) = ad.get("excludedApps").and_then(|v| v.as_array()) {
                 cfg.alt_drag.excluded_apps = parse_lowercase_str_list(arr);
             }
@@ -2217,5 +2268,73 @@ mod tests {
 
         let unknown = WindowKitConfig::from_json_str(r#"{"uiLang":"xx-YY"}"#).expect("parse xx");
         assert_eq!(unknown.resolved_language(), WindowKitLanguage::EnUS);
+    }
+
+    #[test]
+    fn scroll_wheel_switch_layout_defaults_true_and_parses_explicit_override() {
+        let def = WindowKitConfig::default();
+        assert!(def.snap_zones.scroll_wheel_switch_layout);
+        assert!(def.snap_zones.has_multiple_cyclable_layouts());
+
+        let omitted = WindowKitConfig::from_json_str(r#"{"snapZones":{}}"#).expect("parse omitted");
+        assert!(omitted.snap_zones.scroll_wheel_switch_layout);
+
+        let disabled = WindowKitConfig::from_json_str(
+            r#"{"snapZones":{"scrollWheelSwitchLayout":false}}"#,
+        )
+        .expect("parse disabled");
+        assert!(!disabled.snap_zones.scroll_wheel_switch_layout);
+    }
+
+    #[test]
+    fn cycle_non_empty_layout_skips_none_wraps_around_and_preserves_custom_order() {
+        let mut cfg = WindowKitConfig::default();
+        cfg.snap_zones.layouts.push(ZoneLayout::new_grid(
+            "custom_dev_split".to_string(),
+            "Dev Split".to_string(),
+            false,
+            1,
+            2,
+            vec![100.0],
+            vec![60.0, 40.0],
+            vec![vec![0, 1]],
+            Some(12),
+        ));
+        // 默认 6 模板跳过 template_none 剩 5 个，再加 1 个自定义布局共 6 个，严格保持原序
+        let (idx1, total1, lay1) =
+            cycle_non_empty_layout(&cfg.snap_zones.layouts, "template_priority_grid", 1)
+                .expect("should cycle forward to custom layout");
+        assert_eq!(total1, 6);
+        assert_eq!(idx1, 5);
+        assert_eq!(lay1.id, "custom_dev_split");
+
+        // 末尾 +1 首尾循环回到首个非 None 布局 (template_focus)
+        let (idx2, total2, lay2) =
+            cycle_non_empty_layout(&cfg.snap_zones.layouts, "custom_dev_split", 1)
+                .expect("should wrap forward to first non-empty layout");
+        assert_eq!(total2, 6);
+        assert_eq!(idx2, 0);
+        assert_eq!(lay2.id, "template_focus");
+
+        // 首项 -1 首尾循环回到末尾自定义布局
+        let (idx3, total3, lay3) =
+            cycle_non_empty_layout(&cfg.snap_zones.layouts, "template_focus", -1)
+                .expect("should wrap backward to last custom layout");
+        assert_eq!(total3, 6);
+        assert_eq!(idx3, 5);
+        assert_eq!(lay3.id, "custom_dev_split");
+
+        // delta == 0 不切换
+        assert!(cycle_non_empty_layout(&cfg.snap_zones.layouts, "template_focus", 0).is_none());
+
+        // 不足 2 个非空布局（哪怕包含 None 布局）绝不切换
+        let only_one = vec![
+            ZoneLayout::from_template(TemplateKind::None, 0, false, 0),
+            ZoneLayout::from_template(TemplateKind::Columns, 2, true, 16),
+        ];
+        assert!(cycle_non_empty_layout(&only_one, "template_columns", 1).is_none());
+        let mut single_cfg = WindowKitConfig::default();
+        single_cfg.snap_zones.layouts = only_one;
+        assert!(!single_cfg.snap_zones.has_multiple_cyclable_layouts());
     }
 }

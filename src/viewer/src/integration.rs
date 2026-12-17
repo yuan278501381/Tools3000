@@ -60,6 +60,10 @@ const PREF_DEFAULT_ZOOM_KEY: &str = "DefaultZoomMode";
 const PREF_DEFAULT_WINDOW_MODE_KEY: &str = "DefaultWindowMode";
 const PREF_SAVED_WINDOW_RECT_KEY: &str = "SavedWindowRect";
 const TOOLS3000_HOST_EXE_NAME: &str = "Tools3000.exe";
+const TOOLS3000_ARG_PIN_IMAGE: &str = "--pin-image";
+const TOOLS3000_ARG_OCR_IMAGE: &str = "--ocr-image";
+const TOOLS3000_ARG_OPEN_SETTINGS: &str = "--open-settings";
+pub const TOOLS3000_HOST_NOT_FOUND_ERR: &str = "Tools3000.exe not found";
 const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
 
 /// 读取用户持久化的默认打开缩放策略（独立存于 HKCU Preferences，取消文件关联绝不误删）
@@ -139,10 +143,8 @@ pub fn save_window_rect(rc: RECT) -> Result<(), String> {
     )
 }
 
-/// 定位看图器同目录下的 Tools3000.exe 主程序路径（仅同目录解析，防路径劫持）
-pub fn resolve_sibling_tools3000_exe() -> Option<PathBuf> {
-    let cur = std::env::current_exe().ok()?;
-    let dir = cur.parent()?;
+/// 在指定目录内查找宿主 `Tools3000.exe`（仅同目录解析，防 PATH/当前目录劫持）
+pub(crate) fn resolve_sibling_tools3000_exe_in_dir(dir: &Path) -> Option<PathBuf> {
     let candidate = dir.join(TOOLS3000_HOST_EXE_NAME);
     if candidate.is_file() {
         Some(candidate)
@@ -151,15 +153,45 @@ pub fn resolve_sibling_tools3000_exe() -> Option<PathBuf> {
     }
 }
 
+/// 定位看图器同目录下的 Tools3000.exe 主程序路径（仅同目录解析，防路径劫持）
+pub fn resolve_sibling_tools3000_exe() -> Option<PathBuf> {
+    let cur = std::env::current_exe().ok()?;
+    let dir = cur.parent()?;
+    resolve_sibling_tools3000_exe_in_dir(dir)
+}
+
+/// 构造联动宿主 `Tools3000.exe` 对图片执行 OCR 的无黑框进程命令
+pub(crate) fn build_ocr_image_command(exe: &Path, image_path: &Path) -> Command {
+    let abs = normalize_full_path(image_path);
+    let mut cmd = Command::new(exe);
+    cmd.arg(TOOLS3000_ARG_OCR_IMAGE)
+        .arg(abs.as_os_str())
+        .creation_flags(CREATE_NO_WINDOW_FLAG);
+    cmd
+}
+
 /// 联动同目录 `Tools3000.exe --pin-image "<abs_path>"` 将当前图片一键悬浮贴图到屏幕
 pub fn pin_image_via_tools3000(image_path: &Path) -> Result<(), String> {
     let exe = resolve_sibling_tools3000_exe()
-        .ok_or_else(|| "Tools3000.exe not found".to_string())?;
+        .ok_or_else(|| TOOLS3000_HOST_NOT_FOUND_ERR.to_string())?;
     let abs = normalize_full_path(image_path);
     Command::new(exe)
-        .arg("--pin-image")
+        .arg(TOOLS3000_ARG_PIN_IMAGE)
         .arg(abs.as_os_str())
         .creation_flags(CREATE_NO_WINDOW_FLAG)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{e}"))
+}
+
+/// 联动同目录 `Tools3000.exe --ocr-image "<abs_path>"` 一键识别当前图片文字 (OCR)
+pub fn ocr_image_via_tools3000(image_path: &Path) -> Result<(), String> {
+    if image_path.as_os_str().is_empty() {
+        return Err("Empty image path".to_string());
+    }
+    let exe = resolve_sibling_tools3000_exe()
+        .ok_or_else(|| TOOLS3000_HOST_NOT_FOUND_ERR.to_string())?;
+    build_ocr_image_command(&exe, image_path)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("{e}"))
@@ -168,9 +200,9 @@ pub fn pin_image_via_tools3000(image_path: &Path) -> Result<(), String> {
 /// 联动同目录 `Tools3000.exe --open-settings picasa_viewer` 打开 Tools3000 主程序看图设置页
 pub fn open_viewer_settings_in_tools3000() -> Result<(), String> {
     let exe = resolve_sibling_tools3000_exe()
-        .ok_or_else(|| "Tools3000.exe not found".to_string())?;
+        .ok_or_else(|| TOOLS3000_HOST_NOT_FOUND_ERR.to_string())?;
     Command::new(exe)
-        .arg("--open-settings")
+        .arg(TOOLS3000_ARG_OPEN_SETTINGS)
         .arg("picasa_viewer")
         .creation_flags(CREATE_NO_WINDOW_FLAG)
         .spawn()
@@ -644,6 +676,7 @@ pub fn show_native_context_menu(
     const CMD_FULLSCREEN: usize = 1003;
     const CMD_TOGGLE_WINDOW_MODE: usize = 1023;
     const CMD_PIN_TO_SCREEN: usize = 1024;
+    const CMD_OCR_IMAGE: usize = 1027;
     const CMD_OPEN_SETTINGS: usize = 1025;
     const CMD_PANORAMA_360: usize = 1026;
     const CMD_ROT_CW: usize = 1004;
@@ -767,6 +800,7 @@ pub fn show_native_context_menu(
         add_item(CMD_FLIP_V, s.menu_flip_v, st.flipped_v);
         add_sep();
         add_item(CMD_PIN_TO_SCREEN, s.menu_pin_to_screen, false);
+        add_item(CMD_OCR_IMAGE, s.menu_ocr_image, false);
         add_item(CMD_COPY_IMG, s.menu_copy_image, false);
         add_item(CMD_COPY_PATH, s.menu_copy_path, false);
         add_item(
@@ -827,6 +861,7 @@ pub fn show_native_context_menu(
             CMD_PANORAMA_360 => Some(ToolbarAction::TogglePanorama),
             CMD_TOGGLE_WINDOW_MODE => Some(ToolbarAction::ToggleWindowMode),
             CMD_PIN_TO_SCREEN => Some(ToolbarAction::PinToScreen),
+            CMD_OCR_IMAGE => Some(ToolbarAction::OcrImage),
             CMD_OPEN_SETTINGS => Some(ToolbarAction::OpenViewerSettings),
             CMD_SLIDESHOW => Some(ToolbarAction::ToggleSlideshow),
             CMD_FULLSCREEN => Some(ToolbarAction::ToggleFullscreen),
@@ -1295,5 +1330,56 @@ mod tests {
         );
         assert_eq!(DefaultWindowMode::Windowed.as_config_str(), "windowed");
         assert_eq!(DefaultWindowMode::Overlay.as_config_str(), "overlay");
+    }
+
+    #[test]
+    fn ocr_command_builder_passes_ocr_flag_and_normalized_absolute_path() {
+        let exe = Path::new(r"C:\Program Files\Tools3000\Tools3000.exe");
+        let rel = Path::new("ocr sample 中文.png");
+        let cmd = build_ocr_image_command(exe, rel);
+        assert_eq!(cmd.get_program(), exe.as_os_str());
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], OsStr::new("--ocr-image"));
+        let passed_path = Path::new(args[1]);
+        assert!(
+            passed_path.is_absolute(),
+            "OCR 传参路径应被规范化为绝对路径: {}",
+            passed_path.display()
+        );
+        assert_eq!(
+            passed_path.file_name().and_then(|s| s.to_str()),
+            Some("ocr sample 中文.png")
+        );
+    }
+
+    #[test]
+    fn ocr_via_tools3000_handles_empty_path_and_sibling_resolution() {
+        let empty_err = ocr_image_via_tools3000(Path::new("")).expect_err("空路径应返回错误");
+        assert!(empty_err.contains("Empty"));
+
+        let dir = std::env::temp_dir().join(format!(
+            "t3k_viewer_ocr_sibling_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        assert!(resolve_sibling_tools3000_exe_in_dir(&dir).is_none());
+
+        let fake_host = dir.join(TOOLS3000_HOST_EXE_NAME);
+        std::fs::write(&fake_host, b"").expect("create placeholder Tools3000.exe");
+        assert_eq!(
+            resolve_sibling_tools3000_exe_in_dir(&dir).as_deref(),
+            Some(fake_host.as_path())
+        );
+
+        // 测试二进制位于 Cargo target/debug 下，同目录不含 Tools3000.exe，必须返回明确未找到错误
+        if resolve_sibling_tools3000_exe().is_none() {
+            let err = ocr_image_via_tools3000(Path::new(r"C:\tmp\sample.png"))
+                .expect_err("缺失同目录 Tools3000.exe 时应返回明确错误");
+            assert_eq!(err, TOOLS3000_HOST_NOT_FOUND_ERR);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

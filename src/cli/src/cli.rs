@@ -4,7 +4,7 @@
 // 规范:
 //   - 100% 严禁 Unicode Emoji，状态一律使用 [OK] / [INFO] / [WARN] / [ERROR]；
 //   - 支持 --json 严格机器可读输出与默认整洁等宽对齐人类输出；
-//   - 子命令: search | content | status | mcp | --version | --help。
+//   - 子命令: search | content | status | mcp | todo | --version | --help。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::config::load_cli_config;
@@ -19,6 +19,7 @@ use crate::service_api::{
     execute_content_search, execute_file_search, execute_index_status, ApiError, ClientSource,
     ContentSearchParams, FileSearchParams,
 };
+use crate::todo_cli::run_todo_cli;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -49,6 +50,9 @@ pub enum Command {
         case_sensitive: bool,
         json: bool,
     },
+    Todo {
+        args: Vec<String>,
+    },
 }
 
 pub fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -60,6 +64,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
     match sub {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "-V" | "--version" | "version" => Ok(Command::Version),
+        "todo" => Ok(Command::Todo {
+            args: args[1..].to_vec(),
+        }),
         "mcp" => {
             if args.len() > 1 && matches!(args[1].as_str(), "-h" | "--help") {
                 return Ok(Command::Help);
@@ -212,6 +219,7 @@ pub fn print_help() {
     println!("  {} content <query> [OPTIONS]", CLI_NAME);
     println!("  {} status [--start | --no-start] [--json]", CLI_NAME);
     println!("  {} mcp", CLI_NAME);
+    println!("  {} todo <subcommand> [OPTIONS]   (run '{} todo --help')", CLI_NAME, CLI_NAME);
     println!();
     println!("OPTIONS (search / content):");
     println!("  -s, --scope <DIR>            Restrict search under directory prefix");
@@ -225,8 +233,9 @@ pub fn print_help() {
     println!("      --json                   Emit compact machine-readable JSON");
     println!();
     println!("SECURITY:");
-    println!("  Disabled by default. Enable 'External CLI & MCP Search API' in Tools3000 Settings > Search.");
+    println!("  Search & MCP are disabled by default. Enable 'External CLI & MCP Search API' in Tools3000 Settings > Search.");
     println!("  Sensitive credential directories (.ssh, .env, browser secrets, private keys) are always blocked.");
+    println!("  `todo` operates directly on your local To Do store (works out of the box, never wakes SearchService).");
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
@@ -247,6 +256,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             println!("{} {}", CLI_NAME, CLI_VERSION);
             EXIT_OK
         }
+        Command::Todo { args } => run_todo_cli(&args),
         Command::Mcp => {
             let cfg = load_cli_config();
             let backend = WinPipeBackend::from_config(&cfg);
@@ -374,10 +384,40 @@ fn render_status_human(res: &JsonValue) {
     let total_vols = res.get("totalVolumes").and_then(|v| v.as_i64()).unwrap_or(0);
     let phase = res.get("phase").and_then(|v| v.as_str()).unwrap_or("idle");
     let pct = res.get("progressPercent").and_then(|v| v.as_i64()).unwrap_or(100);
+    let excluded_drives: Vec<&str> = res
+        .get("excludedDrives")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
+    let excl_suffix = if excluded_drives.is_empty() {
+        String::new()
+    } else {
+        format!(" | excluded={}", excluded_drives.join(","))
+    };
     println!(
-        "[OK] Tools3000_SearchService: RUNNING | phase={} ({}%) | volumes={}/{} | records={}",
-        phase, pct, vols, total_vols, total
+        "[OK] Tools3000_SearchService: RUNNING | phase={} ({}%) | volumes={}/{} | records={}{}",
+        phase, pct, vols, total_vols, total, excl_suffix
     );
+    if let Some(volumes) = res.get("volumes").and_then(|v| v.as_array()) {
+        for vol in volumes {
+            let drive = vol.get("drive").and_then(|v| v.as_str()).unwrap_or("?");
+            let v_excl = vol.get("excluded").and_then(|v| v.as_bool()).unwrap_or(false);
+            let v_done = vol.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
+            let v_phase = vol.get("phase").and_then(|v| v.as_str()).unwrap_or("idle");
+            let v_records = vol.get("records").and_then(|v| v.as_i64()).unwrap_or(0);
+            let v_rate = vol.get("recordsPerSec").and_then(|v| v.as_i64()).unwrap_or(0);
+            let v_eta = vol.get("etaSeconds").and_then(|v| v.as_i64()).unwrap_or(0);
+            if v_excl {
+                println!("  [EXCL] {}: excluded from indexing", drive);
+            } else if !v_done {
+                let eta_str = if v_eta > 0 { format!("{}s", v_eta) } else { "-".to_string() };
+                println!(
+                    "  [SCAN] {}: phase={} records={} rate={}/s eta={}",
+                    drive, v_phase, v_records, v_rate, eta_str
+                );
+            }
+        }
+    }
 }
 
 fn render_results_human(res: &JsonValue, show_snippets: bool) {
@@ -396,6 +436,16 @@ fn render_results_human(res: &JsonValue, show_snippets: bool) {
             String::new()
         }
     );
+    if res.get("partialIndex").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let scanning: Vec<&str> = res
+            .get("indexingDrives")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect())
+            .unwrap_or_default();
+        if !scanning.is_empty() {
+            println!("[INFO] Partial index active; still scanning drives: {}", scanning.join(", "));
+        }
+    }
 
     if let Some(items) = res.get("results").and_then(|v| v.as_array()) {
         for item in items {
@@ -482,6 +532,12 @@ mod tests {
                 max_snippet_chars: 180,
                 case_sensitive: true,
                 json: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&vec_s(&["todo", "list", "--view", "my_day", "--json"])).unwrap(),
+            Command::Todo {
+                args: vec_s(&["list", "--view", "my_day", "--json"]),
             }
         );
     }

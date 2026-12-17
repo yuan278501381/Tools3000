@@ -40,6 +40,97 @@ namespace tools3000::capture {
 
 using namespace renderer_detail;
 
+namespace {
+
+/// 在标注层最顶层绘制全标注智能橡皮擦（高对比黑白双环圆形笔刷光标）或自由涂抹画笔实时半径圈
+void renderEraserAndBrushCursorOverlay(ID2D1RenderTarget* rt,
+                                       const CaptureState& state,
+                                       const D2D1_RECT_F& activeSelectionRect,
+                                       float radiusScale) {
+    if (!rt) return;
+    if (!state.isMarkupToolActive ||
+        state.isManipulating ||
+        state.isAdjustingSelection ||
+        state.isDraggingToolbar ||
+        state.isSizeMenuOpen ||
+        state.dropdownMenu.type != DropdownType::None ||
+        state.stylePopover.type != StylePopoverType::None ||
+        state.sliderPopup.type != SliderPopupType::None ||
+        state.openSubmenu != SubmenuType::None) {
+        return;
+    }
+
+    const bool showEraserRing = (state.currentTool == MarkupTool::Eraser);
+    const bool showEffectBrushRing =
+        state.effectFreehandMode &&
+        (state.currentTool == MarkupTool::Mosaic ||
+         state.currentTool == MarkupTool::Blur ||
+         state.currentTool == MarkupTool::Inpaint);
+    if (!showEraserRing && !showEffectBrushRing) {
+        return;
+    }
+
+    const float cx = static_cast<float>(state.currentCursor.x);
+    const float cy = static_cast<float>(state.currentCursor.y);
+    const auto inRect = [&](const D2D1_RECT_F& r) {
+        return r.right > r.left && cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
+    };
+    if (!inRect(activeSelectionRect) ||
+        inRect(state.primaryToolbarRect) ||
+        inRect(state.secondaryToolbarRect) ||
+        inRect(state.selectionSideRect) ||
+        inRect(state.sizeHudRect) ||
+        (state.qrResultPopup.visible && inRect(state.qrResultPopup.panelRect))) {
+        return;
+    }
+    if (state.isLongImageMode() &&
+        (!inRect(state.longCanvas.stageRect) ||
+         inRect(state.longCanvas.topHeaderRect) ||
+         inRect(state.longCanvas.minimapPanelRect))) {
+        return;
+    }
+
+    const float safeScale = (std::max)(0.1f, radiusScale);
+    const float radius = (showEraserRing
+        ? static_cast<float>(std::clamp(state.eraserRadius, 8, 60))
+        : (static_cast<float>(std::clamp(state.effectBrushWidth, 8, 64)) * 0.5f)) * safeScale;
+
+    if (showEraserRing) {
+        const D2D1_POINT_2F centerPt = D2D1::Point2F(cx, cy);
+        const D2D1_ELLIPSE innerEll = D2D1::Ellipse(centerPt, radius, radius);
+        const D2D1_ELLIPSE outerEll = D2D1::Ellipse(centerPt, radius + 1.15f, radius + 1.15f);
+
+        ComPtr<ID2D1SolidColorBrush> fillBr, darkBr, whiteBr;
+        rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f), fillBr.GetAddressOf());
+        rt->CreateSolidColorBrush(
+            D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.72f), darkBr.GetAddressOf());
+        rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f), whiteBr.GetAddressOf());
+
+        if (fillBr) rt->FillEllipse(innerEll, fillBr.Get());
+        if (darkBr) rt->DrawEllipse(outerEll, darkBr.Get(), 1.5f);
+        if (whiteBr) rt->DrawEllipse(innerEll, whiteBr.Get(), 1.25f);
+        // 中心极克制 1.5px 准星小点（外炭黑底衬 + 纯白核，纯黑纯白底均锐利可见）
+        if (darkBr) rt->FillEllipse(D2D1::Ellipse(centerPt, 1.5f, 1.5f), darkBr.Get());
+        if (whiteBr) rt->FillEllipse(D2D1::Ellipse(centerPt, 0.85f, 0.85f), whiteBr.Get());
+        return;
+    }
+
+    const D2D1_ELLIPSE ell = D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius);
+    ComPtr<ID2D1SolidColorBrush> fillBr, haloBr, ringBr;
+    rt->CreateSolidColorBrush(
+        state.currentTool == MarkupTool::Inpaint
+            ? D2D1::ColorF(0.16f, 0.80f, 0.56f, 0.14f)
+            : D2D1::ColorF(0.23f, 0.51f, 0.96f, 0.14f),
+        fillBr.GetAddressOf());
+    rt->CreateSolidColorBrush(D2D1::ColorF(0.05f, 0.08f, 0.14f, 0.65f), haloBr.GetAddressOf());
+    rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.94f), ringBr.GetAddressOf());
+    if (fillBr) rt->FillEllipse(ell, fillBr.Get());
+    if (haloBr) rt->DrawEllipse(ell, haloBr.Get(), 2.6f);
+    if (ringBr) rt->DrawEllipse(ell, ringBr.Get(), 1.3f);
+}
+
+} // namespace
+
 void CaptureRenderer::drawDynamicMagnifier(CaptureState& state) {
     if (!m_renderTarget || !hasScreenContent() || !m_d2dFactory) return;
     if (!state.isMarkupToolActive || state.currentTool != MarkupTool::Magnifier) return;
@@ -1893,6 +1984,8 @@ void CaptureRenderer::renderLongImageStudio(CaptureState& state) {
         selScreenRect, effRadiusScreen, state.effectiveCornerRadius(), scale, state.isAdjustingCornerRadius,
         state.cornerDragStartPos, selectionCornerCursor, 64.0f, state.cornerDragIndex);
 
+    renderEraserAndBrushCursorOverlay(m_renderTarget.Get(), state, selScreenRect, z);
+
     m_renderTarget->PopAxisAlignedClip();
 
     // 3. 实时光学放大镜瞄准器 + 顶部快捷导航舱 + 右侧全景缩略导航条 + 全功能标准主/副/侧边工具栏
@@ -2096,6 +2189,9 @@ void CaptureRenderer::render(CaptureState& state) {
 
         drawSmartAlignmentGuides(selRect, state);
         drawSelection(selRect, state);
+
+        renderEraserAndBrushCursorOverlay(m_renderTarget.Get(), state, selRect, 1.0f);
+
         drawSizeInfo(selRect, state);
         drawQrChip(selRect, state);
         drawToolbar(selRect, state);

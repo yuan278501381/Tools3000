@@ -59,7 +59,8 @@ use crate::ui_primitives::{
     BTN_H_STANDARD, R_CARD, R_CONTROL,
 };
 use crate::window_shell::{
-    enter_compact_topmost_window, exit_compact_topmost_window, SavedWindowRect,
+    enter_compact_topmost_window, exit_compact_topmost_window,
+    is_own_window_visible_and_unminimized, SavedWindowRect,
 };
 
 use self::theme::{render_list_theme_backdrop, ResolvedListTheme};
@@ -75,6 +76,7 @@ const NARROW_DRAWER_BREAKPOINT_DIP: f32 = 720.0;
 const SIDEBAR_WIDTH_DIP: f32 = 236.0;
 const SIDEBAR_DRAWER_WIDTH_DIP: f32 = 252.0;
 const DETAIL_PANE_WIDTH_DIP: f32 = 336.0;
+const EXTERNAL_SYNC_POLL_INTERVAL_MS: u64 = 1200;
 
 /// 响应式导航抽屉判定（置顶微窗或窗口被拖窄至断点以下时自动收纳为左上角汉堡抽屉）
 fn should_use_drawer_nav(compact_topmost: bool, viewport_width_dip: f32) -> bool {
@@ -509,7 +511,11 @@ impl TodoAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut store = TodoStore::open(TodoStore::default_data_dir()).unwrap_or_else(|_| {
+        let mut store = TodoStore::open_with_lock_timeout(
+            TodoStore::default_data_dir(),
+            tools3000_todo_engine::store::UI_LOCK_RETRY_DEADLINE_MS,
+        )
+        .unwrap_or_else(|_| {
             let tmp = std::env::temp_dir().join("tools3000_todo_fallback");
             TodoStore::open(tmp).expect("fallback todo store")
         });
@@ -582,16 +588,19 @@ impl TodoAppView {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     let name = state.read(cx).value().trim().to_string();
                     if !name.is_empty() {
-                        if let Ok(list) = this.store.create_list(&name, "blue", "list") {
-                            this.active_view = list.id;
-                            this.completed_visible_limit = COMPLETED_PAGE_STEP;
-                            this.sidebar_drawer_open = false;
-                            this.status_notice = Some(i18n::tr_zh_fmt_str(
-                                "已新建列表「{{name}}」",
-                                &[("name", name.as_str())],
-                            ));
+                        match this.store.create_list(&name, "blue", "list") {
+                            Ok(list) => {
+                                this.active_view = list.id;
+                                this.completed_visible_limit = COMPLETED_PAGE_STEP;
+                                this.sidebar_drawer_open = false;
+                                this.status_notice = Some(i18n::tr_zh_fmt_str(
+                                    "已新建列表「{{name}}」",
+                                    &[("name", name.as_str())],
+                                ));
+                                state.update(cx, |s, cx| s.set_value("", window, cx));
+                            }
+                            Err(e) => this.report_store_error(&e),
                         }
-                        state.update(cx, |s, cx| s.set_value("", window, cx));
                         cx.notify();
                     }
                 }
@@ -605,9 +614,11 @@ impl TodoAppView {
                     let title = state.read(cx).value().trim().to_string();
                     if !title.is_empty() {
                         if let Some(tid) = this.selected_task_id.clone() {
-                            let _ = this.store.add_step(&tid, &title);
+                            match this.store.add_step(&tid, &title) {
+                                Ok(_) => state.update(cx, |s, cx| s.set_value("", window, cx)),
+                                Err(e) => this.report_store_error(&e),
+                            }
                         }
-                        state.update(cx, |s, cx| s.set_value("", window, cx));
                         cx.notify();
                     }
                 }
@@ -632,9 +643,12 @@ impl TodoAppView {
                                 .map(|t| t.title == trimmed)
                                 .unwrap_or(true);
                             if !unchanged {
-                                let _ = this
+                                if let Err(e) = this
                                     .store
-                                    .update_task_details(&tid, Some(trimmed), None, None, None);
+                                    .update_task_details(&tid, Some(trimmed), None, None, None)
+                                {
+                                    this.report_store_error(&e);
+                                }
                                 cx.notify();
                             }
                         }
@@ -655,9 +669,12 @@ impl TodoAppView {
                             .map(|t| t.note == note)
                             .unwrap_or(true);
                         if !unchanged {
-                            let _ = this
+                            if let Err(e) = this
                                 .store
-                                .update_task_details(&tid, None, Some(&note), None, None);
+                                .update_task_details(&tid, None, Some(&note), None, None)
+                            {
+                                this.report_store_error(&e);
+                            }
                             cx.notify();
                         }
                     }
@@ -671,15 +688,19 @@ impl TodoAppView {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     let name = state.read(cx).value().trim().to_string();
                     if let Some(tid) = this.selected_task_id.clone() {
-                        let _ = this.store.set_task_assignee(&tid, &name);
-                        this.status_notice = Some(if name.is_empty() {
-                            i18n::tr_zh_str("已清除跟进人")
-                        } else {
-                            i18n::tr_zh_fmt_str(
-                                "已指派跟进人：{{name}}",
-                                &[("name", name.as_str())],
-                            )
-                        });
+                        match this.store.set_task_assignee(&tid, &name) {
+                            Ok(_) => {
+                                this.status_notice = Some(if name.is_empty() {
+                                    i18n::tr_zh_str("已清除跟进人")
+                                } else {
+                                    i18n::tr_zh_fmt_str(
+                                        "已指派跟进人：{{name}}",
+                                        &[("name", name.as_str())],
+                                    )
+                                });
+                            }
+                            Err(e) => this.report_store_error(&e),
+                        }
                     }
                     this.active_popover = ActivePopover::None;
                     cx.notify();
@@ -733,9 +754,10 @@ impl TodoAppView {
                 {
                     let raw = view.new_task_input.read(cx).value().trim().to_string();
                     if !raw.is_empty() {
-                        view.add_new_task(&raw);
-                        view.new_task_input
-                            .update(cx, |s, cx| s.set_value("", window, cx));
+                        if view.add_new_task(&raw) {
+                            view.new_task_input
+                                .update(cx, |s, cx| s.set_value("", window, cx));
+                        }
                         cx.notify();
                     }
                     handled = true;
@@ -782,9 +804,13 @@ impl TodoAppView {
                         && key.eq_ignore_ascii_case("t")
                     {
                         if let Some(tid) = view.selected_task_id.clone() {
-                            let _ = view.store.toggle_my_day(&tid);
-                            view.status_notice =
-                                Some(i18n::tr_zh_str("已切换任务「我的一天」状态"));
+                            match view.store.toggle_my_day(&tid) {
+                                Ok(_) => {
+                                    view.status_notice =
+                                        Some(i18n::tr_zh_str("已切换任务「我的一天」状态"));
+                                }
+                                Err(e) => view.report_store_error(&e),
+                            }
                             cx.notify();
                             handled = true;
                         }
@@ -795,9 +821,13 @@ impl TodoAppView {
                         }
                     } else if !mods.control && !mods.alt && !mods.shift && key == "delete" {
                         if let Some(tid) = view.selected_task_id.clone() {
-                            let _ = view.store.delete_task(&tid);
-                            view.selected_task_id = None;
-                            view.status_notice = Some(i18n::tr_zh_str("已删除选中任务"));
+                            match view.store.delete_task(&tid) {
+                                Ok(_) => {
+                                    view.selected_task_id = None;
+                                    view.status_notice = Some(i18n::tr_zh_str("已删除选中任务"));
+                                }
+                                Err(e) => view.report_store_error(&e),
+                            }
                             cx.notify();
                             handled = true;
                         }
@@ -808,6 +838,40 @@ impl TodoAppView {
                 cx.stop_propagation();
             }
         }));
+
+        // 外部 CLI (`t3k todo`) / 跨进程热刷新监听：
+        // - 窗口隐藏或最小化时直接跳过 fs::metadata 磁盘探测，实现后台零扫盘唤醒；
+        // - 窗口重新显现/取消最小化时立即同步一次外部 CLI 变更，确保切回即见最新数据。
+        cx.spawn(async move |this, cx| {
+            let mut was_inactive = false;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(EXTERNAL_SYNC_POLL_INTERVAL_MS))
+                    .await;
+                if !is_own_window_visible_and_unminimized(TODO_WINDOW_TITLE) {
+                    if this.upgrade().is_none() {
+                        break;
+                    }
+                    was_inactive = true;
+                    continue;
+                }
+                let resumed = std::mem::take(&mut was_inactive);
+                let ok = this
+                    .update(cx, |view, cx| {
+                        if view.store.sync_from_disk_if_changed() {
+                            view.reconcile_after_store_reload(cx);
+                        } else if resumed {
+                            view.store.refresh_my_day_for_today(&today_iso_date());
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !ok {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         // 独立无宿主调试模式下，每 15 秒轻检一次到点提醒用于状态栏实时反馈
         if !is_ipc_connected() {
@@ -1024,39 +1088,47 @@ impl TodoAppView {
         cx.notify();
     }
 
-    pub fn reload_store(&mut self, cx: &mut Context<Self>) {
-        if let Ok(mut fresh) = TodoStore::open(TodoStore::default_data_dir()) {
-            fresh.refresh_my_day_for_today(&today_iso_date());
-            self.store = fresh;
-            if let Some(sel) = self.selected_task_id.as_deref() {
-                if self.store.get_task(sel).is_none() {
-                    self.selected_task_id = None;
-                } else {
-                    self.detail_sync_dirty = true;
-                }
-            }
-            let is_builtin = matches!(
-                self.active_view.as_str(),
-                LIST_MY_DAY
-                    | LIST_IMPORTANT
-                    | LIST_PLANNED
-                    | LIST_ASSIGNED
-                    | LIST_ALL
-                    | LIST_TASKS
-                    | LIST_COMPLETED
-            );
-            if !is_builtin
-                && !self
-                    .store
-                    .database()
-                    .lists
-                    .iter()
-                    .any(|l| l.id == self.active_view)
-            {
-                self.active_view = LIST_MY_DAY.to_string();
+    pub(super) fn report_store_error(&mut self, err: &str) {
+        let friendly = friendly_backend_error(err);
+        self.status_notice = Some(if friendly == err.trim() {
+            i18n::tr_zh_str("保存失败")
+        } else {
+            friendly
+        });
+    }
+
+    fn reconcile_after_store_reload(&mut self, cx: &mut Context<Self>) {
+        if let Some(sel) = self.selected_task_id.as_deref() {
+            if self.store.get_task(sel).is_none() {
+                self.selected_task_id = None;
+            } else {
+                self.detail_sync_dirty = true;
             }
         }
+        let is_builtin = matches!(
+            self.active_view.as_str(),
+            LIST_MY_DAY | LIST_IMPORTANT | LIST_PLANNED | LIST_ASSIGNED | LIST_ALL | LIST_TASKS
+                | LIST_COMPLETED
+        );
+        if !is_builtin
+            && !self
+                .store
+                .database()
+                .lists
+                .iter()
+                .any(|l| l.id == self.active_view)
+        {
+            self.active_view = LIST_MY_DAY.to_string();
+        }
         cx.notify();
+    }
+
+    pub fn reload_store(&mut self, cx: &mut Context<Self>) {
+        if self.store.reload_from_disk().is_ok() {
+            self.reconcile_after_store_reload(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub fn switch_view(
@@ -1253,11 +1325,15 @@ impl TodoAppView {
         };
         let clean = new_name.trim();
         if !clean.is_empty() {
-            if let Ok(Some(updated)) = self.store.rename_list(&lid, clean) {
-                self.status_notice = Some(i18n::tr_zh_fmt_str(
-                    "已重命名为「{{name}}」",
-                    &[("name", updated.name.as_str())],
-                ));
+            match self.store.rename_list(&lid, clean) {
+                Ok(Some(updated)) => {
+                    self.status_notice = Some(i18n::tr_zh_fmt_str(
+                        "已重命名为「{{name}}」",
+                        &[("name", updated.name.as_str())],
+                    ));
+                }
+                Ok(None) => {}
+                Err(e) => self.report_store_error(&e),
             }
         }
         cx.notify();
@@ -1292,11 +1368,15 @@ impl TodoAppView {
         };
         let clean = new_name.trim();
         if !clean.is_empty() {
-            if let Ok(Some(updated)) = self.store.rename_group(&gid, clean) {
-                self.status_notice = Some(i18n::tr_zh_fmt_str(
-                    "已重命名分组为「{{name}}」",
-                    &[("name", updated.name.as_str())],
-                ));
+            match self.store.rename_group(&gid, clean) {
+                Ok(Some(updated)) => {
+                    self.status_notice = Some(i18n::tr_zh_fmt_str(
+                        "已重命名分组为「{{name}}」",
+                        &[("name", updated.name.as_str())],
+                    ));
+                }
+                Ok(None) => {}
+                Err(e) => self.report_store_error(&e),
             }
         }
         cx.notify();
@@ -1410,8 +1490,11 @@ impl TodoAppView {
                 }
                 AsyncTodoOutcome::ThemeImagePicked(view_id, img_path) => {
                     let theme_val = format!("image:{img_path}");
-                    if self.store.set_view_theme(&view_id, &theme_val).is_ok() {
-                        self.status_notice = Some(i18n::tr_zh_str("已应用自定义本地壁纸主题"));
+                    match self.store.set_view_theme(&view_id, &theme_val) {
+                        Ok(()) => {
+                            self.status_notice = Some(i18n::tr_zh_str("已应用自定义本地壁纸主题"))
+                        }
+                        Err(e) => self.report_store_error(&e),
                     }
                 }
                 AsyncTodoOutcome::ToastNotice(msg) => {
@@ -1835,7 +1918,7 @@ impl TodoAppView {
         cx.notify();
     }
 
-    fn add_new_task(&mut self, title: &str) {
+    fn add_new_task(&mut self, title: &str) -> bool {
         let normalized_title = title.replace("\r\n", "\n").replace('\r', "\n");
         let list_id = match self.active_view.as_str() {
             LIST_MY_DAY | LIST_IMPORTANT | LIST_PLANNED | LIST_ASSIGNED | LIST_ALL
@@ -1859,12 +1942,19 @@ impl TodoAppView {
             },
             ..Default::default()
         };
-        if let Ok(task) = self.store.add_task(params) {
-            let summary = task.title.lines().next().unwrap_or(&task.title);
-            self.status_notice = Some(i18n::tr_zh_fmt_str(
-                "已创建任务「{{title}}」",
-                &[("title", summary)],
-            ));
+        match self.store.add_task(params) {
+            Ok(task) => {
+                let summary = task.title.lines().next().unwrap_or(&task.title);
+                self.status_notice = Some(i18n::tr_zh_fmt_str(
+                    "已创建任务「{{title}}」",
+                    &[("title", summary)],
+                ));
+                true
+            }
+            Err(e) => {
+                self.report_store_error(&e);
+                false
+            }
         }
     }
 
@@ -2826,17 +2916,13 @@ impl TodoAppView {
                                     })
                                     .on_drop(cx.listener(
                                         move |this, payload: &DraggedListPayload, _, cx| {
-                                            let _ = this.store.assign_list_to_group(
-                                                &payload.list_id,
-                                                &gid_drop,
-                                            );
-                                            this.status_notice = Some(i18n::tr_zh_fmt_str(
-                                                "已将「{{list}}」移入分组「{{group}}」",
-                                                &[
-                                                    ("list", payload.list_name.as_str()),
-                                                    ("group", gname_drop.as_str()),
-                                                ],
-                                            ));
+                                            match this.store.assign_list_to_group(&payload.list_id, &gid_drop) {
+                                                Ok(_) => this.status_notice = Some(i18n::tr_zh_fmt_str(
+                                                    "已将「{{list}}」移入分组「{{group}}」",
+                                                    &[("list", payload.list_name.as_str()), ("group", gname_drop.as_str())],
+                                                )),
+                                                Err(e) => this.report_store_error(&e),
+                                            }
                                             cx.notify();
                                         },
                                     ))
@@ -2859,7 +2945,9 @@ impl TodoAppView {
                                         if this.renaming_group_id.as_deref()
                                             != Some(gid_toggle.as_str())
                                         {
-                                            let _ = this.store.toggle_group_collapsed(&gid_toggle);
+                                            if let Err(e) = this.store.toggle_group_collapsed(&gid_toggle) {
+                                                this.report_store_error(&e);
+                                            }
                                             cx.notify();
                                         }
                                     }))
@@ -2959,32 +3047,14 @@ impl TodoAppView {
                                                         },
                                                     )
                                                     .on_drop(cx.listener(
-                                                        move |this,
-                                                              payload: &DraggedListPayload,
-                                                              _,
-                                                              cx| {
-                                                            let _ =
-                                                                this.store.assign_list_to_group(
-                                                                    &payload.list_id,
-                                                                    &gid_empty_drop,
-                                                                );
-                                                            this.status_notice =
-                                                                Some(i18n::tr_zh_fmt_str(
+                                                        move |this, payload: &DraggedListPayload, _, cx| {
+                                                            match this.store.assign_list_to_group(&payload.list_id, &gid_empty_drop) {
+                                                                Ok(_) => this.status_notice = Some(i18n::tr_zh_fmt_str(
                                                                     "已将「{{list}}」移入分组「{{group}}」",
-                                                                    &[
-                                                                        (
-                                                                            "list",
-                                                                            payload
-                                                                                .list_name
-                                                                                .as_str(),
-                                                                        ),
-                                                                        (
-                                                                            "group",
-                                                                            gname_empty_drop
-                                                                                .as_str(),
-                                                                        ),
-                                                                    ],
-                                                                ));
+                                                                    &[("list", payload.list_name.as_str()), ("group", gname_empty_drop.as_str())],
+                                                                )),
+                                                                Err(e) => this.report_store_error(&e),
+                                                            }
                                                             cx.notify();
                                                         },
                                                     ))
@@ -3010,11 +3080,13 @@ impl TodoAppView {
                             })
                             .on_drop(cx.listener(
                                 |this, payload: &DraggedListPayload, _, cx| {
-                                    let _ = this.store.assign_list_to_group(&payload.list_id, "");
-                                    this.status_notice = Some(i18n::tr_zh_fmt_str(
-                                        "已将「{{list}}」移出分组回到顶层",
-                                        &[("list", payload.list_name.as_str())],
-                                    ));
+                                    match this.store.assign_list_to_group(&payload.list_id, "") {
+                                        Ok(_) => this.status_notice = Some(i18n::tr_zh_fmt_str(
+                                            "已将「{{list}}」移出分组回到顶层",
+                                            &[("list", payload.list_name.as_str())],
+                                        )),
+                                        Err(e) => this.report_store_error(&e),
+                                    }
                                     cx.notify();
                                 },
                             ))
@@ -3074,11 +3146,17 @@ impl TodoAppView {
                                         Tooltip::new(i18n::tr_zh("新建组")).build(w, cx)
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Ok(grp) = this.store.create_group("") {
-                                            this.status_notice = Some(i18n::tr_zh_str(
-                                                "已新建分组，可直接输入组名",
-                                            ));
-                                            this.begin_rename_group(&grp.id, window, cx);
+                                        match this.store.create_group("") {
+                                            Ok(grp) => {
+                                                this.status_notice = Some(i18n::tr_zh_str(
+                                                    "已新建分组，可直接输入组名",
+                                                ));
+                                                this.begin_rename_group(&grp.id, window, cx);
+                                            }
+                                            Err(e) => {
+                                                this.report_store_error(&e);
+                                                cx.notify();
+                                            }
                                         }
                                     }))
                                     .child(
@@ -3398,7 +3476,9 @@ impl TodoAppView {
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                let _ = this.store.toggle_completed(&tid_toggle);
+                                if let Err(e) = this.store.toggle_completed(&tid_toggle) {
+                                    this.report_store_error(&e);
+                                }
                                 cx.notify();
                             }))
                             .when(task.completed, |d| {
@@ -3627,7 +3707,9 @@ impl TodoAppView {
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                let _ = this.store.toggle_important(&tid_star);
+                                if let Err(e) = this.store.toggle_important(&tid_star) {
+                                    this.report_store_error(&e);
+                                }
                                 cx.notify();
                             }))
                             .child(lucide_svg("star", 14.0).text_color(if task.important {
@@ -3661,17 +3743,22 @@ impl Render for TodoAppView {
             self.detail_sync_dirty = false;
             if let Some(sel_id) = self.selected_task_id.clone() {
                 if let Some(task) = self.store.get_task(&sel_id).cloned() {
-                    let norm_title = normalize_line_breaks(&task.title);
-                    let cur_title = self.detail_title_input.read(cx).value().to_string();
-                    if cur_title != norm_title {
-                        self.detail_title_input
-                            .update(cx, |s, cx| s.set_value(norm_title, window, cx));
+                    // 仅在输入框未处于聚焦编辑态时覆写详情内容，保护用户正在敲入的草稿不被外部热刷新清空
+                    if !self.detail_title_input.focus_handle(cx).is_focused(window) {
+                        let norm_title = normalize_line_breaks(&task.title);
+                        let cur_title = self.detail_title_input.read(cx).value().to_string();
+                        if cur_title != norm_title {
+                            self.detail_title_input
+                                .update(cx, |s, cx| s.set_value(norm_title, window, cx));
+                        }
                     }
-                    let norm_note = normalize_line_breaks(&task.note);
-                    let cur_note = self.detail_note_input.read(cx).value().to_string();
-                    if cur_note != norm_note {
-                        self.detail_note_input
-                            .update(cx, |s, cx| s.set_value(norm_note, window, cx));
+                    if !self.detail_note_input.focus_handle(cx).is_focused(window) {
+                        let norm_note = normalize_line_breaks(&task.note);
+                        let cur_note = self.detail_note_input.read(cx).value().to_string();
+                        if cur_note != norm_note {
+                            self.detail_note_input
+                                .update(cx, |s, cx| s.set_value(norm_note, window, cx));
+                        }
                     }
                 }
             }
@@ -4076,11 +4163,13 @@ impl Render for TodoAppView {
                                                         .items_center()
                                                         .cursor_pointer()
                                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                                            let _ = this.store.set_view_sort(
+                                                            if let Err(e) = this.store.set_view_sort(
                                                                 &active_view_for_sort,
                                                                 cur_sort,
                                                                 !cur_sort_asc,
-                                                            );
+                                                            ) {
+                                                                this.report_store_error(&e);
+                                                            }
                                                             cx.notify();
                                                         }))
                                                         .child(
@@ -4117,11 +4206,13 @@ impl Render for TodoAppView {
                                                         .cursor_pointer()
                                                         .hover(|s| s.bg(rgba(0xFFFFFF2A)))
                                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                                            let _ = this.store.set_view_sort(
+                                                            if let Err(e) = this.store.set_view_sort(
                                                                 &active_view_for_clear_sort,
                                                                 TodoSortBy::Default,
                                                                 false,
-                                                            );
+                                                            ) {
+                                                                this.report_store_error(&e);
+                                                            }
                                                             cx.notify();
                                                         }))
                                                         .child(
@@ -4488,10 +4579,11 @@ impl Render for TodoAppView {
                                                         });
                                                         cx.notify();
                                                     } else {
-                                                        this.add_new_task(&trimmed);
-                                                        this.new_task_input.update(cx, |s, cx| {
-                                                            s.set_value("", window, cx);
-                                                        });
+                                                        if this.add_new_task(&trimmed) {
+                                                            this.new_task_input.update(cx, |s, cx| {
+                                                                s.set_value("", window, cx);
+                                                            });
+                                                        }
                                                         cx.notify();
                                                     }
                                                 }));

@@ -5,9 +5,9 @@
 // 职责:
 //   1. 复用离线 OCR 版面聚类结果 (layoutRegionId / alignedRowId)，将碎片文字行智能聚合为
 //      自然翻译段落（自动跳过纯数字/URL/纯符号噪声，严格避免跨表格列粘连）；
-//   2. 复用 TextReplaceEngine 6 维视觉 DNA 与 LinearBgPlane / MI-GAN 512 / Telea 擦除原文字；
-//   3. 基于 DirectWrite (IDWriteTextLayout) 执行多行自动换行、避障安全域计算与二分自适应字号排版，
-//      生成非破坏性原位译图（绝不改动原图 m_cleanBaseImage），支持 0ms 原文/译文瞬切。
+//   2. 复用 TextReplaceEngine 6 维视觉 DNA 与 LinearBgPlane / 逐行渐变插值 / 0 显存轻量 cv::INPAINT_TELEA 背景修复擦除原文字；
+//   3. 基于 DirectWrite (IDWriteTextLayout) 执行横向 LTR / 阿语 RTL 多行自动换行、避障安全域计算与二分自适应字号排版，
+//      生成非破坏性原位译图（绝不改动原图 m_cleanBaseImage），支持 0ms 原文/译文瞬切与单块 0ms 局部重绘。
 // ─────────────────────────────────────────────────────────────────────────────
 
 #ifndef TOOLS3000_CAPTURE_INPLACETRANSLATEENGINE_H
@@ -17,6 +17,7 @@
 #include "capture/TextReplaceEngine.h"
 #include "core/translate/TranslationTypes.h"
 
+#include <windows.h>
 #include <opencv2/core.hpp>
 #include <string>
 #include <string_view>
@@ -72,6 +73,16 @@ public:
         std::vector<TranslationParagraph> paragraphs,
         std::string_view targetLangCode = "zh-CN",
         const std::vector<cv::Rect>& extraObstacleRects = {});
+
+    /// 0ms 单块译文局部重渲染：仅对 blockRect 区域从 sourceImage 复用线性平面 / 0 显存 Telea 修复背景
+    /// 并以 DirectWrite 自适应字号重绘 newTranslatedText 复合回 currentTranslatedImage 副本，
+    /// 100% 保持其他区块像素原样不动、零网络开销。
+    static cv::Mat rerenderSingleTranslatedBlock(
+        const cv::Mat& currentTranslatedImage,
+        const cv::Mat& sourceImage,
+        const RECT& blockRect,
+        const std::string& newTranslatedText,
+        const std::string& targetLangCode = "zh");
 };
 
 } // namespace tools3000::capture

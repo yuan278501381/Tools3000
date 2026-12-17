@@ -1,12 +1,15 @@
 /**
- * check-module-insights-sync.mjs — 三端内置模块统计目录单一事实源防遗漏门禁
+ * check-module-insights-sync.mjs — 全端内置模块与细粒度子功能统计目录单一事实源防遗漏门禁
  *
  * 自动校验：
  *   1. C++ MessageBridge.cpp::isCoreBuiltinPlugin 中的全部核心内置模块均已在
  *      UpdateChecker.cpp::kBuiltinModuleSpecs 中登记；
- *   2. UpdateChecker.cpp::kBuiltinModuleSpecs 短码集合与 infra/update-worker/src/index.js::MODULE_CATALOG
- *      100% 双向一致；
- *   3. UpdateChecker.h::BuiltinModuleCatalogRev 与 Worker::CURRENT_MODULE_CATALOG_REV 严格一致。
+ *   2. WindowKitController.cpp::buildDefaultSettingsJson().features 与
+ *      UpdateChecker.cpp::kWindowManagerSubmoduleSpecs 100% 双向一致；
+ *   3. StatsManager.cpp::kWhitelistedFeatureUsageCodes 与
+ *      UpdateChecker.cpp::kFeatureUsageInsightSpecs 100% 双向一致；
+ *   4. C++ 短码全集与 infra/update-worker/src/index.js::MODULE_CATALOG 100% 双向一致；
+ *   5. UpdateChecker.h::kBuiltinModuleCatalogRev 与 Worker::CURRENT_MODULE_CATALOG_REV 严格一致。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -76,6 +79,30 @@ function main() {
     cppCodes.add(m[2]);
   }
 
+  // 2.2 Extract feature-usage shortcodes from UpdateChecker.cpp::kFeatureUsageInsightSpecs
+  //     and StatsManager.cpp::kWhitelistedFeatureUsageCodes
+  const featSpecsMatch = updaterCpp.match(/kFeatureUsageInsightSpecs\s*=\s*\{\{([\s\S]*?)\}\};/);
+  if (!featSpecsMatch) {
+    console.error('[ERROR] 未找到 UpdateChecker.cpp::kFeatureUsageInsightSpecs 定义');
+    process.exit(1);
+  }
+  const cppFeatureCodes = new Set();
+  for (const m of featSpecsMatch[1].matchAll(/\{\s*"([a-z0-9_]+)"\s*\}/g)) {
+    cppFeatureCodes.add(m[1]);
+    cppCodes.add(m[1]);
+  }
+
+  const statsCpp = readUtf8('src/core/stats/StatsManager.cpp');
+  const statsFeatMatch = statsCpp.match(/kWhitelistedFeatureUsageCodes\s*=\s*\{([\s\S]*?)\};/);
+  if (!statsFeatMatch) {
+    console.error('[ERROR] 未找到 StatsManager.cpp::kWhitelistedFeatureUsageCodes 定义');
+    process.exit(1);
+  }
+  const statsFeatureCodes = new Set();
+  for (const m of statsFeatMatch[1].matchAll(/"([a-z0-9_]+)"/g)) {
+    statsFeatureCodes.add(m[1]);
+  }
+
   // 2.5 Extract WindowKit feature keys from WindowKitController.cpp::buildDefaultSettingsJson
   const wkSrc = readUtf8('src/core/ipc/WindowKitController.cpp');
   const wkFeatMatch = wkSrc.match(/buildDefaultSettingsJson\s*\([^)]*\)\s*\{[\s\S]*?\{"features",\s*\{([\s\S]*?)\}\}/);
@@ -100,14 +127,15 @@ function main() {
     workerCodes.add(m[1]);
   }
 
-  // 4. Compare BuiltinModuleCatalogRev vs CURRENT_MODULE_CATALOG_REV
+  // 4. Compare kBuiltinModuleCatalogRev vs CURRENT_MODULE_CATALOG_REV
   const updaterH = readUtf8('src/core/update/UpdateChecker.h');
-  const cppRevMatch = updaterH.match(/BuiltinModuleCatalogRev\s*=\s*(\d+)/);
+  const cppRevMatch = updaterH.match(/kBuiltinModuleCatalogRev\s*=\s*(\d+)/)
+    || updaterH.match(/BuiltinModuleCatalogRev\s*=\s*(\d+)/);
   const workerRevMatch = workerSrc.match(/CURRENT_MODULE_CATALOG_REV\s*=\s*(\d+)/);
   if (!cppRevMatch || !workerRevMatch) {
-    errors.push('缺少 BuiltinModuleCatalogRev 或 CURRENT_MODULE_CATALOG_REV 常量定义');
+    errors.push('缺少 kBuiltinModuleCatalogRev 或 CURRENT_MODULE_CATALOG_REV 常量定义');
   } else if (cppRevMatch[1] !== workerRevMatch[1]) {
-    errors.push(`目录修订号不一致: C++ BuiltinModuleCatalogRev=${cppRevMatch[1]} vs Worker CURRENT_MODULE_CATALOG_REV=${workerRevMatch[1]}`);
+    errors.push(`目录修订号不一致: C++ kBuiltinModuleCatalogRev=${cppRevMatch[1]} vs Worker CURRENT_MODULE_CATALOG_REV=${workerRevMatch[1]}`);
   }
 
   // Check bridgeIds <-> cppIds
@@ -134,6 +162,18 @@ function main() {
     }
   }
 
+  // Check statsFeatureCodes <-> cppFeatureCodes
+  for (const fc of statsFeatureCodes) {
+    if (!cppFeatureCodes.has(fc)) {
+      errors.push(`StatsManager 子功能短码 "${fc}" 尚未登记到 UpdateChecker.cpp::kFeatureUsageInsightSpecs`);
+    }
+  }
+  for (const fc of cppFeatureCodes) {
+    if (!statsFeatureCodes.has(fc)) {
+      errors.push(`kFeatureUsageInsightSpecs 中的 "${fc}" 未在 StatsManager.cpp::kWhitelistedFeatureUsageCodes 中声明`);
+    }
+  }
+
   // Check cppCodes <-> workerCodes
   for (const code of cppCodes) {
     if (!workerCodes.has(code)) {
@@ -155,7 +195,7 @@ function main() {
   }
 
   console.log(
-    `[OK] 内置模块统计目录三端一致门禁通过 (共 ${cppIds.size} 个核心模块 + ${cppWmCodes.size} 个窗口管理子模块 = ${cppCodes.size} 项, catalogRev=${cppRevMatch[1]})`
+    `[OK] 内置模块统计目录全端一致门禁通过 (共 ${cppIds.size} 个核心模块 + ${cppWmCodes.size} 个窗口管理子模块 + ${cppFeatureCodes.size} 个子功能月活 = ${cppCodes.size} 项, catalogRev=${cppRevMatch[1]})`
   );
 }
 

@@ -4719,3 +4719,361 @@ TEST(OcrModelGuidePolicyTest, OffersUpgradeOnWindowsFallbackAndAutoRerunsWhenRea
     EXPECT_EQ(OcrModelGuidePolicy::clampDownloadProgressPercent(47), 47);
     EXPECT_EQ(OcrModelGuidePolicy::clampDownloadProgressPercent(180), 100);
 }
+
+TEST(CustomVlmOcrIssue261Test, ParsesStructuredBboxesStripsMarkdownFencesAndGracefullyDegradesPlainText) {
+    using namespace tools3000::core::translate;
+    using namespace tools3000::ocr;
+
+    // 1. 标准 JSON + Markdown 围栏 + <think> 推理块剥离 + 0..1000 归一化坐标精确映射至原图像素 (1000x500)
+    const std::string fencedResponse =
+        "<think>analyzing layout...</think>\n"
+        "```json\n"
+        "{\n"
+        "  \"lines\": [\n"
+        "    {\"text\": \"Hello World\", \"bbox\": [100, 200, 600, 300]},\n"
+        "    {\"text\": \"测试第二行\", \"bbox\": [50, 400, 950, 500]},\n"
+        "    {\"text\": \"越界坐标仍保文本\", \"bbox\": [-20, 10, 1500, 200]}\n"
+        "  ]\n"
+        "}\n"
+        "```";
+    const auto parsed = VlmVisionOcr::parseStructuredRegionsResponse(fencedResponse, 1000, 500);
+    ASSERT_TRUE(parsed.success);
+    EXPECT_TRUE(parsed.hasBboxes);
+    ASSERT_EQ(parsed.lines.size(), 3u);
+
+    EXPECT_EQ(parsed.lines[0].text, "Hello World");
+    EXPECT_TRUE(parsed.lines[0].hasBbox);
+    EXPECT_EQ(parsed.lines[0].x1, 100);
+    EXPECT_EQ(parsed.lines[0].y1, 100);
+    EXPECT_EQ(parsed.lines[0].x2, 600);
+    EXPECT_EQ(parsed.lines[0].y2, 150);
+
+    EXPECT_EQ(parsed.lines[1].text, "测试第二行");
+    EXPECT_TRUE(parsed.lines[1].hasBbox);
+    EXPECT_EQ(parsed.lines[1].x1, 50);
+    EXPECT_EQ(parsed.lines[1].y1, 200);
+    EXPECT_EQ(parsed.lines[1].x2, 950);
+    EXPECT_EQ(parsed.lines[1].y2, 250);
+
+    // 越界坐标自动忽略无效 bbox 但保留文本内容不丢失
+    EXPECT_EQ(parsed.lines[2].text, "越界坐标仍保文本");
+    EXPECT_FALSE(parsed.lines[2].hasBbox);
+
+    const auto ocrLines = OcrEngine::buildOcrResultsFromVlmRegions(parsed, 1000, 500);
+    ASSERT_EQ(ocrLines.size(), 3u);
+    EXPECT_EQ(ocrLines[0].box, cv::Rect(100, 100, 500, 50));
+    EXPECT_EQ(ocrLines[0].charBoxes.size(), OcrEngine::countUtf8Codepoints("Hello World"));
+    EXPECT_EQ(ocrLines[1].box, cv::Rect(50, 200, 900, 50));
+    EXPECT_GT(ocrLines[2].box.width, 0);
+    EXPECT_GT(ocrLines[2].box.height, 0);
+
+    // 2. 无坐标纯文本优雅降级（模型未按 JSON 返回坐标时不报错不丢内容）
+    const std::string plainTextResponse = "Line One Plain Text\n第二行无坐标文本\n\nThird Line";
+    const auto degraded = VlmVisionOcr::parseStructuredRegionsResponse(plainTextResponse, 800, 400);
+    ASSERT_TRUE(degraded.success);
+    EXPECT_FALSE(degraded.hasBboxes);
+    ASSERT_EQ(degraded.lines.size(), 3u);
+    EXPECT_EQ(degraded.lines[0].text, "Line One Plain Text");
+    EXPECT_EQ(degraded.lines[1].text, "第二行无坐标文本");
+    EXPECT_EQ(degraded.lines[2].text, "Third Line");
+
+    const auto degradedOcr = OcrEngine::buildOcrResultsFromVlmRegions(degraded, 800, 400);
+    ASSERT_EQ(degradedOcr.size(), 3u);
+    EXPECT_LT(degradedOcr[0].box.y, degradedOcr[1].box.y);
+    EXPECT_LT(degradedOcr[1].box.y, degradedOcr[2].box.y);
+    EXPECT_EQ(degradedOcr[1].charBoxes.size(), OcrEngine::countUtf8Codepoints("第二行无坐标文本"));
+
+    // 3. 空结果合法 JSON 正常解析不报错
+    const auto emptyJson = VlmVisionOcr::parseStructuredRegionsResponse("{\"lines\":[]}", 640, 480);
+    EXPECT_TRUE(emptyJson.success);
+    EXPECT_TRUE(emptyJson.lines.empty());
+}
+
+TEST(CustomVlmOcrIssue261Test, PriorityRoutingDpapiPersistenceAndFallbackToLocalOcr) {
+    using namespace tools3000::core::translate;
+    using namespace tools3000::ocr;
+
+    auto& engine = OcrEngine::instance();
+    const auto tmpCfgDir = std::filesystem::temp_directory_path() / L"tools3000_custom_vlm_ocr_issue261_cfg";
+    std::error_code cfgEc;
+    std::filesystem::remove_all(tmpCfgDir, cfgEc);
+    std::filesystem::create_directories(tmpCfgDir, cfgEc);
+    ASSERT_TRUE(tools3000::core::ConfigManager::instance().initialize(tmpCfgDir));
+
+    const auto prevCfg = OcrEngine::loadCustomVlmConfig(/*resolveSharedCreds=*/false);
+    struct ScopedRestoreCustomVlm {
+        OcrEngine& eng;
+        CustomVlmConfig saved;
+        std::filesystem::path dir;
+        ~ScopedRestoreCustomVlm() {
+            eng.setCustomVlmInvokerForTesting(nullptr);
+            (void)OcrEngine::saveCustomVlmConfig(saved, /*updateApiKey=*/true, /*clearApiKey=*/saved.apiKey.empty());
+            eng.clearCache();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } restoreGuard{engine, prevCfg, tmpCfgDir};
+
+    // 1. DPAPI 加密持久化校验：明文 /ocr/customVlmApiKey 为空，密文 /ocr/customVlmApiKeyEnc 非空且无明文泄漏
+    CustomVlmConfig cfg{};
+    cfg.enabled = true;
+    cfg.baseUrl = "https://api.example-vlm.test/v1";
+    cfg.apiKey = "sk-custom-vlm-secret-261";
+    cfg.model = "my-arbitrary-vision-model-v2";
+    cfg.fallbackLocal = true;
+    cfg.reuseTranslateCreds = false;
+    ASSERT_TRUE(OcrEngine::saveCustomVlmConfig(cfg, /*updateApiKey=*/true));
+
+    auto& cm = tools3000::core::ConfigManager::instance();
+    EXPECT_TRUE(cm.get<std::string>("/ocr/customVlmApiKey", "").empty());
+    const std::string encStored = cm.get<std::string>("/ocr/customVlmApiKeyEnc", "");
+    EXPECT_FALSE(encStored.empty());
+    EXPECT_EQ(encStored.find("sk-custom-vlm-secret-261"), std::string::npos);
+
+    const auto reloaded = OcrEngine::loadCustomVlmConfig(/*resolveSharedCreds=*/false);
+    EXPECT_TRUE(reloaded.enabled);
+    EXPECT_EQ(reloaded.baseUrl, cfg.baseUrl);
+    EXPECT_EQ(reloaded.apiKey, cfg.apiKey);
+    EXPECT_EQ(reloaded.model, cfg.model);
+    EXPECT_TRUE(reloaded.fallbackLocal);
+
+    // 构造清晰测试图（供本地回退 OCR 也能真实识别）
+    cv::Mat sampleImg(180, 560, CV_8UC3, cv::Scalar(255, 255, 255));
+    cv::putText(sampleImg, "Hello OCR 261", cv::Point(36, 112),
+                cv::FONT_HERSHEY_SIMPLEX, 1.8, cv::Scalar(15, 15, 15), 3, cv::LINE_AA);
+
+    // 2. 自定义多模态成功路径：优先走 custom_vlm 且精确还原原图包围盒
+    engine.setCustomVlmInvokerForTesting([](const cv::Mat& img, const CustomVlmConfig& c) {
+        const std::string mockJson =
+            "```json\n{\"lines\":[{\"text\":\"Custom VLM Line 261\",\"bbox\":[100,250,800,750]}]}\n```";
+        auto r = VlmVisionOcr::parseStructuredRegionsResponse(mockJson, img.cols, img.rows);
+        r.modelUsed = c.model;
+        r.elapsedMs = 42;
+        return r;
+    });
+    const auto vlmPage = engine.extractPage(sampleImg);
+    EXPECT_TRUE(vlmPage.usedCustomVlm);
+    EXPECT_TRUE(vlmPage.customVlmAttempted);
+    EXPECT_TRUE(vlmPage.customVlmHasBboxes);
+    EXPECT_EQ(vlmPage.activeEngine, "custom_vlm");
+    EXPECT_TRUE(vlmPage.fallbackReason.empty());
+    ASSERT_EQ(vlmPage.lines.size(), 1u);
+    EXPECT_EQ(vlmPage.lines[0].text, "Custom VLM Line 261");
+    EXPECT_EQ(vlmPage.lines[0].box.x, 56);
+    EXPECT_EQ(vlmPage.lines[0].box.y, 45);
+
+    // 3. 自定义多模态通道失败且启用 fallbackLocal=true：自动回退本地 OCR 并返回清晰 fallbackReason
+    engine.setCustomVlmInvokerForTesting([](const cv::Mat&, const CustomVlmConfig& c) {
+        VlmStructuredOcrResult fail{};
+        fail.success = false;
+        fail.modelUsed = c.model;
+        fail.errorCode = "network";
+        fail.errorDetail = "simulated_timeout";
+        return fail;
+    });
+    engine.clearCache();
+    const auto fallbackPage = engine.extractPage(sampleImg);
+    EXPECT_TRUE(fallbackPage.customVlmAttempted);
+    EXPECT_FALSE(fallbackPage.usedCustomVlm);
+    EXPECT_NE(fallbackPage.activeEngine, "custom_vlm");
+    EXPECT_NE(fallbackPage.fallbackReason.find("network"), std::string::npos);
+
+    // 4. 关闭本地回退 (fallbackLocal=false) 时，自定义失败保持 custom_vlm 状态并返回明确错误原因不卡死
+    cfg.fallbackLocal = false;
+    ASSERT_TRUE(OcrEngine::saveCustomVlmConfig(cfg, /*updateApiKey=*/false));
+    const auto noFallbackPage = engine.extractPage(sampleImg);
+    EXPECT_TRUE(noFallbackPage.customVlmAttempted);
+    EXPECT_FALSE(noFallbackPage.usedCustomVlm);
+    EXPECT_EQ(noFallbackPage.activeEngine, "custom_vlm");
+    EXPECT_TRUE(noFallbackPage.lines.empty());
+    EXPECT_NE(noFallbackPage.fallbackReason.find("network"), std::string::npos);
+}
+
+#include "capture/OcrPresentationPolicy.h"
+#include "core/i18n/UiI18n.h"
+
+TEST(OcrLineBreakModeIssue259Test, NormalizeAndFormatAllThreeModes) {
+    using namespace tools3000::ocr;
+
+    // 1. 合法性校验与规范化（含空白/大小写容错及非法值安全回退 "preserve"）
+    EXPECT_TRUE(OcrEngine::isValidLineBreakMode("preserve"));
+    EXPECT_TRUE(OcrEngine::isValidLineBreakMode("smart_merge"));
+    EXPECT_TRUE(OcrEngine::isValidLineBreakMode("single_line"));
+    EXPECT_FALSE(OcrEngine::isValidLineBreakMode(""));
+    EXPECT_FALSE(OcrEngine::isValidLineBreakMode("SMART_MERGE"));
+    EXPECT_FALSE(OcrEngine::isValidLineBreakMode("unknown"));
+
+    EXPECT_EQ(OcrEngine::normalizeLineBreakMode("preserve"), "preserve");
+    EXPECT_EQ(OcrEngine::normalizeLineBreakMode("smart_merge"), "smart_merge");
+    EXPECT_EQ(OcrEngine::normalizeLineBreakMode("single_line"), "single_line");
+    EXPECT_EQ(OcrEngine::normalizeLineBreakMode("  SMART_MERGE \t"), "smart_merge");
+    EXPECT_EQ(OcrEngine::normalizeLineBreakMode(" Single_Line\r\n"), "single_line");
+    EXPECT_EQ(OcrEngine::normalizeLineBreakMode(""), "preserve");
+    EXPECT_EQ(OcrEngine::normalizeLineBreakMode("invalid_mode"), "preserve");
+
+    // 2. preserve 模式：100% 原样保留 CRLF、空行与首尾空白
+    const std::string rawMixed =
+        "  第一行中文因为版面较窄\r\n"
+        "被强行折断为两行。\r\n"
+        "\r\n"
+        "Hello\r\n"
+        "world from inter-\r\n"
+        "national OCR\r\n"
+        "- bullet item 1\r\n"
+        "- bullet item 2\r\n";
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8(rawMixed, "preserve"), rawMixed);
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8(rawMixed, "unknown_fallback"), rawMixed);
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("", "smart_merge"), "");
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("", "single_line"), "");
+
+    // 3. smart_merge 模式：去段内硬折行、中文直连不插空格、英文补单空格、连字符断词还原、保留空行与列表，无尾随幽灵空行
+    const std::string smartMerged = OcrEngine::formatTextForLineBreakModeUtf8(rawMixed, "smart_merge");
+    EXPECT_EQ(
+        smartMerged,
+        "第一行中文因为版面较窄被强行折断为两行。\n\n"
+        "Hello world from international OCR\n"
+        "- bullet item 1\n"
+        "- bullet item 2");
+    // 尾随 CRLF 绝不产生尾部多余 \n\n
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("单行结果\r\n", "smart_merge"), "单行结果");
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("第一行\r\n第二行\r\n", "smart_merge"), "第一行第二行");
+
+    // 4. single_line 模式：折叠全部换行（含空行与列表）并去首尾冗余空白
+    // 4a. 中文 / 日文 / 韩文 CJK 折行直连绝不插空格
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("  你好\r\n世界  \r\n", "single_line"), "你好世界");
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("東京\nタワー", "single_line"), "東京タワー");
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("안녕\n하세요", "single_line"), "안녕하세요");
+    // 4b. 英文 / 数字折行补单空格，绝不粘成 helloworld 或 20261216
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("hello\r\nworld", "single_line"), "hello world");
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("2026\n1216", "single_line"), "2026 1216");
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("inter-\r\nnational", "single_line"), "international");
+    // 4c. 中英混排 + 空行 + 列表项 + 纯空白边界
+    const std::string singleMixed = OcrEngine::formatTextForLineBreakModeUtf8(
+        "  使用Tools3000\r\n识字工具\r\n\r\nHello\nWorld\n- item 1\n- item 2  ",
+        "single_line");
+    EXPECT_EQ(singleMixed, "使用Tools3000识字工具Hello World - item 1 - item 2");
+    EXPECT_EQ(singleMixed.find('\n'), std::string::npos);
+    EXPECT_EQ(singleMixed.find('\r'), std::string::npos);
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("  \r\n\t \n  ", "single_line"), "");
+    EXPECT_EQ(OcrEngine::formatTextForLineBreakModeUtf8("  only one line  ", "single_line"), "only one line");
+}
+
+TEST(OcrLineBreakModeIssue259Test, PolicyAndWorkbenchInheritDefaultModeAndAllowToggle) {
+    using namespace tools3000::ocr;
+    using namespace tools3000::capture;
+
+    MSG pumpMsg{};
+    while (PeekMessageW(&pumpMsg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&pumpMsg);
+        DispatchMessageW(&pumpMsg);
+    }
+
+    const auto tmpCfgDir = std::filesystem::temp_directory_path() / L"tools3000_ocr_linebreak_issue259_cfg";
+    std::error_code cfgEc;
+    std::filesystem::remove_all(tmpCfgDir, cfgEc);
+    std::filesystem::create_directories(tmpCfgDir, cfgEc);
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tmpCfgDir));
+
+    const std::string prevMode = cfg.get<std::string>(OcrEngine::kLineBreakModeConfigKey, "preserve");
+    struct ScopedRestoreLineBreakMode {
+        tools3000::core::ConfigManager& cm;
+        std::string savedMode;
+        std::filesystem::path dir;
+        ~ScopedRestoreLineBreakMode() {
+            cm.set<std::string>(OcrEngine::kLineBreakModeConfigKey, savedMode);
+            OcrResultWindow::instance().cleanup();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } guard{cfg, prevMode, tmpCfgDir};
+
+    const std::string rawText =
+        "第一行中文句子\r\n"
+        "第二行继续衔接。\r\n"
+        "\r\n"
+        "Hello\r\n"
+        "World";
+
+    auto makeSamplePayload = [&]() {
+        OcrWorkbenchPayload payload{};
+        payload.sourceImage = cv::Mat(120, 320, CV_8UC3, cv::Scalar(245, 245, 245));
+        OcrResult l1{};
+        l1.text = "第一行中文句子";
+        l1.box = cv::Rect(10, 10, 180, 22);
+        OcrResult l2{};
+        l2.text = "第二行继续衔接。";
+        l2.box = cv::Rect(10, 36, 180, 22);
+        OcrResult l3{};
+        l3.text = "Hello";
+        l3.box = cv::Rect(10, 72, 80, 20);
+        OcrResult l4{};
+        l4.text = "World";
+        l4.box = cv::Rect(10, 96, 80, 20);
+        payload.lines = {l1, l2, l3, l4};
+        payload.fullText = rawText;
+        return payload;
+    };
+
+    auto& win = OcrResultWindow::instance();
+
+    // 1. preserve 默认态：静默/自动复制与工作台均 100% 保留原始换行，不自动开启合并
+    cfg.set<std::string>(OcrEngine::kLineBreakModeConfigKey, "preserve");
+    EXPECT_EQ(loadOcrLineBreakMode(cfg), "preserve");
+    EXPECT_EQ(formatOcrTextForClipboard(rawText, cfg), rawText);
+    win.showWorkbenchResult(makeSamplePayload());
+    EXPECT_EQ(win.defaultLineBreakMode(), "preserve");
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.currentTextUtf8(), rawText);
+    EXPECT_EQ(win.workbenchLineCount(), 4u);
+    // 手动临时开启合并仍走 smart_merge，再关闭无损还原原始多行
+    win.setMergeParagraphs(true);
+    EXPECT_TRUE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.currentTextUtf8(), "第一行中文句子第二行继续衔接。\n\nHello World");
+    win.setMergeParagraphs(false);
+    EXPECT_EQ(win.currentTextUtf8(), rawText);
+
+    // 2. smart_merge 持久化默认态：剪贴板格式化与工作台默认均启用智能合并，且支持随时关闭恢复原换行
+    cfg.set<std::string>(OcrEngine::kLineBreakModeConfigKey, "smart_merge");
+    EXPECT_EQ(loadOcrLineBreakMode(cfg), "smart_merge");
+    EXPECT_EQ(formatOcrTextForClipboard(rawText, cfg), "第一行中文句子第二行继续衔接。\n\nHello World");
+    // 加载态占位文案与加载视图绝不提前点亮合并态（中英文 UI 语言无关）
+    const std::string loadingMsg = tools3000::core::trUtf8("正在识别...", "Recognizing...");
+    win.showResult(loadingMsg);
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    win.showWorkbenchLoading(cv::Mat(64, 128, CV_8UC3, cv::Scalar(240, 240, 240)));
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    // 纯文本入口 showResult 也继承 smart_merge 默认态
+    win.showResult(rawText);
+    EXPECT_EQ(win.defaultLineBreakMode(), "smart_merge");
+    EXPECT_TRUE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.currentTextUtf8(), "第一行中文句子第二行继续衔接。\n\nHello World");
+    // 真实工作台结果载入后自动继承 smart_merge 合并态，原位 OcrResult 框数不变
+    win.showWorkbenchResult(makeSamplePayload());
+    EXPECT_EQ(win.defaultLineBreakMode(), "smart_merge");
+    EXPECT_TRUE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.workbenchLineCount(), 4u);
+    EXPECT_EQ(win.currentTextUtf8(), "第一行中文句子第二行继续衔接。\n\nHello World");
+    // 窗口内临时关闭合并还原原始多行，再次开启恢复 smart_merge
+    win.setMergeParagraphs(false);
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.currentTextUtf8(), rawText);
+    win.setMergeParagraphs(true);
+    EXPECT_EQ(win.currentTextUtf8(), "第一行中文句子第二行继续衔接。\n\nHello World");
+
+    // 3. single_line 持久化默认态：剪贴板格式化与工作台默认均按单行规则输出，关闭后无损还原，再开启仍走单行规则
+    cfg.set<std::string>(OcrEngine::kLineBreakModeConfigKey, "single_line");
+    EXPECT_EQ(loadOcrLineBreakMode(cfg), "single_line");
+    EXPECT_EQ(formatOcrTextForClipboard(rawText, cfg), "第一行中文句子第二行继续衔接。Hello World");
+    win.showWorkbenchResult(makeSamplePayload());
+    EXPECT_EQ(win.defaultLineBreakMode(), "single_line");
+    EXPECT_TRUE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.currentTextUtf8(), "第一行中文句子第二行继续衔接。Hello World");
+    EXPECT_EQ(win.currentTextUtf8().find('\n'), std::string::npos);
+    EXPECT_EQ(win.currentTextUtf8().find('\r'), std::string::npos);
+    // 临时关闭合并恢复原始多行，再开启仍走 single_line
+    win.setMergeParagraphs(false);
+    EXPECT_EQ(win.currentTextUtf8(), rawText);
+    win.setMergeParagraphs(true);
+    EXPECT_EQ(win.currentTextUtf8(), "第一行中文句子第二行继续衔接。Hello World");
+}

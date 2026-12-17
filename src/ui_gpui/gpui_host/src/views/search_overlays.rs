@@ -21,8 +21,9 @@ use gpui_kit::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, ScrollDelta,
     ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
+use tools3000_settings_model::SEARCH_CONTENT_FORMAT_CATEGORIES;
 
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
@@ -347,54 +348,21 @@ pub fn apply_syntax_completion_to_query(
     format!("{prefix}{}", item.insert_text)
 }
 
-/// 完整对齐 WebView2 `CONTENT_FORMAT_CATEGORIES` 与 C++ `SearchPlugin` 全部 153 种内置全文检索格式
-pub const CONTENT_FORMAT_GROUPS: &[(&str, &str, &str, &[&str])] = &[
-    (
-        "code",
-        "search.catCode",
-        "code",
-        &[
-            "cpp", "cc", "cxx", "c", "h", "hpp", "hxx", "inl", "cs",
-            "rs", "go", "zig", "v", "nim", "odin", "d",
-            "java", "kt", "kts", "scala", "groovy", "dart", "swift", "m", "mm",
-            "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "astro",
-            "html", "htm", "css", "scss", "sass", "less",
-            "py", "pyw", "rb", "php", "pl", "pm", "lua",
-            "sh", "bash", "zsh", "ps1", "psm1", "psd1", "bat", "cmd", "vbs", "ahk", "au3",
-            "sql", "prc", "fnc", "trg", "pks", "pkb", "pls", "ch", "pld",
-            "asm", "s", "glsl", "hlsl", "vert", "frag", "geom", "comp", "shader", "wgsl",
-        ],
-    ),
-    (
-        "docs",
-        "search.catDocs",
-        "file-text",
-        &[
-            "doc", "dot", "docx", "docm", "dotx", "wps", "wpt", "odt", "rtf",
-            "xls", "xlt", "xlsx", "xlsm", "xltx", "et", "ett", "ods", "csv", "tsv",
-            "ppt", "pot", "pptx", "pptm", "potx", "dps", "dpt", "odp",
-            "pdf", "ofd", "txt", "md", "markdown", "log", "tex", "bib", "rst", "adoc", "epub",
-            "eml", "msg", "chm", "one", "diff", "patch", "org",
-        ],
-    ),
-    (
-        "config",
-        "search.catConfig",
-        "sliders-horizontal",
-        &[
-            "json", "jsonc", "json5", "yaml", "yml", "toml", "xml", "xaml",
-            "ini", "cfg", "conf", "config", "env", "reg", "properties",
-            "proto", "graphql", "gql", "thrift", "prisma", "schema", "avsc", "dbml",
-            "lock", "plist", "prefs",
-        ],
-    ),
-    (
-        "design",
-        "search.catDesign",
-        "palette",
-        &["dxf", "dwg", "psd", "ai", "cdr", "xmind", "svg"],
-    ),
-];
+/// 纯函数：解析 `search.browseExcludeDirectory` / `search.browseFolder` 的宿主回包
+/// 兼容 C++ `MessageBridge` 返回的裸 JSON 字符串，以及历史 `{"path": ...}` / `{"folder": ...}` 对象形态
+pub(super) fn parse_browsed_folder_path(v: &Value) -> Option<String> {
+    let raw = v
+        .as_str()
+        .or_else(|| v.get("path").and_then(Value::as_str))
+        .or_else(|| v.get("folder").and_then(Value::as_str))
+        .unwrap_or("")
+        .trim();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(raw.to_string())
+    }
+}
 
 /// 纯函数：重排可移动分类序列（锁定 `"all"` 在第 0 位，其余自由排布）
 pub fn reorder_category_order_list(
@@ -527,12 +495,21 @@ impl SearchAppView {
         ev: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
+        if self.cat_reorder_drag.is_none() {
+            return;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            if let Some(drag) = self.cat_reorder_drag.take() {
+                if drag.active {
+                    self.commit_category_reorder_drop(&drag);
+                }
+                cx.notify();
+            }
+            return;
+        }
         let Some(ref mut drag) = self.cat_reorder_drag else {
             return;
         };
-        if ev.pressed_button != Some(MouseButton::Left) {
-            return;
-        }
         let cur_x: f32 = ev.position.x.into();
         let cur_y: f32 = ev.position.y.into();
         let dx = cur_x - drag.start_x;
@@ -555,19 +532,7 @@ impl SearchAppView {
         }
     }
 
-    pub(super) fn finish_category_drag(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(drag) = self.cat_reorder_drag.take() else {
-            return;
-        };
-        if !drag.active {
-            // 移动距离 < 5px -> 精准切换分类
-            self.set_category(drag.cat_id, window, cx);
-            return;
-        }
+    fn commit_category_reorder_drop(&mut self, drag: &CategoryReorderDrag) {
         let cur_ids: Vec<String> = self
             .ordered_categories()
             .into_iter()
@@ -586,6 +551,22 @@ impl SearchAppView {
                 &[("name", cat_disp.as_ref())],
             ));
         }
+    }
+
+    pub(super) fn finish_category_drag(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.cat_reorder_drag.take() else {
+            return;
+        };
+        if !drag.active {
+            // 移动距离 < 5px -> 精准切换分类
+            self.set_category(drag.cat_id, window, cx);
+            return;
+        }
+        self.commit_category_reorder_drop(&drag);
         cx.notify();
     }
 
@@ -645,11 +626,13 @@ impl SearchAppView {
                 )
         });
 
+        let is_active = ghost.is_some();
+
         div()
             .id("search-cat-reorder-scrim")
             .absolute()
             .inset_0()
-            .cursor_grabbing()
+            .when(is_active, |d| d.cursor_grabbing())
             .occlude()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 this.handle_category_drag_move(ev, cx);
@@ -2111,16 +2094,24 @@ impl SearchAppView {
         let q = self.async_queue.clone();
         self.ensure_async_pump(cx);
         call_rpc("search", "search.browseFolder", json!({}), move |v| {
-            let path = v
-                .get("path")
-                .or_else(|| v.get("folder"))
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if !path.is_empty() {
+            if let Some(path) = parse_browsed_folder_path(&v) {
                 Self::push_async(&q, AsyncUiUpdate::PinnedBrowseFolderPicked(path));
             }
+        });
+    }
+
+    pub(super) fn browse_folder_for_scope(&mut self, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            self.action_notice = Some(i18n::tr_zh_str("选择限定文件夹需联机主引擎运行"));
+            cx.notify();
+            return;
+        }
+        self.folder_picker_open = true;
+        let q = self.async_queue.clone();
+        self.ensure_async_pump(cx);
+        call_rpc("search", "search.browseFolder", json!({}), move |v| {
+            let picked = parse_browsed_folder_path(&v).unwrap_or_default();
+            Self::push_async(&q, AsyncUiUpdate::ScopeBrowseFolderPicked(picked));
         });
     }
 
@@ -2135,14 +2126,7 @@ impl SearchAppView {
             "search.browseExcludeDirectory",
             json!({}),
             move |v| {
-                let path = v
-                    .get("path")
-                    .or_else(|| v.get("folder"))
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if !path.is_empty() {
+                if let Some(path) = parse_browsed_folder_path(&v) {
                     Self::push_async(&q, AsyncUiUpdate::ExcludeBrowseFolderPicked(path));
                 }
             },
@@ -2263,7 +2247,7 @@ impl SearchAppView {
                 })
             })
             .collect();
-        self.save_settings_patch(json!({ "pinnedSearches": arr }));
+        self.save_settings_patch(json!({ "uiPreferences": { "pinnedSearches": arr } }));
     }
 
     // ── 4. 智能语法补全悬浮条（输入框下方轻盈单行胶囊，Tab 一键填入，Esc 退场）──
@@ -2714,7 +2698,7 @@ impl SearchAppView {
                                             this.settings.exclude_git_and_modules =
                                                 !this.settings.exclude_git_and_modules;
                                             let v = this.settings.exclude_git_and_modules;
-                                            this.save_settings_patch(json!({ "excludeGitAndModules": v }));
+                                            this.save_settings_patch(json!({ "uiPreferences": { "excludeGitAndModules": v } }));
                                             this.trigger_search(cx);
                                         })),
                                     )
@@ -2933,7 +2917,24 @@ impl SearchAppView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.settings.include_bookmarks = !this.settings.include_bookmarks;
                                 let v = this.settings.include_bookmarks;
-                                this.save_settings_patch(json!({ "includeBookmarks": v }));
+                                if v {
+                                    this.settings
+                                        .disabled_result_types
+                                        .retain(|x| x != "bookmark");
+                                } else if !this
+                                    .settings
+                                    .disabled_result_types
+                                    .iter()
+                                    .any(|x| x == "bookmark")
+                                {
+                                    this.settings
+                                        .disabled_result_types
+                                        .push("bookmark".to_string());
+                                }
+                                this.save_settings_patch(json!({
+                                    "includeBookmarks": v,
+                                    "disabledResultTypes": this.settings.disabled_result_types,
+                                }));
                                 this.trigger_search(cx);
                             })),
                         ),
@@ -3177,10 +3178,13 @@ impl SearchAppView {
                     .into_any_element()
             }
             "formats" => {
-                let total_builtin: usize = CONTENT_FORMAT_GROUPS.iter().map(|g| g.3.len()).sum();
-                let enabled_builtin: usize = CONTENT_FORMAT_GROUPS
+                let total_builtin: usize = SEARCH_CONTENT_FORMAT_CATEGORIES
                     .iter()
-                    .flat_map(|g| g.3.iter())
+                    .map(|cat| cat.extensions.len())
+                    .sum();
+                let enabled_builtin: usize = SEARCH_CONTENT_FORMAT_CATEGORIES
+                    .iter()
+                    .flat_map(|cat| cat.extensions.iter())
                     .filter(|ext| {
                         !self
                             .settings
@@ -3189,7 +3193,8 @@ impl SearchAppView {
                             .any(|d| d.eq_ignore_ascii_case(ext))
                     })
                     .count();
-                let all_cats_expanded = self.prefs_expanded_format_cats.len() >= CONTENT_FORMAT_GROUPS.len();
+                let all_cats_expanded =
+                    self.prefs_expanded_format_cats.len() >= SEARCH_CONTENT_FORMAT_CATEGORIES.len();
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
@@ -3246,8 +3251,8 @@ impl SearchAppView {
                                                 if all_cats_expanded {
                                                     this.prefs_expanded_format_cats.clear();
                                                 } else {
-                                                    for &(gid, _, _, _) in CONTENT_FORMAT_GROUPS {
-                                                        this.prefs_expanded_format_cats.insert(gid);
+                                                    for cat in SEARCH_CONTENT_FORMAT_CATEGORIES {
+                                                        this.prefs_expanded_format_cats.insert(cat.id);
                                                     }
                                                 }
                                                 cx.notify();
@@ -3291,7 +3296,11 @@ impl SearchAppView {
                             ),
                     )
                     // 4 大分类折叠手风琴（带分类级开关 + 精确计数，彻底告别铺屏挤截断）
-                    .children(CONTENT_FORMAT_GROUPS.iter().map(|&(gid, glabel_key, gicon, exts)| {
+                    .children(SEARCH_CONTENT_FORMAT_CATEGORIES.iter().map(|cat| {
+                        let gid = cat.id;
+                        let glabel_key = cat.label_key;
+                        let gicon = cat.icon_id;
+                        let exts = cat.extensions;
                         let enabled_cnt = exts
                             .iter()
                             .filter(|ext| {
@@ -4133,15 +4142,39 @@ impl SearchAppView {
             .inset_0()
             .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.result_order_drag = None;
                 this.prefs_drawer_open = false;
                 this.query_input.update(cx, |st, cx| st.focus(window, cx));
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| {
+                this.result_order_drag = None;
                 this.prefs_drawer_open = false;
                 this.query_input.update(cx, |st, cx| st.focus(window, cx));
                 cx.notify();
             }))
+            // 双保险防丢事件：即便遮罩挂载前同一帧出现移动/松手，也能完整转发至 6 类排序拖拽状态机
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.result_order_drag.is_some() {
+                    this.handle_result_order_drag_move(ev, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    if this.result_order_drag.is_some() {
+                        this.finish_result_order_drag(cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    if this.result_order_drag.is_some() {
+                        this.finish_result_order_drag(cx);
+                    }
+                }),
+            )
             .child(
                 v_flex()
                     .id("search-prefs-popover-card")
@@ -4160,6 +4193,19 @@ impl SearchAppView {
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                        if this.result_order_drag.is_some() {
+                            this.handle_result_order_drag_move(ev, cx);
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                            if this.result_order_drag.is_some() {
+                                this.finish_result_order_drag(cx);
+                            }
+                        }),
+                    )
                     // 顶部标题栏
                     .child(
                         h_dir()
@@ -4220,6 +4266,7 @@ impl SearchAppView {
                                             .cursor_pointer()
                                             .hover(|s| s.bg(pal.wash_strong))
                                             .on_click(cx.listener(|this, _, window, cx| {
+                                                this.result_order_drag = None;
                                                 this.prefs_drawer_open = false;
                                                 this.query_input.update(cx, |st, cx| st.focus(window, cx));
                                                 cx.notify();
@@ -4419,15 +4466,34 @@ mod tests {
     fn content_format_groups_cover_full_153_extensions_without_duplicates() {
         let mut seen = std::collections::HashSet::new();
         let mut total = 0usize;
-        for &(_, _, _, exts) in CONTENT_FORMAT_GROUPS {
-            for &ext in exts {
+        for cat in SEARCH_CONTENT_FORMAT_CATEGORIES {
+            for &ext in cat.extensions {
                 assert!(seen.insert(ext), "duplicate content format extension: {ext}");
                 total += 1;
             }
         }
-        assert!(total >= 150, "expected >=150 built-in content formats, got {total}");
+        assert!(total >= 153, "expected >=153 built-in content formats, got {total}");
         for must_have in ["ch", "pld", "prc", "fnc", "trg", "ofd", "wgsl", "json5", "xmind", "dwg", "cdr", "wps", "et", "dps"] {
             assert!(seen.contains(must_have), "missing expected content format .{must_have}");
         }
+    }
+
+    #[test]
+    fn parse_browsed_folder_path_handles_bare_string_and_object_payloads() {
+        assert_eq!(
+            parse_browsed_folder_path(&json!("  D:\\Work\\Cache  ")).as_deref(),
+            Some("D:\\Work\\Cache")
+        );
+        assert_eq!(
+            parse_browsed_folder_path(&json!({ "path": "C:\\Temp" })).as_deref(),
+            Some("C:\\Temp")
+        );
+        assert_eq!(
+            parse_browsed_folder_path(&json!({ "folder": "E:\\Media" })).as_deref(),
+            Some("E:\\Media")
+        );
+        assert_eq!(parse_browsed_folder_path(&json!(null)), None);
+        assert_eq!(parse_browsed_folder_path(&json!("   ")), None);
+        assert_eq!(parse_browsed_folder_path(&json!({})), None);
     }
 }

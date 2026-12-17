@@ -32,6 +32,141 @@ struct CubicRibbonArrowMesh {
     bool valid = false;
 };
 
+struct HollowTaperedArrowMesh {
+    /// PixPin / Snipaste 同款空心渐变锥形尖尾箭头 6 顶点闭合轮廓：
+    ///   [0] tail      — 起点尾部尖点（宽度为 0）
+    ///   [1] leftNeck  — 左侧箭头颈部拐点
+    ///   [2] leftWing  — 左侧略微后掠的倒钩翼尖
+    ///   [3] tip       — 终点箭头尖端
+    ///   [4] rightWing — 右侧略微后掠的倒钩翼尖
+    ///   [5] rightNeck — 右侧箭头颈部拐点
+    std::array<FloatPoint2D, 6> vertices{};
+    float strokeWidth = 2.0f;
+    float headLength = 0.0f;
+    float wingHalfWidth = 0.0f;
+    float neckHalfWidth = 0.0f;
+    bool valid = false;
+};
+
+/// 构造「空心渐变锥形尖尾箭头 (HollowTapered)」精确 6 顶点闭合轮廓（SSOT，供 Direct2D 预览、离屏导出与单测共用）
+/// 视觉规格：
+///   - 起点尖尾 (宽度 0) 沿轴线线性渐宽至箭头颈部，再向两侧略微后掠展开锐利倒钩翼交汇于终点尖端；
+///   - 随 strokeWidth 比例自适应缩放颈宽与翼展，保证细/中/粗三档均挺拔优雅且内部清晰镂空不塌陷；
+///   - 严格防退化：超短拖动/零长度/非有限输入时安全返回 valid = false 且所有顶点均为有限坐标（0 NaN）。
+inline HollowTaperedArrowMesh buildHollowTaperedArrowGeometry(FloatPoint2D tail,
+                                                              FloatPoint2D tip,
+                                                              float strokeWidth) noexcept {
+    HollowTaperedArrowMesh mesh{};
+    const bool finiteInput =
+        std::isfinite(tail.x) && std::isfinite(tail.y) &&
+        std::isfinite(tip.x) && std::isfinite(tip.y);
+    if (!finiteInput) {
+        mesh.vertices.fill(FloatPoint2D{0.0f, 0.0f});
+        mesh.valid = false;
+        return mesh;
+    }
+
+    mesh.vertices.fill(tail);
+    const float sw = std::clamp(std::isfinite(strokeWidth) ? strokeWidth : 2.0f, 1.0f, 32.0f);
+    mesh.strokeWidth = sw;
+
+    const float dx = tip.x - tail.x;
+    const float dy = tip.y - tail.y;
+    const float dist = std::hypot(dx, dy);
+    if (!std::isfinite(dist) || dist < 1.5f) {
+        mesh.valid = false;
+        return mesh;
+    }
+
+    const float ux = dx / dist;
+    const float uy = dy / dist;
+    const float nx = -uy;
+    const float ny = ux;
+
+    // 随描边粗细比例缩放头部长度、翼展半宽与颈部半宽，确保细(2px)/中(4px)/粗(8px+)三档均内部镂空饱满不塌陷
+    const float rawHeadLen = (std::max)(24.0f, sw * 4.8f + 14.0f);
+    const float minHeadLen = (std::min)(dist * 0.48f, 10.0f);
+    const float maxHeadLen = dist * 0.56f;
+    const float headLen = (maxHeadLen > minHeadLen)
+        ? std::clamp(rawHeadLen, minHeadLen, maxHeadLen)
+        : (dist * 0.52f);
+
+    const float rawWingHalfW = (std::max)(headLen * 0.56f, sw * 2.5f + 6.0f);
+    const float wingHalfW = (std::min)(rawWingHalfW, (std::max)(headLen * 0.58f, dist * 0.42f));
+
+    // 颈部半宽留出充裕通透中空（叠加外描边与柔和投影依然清亮镂空），同时显著窄于翼展形成利落倒钩
+    const float minNeckHalfW = (std::min)(wingHalfW * 0.46f, sw * 0.85f + 2.0f);
+    const float maxNeckHalfW = wingHalfW * 0.52f;
+    const float rawNeckHalfW = (std::max)(wingHalfW * 0.44f, sw * 1.35f + 3.2f);
+    const float neckHalfW = (maxNeckHalfW > minNeckHalfW)
+        ? std::clamp(rawNeckHalfW, minNeckHalfW, maxNeckHalfW)
+        : (wingHalfW * 0.44f);
+
+    // 翼尖相对颈部略微后掠（wingBack = headLen, neckBack = 0.78 * headLen），还原 PixPin 经典锐利倒钩轮廓
+    const float wingBack = (std::min)(headLen, dist * 0.88f);
+    const float neckBack = wingBack * 0.78f;
+
+    const FloatPoint2D neckBase{ tip.x - ux * neckBack, tip.y - uy * neckBack };
+    const FloatPoint2D wingBase{ tip.x - ux * wingBack, tip.y - uy * wingBack };
+
+    mesh.vertices[0] = tail;
+    mesh.vertices[1] = { neckBase.x + nx * neckHalfW, neckBase.y + ny * neckHalfW };
+    mesh.vertices[2] = { wingBase.x + nx * wingHalfW, wingBase.y + ny * wingHalfW };
+    mesh.vertices[3] = tip;
+    mesh.vertices[4] = { wingBase.x - nx * wingHalfW, wingBase.y - ny * wingHalfW };
+    mesh.vertices[5] = { neckBase.x - nx * neckHalfW, neckBase.y - ny * neckHalfW };
+    mesh.headLength = headLen;
+    mesh.wingHalfWidth = wingHalfW;
+    mesh.neckHalfWidth = neckHalfW;
+    mesh.valid = true;
+    return mesh;
+}
+
+/// 评估点 pt 到 6 顶点闭合轮廓各边的最小距离，并判定 pt 是否位于闭合多边形包络内部
+inline float distanceToHollowTaperedOutline(FloatPoint2D pt,
+                                            const std::array<FloatPoint2D, 6>& verts,
+                                            bool& outInside) noexcept {
+    outInside = false;
+    float minDistSq = 1e30f;
+    bool inside = false;
+    for (size_t i = 0; i < verts.size(); ++i) {
+        const FloatPoint2D a = verts[i];
+        const FloatPoint2D b = verts[(i + 1) % verts.size()];
+
+        // 射线法奇偶判定内部包络
+        const bool straddlesY = ((a.y > pt.y) != (b.y > pt.y));
+        if (straddlesY) {
+            const float denom = b.y - a.y;
+            if (std::fabs(denom) > 1e-6f) {
+                const float xCross = a.x + (pt.y - a.y) * (b.x - a.x) / denom;
+                if (pt.x < xCross) {
+                    inside = !inside;
+                }
+            }
+        }
+
+        // 点到线段最短距离平方
+        const float vx = b.x - a.x;
+        const float vy = b.y - a.y;
+        const float lenSq = vx * vx + vy * vy;
+        float px = a.x;
+        float py = a.y;
+        if (lenSq > 1e-6f) {
+            const float t = std::clamp(((pt.x - a.x) * vx + (pt.y - a.y) * vy) / lenSq, 0.0f, 1.0f);
+            px = a.x + t * vx;
+            py = a.y + t * vy;
+        }
+        const float dx = pt.x - px;
+        const float dy = pt.y - py;
+        const float dSq = dx * dx + dy * dy;
+        if (dSq < minDistSq) {
+            minDistSq = dSq;
+        }
+    }
+    outInside = inside;
+    return std::sqrt(minDistSq);
+}
+
 /// 计算二次贝塞尔弧形渐隐箭头的默认 3 控制点 [P0, Ctrl, P2]（优雅黄金弓弧）
 inline std::array<FloatPoint2D, 3> buildDefaultSweepFadeControlPoints(FloatPoint2D p0, FloatPoint2D p2) noexcept {
     const float dx = p2.x - p0.x;

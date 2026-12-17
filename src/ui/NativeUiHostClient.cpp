@@ -5,6 +5,8 @@
 #include "ui/NativeUiHostClient.h"
 #include "ui/UiEnginePolicy.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
@@ -88,6 +90,24 @@ std::wstring quoteCommandArg(const std::wstring& s) {
     }
     out += L"\"";
     return out;
+}
+
+/// 宿主断连或会话清理时兜底解除热键暂停与原生录键态，防止设置窗异常关闭后全系统热键永久锁死。
+void restoreHotkeysAfterUiHostDisconnect(bool allowSyncPauseReset) noexcept {
+    try {
+        tools3000::core::KeyboardHook::instance().setNativeCaptureActive(false);
+        if (tools3000::core::HotkeyManager::instance().isPaused()) {
+            auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+            if (!allowSyncPauseReset && dispatcher.isInitialized()) {
+                (void)dispatcher.post([]() {
+                    tools3000::core::HotkeyManager::instance().setPaused(false);
+                });
+            } else {
+                tools3000::core::HotkeyManager::instance().setPaused(false);
+            }
+        }
+    } catch (...) {
+    }
 }
 
 }  // namespace
@@ -307,6 +327,8 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     // 异步超时守护线程：采用内核事件 WaitForMultipleObjects 零轮询守卫，
     // 管道一连上 SetEvent 0ms 立即唤醒结束，彻底消除原 40ms 轮询阻塞冷启延时；
     // 若子进程异常早退或连接超时，用 CancelSynchronousIo 立即解阻 ConnectNamedPipe。
+    const auto startDeadline = std::chrono::steady_clock::now() +
+                               std::chrono::milliseconds((std::max<uint32_t>)(timeoutMs, 100u));
     std::atomic<bool> connectDone{false};
     HANDLE connectDoneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE mainThreadDup = nullptr;
@@ -371,13 +393,17 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     m_writerThread = std::thread(&NativeUiHostClient::writerThreadLoop, this, m_c2hPipe, sid);
     m_readerThread = std::thread(&NativeUiHostClient::readerThreadLoop, this, m_h2cPipe, sid);
 
-    // 等待子进程发送 hello 帧确认 Tools3000_NativeUi.dll 已加载且事件循环已就绪
+    // 等待子进程发送 hello 帧确认原生宿主事件循环已就绪（与管道握手共享同一总截止时间，杜绝翻倍阻塞主线程）
     bool ready = false;
     {
         std::unique_lock<std::mutex> hl(m_handshakeMutex);
+        const auto nowSteady = std::chrono::steady_clock::now();
+        const auto remainingMs = (startDeadline > nowSteady)
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(startDeadline - nowSteady)
+            : std::chrono::milliseconds(150);
         ready = m_handshakeCv.wait_for(
             hl,
-            std::chrono::milliseconds(timeoutMs),
+            (std::max)(remainingMs, std::chrono::milliseconds(150)),
             [this]() { return m_helloReceived; });
     }
 
@@ -422,6 +448,7 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
 
 void NativeUiHostClient::stopSessionInternal(bool sendShutdownFrame) {
     m_connected.store(false, std::memory_order_release);
+    restoreHotkeysAfterUiHostDisconnect(/*allowSyncPauseReset=*/false);
 
     if (sendShutdownFrame && m_c2hPipe != INVALID_HANDLE_VALUE) {
         json env = {
@@ -790,15 +817,23 @@ void NativeUiHostClient::onSessionDisconnected(uint64_t sessionId) {
         return;
     }
     const bool wasConnected = m_connected.exchange(false, std::memory_order_acq_rel);
+    // 无论宿主正常空闲退场、意外崩溃还是关停，立即复位原生录键通道与暂停热键，杜绝热键永久锁死
+    restoreHotkeysAfterUiHostDisconnect(/*allowSyncPauseReset=*/false);
     if (!wasConnected || m_shuttingDown.load(std::memory_order_acquire)) {
         return;
     }
     const bool gracefulIdle = m_gracefulIdleExit.exchange(false, std::memory_order_acq_rel);
     bool exitedZero = false;
-    if (m_childProcess) {
-        DWORD exitCode = STILL_ACTIVE;
-        if (GetExitCodeProcess(m_childProcess, &exitCode) && exitCode == 0) {
-            exitedZero = true;
+    // 通过原子 PID 独立查询退出码，绝不无锁解引用 m_childProcess（杜绝与 stopSessionInternal CloseHandle 竞态）
+    const DWORD hostPid = m_hostPid.load(std::memory_order_acquire);
+    if (hostPid != 0) {
+        HANDLE hQuery = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, hostPid);
+        if (hQuery) {
+            DWORD exitCode = STILL_ACTIVE;
+            if (GetExitCodeProcess(hQuery, &exitCode) && exitCode == 0) {
+                exitedZero = true;
+            }
+            CloseHandle(hQuery);
         }
     }
     if (gracefulIdle || exitedZero) {

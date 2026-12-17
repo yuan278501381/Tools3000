@@ -26,6 +26,11 @@ pub extern "C" fn t3k_clip_touch_item(_handle: *mut c_void, id: u64, now_ms: u64
     }
 }
 
+pub use ffi::{
+    t3k_clipboard_export_filtered_json, t3k_clipboard_free_string,
+    t3k_clipboard_import_filtered_json,
+};
+
 /// 动态配置剪贴板存储层去重开关（默认启用；支持在 `t3k_clip_init` 前后任意时机调用）。
 #[no_mangle]
 pub extern "C" fn t3k_clip_set_dedup_enabled(enabled: i32) {

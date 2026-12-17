@@ -1,0 +1,1551 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// search/render.rs — SearchAppView 主面板与工具栏 Render 实现
+// ─────────────────────────────────────────────────────────────────────────────
+
+use super::*;
+
+impl Render for SearchAppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let cur_locale = i18n::locale_code();
+        if cur_locale != self.last_locale_code {
+            self.last_locale_code = cur_locale;
+            self.sync_all_input_placeholders(window, cx);
+        }
+        let rtl = is_rtl();
+        let live_input = self.query_input.read(cx).value().to_string();
+        if live_input != self.query {
+            self.query = live_input;
+            self.selected_idx = None;
+            self.trigger_search(cx);
+            self.schedule_auto_record_history(cx);
+        }
+        let _ = self.drain_async_updates(cx);
+
+        // 消费 `search.browseFolder` 异步选中的目录路径并精准回填至固定搜索弹窗输入框
+        if let Some(picked) = self
+            .action_notice
+            .as_deref()
+            .and_then(|s| s.strip_prefix("__PIN_FOLDER_PICKED__:"))
+            .map(String::from)
+        {
+            self.pin_folder_input
+                .update(cx, |st, cx| st.set_value(picked.clone(), window, cx));
+            self.action_notice = Some(i18n::tr_zh_fmt_str(
+                "已选定目录：{{path}}",
+                &[("path", picked.as_str())],
+            ));
+        }
+
+        // 消费搜索框文件夹选择器异步返回的目录作用域并立即聚焦输入框
+        if let Some(picked_dir) = self.pending_scope_from_picker.take() {
+            let dir_lbl = folder_scope_display_label(&picked_dir);
+            if self.active_web_engine_id.is_some() {
+                self.active_web_engine_id = None;
+            }
+            self.apply_folder_scope(Some(picked_dir), window, cx);
+            self.query_input.update(cx, |st, cx| {
+                st.focus(window, cx);
+            });
+            self.action_notice = Some(i18n::tr_zh_fmt_str(
+                "已限定在「{{dir}}」内搜索",
+                &[("dir", dir_lbl.as_str())],
+            ));
+        }
+
+        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
+        // 全局统一响应 5 档表面材质（云母轻透 / 深层云母 / 磨砂亚克力 / 纯净瓷纸 / 护眼暖纸）且零重复叠涂
+        let canvas_bg = pal.paper_bg;
+        let ipc_online = is_ipc_connected();
+        let ordered_cats = self.ordered_categories();
+        let selected_hit = self.selected_idx.and_then(|i| self.hit_cloned(i));
+        let results_len = self.total_row_count();
+        let is_empty_home = self.query.trim().is_empty()
+            && self.folder_scope.is_none()
+            && results_len == 0
+            && !self.searching
+            && !self.service_initializing
+            && self.calc_result.is_none();
+        let show_inspector = !is_empty_home && self.inspector_open && results_len > 0;
+        let current_pinned = self.is_current_search_pinned();
+        let vp_w: f32 = window.viewport_size().width.into();
+        let vp_h: f32 = window.viewport_size().height.into();
+        let active_syntax_comp = self.active_syntax_completion();
+        let drawer_deduction = if active_syntax_comp.is_some() {
+            36.0
+        } else {
+            0.0
+        };
+        self.estimated_table_h = (vp_h - 158.0 - drawer_deduction).max(160.0);
+        let inspector_deduction = if show_inspector { 312.0 + 1.0 } else { 0.0 };
+        // 主表格直出全宽（贴窗逻辑末端留出 14px 专属 4 态自适应滚动条槽，绝不重叠最后列文字！）
+        let available_table_w = (vp_w - SCROLLBAR_GUTTER_W - inspector_deduction).max(320.0);
+        let table_layout = compute_resolved_column_widths(&self.columns_config, available_table_w);
+        if !table_layout.overflows_x && self.hscroll_px.abs() > 0.5 {
+            self.hscroll_px = 0.0;
+        } else if table_layout.overflows_x {
+            let max_hx = (table_layout.table_total_width - available_table_w).max(0.0);
+            self.hscroll_px = self.hscroll_px.clamp(0.0, max_hx);
+        }
+        self.last_resolved_widths.clear();
+        for (col, w) in &table_layout.columns {
+            self.last_resolved_widths.insert(col.clone(), *w);
+        }
+        let status_dot_color = if self.service_initializing || self.searching {
+            pal.accent
+        } else if ipc_online {
+            pal.success
+        } else {
+            pal.warning
+        };
+
+        let title_icon_btn = |id: &'static str, active: bool| {
+            titlebar_clickable(
+                div()
+                    .id(id)
+                    .size(px(BTN_H_COMPACT))
+                    .flex_shrink_0()
+                    .rounded(px(R_CONTROL))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .bg(if active {
+                        pal.control_active
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .border_1()
+                    .border_color(if active {
+                        pal.border_strong
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .hover(|s| s.bg(pal.wash_strong)),
+            )
+        };
+
+        let selected_footer_str = match (self.selected_idx, selected_hit.as_ref()) {
+            (Some(sidx), Some(h)) => {
+                let sz = if !h.is_dir && h.size_bytes > 0 {
+                    format!(
+                        " ({})",
+                        ltr_isolate(&format_size(h.size_bytes, h.is_dir, &h.result_type))
+                    )
+                } else {
+                    String::new()
+                };
+                let idx_s = format_thousands_u64((sidx + 1) as u64);
+                let total_s = format_thousands_u64(results_len as u64);
+                i18n::tr_zh_fmt_str(
+                    " · 选中 {{idx}}/{{total}}{{size}}",
+                    &[
+                        ("idx", idx_s.as_str()),
+                        ("total", total_s.as_str()),
+                        ("size", sz.as_str()),
+                    ],
+                )
+            }
+            _ => String::new(),
+        };
+        let row_pos_str = if results_len > 1000 && self.vscroll_row_pos >= 1.0 {
+            let top_row = (self.vscroll_row_pos.floor() as usize + 1).min(results_len);
+            format!(" · {}", ltr_isolate(&format!("#{}", format_thousands_u64(top_row as u64))))
+        } else {
+            String::new()
+        };
+
+        let total_idx_display = self.total_indexed.max(self.db_stats.total_records);
+        let is_empty_all_browse = self.query.trim().is_empty()
+            && self.folder_scope.is_none()
+            && self.category == "all"
+            && self.viewport.active;
+        let results_s = format_thousands_u64(results_len as u64);
+        let ms_s = self.elapsed_ms.to_string();
+        let status_summary_text = if let Some(ref note) = self.action_notice {
+            note.clone()
+        } else if self.service_initializing {
+            i18n::tr_zh_str("索引服务唤醒中 · 就绪后自动呈现全盘文件")
+        } else if let Some((scanned, total)) = self.scan_progress {
+            let scanned_s = format_thousands_u64(scanned);
+            let total_s = format_thousands_u64(total);
+            i18n::tr_zh_fmt_str(
+                "全文穿透扫描中 · 已匹配 {{count}} 项 · 进度 {{scanned}}/{{total}} · {{ms}} ms",
+                &[
+                    ("count", results_s.as_str()),
+                    ("scanned", scanned_s.as_str()),
+                    ("total", total_s.as_str()),
+                    ("ms", ms_s.as_str()),
+                ],
+            )
+        } else if self.db_stats.indexing || self.db_stats.rebuild_in_progress {
+            let phase_txt = localize_index_phase(&self.db_stats.phase);
+            let drv = if self.db_stats.current_drive.is_empty() {
+                String::new()
+            } else {
+                i18n::tr_zh_fmt_str(
+                    " {{drive}}盘",
+                    &[("drive", self.db_stats.current_drive.as_str())],
+                )
+            };
+            i18n::tr_zh_fmt_str(
+                "{{phase}}{{drive}} · {{count}} 项 · {{ms}} ms{{sel}}",
+                &[
+                    ("phase", phase_txt.as_str()),
+                    ("drive", drv.as_str()),
+                    ("count", results_s.as_str()),
+                    ("ms", ms_s.as_str()),
+                    ("sel", selected_footer_str.as_str()),
+                ],
+            )
+        } else if is_empty_all_browse {
+            i18n::tr_zh_fmt_str(
+                "共 {{count}} 项 · {{ms}} ms{{pos}}{{sel}}",
+                &[
+                    ("count", results_s.as_str()),
+                    ("ms", ms_s.as_str()),
+                    ("pos", row_pos_str.as_str()),
+                    ("sel", selected_footer_str.as_str()),
+                ],
+            )
+        } else if ipc_online && total_idx_display > 0 {
+            let total_s = format_thousands_u64(total_idx_display);
+            i18n::tr_zh_fmt_str(
+                "命中 {{count}} / {{total}} 项 · {{ms}} ms{{pos}}{{sel}}",
+                &[
+                    ("count", results_s.as_str()),
+                    ("total", total_s.as_str()),
+                    ("ms", ms_s.as_str()),
+                    ("pos", row_pos_str.as_str()),
+                    ("sel", selected_footer_str.as_str()),
+                ],
+            )
+        } else if ipc_online {
+            i18n::tr_zh_fmt_str(
+                "索引在线 · 命中 {{count}} 项 · {{ms}} ms{{pos}}{{sel}}",
+                &[
+                    ("count", results_s.as_str()),
+                    ("ms", ms_s.as_str()),
+                    ("pos", row_pos_str.as_str()),
+                    ("sel", selected_footer_str.as_str()),
+                ],
+            )
+        } else {
+            i18n::tr_zh_fmt_str(
+                "离线预览 · 命中 {{count}} 项 · {{ms}} ms{{sel}}",
+                &[
+                    ("count", results_s.as_str()),
+                    ("ms", ms_s.as_str()),
+                    ("sel", selected_footer_str.as_str()),
+                ],
+            )
+        };
+        let preview_hk_footer = if self.settings.preview_shortcut.trim().is_empty() {
+            "Space".to_string()
+        } else {
+            self.settings.preview_shortcut.clone()
+        };
+        let mode_badge_label = match self.search_mode {
+            "content" => Some(i18n::tr_zh("仅全文")),
+            "both" => Some(i18n::tr_zh("同步扫正文")),
+            _ => None,
+        };
+
+        v_flex()
+            .id("search-root")
+            .relative()
+            .size_full()
+            .bg(pal.window_bg)
+            .text_color(pal.text_primary)
+            .when(self.column_resize_drag.is_some(), |el| {
+                el.cursor_col_resize()
+            })
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                this.handle_column_resize_move(ev, cx);
+                this.handle_column_reorder_move(ev, cx);
+                this.handle_category_drag_move(ev, cx);
+                this.handle_result_order_drag_move(ev, cx);
+                this.handle_vscroll_drag_move(ev, cx);
+                this.handle_hscroll_drag_move(ev, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, window, cx| {
+                    this.finish_column_resize(cx);
+                    this.finish_column_reorder(cx);
+                    this.finish_category_drag(window, cx);
+                    this.finish_result_order_drag(cx);
+                    this.finish_vscroll_drag(cx);
+                    this.finish_hscroll_drag(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, window, cx| {
+                    this.finish_column_resize(cx);
+                    this.finish_column_reorder(cx);
+                    this.finish_category_drag(window, cx);
+                    this.finish_result_order_drag(cx);
+                    this.finish_vscroll_drag(cx);
+                    this.finish_hscroll_drag(cx);
+                }),
+            )
+            .on_key_down(cx.listener(Self::handle_key_down))
+            // 1. 极简 36px 可拖动顶栏（移除冗余的「文件名|智能混合|全文内容」分段器，保持绝佳呼吸留白）
+            .child(
+                TitleBar::new().child(
+                    h_dir()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .when(!rtl, |d| d.pr(px(8.0)))
+                        .when(rtl, |d| d.pl(px(8.0)))
+                        .child(
+                            h_dir()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(tools3000_brand_logo(17.0))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(crate::typography::TYPE_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_primary)
+                                        .child(i18n::t_or(
+                                            "search.title",
+                                            SEARCH_WINDOW_TITLE,
+                                            "Tools3000 Search",
+                                        )),
+                                )
+                                .child(div().size(px(6.0)).flex_shrink_0().rounded(px(99.0)).bg(status_dot_color))
+                                .when_some(mode_badge_label, |row, ml| {
+                                    row.child(
+                                        titlebar_clickable(
+                                            h_dir()
+                                                .id("titlebar-reset-fast-mode")
+                                                .flex_shrink_0()
+                                                .px(px(6.5))
+                                                .py(px(1.0))
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .rounded(px(R_CHIP))
+                                                .bg(pal.accent_soft)
+                                                .border_1()
+                                                .border_color(pal.accent_border)
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(pal.wash_strong))
+                                                .tooltip(|w, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        i18n::tr_zh(
+                                                            "点击切回极速文件名模式（<5ms，按需搜正文）",
+                                                        ),
+                                                    )
+                                                    .build(w, cx)
+                                                })
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.set_search_mode("name", window, cx);
+                                                    this.action_notice = Some(i18n::tr_zh_str(
+                                                        "已切回极速文件名模式（仅显式指定时扫描正文）",
+                                                    ));
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.accent_text)
+                                                        .child(ml),
+                                                )
+                                                .child(
+                                                    lucide_svg("x", 10.5)
+                                                        .text_color(pal.accent_text),
+                                                ),
+                                        ),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_dir()
+                                .flex_shrink_0()
+                                .gap(px(4.5))
+                                .items_center()
+                                // 固定常用搜索浮卡（支持一键固定、新建/编辑、浏览目录、排序与删除）
+                                .child(
+                                    title_icon_btn(
+                                        "search-pin-query",
+                                        self.pinned_popover_open || current_pinned,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pinned_popover_open = !this.pinned_popover_open;
+                                        if this.pinned_popover_open {
+                                            this.history_dropdown_open = false;
+                                            this.prefs_drawer_open = false;
+                                            this.syntax_help_open = false;
+                                            this.column_menu = None;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(lucide_svg("star", 13.5).text_color(
+                                        if current_pinned || self.pinned_popover_open {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_secondary
+                                        },
+                                    )),
+                                )
+                                // 搜索历史下拉 (Alt+Down / Ctrl+H)
+                                .child(
+                                    title_icon_btn(
+                                        "search-history-toggle",
+                                        self.history_dropdown_open,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.history_dropdown_open = !this.history_dropdown_open;
+                                        this.history_active_idx = 0;
+                                        if this.history_dropdown_open {
+                                            this.prefs_drawer_open = false;
+                                            this.syntax_help_open = false;
+                                            this.pinned_popover_open = false;
+                                            this.column_menu = None;
+                                            this.fetch_search_history(cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(lucide_svg("history", 13.5).text_color(
+                                        if self.history_dropdown_open {
+                                            pal.text_primary
+                                        } else {
+                                            pal.text_secondary
+                                        },
+                                    )),
+                                )
+                                // 5-Tab 浮动搜索设置弹窗（零挤压主表：视图 / 网页 / 索引与排除 / 书签来源 / 全文格式）
+                                .child(
+                                    title_icon_btn("search-prefs-toggle", self.prefs_drawer_open)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.prefs_drawer_open = !this.prefs_drawer_open;
+                                            if this.prefs_drawer_open {
+                                                this.syntax_help_open = false;
+                                                this.history_dropdown_open = false;
+                                                this.pinned_popover_open = false;
+                                                this.column_menu = None;
+                                                this.fetch_remote_settings(false, cx);
+                                                this.fetch_system_drives(cx);
+                                                this.fetch_db_stats(cx);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(lucide_svg("sliders-horizontal", 13.5).text_color(
+                                            if self.prefs_drawer_open {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_secondary
+                                            },
+                                        )),
+                                )
+                                // 语法速查抽屉
+                                .child(
+                                    titlebar_clickable(
+                                        div()
+                                            .id("search-syntax-toggle")
+                                            .flex_shrink_0()
+                                            .h(px(BTN_H_COMPACT))
+                                            .px(px(9.0))
+                                            .rounded(px(R_CONTROL))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .bg(if self.syntax_help_open {
+                                                pal.control_active
+                                            } else {
+                                                gpui_kit::transparent_black()
+                                            })
+                                            .border_1()
+                                            .border_color(if self.syntax_help_open {
+                                                pal.border_strong
+                                            } else {
+                                                pal.border_hairline
+                                            })
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if self.syntax_help_open {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_secondary
+                                            }),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.syntax_help_open = !this.syntax_help_open;
+                                        if this.syntax_help_open {
+                                            this.prefs_drawer_open = false;
+                                            this.history_dropdown_open = false;
+                                            this.pinned_popover_open = false;
+                                            this.column_menu = None;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("?"),
+                                )
+                                // 检视栏折叠/展开钮（非空态时显示）
+                                .when(!is_empty_home, |row| {
+                                    row.child(
+                                        title_icon_btn(
+                                            "search-inspector-toggle",
+                                            self.inspector_open,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.inspector_open = !this.inspector_open;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            lucide_svg(
+                                                if self.inspector_open {
+                                                    "panel-left-close"
+                                                } else {
+                                                    "panel-left-open"
+                                                },
+                                                13.5,
+                                            )
+                                            .text_color(pal.text_secondary),
+                                        ),
+                                    )
+                                })
+                                // 置顶按钮 (Ctrl+P)
+                                .child(
+                                    title_icon_btn("search-pin-toggle", self.pinned)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_pinned(cx);
+                                        }))
+                                        .child(lucide_svg("pin", 13.5).text_color(if self.pinned {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_secondary
+                                        })),
+                                )
+                                // 深浅主题切换
+                                .child(
+                                    title_icon_btn("search-toggle-theme", false)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_appearance(
+                                                !this.dark,
+                                                this.accent.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            lucide_svg(
+                                                if self.dark { "sun" } else { "moon" },
+                                                13.5,
+                                            )
+                                            .text_color(pal.text_secondary),
+                                        ),
+                                ),
+                        ),
+                ),
+            )
+            // 2. 全宽无缝 Spotlight 雪白主搜索栏（彻底告别灰框套白框，1:1 对齐旧版图 2 通透呼吸感）
+            .child(
+                h_dir()
+                    .w_full()
+                    .h(px(48.0))
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(9.0))
+                    .px(px(18.0))
+                    .bg(canvas_bg)
+                    .border_b_1()
+                    .border_color(pal.border_hairline)
+                    .child(lucide_svg("search", 17.5).flex_shrink_0().text_color(pal.text_muted))
+                    // 显式浏览器搜索引擎胶囊徽标（输入 `bi ` / `g ` / `bd ` / `gh ` 瞬时激活）
+                    .when_some(self.active_web_engine(), |row, eng| {
+                        let dot_col = crate::theme_bridge::calibrated_rgb(engine_brand_hex(&eng.id));
+                        row.child(
+                            h_dir()
+                                .h(px(26.0))
+                                .px(px(7.0))
+                                .rounded(px(R_CONTROL))
+                                .bg(pal.accent_soft)
+                                .border_1()
+                                .border_color(pal.accent_border)
+                                .gap(px(5.5))
+                                .items_center()
+                                .flex_shrink_0()
+                                .child(div().size(px(6.5)).rounded(px(99.0)).bg(dot_col))
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.accent_text)
+                                        .child(eng.name),
+                                )
+                                .child(
+                                    div()
+                                        .id("chip-clear-web-eng")
+                                        .size(px(18.0))
+                                        .rounded(px(R_CHIP))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(pal.wash_strong))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.clear_active_web_engine(window, cx);
+                                        }))
+                                        .child(lucide_svg("x", 11.0).text_color(pal.accent_text)),
+                                ),
+                        )
+                    })
+                    // 文件夹作用域芯片 (folderScope)
+                    .when_some(self.folder_scope.clone(), |row, scope| {
+                        let label = folder_scope_display_label(&scope);
+                        let full_scope_tip = scope.clone();
+                        row.child(
+                            h_dir()
+                                .id("chip-folder-scope")
+                                .h(px(26.0))
+                                .px(px(7.0))
+                                .rounded(px(R_CONTROL))
+                                .bg(pal.accent_soft)
+                                .border_1()
+                                .border_color(pal.accent_border)
+                                .gap(px(5.0))
+                                .items_center()
+                                .flex_shrink_0()
+                                .tooltip(move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(ltr_isolate(
+                                        &full_scope_tip,
+                                    ))
+                                    .build(w, cx)
+                                })
+                                .child(lucide_svg("folder", 12.5).text_color(pal.accent_text))
+                                .child(
+                                    div()
+                                        .max_w(px(160.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.accent_text)
+                                        .truncate()
+                                        .child(ltr_isolate(&label)),
+                                )
+                                .child(
+                                    div()
+                                        .id("chip-clear-folder")
+                                        .size(px(18.0))
+                                        .rounded(px(R_CHIP))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(pal.wash_strong))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.apply_folder_scope(None, window, cx);
+                                        }))
+                                        .child(lucide_svg("x", 11.0).text_color(pal.accent_text)),
+                                ),
+                        )
+                    })
+                    // 分类作用域芯片（选中非 all 时呈现，支持「全文 · 文档/代码」子范围）
+                    .when(self.category != "all", |row| {
+                        let spec = SEARCH_CATEGORIES
+                            .iter()
+                            .find(|c| c.id == self.category)
+                            .copied()
+                            .unwrap_or(SEARCH_CATEGORIES[0]);
+                        let chip_label = match (self.category, self.content_sub_scope) {
+                            ("content", Some("doc")) => i18n::tr_zh("文档内容"),
+                            ("content", Some("code")) => i18n::tr_zh("代码内容"),
+                            ("content", _) => i18n::t("search.catContent"),
+                            _ => localized_category_label(spec.id, spec.label),
+                        };
+                        let is_content_chip = self.category == "content";
+                        row.child(
+                            h_dir()
+                                .h(px(26.0))
+                                .px(px(7.0))
+                                .rounded(px(R_CONTROL))
+                                .bg(if is_content_chip {
+                                    pal.accent_soft
+                                } else {
+                                    pal.control_track
+                                })
+                                .border_1()
+                                .border_color(if is_content_chip {
+                                    pal.accent_border
+                                } else {
+                                    pal.border_subtle
+                                })
+                                .gap(px(5.0))
+                                .items_center()
+                                .flex_shrink_0()
+                                .child(lucide_svg(spec.icon, 12.5).text_color(if is_content_chip {
+                                    pal.accent_text
+                                } else {
+                                    pal.text_secondary
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if is_content_chip {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_primary
+                                        })
+                                        .child(chip_label),
+                                )
+                                .child(
+                                    div()
+                                        .id("chip-clear-cat")
+                                        .size(px(18.0))
+                                        .rounded(px(R_CHIP))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(pal.wash_strong))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_category("all", window, cx);
+                                        }))
+                                        .child(lucide_svg("x", 11.0).text_color(
+                                            if is_content_chip {
+                                                pal.accent_text
+                                            } else {
+                                                pal.text_muted
+                                            },
+                                        )),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(crate::typography::TYPE_TITLE))
+                            .text_start_dir()
+                            .child(
+                                Input::new(&self.query_input)
+                                    .appearance(false)
+                                    .large(),
+                            ),
+                    )
+                    .when(!self.query.is_empty(), |row| {
+                        row.child(
+                            clear_search_capsule(
+                                "search-clear-query",
+                                if vp_w >= 540.0 { Some("清空") } else { None },
+                                pal,
+                            )
+                            .flex_shrink_0()
+                            .tooltip(|w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(i18n::tr_zh(
+                                    "清空搜索关键词 (Esc)",
+                                ))
+                                .build(w, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.query.clear();
+                                this.query_input.update(cx, |st, cx| {
+                                    st.set_value(String::new(), window, cx);
+                                    st.focus(window, cx);
+                                });
+                                this.trigger_search(cx);
+                            })),
+                        )
+                    })
+                    // 轻巧「限定文件夹」选择器按钮 (Ctrl+Shift+F)
+                    .child({
+                        let has_scope = self.folder_scope.is_some();
+                        let scope_tip = self.folder_scope.clone();
+                        div()
+                            .id("search-pick-folder-scope")
+                            .flex_shrink_0()
+                            .size(px(26.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(if has_scope {
+                                pal.accent_soft
+                            } else {
+                                pal.surface_elevated
+                            })
+                            .border_1()
+                            .border_color(if has_scope {
+                                pal.accent_border
+                            } else {
+                                pal.border_subtle
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(pal.wash_strong))
+                            .tooltip(move |w, cx| {
+                                let tip = if let Some(ref dir) = scope_tip {
+                                    i18n::tr_zh_fmt(
+                                        "当前限定目录：{{path}} · 点击更换文件夹 (Ctrl+Shift+F)",
+                                        &[("path", dir.as_str())],
+                                    )
+                                } else {
+                                    i18n::tr_zh("限定在指定文件夹内搜索 (Ctrl+Shift+F)")
+                                };
+                                gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.browse_folder_for_scope(cx);
+                            }))
+                            .child(
+                                lucide_svg(
+                                    if has_scope { "folder-open" } else { "folder" },
+                                    13.0,
+                                )
+                                .text_color(if has_scope {
+                                    pal.accent_text
+                                } else {
+                                    pal.text_secondary
+                                }),
+                            )
+                    })
+                    // 浏览器网页直搜双段胶囊（一键用默认引擎搜 + 箭头速切任意引擎）
+                    .when(self.settings.web_search.enabled, |row| {
+                        let def_eng = self
+                            .active_web_engine()
+                            .or_else(|| self.default_web_engine());
+                        let def_label = def_eng
+                            .as_ref()
+                            .map(|e| e.name.clone())
+                            .unwrap_or_else(|| "Bing".into());
+                        let has_q = !self.query.trim().is_empty();
+                        let q_click = self.query.clone();
+                        let eid_click = def_eng.as_ref().map(|e| e.id.clone());
+                        row.child(
+                            h_dir()
+                                .flex_shrink_0()
+                                .h(px(26.0))
+                                .rounded(px(R_CONTROL))
+                                .bg(if self.web_quick_picker_open || self.active_web_engine_id.is_some() {
+                                    pal.accent_soft
+                                } else {
+                                    pal.surface_elevated
+                                })
+                                .border_1()
+                                .border_color(if self.web_quick_picker_open || self.active_web_engine_id.is_some() {
+                                    pal.accent_border
+                                } else {
+                                    pal.border_subtle
+                                })
+                                .overflow_hidden()
+                                .items_center()
+                                .child(
+                                    h_dir()
+                                        .id("search-web-direct-btn")
+                                        .h_full()
+                                        .px(px(7.5))
+                                        .gap(px(4.5))
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(pal.wash_strong))
+                                        .tooltip({
+                                            let lbl = def_label.clone();
+                                            move |w, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    i18n::tr_zh_fmt(
+                                                        "使用 {{engine}} 在浏览器搜索 (Shift+Enter)",
+                                                        &[("engine", lbl.as_str())],
+                                                    ),
+                                                )
+                                                .build(w, cx)
+                                            }
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if has_q {
+                                                this.open_web_search_with_engine(
+                                                    eid_click.as_deref(),
+                                                    &q_click,
+                                                    window,
+                                                    cx,
+                                                );
+                                            } else {
+                                                this.web_quick_picker_open = !this.web_quick_picker_open;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(lucide_svg("globe", 12.5).text_color(pal.accent_text))
+                                        .when(vp_w >= 580.0, |b| {
+                                            b.child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_primary)
+                                                    .child(if has_q {
+                                                        i18n::tr_zh_fmt(
+                                                            "{{engine}} 搜",
+                                                            &[("engine", def_label.as_str())],
+                                                        )
+                                                    } else {
+                                                        SharedString::from(def_label.clone())
+                                                    }),
+                                            )
+                                        }),
+                                )
+                                .child(div().w(px(1.0)).h(px(14.0)).bg(pal.border_hairline))
+                                .child(
+                                    div()
+                                        .id("search-web-picker-trigger")
+                                        .h_full()
+                                        .px(px(5.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(pal.wash_strong))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.web_quick_picker_open = !this.web_quick_picker_open;
+                                            if this.web_quick_picker_open {
+                                                this.prefs_drawer_open = false;
+                                                this.history_dropdown_open = false;
+                                                this.pinned_popover_open = false;
+                                                this.syntax_help_open = false;
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            lucide_svg("chevron-down", 11.5)
+                                                .text_color(pal.text_muted),
+                                        ),
+                                ),
+                        )
+                    })
+                    .when(self.searching && !self.service_initializing, |row| {
+                        row.child(Spinner::new().color(pal.accent))
+                    })
+                    .when(query_requests_path_match(&self.query), |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(7.0))
+                                .py(px(2.5))
+                                .rounded(px(R_CHIP))
+                                .bg(pal.control_track)
+                                .border_1()
+                                .border_color(pal.border_hairline)
+                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_primary)
+                                .child(i18n::tr_zh("路径模式")),
+                        )
+                    }),
+            )
+            // 2b. 智能语法补全悬浮提示条（输入 `:` / `dm:` / `dc:` / `size:` / `ext:` / `depth:` / `len:` 实时出现，Tab 填入）
+            .when_some(active_syntax_comp, |col, comp| {
+                col.child(self.render_syntax_autocomplete_bar(&comp, pal, cx))
+            })
+            // 3. 12 分类单行拖拽栏 + 右侧排序复位胶囊 / 绿点命中数 / 导出 CSV (N)
+            .child(self.render_category_bar_v2(
+                &ordered_cats,
+                results_len,
+                total_idx_display,
+                vp_w,
+                pal,
+                cx,
+            ))
+            // 4. 实时计算器 / 暖机与错误提示条（语法速查与历史搜索均已升级为顶层独立浮窗，绝不挤占或被结果区遮挡）
+            .when_some(self.calc_result.clone(), |col, calc| {
+                col.child(div().px(px(14.0)).py(px(6.0)).child(self.render_calculator_banner(&calc, pal, cx)))
+            })
+            .when(self.service_initializing, |col| {
+                col.child(
+                    h_dir()
+                        .mx(px(14.0))
+                        .my(px(5.0))
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(R_CARD))
+                        .bg(pal.surface_bg)
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(px(10.0))
+                        .child(
+                            h_dir()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(Spinner::new().color(pal.accent))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_primary)
+                                        .text_start_dir()
+                                        .child(i18n::tr_zh(
+                                            "全盘索引服务正在极速加载，就绪后自动刷新结果…",
+                                        )),
+                                ),
+                        )
+                        .child(pulsing_status_pill(
+                            "search-warmup-pill",
+                            pal.accent,
+                            i18n::tr_zh_str("自动重连中"),
+                            pal,
+                        )),
+                )
+            })
+            .when_some(
+                if self.service_initializing {
+                    None
+                } else {
+                    self.error_banner.clone()
+                },
+                |col, err| {
+                    col.child(
+                        h_dir()
+                            .mx(px(14.0))
+                            .my(px(5.0))
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(R_CARD))
+                            .bg(pal.surface_bg)
+                            .border_1()
+                            .border_color(hex_alpha(0xD97706, if pal.dark { 0x55 } else { 0x3E }))
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(lucide_svg("circle-alert", 14.5).text_color(pal.warning))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_primary)
+                                    .text_start_dir()
+                                    .child(err),
+                            ),
+                    )
+                },
+            )
+            // 5. 全宽无缝纯白主舞台（0 外套框！逻辑末端 14px 4 态自适应滚动条物理贴齐窗口边缘！）
+            .child(
+                h_dir()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .bg(canvas_bg)
+                    .overflow_hidden()
+                    .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(
+                        if let Some(active_eng) = self.active_web_engine() {
+                            self.render_web_search_stage(&active_eng, pal, cx)
+                                .into_any_element()
+                        } else if is_empty_home {
+                            self.render_empty_home_stage(pal, cx).into_any_element()
+                        } else if results_len == 0 {
+                            let empty_title = if self.service_initializing {
+                                i18n::tr_zh("全盘索引服务正在极速加载，就绪后自动刷新结果…")
+                            } else if self.searching {
+                                i18n::tr_zh("正在极速检索…")
+                            } else if self.calc_result.is_some() {
+                                i18n::tr_zh("上方已呈现实时计算结果，按 Enter 直接复制")
+                            } else if !ipc_online {
+                                i18n::tr_zh("离线常用目录未命中（请经 Tools3000.exe 启动以启用全盘 MFT 索引）")
+                            } else {
+                                i18n::tr_zh(
+                                    "本地未命中匹配项 — 可直接按 Shift+Enter 用浏览器网页搜索，或按 Enter 穿透全文内容",
+                                )
+                            };
+                            let show_content_cta = !self.searching
+                                && !self.service_initializing
+                                && !self.query.trim().is_empty()
+                                && self.calc_result.is_none()
+                                && !is_effective_content_search(
+                                    &self.query,
+                                    self.category,
+                                    self.search_mode,
+                                )
+                                && !is_local_only_prefix_query(&self.query, self.category);
+                            let show_web_cta = self.settings.web_search.enabled
+                                && !self.searching
+                                && !self.query.trim().is_empty()
+                                && self.calc_result.is_none();
+                            let def_web_eng = self.default_web_engine();
+                            let quick_web_engines: Vec<WebSearchEngine> = self
+                                .settings
+                                .web_search
+                                .engines
+                                .iter()
+                                .filter(|e| e.enabled)
+                                .take(6)
+                                .cloned()
+                                .collect();
+                            let q_empty = self.query.trim().to_string();
+                            v_flex()
+                                .size_full()
+                                .items_center()
+                                .justify_center()
+                                .px(px(24.0))
+                                .gap(px(12.0))
+                                .child(if self.service_initializing || self.searching {
+                                    Spinner::new().color(pal.accent).into_any_element()
+                                } else {
+                                    div()
+                                        .size(px(38.0))
+                                        .rounded(px(R_CARD))
+                                        .bg(pal.surface_elevated)
+                                        .border_1()
+                                        .border_color(pal.border_hairline)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(lucide_svg("search", 18.0).text_color(pal.text_muted))
+                                        .into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .text_center()
+                                        .text_size(px(crate::typography::TYPE_BODY))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_secondary)
+                                        .child(empty_title),
+                                )
+                                .when(show_web_cta || show_content_cta, |col| {
+                                    let q_btn = q_empty.clone();
+                                    let def_name = def_web_eng
+                                        .as_ref()
+                                        .map(|e| e.name.clone())
+                                        .unwrap_or_else(|| "Bing".into());
+                                    let def_id = def_web_eng.as_ref().map(|e| e.id.clone());
+                                    col.child(
+                                        h_dir()
+                                            .gap(px(8.0))
+                                            .flex_wrap()
+                                            .justify_center()
+                                            .when(show_web_cta, |row| {
+                                                row.child(
+                                                    Button::new("empty-web-search-btn")
+                                                        .primary()
+                                                        .h(px(BTN_H_STANDARD))
+                                                        .px(px(14.0))
+                                                        .icon(t3k_btn_icon("globe"))
+                                                        .label(i18n::tr_zh_fmt(
+                                                            "用 {{engine}} 浏览器搜索 (Shift+Enter)",
+                                                            &[("engine", def_name.as_str())],
+                                                        ))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.open_web_search_with_engine(
+                                                                    def_id.as_deref(),
+                                                                    &q_btn,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                )
+                                            })
+                                            .when(show_content_cta, |row| {
+                                                row.child(
+                                                    Button::new("empty-switch-content")
+                                                        .outline()
+                                                        .h(px(BTN_H_STANDARD))
+                                                        .px(px(14.0))
+                                                        .icon(t3k_btn_icon("file-text"))
+                                                        .label(i18n::tr_zh("按需穿透全文内容 (Enter)"))
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.set_category(
+                                                                    "content", window, cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                )
+                                            }),
+                                    )
+                                })
+                                .when(show_web_cta && !quick_web_engines.is_empty(), |col| {
+                                    col.child(
+                                        h_dir()
+                                            .gap(px(6.0))
+                                            .flex_wrap()
+                                            .justify_center()
+                                            .children(quick_web_engines.into_iter().enumerate().map(
+                                                |(i, eng)| {
+                                                    let eid = eng.id.clone();
+                                                    let q_go = q_empty.clone();
+                                                    let dot_c = crate::theme_bridge::calibrated_rgb(
+                                                        engine_brand_hex(&eng.id),
+                                                    );
+                                                    h_dir()
+                                                        .id(SharedString::from(format!(
+                                                            "empty-web-chip-{i}"
+                                                        )))
+                                                        .h(px(26.0))
+                                                        .px(px(9.0))
+                                                        .gap(px(5.0))
+                                                        .items_center()
+                                                        .rounded(px(R_CONTROL))
+                                                        .bg(pal.surface_elevated)
+                                                        .border_1()
+                                                        .border_color(pal.border_hairline)
+                                                        .cursor_pointer()
+                                                        .hover(|s| {
+                                                            s.bg(pal.wash_strong)
+                                                                .border_color(pal.border_strong)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.open_web_search_with_engine(
+                                                                    Some(&eid),
+                                                                    &q_go,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .size(px(6.0))
+                                                                .rounded(px(99.0))
+                                                                .bg(dot_c),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_secondary)
+                                                                .child(eng.name),
+                                                        )
+                                                },
+                                            )),
+                                    )
+                                })
+                                .into_any_element()
+                        } else {
+                            let web_top =
+                                is_web_prioritized_before_files(&self.settings.result_type_order);
+                            let web_strip = if self.category == "all" {
+                                self.render_web_result_strip(pal, web_top, cx)
+                            } else {
+                                None
+                            };
+                            let (top_strip, bottom_strip) = if web_top {
+                                (web_strip, None)
+                            } else {
+                                (None, web_strip)
+                            };
+                            v_flex()
+                                .size_full()
+                                .overflow_hidden()
+                                .when_some(top_strip, |col, el| col.child(el))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .w_full()
+                                        .overflow_hidden()
+                                        .child(self.render_results_table(
+                                            &table_layout,
+                                            available_table_w,
+                                            pal,
+                                            cx,
+                                        )),
+                                )
+                                .when_some(bottom_strip, |col, el| col.child(el))
+                                .into_any_element()
+                        },
+                    ))
+                    // 可折叠逻辑末端 Live Inspector（空态自动隐藏，非空态随用户开关呈现）
+                    .when(show_inspector, |row| {
+                        row.child(
+                            div()
+                                .h_full()
+                                .border_start_1()
+                                .border_color(pal.border_hairline)
+                                .child(self.render_inspector_panel(selected_hit, pal, cx)),
+                        )
+                    }),
+            )
+            // 6. 非阻断全文深扫暂停横幅 & 右键排除目录一键撤销横幅
+            .when_some(self.content_scan_paused.clone(), |col, paused| {
+                col.child(self.render_content_paused_banner(&paused, pal, cx))
+            })
+            .when_some(self.last_excluded_undo_path.clone(), |col, p| {
+                col.child(self.render_exclude_undo_banner(&p, pal, cx))
+            })
+            // 7. 高信息密度可交互底部状态栏（多语言 + RTL 镜像 + 长语种弹性换行防重叠）
+            .child(
+                desktop_status_bar(pal)
+                    .flex_row_dir()
+                    .flex_wrap()
+                    .h_auto()
+                    .min_h(px(28.0))
+                    .py(px(3.0))
+                    .gap(px(6.0))
+                    .child(
+                        h_dir()
+                            .flex_1()
+                            .gap(px(6.0))
+                            .items_center()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(div().size(px(6.0)).flex_shrink_0().rounded(px(99.0)).bg(status_dot_color))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .text_start_dir()
+                                    .truncate()
+                                    .child(status_summary_text),
+                            )
+                            // 一键 F5 刷新重建索引小按钮
+                            .child(
+                                h_dir()
+                                    .id("status-rebuild-btn")
+                                    .px(px(5.5))
+                                    .py(px(1.0))
+                                    .rounded(px(R_CHIP))
+                                    .gap(px(3.5))
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash_strong))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.rebuild_index(cx);
+                                    }))
+                                    .child(lucide_svg("refresh-cw", 11.0).text_color(pal.text_muted))
+                                    .child(kbd_cap_compact("F5", pal)),
+                            )
+                            // Live / 已暂停 实时监控切换胶囊
+                            .child(
+                                h_dir()
+                                    .id("status-live-toggle")
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(R_CHIP))
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .bg(if self.settings.live_refresh_enabled {
+                                        pal.accent_soft
+                                    } else {
+                                        pal.control_track
+                                    })
+                                    .hover(|s| s.bg(pal.wash_strong))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_live_refresh(cx);
+                                    }))
+                                    .child(
+                                        lucide_svg(
+                                            if self.settings.live_refresh_enabled {
+                                                "play"
+                                            } else {
+                                                "pause"
+                                            },
+                                            10.0,
+                                        )
+                                        .text_color(if self.settings.live_refresh_enabled {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_muted
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if self.settings.live_refresh_enabled {
+                                                pal.accent_text
+                                            } else {
+                                                pal.text_muted
+                                            })
+                                            .child(if self.settings.live_refresh_enabled {
+                                                i18n::tr_zh("实时")
+                                            } else {
+                                                i18n::tr_zh("已暂停")
+                                            }),
+                                    ),
+                            )
+                            // 全文扫描中「停止 (search.cancel)」按钮
+                            .when(self.searching || self.progressive_scan.is_some(), |row| {
+                                row.child(
+                                    h_dir()
+                                        .id("status-stop-scan")
+                                        .px(px(7.0))
+                                        .py(px(1.0))
+                                        .rounded(px(R_CHIP))
+                                        .gap(px(3.5))
+                                        .items_center()
+                                        .flex_shrink_0()
+                                        .cursor_pointer()
+                                        .bg(hex_alpha(0xE11D48, if pal.dark { 0x36 } else { 0x1A }))
+                                        .hover(|s| s.bg(pal.wash_strong))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.stop_active_search(cx);
+                                            this.action_notice =
+                                                Some(i18n::tr_zh_str("已中止当前检索"));
+                                            cx.notify();
+                                        }))
+                                        .child(lucide_svg("x", 10.5).text_color(pal.danger))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.danger)
+                                                .child(i18n::tr_zh("停止")),
+                                        ),
+                                )
+                            }),
+                    )
+                    // 逻辑末端可点击微操作实体键帽（键帽内部恒定 LTR，容器弹性折行绝不重叠）
+                    .child(
+                        h_dir()
+                            .flex_shrink_0()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(
+                                h_dir()
+                                    .id("status-act-open")
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.handle_enter_primary(false, window, cx);
+                                    }))
+                                    .child(kbd_cap_compact("Enter", pal))
+                                    .child(i18n::tr_zh("打开")),
+                            )
+                            .child(
+                                h_dir()
+                                    .id("status-act-folder")
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_selected(true, window, cx);
+                                    }))
+                                    .child(kbd_combo_compact("Ctrl+Enter", pal))
+                                    .child(i18n::tr_zh("目录")),
+                            )
+                            .child(
+                                h_dir()
+                                    .id("status-act-preview")
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.quick_look_selected(true, cx);
+                                    }))
+                                    .child(kbd_combo_compact(&preview_hk_footer, pal))
+                                    .child(i18n::tr_zh("预览")),
+                            )
+                            .child(
+                                h_dir()
+                                    .id("status-act-copy")
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.copy_selected_file_entity(cx);
+                                    }))
+                                    .child(kbd_combo_compact("Ctrl+C", pal))
+                                    .child(i18n::t("common.copy")),
+                            )
+                            .child(
+                                h_dir()
+                                    .id("status-act-export")
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.export_results_csv(cx);
+                                    }))
+                                    .child(kbd_combo_compact("Ctrl+E", pal))
+                                    .child(i18n::t("common.export")),
+                            )
+                            .child(
+                                h_dir()
+                                    .id("status-act-esc")
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.dismiss_search_window(window, cx);
+                                    }))
+                                    .child(kbd_cap_compact("Esc", pal))
+                                    .child(i18n::t("common.close")),
+                            ),
+                    ),
+            )
+            // 8. 全套浮层与事件捕获幕（按 Z 序分层叠加）
+            .when_some(self.context_menu.clone(), |root, menu| {
+                root.child(self.render_context_menu_overlay(&menu, pal, cx))
+            })
+            .when_some(self.column_menu.clone(), |root, menu| {
+                root.child(self.render_column_menu_overlay(&menu, vp_h, pal, cx))
+            })
+            .when_some(self.cat_context_menu, |root, menu| {
+                root.child(self.render_category_context_menu(menu, pal, cx))
+            })
+            .when(self.pinned_popover_open, |root| {
+                root.child(self.render_pinned_searches_popover(vp_w, vp_h, pal, cx))
+            })
+            .when(self.web_quick_picker_open, |root| {
+                root.child(self.render_web_quick_picker_overlay(pal, cx))
+            })
+            .when(self.history_dropdown_open, |root| {
+                root.child(self.render_history_popover_overlay(vp_w, vp_h, pal, cx))
+            })
+            .when(self.prefs_drawer_open, |root| {
+                root.child(self.render_prefs_popover_overlay(vp_w, vp_h, pal, cx))
+            })
+            .when(self.syntax_help_open, |root| {
+                root.child(self.render_syntax_help_modal(vp_w, vp_h, pal, cx))
+            })
+            .when_some(self.pinned_editor_modal.clone(), |root, modal| {
+                root.child(self.render_pinned_editor_modal(&modal, pal, cx))
+            })
+            .when_some(self.column_manager_modal.clone(), |root, modal| {
+                root.child(self.render_column_manager_modal(&modal, pal, cx))
+            })
+            .when_some(self.property_picker_modal.clone(), |root, modal| {
+                root.child(self.render_property_picker_modal(&modal, pal, cx))
+            })
+            .when_some(self.rename_modal.clone(), |root, modal| {
+                root.child(self.render_rename_modal_overlay(&modal, pal, cx))
+            })
+            .when(self.column_resize_drag.is_some(), |root| {
+                root.child(self.render_column_resize_scrim(cx))
+            })
+            .when(
+                self.column_reorder_drag.as_ref().is_some_and(|d| d.active),
+                |root| root.child(self.render_column_reorder_scrim(window, pal, cx)),
+            )
+            .when(self.cat_reorder_drag.is_some(), |root| {
+                root.child(self.render_category_reorder_scrim(window, pal, cx))
+            })
+            .when(self.result_order_drag.is_some(), |root| {
+                root.child(self.render_result_order_drag_scrim(window, pal, cx))
+            })
+            .when(self.vscroll_drag.is_some(), |root| {
+                root.child(self.render_vscroll_drag_scrim(cx))
+            })
+            .when(self.hscroll_drag.is_some(), |root| {
+                root.child(self.render_hscroll_drag_scrim(cx))
+            })
+    }
+}

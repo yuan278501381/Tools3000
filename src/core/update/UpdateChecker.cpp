@@ -5,6 +5,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/FileLocksmithEngine.h"
 #include "core/utils/WinUtils.h"
 
@@ -38,6 +39,10 @@ namespace {
 
 constexpr wchar_t GatewayHost[] = L"api.tools3000.org";
 constexpr const char* GatewayOrigin = "https://api.tools3000.org";
+constexpr const char* MirrorPublicOrigin = "https://dl.tools3000.org";
+constexpr const char* MirrorReleasesPrefix = "https://dl.tools3000.org/releases/";
+constexpr int MirrorHeadProbeTimeoutMs = 2500;
+constexpr uint64_t MinPlausibleReleaseProbeBytes = 1024ULL;
 constexpr wchar_t GatewayRequestHeaders[] = L"Accept: application/json\r\n";
 constexpr wchar_t GatewayInsightsUserAgent[] = L"Tools3000-Insights/1";
 constexpr int GatewayTimeoutMs = 5500;
@@ -67,6 +72,7 @@ constexpr const char* DismissedVersionConfigKey = "/update/dismissedVersion";
 constexpr const char* LastSeenVersionConfigKey = "/app/lastSeenVersion";
 constexpr const char* ShowChangelogOnUpdateConfigKey = "/general/showChangelogOnUpdate";
 constexpr const char* ReceiveBetaUpdatesConfigKey = "/general/receiveBetaUpdates";
+constexpr const char* UpdateMirrorEnabledConfigKey = "/general/updateMirrorEnabled";
 constexpr const char* AnonymousUpdatePingConfigKey = "/general/anonymousUpdatePing";
 constexpr uint64_t MaxPreUpgradeBackupSingleFileBytes = 32ULL * 1024ULL * 1024ULL;
 constexpr const char* FirstSeenUnixConfigKey = "/app/firstSeenUnix";
@@ -953,9 +959,134 @@ void cleanupOldUpdateFiles(const std::filesystem::path& updatesDir, const std::w
     }
 }
 
+bool isOfficialGitHubDownloadUrl(std::string_view url) noexcept {
+    try {
+        const std::string low = toLowerAscii(trimAscii(url));
+        if (low.rfind("https://", 0) != 0) return false;
+        if (low.rfind("https://github.com/yuan278501381/tools3000/", 0) == 0) {
+            return true;
+        }
+        const size_t hostStart = 8;
+        const size_t slash = low.find('/', hostStart);
+        const std::string_view host = (slash == std::string::npos)
+            ? std::string_view(low).substr(hostStart)
+            : std::string_view(low).substr(hostStart, slash - hostStart);
+        return host == "objects.githubusercontent.com" ||
+               host == "release-assets.githubusercontent.com" ||
+               host == "github-releases.githubusercontent.com";
+    } catch (...) {
+        return false;
+    }
+}
+
+bool isSafeMirrorPathSegment(std::string_view seg) noexcept {
+    if (seg.empty() || seg.size() > 160) return false;
+    if (seg.find("..") != std::string_view::npos ||
+        seg.find('/') != std::string_view::npos ||
+        seg.find('\\') != std::string_view::npos ||
+        seg.find('?') != std::string_view::npos ||
+        seg.find('#') != std::string_view::npos) {
+        return false;
+    }
+    for (unsigned char ch : seg) {
+        if (ch <= 0x20 || ch == 0x7f) return false;
+    }
+    return true;
+}
+
+DownloadSourceProbe probeDownloadUrlHead(
+    const std::string& url,
+    bool isMirror,
+    int timeoutMs,
+    std::stop_token stopToken) {
+    DownloadSourceProbe probe{};
+    probe.url = url;
+    probe.isMirror = isMirror;
+    if (stopToken.stop_requested() || !UpdateChecker::isTrustedReleaseDownloadUrl(url)) {
+        return probe;
+    }
+    const ParsedUrl parsed = crackHttpsUrl(url);
+    if (!parsed.valid) {
+        return probe;
+    }
+
+    const auto startedAt = std::chrono::steady_clock::now();
+    HINTERNET session = WinHttpOpen(
+        L"Tools3000/1.0 (Update Mirror Probe)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) {
+        return probe;
+    }
+    WinHttpSetTimeouts(session, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+    HINTERNET connection = WinHttpConnect(session, parsed.host.c_str(), parsed.port, 0);
+    HINTERNET request = nullptr;
+    if (connection && !stopToken.stop_requested()) {
+        request = WinHttpOpenRequest(
+            connection, L"HEAD", parsed.path.c_str(), nullptr, WINHTTP_NO_REFERER,
+            WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    }
+
+    std::mutex reqCloseMu;
+    bool closedByStop = false;
+    if (request) {
+        std::stop_callback stopAbort(stopToken, [&]() {
+            std::lock_guard lk(reqCloseMu);
+            if (!closedByStop && request) {
+                closedByStop = true;
+                WinHttpCloseHandle(request);
+            }
+        });
+
+        if (!stopToken.stop_requested() &&
+            WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(request, nullptr)) {
+            DWORD statusCode = 0;
+            DWORD statusSize = sizeof(statusCode);
+            if (WinHttpQueryHeaders(
+                    request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
+                probe.statusCode = statusCode;
+                if (statusCode == 200) {
+                    wchar_t clBuf[64] = {};
+                    DWORD clSize = sizeof(clBuf);
+                    if (WinHttpQueryHeaders(
+                            request, WINHTTP_QUERY_CONTENT_LENGTH,
+                            WINHTTP_HEADER_NAME_BY_INDEX, clBuf, &clSize, WINHTTP_NO_HEADER_INDEX)) {
+                        try {
+                            probe.contentLength = std::stoull(std::wstring(clBuf));
+                        } catch (...) {
+                            probe.contentLength = 0;
+                        }
+                    }
+                    probe.ok = (probe.contentLength == 0 ||
+                                (probe.contentLength >= MinPlausibleReleaseProbeBytes &&
+                                 probe.contentLength <= MaxInstallerBytes));
+                }
+            }
+        }
+        {
+            std::lock_guard lk(reqCloseMu);
+            if (!closedByStop) {
+                closedByStop = true;
+                WinHttpCloseHandle(request);
+            }
+        }
+    }
+    if (connection) WinHttpCloseHandle(connection);
+    WinHttpCloseHandle(session);
+
+    probe.latencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - startedAt).count();
+    return probe;
+}
+
 struct SelectedReleaseAsset {
     std::string assetName;
     std::string downloadUrl;
+    std::string mirrorDownloadUrl;
     std::string checksumUrl;
     uint64_t sizeBytes = 0;
 };
@@ -963,6 +1094,8 @@ struct SelectedReleaseAsset {
 SelectedReleaseAsset pickBestAsset(const json& releaseObj, bool portableMode) {
     SelectedReleaseAsset picked{};
     if (!releaseObj.contains("assets") || !releaseObj["assets"].is_array()) return picked;
+
+    const std::string tagName = releaseObj.value("tag_name", "");
 
 #if defined(_M_ARM64) || defined(__aarch64__)
     const bool wantArm64 = true;
@@ -975,7 +1108,7 @@ SelectedReleaseAsset pickBestAsset(const json& releaseObj, bool portableMode) {
         if (!asset.is_object()) continue;
         const std::string name = asset.value("name", "");
         const std::string url = asset.value("browser_download_url", "");
-        if (!isSafeAssetFileName(name) || !UpdateChecker::isTrustedReleaseDownloadUrl(url)) {
+        if (!isSafeAssetFileName(name) || !isOfficialGitHubDownloadUrl(url)) {
             continue;
         }
         const std::string low = toLowerAscii(name);
@@ -1001,6 +1134,13 @@ SelectedReleaseAsset pickBestAsset(const json& releaseObj, bool portableMode) {
             picked.assetName = name;
             picked.downloadUrl = url;
             picked.sizeBytes = asset.value("size", uint64_t{0});
+
+            const std::string rawMirror = asset.value("mirror_download_url", "");
+            if (!rawMirror.empty() && UpdateChecker::isTrustedMirrorDownloadUrl(rawMirror)) {
+                picked.mirrorDownloadUrl = trimAscii(rawMirror);
+            } else {
+                picked.mirrorDownloadUrl = UpdateChecker::buildCandidateMirrorDownloadUrl(tagName, name);
+            }
         }
     }
     return picked;
@@ -1447,6 +1587,22 @@ constexpr std::array<WindowManagerSubmoduleInsightSpec, 8> kWindowManagerSubmodu
     {"workspaces", "wm_ws"},
 }};
 
+struct FeatureUsageInsightSpec {
+    const char* shortcode;
+};
+
+// 单一事实源：细粒度子功能真实月活短码白名单（catalogRev >= 4；与 StatsManager 白名单和 Worker MODULE_CATALOG 强一致）
+constexpr std::array<FeatureUsageInsightSpec, 8> kFeatureUsageInsightSpecs = {{
+    {"use_cap"},
+    {"use_draw"},
+    {"use_fm_3p"},
+    {"use_ocr"},
+    {"use_pq"},
+    {"use_rec"},
+    {"use_tr"},
+    {"use_wf"},
+}};
+
 bool isWindowManagerSubmoduleEnabled(const ConfigManager& cfg, std::string_view featureKey) {
     // 总开关关闭时严格视为全部子模块未启用，避免历史开启记录在停用窗口管理后继续污染启用率
     if (!isBuiltinModuleEnabled(cfg, "wm")) {
@@ -1524,6 +1680,17 @@ ModInsightSnapshot collectLocalModSnapshot() {
     const auto& cfg = ConfigManager::instance();
     ModInsightSnapshot snap{};
     snap.enabledModuleCodes = collectEnabledBuiltinModuleCodes(cfg);
+    // 合入当月真实触发过的细粒度子功能白名单短码（零路径/零内容/零时间戳，仅含白名单布尔月活）
+    const std::string curMonth = UpdateChecker::computeUtcCalendarBuckets(unixNow()).month;
+    const auto usedFeatures = StatsManager::instance().getMonthlyUsedFeatures(curMonth);
+    if (!usedFeatures.empty()) {
+        snap.enabledModuleCodes.insert(
+            snap.enabledModuleCodes.end(), usedFeatures.begin(), usedFeatures.end());
+        std::sort(snap.enabledModuleCodes.begin(), snap.enabledModuleCodes.end());
+        snap.enabledModuleCodes.erase(
+            std::unique(snap.enabledModuleCodes.begin(), snap.enabledModuleCodes.end()),
+            snap.enabledModuleCodes.end());
+    }
     snap.catalogRev = UpdateChecker::BuiltinModuleCatalogRev;
     const std::string storedOcr = UpdateChecker::normalizeOcrBackendBucket(
         cfg.get<std::string>(OcrLastActiveBackendConfigKey, "none"));
@@ -1541,6 +1708,9 @@ bool isWhitelistedModuleShortcode(std::string_view code) noexcept {
     }
     for (const auto& sub : kWindowManagerSubmoduleSpecs) {
         if (code == sub.shortcode) return true;
+    }
+    for (const auto& feat : kFeatureUsageInsightSpecs) {
+        if (code == feat.shortcode) return true;
     }
     return false;
 }
@@ -1750,20 +1920,166 @@ PreUpgradeBackupResult UpdateChecker::ensurePreUpgradeSafetyBackup(
     return result;
 }
 
-bool UpdateChecker::isTrustedReleaseDownloadUrl(std::string_view url) noexcept {
-    const std::string low = toLowerAscii(trimAscii(url));
-    if (low.rfind("https://", 0) != 0) return false;
-    if (low.rfind("https://github.com/yuan278501381/tools3000/", 0) == 0) {
-        return true;
+bool UpdateChecker::isTrustedMirrorDownloadUrl(std::string_view url) noexcept {
+    try {
+        const std::string trimmed = trimAscii(url);
+        const std::string low = toLowerAscii(trimmed);
+        const std::string_view prefix(MirrorReleasesPrefix);
+        if (low.rfind(prefix, 0) != 0) {
+            return false;
+        }
+        const std::string_view rest = std::string_view(trimmed).substr(prefix.size());
+        if (rest.empty()) {
+            return false;
+        }
+        // 严格要求路径形态为 releases/<tag>/<assetName>，仅允许两段路径，杜绝路径穿越与开放重定向
+        const size_t slash = rest.find('/');
+        if (slash == std::string_view::npos || rest.find('/', slash + 1) != std::string_view::npos) {
+            return false;
+        }
+        const std::string_view tagPart = rest.substr(0, slash);
+        const std::string_view assetPart = rest.substr(slash + 1);
+        if (!isSafeMirrorPathSegment(tagPart) || !isSafeMirrorPathSegment(assetPart)) {
+            return false;
+        }
+        if (!isSafeAssetFileName(assetPart)) {
+            return false;
+        }
+        return !parseSemVerFull(tagPart).numeric.empty();
+    } catch (...) {
+        return false;
     }
-    const size_t hostStart = 8;
-    const size_t slash = low.find('/', hostStart);
-    const std::string_view host = (slash == std::string::npos)
-        ? std::string_view(low).substr(hostStart)
-        : std::string_view(low).substr(hostStart, slash - hostStart);
-    return host == "objects.githubusercontent.com" ||
-           host == "release-assets.githubusercontent.com" ||
-           host == "github-releases.githubusercontent.com";
+}
+
+bool UpdateChecker::isTrustedReleaseDownloadUrl(std::string_view url) noexcept {
+    return isOfficialGitHubDownloadUrl(url) || isTrustedMirrorDownloadUrl(url);
+}
+
+std::string UpdateChecker::buildCandidateMirrorDownloadUrl(
+    std::string_view releaseTag,
+    std::string_view assetName) {
+    const std::string cleanTag = trimAscii(releaseTag);
+    const std::string cleanAsset = trimAscii(assetName);
+    if (cleanTag.empty() || !isSafeMirrorPathSegment(cleanTag) || !isSafeAssetFileName(cleanAsset)) {
+        return {};
+    }
+    const auto parsedVer = parseSemVerFull(cleanTag);
+    if (parsedVer.numeric.empty()) {
+        return {};
+    }
+    const std::string normalizedTag = (cleanTag[0] == 'v' || cleanTag[0] == 'V')
+        ? ("v" + cleanTag.substr(1))
+        : ("v" + cleanTag);
+    const std::string candidate = std::string(MirrorReleasesPrefix) + normalizedTag + "/" + cleanAsset;
+    return isTrustedMirrorDownloadUrl(candidate) ? candidate : std::string{};
+}
+
+std::vector<DownloadCandidate> UpdateChecker::rankDownloadCandidates(
+    std::string_view officialUrl,
+    std::string_view mirrorUrl,
+    bool mirrorEnabled,
+    const std::vector<DownloadSourceProbe>& probes) {
+    std::vector<DownloadCandidate> ranked;
+    const std::string cleanOfficial = trimAscii(officialUrl);
+    const std::string cleanMirror = trimAscii(mirrorUrl);
+
+    const bool hasOfficial = isOfficialGitHubDownloadUrl(cleanOfficial);
+    const bool hasMirror = mirrorEnabled &&
+                           isTrustedMirrorDownloadUrl(cleanMirror) &&
+                           cleanMirror != cleanOfficial;
+
+    if (!hasOfficial && !hasMirror) {
+        return ranked;
+    }
+    if (!hasMirror) {
+        ranked.push_back(DownloadCandidate{cleanOfficial, false});
+        return ranked;
+    }
+    if (!hasOfficial) {
+        ranked.push_back(DownloadCandidate{cleanMirror, true});
+        return ranked;
+    }
+
+    const DownloadSourceProbe* officialProbe = nullptr;
+    const DownloadSourceProbe* mirrorProbe = nullptr;
+    for (const auto& p : probes) {
+        if (p.url == cleanMirror) {
+            mirrorProbe = &p;
+        } else if (p.url == cleanOfficial) {
+            officialProbe = &p;
+        }
+    }
+
+    auto isUsableProbe = [](const DownloadSourceProbe* p) -> bool {
+        if (!p || !p->ok || p->statusCode != 200) return false;
+        if (p->contentLength > MaxInstallerBytes) return false;
+        if (p->contentLength > 0 && p->contentLength < MinPlausibleReleaseProbeBytes) return false;
+        return true;
+    };
+
+    const bool mirrorOk = isUsableProbe(mirrorProbe);
+    const bool officialOk = isUsableProbe(officialProbe);
+
+    bool preferMirrorFirst = true;
+    if (mirrorOk && officialOk) {
+        preferMirrorFirst = (mirrorProbe->latencyMs <= officialProbe->latencyMs);
+    } else if (officialOk && !mirrorOk) {
+        preferMirrorFirst = false;
+    } else if (!mirrorOk && mirrorProbe != nullptr) {
+        // 镜像探测明确失败或返回非 200（如尚未同步完成 404），优先走官方源，同时仍保留镜像作最后备选或直接官方保底
+        preferMirrorFirst = false;
+    }
+
+    if (preferMirrorFirst) {
+        ranked.push_back(DownloadCandidate{cleanMirror, true});
+        ranked.push_back(DownloadCandidate{cleanOfficial, false});
+    } else {
+        ranked.push_back(DownloadCandidate{cleanOfficial, false});
+        // 仅当镜像探测未返回明确 404/403 永久拒绝时保留镜像作为次选
+        if (!mirrorProbe || (mirrorProbe->statusCode != 404 && mirrorProbe->statusCode != 403)) {
+            ranked.push_back(DownloadCandidate{cleanMirror, true});
+        }
+    }
+    return ranked;
+}
+
+bool UpdateChecker::verifyDownloadedAssetIntegrity(
+    const std::filesystem::path& filePath,
+    std::string_view assetName,
+    std::string_view expectedSha256Hex,
+    bool requireAuthenticodeForExe,
+    std::string& outFailReason) {
+    outFailReason.clear();
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(filePath, ec) || ec) {
+        outFailReason = "fileMissing";
+        return false;
+    }
+    const uint64_t fileSize = std::filesystem::file_size(filePath, ec);
+    if (ec || fileSize == 0 || fileSize > MaxInstallerBytes) {
+        outFailReason = (fileSize > MaxInstallerBytes) ? "fileTooLarge" : "emptyFile";
+        return false;
+    }
+
+    const std::string normalizedExpected = toLowerAscii(trimAscii(expectedSha256Hex));
+    if (!normalizedExpected.empty()) {
+        std::string actualHex;
+        if (!computeFileSha256Hex(filePath, actualHex) || actualHex != normalizedExpected) {
+            outFailReason = "checksumMismatch";
+            return false;
+        }
+    }
+
+    const std::string lowName = toLowerAscii(trimAscii(assetName));
+    const bool isExe = lowName.ends_with(".exe") ||
+                       (_wcsicmp(filePath.extension().c_str(), L".exe") == 0);
+    if (isExe && requireAuthenticodeForExe) {
+        if (!WinUtils::hasValidAuthenticodeSignature(filePath)) {
+            outFailReason = "signatureInvalid";
+            return false;
+        }
+    }
+    return true;
 }
 
 std::string UpdateChecker::parseReleaseTagFromRedirectLocation(std::string_view location) {
@@ -3023,6 +3339,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                 const auto picked = pickBestAsset(response, next.isPortable);
                 next.assetName = picked.assetName;
                 next.downloadUrl = picked.downloadUrl;
+                next.mirrorDownloadUrl = picked.mirrorDownloadUrl;
                 next.checksumUrl = picked.checksumUrl;
                 next.assetSize = picked.sizeBytes;
 
@@ -3232,6 +3549,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
             next.releaseNotes.clear();
             next.assetName.clear();
             next.downloadUrl.clear();
+            next.mirrorDownloadUrl.clear();
             next.checksumUrl.clear();
             next.assetSize = 0;
             next.downloadedBytes = 0;
@@ -3260,9 +3578,11 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                             "https://github.com/yuan278501381/Tools3000/releases/download/v" +
                             fallbackVersion + "/" + candidateAsset;
                         if (!expectedHash.empty() &&
-                            isTrustedReleaseDownloadUrl(candidateDownloadUrl)) {
+                            isOfficialGitHubDownloadUrl(candidateDownloadUrl)) {
                             next.assetName = candidateAsset;
                             next.downloadUrl = candidateDownloadUrl;
+                            next.mirrorDownloadUrl = buildCandidateMirrorDownloadUrl(
+                                "v" + fallbackVersion, candidateAsset);
                             next.checksumUrl = checksumUrl;
 
                             // 若本地 updates/ 缓存已存在同版安装包并通过官方 SHA-256 校验，直接标记就绪
@@ -3342,14 +3662,16 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
         ~DownloadBusyGuard() noexcept { flag.store(false); }
     } dlBusyGuard{m_downloading};
 
-    std::string downloadUrl;
+    std::string officialDownloadUrl;
+    std::string mirrorDownloadUrl;
     std::string checksumUrl;
     std::string assetName;
     std::string targetVersion;
     uint64_t expectedSize = 0;
     {
         std::lock_guard stLock(m_stateMutex);
-        downloadUrl = m_state.downloadUrl;
+        officialDownloadUrl = m_state.downloadUrl;
+        mirrorDownloadUrl = m_state.mirrorDownloadUrl;
         checksumUrl = m_state.checksumUrl;
         assetName = m_state.assetName;
         targetVersion = m_state.latestVersion;
@@ -3361,7 +3683,48 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
         broadcastStateLocked(false, false);
     }
 
-    const ParsedUrl parsed = crackHttpsUrl(downloadUrl);
+    if (mirrorDownloadUrl.empty() && !targetVersion.empty() && !assetName.empty()) {
+        mirrorDownloadUrl = buildCandidateMirrorDownloadUrl(targetVersion, assetName);
+    }
+
+    const bool mirrorEnabled = ConfigManager::instance().get<bool>(UpdateMirrorEnabledConfigKey, true);
+    std::vector<DownloadSourceProbe> probes;
+    if (mirrorEnabled &&
+        isTrustedMirrorDownloadUrl(mirrorDownloadUrl) &&
+        isOfficialGitHubDownloadUrl(officialDownloadUrl) &&
+        !stopToken.stop_requested()) {
+        DownloadSourceProbe mirrorProbe{};
+        std::thread mirrorProbeThread([&]() {
+            mirrorProbe = probeDownloadUrlHead(
+                mirrorDownloadUrl, /*isMirror=*/true, MirrorHeadProbeTimeoutMs, stopToken);
+        });
+        const DownloadSourceProbe officialProbe = probeDownloadUrlHead(
+            officialDownloadUrl, /*isMirror=*/false, MirrorHeadProbeTimeoutMs, stopToken);
+        if (mirrorProbeThread.joinable()) {
+            mirrorProbeThread.join();
+        }
+        probes.push_back(std::move(mirrorProbe));
+        probes.push_back(officialProbe);
+    }
+
+    const auto candidates = rankDownloadCandidates(
+        officialDownloadUrl, mirrorDownloadUrl, mirrorEnabled, probes);
+
+    // 权威哈希始终锚定官方 GitHub SHA256SUMS.txt，绝不以非官方镜像作为唯一信任锚点
+    std::string authoritativeExpectedSha256;
+    auto ensureAuthoritativeChecksum = [&]() {
+        if (!authoritativeExpectedSha256.empty() || stopToken.stop_requested()) {
+            return;
+        }
+        if (!checksumUrl.empty() && isOfficialGitHubDownloadUrl(checksumUrl)) {
+            std::string sumsBody;
+            if (fetchSmallHttpsText(checksumUrl, stopToken, m_requestMutex, m_activeDownloadRequest, sumsBody)) {
+                authoritativeExpectedSha256 = extractExpectedSha256ForAsset(sumsBody, assetName);
+            }
+        }
+    };
+    ensureAuthoritativeChecksum();
+
     const std::filesystem::path updatesDir = getUpdatesDirectory();
     const std::wstring wAssetName = WinUtils::utf8ToWstring(assetName);
     const std::filesystem::path finalPath = updatesDir / wAssetName;
@@ -3370,24 +3733,45 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
     bool ok = false;
     bool preservePartForResume = true;
     std::string errCode = "downloadFailed";
+    std::string verifiedSourceLabel = "github";
 
-    if (parsed.valid && isTrustedReleaseDownloadUrl(downloadUrl)) {
-        constexpr int kMaxInlineAttempts = 3;
+    for (size_t candIdx = 0; candIdx < candidates.size() && !ok && !stopToken.stop_requested(); ++candIdx) {
+        const auto& candidate = candidates[candIdx];
+        const char* sourceTag = candidate.isMirror ? "r2_mirror" : "github_official";
+        const ParsedUrl parsed = crackHttpsUrl(candidate.url);
+        if (!parsed.valid || !isTrustedReleaseDownloadUrl(candidate.url)) {
+            continue;
+        }
+
+        // 切换下载源（例如镜像失败/校验失败后回退至官方 GitHub）前，强制清空旧脏 .part 文件
+        if (candIdx > 0) {
+            std::error_code rmEc;
+            std::filesystem::remove(partPath, rmEc);
+            std::lock_guard stLock(m_stateMutex);
+            m_state.downloadedBytes = 0;
+            m_state.progress = 0;
+            broadcastStateLocked(false, false);
+        }
+
+        const int maxInlineAttempts = candidate.isMirror ? 2 : 3;
         constexpr std::array<int, 2> kInlineBackoffMs = {2000, 5000};
+        bool streamOk = false;
+        uint64_t candidateExpectedSize = expectedSize;
+        preservePartForResume = true;
+        errCode = "downloadFailed";
 
-        for (int attempt = 1; attempt <= kMaxInlineAttempts && !ok && !stopToken.stop_requested(); ++attempt) {
+        for (int attempt = 1; attempt <= maxInlineAttempts && !streamOk && !stopToken.stop_requested(); ++attempt) {
             uint64_t resumeOffset = 0;
             {
                 std::error_code sizeEc;
                 if (std::filesystem::exists(partPath, sizeEc)) {
                     const uint64_t existingSize = std::filesystem::file_size(partPath, sizeEc);
                     if (!sizeEc && existingSize > 0 && existingSize <= MaxInstallerBytes) {
-                        if (expectedSize > 0 && existingSize == expectedSize) {
-                            // Previously completed partial file waiting for SHA-256 verification
-                            ok = true;
+                        if (candidateExpectedSize > 0 && existingSize == candidateExpectedSize) {
+                            streamOk = true;
                             break;
                         }
-                        if (expectedSize == 0 || existingSize < expectedSize) {
+                        if (candidateExpectedSize == 0 || existingSize < candidateExpectedSize) {
                             resumeOffset = existingSize;
                         } else {
                             std::filesystem::remove(partPath, sizeEc);
@@ -3468,13 +3852,12 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                                 const std::string crUtf8 = WinUtils::wstringToUtf8(std::wstring(crBuf));
                                 if (parseContentRangeHeader(crUtf8, crStart, crEnd, crTotal) &&
                                     crStart == resumeOffset && crTotal <= MaxInstallerBytes) {
-                                    expectedSize = crTotal;
+                                    candidateExpectedSize = crTotal;
                                     appendMode = true;
                                     statusAcceptable = true;
                                 }
                             }
                             if (!statusAcceptable) {
-                                // Unexpected Content-Range: discard partial file and retry cleanly
                                 std::error_code rmEc;
                                 std::filesystem::remove(partPath, rmEc);
                                 resumeOffset = 0;
@@ -3486,16 +3869,15 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                                                     clBuf, &clSize, WINHTTP_NO_HEADER_INDEX)) {
                                 try {
                                     const uint64_t headerLen = std::stoull(std::wstring(clBuf));
-                                    if (headerLen > 0) expectedSize = headerLen;
+                                    if (headerLen > 0) candidateExpectedSize = headerLen;
                                 } catch (...) {
                                 }
                             }
                             resumeOffset = 0;
                             written = 0;
                             appendMode = false;
-                            statusAcceptable = (expectedSize == 0 || expectedSize <= MaxInstallerBytes);
+                            statusAcceptable = (candidateExpectedSize == 0 || candidateExpectedSize <= MaxInstallerBytes);
                         } else if (statusCode == 416) {
-                            // Range not satisfiable: clear corrupted partial cache and allow immediate clean retry
                             std::error_code rmEc;
                             std::filesystem::remove(partPath, rmEc);
                             resumeOffset = 0;
@@ -3544,11 +3926,11 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                                     const auto nowTick = std::chrono::steady_clock::now();
                                     if (std::chrono::duration_cast<std::chrono::milliseconds>(nowTick - lastEmit).count() >= 250) {
                                         lastEmit = nowTick;
-                                        const int pct = (expectedSize > 0)
-                                            ? std::clamp(static_cast<int>((written * 100ULL) / expectedSize), 0, 99)
+                                        const int pct = (candidateExpectedSize > 0)
+                                            ? std::clamp(static_cast<int>((written * 100ULL) / candidateExpectedSize), 0, 99)
                                             : 0;
                                         std::lock_guard stLock(m_stateMutex);
-                                        m_state.assetSize = expectedSize;
+                                        m_state.assetSize = candidateExpectedSize;
                                         m_state.downloadedBytes = written;
                                         m_state.progress = pct;
                                         broadcastStateLocked(false, false);
@@ -3558,15 +3940,15 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                                 outFile.close();
 
                                 if (writeOk && !stopToken.stop_requested() && written > 0 &&
-                                    (expectedSize == 0 || written == expectedSize)) {
-                                    ok = true;
-                                } else if (writeOk && expectedSize > 0 && written != expectedSize) {
+                                    (candidateExpectedSize == 0 || written == candidateExpectedSize)) {
+                                    streamOk = true;
+                                } else if (writeOk && candidateExpectedSize > 0 && written != candidateExpectedSize) {
                                     failPhase = "truncated";
                                 }
                             } else {
                                 errCode = "diskWriteFailed";
                             }
-                        } else if (expectedSize > MaxInstallerBytes) {
+                        } else if (candidateExpectedSize > MaxInstallerBytes) {
                             preservePartForResume = false;
                             errCode = "fileTooLarge";
                         }
@@ -3585,38 +3967,61 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
             if (connection) WinHttpCloseHandle(connection);
             if (session) WinHttpCloseHandle(session);
 
-            if (!ok && !stopToken.stop_requested()) {
+            if (!streamOk && !stopToken.stop_requested()) {
                 LOG_WARN(
-                    "UpdateChecker: download attempt {}/{} failed (asset={}, phase={}, http={}, winErr={}, written={}/{})",
-                    attempt, kMaxInlineAttempts, assetName, failPhase, statusCode, lastWinErr, written, expectedSize);
+                    "UpdateChecker: download attempt {}/{} failed (source={}, asset={}, phase={}, http={}, winErr={}, written={}/{})",
+                    attempt, maxInlineAttempts, sourceTag, assetName, failPhase, statusCode, lastWinErr, written, candidateExpectedSize);
                 if (errCode == "fileTooLarge" || errCode == "diskWriteFailed") {
                     break;
                 }
-                if (attempt < kMaxInlineAttempts) {
+                if (candidate.isMirror && (statusCode == 404 || statusCode == 403)) {
+                    // 镜像尚未同步或返回权限拒绝，立即切回官方源无需空等退避
+                    break;
+                }
+                if (attempt < maxInlineAttempts) {
                     if (!sleepInterruptibleMs(kInlineBackoffMs[static_cast<size_t>(attempt - 1)], stopToken)) {
                         break;
                     }
                 }
             }
         }
-    }
 
-    if (ok && !stopToken.stop_requested()) {
-        // 若 Release 提供 SHA256SUMS.txt，强制执行字节级 SHA-256 哈希强校验
-        if (!checksumUrl.empty()) {
-            std::string sumsBody;
-            if (fetchSmallHttpsText(checksumUrl, stopToken, m_requestMutex, m_activeDownloadRequest, sumsBody)) {
-                const std::string expectedHex = extractExpectedSha256ForAsset(sumsBody, assetName);
-                if (!expectedHex.empty()) {
-                    std::string actualHex;
-                    if (!computeFileSha256Hex(partPath, actualHex) || actualHex != expectedHex) {
-                        LOG_WARN("UpdateChecker: SHA-256 mismatch for downloaded asset {}", assetName);
-                        ok = false;
-                        preservePartForResume = false;
-                        errCode = "checksumMismatch";
-                    }
-                }
+        if (streamOk && !stopToken.stop_requested()) {
+            ensureAuthoritativeChecksum();
+            const std::string lowAsset = toLowerAscii(assetName);
+            const bool isZipAsset = lowAsset.ends_with(".zip");
+            // 零信任铁律：从 R2 镜像下载的无签名 .zip 若缺失官方 SHA256SUMS.txt 哈希，绝不放行，自动回退官方 GitHub
+            if (candidate.isMirror && isZipAsset && authoritativeExpectedSha256.empty()) {
+                LOG_WARN("UpdateChecker: mirror zip download lacks authoritative official SHA-256 ({}), cleaning partial file and falling back",
+                         assetName);
+                std::error_code rmEc;
+                std::filesystem::remove(partPath, rmEc);
+                preservePartForResume = false;
+                errCode = "checksumUnavailable";
+                continue;
             }
+
+            std::string verifyFailReason;
+            const bool requireAuthenticode = candidate.isMirror || isProductionPingBuild();
+            if (verifyDownloadedAssetIntegrity(
+                    partPath, assetName, authoritativeExpectedSha256, requireAuthenticode, verifyFailReason)) {
+                ok = true;
+                verifiedSourceLabel = sourceTag;
+                break;
+            }
+
+            LOG_WARN("UpdateChecker: integrity verification failed (source={}, asset={}, reason={}), cleaning partial file",
+                     sourceTag, assetName, verifyFailReason);
+            std::error_code rmEc;
+            std::filesystem::remove(partPath, rmEc);
+            preservePartForResume = false;
+            errCode = verifyFailReason.empty() ? "checksumMismatch" : verifyFailReason;
+        } else if (candidate.isMirror && candIdx + 1 < candidates.size() && !stopToken.stop_requested()) {
+            LOG_WARN("UpdateChecker: mirror download failed for {}, cleaning partial file and falling back to official GitHub",
+                     assetName);
+            std::error_code rmEc;
+            std::filesystem::remove(partPath, rmEc);
+            preservePartForResume = false;
         }
     }
 
@@ -3647,7 +4052,8 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
             m_state.progress = 100;
             m_state.downloadedFilePath = WinUtils::wstringToUtf8(finalPath.wstring());
             m_state.error.clear();
-            LOG_INFO("UpdateChecker: update package verified and ready ({})", assetName);
+            LOG_INFO("UpdateChecker: update package verified and ready (asset={}, source={})",
+                     assetName, verifiedSourceLabel);
             broadcastStateLocked(false, /*emitToast=*/true);
         } else {
             m_state.status = "available";
@@ -4011,12 +4417,21 @@ bool UpdateChecker::isTrustedGatewayReleasePayload(std::string_view jsonBody) {
             return false;
         }
 
+        const std::string mirrorOrigin = toLowerAscii(trimAscii(doc.value("mirror_origin", "")));
+        if (!mirrorOrigin.empty() && mirrorOrigin != MirrorPublicOrigin) {
+            return false;
+        }
+
         if (doc.contains("assets")) {
             if (!doc["assets"].is_array()) return false;
             for (const auto& asset : doc["assets"]) {
                 if (!asset.is_object()) return false;
                 const std::string dlUrl = asset.value("browser_download_url", "");
-                if (!dlUrl.empty() && !isTrustedReleaseDownloadUrl(dlUrl)) {
+                if (!dlUrl.empty() && !isOfficialGitHubDownloadUrl(dlUrl)) {
+                    return false;
+                }
+                const std::string mirrorUrl = asset.value("mirror_download_url", "");
+                if (!mirrorUrl.empty() && !isTrustedMirrorDownloadUrl(mirrorUrl)) {
                     return false;
                 }
             }

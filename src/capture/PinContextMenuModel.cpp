@@ -383,7 +383,20 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         data.items.push_back(makeSeparator());
     }
 
-    // 3. 窗口核心状态直达项（折叠 & 穿透）
+    // 3. 窗口核心状态直达项（动图播放控制 / 折叠 & 穿透）
+    if (snap.isAnimatedGif) {
+        PinMenuItem gifItem;
+        gifItem.icon = snap.isGifPlaying
+            ? CaptureIconId::ActionRecordPause
+            : CaptureIconId::ActionRecordStart;
+        gifItem.isChecked = snap.isGifPlaying;
+        gifItem.label = snap.isGifPlaying
+            ? tools3000::core::trWCstrFor(zh, L"暂停动图播放", L"Pause Animation")
+            : tools3000::core::trWCstrFor(zh, L"继续动图播放", L"Resume Animation");
+        gifItem.shortcutText = L"Space";
+        gifItem.command = {PinMenuAction::ToggleGifPlayback, 0};
+        data.items.push_back(std::move(gifItem));
+    }
     {
         PinMenuItem foldItem;
         foldItem.icon = CaptureIconId::ActionFold;
@@ -539,7 +552,18 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         data.items.push_back(std::move(ocrParent));
     }
 
-    // 5. 二级聚合：旋转翻转与滤镜（异常缩放/滤镜状态在一级微标直观回显）
+    // 4b. 若正处于局部裁剪态，在根菜单置顶醒目「退出局部裁剪」；常态下收敛至「旋转翻转与滤镜」二级菜单以严守 7±2 认知负荷
+    if (!snap.isFolded && snap.isCropMode) {
+        PinMenuItem exitCrop;
+        exitCrop.icon = CaptureIconId::PropAspectRatio;
+        exitCrop.isChecked = true;
+        exitCrop.label = tools3000::core::trWCstrFor(zh, L"退出局部裁剪", L"Exit Crop Mode");
+        exitCrop.shortcutText = L"K";
+        exitCrop.command = {PinMenuAction::StartCropMode, 0};
+        data.items.push_back(std::move(exitCrop));
+    }
+
+    // 5. 二级聚合：旋转翻转与滤镜（含局部裁剪/像素取色；异常缩放/滤镜状态在一级微标直观回显）
     {
         PinMenuItem transformParent;
         transformParent.icon = CaptureIconId::ActionRotate;
@@ -558,6 +582,27 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
             badge += tools3000::core::trWCstrFor(zh, L"反色", L"Inv");
         }
         transformParent.statusBadge = std::move(badge);
+
+        if (!snap.isFolded) {
+            PinMenuItem cropItem;
+            cropItem.icon = CaptureIconId::PropAspectRatio;
+            cropItem.isChecked = snap.isCropMode;
+            cropItem.label = snap.isCropMode
+                ? tools3000::core::trWCstrFor(zh, L"退出局部裁剪", L"Exit Crop Mode")
+                : tools3000::core::trWCstrFor(zh, L"局部裁剪", L"Crop Pin");
+            cropItem.shortcutText = L"K";
+            cropItem.command = {PinMenuAction::StartCropMode, 0};
+            transformParent.submenu.push_back(std::move(cropItem));
+
+            PinMenuItem pickItem;
+            pickItem.icon = CaptureIconId::PropPipette;
+            pickItem.label = tools3000::core::trWCstrFor(zh, L"取此处像素颜色", L"Pick Pixel Color");
+            pickItem.shortcutText = L"C";
+            pickItem.command = {PinMenuAction::PickPixelColor, 0};
+            transformParent.submenu.push_back(std::move(pickItem));
+
+            transformParent.submenu.push_back(makeSeparator());
+        }
 
         PinMenuItem reset1x;
         reset1x.icon = CaptureIconId::ActionResetScale;
@@ -661,6 +706,17 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         arrangeAll.label = tools3000::core::trWCstrFor(zh, L"网格整理全部贴图", L"Arrange All Pins");
         arrangeAll.command = {PinMenuAction::ArrangeAllPins, 0};
         multiParent.submenu.push_back(std::move(arrangeAll));
+
+        PinMenuItem undoClose;
+        undoClose.icon = CaptureIconId::ActionUndo;
+        undoClose.label = tools3000::core::trWCstrFor(zh, L"恢复最近关闭的贴图", L"Restore Last Closed Pin");
+        undoClose.shortcutText = L"Shift+F3";
+        undoClose.isDisabled = (snap.closedRecycleCount == 0);
+        if (snap.closedRecycleCount > 0) {
+            undoClose.statusBadge = std::format(L"{}", snap.closedRecycleCount);
+        }
+        undoClose.command = {PinMenuAction::UndoClosePin, 0};
+        multiParent.submenu.push_back(std::move(undoClose));
 
         PinMenuItem hideAll;
         hideAll.icon = CaptureIconId::ActionClickThrough;
@@ -786,6 +842,18 @@ PinMenuCommand PinContextMenuBuilder::resolveDirectKeyShortcut(WPARAM vk,
             case 'V':
             case '4': return {PinMenuAction::FlipVertical, 0};
             case '0': return {PinMenuAction::ResetScale, 0};
+            case 'C': return !snap.hasSelectedText
+                ? PinMenuCommand{PinMenuAction::PickPixelColor, shift ? 1 : 0}
+                : PinMenuCommand{};
+            case 'K': return !shift
+                ? PinMenuCommand{PinMenuAction::StartCropMode, 0}
+                : PinMenuCommand{};
+            case VK_F3: return (shift && snap.closedRecycleCount > 0)
+                ? PinMenuCommand{PinMenuAction::UndoClosePin, 0}
+                : PinMenuCommand{};
+            case VK_SPACE: return (!shift && snap.isAnimatedGif)
+                ? PinMenuCommand{PinMenuAction::ToggleGifPlayback, 0}
+                : PinMenuCommand{};
             case VK_TAB: return snap.hasTranslation
                 ? PinMenuCommand{PinMenuAction::ToggleTranslationOverlay, 0}
                 : PinMenuCommand{};

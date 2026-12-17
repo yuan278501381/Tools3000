@@ -214,6 +214,12 @@ struct FusionOptions {
 /// 返回默认 6 类结果来源优先级顺序：应用 -> 系统设置与命令 -> 文件夹 -> 文件 -> 浏览器书签 -> 网页搜索
 std::vector<std::string> defaultResultTypeOrder();
 
+/// 返回指定排序档案对应的标准 6 类结果来源顺序（单一事实源，与前端预设 1:1 对齐）：
+/// - BalancedFrecency -> ["app", "command", "folder", "file", "bookmark", "web"]
+/// - FilesFirst       -> ["folder", "file", "app", "command", "bookmark", "web"]
+/// - LauncherFirst    -> ["app", "command", "bookmark", "file", "folder", "web"]
+std::vector<std::string> defaultResultTypeOrderForProfile(RankingProfile profile);
+
 /// 规范化结果来源优先级配置（白名单校验、去重并自动补齐缺失项）
 std::vector<std::string> normalizeResultTypeOrder(const nlohmann::json& raw);
 

@@ -4,6 +4,7 @@
 
 #include "capture/InPlaceTranslateEngine.h"
 
+#include "core/stats/StatsManager.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/WinUtils.h"
 
@@ -2882,7 +2883,122 @@ InPlaceTranslateRenderResult InPlaceTranslateEngine::renderTranslatedCanvas(
     res.paragraphs = std::move(paragraphs);
     res.renderedCount = rendered;
     res.success = (rendered > 0);
+    if (res.success) {
+        tools3000::core::StatsManager::instance().recordFeatureUsage("use_tr");
+    }
     return res;
+}
+
+cv::Mat InPlaceTranslateEngine::rerenderSingleTranslatedBlock(
+    const cv::Mat& currentTranslatedImage,
+    const cv::Mat& sourceImage,
+    const RECT& blockRect,
+    const std::string& newTranslatedText,
+    const std::string& targetLangCode) {
+    if (currentTranslatedImage.empty()) {
+        return {};
+    }
+    if (sourceImage.empty() ||
+        (currentTranslatedImage.channels() != 3 && currentTranslatedImage.channels() != 4) ||
+        (sourceImage.channels() != 3 && sourceImage.channels() != 4) ||
+        currentTranslatedImage.cols != sourceImage.cols ||
+        currentTranslatedImage.rows != sourceImage.rows ||
+        blockRect.right <= blockRect.left ||
+        blockRect.bottom <= blockRect.top) {
+        return currentTranslatedImage.clone();
+    }
+
+    const cv::Rect imgBounds(0, 0, currentTranslatedImage.cols, currentTranslatedImage.rows);
+    const cv::Rect targetRect =
+        cv::Rect(blockRect.left, blockRect.top,
+                 blockRect.right - blockRect.left,
+                 blockRect.bottom - blockRect.top) & imgBounds;
+    if (targetRect.width <= 1 || targetRect.height <= 1) {
+        return currentTranslatedImage.clone();
+    }
+
+    auto normalizeLangCode = [](std::string_view raw) noexcept -> std::string_view {
+        if (raw.empty() || raw == "zh" || raw == "zh-Hans" || raw == "zh-CN") return "zh-CN";
+        if (raw == "zh-Hant" || raw == "zh-TW" || raw == "zh-HK") return "zh-TW";
+        if (raw == "en" || raw == "en-US" || raw == "en-GB") return "en";
+        if (raw == "ja" || raw == "ja-JP") return "ja";
+        if (raw == "ko" || raw == "ko-KR") return "ko";
+        if (raw == "ar" || raw == "ar-SA") return "ar-SA";
+        return raw;
+    };
+    const std::string_view effectiveLang = normalizeLangCode(targetLangCode);
+
+    cv::Mat bgrCanvas;
+    cv::Mat preservedAlpha;
+    if (currentTranslatedImage.channels() == 4) {
+        cv::cvtColor(currentTranslatedImage, bgrCanvas, cv::COLOR_BGRA2BGR);
+        cv::extractChannel(currentTranslatedImage, preservedAlpha, 3);
+    } else {
+        bgrCanvas = currentTranslatedImage.clone();
+    }
+
+    cv::Mat sourceBgr;
+    if (sourceImage.channels() == 4) {
+        cv::cvtColor(sourceImage, sourceBgr, cv::COLOR_BGRA2BGR);
+    } else {
+        sourceBgr = sourceImage;
+    }
+
+    // 仅截取 blockRect 周边 16px 上下文补丁做局部样式采样、背景修复与重绘，
+    // 复合回写时严格限定在 targetRect 内，100% 保证其他区块一像素不动。
+    constexpr int kContextPadPx = 16;
+    const cv::Rect patchRoi = cv::Rect(
+        targetRect.x - kContextPadPx,
+        targetRect.y - kContextPadPx,
+        targetRect.width + kContextPadPx * 2,
+        targetRect.height + kContextPadPx * 2) & imgBounds;
+    if (patchRoi.width <= 1 || patchRoi.height <= 1) {
+        return currentTranslatedImage.clone();
+    }
+
+    const cv::Mat sourcePatch = sourceBgr(patchRoi).clone();
+    cv::Mat workPatch = sourcePatch.clone();
+    const cv::Rect localRect(
+        targetRect.x - patchRoi.x,
+        targetRect.y - patchRoi.y,
+        targetRect.width,
+        targetRect.height);
+
+    const std::string trimmedNew = trimWhitespace(newTranslatedText);
+    const bool hasExplicitNewline = (trimmedNew.find('\n') != std::string::npos);
+
+    TranslationParagraph localPara{};
+    localPara.unionRect = localRect;
+    localPara.lineRects.push_back(localRect);
+    localPara.isSingleLine = (!hasExplicitNewline && localRect.height <= 42);
+    localPara.originalText = trimmedNew;
+    localPara.translatedText = trimmedNew;
+
+    ExtractedTextStyle style = extractParagraphStyle(sourcePatch, localPara, effectiveLang);
+
+    // 阶段 1：复用线性背景平面 / 逐行渐变 / 0 显存 Telea 擦除原块区域文字
+    eraseParagraphBackground(workPatch, sourcePatch, localPara, style, {});
+
+    // 阶段 2：若新译文非空，以 DirectWrite 自适应字号在局部区域内重绘新译文
+    if (!trimmedNew.empty()) {
+        SafeLayoutBox localBox{};
+        localBox.rect = localRect;
+        localBox.centerHoriz = false;
+        localBox.safeTopY = (std::max)(0, localRect.y - 2);
+        localBox.safeBottomY = (std::min)(workPatch.rows, localRect.y + localRect.height + 2);
+        renderParagraphOntoBgr(workPatch, localPara, localBox, style, effectiveLang);
+    }
+
+    // 阶段 3：严格仅将 targetRect 内像素复合回 bgrCanvas，保持其余区域 100% 原始像素
+    workPatch(localRect).copyTo(bgrCanvas(targetRect));
+
+    if (currentTranslatedImage.channels() == 4) {
+        cv::Mat outBgra;
+        cv::cvtColor(bgrCanvas, outBgra, cv::COLOR_BGR2BGRA);
+        cv::insertChannel(preservedAlpha, outBgra, 3);
+        return outBgra;
+    }
+    return bgrCanvas;
 }
 
 } // namespace tools3000::capture

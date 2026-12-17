@@ -19,7 +19,8 @@ namespace {
 constexpr int ANIM_INTERVAL_MS = 16;
 
 bool isCaptureOverlayVisible() noexcept {
-    if (tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible()) {
+    auto& kh = tools3000::core::KeyboardHook::instance();
+    if (kh.isAnyCaptureOverlayVisible() || kh.isScreenAnnotatorDrawing()) {
         return true;
     }
     HWND captureHwnd = FindWindowW(L"Tools3000_CaptureOverlay", nullptr);
@@ -29,7 +30,8 @@ bool isCaptureOverlayVisible() noexcept {
 }
 
 bool isCaptureOverlayVisibleFast() noexcept {
-    return tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible();
+    auto& kh = tools3000::core::KeyboardHook::instance();
+    return kh.isAnyCaptureOverlayVisible() || kh.isScreenAnnotatorDrawing();
 }
 
 int randomIntInclusive(int minVal, int maxVal) {

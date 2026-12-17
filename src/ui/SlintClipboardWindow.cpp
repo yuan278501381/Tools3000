@@ -1976,20 +1976,47 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         pushSettingsNow();
         return;
     }
+    auto handoffForegroundAndHideForPaste = [this](bool hideAfter, bool autoPaste, bool rustWasFocused, HWND target) -> bool {
+        const HWND selfHwnd = m_hwnd.load(std::memory_order_acquire);
+        const HWND fgNow = GetForegroundWindow();
+        const bool selfIsFgNow =
+            (selfHwnd != nullptr && fgNow != nullptr && (fgNow == selfHwnd || IsChild(selfHwnd, fgNow) != FALSE));
+        const bool heldForeground =
+            m_focusActivated.load(std::memory_order_acquire) || rustWasFocused || selfIsFgNow;
+
+        // Issue #153：当本窗持有前台权时，必须在隐藏前后显式解除 Windows 前景锁并可靠移交前台给目标窗
+        if (heldForeground) {
+            AllowSetForegroundWindow(ASFW_ANY);
+        }
+        if (hideAfter) {
+            hide();
+        } else if (autoPaste) {
+            markPasteKeepOpenSession();
+        }
+        if (heldForeground && autoPaste && target && IsWindow(target)) {
+            AllowSetForegroundWindow(ASFW_ANY);
+            if (!tools3000::clipboard::ClipboardManager::isTargetForegroundActive(target)) {
+                if (!SetForegroundWindow(target) ||
+                    !tools3000::clipboard::ClipboardManager::isTargetForegroundActive(target)) {
+                    (void)tools3000::core::WinUtils::activateWindowForeground(target);
+                }
+            }
+        }
+        return heldForeground;
+    };
     if (action == "pasteItem") {
         const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
         const auto s = mgr.getSettings();
         const bool plain = msg.value("plainTextOnly", s.plainTextByDefault);
         const bool autoPaste = msg.value("autoPaste", s.autoPaste);
         const bool hideAfter = msg.value("hideAfter", s.hideOnPaste && !m_pinned);
+        const bool rustWasFocused = msg.value("wasFocused", false);
         const HWND target = resolvePasteTargetHwnd();
-        if (hideAfter) {
-            hide();
-        } else if (autoPaste) {
-            markPasteKeepOpenSession();
-        }
-        std::thread([id, plain, autoPaste, target]() {
-            if (!tools3000::clipboard::ClipboardManager::instance().activateItem(id, plain, autoPaste, target)) {
+        const bool recoveredFromFocusLoss =
+            handoffForegroundAndHideForPaste(hideAfter, autoPaste, rustWasFocused, target);
+        std::thread([id, plain, autoPaste, target, recoveredFromFocusLoss]() {
+            if (!tools3000::clipboard::ClipboardManager::instance().activateItem(
+                    id, plain, autoPaste, target, recoveredFromFocusLoss)) {
                 LOG_WARN("SlintClipboardWindow: activateItem failed (id={}, plain={}, autoPaste={}, target=0x{:X})",
                          id, plain, autoPaste, reinterpret_cast<uintptr_t>(target));
             }
@@ -2009,14 +2036,13 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         const std::string sep = msg.value("separator", "\n");
         const bool autoPaste = msg.value("autoPaste", s.autoPaste);
         const bool hideAfter = msg.value("hideAfter", s.hideOnPaste && !m_pinned);
+        const bool rustWasFocused = msg.value("wasFocused", false);
         const HWND target = resolvePasteTargetHwnd();
-        if (hideAfter) {
-            hide();
-        } else if (autoPaste) {
-            markPasteKeepOpenSession();
-        }
-        std::thread([ids = std::move(ids), sep, autoPaste, target]() {
-            if (!tools3000::clipboard::ClipboardManager::instance().activateItemsBatch(ids, sep, autoPaste, target)) {
+        const bool recoveredFromFocusLoss =
+            handoffForegroundAndHideForPaste(hideAfter, autoPaste, rustWasFocused, target);
+        std::thread([ids = std::move(ids), sep, autoPaste, target, recoveredFromFocusLoss]() {
+            if (!tools3000::clipboard::ClipboardManager::instance().activateItemsBatch(
+                    ids, sep, autoPaste, target, recoveredFromFocusLoss)) {
                 LOG_WARN("SlintClipboardWindow: activateItemsBatch failed (count={}, autoPaste={}, target=0x{:X})",
                          ids.size(), autoPaste, reinterpret_cast<uintptr_t>(target));
             }
@@ -2092,7 +2118,10 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         (void)mgr.setItemsGroup(ids, msg.value("groupId", ""));
         return;
     }
-    if (action == "pinImage") {
+    if (action == "pinItem" || action == "pinImage") {
+        if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/capture/enabled", true)) {
+            return;
+        }
         const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
         const bool autoOcr = msg.value("autoOcr", false);
         const bool autoTranslate = msg.value("autoTranslate", false);
@@ -2105,6 +2134,27 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
                 autoOcr,
                 autoTranslate
             });
+            return;
+        }
+        if (action == "pinItem" && id > 0) {
+            const auto item = mgr.getItem(id);
+            if (item.is_object()) {
+                const std::string kind = item.value("kind", "");
+                if (kind == "text" || kind == "color") {
+                    std::string fullText = item.value("text", "");
+                    if (fullText.empty() && kind == "color") {
+                        fullText = item.value("colorHex", "");
+                    }
+                    if (fullText.empty()) {
+                        fullText = item.value("preview", "");
+                    }
+                    if (!fullText.empty()) {
+                        if (!m_pinned) hide();
+                        tools3000::core::EventBus::instance().publish(
+                            tools3000::core::ActionPinTextEvent{std::move(fullText)});
+                    }
+                }
+            }
         }
         return;
     }
@@ -2246,16 +2296,18 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
     }
     if (action == "queuePasteNext") {
         const bool hideAfter = msg.value("hideAfter", !m_pinned);
+        const bool rustWasFocused = msg.value("wasFocused", false);
         const HWND target = resolvePasteTargetHwnd();
-        if (hideAfter && isVisible()) hide();
+        (void)handoffForegroundAndHideForPaste(hideAfter && isVisible(), true, rustWasFocused, target);
         (void)mgr.pasteNextFromQueue(target, false, false);
         pushQueueStateNow();
         return;
     }
     if (action == "queueAutoFillTab") {
         const bool hideAfter = msg.value("hideAfter", !m_pinned);
+        const bool rustWasFocused = msg.value("wasFocused", false);
         const HWND target = resolvePasteTargetHwnd();
-        if (hideAfter && isVisible()) hide();
+        (void)handoffForegroundAndHideForPaste(hideAfter && isVisible(), true, rustWasFocused, target);
         (void)mgr.startPasteQueueAutoFillTab(target);
         pushQueueStateNow();
         return;
