@@ -734,6 +734,7 @@ private:
     std::array<D2D1_RECT_F, 5> m_btnColorDotFloatingRects = {};
     PinTranslateBarLayout m_translateBarLayout{};
     PinTranslateBarButton m_hoverTranslateBarBtn = PinTranslateBarButton::None;
+    PinTranslateBarButton m_pressedTranslateBarBtn = PinTranslateBarButton::None;
     bool m_hoverCopyFloating = false;
     bool m_hoverCopyTableFloating = false;
     bool m_hoverOpenPanelFloating = false;
@@ -797,6 +798,7 @@ private:
     void clearHoverToolbarRects() noexcept;
     void clearTranslateBarState() noexcept;
     void handleTranslateBarButtonClick(PinTranslateBarButton btn);
+    bool isTranslateBarButtonHitWithSlop(PinTranslateBarButton btn, int x, int y, float slopPx) const noexcept;
     int hitTestInteractiveButton(int x, int y) const noexcept;
     bool isInteractiveButtonHitWithSlop(int btnId, int x, int y, float slopPx) const noexcept;
     void executeInteractiveButton(int btnId, int clientX, int clientY, bool shiftHeld);

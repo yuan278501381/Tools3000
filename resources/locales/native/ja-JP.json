@@ -1582,5 +1582,13 @@
   "高刷||Smooth": "高フレーム",
   "高精度||Medium": "高精度",
   "默认||Default": "デフォルト",
-  "鼠标自动运镜||Auto Zoom": "マウス自動ズーム"
+  "鼠标自动运镜||Auto Zoom": "マウス自動ズーム",
+  "Toolbar button hidden (middle-click grip to restore, right-click toolbar to customize)": "ツールバーボタンを非表示にしました（グリップを中クリックで復元、ツールバーを右クリックでカスタマイズ）",
+  "All screenshot toolbar buttons restored": "すべてのスクリーンショットツールバーボタンを復元しました",
+  "Hide this button": "このボタンを非表示",
+  "Restore all toolbar buttons": "すべてのツールバーボタンを復元",
+  "Customize toolbar...": "ツールバーをカスタマイズ...",
+  "Clipboard is busy; copy failed (saved to history, please retry)": "クリップボードが使用中のためコピーに失敗しました（履歴に保存済み、再試行してください）",
+  "Clipboard is busy; copy failed, please retry": "クリップボードが使用中のためコピーに失敗しました。再試行してください",
+  "Recording encoder initialization failed. Please switch format or retry": "録画エンコーダーの初期化に失敗しました。形式を切り替えるか再試行してください"
 }

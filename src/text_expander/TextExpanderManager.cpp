@@ -1154,7 +1154,8 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
     Sleep(12);
     waitModifiersReleased(120);
 
-    // 2. 若模板需要 {{clipboard}}，先抓取剪贴板快照（单次读取同时提供宏文本与还原快照）
+    // 2. 若模板需要剪贴板类宏或文本变换函数（{{clipboard}} / {{upper:clipboard}} / {{lower:clipboard}} 等），
+    //    先抓取剪贴板快照（单次读取同时提供宏文本与还原快照）
     const bool needsClipboardMacro = TextExpanderMatcher::templateUsesClipboard(job.replacementW);
     ClipboardSnapshot originalSnapshot{};
     if (needsClipboardMacro) {

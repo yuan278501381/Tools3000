@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "Najpierw narysuj kierunek",
     "gesture_suffix_hint": "Naciśnij bez puszczania po narysowaniu, aby rozróżnić ten sam gest (np. ↑ + Lewy przycisk)",
     "gesture_suffix_draw_first_tip": "Najpierw nagraj lub wybierz kierunek gestu",
-    "gesture_suffix_same_trigger_tip": "Nie może być taki sam jak aktywny przycisk wyzwalający"
+    "gesture_suffix_same_trigger_tip": "Nie może być taki sam jak aktywny przycisk wyzwalający",
+    "todo_rem_invalid_date": "Nieprawidłowy format daty. Wpisz YYYY-MM-DD",
+    "todo_rem_invalid_time": "Nieprawidłowy format godziny. Wpisz HH:MM (np. 22:30)",
+    "todo_qa_placeholder": "Dodaj szybkie zadanie... Enter zapisuje, Esc anuluje",
+    "todo_qa_added_more": "Dodano: {{count}}. Pisz dalej, aby dodać kolejne",
+    "todo_qa_switch_list": "Zmień listę docelową ({{current}}/{{total}})",
+    "todo_qa_title": "Szybkie dodawanie",
+    "todo_qa_keep_adding": "Ciągłe",
+    "todo_qa_cancel_esc": "Anuluj (Esc)",
+    "todo_qa_due_today": "Termin dziś",
+    "todo_qa_open_full": "Otwórz zadania",
+    "ui_scale_toast_auto": "Skala interfejsu: Automatyczna ({{pct}}%)",
+    "ui_scale_toast_fixed": "Skala interfejsu: {{pct}}%",
+    "gen_ui_scale_title": "Globalna skala interfejsu",
+    "gen_ui_scale_auto": "Automatyczna (inteligentne HiDPI)",
+    "cap_copy_drop_file_title": "Kopiuj zrzut także jako plik obrazu (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "Super Panel i szybkie akcje",

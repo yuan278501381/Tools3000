@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "Draw a stroke first",
     "gesture_suffix_hint": "Press while holding after drawing to branch the same stroke (e.g. ↑ + Left Click)",
     "gesture_suffix_draw_first_tip": "Please record or select a direction stroke first",
-    "gesture_suffix_same_trigger_tip": "Cannot match the active trigger button"
+    "gesture_suffix_same_trigger_tip": "Cannot match the active trigger button",
+    "todo_rem_invalid_date": "Invalid date format. Please enter YYYY-MM-DD",
+    "todo_rem_invalid_time": "Invalid time format. Please enter HH:MM (e.g. 22:30)",
+    "todo_qa_placeholder": "Add a quick task... Enter to save, Esc to cancel",
+    "todo_qa_added_more": "Added {{count}}. Keep typing to add another",
+    "todo_qa_switch_list": "Switch target list ({{current}}/{{total}})",
+    "todo_qa_title": "Quick Add Todo",
+    "todo_qa_keep_adding": "Keep adding",
+    "todo_qa_cancel_esc": "Cancel (Esc)",
+    "todo_qa_due_today": "Due today",
+    "todo_qa_open_full": "Open To Do",
+    "ui_scale_toast_auto": "UI Scale: Auto ({{pct}}%)",
+    "ui_scale_toast_fixed": "UI Scale: {{pct}}%",
+    "gen_ui_scale_title": "Global Interface Scale",
+    "gen_ui_scale_auto": "Auto (HiDPI Smart)",
+    "cap_copy_drop_file_title": "Also Copy as Image File (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "Super Panel & Quick Actions",

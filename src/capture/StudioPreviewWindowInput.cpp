@@ -277,12 +277,8 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
     if (m_preparingSession) {
         for (auto it = m_hitZones.rbegin(); it != m_hitZones.rend(); ++it) {
             if (!pointInRectF(it->rect, lx, ly)) continue;
-            if (it->id == Hit_MinimizeBtn) {
-                if (m_hwnd) ShowWindow(m_hwnd, SW_MINIMIZE);
-                return;
-            }
-            if (it->id == Hit_MaxRestoreBtn) {
-                toggleMaximizeRestore();
+            if (it->id == Hit_MinimizeBtn || it->id == Hit_MaxRestoreBtn) {
+                beginPressedActionHit(it->id, it->rect);
                 return;
             }
         }
@@ -298,41 +294,17 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
 
         // ── 未导出防丢关闭确认模态框热区处理（最高优先拦截） ──
         if (m_closeConfirmModalOpen) {
-            if (id == Hit_CloseConfirmBackdrop || id == Hit_CloseConfirmCancelBtn) {
+            if (id == Hit_CloseConfirmBackdrop) {
                 m_closeConfirmModalOpen = false;
                 InvalidateRect(m_hwnd, nullptr, FALSE);
-                return;
-            }
-            if (id == Hit_CloseConfirmCard) {
-                return;
-            }
-            if (id == Hit_CloseConfirmSkipStudioCheck) {
+            } else if (id == Hit_CloseConfirmSkipStudioCheck) {
                 m_confirmSkipStudioNextTime = !m_confirmSkipStudioNextTime;
                 tools3000::core::ConfigManager::instance().set<bool>(
                     "/recording/studioMode", !m_confirmSkipStudioNextTime);
                 InvalidateRect(m_hwnd, nullptr, FALSE);
-                return;
-            }
-            if (id == Hit_CloseConfirmDiscardBtn) {
-                m_closeConfirmModalOpen = false;
-                discardOriginalAndClose();
-                return;
-            }
-            if (id == Hit_CloseConfirmSaveBtn) {
-                m_closeConfirmModalOpen = false;
-                if (!hasStudioEditsToRender()) {
-                    keepOriginalAndClose();
-                } else {
-                    m_closeAfterSaveExport = true;
-                    m_exportModalOpen = true;
-                    m_exportCompletedCard = false;
-                    m_editingExportName = false;
-                    m_openDropdown = ExportDropdownKind::None;
-                    ensureNonCollidingExportStem();
-                    InvalidateRect(m_hwnd, nullptr, FALSE);
-                    startAsyncExport();
-                }
-                return;
+            } else if (id == Hit_CloseConfirmCancelBtn || id == Hit_CloseConfirmDiscardBtn ||
+                       id == Hit_CloseConfirmSaveBtn) {
+                beginPressedActionHit(id, it->rect);
             }
             return;
         }
@@ -354,7 +326,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
         }
-        if (id == Hit_ModalBackdrop || id == Hit_ModalCloseBtn) {
+        if (id == Hit_ModalBackdrop) {
             if (!m_exporting.load(std::memory_order_acquire)) {
                 m_exportModalOpen = false;
                 m_exportCompletedCard = false;
@@ -362,6 +334,10 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                 m_openDropdown = ExportDropdownKind::None;
                 InvalidateRect(m_hwnd, nullptr, FALSE);
             }
+            return;
+        }
+        if (id == Hit_ModalCloseBtn || id == Hit_ModalResultFinishCloseBtn || id == Hit_ModalConfirmExportBtn) {
+            beginPressedActionHit(id, it->rect);
             return;
         }
         if (id == Hit_ModalResultCopyFileBtn) {
@@ -388,10 +364,6 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             m_openDropdown = ExportDropdownKind::None;
             ensureNonCollidingExportStem();
             InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-        if (id == Hit_ModalResultFinishCloseBtn) {
-            finishExportedSessionAndClose();
             return;
         }
         if (id == Hit_ModalCardBody) {
@@ -435,38 +407,18 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
         }
-        if (id == Hit_ModalGifProgressBarCheck) {
+        if (id == Hit_ModalGifProgressBarCheck || id == Hit_ModalGifNoLoopCheck ||
+            id == Hit_ModalSavePrefsCheck || id == Hit_ModalAutoCloseCheck) {
             m_editingExportName = false;
             m_openDropdown = ExportDropdownKind::None;
-            m_exportOpts.gifShowProgressBar = !m_exportOpts.gifShowProgressBar;
+            if (id == Hit_ModalGifProgressBarCheck) m_exportOpts.gifShowProgressBar = !m_exportOpts.gifShowProgressBar;
+            else if (id == Hit_ModalGifNoLoopCheck) m_exportOpts.gifLoopCount = (m_exportOpts.gifLoopCount < 0) ? 0 : -1;
+            else if (id == Hit_ModalSavePrefsCheck) m_saveExportPrefs = !m_saveExportPrefs;
+            else {
+                m_autoCloseAfterExport = !m_autoCloseAfterExport;
+                tools3000::core::ConfigManager::instance().set<bool>("/recording/studioExport/autoClose", m_autoCloseAfterExport);
+            }
             InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-        if (id == Hit_ModalGifNoLoopCheck) {
-            m_editingExportName = false;
-            m_openDropdown = ExportDropdownKind::None;
-            m_exportOpts.gifLoopCount = (m_exportOpts.gifLoopCount < 0) ? 0 : -1;
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-        if (id == Hit_ModalSavePrefsCheck) {
-            m_editingExportName = false;
-            m_openDropdown = ExportDropdownKind::None;
-            m_saveExportPrefs = !m_saveExportPrefs;
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-        if (id == Hit_ModalAutoCloseCheck) {
-            m_editingExportName = false;
-            m_openDropdown = ExportDropdownKind::None;
-            m_autoCloseAfterExport = !m_autoCloseAfterExport;
-            tools3000::core::ConfigManager::instance().set<bool>(
-                "/recording/studioExport/autoClose", m_autoCloseAfterExport);
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-        if (id == Hit_ModalConfirmExportBtn) {
-            startAsyncExport();
             return;
         }
 
@@ -480,37 +432,14 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             m_editingWatermarkText = false;
         }
 
-        // ── 顶栏与导航热区 ──
-        if (id == Hit_MinimizeBtn) {
-            if (m_hwnd) ShowWindow(m_hwnd, SW_MINIMIZE);
-            return;
-        }
-        if (id == Hit_MaxRestoreBtn) {
-            toggleMaximizeRestore();
-            return;
-        }
-        if (id == Hit_CloseBtn) {
-            if (m_exporting.load(std::memory_order_acquire)) {
-                m_cancelExport.store(true, std::memory_order_release);
-                joinExportWorkerIfDone(true);
-                m_exporting.store(false, std::memory_order_release);
-                m_closeAfterSaveExport = false;
-            }
-            requestCloseWithConfirm();
+        // ── 顶栏与导航热区（关闭/最小化/最大化/保留原片统一走 Press-then-Release） ──
+        if (id == Hit_MinimizeBtn || id == Hit_MaxRestoreBtn ||
+            id == Hit_CloseBtn || id == Hit_KeepOriginalBtn) {
+            beginPressedActionHit(id, it->rect);
             return;
         }
         if (id == Hit_ToggleRawModeBtn) {
             toggleRawOutputPreset();
-            return;
-        }
-        if (id == Hit_KeepOriginalBtn) {
-            if (m_exporting.load(std::memory_order_acquire)) {
-                m_cancelExport.store(true, std::memory_order_release);
-                joinExportWorkerIfDone(true);
-                m_exporting.store(false, std::memory_order_release);
-                m_closeAfterSaveExport = false;
-            }
-            keepOriginalAndClose();
             return;
         }
         if (id == Hit_OpenExportModalBtn) {
@@ -529,31 +458,12 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
         }
-        if (id == Hit_QuickOpenAnnotations) {
-            m_activeTab = LeftRailTab::Annotations;
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-        if (id == Hit_SplitAtPlayhead) {
-            splitClipAtCurrentCursor(false);
-            return;
-        }
-        if (id == Hit_DeleteSelectedItem) {
-            deleteSelectedTimelineEntity();
-            return;
-        }
-        if (id == Hit_CycleClipSpeed) {
-            cycleSelectedClipSpeed();
-            return;
-        }
-        if (id == Hit_UndoBtn) {
-            performUndo();
-            return;
-        }
-        if (id == Hit_RedoBtn) {
-            performRedo();
-            return;
-        }
+        if (id == Hit_QuickOpenAnnotations) { m_activeTab = LeftRailTab::Annotations; InvalidateRect(m_hwnd, nullptr, FALSE); return; }
+        if (id == Hit_SplitAtPlayhead) { splitClipAtCurrentCursor(false); return; }
+        if (id == Hit_DeleteSelectedItem) { deleteSelectedTimelineEntity(); return; }
+        if (id == Hit_CycleClipSpeed) { cycleSelectedClipSpeed(); return; }
+        if (id == Hit_UndoBtn) { performUndo(); return; }
+        if (id == Hit_RedoBtn) { performRedo(); return; }
         if (id == Hit_TransportJumpStart) {
             m_playing = false;
             m_hoverSkimming = false;
@@ -1460,6 +1370,17 @@ void StudioPreviewWindow::handleMouseMove(float lx, float ly, bool leftButtonDow
     m_lastMouseLx = lx;
     m_lastMouseLy = ly;
 
+    if (m_pressedActionHitId != Hit_None) {
+        if (!leftButtonDown) {
+            cancelPressedActionHit();
+        } else {
+            const int nextHover = isPressedActionReleasedInside(m_pressedActionHitId, m_pressedActionRect, lx, ly)
+                ? m_pressedActionHitId : Hit_None;
+            if (nextHover != m_hoveredHitId) { m_hoveredHitId = nextHover; InvalidateRect(m_hwnd, nullptr, FALSE); }
+            return;
+        }
+    }
+
     if (!m_trackingMouseLeave && m_hwnd) {
         TRACKMOUSEEVENT tme{};
         tme.cbSize = sizeof(tme);
@@ -1831,7 +1752,100 @@ void StudioPreviewWindow::handleMouseMove(float lx, float ly, bool leftButtonDow
     }
 }
 
-void StudioPreviewWindow::handleMouseUp() {
+void StudioPreviewWindow::beginPressedActionHit(int hitId, const D2D1_RECT_F& rect) noexcept {
+    m_pressedActionHitId = hitId;
+    m_pressedActionRect = rect;
+    if (m_hwnd) { SetCapture(m_hwnd); InvalidateRect(m_hwnd, nullptr, FALSE); }
+}
+
+void StudioPreviewWindow::cancelPressedActionHit() noexcept {
+    if (m_pressedActionHitId == Hit_None) return;
+    m_pressedActionHitId = Hit_None;
+    m_pressedActionRect = {};
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+bool StudioPreviewWindow::isPressedActionReleasedInside(
+    int hitId, const D2D1_RECT_F& pressedRc, float lx, float ly) const noexcept {
+    if (hitId == Hit_None) return false;
+    int strictHit = Hit_None;
+    for (auto it = m_hitZones.rbegin(); it != m_hitZones.rend(); ++it) {
+        if (pointInRectF(it->rect, lx, ly)) { strictHit = it->id; break; }
+    }
+    if (strictHit == hitId) return true;
+    const bool bgHit = (strictHit == Hit_None || strictHit == Hit_ModalBackdrop ||
+        strictHit == Hit_ModalCardBody || strictHit == Hit_CloseConfirmBackdrop ||
+        strictHit == Hit_CloseConfirmCard);
+    if (!bgHit) return false;
+    constexpr float kSlopDip = 4.0f;
+    return pressedRc.right > pressedRc.left && pressedRc.bottom > pressedRc.top &&
+           lx >= pressedRc.left - kSlopDip && lx <= pressedRc.right + kSlopDip &&
+           ly >= pressedRc.top - kSlopDip && ly <= pressedRc.bottom + kSlopDip;
+}
+
+void StudioPreviewWindow::executePressedActionHit(int hitId) {
+    auto abortActiveExport = [&]() {
+        if (m_exporting.load(std::memory_order_acquire)) {
+            m_cancelExport.store(true, std::memory_order_release);
+            joinExportWorkerIfDone(true);
+            m_exporting.store(false, std::memory_order_release);
+            m_closeAfterSaveExport = false;
+        }
+    };
+    switch (hitId) {
+        case Hit_MinimizeBtn: if (m_hwnd) ShowWindow(m_hwnd, SW_MINIMIZE); break;
+        case Hit_MaxRestoreBtn: toggleMaximizeRestore(); break;
+        case Hit_CloseBtn: abortActiveExport(); requestCloseWithConfirm(); break;
+        case Hit_KeepOriginalBtn: abortActiveExport(); keepOriginalAndClose(); break;
+        case Hit_ModalCloseBtn:
+            if (!m_exporting.load(std::memory_order_acquire)) {
+                m_exportModalOpen = m_exportCompletedCard = m_editingExportName = false;
+                m_openDropdown = ExportDropdownKind::None;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+            break;
+        case Hit_ModalResultFinishCloseBtn: finishExportedSessionAndClose(); break;
+        case Hit_ModalConfirmExportBtn: startAsyncExport(); break;
+        case Hit_CloseConfirmCancelBtn:
+            m_closeConfirmModalOpen = false;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            break;
+        case Hit_CloseConfirmDiscardBtn:
+            m_closeConfirmModalOpen = false;
+            discardOriginalAndClose();
+            break;
+        case Hit_CloseConfirmSaveBtn:
+            m_closeConfirmModalOpen = false;
+            if (!hasStudioEditsToRender()) { keepOriginalAndClose(); break; }
+            m_closeAfterSaveExport = m_exportModalOpen = true;
+            m_exportCompletedCard = m_editingExportName = false;
+            m_openDropdown = ExportDropdownKind::None;
+            ensureNonCollidingExportStem();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            startAsyncExport();
+            break;
+        default: break;
+    }
+}
+
+void StudioPreviewWindow::handleMouseUp(float lx, float ly) {
+    m_lastMouseLx = lx;
+    m_lastMouseLy = ly;
+    if (m_pressedActionHitId != Hit_None) {
+        // 必须先快照并复位按压态，再调用 ReleaseCapture()，防止同步 WM_CAPTURECHANGED 清空状态
+        const int pressedId = m_pressedActionHitId;
+        const D2D1_RECT_F pressedRc = m_pressedActionRect;
+        m_pressedActionHitId = Hit_None;
+        m_pressedActionRect = {};
+        if (m_hwnd && GetCapture() == m_hwnd) ReleaseCapture();
+        if (isPressedActionReleasedInside(pressedId, pressedRc, lx, ly)) {
+            executePressedActionHit(pressedId);
+        } else if (m_hwnd) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        return;
+    }
+
     if (m_pressedPresetCardIdx >= 0) {
         const int cardIdx = m_pressedPresetCardIdx;
         const bool wasDragging = m_draggingPresetToStage;
@@ -2441,8 +2455,15 @@ LRESULT CALLBACK StudioPreviewWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam
             SetCursor(self->resolveDesiredCursor(lx, ly));
             return 0;
         }
-        case WM_LBUTTONUP:
-            self->handleMouseUp();
+        case WM_LBUTTONUP: {
+            const float s = (std::max)(1.0f, self->m_dpiScale);
+            self->handleMouseUp(GET_X_LPARAM(lParam) / s, GET_Y_LPARAM(lParam) / s);
+            return 0;
+        }
+        case WM_CANCELMODE:
+        case WM_CAPTURECHANGED:
+            self->cancelPressedActionHit();
+            if (msg == WM_CANCELMODE && GetCapture() == hwnd) ReleaseCapture();
             return 0;
         case WM_CHAR:
             self->handleCharInput(static_cast<wchar_t>(wParam));

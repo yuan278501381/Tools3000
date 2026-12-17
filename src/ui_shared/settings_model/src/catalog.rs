@@ -5,7 +5,7 @@
 //   1. HOTKEY_CATALOG           — 对齐 ui/src/config/hotkeyCatalog.ts (7 域 + 全部中文译名)
 //   2. BUILTIN_COMMANDS         — 对齐 ui/src/config/builtinCommands.ts & BuiltinCommandBus.h (57 项 + 5 组)
 //   3. COMMON_APP_PRESETS       — 对齐 RunningWindowPicker.tsx (22 款 4 分类应用预设)
-//   4. TEXT_EXPANDER_MACROS     — 对齐 src/text_expander/TextExpanderMatcher.h (15 枚真实宏)
+//   4. TEXT_EXPANDER_MACROS     — 对齐 src/text_expander/TextExpanderMatcher.h (30 枚真实宏与内置函数)
 //   5. PICASA_FORMAT_GROUPS     — 对齐 src/viewer/src/constants.rs (41 种真实图片格式)
 //   6. HOTKEY_EXCLUSION_NAMES   — 7 条支持按应用自动避让的全局热键
 // ─────────────────────────────────────────────────────────────────────────────
@@ -400,7 +400,7 @@ pub fn app_preset_label_en(label_zh: &str) -> &str {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 4. 快捷短语 15 枚 100% 真实有效动态宏 (对齐 TextExpanderMatcher.h:662-746)
+// 4. 快捷短语 30 枚 100% 真实有效动态宏与内置函数 (对齐 TextExpanderMatcher.h)
 // ═════════════════════════════════════════════════════════════════════════════
 
 #[derive(Debug, Clone, Copy)]
@@ -411,20 +411,43 @@ pub struct TextExpanderMacroSpec {
     pub sample: &'static str,
 }
 
+pub const TEXT_EXPANDER_MACRO_GROUPS: &[&str] = &[
+    "日期时间",
+    "日期片段与格式",
+    "剪贴板与光标",
+    "开发与系统",
+];
+
 pub const REAL_TEXT_EXPANDER_MACROS: &[TextExpanderMacroSpec] = &[
     // 日期时间 (9)
-    TextExpanderMacroSpec { group: "日期时间", token: "{{date}}", label: "标准日期", sample: "2026-12-14" },
-    TextExpanderMacroSpec { group: "日期时间", token: "{{date_compact}}", label: "紧凑日期", sample: "20261214" },
-    TextExpanderMacroSpec { group: "日期时间", token: "{{date_slash}}", label: "斜杠日期", sample: "2026/12/14" },
+    TextExpanderMacroSpec { group: "日期时间", token: "{{date}}", label: "标准日期", sample: "2026-12-18" },
+    TextExpanderMacroSpec { group: "日期时间", token: "{{date_compact}}", label: "紧凑日期", sample: "20261218" },
+    TextExpanderMacroSpec { group: "日期时间", token: "{{date_slash}}", label: "斜杠日期", sample: "2026/12/18" },
     TextExpanderMacroSpec { group: "日期时间", token: "{{time}}", label: "时分", sample: "09:30" },
     TextExpanderMacroSpec { group: "日期时间", token: "{{time_sec}}", label: "时分秒", sample: "09:30:00" },
-    TextExpanderMacroSpec { group: "日期时间", token: "{{datetime}}", label: "日期时间", sample: "2026-12-14 09:30" },
-    TextExpanderMacroSpec { group: "日期时间", token: "{{weekday}}", label: "星期", sample: "Monday" },
-    TextExpanderMacroSpec { group: "日期时间", token: "{{date+1d}}", label: "明天日期", sample: "2026-12-15" },
-    TextExpanderMacroSpec { group: "日期时间", token: "{{date-1d}}", label: "昨天日期", sample: "2026-12-13" },
-    // 剪贴板与光标 (3)
+    TextExpanderMacroSpec { group: "日期时间", token: "{{datetime}}", label: "日期时间", sample: "2026-12-18 09:30" },
+    TextExpanderMacroSpec { group: "日期时间", token: "{{weekday}}", label: "星期", sample: "Friday" },
+    TextExpanderMacroSpec { group: "日期时间", token: "{{date+1d}}", label: "明天日期", sample: "2026-12-19" },
+    TextExpanderMacroSpec { group: "日期时间", token: "{{date-1d}}", label: "昨天日期", sample: "2026-12-17" },
+    // 日期片段与格式 (13)
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{year}}", label: "4位年份", sample: "2026" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{year2}}", label: "2位年份", sample: "26" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{month}}", label: "补零月份", sample: "12" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{month_num}}", label: "月份数字", sample: "12" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{day}}", label: "补零日期", sample: "18" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{day_num}}", label: "日期数字", sample: "18" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{hour}}", label: "24小时", sample: "09" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{minute}}", label: "分钟", sample: "30" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{second}}", label: "秒", sample: "00" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{quarter}}", label: "季度", sample: "Q4" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{week}}", label: "ISO 周数", sample: "W51" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{date:YYYY年MM月DD日}}", label: "自定义日期格式", sample: "2026年12月18日" },
+    TextExpanderMacroSpec { group: "日期片段与格式", token: "{{date:YYYY/MM}}", label: "年月格式", sample: "2026/12" },
+    // 剪贴板与光标 (5)
     TextExpanderMacroSpec { group: "剪贴板与光标", token: "{{clipboard}}", label: "剪贴板原文", sample: "<剪贴板文本>" },
     TextExpanderMacroSpec { group: "剪贴板与光标", token: "{{clipboard_trim}}", label: "去首尾空格剪贴板", sample: "<去空格文本>" },
+    TextExpanderMacroSpec { group: "剪贴板与光标", token: "{{upper:clipboard}}", label: "剪贴板转大写", sample: "<UPPERCASE>" },
+    TextExpanderMacroSpec { group: "剪贴板与光标", token: "{{lower:clipboard}}", label: "剪贴板转小写", sample: "<lowercase>" },
     TextExpanderMacroSpec { group: "剪贴板与光标", token: "{{cursor}}", label: "展开后光标落点", sample: "|" },
     // 开发与系统 (3)
     TextExpanderMacroSpec { group: "开发与系统", token: "{{uuid}}", label: "随机 UUID v4", sample: "550e8400-e29b-41d4-a716-446655440000" },
@@ -436,6 +459,7 @@ pub const REAL_TEXT_EXPANDER_MACROS: &[TextExpanderMacroSpec] = &[
 pub fn text_expander_macro_group_en(group_zh: &str) -> &'static str {
     match group_zh {
         "日期时间" => "Date & Time",
+        "日期片段与格式" => "Date Parts & Format",
         "剪贴板与光标" => "Clipboard & Cursor",
         "开发与系统" => "Dev & System",
         _ => "Macros",
@@ -445,17 +469,32 @@ pub fn text_expander_macro_group_en(group_zh: &str) -> &'static str {
 /// 返回快捷短语宏说明与示例的英文对应文案
 pub fn text_expander_macro_en(token: &str) -> (&'static str, &'static str) {
     match token {
-        "{{date}}" => ("Standard Date", "2026-12-14"),
-        "{{date_compact}}" => ("Compact Date", "20261214"),
-        "{{date_slash}}" => ("Slash Date", "2026/12/14"),
+        "{{date}}" => ("Standard Date", "2026-12-18"),
+        "{{date_compact}}" => ("Compact Date", "20261218"),
+        "{{date_slash}}" => ("Slash Date", "2026/12/18"),
         "{{time}}" => ("Hours & Minutes", "09:30"),
         "{{time_sec}}" => ("Time with Seconds", "09:30:00"),
-        "{{datetime}}" => ("Date & Time", "2026-12-14 09:30"),
-        "{{weekday}}" => ("Weekday", "Monday"),
-        "{{date+1d}}" => ("Tomorrow", "2026-12-15"),
-        "{{date-1d}}" => ("Yesterday", "2026-12-13"),
+        "{{datetime}}" => ("Date & Time", "2026-12-18 09:30"),
+        "{{weekday}}" => ("Weekday", "Friday"),
+        "{{date+1d}}" => ("Tomorrow", "2026-12-19"),
+        "{{date-1d}}" => ("Yesterday", "2026-12-17"),
+        "{{year}}" => ("4-Digit Year", "2026"),
+        "{{year2}}" => ("2-Digit Year", "26"),
+        "{{month}}" => ("Zero-Padded Month", "12"),
+        "{{month_num}}" => ("Month Number", "12"),
+        "{{day}}" => ("Zero-Padded Day", "18"),
+        "{{day_num}}" => ("Day Number", "18"),
+        "{{hour}}" => ("Hour (24h)", "09"),
+        "{{minute}}" => ("Minute", "30"),
+        "{{second}}" => ("Second", "00"),
+        "{{quarter}}" => ("Quarter", "Q4"),
+        "{{week}}" => ("ISO Week", "W51"),
+        "{{date:YYYY年MM月DD日}}" => ("Custom Date Format", "2026-12-18"),
+        "{{date:YYYY/MM}}" => ("Year & Month", "2026/12"),
         "{{clipboard}}" => ("Clipboard Text", "<Clipboard Text>"),
         "{{clipboard_trim}}" => ("Trimmed Clipboard", "<Trimmed Text>"),
+        "{{upper:clipboard}}" => ("Uppercase Clipboard", "<UPPERCASE>"),
+        "{{lower:clipboard}}" => ("Lowercase Clipboard", "<lowercase>"),
         "{{cursor}}" => ("Cursor Position", "|"),
         "{{uuid}}" => ("Random UUID v4", "550e8400-e29b-41d4-a716-446655440000"),
         "{{timestamp}}" => ("Unix Timestamp", "1797184943"),
@@ -1153,8 +1192,50 @@ mod tests {
 
     #[test]
     fn real_text_expander_macros_have_zero_fake_tokens() {
-        assert_eq!(REAL_TEXT_EXPANDER_MACROS.len(), 15);
-        for fake in ["{{year}}", "{{month}}", "{{day}}", "{{iso_date}}", "{{host}}", "{{random4}}"] {
+        assert_eq!(REAL_TEXT_EXPANDER_MACROS.len(), 30);
+        let mut seen = std::collections::HashSet::new();
+        for m in REAL_TEXT_EXPANDER_MACROS {
+            assert!(
+                seen.insert(m.token),
+                "duplicate macro token {} in REAL_TEXT_EXPANDER_MACROS",
+                m.token
+            );
+            assert!(
+                TEXT_EXPANDER_MACRO_GROUPS.contains(&m.group),
+                "macro {} belongs to unlisted group {}",
+                m.token,
+                m.group
+            );
+            assert_ne!(
+                text_expander_macro_en(m.token).0,
+                "Dynamic Macro",
+                "missing English label mapping for macro {}",
+                m.token
+            );
+        }
+        for required in [
+            "{{year}}",
+            "{{year2}}",
+            "{{month}}",
+            "{{month_num}}",
+            "{{day}}",
+            "{{day_num}}",
+            "{{hour}}",
+            "{{minute}}",
+            "{{second}}",
+            "{{quarter}}",
+            "{{week}}",
+            "{{date:YYYY年MM月DD日}}",
+            "{{date:YYYY/MM}}",
+            "{{upper:clipboard}}",
+            "{{lower:clipboard}}",
+        ] {
+            assert!(
+                REAL_TEXT_EXPANDER_MACROS.iter().any(|m| m.token == required),
+                "expected real macro {required} to be registered"
+            );
+        }
+        for fake in ["{{iso_date}}", "{{host}}", "{{random4}}"] {
             assert!(
                 !REAL_TEXT_EXPANDER_MACROS.iter().any(|m| m.token == fake),
                 "fake macro {fake} must not exist"

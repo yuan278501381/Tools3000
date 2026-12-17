@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "Gambar arah goresan terlebih dahulu",
     "gesture_suffix_hint": "Tekan sambil menahan setelah menggambar untuk membedakan goresan sama (mis. ↑ + Klik Kiri)",
     "gesture_suffix_draw_first_tip": "Harap rekam atau pilih goresan arah terlebih dahulu",
-    "gesture_suffix_same_trigger_tip": "Tidak boleh sama dengan tombol pemicu aktif"
+    "gesture_suffix_same_trigger_tip": "Tidak boleh sama dengan tombol pemicu aktif",
+    "todo_rem_invalid_date": "Format tanggal tidak valid. Masukkan YYYY-MM-DD",
+    "todo_rem_invalid_time": "Format waktu tidak valid. Masukkan HH:MM (mis. 22:30)",
+    "todo_qa_placeholder": "Tambah tugas cepat... Enter untuk simpan, Esc untuk batal",
+    "todo_qa_added_more": "{{count}} ditambahkan. Lanjutkan mengetik untuk menambah lagi",
+    "todo_qa_switch_list": "Ganti daftar tujuan ({{current}}/{{total}})",
+    "todo_qa_title": "Tambah Cepat",
+    "todo_qa_keep_adding": "Beruntun",
+    "todo_qa_cancel_esc": "Batal (Esc)",
+    "todo_qa_due_today": "Jatuh tempo hari ini",
+    "todo_qa_open_full": "Buka Tugas",
+    "ui_scale_toast_auto": "Skala UI: Otomatis ({{pct}}%)",
+    "ui_scale_toast_fixed": "Skala UI: {{pct}}%",
+    "gen_ui_scale_title": "Skala Antarmuka Global",
+    "gen_ui_scale_auto": "Otomatis (HiDPI Cerdas)",
+    "cap_copy_drop_file_title": "Salin tangkapan layar juga sebagai file gambar (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "Super Panel & Aksi Cepat",

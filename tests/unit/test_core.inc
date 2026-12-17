@@ -14584,3 +14584,206 @@ TEST(SmartScrollControllerTest, BrowserWheelPulseFallbackPolicyMatrix) {
     EXPECT_FALSE(shouldUseBrowserWheelPulseFallback(
         ScrollTargetStrategy::GeneralHome, false, true, true));
 }
+
+TEST(HotkeyManagerTest, FullscreenTieredPolicyAndCaptureExemptions) {
+    using tools3000::core::FullscreenSuspendScope;
+    using tools3000::core::HotkeyDef;
+    using tools3000::core::HotkeyManager;
+    using tools3000::core::KeyboardHook;
+    using tools3000::core::ModKey;
+
+    const HotkeyDef bareF1{ModKey::None, VK_F1};
+    const HotkeyDef altA{ModKey::Alt, 'A'};
+    const HotkeyDef ctrlShiftR{ModKey::Ctrl | ModKey::Shift, 'R'};
+    const HotkeyDef nonCaptureCombo{ModKey::Ctrl | ModKey::Alt, 'V'};
+    const HotkeyDef doubleTapCtrl{ModKey::Ctrl, 0, true};
+
+    // 1. 纯分级策略矩阵：覆盖 None / BareSingleKeysOnly / SmartFullscreen / StrictAll x 豁免开关
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::None, false));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Other", nonCaptureCombo, FullscreenSuspendScope::None, false));
+
+    // 带边框窗口化游戏 (Smart -> BareSingleKeysOnly)：仅挂起裸单键与双击修饰键，保留一切带修饰键组合热键
+    EXPECT_TRUE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::BareSingleKeysOnly, false));
+    EXPECT_TRUE(HotkeyManager::shouldSuspendEntryForFullscreen("QuickSearch", doubleTapCtrl, FullscreenSuspendScope::BareSingleKeysOnly, false));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", altA, FullscreenSuspendScope::BareSingleKeysOnly, false));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Other", nonCaptureCombo, FullscreenSuspendScope::BareSingleKeysOnly, false));
+    // 用户关闭 /capture/autoBypassFullscreen 后，截图族连裸单键也 100% 豁免放行
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::BareSingleKeysOnly, true));
+
+    // 真全屏/无边框全屏游戏 (Smart -> SmartFullscreen)：保留带修饰键的截图/录屏/贴图族热键，挂起裸单键与非截图热键
+    EXPECT_TRUE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::SmartFullscreen, false));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", altA, FullscreenSuspendScope::SmartFullscreen, false));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Record", ctrlShiftR, FullscreenSuspendScope::SmartFullscreen, false));
+    EXPECT_TRUE(HotkeyManager::shouldSuspendEntryForFullscreen("Other", nonCaptureCombo, FullscreenSuspendScope::SmartFullscreen, false));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::SmartFullscreen, true));
+
+    // StrictAll：严格挂起一切非豁免热键；显式豁免的截图热键仍 100% 保留
+    EXPECT_TRUE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", altA, FullscreenSuspendScope::StrictAll, false));
+    EXPECT_TRUE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::StrictAll, false));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", altA, FullscreenSuspendScope::StrictAll, true));
+    EXPECT_FALSE(HotkeyManager::shouldSuspendEntryForFullscreen("Screenshot", bareF1, FullscreenSuspendScope::StrictAll, true));
+
+    EXPECT_TRUE(HotkeyManager::isCaptureFamilyHotkeyName("Screenshot"));
+    EXPECT_TRUE(HotkeyManager::isCaptureFamilyHotkeyName("Record"));
+    EXPECT_TRUE(HotkeyManager::isCaptureFamilyHotkeyName("Pin Paste"));
+    EXPECT_FALSE(HotkeyManager::isCaptureFamilyHotkeyName("Toggle Search"));
+
+    // 2. 真实 Win32 窗口级 OS 热键与 KeyboardHook 分级挂起/动态豁免联动验证
+    auto& hotkeyMgr = HotkeyManager::instance();
+    auto& kbHook = KeyboardHook::instance();
+
+    WNDCLASSEXW wcex{sizeof(WNDCLASSEXW)};
+    wcex.lpfnWndProc = DefWindowProcW;
+    wcex.hInstance = GetModuleHandleW(nullptr);
+    wcex.lpszClassName = L"Tools3000_TieredFsHotkeyTestWnd";
+    RegisterClassExW(&wcex);
+    HWND hwnd = CreateWindowExW(
+        0, L"Tools3000_TieredFsHotkeyTestWnd", L"Host", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    HWND probeHwnd = CreateWindowExW(
+        0, L"Tools3000_TieredFsHotkeyTestWnd", L"Probe", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, wcex.hInstance, nullptr);
+    ASSERT_NE(hwnd, nullptr);
+    ASSERT_NE(probeHwnd, nullptr);
+
+    struct CleanupGuard {
+        HotkeyManager& mgr;
+        HWND h1;
+        HWND h2;
+        ~CleanupGuard() {
+            mgr.setFullscreenExemptHotkeys({});
+            mgr.setFullscreenSuspendScope(FullscreenSuspendScope::None);
+            mgr.shutdown();
+            if (h2) DestroyWindow(h2);
+            if (h1) DestroyWindow(h1);
+        }
+    } guard{hotkeyMgr, hwnd, probeHwnd};
+
+    hotkeyMgr.shutdown();
+    hotkeyMgr.initialize(hwnd);
+    hotkeyMgr.setFullscreenExemptHotkeys({});
+
+    const HotkeyDef capComboDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F10};
+    const HotkeyDef otherComboDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F11};
+    ASSERT_TRUE(hotkeyMgr.registerHotkey("Screenshot", bareF1, []() {}));
+    ASSERT_TRUE(hotkeyMgr.registerHotkey("Repeat Last Capture", capComboDef, []() {}));
+    ASSERT_TRUE(hotkeyMgr.registerHotkey("NonCaptureCombo", otherComboDef, []() {}));
+
+    auto tryClaimByProbe = [&](const HotkeyDef& def, int probeId) -> bool {
+        const UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
+        const BOOL ok = RegisterHotKey(probeHwnd, probeId, mods, def.virtualKey);
+        if (ok) {
+            UnregisterHotKey(probeHwnd, probeId);
+            return true;
+        }
+        return false;
+    };
+
+    // 带边框窗口化游戏：两项组合热键均继续持有 OS 注册（probe 抢占失败），仅裸 F1 挂起
+    hotkeyMgr.setFullscreenSuspendScope(FullscreenSuspendScope::BareSingleKeysOnly);
+    EXPECT_EQ(hotkeyMgr.fullscreenSuspendScope(), FullscreenSuspendScope::BareSingleKeysOnly);
+    EXPECT_FALSE(tryClaimByProbe(capComboDef, 0x7801));
+    EXPECT_FALSE(tryClaimByProbe(otherComboDef, 0x7802));
+    EXPECT_FALSE(kbHook.hasHookHotkeys());
+
+    // 真全屏游戏 (SmartFullscreen)：截图组合键保留 OS 注册，非截图组合键释放给外部，裸 F1 保持挂起
+    hotkeyMgr.setFullscreenSuspendScope(FullscreenSuspendScope::SmartFullscreen);
+    EXPECT_FALSE(tryClaimByProbe(capComboDef, 0x7803));
+    EXPECT_TRUE(tryClaimByProbe(otherComboDef, 0x7804));
+    EXPECT_FALSE(kbHook.hasHookHotkeys());
+
+    // 动态关闭 /capture/autoBypassFullscreen -> 实时豁免 "Screenshot" 裸 F1：立即重装进底层钩子，即使 StrictAll 也不卸载
+    hotkeyMgr.setFullscreenSuspendScope(FullscreenSuspendScope::StrictAll);
+    EXPECT_TRUE(tryClaimByProbe(capComboDef, 0x7805));
+    hotkeyMgr.setHotkeyFullscreenExempt("Screenshot", true);
+    hotkeyMgr.setHotkeyFullscreenExempt("Repeat Last Capture", true);
+    EXPECT_TRUE(hotkeyMgr.isHotkeyFullscreenExempt("Screenshot"));
+    EXPECT_TRUE(kbHook.hasHookHotkeys());
+    EXPECT_FALSE(tryClaimByProbe(capComboDef, 0x7806));
+    EXPECT_TRUE(tryClaimByProbe(otherComboDef, 0x7807));
+
+    // 恢复正常桌面态：全部热键无损恢复
+    hotkeyMgr.setFullscreenExemptHotkeys({});
+    hotkeyMgr.setFullscreenSuspendScope(FullscreenSuspendScope::None);
+    EXPECT_FALSE(hotkeyMgr.isFullscreenSuspended());
+    EXPECT_FALSE(tryClaimByProbe(capComboDef, 0x7808));
+    EXPECT_FALSE(tryClaimByProbe(otherComboDef, 0x7809));
+}
+
+TEST(DpiUtilsTest, UiScalePreferenceParsingAndAutoHiDpiCurve) {
+    namespace dpi = tools3000::core::dpi;
+    using tools3000::core::WinUtils;
+
+    // 1. 解析合法与非法 /general/uiScale 配置字符串
+    bool isAuto = false;
+    float fixed = 0.0f;
+    EXPECT_TRUE(dpi::parseUiScalePreference("auto", isAuto, fixed));
+    EXPECT_TRUE(isAuto);
+    EXPECT_FLOAT_EQ(fixed, 1.0f);
+
+    EXPECT_TRUE(dpi::parseUiScalePreference(" SYSTEM ", isAuto, fixed));
+    EXPECT_TRUE(isAuto);
+
+    EXPECT_TRUE(dpi::parseUiScalePreference("", isAuto, fixed));
+    EXPECT_TRUE(isAuto);
+
+    EXPECT_TRUE(dpi::parseUiScalePreference("115%", isAuto, fixed));
+    EXPECT_FALSE(isAuto);
+    EXPECT_NEAR(fixed, 1.15f, 1e-4f);
+
+    EXPECT_TRUE(dpi::parseUiScalePreference("1.25", isAuto, fixed));
+    EXPECT_FALSE(isAuto);
+    EXPECT_NEAR(fixed, 1.25f, 1e-4f);
+
+    EXPECT_TRUE(dpi::parseUiScalePreference("85", isAuto, fixed));
+    EXPECT_FALSE(isAuto);
+    EXPECT_NEAR(fixed, 0.85f, 1e-4f);
+
+    EXPECT_TRUE(dpi::parseUiScalePreference("150", isAuto, fixed));
+    EXPECT_FALSE(isAuto);
+    EXPECT_NEAR(fixed, 1.50f, 1e-4f);
+
+    EXPECT_FALSE(dpi::isValidUiScaleSetting("50"));
+    EXPECT_FALSE(dpi::isValidUiScaleSetting("200"));
+    EXPECT_FALSE(dpi::isValidUiScaleSetting("abc"));
+    EXPECT_FALSE(dpi::isValidUiScaleSetting("-10"));
+
+    EXPECT_EQ(dpi::normalizeUiScaleSetting("115%"), "115");
+    EXPECT_EQ(dpi::normalizeUiScaleSetting("1.25"), "125");
+    EXPECT_EQ(dpi::normalizeUiScaleSetting("AUTO"), "auto");
+    EXPECT_EQ(dpi::normalizeUiScaleSetting("invalid"), "auto");
+
+    // 2. 边界钳制与 NaN/Inf 安全回退
+    EXPECT_FLOAT_EQ(dpi::clampUserUiScale(0.2f), dpi::MinUserUiScale);
+    EXPECT_FLOAT_EQ(dpi::clampUserUiScale(3.5f), dpi::MaxUserUiScale);
+    EXPECT_FLOAT_EQ(dpi::clampUserUiScale(std::nanf("")), dpi::DefaultUserUiScale);
+    EXPECT_FLOAT_EQ(dpi::clampUserUiScale(HUGE_VALF), dpi::DefaultUserUiScale);
+
+    // 3. 世界级高分屏 + Windows 缩放 + 系统文本大小自适应曲线（含竖屏与 4K@200% 防过度放大）
+    EXPECT_FLOAT_EQ(dpi::autoUiScaleForMonitorMetrics(1920, 1080, 96), 1.0f);
+    EXPECT_FLOAT_EQ(dpi::autoUiScaleForMonitorMetrics(1920, 1080, 120), 1.0f);
+    EXPECT_FLOAT_EQ(dpi::autoUiScaleForMonitorMetrics(1920, 1080, 144), 1.0f);
+    EXPECT_FLOAT_EQ(dpi::autoUiScaleForMonitorMetrics(2560, 1440, 96), 1.12f);
+    EXPECT_FLOAT_EQ(dpi::autoUiScaleForMonitorMetrics(2560, 1600, 120), 1.08f);
+    EXPECT_FLOAT_EQ(dpi::autoUiScaleForMonitorMetrics(2560, 1600, 144), 1.08f);
+    EXPECT_FLOAT_EQ(dpi::autoUiScaleForMonitorMetrics(3840, 2160, 96), 1.18f);
+    EXPECT_FLOAT_EQ(dpi::autoUiScaleForMonitorMetrics(3840, 2160, 144), 1.12f);
+    EXPECT_FLOAT_EQ(dpi::autoUiScaleForMonitorMetrics(3840, 2160, 192), 1.00f);
+    EXPECT_FLOAT_EQ(dpi::autoUiScaleForMonitorMetrics(1440, 2560, 144), 1.08f);
+    EXPECT_NEAR(dpi::autoUiScaleForMonitorMetrics(1920, 1080, 96, 120), 1.20f, 1e-4f);
+    EXPECT_NEAR(dpi::autoUiScaleForMonitorMetrics(1920, 1080, 96, 200), 1.30f, 1e-4f);
+
+    // 4. WinUtils 全局偏好存取往返（不污染全局状态）
+    const std::string savedPref = WinUtils::getUiScalePreference();
+    struct UiScaleRestoreGuard {
+        std::string prev;
+        ~UiScaleRestoreGuard() { WinUtils::setUiScalePreference(prev); }
+    } scaleRestore{savedPref};
+
+    WinUtils::setUiScalePreference("120%");
+    EXPECT_EQ(WinUtils::getUiScalePreference(), "120");
+    EXPECT_NEAR(WinUtils::getUserUiScaleMultiplier(nullptr), 1.20f, 1e-4f);
+
+    WinUtils::setUiScalePreference("auto");
+    EXPECT_EQ(WinUtils::getUiScalePreference(), "auto");
+}

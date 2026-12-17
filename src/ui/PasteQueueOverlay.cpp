@@ -187,7 +187,7 @@ PasteQueueOverlay::~PasteQueueOverlay() {
 }
 
 PasteQueueOverlay::LayoutMetrics PasteQueueOverlay::computeLayoutMetrics(float dpiScale, int workAreaWidth) noexcept {
-    const float s = std::clamp(dpiScale, 0.75f, 4.0f);
+    const float s = std::clamp(dpiScale, 0.75f, tools3000::core::dpi::MaxEffectiveUiScale);
     const float margin = kOuterMarginDip * s;
     float capW = kCapsuleWidthDip * s;
     if (workAreaWidth > 0) {
@@ -283,7 +283,7 @@ POINT PasteQueueOverlay::computeDefaultPosition(
     int width,
     int height,
     float dpiScale) noexcept {
-    const float s = std::clamp(dpiScale, 0.75f, 4.0f);
+    const float s = std::clamp(dpiScale, 0.75f, tools3000::core::dpi::MaxEffectiveUiScale);
     const int marginRight = static_cast<int>(std::lround(20.0f * s));
     const int marginBottom = static_cast<int>(std::lround(24.0f * s));
     const int maxX = (std::max)(static_cast<int>(workArea.left), static_cast<int>(workArea.right) - width);
@@ -484,7 +484,7 @@ void PasteQueueOverlay::updateDpiForCurrentMonitor() {
     HMONITOR mon = (hwnd && m_hasCustomPos)
         ? MonitorFromPoint(m_customPos, MONITOR_DEFAULTTONEAREST)
         : tools3000::core::dpi::activeMonitor();
-    const float nextScale = tools3000::core::dpi::scaleForMonitor(mon);
+    const float nextScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
     if (std::abs(nextScale - m_dpiScale) >= 0.01f) {
         m_dpiScale = nextScale;
         discardResources();
@@ -550,17 +550,17 @@ bool PasteQueueOverlay::createResources() {
     if (!m_badgeFormat || !m_titleFormat || !m_subFormat) {
         const wchar_t* fontFamily = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
         const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
-        const float s = std::clamp(m_dpiScale, 0.75f, 4.0f);
+        const float s = std::clamp(m_dpiScale, 0.75f, tools3000::core::dpi::MaxEffectiveUiScale);
 
         m_dwriteFactory->CreateTextFormat(
             fontFamily, nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, 12.2f * s, localeName, &m_badgeFormat);
+            DWRITE_FONT_STRETCH_NORMAL, (std::max)(12.0f, 12.2f * s), localeName, &m_badgeFormat);
         m_dwriteFactory->CreateTextFormat(
             fontFamily, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, 13.0f * s, localeName, &m_titleFormat);
+            DWRITE_FONT_STRETCH_NORMAL, (std::max)(12.0f, 13.0f * s), localeName, &m_titleFormat);
         m_dwriteFactory->CreateTextFormat(
             fontFamily, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, 11.8f * s, localeName, &m_subFormat);
+            DWRITE_FONT_STRETCH_NORMAL, (std::max)(12.0f, 12.0f * s), localeName, &m_subFormat);
 
         if (m_badgeFormat) {
             m_badgeFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -678,7 +678,7 @@ void PasteQueueOverlay::render() {
     m_renderTarget->BeginDraw();
     m_renderTarget->Clear(D2D1::ColorF(0, 0, 0, 0));
 
-    const float s = std::clamp(m_dpiScale, 0.75f, 4.0f);
+    const float s = std::clamp(m_dpiScale, 0.75f, tools3000::core::dpi::MaxEffectiveUiScale);
     const auto& layout = m_lastLayout;
     const D2D1_RECT_F& bgRect = layout.capsuleRect;
     const D2D1_ROUNDED_RECT rounded = D2D1::RoundedRect(bgRect, layout.cornerRadius, layout.cornerRadius);

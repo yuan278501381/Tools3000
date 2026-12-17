@@ -70,11 +70,15 @@ static const wchar_t* resolveIndicatorFontFamily(IDWriteFactory* dwriteFactory) 
 }
 
 static float indicatorDpiScale(HMONITOR monitor) {
-    return tools3000::core::dpi::scaleForMonitor(monitor);
+    return tools3000::core::WinUtils::getUiScaleForMonitor(monitor);
 }
 
 static int scaledIndicatorMetric(int value, float scale) {
-    return tools3000::core::dpi::scaleMetric(value, scale);
+    const float clamped = std::clamp(
+        scale,
+        tools3000::core::dpi::MinUserUiScale,
+        tools3000::core::dpi::MaxEffectiveUiScale);
+    return (std::max)(1, static_cast<int>(std::lround(static_cast<float>(value) * clamped)));
 }
 
 RecordingIndicator& RecordingIndicator::instance() {
@@ -338,6 +342,8 @@ void RecordingIndicator::show() {
     m_completedFilePath.clear();
     m_pinGifBtn = {0, 0, 0, 0};
     m_hoverPinGif = false;
+    m_pressedButton = IndicatorButton::None;
+    m_isDragging = false;
     m_completedShowTick = 0;
 
     POINT cursor{};
@@ -460,6 +466,11 @@ void RecordingIndicator::show() {
 }
 
 void RecordingIndicator::hide() {
+    m_pressedButton = IndicatorButton::None;
+    m_isDragging = false;
+    if (m_hwnd && GetCapture() == m_hwnd) {
+        ReleaseCapture();
+    }
     destroyBorderWindow();
     destroyCountdownWindow();
     m_hasRecordingRegion = false;
@@ -496,6 +507,11 @@ void RecordingIndicator::hide() {
 }
 
 void RecordingIndicator::showSaving() {
+    m_pressedButton = IndicatorButton::None;
+    m_isDragging = false;
+    if (m_hwnd && GetCapture() == m_hwnd) {
+        ReleaseCapture();
+    }
     destroyBorderWindow();
     destroyCountdownWindow();
     m_hasRecordingRegion = false;
@@ -572,6 +588,11 @@ void RecordingIndicator::reloadTheme() {
 }
 
 void RecordingIndicator::showCompleted(const std::string& filePath, double durationSec) {
+    m_pressedButton = IndicatorButton::None;
+    m_isDragging = false;
+    if (m_hwnd && GetCapture() == m_hwnd) {
+        ReleaseCapture();
+    }
     destroyBorderWindow();
     destroyCountdownWindow();
     if (m_hwnd && IsWindow(m_hwnd)) {
@@ -971,7 +992,8 @@ void RecordingIndicator::render() {
         if (m_completedIsGif && m_pinGifBtn.right > m_pinGifBtn.left) {
             D2D1_RECT_F pgRc = D2D1::RectF(static_cast<float>(m_pinGifBtn.left), static_cast<float>(m_pinGifBtn.top),
                                            static_cast<float>(m_pinGifBtn.right), static_cast<float>(m_pinGifBtn.bottom));
-            FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), pgRc, INDICATOR_BTN_RADIUS, m_hoverPinGif, true, false, false, 1.0f, isDark);
+            FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), pgRc, INDICATOR_BTN_RADIUS,
+                m_hoverPinGif || m_pressedButton == IndicatorButton::PinGif, true, false, false, 1.0f, isDark);
             D2D1_RECT_F pgIconRc = D2D1::RectF(pgRc.left + 4, pgRc.top + 4, pgRc.right - 4, pgRc.bottom - 4);
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionPinWindow, pgIconRc, m_textBrush.Get(), 1.0f);
         }
@@ -979,21 +1001,27 @@ void RecordingIndicator::render() {
         // 按钮1: 打开所在文件夹
         D2D1_RECT_F ofRc = D2D1::RectF(static_cast<float>(m_openFolderBtn.left), static_cast<float>(m_openFolderBtn.top),
                                        static_cast<float>(m_openFolderBtn.right), static_cast<float>(m_openFolderBtn.bottom));
-        FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), ofRc, INDICATOR_BTN_RADIUS, m_hoverOpenFolder, false, false, false, 1.0f, isDark);
+        FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), ofRc, INDICATOR_BTN_RADIUS,
+            m_hoverOpenFolder || m_pressedButton == IndicatorButton::OpenFolder,
+            m_pressedButton == IndicatorButton::OpenFolder, false, false, 1.0f, isDark);
         D2D1_RECT_F ofIconRc = D2D1::RectF(ofRc.left + 4, ofRc.top + 4, ofRc.right - 4, ofRc.bottom - 4);
         CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionOpenFolder, ofIconRc, m_textBrush.Get(), 1.0f);
 
         // 按钮2: 复制文件到剪贴板
         D2D1_RECT_F cfRc = D2D1::RectF(static_cast<float>(m_copyFileBtn.left), static_cast<float>(m_copyFileBtn.top),
                                        static_cast<float>(m_copyFileBtn.right), static_cast<float>(m_copyFileBtn.bottom));
-        FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), cfRc, INDICATOR_BTN_RADIUS, m_hoverCopyFile, false, false, false, 1.0f, isDark);
+        FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), cfRc, INDICATOR_BTN_RADIUS,
+            m_hoverCopyFile || m_pressedButton == IndicatorButton::CopyFile,
+            m_pressedButton == IndicatorButton::CopyFile, false, false, 1.0f, isDark);
         D2D1_RECT_F cfIconRc = D2D1::RectF(cfRc.left + 4, cfRc.top + 4, cfRc.right - 4, cfRc.bottom - 4);
         CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionCopy, cfIconRc, m_textBrush.Get(), 1.0f);
 
         // 按钮3: 关闭浮岛卡片
         D2D1_RECT_F clRc = D2D1::RectF(static_cast<float>(m_closeBtn.left), static_cast<float>(m_closeBtn.top),
                                        static_cast<float>(m_closeBtn.right), static_cast<float>(m_closeBtn.bottom));
-        FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), clRc, INDICATOR_BTN_RADIUS, m_hoverClose, false, false, false, 1.0f, isDark);
+        FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), clRc, INDICATOR_BTN_RADIUS,
+            m_hoverClose || m_pressedButton == IndicatorButton::Close,
+            m_pressedButton == IndicatorButton::Close, false, false, 1.0f, isDark);
         D2D1_RECT_F clIconRc = D2D1::RectF(clRc.left + 5, clRc.top + 5, clRc.right - 5, clRc.bottom - 5);
         CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionCancel, clIconRc, m_textBrush.Get(), 1.0f);
     } else {
@@ -1178,9 +1206,11 @@ void RecordingIndicator::render() {
         };
         if (!m_countingDown) {
             drawMeter(m_systemAudioBtn, CaptureIconId::ActionToggleSpeaker, CaptureIconId::ActionToggleSpeakerMuted,
-                      m_systemAudioPeak, m_systemAudioActive, m_systemAudioMuted, m_hoverSysAudio);
+                      m_systemAudioPeak, m_systemAudioActive, m_systemAudioMuted,
+                      m_hoverSysAudio || m_pressedButton == IndicatorButton::SystemAudio);
             drawMeter(m_microphoneBtn, CaptureIconId::ActionToggleMic, CaptureIconId::ActionToggleMicMuted,
-                      m_microphonePeak, m_microphoneActive, m_microphoneMuted, m_hoverMic);
+                      m_microphonePeak, m_microphoneActive, m_microphoneMuted,
+                      m_hoverMic || m_pressedButton == IndicatorButton::Microphone);
         }
 
         // 分隔线（对齐截图工具栏刻痕高度）
@@ -1193,7 +1223,8 @@ void RecordingIndicator::render() {
                 static_cast<float>(m_sendToBackBtn.right), static_cast<float>(m_sendToBackBtn.bottom));
             FloatingGlassBar::drawButtonPill(
                 m_renderTarget.Get(), bgRc, INDICATOR_BTN_RADIUS,
-                m_hoverSendToBack, m_windowInBackground, false, false, 1.0f, isDark);
+                m_hoverSendToBack || m_pressedButton == IndicatorButton::SendToBack,
+                m_windowInBackground || m_pressedButton == IndicatorButton::SendToBack, false, false, 1.0f, isDark);
             const std::wstring bgLabel = tools3000::core::trWCstrFor(isZh, L"后台", L"Bg");
             if (secondaryFormat) {
                 secondaryFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -1209,7 +1240,9 @@ void RecordingIndicator::render() {
         if (!m_countingDown) {
             D2D1_RECT_F snapRc = D2D1::RectF(static_cast<float>(m_snapshotBtn.left), static_cast<float>(m_snapshotBtn.top),
                                              static_cast<float>(m_snapshotBtn.right), static_cast<float>(m_snapshotBtn.bottom));
-            FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), snapRc, INDICATOR_BTN_RADIUS, m_hoverSnapshot, false, false, false, 1.0f, isDark);
+            FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), snapRc, INDICATOR_BTN_RADIUS,
+                m_hoverSnapshot || m_pressedButton == IndicatorButton::Snapshot,
+                m_pressedButton == IndicatorButton::Snapshot, false, false, 1.0f, isDark);
             D2D1_RECT_F snapIconRc = D2D1::RectF(snapRc.left + 4, snapRc.top + 4, snapRc.right - 4, snapRc.bottom - 4);
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionSnapshot, snapIconRc, m_textBrush.Get(), 1.0f);
         }
@@ -1218,7 +1251,9 @@ void RecordingIndicator::render() {
         if (!m_countingDown) {
             D2D1_RECT_F pauseRc = D2D1::RectF(static_cast<float>(m_pauseBtn.left), static_cast<float>(m_pauseBtn.top),
                                               static_cast<float>(m_pauseBtn.right), static_cast<float>(m_pauseBtn.bottom));
-            FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), pauseRc, INDICATOR_BTN_RADIUS, m_hoverPause, m_paused, false, false, 1.0f, isDark);
+            FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), pauseRc, INDICATOR_BTN_RADIUS,
+                m_hoverPause || m_pressedButton == IndicatorButton::Pause,
+                m_paused || m_pressedButton == IndicatorButton::Pause, false, false, 1.0f, isDark);
             D2D1_RECT_F pIconRc = D2D1::RectF(
                 static_cast<float>(m_pauseBtn.left + 4), static_cast<float>(m_pauseBtn.top + 4),
                 static_cast<float>(m_pauseBtn.right - 4), static_cast<float>(m_pauseBtn.bottom - 4));
@@ -1230,7 +1265,8 @@ void RecordingIndicator::render() {
         // 停止按钮（与截图完成钮同级的立体珊瑚绯红实心微晶胶囊 + 纯白停止方块芯）
         D2D1_RECT_F stopRc = D2D1::RectF(static_cast<float>(m_stopBtn.left), static_cast<float>(m_stopBtn.top),
                                          static_cast<float>(m_stopBtn.right), static_cast<float>(m_stopBtn.bottom));
-        FloatingGlassBar::drawStopActionPill(m_renderTarget.Get(), stopRc, INDICATOR_BTN_RADIUS, m_hoverStop, 1.0f);
+        FloatingGlassBar::drawStopActionPill(m_renderTarget.Get(), stopRc, INDICATOR_BTN_RADIUS,
+            m_hoverStop || m_pressedButton == IndicatorButton::Stop, 1.0f);
         ComPtr<ID2D1SolidColorBrush> stopIconBrush;
         m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f), stopIconBrush.GetAddressOf());
         D2D1_RECT_F sIconRc = D2D1::RectF(
@@ -1256,6 +1292,106 @@ std::wstring RecordingIndicator::formatDuration(double seconds) const {
     return std::format(L"{:02d}:{:02d}:{:02d}", hour, min, sec);
 }
 
+RecordingIndicator::IndicatorButton RecordingIndicator::hitTestButton(POINT logicalPt) const noexcept {
+    if (m_saving) return IndicatorButton::None;
+    if (m_completed) {
+        if (m_completedIsGif && PtInRect(&m_pinGifBtn, logicalPt)) return IndicatorButton::PinGif;
+        if (PtInRect(&m_openFolderBtn, logicalPt)) return IndicatorButton::OpenFolder;
+        if (PtInRect(&m_copyFileBtn, logicalPt)) return IndicatorButton::CopyFile;
+        if (PtInRect(&m_closeBtn, logicalPt)) return IndicatorButton::Close;
+        return IndicatorButton::None;
+    }
+    if (!m_countingDown && PtInRect(&m_pauseBtn, logicalPt)) return IndicatorButton::Pause;
+    if (PtInRect(&m_stopBtn, logicalPt)) return IndicatorButton::Stop;
+    if (!m_countingDown && m_windowCaptureMode && PtInRect(&m_sendToBackBtn, logicalPt)) return IndicatorButton::SendToBack;
+    if (!m_countingDown && PtInRect(&m_snapshotBtn, logicalPt)) return IndicatorButton::Snapshot;
+    if (!m_countingDown && m_systemAudioActive && PtInRect(&m_systemAudioBtn, logicalPt)) return IndicatorButton::SystemAudio;
+    if (!m_countingDown && m_microphoneActive && PtInRect(&m_microphoneBtn, logicalPt)) return IndicatorButton::Microphone;
+    return IndicatorButton::None;
+}
+
+RECT RecordingIndicator::buttonRect(IndicatorButton btn) const noexcept {
+    if (m_saving) return {};
+    if (m_completed) {
+        switch (btn) {
+            case IndicatorButton::PinGif: return m_completedIsGif ? m_pinGifBtn : RECT{};
+            case IndicatorButton::OpenFolder: return m_openFolderBtn;
+            case IndicatorButton::CopyFile: return m_copyFileBtn;
+            case IndicatorButton::Close: return m_closeBtn;
+            default: return {};
+        }
+    }
+    switch (btn) {
+        case IndicatorButton::Pause: return !m_countingDown ? m_pauseBtn : RECT{};
+        case IndicatorButton::Stop: return m_stopBtn;
+        case IndicatorButton::SendToBack: return (!m_countingDown && m_windowCaptureMode) ? m_sendToBackBtn : RECT{};
+        case IndicatorButton::Snapshot: return !m_countingDown ? m_snapshotBtn : RECT{};
+        case IndicatorButton::SystemAudio: return (!m_countingDown && m_systemAudioActive) ? m_systemAudioBtn : RECT{};
+        case IndicatorButton::Microphone: return (!m_countingDown && m_microphoneActive) ? m_microphoneBtn : RECT{};
+        default: return {};
+    }
+}
+
+bool RecordingIndicator::isButtonHitWithSlop(IndicatorButton btn, POINT logicalPt, int slopLogical) const noexcept {
+    if (btn == IndicatorButton::None) return false;
+    const IndicatorButton strict = hitTestButton(logicalPt);
+    if (strict == btn) return true;
+    if (strict != IndicatorButton::None) return false;
+    const RECT rc = buttonRect(btn);
+    if (rc.right <= rc.left || rc.bottom <= rc.top) return false;
+    const int pad = (std::max)(0, slopLogical);
+    return logicalPt.x >= rc.left - pad && logicalPt.x <= rc.right + pad &&
+           logicalPt.y >= rc.top - pad && logicalPt.y <= rc.bottom + pad;
+}
+
+void RecordingIndicator::executeButtonAction(IndicatorButton btn) {
+    switch (btn) {
+        case IndicatorButton::PinGif: {
+            const std::wstring widePath = tools3000::core::WinUtils::utf8ToWstring(m_completedFilePath);
+            if (PinGifLauncher::launch(widePath)) {
+                const bool isZh = isChineseLanguagePreferred();
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::trWCstrFor(isZh, L"已将 GIF 贴图循环播放", L"Pinned GIF animation to desktop")});
+                LOG_INFO("RecordingIndicator: launched animated GIF pin from completed card");
+            }
+            break;
+        }
+        case IndicatorButton::OpenFolder:
+            tools3000::core::WinUtils::showInExplorer(tools3000::core::WinUtils::utf8ToWstring(m_completedFilePath));
+            break;
+        case IndicatorButton::CopyFile: {
+            bool isGif = false;
+            if (!m_completedFilePath.empty()) {
+                std::filesystem::path p(tools3000::core::WinUtils::utf8ToWstring(m_completedFilePath));
+                isGif = (_wcsicmp(p.extension().c_str(), L".gif") == 0);
+            }
+            const bool isZh = isChineseLanguagePreferred();
+            if (isGif) {
+                tools3000::core::WinUtils::copyGifToClipboard(tools3000::core::WinUtils::utf8ToWstring(m_completedFilePath));
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::trWCstrFor(isZh, L"GIF 已复制，可直接粘贴发送", L"GIF copied to clipboard")});
+            } else {
+                tools3000::core::WinUtils::copyFileToClipboard(tools3000::core::WinUtils::utf8ToWstring(m_completedFilePath));
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::trWCstrFor(isZh, L"录屏已复制到剪贴板", L"Recording copied to clipboard")});
+            }
+            break;
+        }
+        case IndicatorButton::Close: hide(); return;
+        case IndicatorButton::Pause: if (m_onPause) m_onPause(); break;
+        case IndicatorButton::Stop: if (m_onStop) m_onStop(); break;
+        case IndicatorButton::SendToBack:
+            if (m_onSendToBack) m_onSendToBack();
+            m_windowInBackground = RecordingEnvironmentGuard::instance().isWindowInBackground();
+            break;
+        case IndicatorButton::Snapshot: if (m_onSnapshot) m_onSnapshot(); break;
+        case IndicatorButton::SystemAudio: if (m_onSystemAudioMute) m_onSystemAudioMute(); break;
+        case IndicatorButton::Microphone: if (m_onMicrophoneMute) m_onMicrophoneMute(); break;
+        case IndicatorButton::None: break;
+    }
+    if (m_hwnd && IsWindow(m_hwnd)) render();
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 窗口过程
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1269,93 +1405,19 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
     switch (msg) {
         case WM_LBUTTONDOWN: {
             if (!self) break;
-            POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            POINT hitPt = {
-                static_cast<LONG>(pt.x / self->m_dpiScale),
-                static_cast<LONG>(pt.y / self->m_dpiScale)};
-
-            if (self->m_completed) {
-                if (self->m_completedIsGif && PtInRect(&self->m_pinGifBtn, hitPt)) {
-                    const std::wstring widePath = tools3000::core::WinUtils::utf8ToWstring(self->m_completedFilePath);
-                    const bool ok = PinGifLauncher::launch(widePath);
-                    const bool isZh = isChineseLanguagePreferred();
-                    if (ok) {
-                        tools3000::core::EventBus::instance().publish(
-                            tools3000::core::ShowToastEvent{
-                                tools3000::core::trWCstrFor(isZh, L"已将 GIF 贴图循环播放", L"Pinned GIF animation to desktop")});
-                        LOG_INFO("RecordingIndicator: launched animated GIF pin from completed card");
-                    }
-                    return 0;
-                }
-                if (PtInRect(&self->m_openFolderBtn, hitPt)) {
-                    tools3000::core::WinUtils::showInExplorer(tools3000::core::WinUtils::utf8ToWstring(self->m_completedFilePath));
-                    return 0;
-                }
-                if (PtInRect(&self->m_copyFileBtn, hitPt)) {
-                    bool isGif = false;
-                    if (!self->m_completedFilePath.empty()) {
-                        std::filesystem::path p(tools3000::core::WinUtils::utf8ToWstring(self->m_completedFilePath));
-                        isGif = (_wcsicmp(p.extension().c_str(), L".gif") == 0);
-                    }
-                    const bool isZh = isChineseLanguagePreferred();
-                    if (isGif) {
-                        tools3000::core::WinUtils::copyGifToClipboard(tools3000::core::WinUtils::utf8ToWstring(self->m_completedFilePath));
-                        tools3000::core::EventBus::instance().publish(
-                            tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"GIF 已复制，可直接粘贴发送", L"GIF copied to clipboard")});
-                    } else {
-                        tools3000::core::WinUtils::copyFileToClipboard(tools3000::core::WinUtils::utf8ToWstring(self->m_completedFilePath));
-                        tools3000::core::EventBus::instance().publish(
-                            tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"录屏已复制到剪贴板", L"Recording copied to clipboard")});
-                    }
-                    return 0;
-                }
-                if (PtInRect(&self->m_closeBtn, hitPt)) {
-                    self->hide();
-                    return 0;
-                }
-                self->m_isDragging = true;
-                self->m_dragOffset = pt;
+            const POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            const float safeScale = (self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f;
+            const POINT hitPt = {static_cast<LONG>(pt.x / safeScale), static_cast<LONG>(pt.y / safeScale)};
+            const IndicatorButton hitBtn = self->hitTestButton(hitPt);
+            if (hitBtn != IndicatorButton::None) {
+                self->m_pressedButton = hitBtn;
+                self->m_isDragging = false;
                 SetCapture(hwnd);
-                return 0;
-            }
-
-            if (self->m_saving) {
-                self->m_isDragging = true;
-                self->m_dragOffset = pt;
-                SetCapture(hwnd);
-                return 0;
-            }
-
-            // 检查是否点击了按钮
-            if (!self->m_countingDown && PtInRect(&self->m_pauseBtn, hitPt)) {
-                if (self->m_onPause) self->m_onPause();
-                return 0;
-            }
-            if (PtInRect(&self->m_stopBtn, hitPt)) {
-                if (self->m_onStop) self->m_onStop();
-                return 0;
-            }
-            if (!self->m_countingDown && self->m_windowCaptureMode &&
-                PtInRect(&self->m_sendToBackBtn, hitPt)) {
-                if (self->m_onSendToBack) self->m_onSendToBack();
-                self->m_windowInBackground = RecordingEnvironmentGuard::instance().isWindowInBackground();
                 self->render();
                 return 0;
             }
-            if (!self->m_countingDown && PtInRect(&self->m_snapshotBtn, hitPt)) {
-                if (self->m_onSnapshot) self->m_onSnapshot();
-                return 0;
-            }
-            if (self->m_systemAudioActive && PtInRect(&self->m_systemAudioBtn, hitPt)) {
-                if (self->m_onSystemAudioMute) self->m_onSystemAudioMute();
-                return 0;
-            }
-            if (self->m_microphoneActive && PtInRect(&self->m_microphoneBtn, hitPt)) {
-                if (self->m_onMicrophoneMute) self->m_onMicrophoneMute();
-                return 0;
-            }
-
-            // 拖拽移动
+            // 空白区域或保存中状态：按住拖拽移动
+            self->m_pressedButton = IndicatorButton::None;
             self->m_isDragging = true;
             self->m_dragOffset = pt;
             SetCapture(hwnd);
@@ -1381,66 +1443,48 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
             tme.hwndTrack = hwnd;
             TrackMouseEvent(&tme);
 
-            POINT hitPt = {
-                static_cast<LONG>(pt.x / self->m_dpiScale),
-                static_cast<LONG>(pt.y / self->m_dpiScale)};
+            const float safeScale = (self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f;
+            const POINT hitPt = {static_cast<LONG>(pt.x / safeScale), static_cast<LONG>(pt.y / safeScale)};
 
             bool changed = false;
+            if (self->m_pressedButton != IndicatorButton::None && (wParam & MK_LBUTTON) == 0) {
+                self->m_pressedButton = IndicatorButton::None;
+                changed = true;
+            }
             if (self->m_saving) {
+                if (changed) self->render();
                 return 0;
             }
+            const IndicatorButton hovered = self->hitTestButton(hitPt);
+            auto setHover = [&](bool& field, IndicatorButton target) {
+                const bool next = (hovered == target);
+                if (field != next) { field = next; changed = true; }
+            };
             if (self->m_completed) {
-                bool hPinGif = self->m_completedIsGif && PtInRect(&self->m_pinGifBtn, hitPt);
-                bool hOpen = PtInRect(&self->m_openFolderBtn, hitPt);
-                bool hCopy = PtInRect(&self->m_copyFileBtn, hitPt);
-                bool hClose = PtInRect(&self->m_closeBtn, hitPt);
-                if (hPinGif != self->m_hoverPinGif || hOpen != self->m_hoverOpenFolder ||
-                    hCopy != self->m_hoverCopyFile || hClose != self->m_hoverClose) {
-                    self->m_hoverPinGif = hPinGif;
-                    self->m_hoverOpenFolder = hOpen;
-                    self->m_hoverCopyFile = hCopy;
-                    self->m_hoverClose = hClose;
-                    changed = true;
-                }
+                setHover(self->m_hoverPinGif, IndicatorButton::PinGif);
+                setHover(self->m_hoverOpenFolder, IndicatorButton::OpenFolder);
+                setHover(self->m_hoverCopyFile, IndicatorButton::CopyFile);
+                setHover(self->m_hoverClose, IndicatorButton::Close);
             } else {
-                bool hStop = PtInRect(&self->m_stopBtn, hitPt);
-                bool hPause = !self->m_countingDown && PtInRect(&self->m_pauseBtn, hitPt);
-                bool hSnap = !self->m_countingDown && PtInRect(&self->m_snapshotBtn, hitPt);
-                bool hBg = !self->m_countingDown && self->m_windowCaptureMode && PtInRect(&self->m_sendToBackBtn, hitPt);
-                bool hSys = self->m_systemAudioActive && PtInRect(&self->m_systemAudioBtn, hitPt);
-                bool hMic = self->m_microphoneActive && PtInRect(&self->m_microphoneBtn, hitPt);
-                if (hStop != self->m_hoverStop || hPause != self->m_hoverPause ||
-                    hSnap != self->m_hoverSnapshot || hBg != self->m_hoverSendToBack ||
-                    hSys != self->m_hoverSysAudio || hMic != self->m_hoverMic) {
-                    self->m_hoverStop = hStop;
-                    self->m_hoverPause = hPause;
-                    self->m_hoverSnapshot = hSnap;
-                    self->m_hoverSendToBack = hBg;
-                    self->m_hoverSysAudio = hSys;
-                    self->m_hoverMic = hMic;
-                    changed = true;
-                }
+                setHover(self->m_hoverStop, IndicatorButton::Stop);
+                setHover(self->m_hoverPause, IndicatorButton::Pause);
+                setHover(self->m_hoverSnapshot, IndicatorButton::Snapshot);
+                setHover(self->m_hoverSendToBack, IndicatorButton::SendToBack);
+                setHover(self->m_hoverSysAudio, IndicatorButton::SystemAudio);
+                setHover(self->m_hoverMic, IndicatorButton::Microphone);
             }
-            if (changed) {
-                self->render();
-            }
+            if (changed) self->render();
             return 0;
         }
 
         case WM_MOUSELEAVE: {
             if (!self) break;
             bool changed = self->m_hoverStop || self->m_hoverPause || self->m_hoverSnapshot ||
-                           self->m_hoverSysAudio || self->m_hoverMic || self->m_hoverPinGif ||
-                           self->m_hoverOpenFolder || self->m_hoverCopyFile || self->m_hoverClose;
-            self->m_hoverStop = false;
-            self->m_hoverPause = false;
-            self->m_hoverSnapshot = false;
-            self->m_hoverSysAudio = false;
-            self->m_hoverMic = false;
-            self->m_hoverPinGif = false;
-            self->m_hoverOpenFolder = false;
-            self->m_hoverCopyFile = false;
-            self->m_hoverClose = false;
+                           self->m_hoverSendToBack || self->m_hoverSysAudio || self->m_hoverMic ||
+                           self->m_hoverPinGif || self->m_hoverOpenFolder || self->m_hoverCopyFile || self->m_hoverClose;
+            self->m_hoverStop = self->m_hoverPause = self->m_hoverSnapshot = self->m_hoverSendToBack = false;
+            self->m_hoverSysAudio = self->m_hoverMic = self->m_hoverPinGif = false;
+            self->m_hoverOpenFolder = self->m_hoverCopyFile = self->m_hoverClose = false;
             if (changed) self->render();
             return 0;
         }
@@ -1450,25 +1494,9 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                 POINT pt;
                 GetCursorPos(&pt);
                 ScreenToClient(hwnd, &pt);
-                POINT hitPt = {
-                    static_cast<LONG>(pt.x / self->m_dpiScale),
-                    static_cast<LONG>(pt.y / self->m_dpiScale)};
-                bool overBtn = false;
-                if (self->m_saving) {
-                    overBtn = false;
-                } else if (self->m_completed) {
-                    overBtn = (self->m_completedIsGif && PtInRect(&self->m_pinGifBtn, hitPt)) ||
-                              PtInRect(&self->m_openFolderBtn, hitPt) ||
-                              PtInRect(&self->m_copyFileBtn, hitPt) ||
-                              PtInRect(&self->m_closeBtn, hitPt);
-                } else {
-                    overBtn = PtInRect(&self->m_stopBtn, hitPt) ||
-                              (!self->m_countingDown && PtInRect(&self->m_pauseBtn, hitPt)) ||
-                              (!self->m_countingDown && PtInRect(&self->m_snapshotBtn, hitPt)) ||
-                              (!self->m_countingDown && self->m_windowCaptureMode && PtInRect(&self->m_sendToBackBtn, hitPt)) ||
-                              (self->m_systemAudioActive && PtInRect(&self->m_systemAudioBtn, hitPt)) ||
-                              (self->m_microphoneActive && PtInRect(&self->m_microphoneBtn, hitPt));
-                }
+                const float safeScale = (self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f;
+                const POINT hitPt = {static_cast<LONG>(pt.x / safeScale), static_cast<LONG>(pt.y / safeScale)};
+                const bool overBtn = (self->hitTestButton(hitPt) != IndicatorButton::None);
                 SetCursor(LoadCursor(nullptr, overBtn ? IDC_HAND : IDC_SIZEALL));
                 return TRUE;
             }
@@ -1476,9 +1504,41 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
         }
 
         case WM_LBUTTONUP: {
-            if (self) {
-                self->m_isDragging = false;
+            if (!self) return 0;
+            // 必须先快照并复位按压与拖拽态，再调用 ReleaseCapture()，防止同步 WM_CAPTURECHANGED 清空状态
+            const IndicatorButton pressedBtn = self->m_pressedButton;
+            self->m_pressedButton = IndicatorButton::None;
+            const bool wasDragging = self->m_isDragging;
+            self->m_isDragging = false;
+            if (GetCapture() == hwnd) {
                 ReleaseCapture();
+            }
+            if (pressedBtn != IndicatorButton::None) {
+                const float safeScale = (self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f;
+                const POINT hitPt = {
+                    static_cast<LONG>(GET_X_LPARAM(lParam) / safeScale),
+                    static_cast<LONG>(GET_Y_LPARAM(lParam) / safeScale)};
+                if (self->isButtonHitWithSlop(pressedBtn, hitPt, 4)) {
+                    self->executeButtonAction(pressedBtn);
+                } else {
+                    self->render();
+                }
+            } else if (wasDragging) {
+                self->render();
+            }
+            return 0;
+        }
+
+        case WM_CANCELMODE:
+        case WM_CAPTURECHANGED: {
+            if (self) {
+                const bool hadPressed = (self->m_pressedButton != IndicatorButton::None);
+                self->m_pressedButton = IndicatorButton::None;
+                self->m_isDragging = false;
+                if (msg == WM_CANCELMODE && GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
+                if (hadPressed) self->render();
             }
             return 0;
         }
@@ -1528,8 +1588,7 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
 
         case WM_DPICHANGED: {
             if (!self) break;
-            self->m_dpiScale = std::clamp(
-                static_cast<float>(LOWORD(wParam)) / 96.0f, 1.0f, 5.0f);
+            self->m_dpiScale = tools3000::core::WinUtils::getUiScale(hwnd);
             const auto* suggested = reinterpret_cast<const RECT*>(lParam);
             const int logicalW = self->m_logicalWidth;
             const int width = scaledIndicatorMetric(logicalW, self->m_dpiScale);

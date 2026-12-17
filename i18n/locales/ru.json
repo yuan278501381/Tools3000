@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "Сначала задайте траекторию",
     "gesture_suffix_hint": "Нажмите не отпуская после жеста, чтобы разделить одинаковые траектории (напр., ↑ + ЛКМ)",
     "gesture_suffix_draw_first_tip": "Сначала запишите или выберите направление жеста",
-    "gesture_suffix_same_trigger_tip": "Не может совпадать с основной кнопкой запуска"
+    "gesture_suffix_same_trigger_tip": "Не может совпадать с основной кнопкой запуска",
+    "todo_rem_invalid_date": "Неверный формат даты. Введите YYYY-MM-DD",
+    "todo_rem_invalid_time": "Неверный формат времени. Введите HH:MM (например, 22:30)",
+    "todo_qa_placeholder": "Быстрая задача... Enter — добавить, Esc — отмена",
+    "todo_qa_added_more": "Добавлено: {{count}}. Можно ввести следующую задачу",
+    "todo_qa_switch_list": "Сменить список ({{current}}/{{total}})",
+    "todo_qa_title": "Быстрая задача",
+    "todo_qa_keep_adding": "Серия",
+    "todo_qa_cancel_esc": "Отмена (Esc)",
+    "todo_qa_due_today": "Срок сегодня",
+    "todo_qa_open_full": "Открыть задачи",
+    "ui_scale_toast_auto": "Масштаб интерфейса: Авто ({{pct}}%)",
+    "ui_scale_toast_fixed": "Масштаб интерфейса: {{pct}}%",
+    "gen_ui_scale_title": "Общий масштаб интерфейса",
+    "gen_ui_scale_auto": "Авто (умный HiDPI)",
+    "cap_copy_drop_file_title": "Копировать скриншот также как файл изображения (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "Суперпанель и быстрые действия",

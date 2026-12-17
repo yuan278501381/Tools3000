@@ -12,6 +12,7 @@
 #include "core/hotkey/KeyboardHook.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/SystemResourceProfile.h"
+#include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/FileManagerLauncher.h"
 #include "core/utils/OutOfProcessFileDialog.h"
@@ -114,7 +115,8 @@ void broadcastAppearanceChangedEvent(bool notifyWindowKit) {
         {"resolvedLanguage", tools3000::core::UiI18n::getEffectiveLanguageTag()},
         {"activeCustomPackId", tools3000::core::UiI18n::getActiveCustomPackId()},
         {"isRtl", tools3000::core::UiI18n::isEffectiveLanguageRtl()},
-        {"fontFamily", config.get<std::string>("/general/fontFamily", "auto")}
+        {"fontFamily", config.get<std::string>("/general/fontFamily", "auto")},
+        {"uiScale", tools3000::core::dpi::normalizeUiScaleSetting(config.get<std::string>("/general/uiScale", "auto"))}
     });
 }
 
@@ -212,6 +214,9 @@ void syncRuntimeSettingsFromConfig(const char* source) {
     const std::string surfaceMaterial = config.get<std::string>("/general/surfaceMaterial", "mica");
     const std::string trayIconTheme = config.get<std::string>("/general/trayIconTheme", "system");
     const std::string fontFamily = config.get<std::string>("/general/fontFamily", "auto");
+    const std::string uiScale = tools3000::core::dpi::normalizeUiScaleSetting(
+        config.get<std::string>("/general/uiScale", "auto"));
+    tools3000::core::WinUtils::setUiScalePreference(uiScale);
 
     tools3000::core::WinUtils::applyNativeMenuTheme(theme);
     tools3000::core::WindowKitController::instance().notifyHostEnvironmentChanged();
@@ -235,7 +240,8 @@ void syncRuntimeSettingsFromConfig(const char* source) {
         {"resolvedLanguage", tools3000::core::UiI18n::getEffectiveLanguageTag()},
         {"activeCustomPackId", tools3000::core::UiI18n::getActiveCustomPackId()},
         {"isRtl", tools3000::core::UiI18n::isEffectiveLanguageRtl()},
-        {"fontFamily", fontFamily}
+        {"fontFamily", fontFamily},
+        {"uiScale", uiScale}
     });
     tools3000::core::MessageBridge::instance().pushEvent("config:changed", {
         {"source", source}
@@ -900,6 +906,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
             {"activeCustomPackId", UiI18n::getActiveCustomPackId()},
             {"isRtl", UiI18n::isEffectiveLanguageRtl()},
             {"fontFamily", config.get<std::string>("/general/fontFamily", "auto")},
+            {"uiScale", dpi::normalizeUiScaleSetting(config.get<std::string>("/general/uiScale", "auto"))},
             {"logLevel", config.get<std::string>("/general/logLevel", tools3000::core::Logger::kDefaultLogLevel)},
             {"logRetentionDays", config.get<uint32_t>("/general/logRetentionDays", 7)},
             {"theme", config.get<std::string>("/general/theme", "system")},
@@ -1042,6 +1049,10 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 !fontFamilies.contains(value.get<std::string>()))) {
                 return {{"success", false}, {"error", "invalid font family"}};
             }
+            if (key == "uiScale" && (!value.is_string() ||
+                !dpi::isValidUiScaleSetting(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid ui scale"}};
+            }
             if (key == "fullscreenMode" && (!value.is_string() ||
                 !fullscreenModes.contains(value.get<std::string>()))) {
                 return {{"success", false}, {"error", "invalid fullscreen mode"}};
@@ -1051,10 +1062,12 @@ void registerConfigHandlers(MessageBridge& bridge) {
                     return {{"success", false}, {"error", "invalid log retention days"}};
                 }
             }
-            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "surfaceMaterial" && key != "gpuiMemoryPolicy" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
+            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "surfaceMaterial" && key != "gpuiMemoryPolicy" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "uiScale" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
                 return {{"success", false}, {"error", "unsupported setting: " + key}};
             }
-            if (key == "accentColor" && value.is_string()) {
+            if (key == "uiScale" && value.is_string()) {
+                sanitizedPatch[key] = dpi::normalizeUiScaleSetting(value.get<std::string>());
+            } else if (key == "accentColor" && value.is_string()) {
                 const std::string raw = value.get<std::string>();
                 if (raw == "emerald") {
                     sanitizedPatch[key] = "mint";
@@ -1106,9 +1119,13 @@ void registerConfigHandlers(MessageBridge& bridge) {
         if (sanitizedPatch.contains("logRetentionDays")) {
             Logger::setRetentionDays(sanitizedPatch["logRetentionDays"].get<uint32_t>());
         }
+        if (sanitizedPatch.contains("uiScale")) {
+            WinUtils::setUiScalePreference(sanitizedPatch["uiScale"].get<std::string>());
+        }
         if (sanitizedPatch.contains("theme") || sanitizedPatch.contains("accentColor") ||
             sanitizedPatch.contains("surfaceMaterial") ||
-            sanitizedPatch.contains("trayIconTheme") || sanitizedPatch.contains("fontFamily")) {
+            sanitizedPatch.contains("trayIconTheme") || sanitizedPatch.contains("fontFamily") ||
+            sanitizedPatch.contains("uiScale")) {
             const std::string effectiveTheme = config.get<std::string>("/general/theme", "system");
             WinUtils::applyNativeMenuTheme(effectiveTheme);
             EventBus::instance().publish(ThemeChangedEvent{
@@ -1120,8 +1137,8 @@ void registerConfigHandlers(MessageBridge& bridge) {
         if (sanitizedPatch.contains("theme") || sanitizedPatch.contains("accentColor") ||
             sanitizedPatch.contains("surfaceMaterial") ||
             sanitizedPatch.contains("trayIconTheme") || sanitizedPatch.contains("language") ||
-            sanitizedPatch.contains("fontFamily")) {
-            // 实时同步主题、动态强调色、表面材质与界面语种至全部原生引擎，确保毫秒级联动
+            sanitizedPatch.contains("fontFamily") || sanitizedPatch.contains("uiScale")) {
+            // 实时同步主题、动态强调色、表面材质、界面缩放与界面语种至全部原生引擎，确保毫秒级联动
             broadcastAppearanceChangedEvent(true);
         }
         if (sanitizedPatch.contains("checkUpdates") || sanitizedPatch.contains("autoDownloadUpdates")) {

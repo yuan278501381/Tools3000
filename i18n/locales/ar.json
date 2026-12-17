@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "ارسم مسار اتجاه أولاً",
     "gesture_suffix_hint": "اضغط أثناء الاستمرار بعد الرسم لتمييز نفس المسار (مثل ↑ + نقرة يسار)",
     "gesture_suffix_draw_first_tip": "يرجى تسجيل أو اختيار مسار اتجاه أولاً",
-    "gesture_suffix_same_trigger_tip": "لا يمكن أن يتطابق مع زر التفعيل الرئيسي الحالي"
+    "gesture_suffix_same_trigger_tip": "لا يمكن أن يتطابق مع زر التفعيل الرئيسي الحالي",
+    "todo_rem_invalid_date": "تنسيق التاريخ غير صالح. يرجى إدخال YYYY-MM-DD",
+    "todo_rem_invalid_time": "تنسيق الوقت غير صالح. يرجى إدخال HH:MM (مثل 22:30)",
+    "todo_qa_placeholder": "أضف مهمة سريعة... Enter للحفظ، Esc للإلغاء",
+    "todo_qa_added_more": "تمت إضافة {{count}}. واصل الكتابة لإضافة المزيد",
+    "todo_qa_switch_list": "تبديل القائمة المستهدفة ({{current}}/{{total}})",
+    "todo_qa_title": "إضافة مهمة سريعة",
+    "todo_qa_keep_adding": "متواصل",
+    "todo_qa_cancel_esc": "إلغاء (Esc)",
+    "todo_qa_due_today": "يستحق اليوم",
+    "todo_qa_open_full": "فتح المهام",
+    "ui_scale_toast_auto": "تحجيم الواجهة: تلقائي ({{pct}}%)",
+    "ui_scale_toast_fixed": "تحجيم الواجهة: {{pct}}%",
+    "gen_ui_scale_title": "حجم الواجهة العام",
+    "gen_ui_scale_auto": "تلقائي (ذكي للشاشات عالية الدقة)",
+    "cap_copy_drop_file_title": "نسخ لقطة الشاشة أيضاً كملف صورة (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "اللوحة الفائقة والإجراءات السريعة",

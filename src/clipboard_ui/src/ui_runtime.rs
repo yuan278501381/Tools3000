@@ -305,6 +305,15 @@ fn is_shift_pressed() -> bool {
     unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 }
 }
 
+/// 钳制用户 UI 视觉缩放乘数（与 C++ DpiUtils::MinUserUiScale/MaxUserUiScale 严格对齐：0.85..=1.50）
+pub(crate) fn clamp_ui_scale(raw: f32) -> f32 {
+    if !raw.is_finite() || raw <= 0.0 {
+        1.0
+    } else {
+        raw.clamp(0.85, 1.50)
+    }
+}
+
 /// 规范化剪贴板列表显示密度（合法值: "comfortable" | "standard" | "compact"，未知输入兜底 "comfortable"）
 pub(crate) fn normalize_list_density(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -476,6 +485,7 @@ struct VirtualListInner {
     queue_positions: HashMap<u64, usize>, // history_id -> 1-based remaining pos
     locale: LocaleBundle,
     dpi_scale: f32,
+    ui_scale: f32,
     media: Option<SharedMediaCache>,
 }
 
@@ -495,6 +505,7 @@ impl ClipboardListModel {
                 queue_positions: HashMap::new(),
                 locale: LocaleBundle::default(),
                 dpi_scale: 1.0,
+                ui_scale: 1.0,
                 media,
             }),
             notify: ModelNotify::default(),
@@ -597,8 +608,9 @@ impl Model for ClipboardListModel {
                     let app_name = guard.app_display_name(&item.source_app);
                     let app_icon_img = guard.get_app_icon(&item.source_app).map(rgba_to_slint_image);
                     let thumb_img = if item.kind == "image" && !item.image_file.is_empty() {
-                        let tw = (56.0 * inner.dpi_scale.max(1.0)).round() as u32;
-                        let th = (40.0 * inner.dpi_scale.max(1.0)).round() as u32;
+                        let effective_scale = (inner.dpi_scale.max(1.0) * inner.ui_scale.clamp(0.85, 1.50)).max(1.0);
+                        let tw = (56.0 * effective_scale).round() as u32;
+                        let th = (40.0 * effective_scale).round() as u32;
                         guard
                             .request_thumb(
                                 row,
@@ -747,6 +759,7 @@ struct UiControllerState {
     dark: bool,
     accent_color: String,
     font_family_pref: String,
+    ui_scale: f32,
     settings: SettingsPayload,
     window_state: WindowStatePayload,
     groups: Vec<GroupDto>,
@@ -785,6 +798,7 @@ impl UiControllerState {
             dark: false,
             accent_color: "blue".to_string(),
             font_family_pref: "auto".to_string(),
+            ui_scale: 1.0,
             settings: SettingsPayload {
                 auto_paste: true,
                 hide_on_blur: true,
@@ -879,7 +893,7 @@ fn clone_window() -> Option<ClipboardPopupWindow> {
 }
 
 fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
-    let (dark, accent_col, font_family, is_rtl, locale, total_count, settings, queue, sel_cnt) =
+    let (dark, accent_col, font_family, is_rtl, ui_scale, locale, total_count, settings, queue, sel_cnt) =
         match with_state(|st| {
             let accent_col = resolve_accent_color(&st.accent_color, st.dark);
             let bundled_noto = if font_loader::is_system_font_preferred(&st.font_family_pref) {
@@ -897,6 +911,7 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
                 accent_col,
                 font_family,
                 st.locale.is_rtl,
+                st.ui_scale,
                 st.locale.clone(),
                 st.total_count,
                 st.settings.clone(),
@@ -913,6 +928,7 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
     tokens.set_accent(accent_col);
     tokens.set_font_family(SharedString::from(font_family));
     tokens.set_is_rtl(is_rtl);
+    tokens.set_ui_scale(ui_scale);
 
     let tr = win.global::<I18nStrings>();
     tr.set_popup_title(SharedString::from(locale.tr("popupTitle")));
@@ -3701,6 +3717,11 @@ pub fn show_window(payload: ShowPayload) -> bool {
             return;
         };
         with_state(|st| {
+            if let Some(scale) = payload.ui_scale {
+                let clamped = clamp_ui_scale(scale);
+                st.ui_scale = clamped;
+                st.list_model.inner.borrow_mut().ui_scale = clamped;
+            }
             st.window_state = WindowStatePayload {
                 pinned: payload.pinned,
                 maximized: payload.maximized,
@@ -3966,6 +3987,11 @@ pub fn set_appearance(payload: AppearancePayload) {
             }
             if !payload.font_family.is_empty() {
                 st.font_family_pref = payload.font_family;
+            }
+            if let Some(scale) = payload.ui_scale {
+                let clamped = clamp_ui_scale(scale);
+                st.ui_scale = clamped;
+                st.list_model.inner.borrow_mut().ui_scale = clamped;
             }
             let locale = LocaleBundle::new(
                 &payload.language_tag,

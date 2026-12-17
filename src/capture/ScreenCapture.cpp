@@ -564,8 +564,23 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                     : CaptureFeedbackCue::Copy);
             }
             if (!isQuickSave) {
-                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                    tools3000::core::trWCstrFor(isZh, L"截图已复制到剪贴板", L"Screenshot copied to clipboard")});
+                if (copiedOk) {
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                        tools3000::core::trWCstrFor(isZh, L"截图已复制到剪贴板", L"Screenshot copied to clipboard")});
+                } else {
+                    LOG_WARN("ScreenCapture: failed to copy captured image to clipboard (recordedHistory={})",
+                             decision.shouldRecordHistory);
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                        decision.shouldRecordHistory
+                            ? tools3000::core::trWCstrFor(
+                                  isZh,
+                                  L"剪贴板被占用，复制失败（已存入截图历史，可重试）",
+                                  L"Clipboard is busy; copy failed (saved to history, please retry)")
+                            : tools3000::core::trWCstrFor(
+                                  isZh,
+                                  L"剪贴板被占用，复制失败，请重试",
+                                  L"Clipboard is busy; copy failed, please retry")});
+                }
             }
         }
 
@@ -1032,13 +1047,28 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
             savedPath.empty()
                 ? (tools3000::core::trWCstrFor(isZh, L"截图保存失败", L"Failed to save screenshot"))
                 : (tools3000::core::trWCstrFor(isZh, L"长截图已保存", L"Long screenshot saved"))});
+    } else if (!savedPath.empty()) {
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::trWCstrFor(isZh, L"长截图已保存", L"Long screenshot saved")});
+    } else if (copied) {
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::trWCstrFor(isZh, L"长截图已复制到剪贴板", L"Long screenshot copied to clipboard")});
+    } else if (shouldCopy) {
+        LOG_WARN("ScreenCapture: failed to copy scroll capture image to clipboard (recordedHistory={})",
+                 delivery.shouldRecordHistory);
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            delivery.shouldRecordHistory
+                ? tools3000::core::trWCstrFor(
+                      isZh,
+                      L"剪贴板被占用，复制失败（已存入截图历史，可重试）",
+                      L"Clipboard is busy; copy failed (saved to history, please retry)")
+                : tools3000::core::trWCstrFor(
+                      isZh,
+                      L"剪贴板被占用，复制失败，请重试",
+                      L"Clipboard is busy; copy failed, please retry")});
     } else {
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            savedPath.empty()
-                ? (copied
-                    ? (tools3000::core::trWCstrFor(isZh, L"长截图已复制到剪贴板", L"Long screenshot copied to clipboard"))
-                    : (tools3000::core::trWCstrFor(isZh, L"长截图已完成", L"Long screenshot completed")))
-                : (tools3000::core::trWCstrFor(isZh, L"长截图已保存", L"Long screenshot saved"))});
+            tools3000::core::trWCstrFor(isZh, L"长截图已完成", L"Long screenshot completed")});
     }
     LOG_INFO("长截图已保存，共 {} 帧", frameCount);
     releaseScrollCaptureWorkingSet();
@@ -1324,6 +1354,16 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
             toastMsg = tools3000::core::trWCstrFor(isZh, L"截图已保存", L"Screenshot saved");
         } else if (copiedOk) {
             toastMsg = tools3000::core::trWCstrFor(isZh, L"截图已复制到剪贴板", L"Screenshot copied to clipboard");
+        } else if (options.copyToClipboard) {
+            toastMsg = options.recordHistory
+                ? tools3000::core::trWCstrFor(
+                      isZh,
+                      L"剪贴板被占用，复制失败（已存入截图历史，可重试）",
+                      L"Clipboard is busy; copy failed (saved to history, please retry)")
+                : tools3000::core::trWCstrFor(
+                      isZh,
+                      L"剪贴板被占用，复制失败，请重试",
+                      L"Clipboard is busy; copy failed, please retry");
         } else if (options.recordHistory) {
             toastMsg = tools3000::core::trWCstrFor(isZh, L"截图已完成（已存入历史）", L"Screenshot completed (saved to history)");
         } else {

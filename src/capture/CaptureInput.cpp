@@ -16,6 +16,7 @@
 #include "capture/ShortcutHintOverlay.h"
 #include "capture/CornerRadiusHelper.h"
 #include "capture/CaptureToolbarLayout.h"
+#include "capture/CaptureToolbarConfig.h"
 #include "capture/CaptureToolbarAccessibility.h"
 #include "capture/CaptureDetectionMotion.h"
 #include "capture/CaptureSelectionGeometry.h"
@@ -349,6 +350,7 @@ void CaptureInput::initialize(HWND hwnd, CaptureState& state, CaptureRenderer& r
     m_state = &state;
     m_renderer = &renderer;
     m_lastDpiMonitor = nullptr;
+    m_state->pressedToolbarButton.reset();
     m_cancelCb = std::move(cancelCb);
     m_confirmCb = std::move(confirmCb);
 }
@@ -966,6 +968,111 @@ void CaptureInput::rebuildToolbarButtons(const D2D1_RECT_F& selectionRect) {
     if (!m_renderer->getRenderTarget()) return;
     rebuildCaptureToolbar(*m_state, m_state->toolbarAnchorRect(selectionRect),
                           m_renderer->getRenderTarget()->GetSize());
+}
+
+void CaptureInput::beginToolbarButtonPress(HWND hwnd, const ToolbarButton& button, int buttonIndex,
+                                           bool isSubmenu, bool openShapeModeDropdown) {
+    if (!m_state) return;
+    m_state->pressedToolbarButton.beginPress(button, buttonIndex, isSubmenu, openShapeModeDropdown);
+    if (hwnd && IsWindow(hwnd)) SetCapture(hwnd);
+    if (m_renderer) m_renderer->invalidate();
+}
+
+void CaptureInput::completeToolbarButtonPress(HWND hwnd, POINT releasePt) {
+    if (!m_state) return;
+    // 必须先快照并复位按压态，再调用 ReleaseCapture()，防止同步 WM_CAPTURECHANGED 清空状态
+    const auto snap = m_state->pressedToolbarButton.takeAndReset();
+    if (hwnd && GetCapture() == hwnd) ReleaseCapture();
+    if (!snap.active) return;
+
+    const ToolbarButton* strictHit = nullptr;
+    if (snap.isSubmenu) {
+        if (m_state->openSubmenu == SubmenuType::None) {
+            if (m_renderer) m_renderer->invalidate();
+            return;
+        }
+        for (const auto& sbtn : m_state->submenuButtons) {
+            if (isPointInsideRectF(releasePt, sbtn.rect)) { strictHit = &sbtn; break; }
+        }
+    } else {
+        strictHit = hitTestToolbar(releasePt);
+    }
+
+    if (CaptureToolbarPressState::shouldTriggerOnRelease(snap, releasePt, m_state->dpiScale, strictHit)) {
+        if (snap.openShapeModeDropdown) {
+            openDropdownMenu(DropdownType::ShapeMode, snap.button.rect);
+            if (m_renderer) m_renderer->invalidate();
+        } else {
+            if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text &&
+                m_state->activeElement->isEditing &&
+                CaptureToolbarPressState::requiresTextEditExit(snap.button.command)) {
+                m_state->activeElement->isEditing = false;
+                m_state->isSelectingText = false;
+                if (m_state->activeElement->text.empty()) {
+                    m_state->markup.removeElement(m_state->activeElement->id);
+                    m_state->activeElement = nullptr;
+                }
+                if (m_renderer) m_renderer->markMarkupDirty();
+                syncShortcutHintContext();
+            }
+            executeToolbarCommand(snap.button);
+            if (snap.isSubmenu && m_renderer) m_renderer->invalidate();
+        }
+    } else if (m_renderer) {
+        m_renderer->invalidate();
+    }
+    if (m_state->state.load() != OverlayState::Idle) {
+        m_state->currentCursor = releasePt;
+        updateHoverCursor(releasePt);
+    }
+}
+
+void CaptureInput::cancelToolbarButtonPress() {
+    if (m_state && m_state->pressedToolbarButton.cancel() && m_renderer) {
+        m_renderer->invalidate();
+    }
+}
+
+bool CaptureInput::applyToolbarInPlaceToggle(bool restoreAll, std::string_view hideCustomId) {
+    nlohmann::json nextHidden = nlohmann::json::array();
+    if (restoreAll) {
+        if (loadCaptureToolbarHiddenFromConfig().empty()) return false;
+    } else {
+        if (!isCustomizableCaptureToolbarToolId(hideCustomId)) return false;
+        auto hidden = loadCaptureToolbarHiddenFromConfig();
+        if (std::find(hidden.begin(), hidden.end(), hideCustomId) != hidden.end()) return false;
+        hidden.emplace_back(hideCustomId);
+        nextHidden = nlohmann::json(normalizeCaptureToolbarHidden(hidden));
+    }
+    if (!tools3000::core::ConfigManager::instance().set(kCaptureToolbarHiddenConfigKey, nextHidden)) return false;
+    tools3000::core::MessageBridge::instance().pushEvent("capture:toolbarConfigChanged", {
+        {"toolbarOrder", loadCaptureToolbarOrderFromConfig()},
+        {"toolbarHidden", nextHidden}
+    });
+    closeAllCapturePopups(*m_state, false);
+    m_state->toolbarLayoutValid = false;
+    m_state->hasLockedToolbarAnchor = false;
+    rebuildToolbarButtons(currentSelectionRect());
+    if (m_renderer) m_renderer->invalidate();
+    const bool isZh = tools3000::core::isUiLanguageChinese();
+    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+        restoreAll
+            ? tools3000::core::trWCstrFor(isZh, L"已恢复全部截图工具栏按钮", L"All screenshot toolbar buttons restored")
+            : tools3000::core::trWCstrFor(isZh,
+                L"已隐藏该工具栏按钮（中键点击拖拽柄可恢复，右键工具栏打开定制）",
+                L"Toolbar button hidden (middle-click grip to restore, right-click toolbar to customize)")});
+    return true;
+}
+
+void CaptureInput::handleToolbarMiddleClick(POINT mpt) {
+    rebuildToolbarButtons(currentSelectionRect());
+    for (const auto& btn : m_state->toolbarButtons) {
+        if (!isPointInsideRectF(mpt, btn.rect)) continue;
+        const std::string_view customId = resolveCaptureToolbarCustomId(btn);
+        if (!customId.empty() && applyToolbarInPlaceToggle(false, customId)) return;
+        break;
+    }
+    (void)applyToolbarInPlaceToggle(true);
 }
 
 bool CaptureInput::invokeToolbarButton(std::size_t index) {
@@ -2927,12 +3034,18 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         case WM_CAPTURE_ELEMENT_REFINED:
             handleAsyncElementRefined(hwnd);
             return 0;
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+            cancelToolbarButtonPress();
+            if (msg == WM_CANCELMODE && GetCapture() == hwnd) ReleaseCapture();
+            return 0;
         case WM_SETCURSOR:
         case WM_MBUTTONDOWN:
         case WM_MBUTTONUP:
         case WM_LBUTTONDOWN:
         case WM_LBUTTONUP:
         case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONUP:
             return handleMouseMessage(hwnd, msg, wParam, lParam);
         case WM_MOUSEMOVE: {
             const LRESULT moveRes = handleMouseMessage(hwnd, msg, wParam, lParam);
@@ -2949,72 +3062,13 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             if (m_state->mode == OverlayMode::Screenshot &&
                 (stNow == OverlayState::Selected || stNow == OverlayState::Marking)) {
                 const POINT rpt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-                const auto inRectF = [](POINT p, const D2D1_RECT_F& r) noexcept {
-                    return r.right > r.left && r.bottom > r.top &&
-                           static_cast<float>(p.x) >= r.left && static_cast<float>(p.x) <= r.right &&
-                           static_cast<float>(p.y) >= r.top && static_cast<float>(p.y) <= r.bottom;
-                };
-                if (inRectF(rpt, m_state->primaryToolbarRect)) {
+                if (isPointInsideRectF(rpt, m_state->primaryToolbarRect) ||
+                    isPointInsideRectF(rpt, m_state->toolbarGripRect) ||
+                    isPointInsideRectF(rpt, m_state->secondaryToolbarRect)) {
                     return 0;
                 }
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
-        }
-        case WM_RBUTTONUP: {
-            const auto stNow = m_state->state.load();
-            if (m_state->mode == OverlayMode::Screenshot &&
-                (stNow == OverlayState::Selected || stNow == OverlayState::Marking)) {
-                const POINT rpt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-                rebuildToolbarButtons(currentSelectionRect());
-                const auto inRectF = [](POINT p, const D2D1_RECT_F& r) noexcept {
-                    return r.right > r.left && r.bottom > r.top &&
-                           static_cast<float>(p.x) >= r.left && static_cast<float>(p.x) <= r.right &&
-                           static_cast<float>(p.y) >= r.top && static_cast<float>(p.y) <= r.bottom;
-                };
-                const bool blockedByPopup =
-                    (m_state->stylePopover.type != StylePopoverType::None &&
-                     inRectF(rpt, m_state->stylePopover.popupRect)) ||
-                    (m_state->dropdownMenu.type != DropdownType::None &&
-                     (inRectF(rpt, m_state->dropdownMenu.menuRect) ||
-                      inRectF(rpt, m_state->dropdownMenu.childMenuRect))) ||
-                    (m_state->sliderPopup.type != SliderPopupType::None &&
-                     inRectF(rpt, m_state->sliderPopup.popupRect)) ||
-                    (m_state->openSubmenu != SubmenuType::None &&
-                     inRectF(rpt, m_state->openSubmenuRect));
-                if (!blockedByPopup && inRectF(rpt, m_state->primaryToolbarRect)) {
-                    CaptureShortcutPolicy::cancelShiftTapCandidate(m_state->shiftTapCandidate);
-                    for (const auto& btn : m_state->toolbarButtons) {
-                        if (!inRectF(rpt, btn.rect)) continue;
-                        if (btn.command == ToolbarCommand::SelectTool && btn.hasDropdown) {
-                            openDropdownMenu(DropdownType::ShapeMode, btn.rect);
-                            m_renderer->invalidate();
-                            return 0;
-                        }
-                        const auto rightAction = resolveToolbarCompletionAction(btn.command, /*isRightClick=*/true);
-                        if (rightAction && *rightAction == CaptureCompletionAction::SaveAs) {
-                            triggerSaveSelectionAs(hwnd);
-                            return 0;
-                        }
-                    }
-                    // 截图主工具栏其余任意区域右键：绝不误触发取消截图，直接打开设置中心定位到截图自定义工具栏区
-                    ShortcutHintOverlay::instance().hide();
-                    if (m_cancelCb) {
-                        m_cancelCb();
-                    }
-                    tools3000::core::MainThreadDispatcher::instance().post([]() {
-                        tools3000::core::MessageBridge::instance().invokeHandler(
-                            "tray.action", {{"action", "openSettings"}, {"page", "capture"}});
-                        tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
-                            {"page", "capture"},
-                            {"navId", "capture"},
-                            {"subTab", "screenshot"},
-                            {"focusSection", "toolbar_customizer"}
-                        });
-                    });
-                    return 0;
-                }
-            }
-            return handleMouseMessage(hwnd, msg, wParam, lParam);
         }
         case WM_IME_STARTCOMPOSITION:
         case WM_IME_COMPOSITION:

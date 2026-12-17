@@ -14,9 +14,18 @@
 //   4. 零业务反向依赖：纯视觉排版原语层，全仓所有视图（设置/搜索/托盘/待办/QuickLook/超级面板）统一复用。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
-use gpui_kit::{px, FontFeatures, FontWeight, Styled};
+use gpui_kit::{px, FontFeatures, FontWeight, Pixels, Styled};
+#[cfg(not(test))]
+use tools3000_design_tokens::ui_scale::query_system_text_scale_percent;
+#[cfg(test)]
+use tools3000_design_tokens::ui_scale::MIN_SYSTEM_TEXT_SCALE_PCT;
+use tools3000_design_tokens::ui_scale::{
+    clamp_user_scale, normalize_ui_scale_pref, resolve_user_scale_with_text_scale, scale_dim_px,
+    scale_font_px, DEFAULT_PREF, DEFAULT_USER_SCALE,
+};
 
 /// 物理键盘 3D 模型专属硬件丝印微刻（仅限键帽计数与 NUM/CAPS/SCRL 金属铭牌，严禁用于常规 UI）
 pub const TYPE_HARDWARE_SILKSCREEN: f32 = 9.0;
@@ -33,13 +42,9 @@ pub const TYPE_DISPLAY: f32 = 20.0;
 
 /// 配套黄金行高（全部 >= 1.40x，保障中文多行段落呼吸感与垂直居中精对齐）
 pub const LH_CAPTION: f32 = 17.0;
-#[cfg(test)]
 pub const LH_BODY: f32 = 19.0;
-#[cfg(test)]
 pub const LH_SUBHEAD: f32 = 20.0;
-#[cfg(test)]
 pub const LH_TITLE: f32 = 23.0;
-#[cfg(test)]
 pub const LH_DISPLAY: f32 = 28.0;
 
 /// 三档语义字重铁律（严禁 FontWeight::NORMAL / 400 细体发虚）
@@ -47,6 +52,240 @@ pub const WEIGHT_BODY: FontWeight = FontWeight::MEDIUM;
 pub const WEIGHT_STRONG: FontWeight = FontWeight::SEMIBOLD;
 #[cfg(test)]
 pub const WEIGHT_DISPLAY: FontWeight = FontWeight::BOLD;
+
+/// 全局 UI 缩放偏好单一事实源（`"auto"` 或 `"85".."150"`）
+static UI_SCALE_PREF: OnceLock<RwLock<String>> = OnceLock::new();
+/// 最近一次探测到的活动显示器物理参数 `(phys_w, phys_h, dpi_scale)`
+static LAST_MONITOR_METRICS: OnceLock<RwLock<(i32, i32, f32)>> = OnceLock::new();
+/// 当前生效的用户缩放倍率（`f32::to_bits`，O(1) 无锁原子读取，恒定位于 `0.85..=1.50`）
+static UI_SCALE_FACTOR_BITS: AtomicU32 = AtomicU32::new(DEFAULT_USER_SCALE.to_bits());
+/// 缩放状态修订号（供 `theme_bridge` 签名比对识别缩放变更）
+static UI_SCALE_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn ui_scale_pref_lock() -> &'static RwLock<String> {
+    UI_SCALE_PREF.get_or_init(|| RwLock::new(DEFAULT_PREF.to_string()))
+}
+
+fn last_monitor_metrics_lock() -> &'static RwLock<(i32, i32, f32)> {
+    LAST_MONITOR_METRICS.get_or_init(|| RwLock::new((1920, 1080, 1.0)))
+}
+
+fn recompute_and_store_ui_scale(pref: &str, phys_w: i32, phys_h: i32, dpi_scale: f32) -> f32 {
+    #[cfg(test)]
+    let text_scale_pct = MIN_SYSTEM_TEXT_SCALE_PCT;
+    #[cfg(not(test))]
+    let text_scale_pct = query_system_text_scale_percent();
+    let resolved = clamp_user_scale(resolve_user_scale_with_text_scale(
+        pref,
+        phys_w,
+        phys_h,
+        dpi_scale,
+        text_scale_pct,
+    ));
+    let next_bits = resolved.to_bits();
+    let prev_bits = UI_SCALE_FACTOR_BITS.swap(next_bits, Ordering::AcqRel);
+    if prev_bits != next_bits {
+        UI_SCALE_REVISION.fetch_add(1, Ordering::AcqRel);
+    }
+    resolved
+}
+
+/// 归一化并存储全局 UI 缩放偏好（`"auto"` 或 `"85".."150"`），同时基于当前显示器参数实时更新解析倍率
+pub fn set_ui_scale_pref(pref: &str) {
+    let normalized = normalize_ui_scale_pref(pref);
+    let mut pref_changed = false;
+    match ui_scale_pref_lock().write() {
+        Ok(mut guard) => {
+            if *guard != normalized {
+                *guard = normalized.clone();
+                pref_changed = true;
+            }
+        }
+        Err(poisoned) => {
+            let mut guard = poisoned.into_inner();
+            if *guard != normalized {
+                *guard = normalized.clone();
+                pref_changed = true;
+            }
+        }
+    }
+    let (phys_w, phys_h, dpi_scale) = match last_monitor_metrics_lock().read() {
+        Ok(g) => *g,
+        Err(poisoned) => *poisoned.into_inner(),
+    };
+    let _ = recompute_and_store_ui_scale(&normalized, phys_w, phys_h, dpi_scale);
+    if pref_changed {
+        UI_SCALE_REVISION.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// 读取当前归一化后的 UI 缩放偏好串（`"auto"` 或 `"85".."150"`）
+pub fn current_ui_scale_pref() -> String {
+    match ui_scale_pref_lock().read() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
+/// 按指定显示器真实物理分辨率与 DPI 倍率同步解析并更新全局生效缩放倍率，返回最新倍率 (`0.85..=1.50`)
+pub fn sync_ui_scale_for_monitor(phys_w: i32, phys_h: i32, dpi_scale: f32) -> f32 {
+    let safe_w = if phys_w > 0 { phys_w } else { 1920 };
+    let safe_h = if phys_h > 0 { phys_h } else { 1080 };
+    let safe_dpi = if dpi_scale.is_finite() && dpi_scale > 0.0 {
+        dpi_scale
+    } else {
+        1.0
+    };
+    match last_monitor_metrics_lock().write() {
+        Ok(mut g) => *g = (safe_w, safe_h, safe_dpi),
+        Err(poisoned) => *poisoned.into_inner() = (safe_w, safe_h, safe_dpi),
+    }
+    let pref = current_ui_scale_pref();
+    recompute_and_store_ui_scale(&pref, safe_w, safe_h, safe_dpi)
+}
+
+/// O(1) 无锁读取当前生效的全局用户 UI 缩放倍率（恒定位于 `0.85..=1.50`）
+#[inline]
+pub fn current_ui_scale_factor() -> f32 {
+    clamp_user_scale(f32::from_bits(UI_SCALE_FACTOR_BITS.load(Ordering::Acquire)))
+}
+
+/// 读取全局 UI 缩放修订号（每当偏好或实际生效倍率变更时单调递增）
+#[inline]
+pub fn ui_scale_revision() -> u64 {
+    UI_SCALE_REVISION.load(Ordering::Acquire)
+}
+
+/// 标量维度/间距/图标尺寸缩放原语（复用 SSOT `design_tokens::ui_scale::scale_dim_px`）
+#[inline]
+pub fn scale_dim(base: f32) -> f32 {
+    if !base.is_finite() {
+        return 1.0;
+    }
+    if base <= 0.0 {
+        return base;
+    }
+    scale_dim_px(base, current_ui_scale_factor())
+}
+
+/// 标量字号整数像素缩放原语（复用 SSOT `design_tokens::ui_scale::scale_font_px`，严格守住 >= 12.0px 底线）
+#[inline]
+pub fn scale_font(base: f32) -> f32 {
+    if !base.is_finite() {
+        return TYPE_CAPTION;
+    }
+    scale_font_px(base, current_ui_scale_factor())
+}
+
+/// 维度 / 间距 / 控件高度缩放原语（返回 GPUI `Pixels`）
+#[inline]
+pub fn spx(base: f32) -> Pixels {
+    px(scale_dim(base))
+}
+
+/// 字号整数像素缩放原语（返回 GPUI `Pixels`，严格保障 >= 12.0px 底线与整数像素对齐）
+#[inline]
+pub fn fpx(base: f32) -> Pixels {
+    px(scale_font(base))
+}
+
+/// 当前缩放倍率下的 GPUI `Window` 基准 `rem_size`（默认 16px × factor，四舍五入至整数像素）
+#[inline]
+pub fn scaled_rem_size_px() -> Pixels {
+    px((16.0 * current_ui_scale_factor()).round().max(14.0))
+}
+
+#[inline]
+fn scaled_line_height(base_font: f32, base_lh: f32) -> Pixels {
+    let font_px = scale_font(base_font);
+    let lh_px = scale_dim(base_lh).max((font_px * 1.40).ceil());
+    px(lh_px)
+}
+
+/// 1 档动态缩放字号（基准 12px，严格 >= 12px）
+#[inline]
+pub fn type_caption_px() -> Pixels {
+    fpx(TYPE_CAPTION)
+}
+
+/// 2 档动态缩放字号（基准 13px）
+#[inline]
+pub fn type_body_px() -> Pixels {
+    fpx(TYPE_BODY)
+}
+
+/// 3 档动态缩放字号（基准 14px）
+#[inline]
+pub fn type_subhead_px() -> Pixels {
+    fpx(TYPE_SUBHEAD)
+}
+
+/// 4 档动态缩放字号（基准 16px）
+#[inline]
+pub fn type_title_px() -> Pixels {
+    fpx(TYPE_TITLE)
+}
+
+/// 5 档动态缩放字号（基准 20px）
+#[inline]
+pub fn type_display_px() -> Pixels {
+    fpx(TYPE_DISPLAY)
+}
+
+/// 1 档动态缩放配套行高（恒定 >= 1.40x）
+#[inline]
+pub fn lh_caption_px() -> Pixels {
+    scaled_line_height(TYPE_CAPTION, LH_CAPTION)
+}
+
+/// 2 档动态缩放配套行高（恒定 >= 1.40x）
+#[inline]
+#[allow(dead_code)]
+pub fn lh_body_px() -> Pixels {
+    scaled_line_height(TYPE_BODY, LH_BODY)
+}
+
+/// 3 档动态缩放配套行高（恒定 >= 1.40x）
+#[inline]
+#[allow(dead_code)]
+pub fn lh_subhead_px() -> Pixels {
+    scaled_line_height(TYPE_SUBHEAD, LH_SUBHEAD)
+}
+
+/// 4 档动态缩放配套行高（恒定 >= 1.40x）
+#[inline]
+#[allow(dead_code)]
+pub fn lh_title_px() -> Pixels {
+    scaled_line_height(TYPE_TITLE, LH_TITLE)
+}
+
+/// 5 档动态缩放配套行高（恒定 >= 1.40x）
+#[inline]
+#[allow(dead_code)]
+pub fn lh_display_px() -> Pixels {
+    scaled_line_height(TYPE_DISPLAY, LH_DISPLAY)
+}
+
+/// 解析全局快捷缩放按键组合（`Ctrl+=` / `Ctrl++` -> `Some(1)`，`Ctrl+-` -> `Some(-1)`，`Ctrl+0` -> `Some(0)`）
+#[inline]
+pub fn parse_ui_scale_shortcut_delta(
+    key: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    platform: bool,
+) -> Option<i32> {
+    if !ctrl || alt || platform {
+        return None;
+    }
+    let k = key.trim().to_ascii_lowercase();
+    match k.as_str() {
+        "=" | "+" | "equal" | "plus" | "add" | "numpadadd" => Some(1),
+        "-" | "_" | "minus" | "subtract" | "numpadsubtract" => Some(-1),
+        "0" | "numpad0" if !shift => Some(0),
+        _ => None,
+    }
+}
 
 /// 将任意动态传入字号强吸附到 5 档标准整数阶梯（防止动态原语产生小数像素字形 Atlas 碎片）
 #[inline]
@@ -78,17 +317,17 @@ pub fn tabular_num_features() -> FontFeatures {
 
 /// 全域可复用排版语义扩展 Trait（对任意 GPUI Styled 元素一行声明完整字号/行高/字重/等宽数字）
 pub trait TypographyExt: Styled + Sized {
-    /// 1 档辅文与元数据（12px / 17px / Medium 500）
+    /// 1 档辅文与元数据（动态缩放 12px / 17px / Medium 500）
     fn type_caption(self) -> Self {
-        self.text_size(px(TYPE_CAPTION))
-            .line_height(px(LH_CAPTION))
+        self.text_size(type_caption_px())
+            .line_height(lh_caption_px())
             .font_weight(WEIGHT_BODY)
     }
 
-    /// 1 档强调标签/徽章（12px / 17px / Semibold 600）
+    /// 1 档强调标签/徽章（动态缩放 12px / 17px / Semibold 600）
     fn type_caption_strong(self) -> Self {
-        self.text_size(px(TYPE_CAPTION))
-            .line_height(px(LH_CAPTION))
+        self.text_size(type_caption_px())
+            .line_height(lh_caption_px())
             .font_weight(WEIGHT_STRONG)
     }
 
@@ -99,6 +338,31 @@ pub trait TypographyExt: Styled + Sized {
 }
 
 impl<T: Styled + Sized> TypographyExt for T {}
+
+#[cfg(test)]
+pub(crate) struct TestUiScaleGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for TestUiScaleGuard {
+    fn drop(&mut self) {
+        set_ui_scale_pref(DEFAULT_PREF);
+        let _ = sync_ui_scale_for_monitor(1920, 1080, 1.0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn lock_ui_scale_for_test() -> TestUiScaleGuard {
+    static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    let guard = LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    set_ui_scale_pref(DEFAULT_PREF);
+    let _ = sync_ui_scale_for_monitor(1920, 1080, 1.0);
+    TestUiScaleGuard { _lock: guard }
+}
 
 #[cfg(test)]
 mod tests {
@@ -211,5 +475,85 @@ mod tests {
             raw_px_hits.is_empty(),
             "Found raw numeric .text_size(px(N)) bypassing 5-step typography tokens: {raw_px_hits:#?}"
         );
+    }
+
+    #[test]
+    fn ui_scale_center_resolves_auto_hidpi_explicit_presets_and_enforces_floors() {
+        let _guard = lock_ui_scale_for_test();
+
+        assert_eq!(current_ui_scale_pref(), "auto");
+        assert!((current_ui_scale_factor() - 1.0).abs() < 0.001);
+
+        // 2560x1600 @ 150% 高分屏笔记本（#289）自动获得 1.08x 舒适放大
+        let f_hidpi = sync_ui_scale_for_monitor(2560, 1600, 1.5);
+        assert!((f_hidpi - 1.08).abs() < 0.001);
+        assert!((current_ui_scale_factor() - 1.08).abs() < 0.001);
+        assert_eq!(f32::from(fpx(TYPE_BODY)), 14.0); // round(13 * 1.08) = 14
+        assert_eq!(f32::from(fpx(TYPE_TITLE)), 17.0); // round(16 * 1.08) = 17
+        assert_eq!(f32::from(spx(54.0)), 58.0); // round(54 * 1.08) = 58
+        assert_eq!(f32::from(scaled_rem_size_px()), 17.0); // round(16 * 1.08) = 17
+
+        // 4K @ 150%（大逻辑视口 2560x1440）自动获得 1.12x；4K @ 200%（逻辑 1920x1080）严防过度放大保持 1.00x
+        let f_4k_150 = sync_ui_scale_for_monitor(3840, 2160, 1.5);
+        assert!((f_4k_150 - 1.12).abs() < 0.001);
+        let f_4k_200 = sync_ui_scale_for_monitor(3840, 2160, 2.0);
+        assert!((f_4k_200 - 1.00).abs() < 0.001);
+
+        // 2560x1440 @ 125% 自动获得 1.08x
+        let f_qhd = sync_ui_scale_for_monitor(2560, 1440, 1.25);
+        assert!((f_qhd - 1.08).abs() < 0.001);
+
+        // 1920x1080 @ 100% 自动保持 1.00x
+        let f_fhd = sync_ui_scale_for_monitor(1920, 1080, 1.0);
+        assert!((f_fhd - 1.0).abs() < 0.001);
+
+        // 用户显式设置 125% 时，在 1080p 与 4K 屏下均严格锁定 1.25x
+        set_ui_scale_pref("125%");
+        assert_eq!(current_ui_scale_pref(), "125");
+        assert!((current_ui_scale_factor() - 1.25).abs() < 0.001);
+        assert!((sync_ui_scale_for_monitor(3840, 2160, 1.5) - 1.25).abs() < 0.001);
+
+        // 最小缩放 85% 下字号严格守住 >= 12px 底线，且 5 档行高均严格 >= 1.40x
+        set_ui_scale_pref("85");
+        assert_eq!(current_ui_scale_pref(), "85");
+        assert!((current_ui_scale_factor() - 0.85).abs() < 0.001);
+        assert_eq!(f32::from(type_caption_px()), 12.0);
+        assert_eq!(f32::from(fpx(12.0)), 12.0);
+        for (font_px, lh_px) in [
+            (type_caption_px(), lh_caption_px()),
+            (type_body_px(), lh_body_px()),
+            (type_subhead_px(), lh_subhead_px()),
+            (type_title_px(), lh_title_px()),
+            (type_display_px(), lh_display_px()),
+        ] {
+            let f = f32::from(font_px);
+            let lh = f32::from(lh_px);
+            assert!(f >= 12.0, "scaled font must be >= 12px, got {f}");
+            assert_eq!(f.fract(), 0.0, "scaled font must snap to integer px, got {f}");
+            assert!(lh / f >= 1.40, "scaled line-height ratio must stay >= 1.40x ({lh}/{f})");
+        }
+
+        // 切回非法偏好自动归一为 "auto"，并立即按最近记录的 4K@150% 屏重新解析为 1.12x
+        let rev_before = ui_scale_revision();
+        set_ui_scale_pref("invalid-value");
+        assert_eq!(current_ui_scale_pref(), "auto");
+        assert!((current_ui_scale_factor() - 1.12).abs() < 0.001);
+        assert!(ui_scale_revision() > rev_before);
+    }
+
+    #[test]
+    fn ui_scale_shortcut_parser_matches_ctrl_zoom_and_rejects_unrelated_combos() {
+        assert_eq!(parse_ui_scale_shortcut_delta("=", true, false, false, false), Some(1));
+        assert_eq!(parse_ui_scale_shortcut_delta("+", true, false, true, false), Some(1));
+        assert_eq!(parse_ui_scale_shortcut_delta("numpadadd", true, false, false, false), Some(1));
+        assert_eq!(parse_ui_scale_shortcut_delta("-", true, false, false, false), Some(-1));
+        assert_eq!(parse_ui_scale_shortcut_delta("minus", true, false, false, false), Some(-1));
+        assert_eq!(parse_ui_scale_shortcut_delta("0", true, false, false, false), Some(0));
+        assert_eq!(parse_ui_scale_shortcut_delta("numpad0", true, false, false, false), Some(0));
+        // 拒绝 Shift+Ctrl+0、Alt+Ctrl+=、无 Ctrl 或普通字母
+        assert_eq!(parse_ui_scale_shortcut_delta("0", true, false, true, false), None);
+        assert_eq!(parse_ui_scale_shortcut_delta("=", true, true, false, false), None);
+        assert_eq!(parse_ui_scale_shortcut_delta("=", false, false, false, false), None);
+        assert_eq!(parse_ui_scale_shortcut_delta("c", true, false, false, false), None);
     }
 }

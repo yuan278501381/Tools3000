@@ -53,6 +53,10 @@ use crate::views::quicklook::{QuickLookAppView, QUICKLOOK_WINDOW_TITLE};
 use crate::views::search_view::SearchAppView;
 use crate::views::settings_view::SettingsAppView;
 use crate::views::superpanel_view::{SuperPanelView, SUPERPANEL_WINDOW_TITLE};
+use crate::views::todo::quick_add::{
+    place_and_focus_quick_add_centered, predict_quick_add_origin_dip, TodoQuickAddView,
+    QUICK_ADD_HEIGHT_DIP, QUICK_ADD_WIDTH_DIP, QUICK_ADD_WINDOW_TITLE,
+};
 use crate::views::todo::reminder_popup::{
     ReminderCardPayload, TodoReminderView, REMINDER_HEIGHT_DIP, REMINDER_WIDTH_DIP,
     REMINDER_WINDOW_TITLE,
@@ -231,6 +235,7 @@ struct OpenWindows {
     settings: Option<(AnyWindowHandle, Entity<SettingsAppView>)>,
     search: Option<(AnyWindowHandle, Entity<SearchAppView>)>,
     todo: Option<(AnyWindowHandle, Entity<TodoAppView>)>,
+    todo_quick_add: Option<(AnyWindowHandle, Entity<TodoQuickAddView>)>,
     reminder: Option<(AnyWindowHandle, Entity<TodoReminderView>)>,
     tray: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
     superpanel: Option<(AnyWindowHandle, Entity<SuperPanelView>)>,
@@ -242,6 +247,7 @@ struct OpenWindows {
     search_toggle_epoch: u64,
     search_gate: Arc<Mutex<SearchVisibilityGate>>,
     opening_todo: bool,
+    opening_todo_quick_add: bool,
     opening_reminder: bool,
     opening_tray: bool,
     opening_superpanel: bool,
@@ -252,6 +258,7 @@ struct OpenWindows {
     tray_hidden_since: Option<Instant>,
     superpanel_hidden_since: Option<Instant>,
     reminder_hidden_since: Option<Instant>,
+    todo_quick_add_hidden_since: Option<Instant>,
     quicklook_hidden_since: Option<Instant>,
     translator_hidden_since: Option<Instant>,
     all_windows_gone_since: Option<Instant>,
@@ -363,6 +370,11 @@ impl OpenWindows {
             self.todo = None;
             any_closed = true;
         }
+        if self.todo_quick_add.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
+            self.todo_quick_add = None;
+            self.todo_quick_add_hidden_since = None;
+            any_closed = true;
+        }
         if self.reminder.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.reminder = None;
             self.reminder_hidden_since = None;
@@ -414,6 +426,7 @@ impl OpenWindows {
         self.settings.is_some()
             || self.search.is_some()
             || self.todo.is_some()
+            || self.todo_quick_add.is_some()
             || self.reminder.is_some()
             || self.tray.is_some()
             || self.superpanel.is_some()
@@ -422,6 +435,7 @@ impl OpenWindows {
             || self.opening_settings
             || self.opening_search
             || self.opening_todo
+            || self.opening_todo_quick_add
             || self.opening_reminder
             || self.opening_tray
             || self.opening_superpanel
@@ -487,6 +501,12 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConf
         if g.reminder.is_some() && !is_own_window_visible(REMINDER_WINDOW_TITLE) {
             if let Some((h, _)) = g.reminder.take() {
                 g.reminder_hidden_since = None;
+                handles_to_destroy.push(h);
+            }
+        }
+        if g.todo_quick_add.is_some() && !is_own_window_visible(QUICK_ADD_WINDOW_TITLE) {
+            if let Some((h, _)) = g.todo_quick_add.take() {
+                g.todo_quick_add_hidden_since = None;
                 handles_to_destroy.push(h);
             }
         }
@@ -583,6 +603,21 @@ fn run_memory_governance_tick(
                 if now.duration_since(since) >= reminder_delay {
                     if let Some((h, _)) = g.reminder.take() {
                         g.reminder_hidden_since = None;
+                        handles_to_destroy.push(h);
+                    }
+                }
+            }
+        }
+
+        // 3.1 检测并回收已隐藏的极速待办轻窗（关闭/闲置后彻底释放 SwapChain，不占后台内存）
+        if g.todo_quick_add.is_some() {
+            if is_own_window_visible(QUICK_ADD_WINDOW_TITLE) {
+                g.todo_quick_add_hidden_since = None;
+            } else {
+                let since = *g.todo_quick_add_hidden_since.get_or_insert(now);
+                if now.duration_since(since) >= popup_delay {
+                    if let Some((h, _)) = g.todo_quick_add.take() {
+                        g.todo_quick_add_hidden_since = None;
                         handles_to_destroy.push(h);
                     }
                 }
@@ -1316,18 +1351,27 @@ fn open_or_focus_todo(
     accent: String,
     cx: &mut App,
 ) {
+    if is_own_window_visible(QUICK_ADD_WINDOW_TITLE) {
+        let _ = hide_own_window_by_title(QUICK_ADD_WINDOW_TITLE);
+    }
+    let has_target_task = task_id.as_deref().is_some_and(|s| !s.trim().is_empty());
     let existing = wins.borrow().todo.clone();
     if let Some((handle, view)) = existing {
         let target_view = view_name.clone();
         let target_task = task_id.clone();
         if handle
             .update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.switch_view(target_view, target_task, cx));
+                view.update(cx, |v, cx| v.switch_view(target_view, target_task, window, cx));
                 window.activate_window();
             })
             .is_ok()
         {
             reveal_and_focus_own_window(TITLE_TODO);
+            if !has_target_task {
+                let _ = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |v, cx| v.focus_quick_add(window, cx));
+                });
+            }
             return;
         }
         wins.borrow_mut().todo = None;
@@ -1341,6 +1385,7 @@ fn open_or_focus_todo(
     let preview_drawer = has_flag("--todo-drawer");
     let preview_more = has_flag("--todo-more");
     let preview_detail = has_flag("--todo-detail");
+    let preview_select_first = has_flag("--select-first");
     let preview_popover = parse_flag_value("--todo-popover");
     let preview_theme = parse_flag_value("--todo-preview-theme");
 
@@ -1376,11 +1421,13 @@ fn open_or_focus_todo(
             v
         })
     });
-    cx.spawn(async move |_| {
+    let should_auto_focus_add = !has_target_task && !preview_detail && !preview_select_first;
+    cx.spawn(async move |cx| {
         let res = task.await;
         let mut guard = wins.borrow_mut();
         guard.opening_todo = false;
         if let Ok(pair) = res {
+            let (handle, view) = pair.clone();
             guard.todo = Some(pair);
             drop(guard);
             reveal_and_focus_own_window(TITLE_TODO);
@@ -1389,6 +1436,92 @@ fn open_or_focus_todo(
                 current_effective_dark_mode(dark),
                 current_surface_material(),
             );
+            if should_auto_focus_add {
+                let _ = cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| v.focus_quick_add(window, cx));
+                    });
+                });
+            }
+        }
+    })
+    .detach();
+}
+
+fn open_or_focus_todo_quick_add(
+    wins: Rc<RefCell<OpenWindows>>,
+    view_name: Option<String>,
+    dark: bool,
+    accent: String,
+    cx: &mut App,
+) {
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
+    let existing = wins.borrow().todo_quick_add.clone();
+    if let Some((handle, view)) = existing {
+        let cur_mat = current_surface_material();
+        let accent_sync = live_accent.clone();
+        let target_view = view_name.clone();
+        let ok = handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| {
+                    v.sync_appearance_from_host(live_dark, accent_sync, cur_mat, cx);
+                    v.on_shown(target_view, window, cx);
+                });
+            })
+            .is_ok();
+        if ok {
+            let _ = sync_own_popup_backdrop_by_title(QUICK_ADD_WINDOW_TITLE, live_dark, cur_mat);
+            let _ = place_and_focus_quick_add_centered(QUICK_ADD_WIDTH_DIP, QUICK_ADD_HEIGHT_DIP);
+            let _ = handle.update(cx, |_, window, cx| {
+                window.activate_window();
+                view.update(cx, |v, cx| v.focus_input(window, cx));
+            });
+            return;
+        }
+        wins.borrow_mut().todo_quick_add = None;
+    }
+    if wins.borrow().opening_todo_quick_add {
+        return;
+    }
+    wins.borrow_mut().opening_todo_quick_add = true;
+
+    let initial_origin = predict_quick_add_origin_dip(QUICK_ADD_WIDTH_DIP, QUICK_ADD_HEIGHT_DIP);
+    let opts = build_material_popup_options_at(
+        QUICK_ADD_WINDOW_TITLE,
+        QUICK_ADD_WIDTH_DIP,
+        QUICK_ADD_HEIGHT_DIP,
+        initial_origin,
+        cx,
+    );
+    let accent_in_view = live_accent.clone();
+    let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        window.on_window_should_close(cx, move |_window, _cx| {
+            cleanup_own_window_backdrop_cache_by_title(QUICK_ADD_WINDOW_TITLE);
+            true
+        });
+        apply_gpui_theme(live_dark, &accent_in_view, Some(window), cx);
+        cx.new(|cx| TodoQuickAddView::new(view_name, live_dark, accent_in_view, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let res = task.await;
+        let mut guard = wins.borrow_mut();
+        guard.opening_todo_quick_add = false;
+        if let Ok((handle, view)) = res {
+            guard.todo_quick_add = Some((handle, view.clone()));
+            drop(guard);
+            let _ = sync_own_popup_backdrop_by_title_force(
+                QUICK_ADD_WINDOW_TITLE,
+                current_effective_dark_mode(live_dark),
+                current_surface_material(),
+            );
+            let _ = place_and_focus_quick_add_centered(QUICK_ADD_WIDTH_DIP, QUICK_ADD_HEIGHT_DIP);
+            let _ = cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.activate_window();
+                    view.update(cx, |v, cx| v.focus_input(window, cx));
+                });
+            });
         }
     })
     .detach();
@@ -1852,10 +1985,12 @@ fn main() {
                     let dark = host_router::parse_effective_dark(&val);
                     let accent = val.get("accentColor").and_then(Value::as_str).map(|s| s.to_string());
                     let mat = val.get("surfaceMaterial").and_then(Value::as_str).map(|s| s.to_string());
+                    let ui_scale = val.get("uiScale").and_then(Value::as_str).map(|s| s.to_string());
                     host_router::push_host_command(HostUiCommand::SetAppearance {
                         dark,
                         accent,
                         surface_material: mat,
+                        ui_scale,
                         lang,
                         resolved_lang: resolved,
                         active_custom_pack_id: pack_id,
@@ -1897,6 +2032,15 @@ fn main() {
                         wins.clone(),
                         initial_todo_view,
                         None,
+                        initial_dark,
+                        initial_accent.clone(),
+                        cx,
+                    );
+                }
+                "todo-quick-add" => {
+                    open_or_focus_todo_quick_add(
+                        wins.clone(),
+                        initial_todo_view,
                         initial_dark,
                         initial_accent.clone(),
                         cx,
@@ -2094,6 +2238,15 @@ fn main() {
                                     open_or_focus_todo(w, view, task_id, dk, a, cx);
                                 });
                             }
+                            HostUiCommand::ShowTodoQuickAdd { view } => {
+                                let w = wins.clone();
+                                w.borrow_mut().mark_active();
+                                let a = cur_accent.clone();
+                                let dk = cur_dark;
+                                let _ = cx.update(|cx| {
+                                    open_or_focus_todo_quick_add(w, view, dk, a, cx);
+                                });
+                            }
                             HostUiCommand::ShowTodoReminder { payload } => {
                                 let w = wins.clone();
                                 w.borrow_mut().mark_active();
@@ -2268,6 +2421,7 @@ fn main() {
                                 dark,
                                 accent,
                                 surface_material,
+                                ui_scale,
                                 lang,
                                 resolved_lang,
                                 active_custom_pack_id,
@@ -2350,87 +2504,115 @@ fn main() {
                                 let ac = cur_accent.clone();
                                 let cur_mat = current_surface_material();
                                 let lg = lang.clone();
+                                let sc = ui_scale.clone();
                                 let w = wins.clone();
                                 let _ = cx.update(|cx| {
+                                    let scale_changed = sc.is_some();
+                                    if let Some(ref scale_pref) = sc {
+                                        crate::theme_bridge::apply_appearance_ui_scale_update(
+                                            scale_pref,
+                                            None,
+                                            cx,
+                                        );
+                                    }
                                     // 仅触发唯一一次全局主题与 2 阶段零闪烁 DWM 同步；
-                                    // 各子视图仅同步本地状态字段，彻底杜绝 7 连重刷与透明弹窗被误改 DWM 材质！
+                                    // 各子视图仅同步本地状态字段，彻底杜绝 9 连重刷与透明弹窗被误改 DWM 材质！
                                     apply_gpui_theme(dk, &ac, None, cx);
                                     if lang_changed {
                                         sync_theme_font_for_current_locale(cx);
                                     }
+                                    let need_notify = lang_changed || scale_changed;
                                     let settings_slot = w.borrow().settings.clone();
                                     let search_slot = w.borrow().search.clone();
                                     let todo_slot = w.borrow().todo.clone();
+                                    let todo_qa_slot = w.borrow().todo_quick_add.clone();
                                     let reminder_slot = w.borrow().reminder.clone();
                                     let tray_slot = w.borrow().tray.clone();
                                     let super_slot = w.borrow().superpanel.clone();
                                     let ql_slot = w.borrow().quicklook.clone();
                                     let translator_slot = w.borrow().translator.clone();
                                     if let Some((h, v)) = settings_slot {
-                                        let _ = h.update(cx, |_, _win, cx| {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            crate::theme_bridge::sync_window_rem_size(win);
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
                                                 if let Some(ref lang_tag) = lg {
                                                     view.apply_language_tag(lang_tag, cx);
-                                                } else if lang_changed {
+                                                } else if need_notify {
                                                     cx.notify();
                                                 }
                                             });
                                         });
                                     }
                                     if let Some((h, v)) = search_slot {
-                                        let _ = h.update(cx, |_, _win, cx| {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            crate::theme_bridge::sync_window_rem_size(win);
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
-                                                if lang_changed { cx.notify(); }
+                                                if need_notify { cx.notify(); }
                                             });
                                         });
                                     }
                                     if let Some((h, v)) = todo_slot {
-                                        let _ = h.update(cx, |_, _win, cx| {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            crate::theme_bridge::sync_window_rem_size(win);
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
-                                                if lang_changed { cx.notify(); }
+                                                if need_notify { cx.notify(); }
+                                            });
+                                        });
+                                    }
+                                    if let Some((h, v)) = todo_qa_slot {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            crate::theme_bridge::sync_window_rem_size(win);
+                                            v.update(cx, |view, cx| {
+                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                                if need_notify { cx.notify(); }
                                             });
                                         });
                                     }
                                     if let Some((h, v)) = reminder_slot {
-                                        let _ = h.update(cx, |_, _win, cx| {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            crate::theme_bridge::sync_window_rem_size(win);
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
-                                                if lang_changed { cx.notify(); }
+                                                if need_notify { cx.notify(); }
                                             });
                                         });
                                     }
                                     if let Some((h, v)) = tray_slot {
-                                        let _ = h.update(cx, |_, _win, cx| {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            crate::theme_bridge::sync_window_rem_size(win);
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
-                                                if lang_changed { cx.notify(); }
+                                                if need_notify { cx.notify(); }
                                             });
                                         });
                                     }
                                     if let Some((h, v)) = super_slot {
-                                        let _ = h.update(cx, |_, _win, cx| {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            crate::theme_bridge::sync_window_rem_size(win);
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
-                                                if lang_changed { cx.notify(); }
+                                                if need_notify { cx.notify(); }
                                             });
                                         });
                                     }
                                     if let Some((h, v)) = ql_slot {
-                                        let _ = h.update(cx, |_, _win, cx| {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            crate::theme_bridge::sync_window_rem_size(win);
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
-                                                if lang_changed { cx.notify(); }
+                                                if need_notify { cx.notify(); }
                                             });
                                         });
                                     }
                                     if let Some((h, v)) = translator_slot {
-                                        let _ = h.update(cx, |_, _win, cx| {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            crate::theme_bridge::sync_window_rem_size(win);
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
-                                                if lang_changed { cx.notify(); }
+                                                if need_notify { cx.notify(); }
                                             });
                                         });
                                     }
@@ -2448,6 +2630,9 @@ fn main() {
                                         let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
                                     }
                                     if let Some((h, v)) = slots.todo.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
+                                    }
+                                    if let Some((h, v)) = slots.todo_quick_add.clone() {
                                         let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
                                     }
                                     if let Some((h, v)) = slots.reminder.clone() {

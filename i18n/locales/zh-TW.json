@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "先劃出方向軌跡後可選",
     "gesture_suffix_hint": "劃完不放手再按即可區分同名軌跡（如 ↑ + 左鍵）",
     "gesture_suffix_draw_first_tip": "請先錄製或選擇方向軌跡",
-    "gesture_suffix_same_trigger_tip": "不能與目前主觸發鍵相同"
+    "gesture_suffix_same_trigger_tip": "不能與目前主觸發鍵相同",
+    "todo_rem_invalid_date": "日期格式無效，請輸入 YYYY-MM-DD",
+    "todo_rem_invalid_time": "時間格式無效，請輸入 HH:MM（如 22:30）",
+    "todo_qa_placeholder": "記一條待辦... Enter 立即新增，Esc 取消",
+    "todo_qa_added_more": "已新增 {{count}} 條，可繼續輸入下一條",
+    "todo_qa_switch_list": "切換目標清單（{{current}}/{{total}}）",
+    "todo_qa_title": "極速新增待辦",
+    "todo_qa_keep_adding": "連錄",
+    "todo_qa_cancel_esc": "取消 (Esc)",
+    "todo_qa_due_today": "今日截止",
+    "todo_qa_open_full": "開啟完整待辦",
+    "ui_scale_toast_auto": "介面縮放：自動 ({{pct}}%)",
+    "ui_scale_toast_fixed": "介面縮放：{{pct}}%",
+    "gen_ui_scale_title": "全域介面縮放比例",
+    "gen_ui_scale_auto": "智慧高分屏自適應",
+    "cap_copy_drop_file_title": "複製截圖時同時附帶圖片檔案格式 (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "超級面板與快捷動作",

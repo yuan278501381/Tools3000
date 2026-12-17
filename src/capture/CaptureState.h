@@ -462,6 +462,177 @@ struct ToolbarButton {
     std::wstring tooltipHint;
 };
 
+/// 通用按钮 Press-then-Release 命中容差判定（纯逻辑，供全仓窗口与防回退单测共用）
+[[nodiscard]] inline bool isPointInRectWithSlop(
+    float x, float y, const D2D1_RECT_F& rect, float slopPx) noexcept {
+    if (rect.right <= rect.left || rect.bottom <= rect.top) {
+        return false;
+    }
+    const float slop = (std::max)(0.0f, slopPx);
+    return x >= rect.left - slop && x <= rect.right + slop &&
+           y >= rect.top - slop && y <= rect.bottom + slop;
+}
+
+/// 截图工具栏 / 子菜单按钮 Press-then-Release 状态机（SSOT，零 Win32 副作用，支持离线单测）
+struct CaptureToolbarPressState {
+    static constexpr float kDefaultReleaseSlopLogicalPx = 4.0f;
+
+    struct Snapshot {
+        bool active = false;
+        bool isSubmenu = false;
+        bool openShapeModeDropdown = false;
+        int buttonIndex = -1;
+        ToolbarButton button{};
+    };
+
+    bool active = false;
+    bool isSubmenu = false;
+    bool openShapeModeDropdown = false;
+    int buttonIndex = -1;
+    ToolbarButton button{};
+
+    void beginPress(const ToolbarButton& btn,
+                    int idx = -1,
+                    bool submenu = false,
+                    bool shapeDropdown = false) noexcept {
+        active = true;
+        isSubmenu = submenu;
+        openShapeModeDropdown = shapeDropdown;
+        buttonIndex = idx;
+        button = btn;
+    }
+
+    /// 先原子快照再立即复位（必须严格先于 ReleaseCapture() 调用，防止同步 WM_CAPTURECHANGED 误清状态）
+    [[nodiscard]] Snapshot takeAndReset() noexcept {
+        Snapshot snap{active, isSubmenu, openShapeModeDropdown, buttonIndex, button};
+        reset();
+        return snap;
+    }
+
+    bool cancel() noexcept {
+        const bool wasActive = active;
+        reset();
+        return wasActive;
+    }
+
+    void reset() noexcept {
+        active = false;
+        isSubmenu = false;
+        openShapeModeDropdown = false;
+        buttonIndex = -1;
+        button = {};
+    }
+
+    [[nodiscard]] static bool isSameButton(const ToolbarButton& a, const ToolbarButton& b) noexcept {
+        return a.command == b.command &&
+               a.tool == b.tool &&
+               a.isSecondary == b.isSecondary &&
+               a.intParam == b.intParam &&
+               a.lineStyleParam == b.lineStyleParam &&
+               a.arrowStyleParam == b.arrowStyleParam &&
+               a.boolParam == b.boolParam &&
+               a.hasDropdown == b.hasDropdown &&
+               a.color.r == b.color.r &&
+               a.color.g == b.color.g &&
+               a.color.b == b.color.b &&
+               a.color.a == b.color.a;
+    }
+
+    /// 判断编辑文字态下点击某工具栏命令前是否需要先退出文字编辑
+    [[nodiscard]] static bool requiresTextEditExit(ToolbarCommand cmd) noexcept {
+        return cmd != ToolbarCommand::SelectColor &&
+               cmd != ToolbarCommand::ChooseCustomColor &&
+               cmd != ToolbarCommand::ToggleFill &&
+               cmd != ToolbarCommand::CycleStrokeWidth &&
+               cmd != ToolbarCommand::ToggleTextOutline &&
+               cmd != ToolbarCommand::SelectTextOutlineColor &&
+               cmd != ToolbarCommand::ToggleCurvedTextMode &&
+               cmd != ToolbarCommand::ToggleTextFontDropdown &&
+               cmd != ToolbarCommand::ToggleTextStyleDropdown &&
+               cmd != ToolbarCommand::SelectTextColorTarget;
+    }
+
+    [[nodiscard]] static bool shouldTriggerOnRelease(
+        const Snapshot& snap,
+        POINT releasePt,
+        float dpiScale,
+        const ToolbarButton* strictHitBtn = nullptr) noexcept {
+        if (!snap.active) {
+            return false;
+        }
+        if (strictHitBtn != nullptr) {
+            return isSameButton(snap.button, *strictHitBtn);
+        }
+        const float scale = (dpiScale > 0.0f) ? dpiScale : 1.0f;
+        return isPointInRectWithSlop(
+            static_cast<float>(releasePt.x),
+            static_cast<float>(releasePt.y),
+            snap.button.rect,
+            kDefaultReleaseSlopLogicalPx * scale);
+    }
+};
+
+/// 将主工具栏按钮映射回 CaptureToolbarConfig.h 中的 20 项可定制工具 ID（cancel/confirm 及二级按钮返回空串）
+inline std::string_view resolveCaptureToolbarCustomId(const ToolbarButton& btn) noexcept {
+    if (btn.isSecondary) {
+        return {};
+    }
+    switch (btn.command) {
+        case ToolbarCommand::SelectTool:
+            switch (btn.tool) {
+                case MarkupTool::Rectangle:
+                case MarkupTool::Ellipse:
+                case MarkupTool::Line:
+                case MarkupTool::Spotlight:
+                    return btn.hasDropdown ? std::string_view{"shape"} : std::string_view{};
+                case MarkupTool::Pen:
+                case MarkupTool::Highlight:
+                    return "pen";
+                case MarkupTool::Arrow:
+                    return "arrow";
+                case MarkupTool::Text:
+                    return "text";
+                case MarkupTool::Number:
+                    return "number";
+                case MarkupTool::Magnifier:
+                    return "magnifier";
+                case MarkupTool::Mosaic:
+                case MarkupTool::Blur:
+                    return "mosaic";
+                case MarkupTool::Inpaint:
+                    return "inpaint";
+                case MarkupTool::Eraser:
+                    return "eraser";
+                default:
+                    return {};
+            }
+        case ToolbarCommand::Undo:
+            return "undo";
+        case ToolbarCommand::Redo:
+            return "redo";
+        case ToolbarCommand::ExtractText:
+            return "ocr";
+        case ToolbarCommand::Translate:
+            return "translate";
+        case ToolbarCommand::ScanQrCode:
+            return "qrcode";
+        case ToolbarCommand::PinWindow:
+            return "pin";
+        case ToolbarCommand::ScrollCapture:
+            return "scroll";
+        case ToolbarCommand::StartRecord:
+            return "record";
+        case ToolbarCommand::ToggleBeautyShell:
+            return "beauty";
+        case ToolbarCommand::Copy:
+            return "copy";
+        case ToolbarCommand::QuickSave:
+            return "save";
+        default:
+            return {};
+    }
+}
+
 /// 录屏录制范围模式单一事实源（选区域 / 选独立窗口 / 选全屏）
 enum class RecordScopeMode {
     Region = 0,     // 自由选区录制
@@ -665,6 +836,7 @@ public:
     SubmenuType openSubmenu = SubmenuType::None;
     D2D1_RECT_F openSubmenuRect{};
     std::vector<ToolbarButton> submenuButtons;
+    CaptureToolbarPressState pressedToolbarButton{};
     SliderPopupState sliderPopup{};
     D2D1_RECT_F primaryToolbarRect{};
     D2D1_RECT_F secondaryToolbarRect{};
@@ -820,8 +992,22 @@ public:
     // 方案二：独立属性色卡微面板状态（边框 / 填充 / 字色 / 描边 / 外框 / 背景）
     StylePopoverState stylePopover{};
 
-    // 多项二级菜单悬停自动展开与安全走廊自动收起控制器状态
+    /// 多项二级菜单悬停自动展开与安全走廊自动收起控制器状态
     HoverMenuControllerState hoverMenu{};
+
+    /// 判断点是否被任意展开的悬浮弹出层遮挡（避免底层工具栏误收穿透点击）
+    [[nodiscard]] bool isPointBlockedByCapturePopup(POINT pt) const noexcept {
+        const auto inRect = [&](const D2D1_RECT_F& rc) noexcept {
+            return rc.right > rc.left && rc.bottom > rc.top &&
+                   static_cast<float>(pt.x) >= rc.left && static_cast<float>(pt.x) <= rc.right &&
+                   static_cast<float>(pt.y) >= rc.top && static_cast<float>(pt.y) <= rc.bottom;
+        };
+        return (stylePopover.type != StylePopoverType::None && inRect(stylePopover.popupRect)) ||
+               (dropdownMenu.type != DropdownType::None &&
+                (inRect(dropdownMenu.menuRect) || inRect(dropdownMenu.childMenuRect))) ||
+               (sliderPopup.type != SliderPopupType::None && inRect(sliderPopup.popupRect)) ||
+               (openSubmenu != SubmenuType::None && inRect(openSubmenuRect));
+    }
 
     /// 获取当前生效的有效圆角半径（美化外壳模式下返回外壳圆角，否则返回选区圆角）
     float effectiveCornerRadius() const {

@@ -318,3 +318,59 @@ TEST(TextExpanderMatcherTest, FullwidthCjkEquivalenceMultilingualCaseAndRichMacr
     EXPECT_NE(rich.text.find(L"20261130|2026/11/30|17:08:09|\u6708\u66DC\u65E5|2026-12-01|2026-10-31|https://example.com|alice|1796058489|"), std::wstring::npos);
     EXPECT_GT(rich.text.size(), 110u);
 }
+
+TEST(TextExpanderMatcherTest, AtomicDatePartsCustomFormatsAndClipboardCaseFunctions) {
+    using namespace tools3000::text_expander;
+
+    TemplateExpansionContext ctx;
+    ctx.now = LocalDateTime{2026, 5, 8, 9, 4, 7, -1, 0};
+    ctx.clipboardText = L"  Hello Tools3000 {{year}}  ";
+    ctx.localeCode = "zh-CN";
+
+    // 1. 11 项原子日期/时间/季度/ISO 周数片段
+    const auto atomicOut = TextExpanderMatcher::expandTemplateWithContext(
+        L"{{year}}|{{year2}}|{{month}}|{{month_num}}|{{day}}|{{day_num}}|{{hour}}|{{minute}}|{{second}}|{{quarter}}|{{week}}",
+        ctx);
+    EXPECT_EQ(atomicOut.text, L"2026|26|05|5|08|8|09|04|07|Q2|W19");
+
+    // 2. ISO 8601 周数跨年边界校验
+    TemplateExpansionContext jan1 = ctx;
+    jan1.now = LocalDateTime{2026, 1, 1, 0, 0, 0, -1, 0};
+    EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(L"{{week}}|{{quarter}}", jan1).text, L"W01|Q1");
+
+    TemplateExpansionContext dec31 = ctx;
+    dec31.now = LocalDateTime{2026, 12, 31, 23, 59, 59, -1, 0};
+    EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(L"{{week}}|{{quarter}}", dec31).text, L"W53|Q4");
+
+    TemplateExpansionContext sun2023 = ctx;
+    sun2023.now = LocalDateTime{2023, 1, 1, 12, 0, 0, -1, 0};
+    EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(L"{{week}}", sun2023).text, L"W52");
+
+    // 3. {{date:FORMAT}} 与 {{date±Nd:FORMAT}} 自定义格式化函数
+    const auto fmtOut = TextExpanderMatcher::expandTemplateWithContext(
+        L"{{date:YYYY}}|{{date:YYYY\u5E74MM\u6708DD\u65E5}}|{{date:YYYY/MM}}|{{date-1d:YYYY-MM-DD}}|{{date+7d:YYYY\u5E74M\u6708D\u65E5}}|{{date:HH:mm:ss}}|{{date:YYYY-Q}}",
+        ctx);
+    EXPECT_EQ(
+        fmtOut.text,
+        L"2026|2026\u5E7405\u670808\u65E5|2026/05|2026-05-07|2026\u5E745\u670815\u65E5|09:04:07|2026-2");
+
+    // 4. {{upper:clipboard}} / {{lower:clipboard}} 剪贴板变换与单遍防递归展开安全
+    EXPECT_TRUE(TextExpanderMatcher::templateUsesClipboard(L"a {{upper:clipboard}}"));
+    EXPECT_TRUE(TextExpanderMatcher::templateUsesClipboard(L"a {{lower:clipboard}}"));
+    EXPECT_TRUE(TextExpanderMatcher::templateUsesClipboard(L"a {{upper:clipboard_trim}}"));
+    EXPECT_TRUE(TextExpanderMatcher::templateUsesClipboard(L"a {{lower:clipboard_trim}}"));
+    EXPECT_FALSE(TextExpanderMatcher::templateUsesClipboard(L"{{year}}-{{date:MM}}"));
+
+    EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(L"{{upper:clipboard}}", ctx).text,
+              L"  HELLO TOOLS3000 {{YEAR}}  ");
+    EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(L"{{lower:clipboard}}", ctx).text,
+              L"  hello tools3000 {{year}}  ");
+    EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(L"{{upper:clipboard_trim}}", ctx).text,
+              L"HELLO TOOLS3000 {{YEAR}}");
+
+    // 5. > 64 字符超长与畸形宏防 DoS 护栏
+    const std::wstring overlong = L"{{date:" + std::wstring(70, L'Y') + L"}}";
+    EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(overlong, ctx).text, overlong);
+    EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(L"{{date:}}", ctx).text, L"{{date:}}");
+    EXPECT_EQ(TextExpanderMatcher::expandTemplateWithContext(L"{{date:YYYY\nMM}}", ctx).text, L"{{date:YYYY\nMM}}");
+}

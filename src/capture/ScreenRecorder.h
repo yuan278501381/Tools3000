@@ -252,6 +252,11 @@ public:
     /// Lightweight capability discovery for diagnostics and settings UI.
     static RecordingCapabilities capabilities();
 
+    /// 按录制格式返回候选编码器名称列表；softwareFallbackOnly=true 时跳过全部硬件/MFT 候选直奔稳定软编
+    static std::vector<std::string> selectEncoderCandidateNames(
+        RecordFormat format,
+        bool softwareFallbackOnly = false);
+
     /// 设置状态回调
     void setStateCallback(RecordStateCallback callback);
 
@@ -289,8 +294,8 @@ private:
     /// 初始化音频与 FFmpeg 编码器（倒计时期间可在后台与倒计时圆盘并行预热，消除 UI 阻塞）
     bool prepareAudioAndEncoderForSession();
 
-    /// 初始化 FFmpeg 编码器
-    bool initializeEncoder(const RecordOptions& options);
+    /// 初始化 FFmpeg 编码器（softwareFallbackOnly=true 时跳过硬件/MFT 候选防止二次撞墙死锁）
+    bool initializeEncoder(const RecordOptions& options, bool softwareFallbackOnly = false);
 
     /// 清理 FFmpeg 资源
     void cleanupEncoder();

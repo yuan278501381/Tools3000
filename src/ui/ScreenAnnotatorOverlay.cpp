@@ -1123,7 +1123,10 @@ void ScreenAnnotatorOverlay::updateToolbarPlacement(bool resetToDefaultIfUnset) 
     HMONITOR targetMon = (m_hasCustomToolbarPos && !resetToDefaultIfUnset)
         ? MonitorFromPoint(m_customToolbarPos, MONITOR_DEFAULTTONEAREST)
         : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    m_toolbarDpiScale = tools3000::core::dpi::scaleForMonitor(targetMon);
+    m_toolbarDpiScale = std::clamp(
+        tools3000::core::WinUtils::getUiScaleForMonitor(targetMon),
+        tools3000::core::dpi::MinUserUiScale,
+        tools3000::core::dpi::MaxEffectiveUiScale);
     m_toolbarLayout = computeAnnotatorToolbarLayout(m_toolbarDpiScale);
 
     MONITORINFO mi{sizeof(mi)};
@@ -1812,9 +1815,17 @@ LRESULT ScreenAnnotatorOverlay::handleToolbarMessage(HWND hwnd, UINT msg, WPARAM
             return TRUE;
         }
         case WM_DPICHANGED: {
-            m_toolbarDpiScale = tools3000::core::dpi::scaleForDpi(HIWORD(wParam));
+            const auto* rc = reinterpret_cast<const RECT*>(lParam);
+            const HMONITOR targetMon = rc ? MonitorFromRect(rc, MONITOR_DEFAULTTONEAREST) : nullptr;
+            const float nextScale = targetMon
+                ? tools3000::core::WinUtils::getUiScaleForMonitor(targetMon)
+                : tools3000::core::WinUtils::getUiScale(hwnd);
+            m_toolbarDpiScale = std::clamp(
+                nextScale,
+                tools3000::core::dpi::MinUserUiScale,
+                tools3000::core::dpi::MaxEffectiveUiScale);
             m_toolbarLayout = computeAnnotatorToolbarLayout(m_toolbarDpiScale);
-            if (const auto* rc = reinterpret_cast<const RECT*>(lParam)) {
+            if (rc) {
                 SetWindowPos(hwnd, HWND_TOPMOST, rc->left, rc->top,
                              m_toolbarLayout.windowWidth, m_toolbarLayout.windowHeight, SWP_NOACTIVATE);
             }
@@ -1887,10 +1898,12 @@ LRESULT ScreenAnnotatorOverlay::handleToolbarMessage(HWND hwnd, UINT msg, WPARAM
         case WM_MOUSEWHEEL:
             setStrokeWidth(stepAnnotatorStrokeWidthByWheel(m_activeStrokeWidth, GET_WHEEL_DELTA_WPARAM(wParam)));
             return 0;
+        case WM_CANCELMODE:
         case WM_CAPTURECHANGED: {
             const bool needRedraw = (m_pressedToolbarItem != ToolbarItemKind::None);
             m_draggingToolbar = false;
             m_pressedToolbarItem = ToolbarItemKind::None;
+            if (msg == WM_CANCELMODE && GetCapture() == hwnd) ReleaseCapture();
             if (needRedraw) renderToolbar();
             return 0;
         }

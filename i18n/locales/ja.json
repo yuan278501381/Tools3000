@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "先に方向軌跡を描画してください",
     "gesture_suffix_hint": "描画後に離さず押すことで同じ軌跡を分岐できます（例: ↑ + 左クリック）",
     "gesture_suffix_draw_first_tip": "先に方向軌跡を記録または選択してください",
-    "gesture_suffix_same_trigger_tip": "現在の主トリガーボタンと同じにはできません"
+    "gesture_suffix_same_trigger_tip": "現在の主トリガーボタンと同じにはできません",
+    "todo_rem_invalid_date": "日付形式が無効です。YYYY-MM-DD 形式で入力してください",
+    "todo_rem_invalid_time": "時刻形式が無効です。HH:MM 形式で入力してください（例: 22:30）",
+    "todo_qa_placeholder": "タスクを素早く追加... Enter で保存、Esc でキャンセル",
+    "todo_qa_added_more": "{{count}} 件追加しました。続けて入力できます",
+    "todo_qa_switch_list": "追加先リストを切替（{{current}}/{{total}}）",
+    "todo_qa_title": "クイックタスク追加",
+    "todo_qa_keep_adding": "連続追加",
+    "todo_qa_cancel_esc": "キャンセル (Esc)",
+    "todo_qa_due_today": "今日期限",
+    "todo_qa_open_full": "To Do を開く",
+    "ui_scale_toast_auto": "UI スケール: 自動 ({{pct}}%)",
+    "ui_scale_toast_fixed": "UI スケール: {{pct}}%",
+    "gen_ui_scale_title": "グローバル UI スケール",
+    "gen_ui_scale_auto": "自動（高解像度最適化）",
+    "cap_copy_drop_file_title": "スクリーンショットコピー時に画像ファイル形式 (CF_HDROP) も含める"
   },
   "workflows": {
     "hero_title": "スーパーパネル＆クイックアクション",

@@ -52,9 +52,9 @@ export component WinIconButton inherits Rectangle {
     callback clicked();
     callback hover-tooltip(string, length, length);
 
-    width: 30px;
-    height: 30px;
-    border-radius: 8px;
+    width: ThemeTokens.win-btn-size;
+    height: ThemeTokens.win-btn-size;
+    border-radius: round(8.0 * ThemeTokens.ui-scale) * 1px;
     opacity: root.disabled ? 0.38 : 1.0;
     background: root.disabled
         ? transparent
@@ -70,7 +70,7 @@ export component WinIconButton inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         icon-source: root.icon-source;
-        icon-size: 15px;
+        icon-size: round(15.0 * ThemeTokens.ui-scale) * 1px;
         icon-color: root.disabled
             ? ThemeTokens.text-muted
             : root.danger && ta.has-hover
@@ -112,7 +112,7 @@ export component FilterPill inherits Rectangle {
 
     property <bool> has-icon: root.icon-source.width > 0;
 
-    height: 28px;
+    height: ThemeTokens.pill-height;
     border-radius: 999px;
     background: root.recording
         ? ThemeTokens.danger-soft-bg
@@ -127,15 +127,15 @@ export component FilterPill inherits Rectangle {
             : ThemeTokens.border-subtle;
 
     HorizontalLayout {
-        padding-left: root.has-icon ? 8px : 11px;
-        padding-right: 11px;
-        spacing: 4px;
+        padding-left: round((root.has-icon ? 8.0 : 11.0) * ThemeTokens.ui-scale) * 1px;
+        padding-right: round(11.0 * ThemeTokens.ui-scale) * 1px;
+        spacing: round(4.0 * ThemeTokens.ui-scale) * 1px;
         alignment: center;
 
         if root.has-icon : VectorIcon {
             y: (parent.height - self.height) / 2;
             icon-source: root.icon-source;
-            icon-size: 13px;
+            icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
             icon-color: root.recording
                 ? ThemeTokens.danger
                 : root.active
@@ -145,7 +145,7 @@ export component FilterPill inherits Rectangle {
 
         Text {
             text: root.label;
-            font-size: 12.5px;
+            font-size: ThemeTokens.font-small;
             font-weight: root.active || root.recording ? 650 : 600;
             color: root.recording
                 ? ThemeTokens.danger
@@ -182,13 +182,13 @@ export component ActionButton inherits Rectangle {
     in property <bool> danger: false;
     in property <bool> active: false;
     in property <bool> disabled: false;
-    in property <length> btn-height: 32px;
+    in property <length> btn-height: ThemeTokens.action-btn-height;
     callback clicked();
 
     property <bool> has-icon: root.icon-source.width > 0;
 
     height: root.btn-height;
-    border-radius: 9px;
+    border-radius: round(9.0 * ThemeTokens.ui-scale) * 1px;
     opacity: root.disabled ? 0.5 : 1.0;
     background: root.danger
         ? (ta.has-hover ? ThemeTokens.danger-soft-bg : ThemeTokens.card-bg)
@@ -205,15 +205,15 @@ export component ActionButton inherits Rectangle {
             : (ta.has-hover ? ThemeTokens.border-strong : ThemeTokens.border-subtle);
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 11px;
-        spacing: 5px;
+        padding-left: round(10.0 * ThemeTokens.ui-scale) * 1px;
+        padding-right: round(11.0 * ThemeTokens.ui-scale) * 1px;
+        spacing: round(5.0 * ThemeTokens.ui-scale) * 1px;
         alignment: center;
 
         if root.has-icon : VectorIcon {
             y: (parent.height - self.height) / 2;
             icon-source: root.icon-source;
-            icon-size: 14px;
+            icon-size: round(14.0 * ThemeTokens.ui-scale) * 1px;
             icon-color: root.danger
                 ? ThemeTokens.danger
                 : root.primary || root.active
@@ -223,7 +223,7 @@ export component ActionButton inherits Rectangle {
 
         Text {
             text: root.label;
-            font-size: 12.5px;
+            font-size: ThemeTokens.font-small;
             font-weight: root.primary ? 650 : 600;
             color: root.danger
                 ? ThemeTokens.danger
@@ -248,21 +248,21 @@ export component CodeBadge inherits Rectangle {
     in property <bool> clickable: false;
     callback clicked();
 
-    height: 22px;
-    border-radius: 6px;
+    height: ThemeTokens.badge-height;
+    border-radius: round(6.0 * ThemeTokens.ui-scale) * 1px;
     background: root.clickable && ta.has-hover ? ThemeTokens.accent-soft-bg : ThemeTokens.keycap-bg;
     border-width: 1px;
     border-color: root.clickable && ta.has-hover ? ThemeTokens.accent-subtle-border : ThemeTokens.keycap-border;
 
     HorizontalLayout {
-        padding-left: 7px;
-        padding-right: 7px;
+        padding-left: round(7.0 * ThemeTokens.ui-scale) * 1px;
+        padding-right: round(7.0 * ThemeTokens.ui-scale) * 1px;
         alignment: center;
 
         Text {
             text: root.text;
             font-family: ThemeTokens.mono-font-family;
-            font-size: 12px;
+            font-size: ThemeTokens.font-caption;
             font-weight: 600;
             color: root.clickable && ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-primary;
             vertical-alignment: center;
@@ -284,21 +284,21 @@ export component FooterHintPair inherits HorizontalLayout {
     alignment: center;
 
     Rectangle {
-        height: 19px;
-        border-radius: 5px;
+        height: round(20.0 * ThemeTokens.ui-scale) * 1px;
+        border-radius: round(5.0 * ThemeTokens.ui-scale) * 1px;
         background: ThemeTokens.keycap-bg;
         border-width: 1px;
         border-color: ThemeTokens.keycap-border;
         y: (parent.height - self.height) / 2;
 
         HorizontalLayout {
-            padding-left: 4px;
-            padding-right: 4px;
+            padding-left: round(5.0 * ThemeTokens.ui-scale) * 1px;
+            padding-right: round(5.0 * ThemeTokens.ui-scale) * 1px;
             alignment: center;
             Text {
                 text: root.key-label;
                 font-family: ThemeTokens.mono-font-family;
-                font-size: 11.8px;
+                font-size: ThemeTokens.font-caption;
                 font-weight: 600;
                 color: ThemeTokens.text-primary;
                 vertical-alignment: center;
@@ -308,7 +308,7 @@ export component FooterHintPair inherits HorizontalLayout {
 
     Text {
         text: root.desc-label;
-        font-size: 11.8px;
+        font-size: ThemeTokens.font-caption;
         font-weight: 500;
         color: ThemeTokens.text-secondary;
         vertical-alignment: center;
