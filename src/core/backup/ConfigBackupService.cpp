@@ -598,6 +598,7 @@ bool applyExtractedPackage(
 
     // 1. 还原配置 (config.json)
     if (scope.includeSettings && pkg.summary.hasSettings && pkg.configJson.is_object()) {
+        std::error_code ec;
         nlohmann::json localConfig = nlohmann::json::object();
         if (std::filesystem::is_regular_file(targetConfigFile, ec)) {
             std::ifstream localIfs(targetConfigFile, std::ios::binary);
@@ -1754,13 +1755,6 @@ BackupOperationResult ConfigBackupService::importLocalPackageNow(
                 std::istreambuf_iterator<char>());
             if (!restoredJson.empty()) {
                 cfg.fromJsonString(restoredJson);
-                cfg.set(kCfgLastSyncedAt, currentUtcIsoString());
-                cfg.set(kCfgLastSyncedSnapshotId, snapshotId);
-                try {
-                    const auto reloadedCfg = nlohmann::json::parse(cfg.toJsonString(0));
-                    cfg.set(kCfgLastSyncedConfigSha, BackupMergeCompat::computeNormalizedConfigFingerprint(reloadedCfg));
-                } catch (...) {
-                }
                 cfg.flush();
             }
         }
