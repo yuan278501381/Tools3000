@@ -4,6 +4,7 @@
 
 #include "core/backup/ConfigBackupService.h"
 #include "core/backup/BackupCrypto.h"
+#include "core/backup/BackupMergeCompat.h"
 #include "core/backup/BackupTransport.h"
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
@@ -43,11 +44,16 @@ constexpr const char* kCfgPassphraseEnc = "/backup/encryptionPassphraseEnc";
 constexpr const char* kCfgLastAt = "/backup/lastBackupAtIso";
 constexpr const char* kCfgLastStatus = "/backup/lastBackupStatus";
 constexpr const char* kCfgLastFile = "/backup/lastBackupFile";
+constexpr const char* kCfgLastSyncedAt = "/backup/lastSyncedAtIso";
+constexpr const char* kCfgLastSyncedSnapshotId = "/backup/lastSyncedSnapshotId";
+constexpr const char* kCfgLastSyncedConfigSha = "/backup/lastSyncedConfigSha256";
 
 constexpr const char* kCfgScopeIncludeSettings = "/backup/scope/includeSettings";
 constexpr const char* kCfgScopeIncludeGestureScripts = "/backup/scope/includeGestureScripts";
 constexpr const char* kCfgScopeIncludeTodo = "/backup/scope/includeTodo";
 constexpr const char* kCfgScopeIncludeClipboard = "/backup/scope/includeClipboard";
+constexpr const char* kCfgScopeIncludeApiSecrets = "/backup/scope/includeApiSecrets";
+constexpr const char* kCfgScopePreserveLocalPaths = "/backup/scope/preserveMachineLocalPaths";
 constexpr const char* kCfgScopeClipboardText = "/backup/scope/clipboardText";
 constexpr const char* kCfgScopeClipboardColor = "/backup/scope/clipboardColor";
 constexpr const char* kCfgScopeClipboardImage = "/backup/scope/clipboardImage";
@@ -485,8 +491,9 @@ bool serializePackageBytes(
     }
 
     std::string clipErr;
+    const bool allowPortableSecrets = encrypt && scope.includeApiSecrets;
     const nlohmann::json envelopeDoc = ConfigBackupService::buildSnapshotEnvelope(
-        fullConfigJson, dataDir, scope, clipboardProvider, &clipErr);
+        fullConfigJson, dataDir, scope, clipboardProvider, &clipErr, allowPortableSecrets);
     if (!clipErr.empty() && clipboardProvider && clipboardProvider->exportSnapshot) {
         outError = clipErr;
         return false;
@@ -591,8 +598,15 @@ bool applyExtractedPackage(
 
     // 1. 还原配置 (config.json)
     if (scope.includeSettings && pkg.summary.hasSettings && pkg.configJson.is_object()) {
-        std::error_code ec;
+        nlohmann::json localConfig = nlohmann::json::object();
         if (std::filesystem::is_regular_file(targetConfigFile, ec)) {
+            std::ifstream localIfs(targetConfigFile, std::ios::binary);
+            if (localIfs) {
+                nlohmann::json parsedLocal = nlohmann::json::parse(localIfs, nullptr, false);
+                if (parsedLocal.is_object()) {
+                    localConfig = std::move(parsedLocal);
+                }
+            }
             const std::filesystem::path preRestore =
                 targetConfigFile.parent_path() /
                 WinUtils::utf8ToWstring(
@@ -604,14 +618,18 @@ bool applyExtractedPackage(
             }
         }
 
-        nlohmann::json mergedConfig = pkg.configJson;
-        mergedConfig.erase("backup");
-        // 严格保留本机云备份凭据子树，防止恢复旧快照后把本机云端配置与凭据抹除
-        if (currentLocalBackupSubtree.is_object() && !currentLocalBackupSubtree.empty()) {
-            mergedConfig["backup"] = currentLocalBackupSubtree;
-        }
+        ConfigMergeOptions mergeOpts{};
+        mergeOpts.preserveMachineLocalPaths = scope.preserveMachineLocalPaths;
+        mergeOpts.applyPortableApiSecrets = scope.includeApiSecrets && pkg.summary.encrypted;
+        const ConfigMergeResult mergeRes = BackupMergeCompat::mergeRestoredConfigJson(
+            localConfig,
+            pkg.configJson,
+            currentLocalBackupSubtree,
+            pkg.portableSecretsJson,
+            mergeOpts);
+        res.restoredApiSecrets = mergeRes.restoredApiSecrets;
 
-        if (!atomicWriteUtf8File(targetConfigFile, mergedConfig.dump(2))) {
+        if (!atomicWriteUtf8File(targetConfigFile, mergeRes.mergedConfig.dump(2))) {
             res.errorCode = "write_config_failed";
             res.message = "Failed to write restored config.json";
             return false;
@@ -831,6 +849,8 @@ CloudBackupSettings ConfigBackupService::getSettings() const {
     scope.includeGestureScripts = cfg.get<bool>(kCfgScopeIncludeGestureScripts, true);
     scope.includeTodo = cfg.get<bool>(kCfgScopeIncludeTodo, true);
     scope.includeClipboard = cfg.get<bool>(kCfgScopeIncludeClipboard, false);
+    scope.includeApiSecrets = cfg.get<bool>(kCfgScopeIncludeApiSecrets, false);
+    scope.preserveMachineLocalPaths = cfg.get<bool>(kCfgScopePreserveLocalPaths, true);
     scope.clipboardText = cfg.get<bool>(kCfgScopeClipboardText, true);
     scope.clipboardColor = cfg.get<bool>(kCfgScopeClipboardColor, true);
     scope.clipboardImage = cfg.get<bool>(kCfgScopeClipboardImage, false);
@@ -858,6 +878,9 @@ CloudBackupSettings ConfigBackupService::getSettings() const {
     s.lastBackupAtIso = cfg.get<std::string>(kCfgLastAt, "");
     s.lastBackupStatus = cfg.get<std::string>(kCfgLastStatus, "");
     s.lastBackupFile = cfg.get<std::string>(kCfgLastFile, "");
+    s.lastSyncedAtIso = cfg.get<std::string>(kCfgLastSyncedAt, "");
+    s.lastSyncedSnapshotId = cfg.get<std::string>(kCfgLastSyncedSnapshotId, "");
+    s.lastSyncedConfigSha256 = cfg.get<std::string>(kCfgLastSyncedConfigSha, "");
     return s;
 }
 
@@ -878,6 +901,8 @@ bool ConfigBackupService::saveSettings(
     cfg.set(kCfgScopeIncludeGestureScripts, scope.includeGestureScripts);
     cfg.set(kCfgScopeIncludeTodo, scope.includeTodo);
     cfg.set(kCfgScopeIncludeClipboard, scope.includeClipboard);
+    cfg.set(kCfgScopeIncludeApiSecrets, scope.includeApiSecrets);
+    cfg.set(kCfgScopePreserveLocalPaths, scope.preserveMachineLocalPaths);
     cfg.set(kCfgScopeClipboardText, scope.clipboardText);
     cfg.set(kCfgScopeClipboardColor, scope.clipboardColor);
     cfg.set(kCfgScopeClipboardImage, scope.clipboardImage);
@@ -1127,12 +1152,14 @@ nlohmann::json ConfigBackupService::buildSnapshotEnvelope(
     const std::filesystem::path& dataDir,
     const BackupScope& rawScope,
     const ClipboardBackupProvider* clipboardProvider,
-    std::string* outClipboardWarning) {
+    std::string* outClipboardWarning,
+    bool allowPortableApiSecrets) {
     if (outClipboardWarning) outClipboardWarning->clear();
     const BackupScope scope = sanitizeScope(rawScope);
 
     nlohmann::json payload = nlohmann::json::object();
     bool hasSettings = false;
+    int apiSecretCount = 0;
     int workflowCount = 0;
     int textExpanderRuleCount = 0;
     int translateHistoryCount = 0;
@@ -1144,12 +1171,22 @@ nlohmann::json ConfigBackupService::buildSnapshotEnvelope(
     int todoGroupCount = 0;
     bool hasClipboard = false;
     ClipboardBackupCounts clipCounts{};
+    std::string contentFingerprint;
 
-    // 1. 基础设置（强制剥离 /backup 凭据子树与临时 /update 状态，严防凭据循环上传云端；并附带短语库与翻译历史/生词本）
+    // 1. 基础设置（强制剥离 /backup、/update 与本机绑定 DPAPI 密文；开启端到端加密且勾选时提取可移植大模型密钥）
     if (scope.includeSettings) {
         nlohmann::json sanitizedConfig = fullConfigJson.is_object() ? fullConfigJson : nlohmann::json::object();
         sanitizedConfig.erase("backup");
         sanitizedConfig.erase("update");
+        contentFingerprint = BackupMergeCompat::computeNormalizedConfigFingerprint(sanitizedConfig);
+        nlohmann::json portableSecrets;
+        apiSecretCount = BackupMergeCompat::sanitizeAndExtractApiSecrets(
+            sanitizedConfig,
+            allowPortableApiSecrets && scope.includeApiSecrets,
+            portableSecrets);
+        if (apiSecretCount > 0 && portableSecrets.is_object() && !portableSecrets.empty()) {
+            payload["portableSecrets"] = std::move(portableSecrets);
+        }
         workflowCount = countWorkflowsInConfig(sanitizedConfig);
         payload["config"] = std::move(sanitizedConfig);
         hasSettings = true;
@@ -1243,13 +1280,17 @@ nlohmann::json ConfigBackupService::buildSnapshotEnvelope(
     return nlohmann::json{
         {"format", kBackupFormatV2},
         {"schemaVersion", kBackupSchemaVersion},
+        {"minReaderVersion", kBackupMinReaderVersion},
+        {"configSchemaVersion", kConfigSchemaVersion},
         {"encrypted", false},
         {"appVersion", tools3000::version::string()},
         {"exportedAt", currentUtcIsoString()},
         {"machineName", getLocalMachineNameUtf8()},
+        {"contentFingerprint", contentFingerprint},
         {"scope", scopeToJson(scope)},
         {"summary", {
             {"hasSettings", hasSettings},
+            {"apiSecretCount", apiSecretCount},
             {"workflowCount", workflowCount},
             {"textExpanderRuleCount", textExpanderRuleCount},
             {"translateHistoryCount", translateHistoryCount},
@@ -1325,8 +1366,17 @@ bool ConfigBackupService::verifyAndExtractPackage(
         ? plainDoc["schemaVersion"].get<int>()
         : 0;
 
-    // ── 格式 1: v2 统一可配置备份包 (.t3kpack / .enc.t3kpack) ──
-    if (format == kBackupFormatV2 && schemaVer == kBackupSchemaVersion) {
+    const int minReaderVer = plainDoc.contains("minReaderVersion") && plainDoc["minReaderVersion"].is_number_integer()
+        ? plainDoc["minReaderVersion"].get<int>()
+        : schemaVer;
+
+    // ── 格式 1: v2+ 统一可配置备份包 (.t3kpack / .enc.t3kpack，Additive-Only 前后向兼容) ──
+    if (format == kBackupFormatV2) {
+        std::string schemaErr;
+        if (!BackupMergeCompat::isSupportedV2Schema(format, schemaVer, minReaderVer, schemaErr)) {
+            outError = schemaErr.empty() ? "unsupported_backup_schema" : schemaErr;
+            return false;
+        }
         if (!plainDoc.contains("payload") || !plainDoc["payload"].is_object()) {
             outError = "unsupported_backup_schema";
             return false;
@@ -1341,12 +1391,17 @@ bool ConfigBackupService::verifyAndExtractPackage(
         const auto& payload = plainDoc["payload"];
         auto& sum = outPackage.summary;
         sum.format = kBackupFormatV2;
-        sum.schemaVersion = kBackupSchemaVersion;
+        sum.schemaVersion = schemaVer;
+        sum.minReaderVersion = minReaderVer;
+        sum.configSchemaVersion = plainDoc.contains("configSchemaVersion") && plainDoc["configSchemaVersion"].is_number_integer()
+            ? plainDoc["configSchemaVersion"].get<int>()
+            : kConfigSchemaVersion;
         sum.encrypted = wasEncrypted;
         sum.requiresPassphrase = false;
         sum.appVersion = jsonStringField(plainDoc, "appVersion");
         sum.exportedAt = jsonStringField(plainDoc, "exportedAt");
         sum.machineName = jsonStringField(plainDoc, "machineName");
+        sum.contentFingerprint = jsonStringField(plainDoc, "contentFingerprint");
         sum.scope = plainDoc.contains("scope") && plainDoc["scope"].is_object()
             ? scopeFromJson(plainDoc["scope"])
             : BackupScope{};
@@ -1356,6 +1411,13 @@ bool ConfigBackupService::verifyAndExtractPackage(
             outPackage.configJson.erase("backup");
             sum.hasSettings = true;
             sum.workflowCount = countWorkflowsInConfig(outPackage.configJson);
+            if (sum.contentFingerprint.empty()) {
+                sum.contentFingerprint = BackupMergeCompat::computeNormalizedConfigFingerprint(outPackage.configJson);
+            }
+        }
+        if (payload.contains("portableSecrets") && payload["portableSecrets"].is_object()) {
+            outPackage.portableSecretsJson = payload["portableSecrets"];
+            sum.apiSecretCount = static_cast<int>(outPackage.portableSecretsJson.size());
         }
         if (payload.contains("textExpanderRules") &&
             (payload["textExpanderRules"].is_object() || payload["textExpanderRules"].is_array())) {
@@ -1391,6 +1453,7 @@ bool ConfigBackupService::verifyAndExtractPackage(
 
         // 按实际包内容校准摘要中的作用域标志，防止元数据与实际 payload 脱节
         sum.scope.includeSettings = sum.hasSettings;
+        sum.scope.includeApiSecrets = sum.apiSecretCount > 0;
         sum.scope.includeGestureScripts = sum.gestureScriptCount > 0;
         sum.scope.includeTodo = sum.hasTodo;
         sum.scope.includeClipboard = sum.hasClipboard;
@@ -1691,6 +1754,13 @@ BackupOperationResult ConfigBackupService::importLocalPackageNow(
                 std::istreambuf_iterator<char>());
             if (!restoredJson.empty()) {
                 cfg.fromJsonString(restoredJson);
+                cfg.set(kCfgLastSyncedAt, currentUtcIsoString());
+                cfg.set(kCfgLastSyncedSnapshotId, snapshotId);
+                try {
+                    const auto reloadedCfg = nlohmann::json::parse(cfg.toJsonString(0));
+                    cfg.set(kCfgLastSyncedConfigSha, BackupMergeCompat::computeNormalizedConfigFingerprint(reloadedCfg));
+                } catch (...) {
+                }
                 cfg.flush();
             }
         }
@@ -1882,10 +1952,14 @@ BackupOperationResult ConfigBackupService::backupNow() {
     const ClipboardBackupProvider* clipPtr = clipProv.exportSnapshot ? &clipProv : nullptr;
 
     BackupOperationResult res = backupWithConfig(resolved, fullCfg, dataDir, clipPtr);
-    cfg.set(kCfgLastAt, currentUtcIsoString());
+    const std::string nowIso = currentUtcIsoString();
+    cfg.set(kCfgLastAt, nowIso);
     cfg.set(kCfgLastStatus, res.success ? std::string("ok") : res.errorCode);
     if (res.success && !res.snapshotName.empty()) {
         cfg.set(kCfgLastFile, res.snapshotName);
+        cfg.set(kCfgLastSyncedAt, nowIso);
+        cfg.set(kCfgLastSyncedSnapshotId, res.snapshotName);
+        cfg.set(kCfgLastSyncedConfigSha, BackupMergeCompat::computeNormalizedConfigFingerprint(fullCfg));
     }
     cfg.flush();
 
@@ -1901,6 +1975,180 @@ BackupOperationResult ConfigBackupService::backupNow() {
 BackupOperationResult ConfigBackupService::listSnapshots(const nlohmann::json* draftOverride) const {
     const ResolvedBackupConfig resolved = resolveRuntimeConfig(draftOverride);
     return listWithConfig(resolved);
+}
+
+BackupOperationResult ConfigBackupService::checkSyncStatusWithConfig(
+    const ResolvedBackupConfig& resolved,
+    const nlohmann::json& fullConfigJson) {
+    BackupOperationResult res{};
+    std::string err;
+    auto transport = createBackupTransport(resolved, err);
+    if (!transport) {
+        res.errorCode = err;
+        res.message = err;
+        return res;
+    }
+
+    std::vector<BackupSnapshotEntry> listed;
+    if (!transport->listSnapshots(listed, err)) {
+        res.errorCode = err;
+        res.message = err;
+        return res;
+    }
+
+    const std::string localFp = BackupMergeCompat::computeNormalizedConfigFingerprint(fullConfigJson);
+    const std::string& lastSyncedSha = resolved.settings.lastSyncedConfigSha256;
+    const std::string& lastSyncedId = resolved.settings.lastSyncedSnapshotId;
+    const bool localChanged = !lastSyncedSha.empty() && (localFp != lastSyncedSha);
+
+    res.success = true;
+    res.snapshots = listed;
+    if (listed.empty()) {
+        res.syncState = "no_remote";
+        res.syncDirection = "push";
+        res.localHasUnsyncedChanges = true;
+        res.remoteHasNewerSnapshot = false;
+        res.message = "no_remote";
+        return res;
+    }
+
+    const auto& latest = listed.front();
+    res.remoteLatestSnapshotId = latest.id;
+    res.remoteLatestModifiedAt = latest.modifiedAtIso;
+
+    std::string remoteFp;
+    std::string wireBytes;
+    std::string dlErr;
+    if (transport->downloadSnapshot(latest.id, wireBytes, dlErr)) {
+        BackupPackageSummary latestSummary{};
+        std::string insErr;
+        if (inspectPackageBytes(wireBytes, resolved.encryptionPassphrase, latestSummary, insErr)) {
+            res.hasSummary = true;
+            res.summary = latestSummary;
+            res.remoteLatestMachine = latestSummary.machineName;
+            res.remoteLatestAppVersion = latestSummary.appVersion;
+            if (!latestSummary.requiresPassphrase) {
+                remoteFp = latestSummary.contentFingerprint;
+            }
+        }
+    }
+
+    if (!remoteFp.empty() && remoteFp == localFp) {
+        res.syncState = "in_sync";
+        res.syncDirection = "none";
+        res.localHasUnsyncedChanges = false;
+        res.remoteHasNewerSnapshot = false;
+        res.message = "in_sync";
+        return res;
+    }
+
+    const bool remoteChanged = lastSyncedId.empty() || (latest.id != lastSyncedId);
+    res.localHasUnsyncedChanges = localChanged || lastSyncedSha.empty();
+    res.remoteHasNewerSnapshot = remoteChanged;
+
+    if (!lastSyncedId.empty() && localChanged && remoteChanged) {
+        res.syncState = "conflict";
+        res.syncDirection = "conflict";
+        res.message = "sync_conflict";
+    } else if (remoteChanged && !localChanged) {
+        res.syncState = "pull_recommended";
+        res.syncDirection = "pull";
+        res.message = "pull_recommended";
+    } else {
+        res.syncState = "push_recommended";
+        res.syncDirection = "push";
+        res.message = "push_recommended";
+    }
+    return res;
+}
+
+BackupOperationResult ConfigBackupService::checkSyncStatus(const nlohmann::json* draftOverride) const {
+    auto& cfg = ConfigManager::instance();
+    const ResolvedBackupConfig resolved = resolveRuntimeConfig(draftOverride);
+    nlohmann::json fullCfg = nlohmann::json::object();
+    try {
+        fullCfg = nlohmann::json::parse(cfg.toJsonString(0));
+    } catch (...) {
+        fullCfg = nlohmann::json::object();
+    }
+    return checkSyncStatusWithConfig(resolved, fullCfg);
+}
+
+BackupOperationResult ConfigBackupService::syncNow(
+    const std::string& direction,
+    const std::string& passphraseOverride,
+    const nlohmann::json* draftOverride) {
+    if (direction == "push") {
+        BackupOperationResult res = backupNow();
+        res.syncDirection = "push";
+        res.syncState = res.success ? "in_sync" : "push_failed";
+        return res;
+    }
+
+    BackupOperationResult status = checkSyncStatus(draftOverride);
+    if (!status.success) {
+        return status;
+    }
+
+    if (direction == "pull_latest") {
+        if (status.remoteLatestSnapshotId.empty()) {
+            BackupOperationResult errRes{};
+            errRes.success = false;
+            errRes.errorCode = "no_remote_snapshots";
+            errRes.message = "No remote snapshot available to pull";
+            errRes.syncState = "no_remote";
+            errRes.syncDirection = "none";
+            return errRes;
+        }
+        const BackupScope currentScope = getSettings().scope;
+        BackupOperationResult res = restoreSnapshot(
+            status.remoteLatestSnapshotId, passphraseOverride, &currentScope);
+        res.syncDirection = "pull";
+        res.syncState = res.success ? "in_sync" : "pull_failed";
+        res.remoteLatestSnapshotId = status.remoteLatestSnapshotId;
+        res.remoteLatestModifiedAt = status.remoteLatestModifiedAt;
+        res.remoteLatestMachine = status.remoteLatestMachine;
+        res.remoteLatestAppVersion = status.remoteLatestAppVersion;
+        return res;
+    }
+
+    // "auto" 智能双向手动同步：无冲突按状态直推/直拉，并发冲突交由用户确认
+    if (status.syncState == "conflict") {
+        status.errorCode = "sync_conflict";
+        return status;
+    }
+    if (status.syncState == "pull_recommended" && !status.remoteLatestSnapshotId.empty()) {
+        const BackupScope currentScope = getSettings().scope;
+        BackupOperationResult res = restoreSnapshot(
+            status.remoteLatestSnapshotId, passphraseOverride, &currentScope);
+        res.syncDirection = "pull";
+        res.syncState = res.success ? "in_sync" : "pull_failed";
+        res.remoteLatestSnapshotId = status.remoteLatestSnapshotId;
+        res.remoteLatestModifiedAt = status.remoteLatestModifiedAt;
+        res.remoteLatestMachine = status.remoteLatestMachine;
+        res.remoteLatestAppVersion = status.remoteLatestAppVersion;
+        return res;
+    }
+    if (status.syncState == "in_sync") {
+        auto& cfg = ConfigManager::instance();
+        cfg.set(kCfgLastSyncedAt, currentUtcIsoString());
+        if (!status.remoteLatestSnapshotId.empty()) {
+            cfg.set(kCfgLastSyncedSnapshotId, status.remoteLatestSnapshotId);
+        }
+        try {
+            const auto fullCfg = nlohmann::json::parse(cfg.toJsonString(0));
+            cfg.set(kCfgLastSyncedConfigSha, BackupMergeCompat::computeNormalizedConfigFingerprint(fullCfg));
+        } catch (...) {
+        }
+        cfg.flush();
+        status.syncDirection = "none";
+        return status;
+    }
+
+    BackupOperationResult pushed = backupNow();
+    pushed.syncDirection = "push";
+    pushed.syncState = pushed.success ? "in_sync" : "push_failed";
+    return pushed;
 }
 
 BackupOperationResult ConfigBackupService::inspectRemoteSnapshot(
@@ -1981,6 +2229,13 @@ BackupOperationResult ConfigBackupService::restoreSnapshot(
                 std::istreambuf_iterator<char>());
             if (!restoredJson.empty()) {
                 cfg.fromJsonString(restoredJson);
+                cfg.set(kCfgLastSyncedAt, currentUtcIsoString());
+                cfg.set(kCfgLastSyncedSnapshotId, snapshotId);
+                try {
+                    const auto reloadedCfg = nlohmann::json::parse(cfg.toJsonString(0));
+                    cfg.set(kCfgLastSyncedConfigSha, BackupMergeCompat::computeNormalizedConfigFingerprint(reloadedCfg));
+                } catch (...) {
+                }
                 cfg.flush();
             }
         }
@@ -2010,6 +2265,8 @@ nlohmann::json ConfigBackupService::scopeToJson(const BackupScope& raw) {
         {"includeGestureScripts", s.includeGestureScripts},
         {"includeTodo", s.includeTodo},
         {"includeClipboard", s.includeClipboard},
+        {"includeApiSecrets", s.includeApiSecrets},
+        {"preserveMachineLocalPaths", s.preserveMachineLocalPaths},
         {"clipboardText", s.clipboardText},
         {"clipboardColor", s.clipboardColor},
         {"clipboardImage", s.clipboardImage},
@@ -2034,6 +2291,12 @@ BackupScope ConfigBackupService::scopeFromJson(const nlohmann::json& j, const Ba
     }
     if (j.contains("includeClipboard") && j["includeClipboard"].is_boolean()) {
         s.includeClipboard = j["includeClipboard"].get<bool>();
+    }
+    if (j.contains("includeApiSecrets") && j["includeApiSecrets"].is_boolean()) {
+        s.includeApiSecrets = j["includeApiSecrets"].get<bool>();
+    }
+    if (j.contains("preserveMachineLocalPaths") && j["preserveMachineLocalPaths"].is_boolean()) {
+        s.preserveMachineLocalPaths = j["preserveMachineLocalPaths"].get<bool>();
     }
     if (j.contains("clipboardText") && j["clipboardText"].is_boolean()) {
         s.clipboardText = j["clipboardText"].get<bool>();
@@ -2063,13 +2326,17 @@ nlohmann::json ConfigBackupService::summaryToJson(const BackupPackageSummary& su
     return nlohmann::json{
         {"format", summary.format},
         {"schemaVersion", summary.schemaVersion},
+        {"minReaderVersion", summary.minReaderVersion},
+        {"configSchemaVersion", summary.configSchemaVersion},
         {"encrypted", summary.encrypted},
         {"requiresPassphrase", summary.requiresPassphrase},
         {"appVersion", summary.appVersion},
         {"exportedAt", summary.exportedAt},
         {"machineName", summary.machineName},
+        {"contentFingerprint", summary.contentFingerprint},
         {"scope", scopeToJson(summary.scope)},
         {"hasSettings", summary.hasSettings},
+        {"apiSecretCount", summary.apiSecretCount},
         {"workflowCount", summary.workflowCount},
         {"textExpanderRuleCount", summary.textExpanderRuleCount},
         {"translateHistoryCount", summary.translateHistoryCount},
@@ -2113,6 +2380,9 @@ nlohmann::json ConfigBackupService::settingsToJson(const CloudBackupSettings& s)
         {"lastBackupAtIso", s.lastBackupAtIso},
         {"lastBackupStatus", s.lastBackupStatus},
         {"lastBackupFile", s.lastBackupFile},
+        {"lastSyncedAtIso", s.lastSyncedAtIso},
+        {"lastSyncedSnapshotId", s.lastSyncedSnapshotId},
+        {"lastSyncedConfigSha256", s.lastSyncedConfigSha256},
     };
 }
 
@@ -2144,6 +2414,15 @@ nlohmann::json ConfigBackupService::resultToJson(const BackupOperationResult& r)
         {"restoredTextExpanderRules", r.restoredTextExpanderRules},
         {"restoredTranslateHistory", r.restoredTranslateHistory},
         {"restoredTranslateVocab", r.restoredTranslateVocab},
+        {"restoredApiSecrets", r.restoredApiSecrets},
+        {"syncState", r.syncState},
+        {"syncDirection", r.syncDirection},
+        {"remoteLatestSnapshotId", r.remoteLatestSnapshotId},
+        {"remoteLatestModifiedAt", r.remoteLatestModifiedAt},
+        {"remoteLatestMachine", r.remoteLatestMachine},
+        {"remoteLatestAppVersion", r.remoteLatestAppVersion},
+        {"localHasUnsyncedChanges", r.localHasUnsyncedChanges},
+        {"remoteHasNewerSnapshot", r.remoteHasNewerSnapshot},
         {"snapshots", std::move(list)},
     };
     if (r.hasSummary) {

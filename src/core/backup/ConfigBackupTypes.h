@@ -16,6 +16,8 @@
 namespace tools3000::core::backup {
 
 inline constexpr int kBackupSchemaVersion = 2;
+inline constexpr int kBackupMinReaderVersion = 2;
+inline constexpr int kConfigSchemaVersion = 1;
 inline constexpr int kLegacyBackupSchemaVersion = 1;
 inline constexpr const char* kBackupFormatV2 = "tools3000-backup-pack";
 inline constexpr const char* kBackupFormatV1 = "tools3000-config-backup";
@@ -63,10 +65,12 @@ enum class BackupProviderType {
 
 /// 统一备份/导入/恢复作用域配置（云备份与本地 .t3kpack 导入导出 100% 共享）
 struct BackupScope {
-    bool includeSettings = true;          // 基础设置、快捷键、手势规则、动作流、超级面板、文本扩展短语、翻译历史/生词本与 WindowKit
+    bool includeSettings = true;          // 基础设置、快捷键、手势规则、默认窗口尺寸、划词搜索引擎、动作流、超级面板、文本扩展短语、翻译历史/生词本与 WindowKit
     bool includeGestureScripts = true;    // 自定义手势 Lua 脚本 (gestures/scripts/*.lua)
     bool includeTodo = true;              // To Do 待办数据库快照 (todo.db.json + 已重放 WAL)
     bool includeClipboard = false;        // 历史剪贴板总开关（默认关闭，用户可按类型精细勾选）
+    bool includeApiSecrets = false;       // 翻译/VLM OCR 大模型 API 密钥（仅在开启端到端 AES-256-GCM 加密时跨机重封装）
+    bool preserveMachineLocalPaths = true;// 还原时保留目标机本地专属绝对保存路径（避免跨盘符覆盖，默认窗口尺寸仍正常同步）
     bool clipboardText = true;            // 纯文本 / 富文本 / HTML
     bool clipboardColor = true;           // 颜色条目
     bool clipboardImage = false;          // 图片条目（受体积上限护栏保护）
@@ -89,13 +93,17 @@ struct ClipboardBackupCounts {
 struct BackupPackageSummary {
     std::string format;
     int schemaVersion = 0;
+    int minReaderVersion = 0;
+    int configSchemaVersion = 0;
     bool encrypted = false;
     bool requiresPassphrase = false;
     std::string appVersion;
     std::string exportedAt;
     std::string machineName;
+    std::string contentFingerprint;
     BackupScope scope;
     bool hasSettings = false;
+    int apiSecretCount = 0;
     int workflowCount = 0;
     int textExpanderRuleCount = 0;
     int translateHistoryCount = 0;
@@ -113,6 +121,7 @@ struct BackupPackageSummary {
 struct ExtractedBackupPackage {
     BackupPackageSummary summary;
     nlohmann::json configJson = nlohmann::json::object();
+    nlohmann::json portableSecretsJson = nlohmann::json::object();
     nlohmann::json textExpanderRulesJson;
     nlohmann::json translateHistoryJson;
     nlohmann::json translateVocabJson;
@@ -151,10 +160,13 @@ struct CloudBackupSettings {
     // 端到端加密口令是否已设置（永不向前端回传明文口令）
     bool hasEncryptionPassphrase = false;
 
-    // 最近一次备份诊断元数据
+    // 最近一次备份与双向手动同步水位元数据
     std::string lastBackupAtIso;
     std::string lastBackupStatus;
     std::string lastBackupFile;
+    std::string lastSyncedAtIso;
+    std::string lastSyncedSnapshotId;
+    std::string lastSyncedConfigSha256;
 };
 
 struct CloudBackupSecretUpdates {
@@ -204,6 +216,15 @@ struct BackupOperationResult {
     int restoredTextExpanderRules = 0;
     int restoredTranslateHistory = 0;
     int restoredTranslateVocab = 0;
+    int restoredApiSecrets = 0;
+    std::string syncState;                // in_sync | push_recommended | pull_recommended | conflict | no_remote
+    std::string syncDirection;            // push | pull | none | conflict
+    std::string remoteLatestSnapshotId;
+    std::string remoteLatestModifiedAt;
+    std::string remoteLatestMachine;
+    std::string remoteLatestAppVersion;
+    bool localHasUnsyncedChanges = false;
+    bool remoteHasNewerSnapshot = false;
     bool hasSummary = false;
     BackupPackageSummary summary;
     std::vector<BackupSnapshotEntry> snapshots;
