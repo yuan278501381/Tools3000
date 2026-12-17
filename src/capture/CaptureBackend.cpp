@@ -286,6 +286,8 @@ public:
             error = "BitBlt failed (" + std::to_string(err) + ")";
             return false;
         }
+        // 同步 GDI 批处理队列，确保 CPU/编码器读取 m_bits 时 DIBSection 已完整落盘
+        GdiFlush();
         frame = {
             static_cast<std::uint8_t*>(m_bits), m_stride,
             m_region.width, m_region.height, CapturePixelFormat::Bgr24
@@ -757,6 +759,8 @@ private:
 
         bool seeded = false;
         if (bltOk) {
+            // 完成 GDI 对 DIBSection 的写入，再由 CPU 读取 dibBits 拷贝至 staging texture
+            GdiFlush();
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (SUCCEEDED(m_context->Map(m_stagingTexture.Get(), 0, D3D11_MAP_READ_WRITE, 0, &mapped)) &&
                 mapped.pData) {
@@ -1400,9 +1404,14 @@ bool captureHdrDisplaysIntoVirtualBgra(
             ComPtr<IDXGIOutput5> output5;
             if (FAILED(output.As(&output5)) || !output5) continue;
 
-            const DXGI_FORMAT kHdrFormats[1] = { DXGI_FORMAT_R16G16B16A16_FLOAT };
+            // DXGI recommends advertising BGRA8 alongside other scan-out formats.
+            // Only an actual FP16 texture may replace the existing GDI pixels below.
+            constexpr DXGI_FORMAT kHdrFormats[] = {
+                DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM
+            };
             ComPtr<IDXGIOutputDuplication> dupl;
-            const HRESULT hrDupl = output5->DuplicateOutput1(device.Get(), 0u, 1u, kHdrFormats, &dupl);
+            const HRESULT hrDupl = output5->DuplicateOutput1(
+                device.Get(), 0u, ARRAYSIZE(kHdrFormats), kHdrFormats, &dupl);
             if (FAILED(hrDupl) || !dupl) {
                 LOG_WARN("captureHdrDisplaysIntoVirtualBgra: DuplicateOutput1(FP16) failed: hr={}", hresultText(hrDupl));
                 continue;

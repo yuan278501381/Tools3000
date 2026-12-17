@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-17] v1.7.0 发版后首轮加固：PR #276 HDR 同步、3 处 GdiFlush + 直截 HDR、PinGroupBar 析构防死锁、全屏截图/录屏 HUD 误淡隐根治、dl.tools3000.org 零成本加速镜像与统计官方版锚定 (`main`)
+- **1. 采纳 PR `#276` (`@x0342`) + 全仓同类 3 处 `GdiFlush()` & 静默直截 HDR 对齐 (`CaptureBackend.cpp`, `CaptureOverlay.cpp`, `ScreenCapture.cpp`, `test_capture.inc`)**：
+  - 保留原作者提交 `19d3efc`（`CaptureOverlay::freezeScreen` 补 `GdiFlush()`、`DuplicateOutput1` 同时声明 `{FP16, BGRA8}`、飞书 7 色样 240 nit / 5 档白电平 / 高光压缩 3 项回归）；
+  - 同步补齐 `GdiCaptureBackend::capture`、`DxgiDesktopDuplicationBackend::seedOutputWithGdi` 与 `ScreenCapture::captureScreenGdi` 3 处 `BitBlt` 后缺失的 `GdiFlush()`；并在 `ScreenCapture::captureScreenGdi` 按需检测 `enumerateHdrDisplays()`（纯 SDR 屏 0 额外开销保持 24-bit BGR，HDR 屏走 32-bit BGRA + `captureHdrDisplaysIntoVirtualBgra`，使快速全屏/窗口直存与 `F1` 交互截图色彩 100% 一致）。
+- **2. `PinGroupBarOverlay::shutdown()` 补齐 D2D/DWrite 工厂显式释放防 Loader-Lock 死锁 (`PinGroupBarOverlay.cpp`)**：
+  - 根因：静态局部变量 `PinGroupBarOverlay::instance()` 此前 `shutdown()` 仅释放 `m_dcTarget`/`m_textFormat`，遗漏 `m_dwriteFactory`/`m_d2dFactory`，拖到插件 `FreeLibrary` 的 `DLL_PROCESS_DETACH`（OS Loader Lock）才析构 COM 触发死锁超时；现已对齐全仓其他浮层在 `shutdown()` 显式 `.Reset()` 全部工厂与缓存缩放。
+- **3. 截全屏 / 全屏录屏快捷键 HUD 发灰半隐身根治 (`ShortcutHintOverlay.{h,cpp}`, `test_capture.inc`)**：
+  - 根因：`CaptureRendererHud` 与 `RecordingIndicator` 将整个选区/录屏区传入 `avoidRects`，全屏时 `hudBounds` 必然 100% 重叠导致 `computeTargetAlpha` 将整个 HUD 永久压至 `alpha = 42`（15% 灰色鬼影）；
+  - 根治：沉淀单一事实源 `ShortcutHintOverlay::isGlobalCoverageObstacle`（与 `computeOptimalPosition` 复用四角全覆盖判定），全屏选区 / 最大化窗口选区 / 全屏录屏区恒定保持 **`alpha = 255` 满清晰曜石纯黑 + 亮白锐字**；仅光标近场 `24px` 缓冲侵入或局部障碍物（工具栏/放大镜等）残余撞车时瞬时淡隐至 `kGhostLayeredAlpha = 30`，移开即刻恢复 `255`。
+- **4. 零成本 `dl.tools3000.org` 流式加速镜像 + 统计看板 `officialLatestVersion` 锚定 + `todo_engine` CI 并发目录碰撞修复 (`infra/update-worker/*`, `docs/site/stats.html`, `src/ui_shared/todo_engine/*`)**：
+  - 复用免费 Cloudflare Workers 上线 `dl.tools3000.org/releases/<tag>/<filename>` 白名单流式代理（与 `/v1/stats`、`/v1/feedback` 物理隔离，支持 `HEAD`、`Range 206` 与边缘缓存），已发 `v1.7.0` 零改动生效；
+  - `/v1/public-stats` 从 D1 `release_cache` 权威下发 `officialLatestVersion` 供 `stats.html` 锚定「最新占比」，彻底免疫外部超前脏版本号（如 `v1.7.7`）劫持；
+  - 为 `todo_engine` SQLite 导入快照目录及 3 处测试临时目录加入进程级递增 `AtomicU64` 序号，根治 Windows CI 同毫秒多线程目录覆盖竞态。
+
 ### [2026-12-17] v1.7.0 发版前 Argus 遥测 4 项性能与内存治理收口 + 手势全开箱即用与方案 A 矢量示意图 (`fix/light-acrylic-and-capture-history-policy`)
 - **1. 长截图完成停稳后鼠标掠过主界面卡顿根治 (`ScrollCaptureOverlay.{h,cpp}`)**：
   - *实锤根因*：覆盖 4K 虚拟全屏的 `WS_EX_LAYERED` 主选区框 `m_hwnd` 在 30Hz 驱动定时器中无脏检查，即便长截图已暂停/完成仅在预览窗调整头尾裁切，仍每秒 30 次执行 30MB `Clear` + `UpdateLayeredWindow`（~900MB/s 软件合成带宽占用）；
