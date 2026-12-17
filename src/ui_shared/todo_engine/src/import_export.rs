@@ -22,7 +22,10 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
+
+static NEXT_SQLITE_SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const SQLITE_MAGIC_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
@@ -2343,10 +2346,13 @@ pub fn import_from_microsoft_todo_sqlite(
     #[cfg(windows)]
     {
         // 1. 将目标库连同 -wal/-shm 拷贝至独立只读临时快照目录，彻底避免与正在运行的 Microsoft To Do 锁冲突
+        //    使用进程内单调递增原子序号防止同进程多线程在同一毫秒并发导入时发生快照目录碰撞
+        let snap_seq = NEXT_SQLITE_SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
         let temp_dir = std::env::temp_dir().join(format!(
-            "tools3000_mstodo_import_{}_{}",
+            "tools3000_mstodo_import_{}_{}_{}",
             std::process::id(),
-            crate::model::now_unix_ms()
+            crate::model::now_unix_ms(),
+            snap_seq
         ));
         fs::create_dir_all(&temp_dir).map_err(|e| format!("create temp dir failed: {e}"))?;
         let _guard = TempDirGuard(temp_dir.clone());
@@ -3055,10 +3061,12 @@ mod tests {
     use crate::store::QuickAddParams;
 
     fn temp_import_dir(tag: &str) -> PathBuf {
+        let seq = NEXT_SQLITE_SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "tools3000_todo_ie_{tag}_{}_{}",
+            "tools3000_todo_ie_{tag}_{}_{}_{}",
             std::process::id(),
-            now_unix_ms()
+            now_unix_ms(),
+            seq
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir temp test dir");

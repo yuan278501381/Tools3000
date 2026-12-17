@@ -82,8 +82,125 @@ export const ALLOWED_INDEX = new Set(['off', 'lt500k', '500k_2m', 'gt2m']);
 const MAX_MODULES_PER_REQUEST = 48;
 const MAX_MODULE_CATALOG_REV = 99;
 
-// Cloudflare R2 官方加速下载域名白名单（严禁透传任意未授权第三方镜像源）
+// Cloudflare 官方加速下载域名白名单（严禁透传任意未授权第三方镜像源）
 export const ALLOWED_R2_PUBLIC_ORIGINS = new Set(['https://dl.tools3000.org']);
+export const DOWNLOAD_MIRROR_HOST = 'dl.tools3000.org';
+const MIRROR_TAG_RE = /^v\d{1,2}\.\d{1,3}\.\d{1,3}(?:-[A-Za-z0-9._-]{1,32})?$/;
+const MIRROR_ASSET_NAME_RE = /^(?:Tools3000-[A-Za-z0-9._-]{1,96}\.(?:exe|zip)|SHA256SUMS\.txt)$/;
+const SAFE_RANGE_HEADER_RE = /^bytes=\d*-\d*(?:,\s*\d*-\d*)*$/;
+
+/**
+ * 严格解析并白名单校验下载加速镜像路径：仅放行本仓库官方发布资产
+ * `/releases/<tag>/<filename>`（.exe / .zip / SHA256SUMS.txt），彻底杜绝开放代理滥用。
+ */
+export function parseDownloadMirrorRequest(pathname, owner = DEFAULT_OWNER, repo = DEFAULT_REPO) {
+  if (typeof pathname !== 'string' || !pathname.startsWith('/releases/')) {
+    return null;
+  }
+  const rest = pathname.slice('/releases/'.length);
+  const parts = rest.split('/');
+  if (parts.length !== 2) {
+    return null;
+  }
+  const [tag, fileName] = parts;
+  if (!tag || !fileName || tag.includes('..') || fileName.includes('..')) {
+    return null;
+  }
+  if (!MIRROR_TAG_RE.test(tag) || !MIRROR_ASSET_NAME_RE.test(fileName)) {
+    return null;
+  }
+  const lower = fileName.toLowerCase();
+  const contentType = lower.endsWith('.exe')
+    ? 'application/vnd.microsoft.portable-executable'
+    : lower.endsWith('.zip')
+      ? 'application/zip'
+      : 'text/plain; charset=utf-8';
+  return {
+    tag,
+    fileName,
+    contentType,
+    isBinary: lower.endsWith('.exe') || lower.endsWith('.zip'),
+    upstreamUrl: `https://github.com/${owner}/${repo}/releases/download/${tag}/${fileName}`,
+  };
+}
+
+/**
+ * 在 Cloudflare 边缘节点以零内存流式方式代理本仓库官方 Release 资产，
+ * 支持 HEAD 竞速探测、Range 断点续传、Edge Cache 热命中与零 IP 隐私契约。
+ */
+export async function handleReleaseAssetMirror(request, pathname, env, ctx, fetchImpl = fetch) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
+  }
+  const owner = (env && env.GITHUB_OWNER) || DEFAULT_OWNER;
+  const repo = (env && env.GITHUB_REPO) || DEFAULT_REPO;
+  const parsed = parseDownloadMirrorRequest(pathname, owner, repo);
+  if (!parsed) {
+    return jsonResponse({ ok: false, error: 'not_found' }, 404);
+  }
+
+  const rawRange = (request.headers.get('range') || '').trim();
+  const safeRange = rawRange && SAFE_RANGE_HEADER_RE.test(rawRange) ? rawRange : '';
+
+  const upstreamHeaders = {
+    'user-agent': 'Tools3000-Download-Mirror/1.0',
+    accept: '*/*',
+  };
+  if (safeRange) {
+    upstreamHeaders.range = safeRange;
+  }
+
+  let upstream;
+  try {
+    upstream = await fetchImpl(parsed.upstreamUrl, {
+      method: request.method,
+      headers: upstreamHeaders,
+      redirect: 'follow',
+      cf: {
+        cacheEverything: true,
+        cacheTtlByStatus: {
+          '200-299': 86400,
+          404: 60,
+          '500-599': 0,
+        },
+      },
+    });
+  } catch {
+    return jsonResponse({ ok: false, error: 'upstream_unavailable' }, 502);
+  }
+
+  if (upstream.status === 404) {
+    return jsonResponse({ ok: false, error: 'asset_not_found' }, 404, {
+      'cache-control': 'public, max-age=60',
+    });
+  }
+  if (upstream.status !== 200 && upstream.status !== 206) {
+    return jsonResponse({ ok: false, error: 'upstream_unavailable', upstream_status: upstream.status }, 502);
+  }
+
+  const outHeaders = new Headers({
+    'content-type': parsed.contentType,
+    'cache-control': 'public, max-age=31536000, immutable',
+    'accept-ranges': upstream.headers.get('accept-ranges') || 'bytes',
+    'x-content-type-options': 'nosniff',
+    'x-tools3000-mirror': 'cf-worker-stream',
+    'x-tools3000-zero-pii': 'true',
+  });
+  for (const h of ['content-length', 'content-range', 'etag', 'last-modified']) {
+    const val = upstream.headers.get(h);
+    if (val) {
+      outHeaders.set(h, val);
+    }
+  }
+  if (parsed.isBinary) {
+    outHeaders.set('content-disposition', `attachment; filename="${parsed.fileName}"`);
+  }
+
+  return new Response(request.method === 'HEAD' ? null : upstream.body, {
+    status: upstream.status,
+    headers: outHeaders,
+  });
+}
 
 /**
  * 校验并标准化可信的 R2 公开加速镜像源（仅放行白名单官方域 https://dl.tools3000.org）。
@@ -2289,6 +2406,25 @@ async function handleFeedbackAssetGet(request, pathname, env, ctx) {
   return new Response(decoded.bytes, { status: 200, headers });
 }
 
+/**
+ * 从 D1 官方发布缓存读取权威最新正式版本号（去除前导 v），供公开统计看板锚定「最新版本占比」，
+ * 彻底杜绝第三方自编译/伪造超前版本号（如 v1.7.7）劫持官方最新版本标签。
+ */
+async function readOfficialLatestVersionFromD1(db) {
+  if (!db) return '';
+  try {
+    const row = await db
+      .prepare('SELECT payload FROM release_cache WHERE cache_key = ?1')
+      .bind(RELEASE_CACHE_KEY)
+      .first();
+    if (!row || typeof row.payload !== 'string') return '';
+    const parsed = JSON.parse(row.payload);
+    return parsePlausibleSemVer(parsed && parsed.tag_name);
+  } catch {
+    return '';
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') {
@@ -2305,6 +2441,26 @@ export default {
 
     const url = new URL(request.url);
     const pathname = url.pathname;
+    const hostname = url.hostname.toLowerCase();
+
+    // 专属下载加速域 (dl.tools3000.org) 严格与 API/统计/反馈路由物理隔离
+    if (hostname === DOWNLOAD_MIRROR_HOST) {
+      if (pathname === '/' || pathname === '/v1/health') {
+        return jsonResponse({
+          ok: true,
+          service: 'tools3000-download-mirror',
+          mode: 'cf-worker-stream',
+          homepage: 'https://tools3000.org',
+          zero_pii: true,
+        }, 200, {
+          'access-control-allow-origin': '*',
+        });
+      }
+      if (pathname.startsWith('/releases/')) {
+        return await handleReleaseAssetMirror(request, pathname, env, ctx);
+      }
+      return jsonResponse({ ok: false, error: 'not_found' }, 404);
+    }
 
     if (pathname === '/v1/feedback') {
       if (request.method !== 'POST') {
@@ -2384,19 +2540,21 @@ export default {
         });
       }
       const edgeCache = typeof caches !== 'undefined' ? caches.default : null;
-      const cacheReq = new Request('https://api.tools3000.org/__internal/public-stats-v1');
+      const cacheReq = new Request('https://api.tools3000.org/__internal/public-stats-v2');
       if (edgeCache) {
         const hit = await edgeCache.match(cacheReq);
         if (hit) {
           return hit;
         }
       }
-      const { results } = await env.STATS_DB
-        .prepare('SELECT bucket_key, count FROM stat_counters')
-        .all();
+      const [{ results }, officialLatestVersion] = await Promise.all([
+        env.STATS_DB.prepare('SELECT bucket_key, count FROM stat_counters').all(),
+        readOfficialLatestVersionFromD1(env.STATS_DB),
+      ]);
       const summary = {
         public: true,
         cacheTtlSeconds: PUBLIC_STATS_CACHE_TTL_SEC,
+        ...(officialLatestVersion ? { officialLatestVersion } : {}),
         ...aggregateStatsRows(results, new Date()),
       };
       const bodyText = JSON.stringify(summary);
@@ -2423,10 +2581,14 @@ export default {
       if (!env.STATS_DB) {
         return jsonResponse({ error: 'STATS_DB binding unavailable' }, 503);
       }
-      const { results } = await env.STATS_DB
-        .prepare('SELECT bucket_key, count FROM stat_counters')
-        .all();
-      const summary = aggregateStatsRows(results, new Date());
+      const [{ results }, officialLatestVersion] = await Promise.all([
+        env.STATS_DB.prepare('SELECT bucket_key, count FROM stat_counters').all(),
+        readOfficialLatestVersionFromD1(env.STATS_DB),
+      ]);
+      const summary = {
+        ...(officialLatestVersion ? { officialLatestVersion } : {}),
+        ...aggregateStatsRows(results, new Date()),
+      };
       if (pathname === '/v1/stats') {
         return jsonResponse(summary, 200);
       }

@@ -29,12 +29,17 @@ mod tests {
     use super::*;
     use chrono::NaiveDate;
     use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
     fn temp_test_dir(tag: &str) -> std::path::PathBuf {
+        let seq = NEXT_TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "tools3000_todo_test_{tag}_{}_{}",
+            "tools3000_todo_test_{tag}_{}_{}_{}",
             std::process::id(),
-            model::now_unix_ms()
+            model::now_unix_ms(),
+            seq
         ));
         let _ = fs::remove_dir_all(&dir);
         dir
@@ -463,6 +468,38 @@ mod tests {
         assert_eq!(second.skipped_duplicates, 2);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_same_millisecond_sqlite_imports_never_collide_on_snapshot_dir() {
+        // 防回退回归：多线程同毫秒并发调用 import_from_microsoft_todo_sqlite 必须各自独立快照目录，绝不互相覆盖
+        let base = temp_test_dir("sqlite_concurrent");
+        fs::create_dir_all(&base).expect("mkdir");
+        let shared_db = base.join("todosqlite.db");
+        import_export::create_mock_microsoft_todo_sqlite(&shared_db).expect("create mock db");
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let mut handles = Vec::new();
+        for idx in 0..4 {
+            let b = barrier.clone();
+            let db = shared_db.clone();
+            let store_dir = base.join(format!("store_{idx}"));
+            handles.push(std::thread::spawn(move || {
+                let mut store = TodoStore::open(&store_dir).expect("open store");
+                b.wait();
+                let first = import_from_microsoft_todo_sqlite(&mut store, &db).expect("first import");
+                assert_eq!(first.tasks_imported, 2);
+                assert_eq!(first.skipped_duplicates, 0);
+                let second = import_from_microsoft_todo_sqlite(&mut store, &db).expect("reimport");
+                assert_eq!(second.tasks_imported, 0);
+                assert_eq!(second.skipped_duplicates, 2);
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker thread panicked");
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

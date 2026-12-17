@@ -7,9 +7,13 @@ workers_dev = false
 [observability]
 enabled = false
 
-# Cloudflare 原生自定义域绑定：部署时自动托管 api.tools3000.org DNS 与 HTTPS 证书
+# Cloudflare 原生自定义域绑定：部署时自动托管 api.tools3000.org 与 dl.tools3000.org DNS 及 HTTPS 证书
 [[routes]]
 pattern = "api.tools3000.org"
+custom_domain = true
+
+[[routes]]
+pattern = "dl.tools3000.org"
 custom_domain = true
 
 # D1 聚合计数与 Release 热缓存数据库（执行 wrangler d1 create tools3000-stats 后填入 database_id）
@@ -19,7 +23,6 @@ database_name = "tools3000-stats"
 database_id = "5f326b5c-709e-4e21-aca4-69a15786e623"
 migrations_dir = "migrations"
 
-# Cloudflare R2 国内高速下载镜像公开域名（零出口流量费；仅白名单允许 https://dl.tools3000.org）
-# 创建 R2 Bucket `tools3000-releases` 并绑定自定义域名 `dl.tools3000.org` 后取消下方注释重新部署：
-# [vars]
-# R2_PUBLIC_ORIGIN = "https://dl.tools3000.org"
+# 官方国内高速下载加速域名（Workers 边缘流式回源 GitHub + Edge Cache；将来可零感知切换 R2/COS）
+[vars]
+R2_PUBLIC_ORIGIN = "https://dl.tools3000.org"
