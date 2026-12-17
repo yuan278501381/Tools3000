@@ -4056,7 +4056,8 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(54));
     EXPECT_TRUE(isValidBuiltinCommandIndex(55));
     EXPECT_TRUE(isValidBuiltinCommandIndex(56));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(57));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(57));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(58));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
