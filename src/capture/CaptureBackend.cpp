@@ -1400,9 +1400,14 @@ bool captureHdrDisplaysIntoVirtualBgra(
             ComPtr<IDXGIOutput5> output5;
             if (FAILED(output.As(&output5)) || !output5) continue;
 
-            const DXGI_FORMAT kHdrFormats[1] = { DXGI_FORMAT_R16G16B16A16_FLOAT };
+            // DXGI recommends advertising BGRA8 alongside other scan-out formats.
+            // Only an actual FP16 texture may replace the existing GDI pixels below.
+            constexpr DXGI_FORMAT kHdrFormats[] = {
+                DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM
+            };
             ComPtr<IDXGIOutputDuplication> dupl;
-            const HRESULT hrDupl = output5->DuplicateOutput1(device.Get(), 0u, 1u, kHdrFormats, &dupl);
+            const HRESULT hrDupl = output5->DuplicateOutput1(
+                device.Get(), 0u, ARRAYSIZE(kHdrFormats), kHdrFormats, &dupl);
             if (FAILED(hrDupl) || !dupl) {
                 LOG_WARN("captureHdrDisplaysIntoVirtualBgra: DuplicateOutput1(FP16) failed: hr={}", hresultText(hrDupl));
                 continue;
