@@ -535,6 +535,45 @@ void registerBackupHandlers(MessageBridge& bridge) {
         return out;
     });
 
+    bridge.registerAsyncHostHandler("backup.checkSyncStatus", [](const json& params) -> json {
+        using tools3000::core::backup::ConfigBackupService;
+        const json* draft = params.is_object() && !params.empty() ? &params : nullptr;
+        const auto res = ConfigBackupService::instance().checkSyncStatus(draft);
+        json out = ConfigBackupService::resultToJson(res);
+        out["settings"] = ConfigBackupService::settingsToJson(ConfigBackupService::instance().getSettings());
+        return out;
+    });
+
+    bridge.registerAsyncHostHandler("backup.syncNow", [](const json& params) -> json {
+        using tools3000::core::backup::ConfigBackupService;
+        std::string direction = "auto";
+        std::string passphrase;
+        const json* draft = nullptr;
+        if (params.is_object()) {
+            direction = params.value("direction", "auto");
+            passphrase = params.value("passphrase", "");
+            if (params.contains("draft") && params["draft"].is_object() && !params["draft"].empty()) {
+                draft = &params["draft"];
+            }
+        }
+        const auto res = ConfigBackupService::instance().syncNow(direction, passphrase, draft);
+        if (res.success && res.syncDirection == "pull") {
+            const bool restoredSettings =
+                (res.hasSummary && res.summary.hasSettings) ||
+                res.restoredTextExpanderRules > 0 ||
+                res.restoredTranslateHistory > 0 ||
+                res.restoredTranslateVocab > 0;
+            if (restoredSettings) {
+                syncRuntimeSettingsFromConfig("backup_sync_pull");
+            } else if (res.restoredGestureScripts > 0) {
+                MessageBridge::instance().pushEvent("config:changed", {{"source", "backup_sync_pull"}});
+            }
+        }
+        json out = ConfigBackupService::resultToJson(res);
+        out["settings"] = ConfigBackupService::settingsToJson(ConfigBackupService::instance().getSettings());
+        return out;
+    });
+
     bridge.registerAsyncHostHandler("backup.listSnapshots", [](const json& params) -> json {
         using tools3000::core::backup::ConfigBackupService;
         const json* draft = params.is_object() && !params.empty() ? &params : nullptr;

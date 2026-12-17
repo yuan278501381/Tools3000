@@ -57,6 +57,7 @@ pub(in self) use crate::window_shell::current_working_set_mb;
 
 mod about;
 mod backup;
+mod backup_sync;
 mod general;
 mod hotkeys;
 mod performance;

@@ -87,13 +87,14 @@ public:
         const nlohmann::json& fullConfigJson,
         const std::filesystem::path& dataDir);
 
-    /// 构建 .t3kpack v2 可配置全量快照 JSON（支持设置 / Lua 手势脚本 / To Do / 剪贴板分类型导出）
+    /// 构建 .t3kpack v2 可配置全量快照 JSON（支持设置 / Lua 手势脚本 / To Do / 剪贴板 / 加密大模型密钥）
     static nlohmann::json buildSnapshotEnvelope(
         const nlohmann::json& fullConfigJson,
         const std::filesystem::path& dataDir,
         const BackupScope& scope,
         const ClipboardBackupProvider* clipboardProvider = nullptr,
-        std::string* outClipboardWarning = nullptr);
+        std::string* outClipboardWarning = nullptr,
+        bool allowPortableApiSecrets = false);
 
     /// 预览备份包字节内容摘要（支持 v2 / v1 / 裸 config.json；未提供口令的加密包返回 requiresPassphrase=true）
     static bool inspectPackageBytes(
@@ -158,6 +159,11 @@ public:
 
     BackupOperationResult testConnection(const nlohmann::json* draftOverride = nullptr) const;
     BackupOperationResult backupNow();
+    BackupOperationResult checkSyncStatus(const nlohmann::json* draftOverride = nullptr) const;
+    BackupOperationResult syncNow(
+        const std::string& direction = "auto",
+        const std::string& passphraseOverride = {},
+        const nlohmann::json* draftOverride = nullptr);
     BackupOperationResult listSnapshots(const nlohmann::json* draftOverride = nullptr) const;
     BackupOperationResult inspectRemoteSnapshot(
         const std::string& snapshotId,
@@ -176,6 +182,10 @@ public:
         const ClipboardBackupProvider* clipboardProvider = nullptr);
 
     static BackupOperationResult listWithConfig(const ResolvedBackupConfig& resolved);
+
+    static BackupOperationResult checkSyncStatusWithConfig(
+        const ResolvedBackupConfig& resolved,
+        const nlohmann::json& fullConfigJson);
 
     static BackupOperationResult restoreWithConfig(
         const ResolvedBackupConfig& resolved,
