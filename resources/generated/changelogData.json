@@ -1,13 +1,131 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 90,
+  "totalKnownReleases": 91,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.1",
+      "tag": "v1.7.1",
+      "kind": "patch",
+      "publishedAt": "2026-12-17T22:15:33+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.1**（以已正式发布的 **v1.7.0** 为对比基线）。本次版本聚焦高频日常体验打磨与社区实测反馈闭环，带来**剪贴板悬停滚轮/单双栏自适应伸缩/窗外悬停预览、多设备一键手动同步与加密大模型密钥跨机迁移、HDR 截图与全屏 HUD 清晰度修复、双贴图拖动层级与独立置顶开关、浏览器单应用手势持久化、WindowKit 焦点边框四边完整贴合**，以及**全仓 16 国语言深度收口**：",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "历史剪贴板全面进化：无焦点悬停滚轮、单双栏自适应伸缩、窗外放大预览与看图器开关尊重",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 277,
+              "label": "感谢 @JuiceClaire #277、@runoober #159 / #160"
+            },
+            "items": [
+              "**无焦点悬停滚轮与现代三态滚动条**：剪贴板窗口在未获焦状态下，鼠标移至列表区域直接滚动滚轮即可顺滑翻阅历史记录；同步升级细腻的三态自绘滚动条（静止微显、悬停加宽、点击直跳）。",
+              "**单栏/双栏独立自适应宽度伸缩**：切换右侧详情栏显隐时，剪贴板窗口自动在独立记忆的**单栏宽度**（默认 420 DIP）与**双栏宽度**（默认 760 DIP）间平滑伸缩，并自动贴合显示器工作区不越界。",
+              "**窗外无焦点悬停放大预览浮窗**：鼠标悬停在大图、超长竖图（首屏高清裁切 + 柔和渐隐提示）、长文本或多文件卡片上时，自动在剪贴板窗外展开纯原生 D2D/WIC 高清无焦点预览浮窗（支持设置「仅单栏模式 / 始终开启 / 关闭」），隐藏即刻释放缓冲零常驻内存。",
+              "**严格尊重内置 Picasa 看图器开关**：当用户关闭内置 Picasa 看图器模块时，在剪贴板双击或打开图片严格交由系统默认看图应用打开，不再强制拉起内置看图器。"
+            ]
+          },
+          {
+            "title": "云同步跃升：一键手动同步、全细项透明覆盖、加密 API 密钥跨机迁移与前后向兼容",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 94,
+              "label": "感谢 @wanchayuxia-prog #94"
+            },
+            "items": [
+              "**多设备一键手动同步与智能方向判别**：在云端同步面板顶部新增醒目的**「立即手动同步」**、**「拉取云端最新」**与**「检查状态」**按钮；智能比对本机配置指纹与云端快照，新装电脑首次同步优先拉取保护云端历史配置不误覆盖，双端并发改动时弹出清晰双键横幅由你决定覆盖方向。",
+              "**同步细项透明化与大模型 API 密钥安全跨机重封装**：直观呈现跨设备同步覆盖的全部细项（外观与偏好、鼠标手势与多应用规则、默认窗口尺寸与贴图缩放、划词与快捷搜索引擎、动作流与超级面板、文本扩展短语库、翻译历史与生词本、WindowKit 分屏与规则）；新增可选**「同步翻译/OCR 大模型 API 密钥」**开关——强制绑定 AES-256-GCM 端到端加密（明文导出绝不携带密钥），还原至目标电脑时自动以本机 Windows DPAPI 重新封装落盘，且绝不破坏目标机本地已有密钥。",
+              "**受控深度合并与版本前后向兼容**：还原配置升级为受控深度合并（旧快照恢复到新版绝不抹除新版新增功能键，默认保留目标机本地专属绝对保存目录防跨盘符覆盖，同时正常同步默认窗口尺寸与全部规则列表），并通过 `minReaderVersion` Additive-Only 协议保障未来跨版本平滑兼容读取。"
+            ]
+          },
+          {
+            "title": "截图、HDR 色彩同步、全屏 HUD 清晰度与贴图层级 / 独立置顶开关",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 276,
+              "label": "感谢 @x0342 PR #276、@fiveiiii #240、@hbzyb #204"
+            },
+            "items": [
+              "**HDR 截图同步与全屏 HUD 清晰度修复**：合入社区 PR `#276` 同步 HDR 截图底图并补齐飞书 SDR 配色回归测试，补全抓屏链路 `GdiFlush`/HDR 同步与 `PinGroupBar` 析构防死锁，修复全屏截图与录屏快捷键 HUD 误淡隐发灰看不清的问题。",
+              "**双贴图拖动层级/光边修复与独立「始终置顶」开关**：根治先后截取两张贴图时，拖动旧贴图滑过新贴图表面被压盖以及重叠处激活光边断裂的问题；每张贴图新增独立的**「始终置顶」**开关（右键菜单与 `P` / `Ctrl+P` 快捷键），支持随时取消置顶退回普通窗口层与其他软件自由叠放。"
+            ]
+          },
+          {
+            "title": "浏览器单应用手势修复、WindowKit 焦点边框完整渲染、16 国语言全仓收口与加速镜像",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 189,
+              "label": "感谢 @micowisp #189"
+            },
+            "items": [
+              "**浏览器单应用手势持久化与智能滚顶/滚底**：修复为 Edge / Chrome 等浏览器添加单应用手势规则后编辑不生效或重启失效的问题（原子单事务持久化与缓存失效），新建浏览器专属配置集自动预置 `U`/`D` 回到顶部/滚动到底部，并新增地址栏获焦时的网页滚轮脉冲兜底。",
+              "**WindowKit 活动窗口焦点边框（Focus Border）与置顶边框修复**：彻底解决微信等窗口与后方文件资源管理器重叠时单侧焦点边框被下层窗口遮挡显示不全、底边落入深色阴影发灰以及贴靠屏边/任务栏裁切的问题，引入显示器工作区逐边贴齐布局求解、原子 `SWP_SHOWWINDOW | SWP_NOOWNERZORDER` 定位与 Z-Order 掉层即时自愈。",
+              "**全仓 16 语种预设动态翻译与 9 重防漏门禁**：全面收口切换 English 及其他海外语种后的中文残留问题——内置鼠标手势规则表与屏幕实时手势 HUD、超级面板预设、剪贴板悬停预览浮窗、To Do 默认分组与翻译工作台均实时呈现 16 国母语（无缝兼容老用户已有 `config.json` 且保留自定义名称），并将后端数据预设与视图裸中文检测升级为 9 重自动化 CI 门禁永久护航。",
+              "**官方 `dl.tools3000.org` 流式加速下载镜像**：上线零成本官方流式加速镜像，显著提升国内更新下载速度，同步维持官方 `SHA256SUMS.txt` 与数字签名零信任强校验。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.1** (compared against **v1.7.0**). This quality & productivity release delivers one-click multi-device manual cloud sync with end-to-end encrypted LLM API key portability, major usability upgrades to Clipboard History (unfocused hover wheel scrolling, independent single/split-pane auto-resizing, and out-of-window hover zoom preview), multi-pin stacking & independent Always-on-Top toggles, HDR capture & full-screen HUD clarity fixes, WindowKit Focus Border Z-order & edge-clamping repairs, reliable per-app browser mouse gestures, and comprehensive 16-language localization across all built-in data presets:",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "**Clipboard History: Unfocused Hover Scroll, Adaptive Single/Split Width, Hover Quick Preview & Viewer Respect** *(Thanks to @JuiceClaire in #277 and @runoober in #159 & #160)*",
+            "category": "improvement",
+            "items": [
+              "**Unfocused Hover Wheel Scrolling & Modern 3-State Scrollbar**: Mouse wheel scrolling now works immediately when hovering over the Clipboard History list even while the popup is unfocused, paired with a crisp 3-state custom-drawn scrollbar (subtle resting rail, expanded hover/drag thumb, instant click-to-jump).",
+              "**Independent Single-Pane & Split-Pane Auto-Resizing**: Toggling the right detail pane now smoothly expands or collapses the window between independently remembered Single-Pane (`420 DIP` default) and Split-Pane (`760 DIP` default) widths while clamping cleanly inside monitor work areas.",
+              "**Out-of-Window Hover Quick Preview Popup**: Hovering over large images, tall scrolling captures (top-crop preview with soft fade), long text snippets, or multi-file entries opens a crisp, zero-focus Direct2D/WIC preview card outside the clipboard window (`Single-Pane Only` / `Always` / `Off`), releasing decoded buffers immediately on hide.",
+              "**Strict Respect for Built-In Picasa Viewer Toggle**: When the built-in Picasa Image Viewer is disabled, double-clicking or opening clipboard images routes directly to your system default image viewer instead of forcing the built-in viewer."
+            ]
+          },
+          {
+            "title": "**One-Click Multi-Device Manual Sync, Encrypted LLM API Key Portability & Forward/Backward Compatibility** *(Thanks to @wanchayuxia-prog in #94)*",
+            "category": "improvement",
+            "items": [
+              "**One-Click Manual Sync & Smart Direction Detection**: Added **Sync Now**, **Pull Latest**, and **Check Status** controls inside the Cloud Sync panel. Freshly installed PCs default to pulling existing cloud snapshots instead of accidentally overwriting them, and concurrent modifications on two machines surface a clear side-by-side resolution banner.",
+              "**Transparent Granular Coverage & Encrypted LLM API Key Sync**: Clearly surfaces all synchronized configuration domains (Appearance & preferences, Mouse gestures & per-app rules, Default window sizes & pin scale, Selection & quick web search engines, Workflows & Super Panel, Text Expander snippets, Translation history/vocabulary, and WindowKit layouts). Added an opt-in switch to securely sync Translation/VLM OCR LLM API keys — strictly gated behind AES-256-GCM end-to-end encryption and automatically re-wrapped with the target PC's Windows DPAPI on restore without ever exposing plaintext or damaging local keys.",
+              "**Controlled Deep-Merge & Schema Compatibility**: Restores now perform controlled deep-merging (preserving newly introduced settings on newer versions while updating rule lists cleanly and optionally keeping machine-local save paths) and enforce Additive-Only `minReaderVersion` compatibility for seamless upgrades across future versions."
+            ]
+          },
+          {
+            "title": "**Screen Capture, HDR Parity, Full-Screen HUD Clarity & Pin Window Stacking / Always-on-Top** *(Thanks to @x0342 in PR #276, @fiveiiii in #240, and @hbzyb in #204)*",
+            "category": "improvement",
+            "items": [
+              "**HDR Capture Base Sync & Full-Screen HUD Clarity**: Merged community PR `#276` synchronizing HDR capture base bitmaps with Feishu SDR color regression coverage, completed `GdiFlush`/HDR synchronization across capture paths, hardened `PinGroupBar` teardown against deadlocks, and fixed the full-screen capture/recording shortcut HUD erroneously fading dim.",
+              "**Multi-Pin Drag Stacking & Independent Always-on-Top Toggle**: Fixed dragging an earlier pin across a newer pin causing the dragged pin to slip underneath and breaking the active glow border along the overlap; added a per-pin **Always on Top** toggle (right-click menu and `P` / `Ctrl+P`) so individual pins can drop into the normal window Z-order on demand."
+            ]
+          },
+          {
+            "title": "**Browser Per-App Mouse Gestures, WindowKit Focus Border Reliability & 16-Language Preset Localization** *(Thanks to @micowisp in #189)*",
+            "category": "improvement",
+            "items": [
+              "**Browser Mouse Gesture Persistence & Smart Scroll**: Fixed per-app browser gesture profiles (e.g. Microsoft Edge / Chrome) losing edits or failing after restart via atomic single-transaction rule persistence and cache invalidation; newly created browser profiles now default `U`/`D` to Scroll to Top / Bottom with address-bar-focused wheel-pulse fallback.",
+              "**WindowKit Focus Border & Always-on-Top Border Rendering**: Fixed the active window Focus Border being occluded along one edge by lower neighboring windows (such as WeChat overlapping File Explorer), fading into dark bottom window shadows, or clipping at monitor/taskbar edges through per-edge work-area layout clamping, atomic `SWP_SHOWWINDOW | SWP_NOOWNERZORDER` positioning, and automatic Z-order self-healing.",
+              "**Comprehensive 16-Language Preset Localization & Automated Gate**: Built-in mouse gesture names/descriptions, screen gesture HUD labels, Super Panel presets, Clipboard Hover Preview captions, To Do default groups, and Translator badges now localize dynamically across all 16 languages — seamlessly upgrading existing `config.json` presets while preserving custom user names — backed by an upgraded 9-layer automated i18n CI gate.",
+              "**Official `dl.tools3000.org` Streaming Download Mirror**: Launched an official zero-cost streaming mirror for faster update downloads with full SHA-256 and Authenticode signature verification."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.0",
       "tag": "v1.7.0",
       "kind": "minor",
-      "publishedAt": "2026-12-17T18:34:25+08:00",
+      "publishedAt": "2026-12-17T18:49:08+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.0**（以已正式发布的 **v1.6.45** 为对比基线）。这是 Tools3000 的里程碑大版本：全套桌面界面彻底告别 WebView2 全面迈入**纯原生 C++20 + Rust GPUI 架构**，新增原生**待办清单（To Do）与全能力 `t3k todo` CLI**、**独立多引擎翻译窗口**与**屏幕实时画图与标注**，全面跃升**全局搜索（含指定文件夹搜索、移动盘安全弹出与按盘索引）、截图/世界级滚动长截屏/标注/贴图/动图播放、OCR 工作台与自定义多模态识图、窗口管理（磁吸分屏、Alt 边缘吸附与工作区）、超级面板与动作流、鼠标手势（摇杆与轨迹末端修饰键）与触发角、剪贴板（含文本贴图与无缝右键切换）、QuickLook、对话框助手（支持 Directory Opus 13）、托盘菜单、双通道隐私脱敏反馈与 16 国语言（含阿拉伯语 RTL 镜像）**体验，并集中闭环解决了 35 项社区高优反馈与 PR 贡献：",
         "counts": {
@@ -4966,106 +5084,6 @@
             "category": "improvement",
             "items": [
               "Automatically falls back through zero-rate-limit official release metadata with strict SHA-256 verification when shared proxies hit GitHub API `403`/`429` limits, deduplicates update notifications, and clearly distinguishes rate-limit errors from network outages across all 8 languages."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.5.6",
-      "tag": "v1.5.6",
-      "kind": "patch",
-      "publishedAt": "2026-11-28T03:25:58+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.5.6**。本版本以已正式发布的 **v1.5.5** 为对比基线，带来窗口管理原生 Fluent 界面与等比磁吸画布升级、独立「快捷键一览」菜单、「文本识别与翻译」全新重构、PPT 全屏演示免打扰豁免、更克制的出厂默认配置，以及 Scoop 软链与 `Ctrl+Shift+Esc` 任务管理器快捷键两项高优先级问题根治：",
-        "counts": {
-          "feature": 0,
-          "improvement": 4,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "窗口管理原生 Fluent 视觉升级与等比磁吸画布",
-            "category": "improvement",
-            "items": [
-              "**窗口速切器（`Alt+Tab`）、双层分屏布局管理器与工作区捕获/进度浮窗**全面升级为原生 Fluent 视觉体系，完美跟随系统浅色/深色主题与动态主题色实时热切换，锁屏与远程桌面场景稳定无黑屏；",
-              "**速切器操控全面提速**：常驻极简底部检索栏、行内 `1–9` 数字键帽直达切窗、按住 `Alt` 直接键入字母筛选，彻底杜绝偶尔漏切回系统原生 `Alt+Tab`；",
-              "**焦点边框与置顶边框零滞后零残影**：拖拽或缩放窗口瞬间隐身零拖影、松手严丝合缝贴合，窗口最小化或收入托盘时即时消失不留残影，且绝不遮挡右键菜单与输入法候选框；",
-              "**分屏自由画布编辑器重塑**：告别宽屏压扁变形，升级为按当前显示器真实长宽比 1:1 居中呈现的通透画布，支持真实像素 + 百分比双标注、8 方向拖边缩放、磁吸对齐参考线（按住 `Alt` 临时关闭）、一键整理防重叠、复制区域以及右上角一键直达真实桌面 1:1 全屏编辑；",
-              "**工作区吸顶预览与手势深度联动**：工作区编辑页支持微缩桌面舞台吸顶常驻联动高亮，并新增 **6 项参数化窗口管理手势命令**，画手势即可直接切换指定分屏布局或一键启动指定工作区。"
-            ]
-          },
-          {
-            "title": "独立「快捷键一览」与「文本识别与翻译」全面重构",
-            "category": "improvement",
-            "items": [
-              "**独立「快捷键一览」一级菜单**：将原深埋在通用设置里的快捷键面板升级为侧边栏「系统总控」固定第 3 菜单，内置关键词即时搜索，快速查改全站所有模块快捷键；同步优化云端备份卡片紧凑布局与全站弹窗层叠顺序，彻底解决标题栏遮挡更新日志/反馈弹窗的问题；",
-              "**「文本识别与翻译」3 页签重构**：划词翻译升级为 **「免费 AI 翻译 / 免费双源极速 / 自有 API 与本地模型」** 3 选 1 场景卡片，默认零配置开箱即用、彻底隐藏开发者字段，极客仍可按需展开 OpenAI / DeepSeek / Gemini / DeepL / 本地 Ollama 完整配置，并在底部提供一屏可见即时测试条；",
-              "**离线 OCR 引导基于实测精准分级**：`PP-OCRv6` 推荐包（约 30 MB）即可覆盖日常截图、文档表格、多语种与实拍照片，另提供按需下载的高精度精修包满足疑难细节识别需求。"
-            ]
-          },
-          {
-            "title": "全屏免打扰支持 PPT 演示豁免、更克制的出厂默认配置",
-            "category": "improvement",
-            "items": [
-              "**全屏免打扰统一命名与 PPT 放映豁免**：全站同类开关统一精简命名为「全屏免打扰」（8 语种同步）；PowerPoint、WPS 演示与 LibreOffice Impress 全屏放映时，**自动保留按键回显、鼠标聚光灯、截图、录屏与全局快捷键**，仅默认避让鼠标手势以保护原生右键翻页/激光笔菜单；",
-              "**新安装更轻量无打扰**：全新安装默认不开启远控增强、文件占用解锁、Caps 引导改键、窗口管理与空格预览 5 项进阶模块（零后台占用，可在「设置 -> 功能模块」随时按需开启；覆盖升级完整保留老用户原有开关），并为 Caps 引导改键补充对输入法切换习惯的清晰提示；",
-              "**安装完成页精修**：删减安装器冗余引导语，提供更简洁实用的 8 语种快速上手提示。"
-            ]
-          },
-          {
-            "title": "关键社区反馈修复",
-            "category": "improvement",
-            "items": [
-              "**修复 `Ctrl+Shift+Esc` 打开 Windows 任务管理器失效的问题** (#38, @zmj159809)：彻底修复带修饰键的 `Esc` 组合键被错误触发修饰键重置，导致无法唤起系统任务管理器、在微信误关窗或在 Chrome 误弹浏览器任务管理器的问题；",
-              "**彻底修复 Scoop 安装后无法保存配置与识别不到内置组件的问题** (#37, @zmj159809)：在不降低任何路径安全防护的前提下，原生兼容 Scoop 的 `current` 与 `.tools3000` 双层目录联接，覆盖配置写入、插件加载、窗口管理、Picasa 看图器与搜索服务全部路径，同时保持开机自启跨版本平滑升级，无需手动配置环境变量。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.5.6** (compared against **v1.5.5**). This release refines the **Window Manager** experience with a native Fluent UI and magnetic proportional zone canvas, introduces a standalone **Shortcuts Overview** page and a redesigned **OCR & Translation** workspace, adds **PowerPoint / slideshow exemption** to Fullscreen Do Not Disturb, keeps fresh installs lighter by default, and resolves two high-impact community-reported issues:",
-        "counts": {
-          "feature": 0,
-          "improvement": 3,
-          "fix": 1,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "Native Fluent Window Manager Polish & Magnetic Proportional Zone Canvas",
-            "category": "improvement",
-            "items": [
-              "Upgraded **Quick Switch (`Alt+Tab`)**, the **Dual-Layer SnapZones Layout Hub**, and **Workspace capture/launch overlays** to a crisp native Fluent UI with instant light/dark and accent-color hot sync, zero blank frames across lock screens / RDP, and an ultra-responsive dedicated input pipeline with `1–9` direct switching and instant bottom search.",
-              "Always-on-top and focus borders now hide cleanly during drag/resize and snap flush on release with zero lag, zero ghost borders when apps minimize to tray, and proper Z-order below context menus and IME candidates.",
-              "Rebuilt the embedded **SnapZones Canvas Editor** around your display's true aspect ratio with pixel + percentage labels, translucent glass layering, 8-handle resizing, Figma-style magnetic snap guides (hold `Alt` to bypass), one-click tidy layout, duplicate zone, and one-click jump to the 1:1 fullscreen desktop editor.",
-              "Added a sticky interactive preview dock in the Workspace editor and **6 parameterized Window Manager mouse gesture commands** that can directly switch to a named SnapZones layout or launch a specific Workspace."
-            ]
-          },
-          {
-            "title": "Standalone Shortcuts Overview & Redesigned OCR / Translation Workspace",
-            "category": "improvement",
-            "items": [
-              "Promoted **Shortcuts Overview** to a dedicated top-level menu under System Control with instant keyword filtering across all modules; refined Cloud Backup card layout and unified modal Z-index layering so the titlebar never overlaps dialogs.",
-              "Reorganized **OCR & Translation** into 3 clear tabs with a progressive 3-choice translation selector (**Free AI Translation**, **Free Fast Dual-Source**, or **Custom API / Local Ollama**), hiding developer fields for everyday users while keeping full custom provider flexibility and a built-in one-click test bar.",
-              "Updated offline OCR package guidance across all 8 languages based on real-world benchmarks (`PP-OCRv6` ~30 MB recommended pack for everyday screenshots, documents, and photos, plus an optional high-precision refinement pack)."
-            ]
-          },
-          {
-            "title": "PPT Slideshow Exemption, Lighter Fresh Installs & Unified Naming",
-            "category": "improvement",
-            "items": [
-              "Unified all related toggles under **Fullscreen Do Not Disturb** across 8 languages, and exempted **PowerPoint / WPS Presentation / LibreOffice Impress** slideshows so Keycast, Mouse Spotlight, Screenshot, Screen Recording, and global hotkeys remain fully available during presentations (while still stepping aside for native right-click slide menus).",
-              "Fresh installs now keep **Remote Boost**, **File Locksmith**, **Caps Layer**, **Window Manager**, and **Spacebar QuickLook** disabled by default for zero background overhead until opted in (upgrades preserve all existing user toggles), added clear input-habit guidance on Caps Layer, and streamlined the 8-language installer finish tips."
-            ]
-          },
-          {
-            "title": "Critical Community Bug Fixes",
-            "category": "fix",
-            "items": [
-              "Fixed an issue where pressing `Ctrl+Shift+Esc` failed to open Windows Task Manager (and could trigger bare `Esc` in WeChat or Chrome's browser task manager instead) (#38, @zmj159809).",
-              "Fixed Scoop installations failing to save configuration or failing to detect bundled binaries behind Scoop's `current` and `.tools3000` directory junctions — now works cleanly out of the box with no environment variable workarounds (#37, @zmj159809)."
             ]
           }
         ]

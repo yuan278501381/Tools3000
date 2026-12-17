@@ -1893,7 +1893,29 @@ TEST(SpscRingBufferTest, BasicPushPopAndSlidingWindowOverflow) {
 // -----------------------------------------------------------------------------
 
 TEST(ScopeRuleRegexOptimizationTest, PrecompiledRegexMatch) {
-    // 1. 作用域规则预编译正则构建与精确/通配匹配
+    // 1. 作用域规则预编译正则构建与精确/通配匹配（单字段规则 + 双字段严格 AND 组合规则 #189）
+    tools3000::gesture::ScopeRule procRule;
+    procRule.name = "BrowserProcScope";
+    procRule.processName = "*chrome*.exe";
+    procRule.matchMode = tools3000::gesture::MatchMode::Wildcard;
+    procRule.effect = tools3000::gesture::RuleEffect::UseProfile;
+    procRule.profileName = "browser";
+
+    EXPECT_TRUE(procRule.matches(nullptr, L"chrome.exe", L""));
+    EXPECT_TRUE(procRule.matches(nullptr, L"google_chrome_beta.exe", L""));
+    EXPECT_FALSE(procRule.matches(nullptr, L"notepad.exe", L""));
+
+    tools3000::gesture::ScopeRule classRule;
+    classRule.name = "BrowserClassScope";
+    classRule.windowClass = "Chrome_WidgetWin_*";
+    classRule.matchMode = tools3000::gesture::MatchMode::Wildcard;
+    classRule.effect = tools3000::gesture::RuleEffect::UseProfile;
+    classRule.profileName = "browser";
+
+    EXPECT_TRUE(classRule.matches(nullptr, L"", L"Chrome_WidgetWin_1"));
+    EXPECT_TRUE(classRule.matches(nullptr, L"", L"Chrome_WidgetWin_0"));
+    EXPECT_FALSE(classRule.matches(nullptr, L"", L"Notepad"));
+
     tools3000::gesture::ScopeRule rule;
     rule.name = "BrowserScope";
     rule.processName = "*chrome*.exe";
@@ -1902,25 +1924,29 @@ TEST(ScopeRuleRegexOptimizationTest, PrecompiledRegexMatch) {
     rule.effect = tools3000::gesture::RuleEffect::UseProfile;
     rule.profileName = "browser";
 
-    // 验证规则编译与通配匹配
-    EXPECT_TRUE(rule.matches(nullptr, L"chrome.exe", L""));
-    EXPECT_TRUE(rule.matches(nullptr, L"google_chrome_beta.exe", L""));
-    EXPECT_FALSE(rule.matches(nullptr, L"notepad.exe", L""));
-
-    EXPECT_TRUE(rule.matches(nullptr, L"", L"Chrome_WidgetWin_1"));
-    EXPECT_TRUE(rule.matches(nullptr, L"", L"Chrome_WidgetWin_0"));
-    EXPECT_FALSE(rule.matches(nullptr, L"", L"Notepad"));
+    // 双字段均配置时严格 AND：防止 Chrome_WidgetWin_* 跨进程误命中 Edge/Electron (#189)
+    EXPECT_TRUE(rule.matches(nullptr, L"chrome.exe", L"Chrome_WidgetWin_1"));
+    EXPECT_TRUE(rule.matches(nullptr, L"google_chrome_beta.exe", L"Chrome_WidgetWin_0"));
+    EXPECT_FALSE(rule.matches(nullptr, L"chrome.exe", L""));
+    EXPECT_FALSE(rule.matches(nullptr, L"", L"Chrome_WidgetWin_1"));
+    EXPECT_FALSE(rule.matches(nullptr, L"msedge.exe", L"Chrome_WidgetWin_1"));
+    EXPECT_FALSE(rule.matches(nullptr, L"notepad.exe", L"Notepad"));
 
     // 2. 正则特殊字符安全转义稳定性（防元字符破坏）
-    tools3000::gesture::ScopeRule regexRule;
-    regexRule.name = "RegexSpecialChars";
-    regexRule.processName = "c++_test[1-9].exe";
-    regexRule.windowClass = "Window(Main)$";
-    regexRule.matchMode = tools3000::gesture::MatchMode::Wildcard;
-    // 通配模式下 '+' '[' ']' '(' ')' '$' 均被安全转义为字面量匹配
-    EXPECT_TRUE(regexRule.matches(nullptr, L"c++_test[1-9].exe", L""));
-    EXPECT_FALSE(regexRule.matches(nullptr, L"c++_test5.exe", L"")); // 字面量方括号，非正则字符集
-    EXPECT_TRUE(regexRule.matches(nullptr, L"", L"Window(Main)$"));
+    tools3000::gesture::ScopeRule regexProcRule;
+    regexProcRule.name = "RegexSpecialProc";
+    regexProcRule.processName = "c++_test[1-9].exe";
+    regexProcRule.matchMode = tools3000::gesture::MatchMode::Wildcard;
+    // 通配模式下 '+' '[' ']' 均被安全转义为字面量匹配
+    EXPECT_TRUE(regexProcRule.matches(nullptr, L"c++_test[1-9].exe", L""));
+    EXPECT_FALSE(regexProcRule.matches(nullptr, L"c++_test5.exe", L"")); // 字面量方括号，非正则字符集
+
+    tools3000::gesture::ScopeRule regexClassRule;
+    regexClassRule.name = "RegexSpecialClass";
+    regexClassRule.windowClass = "Window(Main)$";
+    regexClassRule.matchMode = tools3000::gesture::MatchMode::Wildcard;
+    EXPECT_TRUE(regexClassRule.matches(nullptr, L"", L"Window(Main)$"));
+    EXPECT_FALSE(regexClassRule.matches(nullptr, L"", L"WindowMain"));
 
     // 3. 空白规则不匹配
     tools3000::gesture::ScopeRule emptyRule;
@@ -8114,9 +8140,10 @@ TEST(GestureTier2Test, ProfilePackageExportImportAndSandboxTestRecognize) {
     EXPECT_EQ(rVs.actionType, static_cast<int>(ActionType::SendKeys));
     EXPECT_EQ(rVs.profileName, "vscode");
 
-    const auto rFallback = engine.testRecognizeCode("L", "vscode"); // 继承 default
+    const auto rFallback = engine.testRecognizeCode("L", "vscode"); // 继承 default，且内置预置名称随当前界面语种实时本地化
     EXPECT_TRUE(rFallback.matched);
-    EXPECT_EQ(rFallback.actionName, "Back");
+    const std::string expectedBackLabel = tools3000::core::isUiLanguageChinese() ? "后退" : "Back";
+    EXPECT_EQ(rFallback.actionName, expectedBackLabel);
     EXPECT_EQ(rFallback.profileName, "default");
 
     const auto rNone = engine.testRecognizeCode("R", "old_custom"); // ActionType::None 显式禁用
@@ -10336,8 +10363,33 @@ TEST(GestureEngineRegressionTest, AppProfileAndScopeRulePersistAcrossConfigReloa
     auto& engine = GestureEngine::instance();
     auto& config = tools3000::core::ConfigManager::instance();
 
-    const auto prevProfiles = engine.getAllProfiles();
-    const auto prevRules = engine.scopeRules().toJson();
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000GestureAppRuleReload_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+
+    const auto prevProfiles = engine.getProfiles();
+    const auto prevRules = engine.scopeRules().getRules();
+
+    struct ScopedCleanup {
+        GestureEngine& eng;
+        tools3000::core::ConfigManager& cfg;
+        std::vector<GestureProfile> savedProfiles;
+        std::vector<ScopeRule> savedRules;
+        std::filesystem::path dir;
+        ~ScopedCleanup() {
+            const auto restorePkg = GestureEngine::buildProfileExportPackage(savedProfiles, savedRules);
+            (void)eng.importProfilePackageJson(restorePkg, "replace", false);
+            eng.syncTriggerMask();
+            cfg.shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{engine, config, prevProfiles, prevRules, tempRoot};
+
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
 
     // 构造 Edge 专属配置（U -> 回到顶部 48, D -> 滚动到底部 49）+ 作用域规则并单次落盘
     GestureProfile edgeProf("app_msedge_test.exe");
@@ -10371,11 +10423,13 @@ TEST(GestureEngineRegressionTest, AppProfileAndScopeRulePersistAcrossConfigReloa
     ASSERT_TRUE(engine.saveToConfig());
     ASSERT_TRUE(config.flush());
 
-    // 模拟重启：清空内存态后仅从磁盘配置重新加载，验证规则与专属 Profile 100% 存活 (#189)
+    // 模拟重启：清空内存态并重新从磁盘加载配置文件，验证规则与专属 Profile 100% 存活 (#189)
     engine.removeProfile("app_msedge_test.exe");
     engine.scopeRules().removeRule("scope_edge_reload_test");
     ASSERT_FALSE(engine.getProfile("app_msedge_test.exe").has_value());
 
+    config.shutdown();
+    ASSERT_TRUE(config.initialize(tempRoot));
     engine.loadFromConfig();
     const auto reloadedProf = engine.getProfile("app_msedge_test.exe");
     ASSERT_TRUE(reloadedProf.has_value());
@@ -10389,10 +10443,4 @@ TEST(GestureEngineRegressionTest, AppProfileAndScopeRulePersistAcrossConfigReloa
     const auto evalAfterReload = engine.scopeRules().evaluateWindow(nullptr, L"msedge.exe", L"Chrome_WidgetWin_1");
     ASSERT_TRUE(evalAfterReload.has_value());
     EXPECT_EQ(*evalAfterReload, "app_msedge_test.exe");
-
-    // 恢复原状态
-    const auto restorePkg = GestureEngine::buildProfileExportPackage(prevProfiles, prevRules);
-    (void)engine.importProfilePackageJson(restorePkg, "replace", false);
-    engine.saveToConfig();
-    engine.syncTriggerMask();
 }
