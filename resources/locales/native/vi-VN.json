@@ -1574,5 +1574,9 @@
   "Hold Right button, swipe up, then tap Left click to scroll to top": "Giữ chuột phải, vuốt lên rồi nhấp chuột trái để cuộn lên đầu trang",
   "Hold Right button, swipe down, then tap Left click to scroll to bottom": "Giữ chuột phải, vuốt xuống rồi nhấp chuột trái để cuộn xuống cuối trang",
   "Hold Right button, swipe right, then scroll up to switch to previous tab": "Giữ chuột phải, vuốt phải rồi cuộn lên để chuyển sang thẻ trước",
-  "Hold Right button, swipe right, then scroll down to switch to next tab": "Giữ chuột phải, vuốt phải rồi cuộn xuống để chuyển sang thẻ tiếp theo"
+  "Hold Right button, swipe right, then scroll down to switch to next tab": "Giữ chuột phải, vuốt phải rồi cuộn xuống để chuyển sang thẻ tiếp theo",
+  "Always on Top": "Luôn ở trên cùng",
+  "Unpinned": "Bỏ ghim nổi",
+  "Pin always on top enabled": "Đã bật luôn ở trên cùng cho ảnh ghim",
+  "Pin always on top disabled (normal window layer)": "Đã tắt luôn ở trên cùng (lớp cửa sổ thông thường)"
 }

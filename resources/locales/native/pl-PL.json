@@ -1574,5 +1574,9 @@
   "Hold Right button, swipe up, then tap Left click to scroll to top": "Przytrzymaj PPM, przesuń w górę i kliknij LPM, aby przewinąć na samą górę",
   "Hold Right button, swipe down, then tap Left click to scroll to bottom": "Przytrzymaj PPM, przesuń w dół i kliknij LPM, aby przewinąć na sam dół",
   "Hold Right button, swipe right, then scroll up to switch to previous tab": "Przytrzymaj PPM, przesuń w prawo i przewiń w górę, aby przejść do poprzedniej karty",
-  "Hold Right button, swipe right, then scroll down to switch to next tab": "Przytrzymaj PPM, przesuń w prawo i przewiń w dół, aby przejść do następnej karty"
+  "Hold Right button, swipe right, then scroll down to switch to next tab": "Przytrzymaj PPM, przesuń w prawo i przewiń w dół, aby przejść do następnej karty",
+  "Always on Top": "Zawsze na wierzchu",
+  "Unpinned": "Nieprzypięte",
+  "Pin always on top enabled": "Włączono tryb zawsze na wierzchu dla przypięcia",
+  "Pin always on top disabled (normal window layer)": "Wyłączono tryb zawsze na wierzchu (zwykła warstwa okna)"
 }

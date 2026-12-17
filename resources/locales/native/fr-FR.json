@@ -1574,5 +1574,9 @@
   "Hold Right button, swipe up, then tap Left click to scroll to top": "Maintenir clic droit, glisser vers le haut puis clic gauche pour remonter tout en haut",
   "Hold Right button, swipe down, then tap Left click to scroll to bottom": "Maintenir clic droit, glisser vers le bas puis clic gauche pour descendre tout en bas",
   "Hold Right button, swipe right, then scroll up to switch to previous tab": "Maintenir clic droit, glisser à droite puis molette haut pour aller à l’onglet précédent",
-  "Hold Right button, swipe right, then scroll down to switch to next tab": "Maintenir clic droit, glisser à droite puis molette bas pour aller à l’onglet suivant"
+  "Hold Right button, swipe right, then scroll down to switch to next tab": "Maintenir clic droit, glisser à droite puis molette bas pour aller à l’onglet suivant",
+  "Always on Top": "Toujours au premier plan",
+  "Unpinned": "Détaché",
+  "Pin always on top enabled": "Toujours au premier plan activé pour l'épingle",
+  "Pin always on top disabled (normal window layer)": "Toujours au premier plan désactivé (niveau de fenêtre normal)"
 }

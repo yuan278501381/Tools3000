@@ -439,7 +439,13 @@ public:
     void setShowShadow(bool show);
     bool showShadow() const;
 
-    /// 维护双层 Z-Order 池不变量：[悬浮工具栏] > [所有贴图本体] > [所有贴图外扩投影/光环]
+    /// 单张贴图独立置顶开关（#204）：默认置顶，关闭后降入普通桌面窗口层级（电子相框/常驻参考图），
+    /// 外置光边、阴影、悬浮工具栏与缩放舞台同步切至普通帯，互不干扰其他置顶贴图。
+    void setAlwaysOnTop(bool alwaysOnTop);
+    bool isAlwaysOnTop() const noexcept { return m_alwaysOnTop; }
+
+    /// 维护双带隔离 + 单图紧锚 Z-Order 池：[工具栏] > [贴图本体 i] > [贴图光边/阴影 i]，
+    /// 分别在置顶帯 (WS_EX_TOPMOST) 与普通帯 (HWND_NOTOPMOST) 内保序互不串带。
     static void syncPinZOrderPool(HWND raisedPinHwnd = nullptr) noexcept;
     static HWND findLowestVisiblePinHwnd() noexcept;
 
@@ -641,6 +647,7 @@ private:
     std::wstring m_gifPauseBadgeText;
     uint64_t m_gifPauseBadgeUntilTick = 0;
     bool m_clickThrough = false;
+    bool m_alwaysOnTop = true;
     bool m_showShadow = true;
     bool m_suppressZOrderRaise = false;
     bool m_focused = false;  // 选中态（键盘焦点）：显示高亮边框，可按 Esc 隐藏
