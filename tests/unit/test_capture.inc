@@ -26360,6 +26360,55 @@ TEST(PinWindowTextPinTest, ActionPinTextEventCreatesLiveTextAndColorPinsAndRejec
 TEST(PinWindowZOrderAndGlowTest, HoveredBottomPinRaisesOnClickAboveTopPinWithIntactOverlapGlow) {
     using namespace tools3000::capture;
 
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath = executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    const DWORD selfPid = GetCurrentProcessId();
+    auto findOwnWindowsByClass = [selfPid](const wchar_t* className, bool visibleOnly) -> std::vector<HWND> {
+        std::vector<HWND> out;
+        HWND cur = nullptr;
+        while ((cur = FindWindowExW(nullptr, cur, className, nullptr)) != nullptr) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(cur, &pid);
+            if (pid == selfPid && (!visibleOnly || IsWindowVisible(cur))) {
+                out.push_back(cur);
+            }
+        }
+        return out;
+    };
+    auto closeOwnPins = [&]() {
+        for (HWND h : findOwnWindowsByClass(L"Tools3000_PinWindow", false)) {
+            SendMessageW(h, WM_KEYDOWN, VK_ESCAPE, 0);
+            if (IsWindow(h)) DestroyWindow(h);
+        }
+    };
+    auto pumpMainThread = []() {
+        MSG msg{};
+        for (int i = 0; i < 64 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        tools3000::core::MainThreadDispatcher::instance().drain();
+    };
     auto isWindowAbove = [](HWND upper, HWND lower) -> bool {
         if (!upper || !lower || upper == lower) return false;
         int guard = 0;
@@ -26369,57 +26418,71 @@ TEST(PinWindowZOrderAndGlowTest, HoveredBottomPinRaisesOnClickAboveTopPinWithInt
         return false;
     };
 
-    PinWindow::closeAll();
-    struct Cleanup {
-        ~Cleanup() { PinWindow::closeAll(); }
-    } cleanup;
+    struct PluginCleanupGuard {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        std::function<void()> closePins;
+        ~PluginCleanupGuard() {
+            if (closePins) closePins();
+            if (plugin) plugin->shutdown();
+            if (mod) FreeLibrary(mod);
+        }
+    } cleanupGuard{hMod, capturePlugin, closeOwnPins};
 
-    cv::Mat img1(120, 180, CV_8UC3, cv::Scalar(48, 86, 168));
-    cv::Mat img2(120, 180, CV_8UC3, cv::Scalar(60, 140, 72));
+    closeOwnPins();
 
-    auto pin1 = PinWindow::create(img1, 120, 120, /*autoStartLiveOcr=*/false);
-    auto pin2 = PinWindow::create(img2, 180, 150, /*autoStartLiveOcr=*/false);
-    ASSERT_NE(pin1, nullptr);
-    ASSERT_NE(pin2, nullptr);
-    const HWND h1 = pin1->hwnd();
-    const HWND h2 = pin2->hwnd();
-    ASSERT_NE(h1, nullptr);
+    // 依次创建 Pin1（先截）与 Pin2（后截）
+    tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinTextEvent{"Pin One\nZ-Order Test"});
+    pumpMainThread();
+    auto pins1 = findOwnWindowsByClass(L"Tools3000_PinWindow", true);
+    ASSERT_EQ(pins1.size(), 1u);
+    const HWND h1 = pins1[0];
+    SetWindowPos(h1, nullptr, 120, 120, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    pumpMainThread();
+
+    tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinTextEvent{"Pin Two\nOverlap Glow Test"});
+    pumpMainThread();
+    auto pins2 = findOwnWindowsByClass(L"Tools3000_PinWindow", true);
+    ASSERT_EQ(pins2.size(), 2u);
+    const HWND h2 = (pins2[0] == h1) ? pins2[1] : pins2[0];
     ASSERT_NE(h2, nullptr);
+    SetWindowPos(h2, nullptr, 165, 148, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    pumpMainThread();
 
     // 1. 初始状态：后截的 Pin2 在 Pin1 上方
     EXPECT_TRUE(isWindowAbove(h2, h1));
 
-    // 2. 模拟鼠标悬停底层 Pin1（不抢层）：Pin1 获焦且工具栏挂在其上，但 Pin2 仍保持在 Pin1 上方
-    pin1->focusWindowPreserveZOrder();
-    RECT rc1{};
-    ASSERT_TRUE(GetWindowRect(h1, &rc1));
-    PinFloatingBarWindow::instance().showOrUpdate(PinFloatingBarRequest{
-        h1,
-        PinFloatingBarKind::HoverToolbar,
-        rc1,
-        1.0f,
-        1.0f,
-        true,
-        false,
-        {PinFloatingBarItem{CaptureIconId::ActionCopy, L"", L"Copy", 1, false, true, false}},
-        {},
-        {},
-        {},
-        {},
-    });
+    // 2. 模拟鼠标悬停底层 Pin1（不抢层）：Pin2 仍保持在 Pin1 上方
+    SendMessageW(h1, WM_MOUSEMOVE, 0, MAKELPARAM(18, 18));
+    pumpMainThread();
     EXPECT_TRUE(isWindowAbove(h2, h1)) << "Hovering bottom Pin1 must preserve Z-order (#240)";
 
-    // 3. 模拟在 Pin1 上左键点击/开始拖动：即使悬停已切前台焦点且悬浮栏原在 Pin2 下方，Pin1 必须立刻抬到 Pin2 之上！
-    SendMessageW(h1, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 40));
-    SendMessageW(h1, WM_LBUTTONUP, 0, MAKELPARAM(40, 40));
+    // 3. 模拟在 Pin1 上左键点击/开始拖动：Pin1 必须立刻抬升到 Pin2 之上
+    SendMessageW(h1, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(18, 18));
+    SendMessageW(h1, WM_LBUTTONUP, 0, MAKELPARAM(18, 18));
+    pumpMainThread();
     EXPECT_TRUE(isWindowAbove(h1, h2)) << "Clicking/dragging bottom Pin1 must raise it above Pin2";
 
-    // 4. 校验重叠接触处的激活光边：Pin1 的光边必须紧锚在 Pin1 正下方、且位于 Pin2 上方（不被 Pin2 遮断）
-    pin1->render();
-    const HWND chrome1 = PinBorderChromeWindow::instance().activeWindowForOwnerForTest(h1, 0);
-    ASSERT_NE(chrome1, nullptr);
-    EXPECT_TRUE(isWindowAbove(h1, chrome1)) << "Pin1 chrome must stay below Pin1 body";
-    EXPECT_TRUE(isWindowAbove(chrome1, h2)) << "Active top Pin1 glow chrome must stay above lower Pin2 so overlap border stays intact";
+    // 4. 校验重叠接触处的激活光边：属于 Pin1 的光边必须紧锚在 Pin1 正下方、且位于 Pin2 上方（不被 Pin2 遮断）
+    RECT rc1{};
+    ASSERT_TRUE(GetWindowRect(h1, &rc1));
+    const auto chromes = findOwnWindowsByClass(L"Tools3000_PinBorderChromeWindow", true);
+    int matchedPin1Chromes = 0;
+    for (HWND chrome : chromes) {
+        RECT crc{};
+        if (!GetWindowRect(chrome, &crc)) continue;
+        // Pin1 与 Pin2 左上角相差 (45, 28)px，属于 Pin1 的外扩光边环/边条包围盒紧贴 rc1
+        const bool withinPin1Band =
+            crc.left >= rc1.left - 36 && crc.top >= rc1.top - 36 &&
+            crc.right <= rc1.right + 36 && crc.bottom <= rc1.bottom + 36;
+        if (withinPin1Band) {
+            ++matchedPin1Chromes;
+            EXPECT_TRUE(isWindowAbove(h1, chrome)) << "Pin1 chrome must stay below Pin1 body";
+            EXPECT_TRUE(isWindowAbove(chrome, h2))
+                << "Active top Pin1 glow chrome must stay above lower Pin2 so overlap border stays intact";
+        }
+    }
+    EXPECT_GT(matchedPin1Chromes, 0) << "Pin1 must have visible border chrome anchored above Pin2";
 }
 
 // #204 防回退：贴图独立置顶开关（P / Ctrl+P + 右键一级菜单 + 双带隔离本体/光边/穿透恢复）
@@ -26440,7 +26503,7 @@ TEST(PinWindowTopmostToggleTest, ToggleAlwaysOnTopSwitchesBandAndMenuShortcut) {
     PinContextMenuSnapshot snap{};
     snap.isChinese = true;
     snap.isAlwaysOnTop = true;
-    auto menuTop = PinContextMenuModel::buildContextMenu(snap);
+    auto menuTop = PinContextMenuBuilder::buildRootMenu(snap);
     auto findTopItem = [](const PinContextMenuData& d) -> const PinMenuItem* {
         for (const auto& it : d.items) {
             if (it.command.action == PinMenuAction::ToggleAlwaysOnTop) return &it;
@@ -26453,48 +26516,114 @@ TEST(PinWindowTopmostToggleTest, ToggleAlwaysOnTopSwitchesBandAndMenuShortcut) {
     EXPECT_TRUE(itemTop->statusBadge.empty());
 
     snap.isAlwaysOnTop = false;
-    auto menuNormal = PinContextMenuModel::buildContextMenu(snap);
+    auto menuNormal = PinContextMenuBuilder::buildRootMenu(snap);
     const PinMenuItem* itemNormal = findTopItem(menuNormal);
     ASSERT_NE(itemNormal, nullptr);
     EXPECT_FALSE(itemNormal->isChecked);
     EXPECT_FALSE(itemNormal->statusBadge.empty());
-    EXPECT_EQ(PinContextMenuModel::resolveShortcutKey('P', false, false, false, snap).action,
+    EXPECT_EQ(PinContextMenuBuilder::resolveDirectKeyShortcut('P', false, false, false, snap).action,
               PinMenuAction::ToggleAlwaysOnTop);
 
-    // 3. 真实 Win32 双带隔离验真：取消置顶后本体与光边同步剥离 WS_EX_TOPMOST，且获焦/退出穿透绝不偷回置顶帯
-    PinWindow::closeAll();
-    struct Cleanup {
-        ~Cleanup() { PinWindow::closeAll(); }
-    } cleanup;
+    // 3. 真实 Plugin_Capture.dll Win32 双带隔离验真：取消置顶后本体与光边同步剥离 WS_EX_TOPMOST，
+    //    且获焦/退出穿透绝不偷回置顶带
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
 
-    cv::Mat img(120, 180, CV_8UC3, cv::Scalar(72, 92, 132));
-    auto pin = PinWindow::create(img, 160, 160, /*autoStartLiveOcr=*/false);
-    ASSERT_NE(pin, nullptr);
-    const HWND h = pin->hwnd();
-    ASSERT_NE(h, nullptr);
-    EXPECT_TRUE(pin->isAlwaysOnTop());
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath = executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    const DWORD selfPid = GetCurrentProcessId();
+    auto findOwnWindowsByClass = [selfPid](const wchar_t* className, bool visibleOnly) -> std::vector<HWND> {
+        std::vector<HWND> out;
+        HWND cur = nullptr;
+        while ((cur = FindWindowExW(nullptr, cur, className, nullptr)) != nullptr) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(cur, &pid);
+            if (pid == selfPid && (!visibleOnly || IsWindowVisible(cur))) {
+                out.push_back(cur);
+            }
+        }
+        return out;
+    };
+    auto closeOwnPins = [&]() {
+        for (HWND h : findOwnWindowsByClass(L"Tools3000_PinWindow", false)) {
+            SendMessageW(h, WM_KEYDOWN, VK_ESCAPE, 0);
+            if (IsWindow(h)) DestroyWindow(h);
+        }
+    };
+    auto pumpMainThread = []() {
+        MSG msg{};
+        for (int i = 0; i < 64 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        tools3000::core::MainThreadDispatcher::instance().drain();
+    };
+
+    struct PluginCleanupGuard {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        std::function<void()> closePins;
+        ~PluginCleanupGuard() {
+            if (closePins) closePins();
+            if (plugin) plugin->shutdown();
+            if (mod) FreeLibrary(mod);
+        }
+    } cleanupGuard{hMod, capturePlugin, closeOwnPins};
+
+    closeOwnPins();
+
+    tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinTextEvent{"Topmost Toggle Test"});
+    pumpMainThread();
+    auto pins = findOwnWindowsByClass(L"Tools3000_PinWindow", true);
+    ASSERT_EQ(pins.size(), 1u);
+    const HWND h = pins[0];
     EXPECT_NE(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
 
-    pin->setAlwaysOnTop(false);
-    EXPECT_FALSE(pin->isAlwaysOnTop());
+    // 按 P 键取消置顶 -> 本体与光边同步脱离 WS_EX_TOPMOST 进入普通桌面窗口带
+    SendMessageW(h, WM_KEYDOWN, 'P', 0);
+    pumpMainThread();
     EXPECT_EQ(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
-    const HWND chromeNormal = PinBorderChromeWindow::instance().activeWindowForOwnerForTest(h, 0);
-    ASSERT_NE(chromeNormal, nullptr);
-    EXPECT_EQ(GetWindowLongPtrW(chromeNormal, GWL_EXSTYLE) & WS_EX_TOPMOST, 0)
-        << "Non-topmost pin chrome must also drop WS_EX_TOPMOST into normal window band";
+    const auto normalChromes = findOwnWindowsByClass(L"Tools3000_PinBorderChromeWindow", true);
+    ASSERT_FALSE(normalChromes.empty());
+    for (HWND chrome : normalChromes) {
+        EXPECT_EQ(GetWindowLongPtrW(chrome, GWL_EXSTYLE) & WS_EX_TOPMOST, 0)
+            << "Non-topmost pin chrome must also drop WS_EX_TOPMOST into normal window band";
+    }
 
-    // 聚焦或开关鼠标穿透绝不得把取消置顶的电子相框意外拉回置顶帯
-    pin->focusWindow();
+    // 聚焦或开关鼠标穿透绝不得把取消置顶的电子相框意外拉回置顶带
+    SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(18, 18));
+    SendMessageW(h, WM_LBUTTONUP, 0, MAKELPARAM(18, 18));
+    pumpMainThread();
     EXPECT_EQ(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
-    pin->setClickThrough(true);
-    pin->setClickThrough(false);
+    SendMessageW(h, WM_KEYDOWN, 'T', 0);
+    SendMessageW(h, WM_KEYDOWN, 'T', 0);
+    pumpMainThread();
     EXPECT_EQ(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
 
-    // 恢复置顶：本体与光边同步回归 WS_EX_TOPMOST 置顶帯
-    pin->setAlwaysOnTop(true);
-    EXPECT_TRUE(pin->isAlwaysOnTop());
+    // 再次按 P 键恢复置顶：本体与光边同步回归 WS_EX_TOPMOST 置顶带
+    SendMessageW(h, WM_KEYDOWN, 'P', 0);
+    pumpMainThread();
     EXPECT_NE(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
-    const HWND chromeTop = PinBorderChromeWindow::instance().activeWindowForOwnerForTest(h, 0);
-    ASSERT_NE(chromeTop, nullptr);
-    EXPECT_NE(GetWindowLongPtrW(chromeTop, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+    const auto topChromes = findOwnWindowsByClass(L"Tools3000_PinBorderChromeWindow", true);
+    ASSERT_FALSE(topChromes.empty());
+    for (HWND chrome : topChromes) {
+        EXPECT_NE(GetWindowLongPtrW(chrome, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+    }
 }
