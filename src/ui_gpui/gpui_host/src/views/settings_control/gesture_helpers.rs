@@ -644,6 +644,178 @@ pub(super) fn compact_gesture_badge(pfx: &str, pretty_track: &str) -> String {
     }
 }
 
+/// 双向将内置预设手势名称/描述实时翻译为当前 16 语种（兼容磁盘已存旧中文或旧英文预设，绝不误改用户自定义名）
+pub(super) fn localize_gesture_preset_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    // 1. 优先以中文唯一事实源直查全 16 语种词典（含自定义语言包热覆盖）
+    let translated = i18n::tr_zh_str(trimmed);
+    if translated != trimmed {
+        return translated;
+    }
+    // 2. 兼容老用户在英文环境下初始化 config.json 写入的英文预设名/描述：规整至中文真源再译为当前语种
+    let canonical_zh = match trimmed {
+        "Back" => Some("后退"),
+        "Forward" => Some("前进"),
+        "Previous Virtual Desktop" => Some("上一个虚拟桌面"),
+        "Next Virtual Desktop" => Some("下一个虚拟桌面"),
+        "Volume Up" => Some("调高系统音量"),
+        "Volume Down" => Some("调低系统音量"),
+        "Copy" => Some("复制"),
+        "Paste" => Some("粘贴"),
+        "Close Tab" => Some("关闭标签页"),
+        "Restore Closed Tab" => Some("恢复关闭的标签页"),
+        "Previous Tab" => Some("上一个标签页"),
+        "Next Tab" => Some("下一个标签页"),
+        "Previous Track" => Some("上一曲"),
+        "Next Track" => Some("下一曲"),
+        "Play / Pause" => Some("播放/暂停"),
+        "Toggle System Mute" => Some("系统静音切换"),
+        "Scroll to Top" => Some("回到顶部"),
+        "Scroll to Bottom" => Some("滚动到底部"),
+        "Maximize / Restore" => Some("最大化/还原"),
+        "Minimize" => Some("最小化"),
+        "Close Window" => Some("关闭窗口"),
+        "Refresh" => Some("刷新"),
+        "New Tab" => Some("新建标签页"),
+        "Show Desktop" => Some("显示桌面"),
+        "Task View" => Some("任务视图"),
+        "Take Screenshot" => Some("屏幕截图"),
+        "Quick Translate" => Some("划词翻译"),
+        "Cut" => Some("剪切"),
+        "Select All" => Some("全选"),
+        "Undo" => Some("撤销"),
+        "Hard Refresh" => Some("强制刷新"),
+        "Task Manager" => Some("任务管理器"),
+        "Brightness Up" => Some("调高屏幕亮度"),
+        "Brightness Down" => Some("调低屏幕亮度"),
+        "Active App Volume Up" => Some("调高当前应用音量"),
+        "Active App Volume Down" => Some("调低当前应用音量"),
+        "Mute Active App" => Some("静音当前应用"),
+        "Refresh Desktop" => Some("刷新桌面"),
+        "Open File Explorer" => Some("打开此电脑"),
+        "Instant Search" => Some("全局秒搜"),
+        "Navigate back in browser or file explorer" => Some("网页/浏览器/文件管理器后退"),
+        "Navigate forward in browser or file explorer" => Some("网页/浏览器/文件管理器前进"),
+        "Hold right button and scroll up to switch to previous virtual desktop" => {
+            Some("按住右键向上滚动滚轮切换至上一个虚拟桌面")
+        }
+        "Hold right button and scroll down to switch to next virtual desktop" => {
+            Some("按住右键向下滚动滚轮切换至下一个虚拟桌面")
+        }
+        "Hold Right button, swipe up, then scroll up to raise system volume" => {
+            Some("按住右键向上划出不松手并向上滚动滚轮，连续调高系统音量")
+        }
+        "Hold Right button, swipe up, then scroll down to lower system volume" => {
+            Some("按住右键向上划出不松手并向下滚动滚轮，连续调低系统音量")
+        }
+        "Hold Right button, swipe left, then tap Left click to copy selection" => {
+            Some("按住右键向左划出不松手轻点左键，单手快速复制选中内容")
+        }
+        "Hold Right button, swipe right, then tap Left click to paste from clipboard" => {
+            Some("按住右键向右划出不松手轻点左键，单手快速粘贴剪贴板内容")
+        }
+        "Hold Right button and tap Left click to go back (supports repeated taps)" => {
+            Some("按住右键不松轻点左键快速后退（支持连点）")
+        }
+        "Hold Left button without dragging and tap Right click to go forward" => {
+            Some("按住左键不拖动轻点右键快速前进")
+        }
+        "Hold Right button and tap Middle click to close the active tab or document" => {
+            Some("按住右键不松轻点中键快速关闭当前标签页或文档")
+        }
+        "Hold Left button without dragging and tap Middle click to reopen closed tab" => {
+            Some("按住左键不拖动轻点中键，快速恢复最近关闭的标签页")
+        }
+        "Scroll up at the bottom screen edge to raise system volume" => {
+            Some("光标移至屏幕底边向上滚动滚轮，单手快速调高系统音量")
+        }
+        "Scroll down at the bottom screen edge to lower system volume" => {
+            Some("光标移至屏幕底边向下滚动滚轮，单手快速调低系统音量")
+        }
+        "Scroll up at the top screen edge to switch to previous tab" => {
+            Some("光标移至屏幕顶边向上滚动滚轮，快速切换至上一个标签页")
+        }
+        "Scroll down at the top screen edge to switch to next tab" => {
+            Some("光标移至屏幕顶边向下滚动滚轮，快速切换至下一个标签页")
+        }
+        "Global media previous track (middle button swipe left)" => {
+            Some("全局多媒体上一曲 (鼠标中键向左滑动)")
+        }
+        "Global media next track (middle button swipe right)" => {
+            Some("全局多媒体下一曲 (鼠标中键向右滑动)")
+        }
+        "Hold Middle button and swipe up to play or pause media globally" => {
+            Some("按住鼠标中键向上滑动，全局控制多媒体播放或暂停")
+        }
+        "Hold Middle button and swipe down to mute or unmute system volume" => {
+            Some("按住鼠标中键向下滑动，全局一键静音或恢复系统音量")
+        }
+        "Hold Right button, swipe up, then tap Middle click to mute or unmute system volume" => {
+            Some("按住右键向上划出不松手轻点中键，一键静音或恢复系统音量")
+        }
+        "Hold Right button, swipe up, then tap Left click to scroll to top" => {
+            Some("按住右键向上划出不松手轻点左键，跨应用一键回到顶部")
+        }
+        "Hold Right button, swipe down, then tap Left click to scroll to bottom" => {
+            Some("按住右键向下划出不松手轻点左键，跨应用一键滚动到底部")
+        }
+        "Hold Right button, swipe right, then scroll up to switch to previous tab" => {
+            Some("按住右键向右划出不松手向上滚动滚轮，连续切换至上一个标签页")
+        }
+        "Hold Right button, swipe right, then scroll down to switch to next tab" => {
+            Some("按住右键向右划出不松手向下滚动滚轮，连续切换至下一个标签页")
+        }
+        "Maximize or restore active window" => Some("最大化或还原当前窗口"),
+        "Minimize active window" => Some("最小化当前窗口"),
+        "Close active tab or document" => Some("关闭当前标签页或文档"),
+        "Reopen recently closed tab" => Some("重新打开最近关闭的标签页 (如 Chrome/Edge 恢复标签)"),
+        "Close active window or application" => Some("关闭当前活动窗口或应用程序"),
+        "Switch to next tab" => Some("切换到下一个标签页"),
+        "Switch to previous tab" => Some("切换到上一个标签页"),
+        "Refresh current view" => Some("刷新页面"),
+        "Open new tab" => Some("新建标签页"),
+        "Show or hide desktop" => Some("一键显示/隐藏桌面"),
+        "Open Windows Task View" => Some("打开 Windows 任务视图"),
+        "Trigger Tools3000 screenshot" => Some("唤起 Tools3000 屏幕截图"),
+        "Draw T-shape (L-R-D) to translate selected or clipboard text" => {
+            Some("画 T 形（←→↓）翻译当前选中或剪贴板中的文字")
+        }
+        "Cut selected content" => Some("剪切选中内容"),
+        "Select all content" => Some("全选当前内容"),
+        "Undo last action" => Some("撤销上一步操作"),
+        "Hard refresh bypassing cache" => Some("强制刷新忽略缓存"),
+        "Open Windows Task Manager" => Some("打开 Windows 任务管理器"),
+        "Increase brightness of the display under cursor" => Some("提高光标所在显示器的硬件亮度"),
+        "Decrease brightness of the display under cursor" => Some("降低光标所在显示器的硬件亮度"),
+        "Scroll up at the right screen edge to raise active app volume" => {
+            Some("在屏幕右边缘向上滚动滚轮，独立调高当前应用音量")
+        }
+        "Scroll down at the right screen edge to lower active app volume" => {
+            Some("在屏幕右边缘向下滚动滚轮，独立调低当前应用音量")
+        }
+        "Swipe left from the right screen edge to mute or unmute the active app" => {
+            Some("在屏幕右边缘向左滑动，一键静音或恢复当前应用音量")
+        }
+        "Restore recently closed browser tab" => Some("恢复最近关闭的标签页 (浏览器专用)"),
+        "Paste from clipboard" => Some("粘贴 (浏览器 Profile 中下右映射为粘贴)"),
+        "Refresh desktop icons and layout" => Some("刷新桌面图标与排列"),
+        "Open Windows File Explorer" => Some("快速打开 Windows 资源管理器"),
+        "Open Tools3000 instant file & content search" => Some("呼出 Tools3000 文件与内容搜索"),
+        "Minimize all windows to show desktop" => Some("一键最小化所有窗口显示桌面"),
+        "Switch to previous virtual desktop" => Some("向左滑动切换至上一个虚拟桌面"),
+        "Switch to next virtual desktop" => Some("向右滑动切换至下一个虚拟桌面"),
+        "Show or restore desktop" => Some("快速显示桌面或还原"),
+        _ => None,
+    };
+    if let Some(zh) = canonical_zh {
+        return i18n::tr_zh_str(zh);
+    }
+    trimmed.to_string()
+}
+
 /// 提取手势嵌套 `action` 对象的可读摘要：(动作名, 类型微标签, 执行详情)
 pub(super) fn format_gesture_action_summary(
     action: &Value,
@@ -779,7 +951,7 @@ pub(super) fn format_gesture_action_summary(
     };
 
     let name = if !raw_name.is_empty() {
-        raw_name.to_string()
+        localize_gesture_preset_text(raw_name)
     } else if !detail.is_empty() {
         detail.clone()
     } else {
@@ -1532,6 +1704,47 @@ mod gesture_rules_app_profile_tests {
         let payload = build_update_scope_rules_payload(vec![json!({"id": "r1"})], Some(init));
         assert!(payload.get("initProfile").is_some());
         assert_eq!(payload["rules"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn gesture_preset_texts_translate_cleanly_in_english_and_preserve_custom_names() {
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::i18n::set_locale_state("en-US", Some("en"), Some(false), Some(""), Some(std::collections::HashMap::new()));
+
+        let has_han = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+        for zh_preset in [
+            "撤销",
+            "强制刷新",
+            "任务管理器",
+            "调高屏幕亮度",
+            "调低屏幕亮度",
+            "关闭当前标签页",
+            "系统静音切换",
+            "回到顶部",
+            "滚动到底部",
+            "上一个标签页",
+            "下一个标签页",
+            "按住右键向上划出不松手轻点中键，一键静音或恢复系统音量",
+            "按住右键向上划出不松手轻点左键，跨应用一键回到顶部",
+            "按住右键向右划出不松手向上滚动滚轮，连续切换至上一个标签页",
+        ] {
+            let localized = localize_gesture_preset_text(zh_preset);
+            assert!(
+                !has_han(&localized),
+                "Preset '{}' leaked Han characters in English locale: '{}'",
+                zh_preset,
+                localized
+            );
+        }
+
+        // 用户自定义手势名必须原样保留，绝不误改
+        assert_eq!(localize_gesture_preset_text("我的专属财务宏"), "我的专属财务宏");
+        assert_eq!(localize_gesture_preset_text("My Custom Macro"), "My Custom Macro");
+
+        // 切回中文时，英文初始化的老预设也必须反向译为中文
+        crate::i18n::set_locale_state("zh-CN", Some("zh"), Some(false), Some(""), Some(std::collections::HashMap::new()));
+        assert_eq!(localize_gesture_preset_text("Undo"), "撤销");
+        assert_eq!(localize_gesture_preset_text("Brightness Up"), "调高屏幕亮度");
     }
 }
 
