@@ -7,6 +7,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/lua/LuaEngine.h"
+#include "core/stats/StatsManager.h"
 #include "core/translate/TranslationService.h"
 #include "core/utils/WinUtils.h"
 
@@ -73,6 +74,49 @@ bool isImageExtension(std::string_view path) noexcept {
     return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" ||
            ext == ".bmp" || ext == ".gif" || ext == ".ico" || ext == ".tif" ||
            ext == ".tiff" || ext == ".avif" || ext == ".heic" || ext == ".svg";
+}
+
+constexpr const char* kTranslateInPlacePresetId = "preset.translate_replace";
+constexpr const char* kTranslateInPlacePresetAlias = "preset.translate_inplace";
+constexpr const char* kTranslateInPlaceHotkeyPath = "/hotkeys/Translate In-Place";
+constexpr const char* kTranslateInPlaceDefaultHotkey = "Alt+Shift+X";
+
+bool isTranslateInPlacePresetId(std::string_view id) noexcept {
+    return id == kTranslateInPlacePresetId || id == kTranslateInPlacePresetAlias;
+}
+
+std::string canonicalPresetId(std::string_view id) {
+    if (isTranslateInPlacePresetId(id)) {
+        return kTranslateInPlacePresetId;
+    }
+    return std::string(id);
+}
+
+std::string escapeJsonPointerToken(std::string_view token) {
+    std::string out;
+    out.reserve(token.size());
+    for (char ch : token) {
+        if (ch == '~') {
+            out += "~0";
+        } else if (ch == '/') {
+            out += "~1";
+        } else {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+std::string presetOverridePointer(std::string_view presetId) {
+    return "/workflows/presetOverrides/" + escapeJsonPointerToken(presetId);
+}
+
+std::string resolveTranslateInPlaceHotkey() {
+    auto& cfg = ConfigManager::instance();
+    if (cfg.has(kTranslateInPlaceHotkeyPath)) {
+        return trimWhitespace(cfg.get<std::string>(kTranslateInPlaceHotkeyPath, ""));
+    }
+    return kTranslateInPlaceDefaultHotkey;
 }
 
 }  // namespace
@@ -175,6 +219,7 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::getBuiltinPresets() const 
             {"trim_text", "translate"},
             "replace_inplace",
             "auto",
+            resolveTranslateInPlaceHotkey(),
             {},
             {},
         },
@@ -191,6 +236,7 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::getBuiltinPresets() const 
             "auto",
             {},
             {},
+            {},
         },
         WorkflowDefinition{
             "preset.capture_ocr_copy",
@@ -203,6 +249,7 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::getBuiltinPresets() const 
             {"ocr"},
             "copy_clipboard",
             "auto",
+            {},
             {},
             {},
         },
@@ -219,6 +266,7 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::getBuiltinPresets() const 
             "auto",
             {},
             {},
+            {},
         },
         WorkflowDefinition{
             "preset.send_to_todo",
@@ -233,8 +281,20 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::getBuiltinPresets() const 
             "auto",
             {},
             {},
+            {},
         },
     };
+}
+
+std::string ActionPipelineEngine::deriveSceneTag(std::string_view inputSource) {
+    if (inputSource == "selected_text" ||
+        inputSource == "selected_files" ||
+        inputSource == "region_capture" ||
+        inputSource == "clipboard" ||
+        inputSource == "smart_auto") {
+        return std::string(inputSource);
+    }
+    return "smart_auto";
 }
 
 WorkflowDefinition ActionPipelineEngine::workflowFromJson(const nlohmann::json& obj) {
@@ -249,6 +309,7 @@ WorkflowDefinition ActionPipelineEngine::workflowFromJson(const nlohmann::json& 
     wf.inputSource = obj.value("input", obj.value("inputSource", std::string{"selected_text"}));
     wf.outputAction = obj.value("output", obj.value("outputAction", std::string{"copy_clipboard"}));
     wf.targetLang = obj.value("targetLang", std::string{"auto"});
+    wf.hotkey = trimWhitespace(obj.value("hotkey", std::string{}));
     if (obj.contains("steps") && obj["steps"].is_array()) {
         for (const auto& s : obj["steps"]) {
             if (s.is_string() && !s.get<std::string>().empty()) {
@@ -282,9 +343,11 @@ nlohmann::json ActionPipelineEngine::workflowToJson(const WorkflowDefinition& wf
         {"enabled", wf.enabled},
         {"builtinPreset", wf.builtinPreset},
         {"input", wf.inputSource},
+        {"sceneTag", deriveSceneTag(wf.inputSource)},
         {"steps", wf.steps},
         {"output", wf.outputAction},
         {"targetLang", wf.targetLang},
+        {"hotkey", wf.hotkey},
         {"appWhitelist", wf.appWhitelist},
         {"appBlacklist", wf.appBlacklist},
     };
@@ -297,16 +360,20 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::listAllWorkflows() const {
         idToIndex[result[i].id] = i;
     }
 
-    const auto stored = ConfigManager::instance().get<nlohmann::json>("/workflows/items", nlohmann::json::array());
+    auto& cfg = ConfigManager::instance();
+    const auto stored = cfg.get<nlohmann::json>("/workflows/items", nlohmann::json::array());
     if (stored.is_array()) {
         for (const auto& item : stored) {
             WorkflowDefinition wf = workflowFromJson(item);
             if (wf.id.empty() || wf.name.empty()) continue;
-            auto it = idToIndex.find(wf.id);
+            const std::string canonicalId = canonicalPresetId(wf.id);
+            auto it = idToIndex.find(canonicalId);
             if (it != idToIndex.end()) {
-                // 允许用户覆盖内置预设的开关或目标语言，但保留 builtinPreset 标记
-                wf.builtinPreset = true;
-                result[it->second] = std::move(wf);
+                // 兼容历史持久化在 /workflows/items 中的内置预设开关与热键覆盖
+                result[it->second].enabled = wf.enabled;
+                if (!wf.hotkey.empty()) {
+                    result[it->second].hotkey = wf.hotkey;
+                }
             } else {
                 wf.builtinPreset = false;
                 idToIndex[wf.id] = result.size();
@@ -314,13 +381,43 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::listAllWorkflows() const {
             }
         }
     }
+
+    const auto presetOverrides = cfg.get<nlohmann::json>("/workflows/presetOverrides", nlohmann::json::object());
+    if (presetOverrides.is_object()) {
+        auto applyPresetOverrideObj = [&](WorkflowDefinition& target, const nlohmann::json& ov) {
+            if (!ov.is_object()) return;
+            if (ov.contains("enabled") && ov["enabled"].is_boolean()) {
+                target.enabled = ov["enabled"].get<bool>();
+            }
+            if (ov.contains("hotkey") && ov["hotkey"].is_string()) {
+                target.hotkey = trimWhitespace(ov["hotkey"].get<std::string>());
+            }
+        };
+        for (auto& wf : result) {
+            if (!wf.builtinPreset) continue;
+            if (isTranslateInPlacePresetId(wf.id) && presetOverrides.contains(kTranslateInPlacePresetAlias)) {
+                applyPresetOverrideObj(wf, presetOverrides[kTranslateInPlacePresetAlias]);
+            }
+            if (presetOverrides.contains(wf.id)) {
+                applyPresetOverrideObj(wf, presetOverrides[wf.id]);
+            }
+        }
+    }
+
+    // 原位翻译预设热键单源对齐 /hotkeys/Translate In-Place，防止双份热键漂移冲突
+    for (auto& wf : result) {
+        if (wf.builtinPreset && isTranslateInPlacePresetId(wf.id)) {
+            wf.hotkey = resolveTranslateInPlaceHotkey();
+        }
+    }
     return result;
 }
 
 bool ActionPipelineEngine::findWorkflowById(std::string_view id, WorkflowDefinition& outWorkflow) const {
     if (id.empty()) return false;
+    const std::string targetId = canonicalPresetId(id);
     for (const auto& wf : listAllWorkflows()) {
-        if (wf.id == id) {
+        if (wf.id == targetId) {
             outWorkflow = wf;
             return true;
         }
@@ -332,6 +429,7 @@ bool ActionPipelineEngine::saveUserWorkflow(const WorkflowDefinition& wfInput, s
     WorkflowDefinition wf = wfInput;
     wf.id = trimWhitespace(wf.id);
     wf.name = trimWhitespace(wf.name);
+    wf.hotkey = trimWhitespace(wf.hotkey);
     if (wf.id.empty()) {
         outError = "workflow_id_empty";
         return false;
@@ -344,7 +442,49 @@ bool ActionPipelineEngine::saveUserWorkflow(const WorkflowDefinition& wfInput, s
         wf.id = "workflow." + wf.id;
     }
 
-    auto stored = ConfigManager::instance().get<nlohmann::json>("/workflows/items", nlohmann::json::array());
+    auto& cfg = ConfigManager::instance();
+    if (wf.id.rfind("preset.", 0) == 0) {
+        const std::string canonicalId = canonicalPresetId(wf.id);
+        bool presetExists = false;
+        for (const auto& preset : getBuiltinPresets()) {
+            if (preset.id == canonicalId) {
+                presetExists = true;
+                break;
+            }
+        }
+        if (!presetExists) {
+            outError = "workflow_not_found";
+            return false;
+        }
+        nlohmann::json ov{
+            {"enabled", wf.enabled},
+            {"hotkey", wf.hotkey},
+        };
+        cfg.set(presetOverridePointer(canonicalId), ov);
+        if (isTranslateInPlacePresetId(canonicalId)) {
+            cfg.set(kTranslateInPlaceHotkeyPath, wf.hotkey);
+        }
+        // 清理遗留写入 /workflows/items 的同 ID 预设条目，收敛至单一覆盖节点
+        auto stored = cfg.get<nlohmann::json>("/workflows/items", nlohmann::json::array());
+        if (stored.is_array()) {
+            nlohmann::json cleaned = nlohmann::json::array();
+            bool removedLegacy = false;
+            for (const auto& item : stored) {
+                if (item.is_object() && canonicalPresetId(item.value("id", "")) == canonicalId) {
+                    removedLegacy = true;
+                    continue;
+                }
+                cleaned.push_back(item);
+            }
+            if (removedLegacy) {
+                cfg.set("/workflows/items", cleaned);
+            }
+        }
+        return true;
+    }
+
+    wf.builtinPreset = false;
+    auto stored = cfg.get<nlohmann::json>("/workflows/items", nlohmann::json::array());
     if (!stored.is_array()) {
         stored = nlohmann::json::array();
     }
@@ -359,7 +499,7 @@ bool ActionPipelineEngine::saveUserWorkflow(const WorkflowDefinition& wfInput, s
     if (!updated) {
         stored.push_back(workflowToJson(wf));
     }
-    ConfigManager::instance().set("/workflows/items", stored);
+    cfg.set("/workflows/items", stored);
     return true;
 }
 
@@ -381,6 +521,57 @@ bool ActionPipelineEngine::deleteUserWorkflow(std::string_view id) {
     }
     if (!removed) return false;
     ConfigManager::instance().set("/workflows/items", filtered);
+    return true;
+}
+
+bool ActionPipelineEngine::setWorkflowHotkey(
+    std::string_view workflowId,
+    const std::string& hotkey,
+    std::string& outError) {
+    const std::string trimmedId = trimWhitespace(workflowId);
+    if (trimmedId.empty()) {
+        outError = "workflow_id_empty";
+        return false;
+    }
+    const std::string canonicalId = canonicalPresetId(trimmedId);
+    WorkflowDefinition wf;
+    if (!findWorkflowById(canonicalId, wf)) {
+        outError = "workflow_not_found";
+        return false;
+    }
+
+    const std::string trimmedHotkey = trimWhitespace(hotkey);
+    auto& cfg = ConfigManager::instance();
+    if (wf.builtinPreset) {
+        nlohmann::json ov{
+            {"enabled", wf.enabled},
+            {"hotkey", trimmedHotkey},
+        };
+        cfg.set(presetOverridePointer(wf.id), ov);
+        if (isTranslateInPlacePresetId(wf.id)) {
+            cfg.set(kTranslateInPlaceHotkeyPath, trimmedHotkey);
+        }
+        return true;
+    }
+
+    auto stored = cfg.get<nlohmann::json>("/workflows/items", nlohmann::json::array());
+    if (!stored.is_array()) {
+        outError = "workflow_not_found";
+        return false;
+    }
+    bool updated = false;
+    for (auto& item : stored) {
+        if (item.is_object() && item.value("id", "") == wf.id) {
+            item["hotkey"] = trimmedHotkey;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {
+        outError = "workflow_not_found";
+        return false;
+    }
+    cfg.set("/workflows/items", stored);
     return true;
 }
 
@@ -508,7 +699,11 @@ bool ActionPipelineEngine::dispatchWorkflow(
         LOG_WARN("ActionPipelineEngine: dispatch sink not registered");
         return false;
     }
-    return sink(wf, ctx);
+    const bool dispatched = sink(wf, ctx);
+    if (dispatched) {
+        StatsManager::instance().recordFeatureUsage("use_wf");
+    }
+    return dispatched;
 }
 
 ActionContextKind ActionPipelineEngine::classifyContext(const DetectedContextSnapshot& ctx) noexcept {
@@ -563,7 +758,11 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
                 ctx.isEditableFocus ? "5 护栏静默替换当前选字" : "只读区域自动降级轻量浮窗",
                 ctx.isEditableFocus ? "Silent 5-guard in-place replacement" : "Auto-fallback to popup on read-only",
                 "languages", "context", 110);
-            add("builtin.quick_translate", "划词翻译浮窗", "Quick Translate Popup", "光标旁展示多引擎对比译文", "Show multi-engine translation card", "sparkles", "context", 105);
+            // 划词即译：在光标附近弹出译文卡片（支持语种互译、朗读查词、生词本与展开多引擎对照独立窗口）
+            add("builtin.quick_translate", "划词翻译浮窗", "Quick Translate Popup",
+                "光标旁即时译文、朗读查词与展开多引擎对照",
+                "Instant popup with TTS, dictionary & multi-engine view",
+                "sparkles", "context", 105);
             add("preset.clean_copy", "去除换行净化复制", "Clean Newlines & Copy", "合并 PDF/网页折行后复制", "Join hard wraps and copy", "clipboard-list", "context", 98);
             add("builtin.web_search", "网页搜索选中词", "Web Search Selection", "使用默认搜索引擎直达", "Search selected text on web", "search", "context", 94);
             add("preset.send_to_todo", "选中文本转待办", "Send Selection to To Do", "立即加入今日待办清单", "Add to My Day tasks", "check-square", "context", 90);

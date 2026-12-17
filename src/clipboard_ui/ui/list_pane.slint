@@ -1045,12 +1045,21 @@ export component ClipListCard inherits Rectangle {
             border-width: 1px;
             border-color: root.item.selected ? ThemeTokens.card-active-border : ThemeTokens.border-subtle;
 
-            // 底层拦截器：吃掉按钮间隙内的点击，防止穿透到底层卡片误触发粘贴或拖放
+            // 底层拦截器：吃掉按钮间隙内的左键点击防误触粘贴，右键仍照常唤起当前卡片菜单
             inline-bar-ta := TouchArea {
                 enabled: card-box.show-inline-actions;
                 width: 100%;
                 height: 100%;
                 mouse-cursor: default;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                        root.card-context-menu(
+                            root.item.index,
+                            self.absolute-position.x + self.mouse-x,
+                            self.absolute-position.y + self.mouse-y
+                        );
+                    }
+                }
             }
 
             inline-actions-row := HorizontalLayout {
@@ -1090,10 +1099,13 @@ export component ClipListCard inherits Rectangle {
                     }
                 }
 
-                // 2. 贴图到屏幕（仅图片条目显示）
+                // 2. 贴图到桌面（图片 / 文本 / 色值全类型支持）
                 Rectangle {
-                    visible: root.item.kind == "image";
-                    width: root.item.kind == "image" ? 22px : 0px;
+                    property <bool> can-pin-screen: root.item.kind == "image"
+                        || root.item.kind == "text"
+                        || root.item.kind == "color";
+                    visible: self.can-pin-screen;
+                    width: self.can-pin-screen ? 22px : 0px;
                     height: 20px;
                     clip: true;
                     border-radius: 5px;
@@ -1106,18 +1118,19 @@ export component ClipListCard inherits Rectangle {
                         icon-color: act-pin-img-ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-secondary;
                     }
                     act-pin-img-ta := TouchArea {
-                        enabled: card-box.show-inline-actions && root.item.kind == "image";
+                        enabled: card-box.show-inline-actions
+                            && (root.item.kind == "image" || root.item.kind == "text" || root.item.kind == "color");
                         mouse-cursor: pointer;
                         changed has-hover => {
                             root.hover-tooltip(
-                                self.has-hover ? I18nStrings.action-pin-image : "",
+                                self.has-hover ? I18nStrings.action-pin-to-screen : "",
                                 self.absolute-position.x + self.width / 2,
                                 self.absolute-position.y + self.height + 6px
                             );
                         }
                         clicked => {
                             root.hover-tooltip("", 0px, 0px);
-                            root.card-inline-action(root.item.index, "pinImage");
+                            root.card-inline-action(root.item.index, "pinItem");
                         }
                     }
                 }
@@ -1212,6 +1225,24 @@ export component ClipListPane inherits Rectangle {
         if (idx >= 0 && idx < root.items.length) {
             list-view.ensure-row-visible(idx, ScrollBehavior.instant);
         }
+    }
+
+    // 精确将窗口逻辑坐标映射为当前可见虚拟列表行号（跨条目无缝右键菜单切换的坐标基石）
+    public function row-at-window-point(gx: length, gy: length) -> int {
+        if (root.items.length == 0) {
+            return -1;
+        }
+        let lx = gx - list-view.absolute-position.x;
+        let ly = gy - list-view.absolute-position.y;
+        if (lx < 0px || lx > list-view.visible-width || ly < 0px || ly > list-view.height) {
+            return -1;
+        }
+        let row-h = root.list-density == "compact" ? 34px : (root.list-density == "standard" ? 68px : 116px);
+        let idx = floor((ly - list-view.content-y) / row-h);
+        if (idx >= 0 && idx < root.items.length) {
+            return idx;
+        }
+        return -1;
     }
 
     background: transparent;

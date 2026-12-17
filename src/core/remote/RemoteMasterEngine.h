@@ -166,6 +166,18 @@ public:
         std::wstring_view className = L""
     ) noexcept;
 
+    /// 纯策略判定：给定 DWMWA_CLOAKED 属性值与当前虚拟桌面归属状态，判定窗口是否被隐形或切离当前虚拟桌面。
+    /// 只要 dwmCloaked != 0（含 DWM_CLOAKED_APP / DWM_CLOAKED_SHELL / DWM_CLOAKED_INHERITED）或
+    /// onCurrentVirtualDesktop == false，绝不视为当前桌面正在操控的前台远控窗。
+    static bool isWindowCloakedOrOffCurrentDesktop(
+        DWORD dwmCloaked,
+        bool onCurrentVirtualDesktop = true
+    ) noexcept;
+
+    /// 句柄级检测：联合 DwmGetWindowAttribute(DWMWA_CLOAKED) 与 COM IVirtualDesktopManager，
+    /// 判定目标窗口（及其顶层根窗）是否处于 DWM 隐藏或非当前虚拟桌面状态，彻底根治 ToDesk 等远控窗跨虚拟桌面焦点穿透。
+    static bool isWindowCloakedOrOffCurrentDesktop(HWND hwnd) noexcept;
+
     /// 构建修饰键卡死急救的原子化 SendInput 数组 (8 组修饰键 + 3 组鼠标键)
     static std::vector<INPUT> buildEmergencyFlushInputs();
 
@@ -198,6 +210,7 @@ private:
     void onRemoteForegroundGained(HWND hwnd);
     void onRemoteForegroundLost(HWND hwnd);
     void postKeyToTarget(HWND fg, UINT msg, DWORD vk, DWORD scanCode, bool isExtended, bool isAltDown = false);
+    bool matchRemoteWindowSignature(HWND hwnd, std::string* outProcessName = nullptr, bool* outIsRawInput = nullptr) const;
     bool checkWindowIsRemote(HWND hwnd, std::string* outProcessName = nullptr, bool* outIsRawInput = nullptr);
 
     static void CALLBACK winEventProc(
@@ -228,6 +241,7 @@ private:
     std::atomic<HWND> m_activeRemoteHwnd{nullptr};
     std::atomic<HWND> m_lastRemoteHwnd{nullptr};
     std::atomic<HWND> m_pendingProbeHwnd{nullptr};
+    std::atomic<HWND> m_lastWarnedCloakedRemoteHwnd{nullptr};
     HWND m_lastActiveRemoteHwnd = nullptr;
     std::string m_activeRemoteProcess;
 

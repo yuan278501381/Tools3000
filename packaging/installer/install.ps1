@@ -244,12 +244,15 @@ function Unregister-PicasaViewerAssociations {
 # 2. 卸载模式
 if ($Uninstall) {
     Write-CliLog "正在检索系统中的 Tools3000 安装实例..." "INFO"
-    $ActiveProcs = Get-Process -Name "Tools3000", "Tools3000_Service", "Tools3000_Picasa_Viewer" -ErrorAction SilentlyContinue
+    $ActiveProcs = Get-Process -Name "Tools3000", "Tools3000_GpuiHost", "Tools3000_WindowKit", "Tools3000_Service", "Tools3000_Picasa_Viewer", "tools3000-cli" -ErrorAction SilentlyContinue
     if ($ActiveProcs) {
         Write-CliLog "检测到运行中的实例，正在极速终止进程树..." "INFO"
         taskkill.exe /F /T /IM Tools3000.exe 2>$null | Out-Null
+        taskkill.exe /F /T /IM Tools3000_GpuiHost.exe 2>$null | Out-Null
+        taskkill.exe /F /T /IM Tools3000_WindowKit.exe 2>$null | Out-Null
         taskkill.exe /F /T /IM Tools3000_Service.exe 2>$null | Out-Null
         taskkill.exe /F /T /IM Tools3000_Picasa_Viewer.exe 2>$null | Out-Null
+        taskkill.exe /F /T /IM tools3000-cli.exe 2>$null | Out-Null
     }
     $svc = Get-Service -Name "Tools3000_SearchService" -ErrorAction SilentlyContinue
     if ($svc -and $svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
@@ -405,8 +408,11 @@ Write-CliLog "参数: $($InstallArgs -join ' ')" "INFO"
 # 执行安装前预先安全终止正在运行的旧实例，杜绝安装包文件锁定
 sc.exe stop Tools3000_SearchService 2>$null | Out-Null
 taskkill /F /T /IM Tools3000.exe 2>$null | Out-Null
+taskkill /F /T /IM Tools3000_GpuiHost.exe 2>$null | Out-Null
+taskkill /F /T /IM Tools3000_WindowKit.exe 2>$null | Out-Null
 taskkill /F /T /IM Tools3000_Service.exe 2>$null | Out-Null
 taskkill /F /T /IM Tools3000_Picasa_Viewer.exe 2>$null | Out-Null
+taskkill /F /T /IM tools3000-cli.exe 2>$null | Out-Null
 Start-Sleep -Milliseconds 400
 
 

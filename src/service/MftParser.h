@@ -75,6 +75,8 @@ struct SearchExcludeOptions {
     std::vector<std::wstring> patterns;
     bool excludeHidden = false;
     bool excludeSystem = false;
+    bool excludeFolders = false;
+    bool excludeFiles = false;
 };
 
 struct ContentCandidate {
@@ -146,9 +148,25 @@ public:
         m_StopHydration.store(false, std::memory_order_release);
     }
 
-    // USN Journal Monitoring
+    // USN Journal Monitoring & Safe Eject Handle Control (Issue #260)
     void StartListening();
     void StopListening();
+    /// 在 <50ms 内中断本卷 I/O 与监听并彻底关闭持久卷句柄，放行 Windows 安全弹出（绝不 join 线程，可在 SCM 回调中调用）
+    bool releaseVolumeHandleForRemoval() noexcept;
+    /// 安全弹出被其他进程取消 (DBT_DEVICEQUERYREMOVEFAILED) 后，异步重开卷句柄并恢复 USN 监听
+    bool reopenVolumeHandleAndResume();
+    HANDLE getVolumeHandle() const noexcept;
+    bool isVolumeRemoved() const noexcept {
+        return m_VolumeRemoved.load(std::memory_order_acquire);
+    }
+    /// 卷级独立就绪判定：仅当本卷已完成初始扫描/快照载入且未被移除时，方允许查询安全读取
+    bool isReadyForQuery() const noexcept {
+        return m_InitialScanDone.load(std::memory_order_acquire) &&
+               !m_VolumeRemoved.load(std::memory_order_acquire);
+    }
+    uint64_t getScanStartTickMs() const noexcept {
+        return m_ScanStartTickMs.load(std::memory_order_acquire);
+    }
 
     // 冷态 USN 增量延迟合并缓冲（避免服务闲置修剪后，后台高频写盘瞬间将 180MB 主索引页全部 Fault 回工作集）
     static constexpr size_t kDefaultPendingUsnFlushLimit = 4096u;
@@ -183,6 +201,13 @@ public:
                                      const SearchExcludeOptions& excludeOpts = {},
                                      const CancellationCheck& isCancelled = {},
                                      const SearchParseOptions& parseOpts = {});
+    /// 复用调用方已预解析的 `SearchExpression` 执行单卷查询，避免多卷遍历触发 (V+1) 倍重复解析与路径探测
+    std::vector<SearchResult> Search(const std::wstring& query,
+                                     const SearchExpression& preParsedExpr,
+                                     int limit = 100,
+                                     const SearchExcludeOptions& excludeOpts = {},
+                                     const CancellationCheck& isCancelled = {},
+                                     const SearchParseOptions& parseOpts = {});
 
     // 全规模自适应零拷贝分块直通索引（每 4096 槽位仅 8B，0 排序 0 缓冲，支持任意文件规模无上限）
     static constexpr size_t kDirectChunkSlots = 4096;
@@ -209,7 +234,8 @@ public:
                               const SearchExcludeOptions& excludeOpts,
                               const CancellationCheck& isCancelled,
                               const SearchParseOptions& parseOpts,
-                              std::vector<ViewportSlotHit>& outHits);
+                              std::vector<ViewportSlotHit>& outHits,
+                              const SearchExpression* preParsedExpr = nullptr);
 
     // 当前卷逻辑槽位总数（供 4 字节全局槽位紧凑编码使用）
     size_t getSlotCount() const {
@@ -339,13 +365,19 @@ public:
     void setRealTimeValidation(bool enable) noexcept { m_ValidateExistence.store(enable, std::memory_order_release); }
     bool isRealTimeValidationEnabled() const noexcept {
         return m_ValidateExistence.load(std::memory_order_acquire) ||
-               (m_IsListening.load(std::memory_order_acquire) && m_hVolume != INVALID_HANDLE_VALUE);
+               (m_IsListening.load(std::memory_order_acquire) &&
+                m_RawVolumeHandleForCancel.load(std::memory_order_acquire) != INVALID_HANDLE_VALUE);
     }
 
 private:
     char m_DriveLetter = 0;
     UINT m_DriveType = DRIVE_UNKNOWN;
+    mutable std::shared_mutex m_VolumeHandleMutex;
     HANDLE m_hVolume = INVALID_HANDLE_VALUE;
+    std::atomic<HANDLE> m_RawVolumeHandleForCancel{INVALID_HANDLE_VALUE};
+    std::atomic<HANDLE> m_ActiveDirHandleForCancel{INVALID_HANDLE_VALUE};
+    std::atomic<bool> m_VolumeRemoved{false};
+    std::atomic<uint64_t> m_ScanStartTickMs{0};
     mutable std::mutex m_UsnMutex;
     USN_JOURNAL_DATA_V0 m_UsnJournalData{};
     std::atomic<uint64_t> m_CurrentUsn{0};
@@ -373,6 +405,8 @@ private:
     uint64_t m_CachedGeneration = 0;
     bool m_CachedExcludeHidden = false;
     bool m_CachedExcludeSystem = false;
+    bool m_CachedExcludeFolders = false;
+    bool m_CachedExcludeFiles = false;
     std::vector<std::wstring> m_CachedExcludePatterns;
     SearchParseOptions m_CachedParseOptions{};
 

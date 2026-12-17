@@ -813,6 +813,7 @@ var
   PostInstallTipsDivider: TBevel;
   PostInstallTipsTitle: TNewStaticText;
   PostInstallTipsBody: TNewStaticText;
+  PreClearCompletedForDir: String;
 
 function SetTimer(hWnd: LongWord; nIDEvent, uElapse: LongWord; lpTimerFunc: LongWord): LongWord;
   external 'SetTimer@user32.dll stdcall';
@@ -863,8 +864,10 @@ const
   SERVICE_STOP = $0020;
   DELETE_ACCESS = $00010000;
   SERVICE_CONTROL_STOP = 1;
+  SERVICE_STATE_STOPPED = 1;
   ERROR_SHARING_VIOLATION = 32;
   ERROR_LOCK_VIOLATION = 33;
+  ERROR_INVALID_PARAMETER_CODE = 87;
   WIN32_HKEY_LOCAL_MACHINE = $80000002;
   KEY_QUERY_VALUE_FLAG = $0001;
   KEY_SET_VALUE_FLAG = $0002;
@@ -872,6 +875,11 @@ const
   REG_MULTI_SZ_TYPE = 7;
   MOVEFILE_REPLACE_EXISTING_FLAG = $0001;
   SESSION_MANAGER_SUBKEY = 'SYSTEM\CurrentControlSet\Control\Session Manager';
+  TASK_CACHE_TREE_SUBKEY = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree';
+  TH32CS_SNAPPROCESS = $00000002;
+  INVALID_HANDLE_VALUE_U32 = $FFFFFFFF;
+  PROCESS_TERMINATE_ACCESS = $0001;
+  PROCESS_SYNCHRONIZE_ACCESS = $00100000;
 
 type
   TServiceStatus = record
@@ -882,6 +890,20 @@ type
     dwServiceSpecificExitCode: DWORD;
     dwCheckPoint: DWORD;
     dwWaitHint: DWORD;
+  end;
+
+  // 32-bit Setup.e32 严格对应的 Win32 PROCESSENTRY32W 结构体布局（固定 556 字节，0 填充）
+  TProcessEntry32W = record
+    dwSize: DWORD;
+    cntUsage: DWORD;
+    th32ProcessID: DWORD;
+    th32DefaultHeapID: DWORD;
+    th32ModuleID: DWORD;
+    cntThreads: DWORD;
+    th32ParentProcessID: DWORD;
+    pcPriClassBase: LongInt;
+    dwFlags: DWORD;
+    szExeFile: array[0..259] of Char;
   end;
 
 function OpenSCManager(lpMachineName, lpDatabaseName: String; dwDesiredAccess: DWORD): THandle;
@@ -912,8 +934,23 @@ function MoveFileExW(lpExistingFileName, lpNewFileName: String; dwFlags: DWORD):
   external 'MoveFileExW@kernel32.dll stdcall';
 function GetLastError(): DWORD;
   external 'GetLastError@kernel32.dll stdcall';
+function CreateToolhelp32Snapshot(dwFlags, th32ProcessID: DWORD): THandle;
+  external 'CreateToolhelp32Snapshot@kernel32.dll stdcall';
+function Process32FirstW(hSnapshot: THandle; var lppe: TProcessEntry32W): BOOL;
+  external 'Process32FirstW@kernel32.dll stdcall';
+function Process32NextW(hSnapshot: THandle; var lppe: TProcessEntry32W): BOOL;
+  external 'Process32NextW@kernel32.dll stdcall';
+function OpenProcess(dwDesiredAccess: DWORD; bInheritHandle: BOOL; dwProcessId: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function TerminateProcess(hProcess: THandle; uExitCode: Cardinal): BOOL;
+  external 'TerminateProcess@kernel32.dll stdcall';
+function GetCurrentProcessId(): DWORD;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+function WaitForSingleObject(hHandle: THandle; dwMilliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
 
 function ServiceExists(): Boolean; forward;
+function TerminateTools3000ProcessesNative(IncludeMainApp, IncludeAuxiliary, IncludeService: Boolean; const TargetAppDir: String; AllowTaskkillFallback: Boolean): Integer; forward;
 
 function IsFileLocked(const Filename: String): Boolean;
 var
@@ -1005,30 +1042,297 @@ begin
   Result := AreAppFilesLockedInDir(ExpandConstant('{app}'));
 end;
 
-function AreCriticalDllsLocked(): Boolean;
+function AreCriticalCoreFilesLockedInDir(const TargetAppDir: String): Boolean;
 var
   AppDir: String;
 begin
-  AppDir := ExpandConstant('{app}');
+  Result := False;
+  AppDir := RemoveBackslashUnlessRoot(Trim(TargetAppDir));
+  if AppDir = '' then Exit;
   // 关键音视频处理库、核心框架库与主可执行程序优先精准探测
-  if IsFileLocked(AppDir + '\avcodec-62.dll') or
-     IsFileLocked(AppDir + '\avformat-62.dll') or
-     IsFileLocked(AppDir + '\avutil-60.dll') or
-     IsFileLocked(AppDir + '\swresample-6.dll') or
-     IsFileLocked(AppDir + '\swscale-9.dll') or
-     IsFileLocked(AppDir + '\Tools3000Core.dll') or
-     IsFileLocked(AppDir + '\Tools3000.exe') or
-     IsFileLocked(AppDir + '\Tools3000_Service.exe') or
-     IsFileLocked(AppDir + '\Tools3000_Picasa_Viewer.exe') or
-     IsFileLocked(AppDir + '\Tools3000_WindowKit.exe') or
-     IsFileLocked(AppDir + '\Tools3000_GpuiHost.exe') or
-     IsFileLocked(AppDir + '\Tools3000_UiHost.exe') then
+  Result :=
+    IsFileLocked(AppDir + '\avcodec-62.dll') or
+    IsFileLocked(AppDir + '\avformat-62.dll') or
+    IsFileLocked(AppDir + '\avutil-60.dll') or
+    IsFileLocked(AppDir + '\swresample-6.dll') or
+    IsFileLocked(AppDir + '\swscale-9.dll') or
+    IsFileLocked(AppDir + '\Tools3000Core.dll') or
+    IsFileLocked(AppDir + '\Tools3000.exe') or
+    IsFileLocked(AppDir + '\Tools3000_Service.exe') or
+    IsFileLocked(AppDir + '\Tools3000_Picasa_Viewer.exe') or
+    IsFileLocked(AppDir + '\Tools3000_WindowKit.exe') or
+    IsFileLocked(AppDir + '\Tools3000_GpuiHost.exe') or
+    IsFileLocked(AppDir + '\Tools3000_UiHost.exe');
+end;
+
+function AreCriticalDllsLocked(): Boolean;
+begin
+  if AreCriticalCoreFilesLockedInDir(ExpandConstant('{app}')) then
   begin
     Result := True;
     Exit;
   end;
   // 遍历 app 及 plugins 目录全量动态库
   Result := AreAppFilesLocked();
+end;
+
+function ExtractProcessExeName(const Entry: TProcessEntry32W): String;
+var
+  Len, I: Integer;
+begin
+  Len := 0;
+  while (Len <= 259) and (Entry.szExeFile[Len] <> #0) do
+    Len := Len + 1;
+  SetLength(Result, Len);
+  for I := 1 to Len do
+    Result[I] := Entry.szExeFile[I - 1];
+end;
+
+function IsTools3000TargetProcessName(const ExeNameLower: String; IncludeMainApp, IncludeAuxiliary, IncludeService: Boolean): Boolean;
+begin
+  Result := False;
+  if ExeNameLower = '' then Exit;
+
+  if IncludeMainApp and (ExeNameLower = 'tools3000.exe') then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  if IncludeService and (ExeNameLower = 'tools3000_service.exe') then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  if IncludeAuxiliary then
+  begin
+    Result :=
+      (ExeNameLower = 'tools3000_picasa_viewer.exe') or
+      (ExeNameLower = 'tools3000_windowkit.exe') or
+      (ExeNameLower = 'tools3000_gpuihost.exe') or
+      (ExeNameLower = 'tools3000_uihost.exe') or
+      (ExeNameLower = 'tools3000_todo.exe') or
+      (ExeNameLower = 'tools3000_quicklook.exe') or
+      (ExeNameLower = 'tools3000-cli.exe');
+  end;
+end;
+
+function IsProcessNameRunningInSnapshot(const TargetNameLower: String): Boolean;
+var
+  hSnap: THandle;
+  Entry: TProcessEntry32W;
+  SelfPid: DWORD;
+  FirstCh: Char;
+  ExeLower: String;
+begin
+  Result := False;
+  if TargetNameLower = '' then Exit;
+  SelfPid := GetCurrentProcessId();
+  hSnap := CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (hSnap = 0) or (hSnap = INVALID_HANDLE_VALUE_U32) or (hSnap = -1) then Exit;
+  try
+    Entry.dwSize := SizeOf(Entry);
+    if Process32FirstW(hSnap, Entry) then
+    begin
+      repeat
+        if (Entry.th32ProcessID <> 0) and (Entry.th32ProcessID <> SelfPid) then
+        begin
+          FirstCh := Entry.szExeFile[0];
+          if (FirstCh = 'T') or (FirstCh = 't') then
+          begin
+            ExeLower := Lowercase(ExtractProcessExeName(Entry));
+            if ExeLower = TargetNameLower then
+            begin
+              Result := True;
+              Exit;
+            end;
+          end;
+        end;
+        Entry.dwSize := SizeOf(Entry);
+      until not Process32NextW(hSnap, Entry);
+    end;
+  finally
+    CloseHandle(hSnap);
+  end;
+end;
+
+function HasAnyTools3000ProcessRunning(IncludeService: Boolean): Boolean;
+var
+  hSnap: THandle;
+  Entry: TProcessEntry32W;
+  SelfPid: DWORD;
+  FirstCh: Char;
+  ExeLower: String;
+begin
+  Result := False;
+  SelfPid := GetCurrentProcessId();
+  hSnap := CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (hSnap = 0) or (hSnap = INVALID_HANDLE_VALUE_U32) or (hSnap = -1) then Exit;
+  try
+    Entry.dwSize := SizeOf(Entry);
+    if Process32FirstW(hSnap, Entry) then
+    begin
+      repeat
+        if (Entry.th32ProcessID <> 0) and (Entry.th32ProcessID <> SelfPid) then
+        begin
+          // 所有 Tools3000 目标可执行文件均以 T/t 开头，首字符剪枝避免 98% 非目标进程分配字符串
+          FirstCh := Entry.szExeFile[0];
+          if (FirstCh = 'T') or (FirstCh = 't') then
+          begin
+            ExeLower := Lowercase(ExtractProcessExeName(Entry));
+            if IsTools3000TargetProcessName(ExeLower, True, True, IncludeService) then
+            begin
+              Result := True;
+              Exit;
+            end;
+          end;
+        end;
+        Entry.dwSize := SizeOf(Entry);
+      until not Process32NextW(hSnap, Entry);
+    end;
+  finally
+    CloseHandle(hSnap);
+  end;
+end;
+
+procedure AddUniqueString(var Arr: TArrayOfString; const Value: String);
+var
+  I, Len: Integer;
+begin
+  Len := GetArrayLength(Arr);
+  for I := 0 to Len - 1 do
+  begin
+    if CompareText(Arr[I], Value) = 0 then Exit;
+  end;
+  SetArrayLength(Arr, Len + 1);
+  Arr[Len] := Value;
+end;
+
+// 原生 Win32 进程快照秒杀引擎：
+// 1. 单次 CreateToolhelp32Snapshot 跨会话精准扫描，无活跃残留时 < 10ms、0 个外部 taskkill.exe 子进程；
+// 2. 严格排除自身 PID，且仅对目标进程 PID 执行 TerminateProcess（绝不递归杀父/子进程树，彻底杜绝应用内自更新自杀）；
+// 3. 仅在极少数权限受限（如 SYSTEM 服务）导致原生终止失败且二次复核确认仍存活时，才针对该具体进程名降级调用 1 次 taskkill.exe。
+function TerminateTools3000ProcessesNative(IncludeMainApp, IncludeAuxiliary, IncludeService: Boolean; const TargetAppDir: String; AllowTaskkillFallback: Boolean): Integer;
+var
+  hSnap, hProc: THandle;
+  Entry: TProcessEntry32W;
+  SelfPid, LastErr, T0: DWORD;
+  FirstCh: Char;
+  ExeName, ExeLower, TaskkillArgs: String;
+  MatchedCount, NativeKilledCount, I, Dummy: Integer;
+  FailedNames: TArrayOfString;
+  HasSyncAccess: Boolean;
+begin
+  Result := 0;
+  MatchedCount := 0;
+  NativeKilledCount := 0;
+  SetArrayLength(FailedNames, 0);
+  T0 := GetTickCount();
+  SelfPid := GetCurrentProcessId();
+
+  hSnap := CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (hSnap = 0) or (hSnap = INVALID_HANDLE_VALUE_U32) or (hSnap = -1) then
+  begin
+    Log(Format('TerminateTools3000ProcessesNative: CreateToolhelp32Snapshot failed (err=%u).', [GetLastError()]));
+    // 极端异常保底：仅当确认存在活跃锁定时按旧策略安全兜底（对 Tools3000.exe 严禁 /t）
+    if AllowTaskkillFallback and ((TargetAppDir <> '') and AreAppFilesLockedInDir(TargetAppDir)) then
+    begin
+      if IncludeMainApp then
+        Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Tools3000.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
+      if IncludeService then
+        Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
+    end;
+    Exit;
+  end;
+
+  try
+    Entry.dwSize := SizeOf(Entry);
+    if Process32FirstW(hSnap, Entry) then
+    begin
+      repeat
+        // 关键防自杀守卫：跳过 Idle(0) 与安装器/卸载器自身进程
+        if (Entry.th32ProcessID <> 0) and (Entry.th32ProcessID <> SelfPid) then
+        begin
+          FirstCh := Entry.szExeFile[0];
+          if (FirstCh = 'T') or (FirstCh = 't') then
+          begin
+            ExeName := ExtractProcessExeName(Entry);
+            ExeLower := Lowercase(ExeName);
+            if IsTools3000TargetProcessName(ExeLower, IncludeMainApp, IncludeAuxiliary, IncludeService) then
+            begin
+              MatchedCount := MatchedCount + 1;
+              HasSyncAccess := True;
+              hProc := OpenProcess(PROCESS_TERMINATE_ACCESS or PROCESS_SYNCHRONIZE_ACCESS, False, Entry.th32ProcessID);
+              if hProc = 0 then
+              begin
+                HasSyncAccess := False;
+                hProc := OpenProcess(PROCESS_TERMINATE_ACCESS, False, Entry.th32ProcessID);
+              end;
+
+              if hProc <> 0 then
+              begin
+                try
+                  if TerminateProcess(hProc, 1) then
+                  begin
+                    NativeKilledCount := NativeKilledCount + 1;
+                    if HasSyncAccess then
+                      WaitForSingleObject(hProc, 300);
+                    Log(Format('TerminateTools3000ProcessesNative: Terminated %s (pid=%u) natively.', [ExeName, Entry.th32ProcessID]));
+                  end
+                  else
+                  begin
+                    LastErr := GetLastError();
+                    Log(Format('TerminateTools3000ProcessesNative: TerminateProcess failed for %s (pid=%u, err=%u).', [ExeName, Entry.th32ProcessID, LastErr]));
+                    AddUniqueString(FailedNames, ExeName);
+                  end;
+                finally
+                  CloseHandle(hProc);
+                end;
+              end
+              else
+              begin
+                LastErr := GetLastError();
+                // ERROR_INVALID_PARAMETER(87) 表示该 PID 在枚举与打开之间已自然退出，无需降级 taskkill
+                if LastErr <> ERROR_INVALID_PARAMETER_CODE then
+                begin
+                  Log(Format('TerminateTools3000ProcessesNative: OpenProcess failed for %s (pid=%u, err=%u).', [ExeName, Entry.th32ProcessID, LastErr]));
+                  AddUniqueString(FailedNames, ExeName);
+                end;
+              end;
+            end;
+          end;
+        end;
+        Entry.dwSize := SizeOf(Entry);
+      until not Process32NextW(hSnap, Entry);
+    end;
+  finally
+    CloseHandle(hSnap);
+  end;
+
+  // 仅当原生终止确实失败且进程在复核快照中依然存活时，才针对该单个目标进程降级执行 1 次 taskkill.exe
+  if AllowTaskkillFallback and (GetArrayLength(FailedNames) > 0) then
+  begin
+    for I := 0 to GetArrayLength(FailedNames) - 1 do
+    begin
+      ExeName := FailedNames[I];
+      ExeLower := Lowercase(ExeName);
+      if IsProcessNameRunningInSnapshot(ExeLower) or
+         ((TargetAppDir <> '') and IsFileLocked(RemoveBackslashUnlessRoot(Trim(TargetAppDir)) + '\' + ExeName)) then
+      begin
+        // 关键防自杀铁律：针对 Tools3000.exe 绝对严禁加 /t（终止进程树）！
+        if ExeLower = 'tools3000.exe' then
+          TaskkillArgs := '/f /im Tools3000.exe'
+        else
+          TaskkillArgs := '/f /t /im ' + ExeName;
+        Log(Format('TerminateTools3000ProcessesNative: Issuing targeted taskkill fallback -> %s', [TaskkillArgs]));
+        Exec(ExpandConstant('{sys}\taskkill.exe'), TaskkillArgs, '', SW_HIDE, ewWaitUntilTerminated, Dummy);
+      end;
+    end;
+  end;
+
+  Result := MatchedCount;
+  Log(Format('TerminateTools3000ProcessesNative: Scan finished in %u ms (matched=%d, nativeKilled=%d, fallbackTargets=%d).', [GetTickCount() - T0, MatchedCount, NativeKilledCount, GetArrayLength(FailedNames)]));
 end;
 
 function IsTools3000Running(): Boolean;
@@ -1092,9 +1396,11 @@ procedure StopSearchServiceNativeForDir(const TargetAppDir: String);
 var
   hSCM, hSvc: THandle;
   Status: TServiceStatus;
-  Dummy: Integer;
   ServiceExePath: String;
+  WaitStart: DWORD;
+  SentStop: Boolean;
 begin
+  SentStop := False;
   hSCM := OpenSCManager('', '', SC_MANAGER_CONNECT);
   if hSCM <> 0 then
   begin
@@ -1103,8 +1409,29 @@ begin
       if hSvc <> 0 then
       begin
         try
-          ControlService(hSvc, SERVICE_CONTROL_STOP, Status);
-          Log('StopSearchServiceNativeForDir: Sent SERVICE_CONTROL_STOP via Win32 SCM API.');
+          if QueryServiceStatus(hSvc, Status) then
+          begin
+            if Status.dwCurrentState <> SERVICE_STATE_STOPPED then
+            begin
+              if ControlService(hSvc, SERVICE_CONTROL_STOP, Status) then
+              begin
+                SentStop := True;
+                Log('StopSearchServiceNativeForDir: Sent SERVICE_CONTROL_STOP via Win32 SCM API.');
+              end;
+              // 给予搜索服务优雅落盘与退场窗口（实测 ~30ms），避免立即强杀或无谓拉起 taskkill.exe
+              WaitStart := GetTickCount();
+              while ((GetTickCount() - WaitStart) < 1500) do
+              begin
+                if not QueryServiceStatus(hSvc, Status) then
+                  Break;
+                if Status.dwCurrentState = SERVICE_STATE_STOPPED then
+                  Break;
+                Sleep(25);
+              end;
+              if SentStop then
+                Log(Format('StopSearchServiceNativeForDir: Graceful stop wait finished in %u ms (state=%u).', [GetTickCount() - WaitStart, Status.dwCurrentState]));
+            end;
+          end;
         finally
           CloseServiceHandle(hSvc);
         end;
@@ -1116,11 +1443,11 @@ begin
   ServiceExePath := '';
   if Trim(TargetAppDir) <> '' then
     ServiceExePath := RemoveBackslashUnlessRoot(Trim(TargetAppDir)) + '\Tools3000_Service.exe';
-  // 仅当服务仍在运行或服务可执行文件仍锁定时才执行兜底 taskkill，绝不在已停止状态下空转创建外部进程
+  // 仅当服务仍在运行或服务可执行文件仍锁定时才执行原生强杀（失败时单点 taskkill 兜底），绝不在已停止状态下空转创建外部进程
   if IsSearchServiceRunning() or ((ServiceExePath <> '') and IsFileLocked(ServiceExePath)) then
   begin
-    Log('StopSearchServiceNativeForDir: Service process still active, issuing taskkill...');
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
+    Log('StopSearchServiceNativeForDir: Service process still active, terminating Tools3000_Service.exe...');
+    TerminateTools3000ProcessesNative(False, False, True, TargetAppDir, True);
   end;
 end;
 
@@ -1133,7 +1460,7 @@ procedure DeleteSearchServiceNative();
 var
   hSCM, hSvc: THandle;
   Status: TServiceStatus;
-  Dummy: Integer;
+  WaitStart: DWORD;
 begin
   hSCM := OpenSCManager('', '', SC_MANAGER_CONNECT);
   if hSCM <> 0 then
@@ -1145,8 +1472,19 @@ begin
         try
           if QueryServiceStatus(hSvc, Status) then
           begin
-            if Status.dwCurrentState <> 1 { SERVICE_STOPPED } then
+            if Status.dwCurrentState <> SERVICE_STATE_STOPPED then
+            begin
               ControlService(hSvc, SERVICE_CONTROL_STOP, Status);
+              WaitStart := GetTickCount();
+              while ((GetTickCount() - WaitStart) < 1500) do
+              begin
+                if not QueryServiceStatus(hSvc, Status) then
+                  Break;
+                if Status.dwCurrentState = SERVICE_STATE_STOPPED then
+                  Break;
+                Sleep(25);
+              end;
+            end;
           end;
           if DeleteService(hSvc) then
             Log('DeleteSearchServiceNative: Search service stopped and marked for deletion via Win32 SCM API.')
@@ -1160,11 +1498,11 @@ begin
       CloseServiceHandle(hSCM);
     end;
   end;
-  // 仅当服务仍在运行或文件锁定时才执行兜底 taskkill，绝不在已停止状态下空转创建外部进程
+  // 仅当服务仍在运行或文件锁定时才执行原生强杀（失败时单点 taskkill 兜底），绝不在已停止状态下空转创建外部进程
   if IsSearchServiceRunning() or IsFileLocked(ExpandConstant('{app}\Tools3000_Service.exe')) then
   begin
-    Log('DeleteSearchServiceNative: Service process still active, issuing taskkill fallback...');
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
+    Log('DeleteSearchServiceNative: Service process still active, terminating Tools3000_Service.exe...');
+    TerminateTools3000ProcessesNative(False, False, True, ExpandConstant('{app}'), True);
   end;
 end;
 
@@ -1308,7 +1646,6 @@ end;
 
 procedure StopAndKillAllTools3000ProcessesForDir(const TargetAppDir: String);
 var
-  ResultCode: Integer;
   MsgHwnd: LongWord;
   NeedKillApp: Boolean;
   NeedKillService: Boolean;
@@ -1320,48 +1657,42 @@ begin
   NormDir := RemoveBackslashUnlessRoot(Trim(TargetAppDir));
   ExistingInstallPresent := (NormDir <> '') and
                             (FileExists(NormDir + '\Tools3000.exe') or FileExists(NormDir + '\Tools3000_Service.exe'));
-  NeedKillApp := IsTools3000Running();
+  NeedKillApp := IsTools3000Running() or HasAnyTools3000ProcessRunning(True);
   NeedKillService := IsSearchServiceRunning();
   FilesLocked := AreAppFilesLockedInDir(NormDir);
 
-  // 全新安装（目标目录尚不存在旧版可执行文件）且全局无活跃实例时快速跳过；
-  // 只要是覆盖升级或卸载（ExistingInstallPresent = True），无条件执行清场终止，彻底消除跨会话/跨桌面互斥体盲区漏杀！
+  // 全新安装（目标目录尚不存在旧版可执行文件）且全系统快照无任何活跃实例时毫秒跳过；
+  // 只要是覆盖升级、卸载或检测到任意活跃进程/文件锁，均走原生快照精准清场，零 taskkill.exe 空转开销。
   if (not ExistingInstallPresent) and (not NeedKillApp) and (not NeedKillService) and (not FilesLocked) then
   begin
     Log('StopAndKillAllTools3000ProcessesForDir: Fresh target dir with no active Tools3000 instances, skipping process kills.');
     Exit;
   end;
 
-  Log(Format('StopAndKillAllTools3000ProcessesForDir: Unconditionally clearing processes (existing=%d, app=%d, service=%d, locked=%d)...', [Ord(ExistingInstallPresent), Ord(NeedKillApp), Ord(NeedKillService), Ord(FilesLocked)]));
+  Log(Format('StopAndKillAllTools3000ProcessesForDir: Clearing processes natively (existing=%d, app=%d, service=%d, locked=%d)...', [Ord(ExistingInstallPresent), Ord(NeedKillApp), Ord(NeedKillService), Ord(FilesLocked)]));
 
   MsgHwnd := FindWindowByClassName('Tools3000_MessageWindow');
   if MsgHwnd <> 0 then
   begin
     PostMessage(MsgHwnd, WM_CLOSE_MSG, 0, 0);
-    // 先给予主程序最多 2500ms 优雅退场窗口（实测仅 ~250ms），干净卸载钩子、保存配置并释放 WebView2 与 DLL 锁
+    // 先给予主程序最多 2500ms 优雅退场窗口（实测仅 ~250ms），干净卸载钩子、保存配置并释放 DLL 锁
     GraceStart := GetTickCount();
     while IsTools3000Running() and ((GetTickCount() - GraceStart) < 2500) do
     begin
       Sleep(40);
     end;
-    Log(Format('StopAndKillAllTools3000ProcessesForDir: Graceful exit wait finished in %d ms (stillRunning=%d).', [GetTickCount() - GraceStart, Ord(IsTools3000Running())]));
+    Log(Format('StopAndKillAllTools3000ProcessesForDir: Graceful exit wait finished in %u ms (stillRunning=%d).', [GetTickCount() - GraceStart, Ord(IsTools3000Running())]));
   end;
 
-  // 关键防自杀铁律：针对 Tools3000.exe 绝严禁加 /t（终止进程树）！
-  // 应用内一键更新时，Setup.exe / Setup.tmp 可能是旧版 Tools3000.exe 的子进程；加 /t 会沿 PPID 进程树把安装器自己当场强杀自爆！
-  // GPUI 宿主等受管子进程已绑定至 Tools3000.exe 的 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE Job，主进程退出后由内核自动清零。
-  if IsTools3000Running() or AreAppFilesLockedInDir(NormDir) then
+  // 若搜索服务正在运行或服务二进制仍被锁定，先通过 SCM 优雅停服（保障 USN 索引安全落盘）
+  if NeedKillService or IsSearchServiceRunning() or ((NormDir <> '') and IsFileLocked(NormDir + '\Tools3000_Service.exe')) then
   begin
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Tools3000.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    StopSearchServiceNativeForDir(NormDir);
   end;
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Picasa_Viewer.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_WindowKit.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_GpuiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_UiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Todo.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im tools3000-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  StopSearchServiceNativeForDir(NormDir);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  // 单次原生 Win32 进程快照跨会话清场：无残留进程时 < 10ms、0 个外部 taskkill.exe 子进程；
+  // 仅当目标进程确实存活时才 OpenProcess + TerminateProcess，且对 Tools3000.exe 严禁递归终止进程树防自杀。
+  TerminateTools3000ProcessesNative(True, True, True, NormDir, True);
 end;
 
 procedure StopAndKillAllTools3000Processes();
@@ -1373,7 +1704,6 @@ function WaitForProcessesAndFilesReleasedInDir(const TargetAppDir: String; MaxWa
 var
   StartTick: DWORD;
   Elapsed: DWORD;
-  Dummy: Integer;
 begin
   Result := False;
   StartTick := GetTickCount();
@@ -1385,7 +1715,7 @@ begin
        (not AreAppFilesLockedInDir(TargetAppDir)) then
     begin
       Elapsed := GetTickCount() - StartTick;
-      Log(Format('WaitForProcessesAndFilesReleasedInDir: All processes exited and file locks released in %d ms', [Elapsed]));
+      Log(Format('WaitForProcessesAndFilesReleasedInDir: All processes exited and file locks released in %u ms', [Elapsed]));
       Result := True;
       Exit;
     end;
@@ -1396,17 +1726,11 @@ begin
 
     Sleep(30);
 
-    // 超过 500ms 仍未释放时周期性补发 taskkill 确保彻底干掉残留进程（针对 Tools3000.exe 严禁带 /t 防自杀）
+    // 超过 500ms 仍未释放时使用原生进程快照定向补杀残留目标进程（仅存在残留且原生失败时才单点 taskkill 兜底）
     if (Elapsed > 500) and ((Elapsed mod 500) < 40) then
     begin
-      Log('WaitForProcessesAndFilesReleasedInDir: Locks or processes still active, re-issuing taskkill...');
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Tools3000.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Picasa_Viewer.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_WindowKit.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_GpuiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_UiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im tools3000-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
+      Log('WaitForProcessesAndFilesReleasedInDir: Locks or processes still active, re-running native process sweep...');
+      TerminateTools3000ProcessesNative(True, True, True, TargetAppDir, True);
     end;
   end;
 
@@ -1415,9 +1739,9 @@ begin
             (not AreAppFilesLockedInDir(TargetAppDir));
   Elapsed := GetTickCount() - StartTick;
   if Result then
-    Log(Format('WaitForProcessesAndFilesReleasedInDir: Released at final check (%d ms)', [Elapsed]))
+    Log(Format('WaitForProcessesAndFilesReleasedInDir: Released at final check (%u ms)', [Elapsed]))
   else
-    Log(Format('WaitForProcessesAndFilesReleasedInDir: Timed out after %d ms. Files or processes may still be locked.', [Elapsed]));
+    Log(Format('WaitForProcessesAndFilesReleasedInDir: Timed out after %u ms. Files or processes may still be locked.', [Elapsed]));
 end;
 
 function WaitForProcessesAndFilesReleased(MaxWaitMs: Integer): Boolean;
@@ -1851,7 +2175,6 @@ end;
 function JsonSkipValue(const S: String; var P: Integer): Boolean;
 var
   Len, Depth: Integer;
-  DummyStr: String;
   InStr, Escaped: Boolean;
   OpenCh, CloseCh, Ch: Char;
 begin
@@ -1862,7 +2185,25 @@ begin
 
   if S[P] = '"' then
   begin
-    Result := JsonReadString(S, P, DummyStr);
+    // 纯游标推进跳过字符串字面量，避免逐字符拼接被丢弃的临时字符串
+    P := P + 1;
+    while P <= Len do
+    begin
+      Ch := S[P];
+      if Ch = '\' then
+      begin
+        if P + 1 > Len then Exit;
+        P := P + 2;
+      end
+      else if Ch = '"' then
+      begin
+        P := P + 1;
+        Result := True;
+        Exit;
+      end
+      else
+        P := P + 1;
+    end;
     Exit;
   end;
 
@@ -2002,29 +2343,36 @@ begin
     Result := P;
 end;
 
-function TryReadJsonBool2(const JsonText, Key1, Key2: String; var OutVal: Boolean): Boolean;
+function TryReadJsonBool2FromObj(const JsonText: String; ObjStart: Integer; const Key1, Key2: String; var OutVal: Boolean): Boolean;
 var
-  RootPos, SecPos, ValPos: Integer;
+  SecPos, ValPos: Integer;
 begin
   Result := False;
-  RootPos := FindJsonRootObjectStart(JsonText);
-  if RootPos = 0 then Exit;
-  if not JsonFindObjectMember(JsonText, RootPos, Key1, SecPos) then Exit;
+  if ObjStart <= 0 then Exit;
+  if not JsonFindObjectMember(JsonText, ObjStart, Key1, SecPos) then Exit;
   if not JsonFindObjectMember(JsonText, SecPos, Key2, ValPos) then Exit;
   Result := JsonReadBoolAt(JsonText, ValPos, OutVal);
 end;
 
+function TryReadJsonBool2(const JsonText, Key1, Key2: String; var OutVal: Boolean): Boolean;
+var
+  RootPos: Integer;
+begin
+  Result := False;
+  RootPos := FindJsonRootObjectStart(JsonText);
+  if RootPos = 0 then Exit;
+  Result := TryReadJsonBool2FromObj(JsonText, RootPos, Key1, Key2, OutVal);
+end;
+
 function TryReadJsonBool3(const JsonText, Key1, Key2, Key3: String; var OutVal: Boolean): Boolean;
 var
-  RootPos, Sec1Pos, Sec2Pos, ValPos: Integer;
+  RootPos, Sec1Pos: Integer;
 begin
   Result := False;
   RootPos := FindJsonRootObjectStart(JsonText);
   if RootPos = 0 then Exit;
   if not JsonFindObjectMember(JsonText, RootPos, Key1, Sec1Pos) then Exit;
-  if not JsonFindObjectMember(JsonText, Sec1Pos, Key2, Sec2Pos) then Exit;
-  if not JsonFindObjectMember(JsonText, Sec2Pos, Key3, ValPos) then Exit;
-  Result := JsonReadBoolAt(JsonText, ValPos, OutVal);
+  Result := TryReadJsonBool2FromObj(JsonText, Sec1Pos, Key2, Key3, OutVal);
 end;
 
 procedure ApplyComponentSelectionFlag(const CompName: String; Enabled: Boolean);
@@ -2066,7 +2414,8 @@ procedure InheritExistingModuleSelectionsFromConfig();
 var
   ConfigPath, JsonText: String;
   RawAnsi: AnsiString;
-  FlagVal: Boolean;
+  FlagVal, HasPlugins: Boolean;
+  RootPos, PluginsPos: Integer;
 begin
   HasExistingUserConfig := False;
   ConfigPath := FindExistingUserConfigPath();
@@ -2086,41 +2435,47 @@ begin
   end;
   JsonText := String(RawAnsi);
 
-  if TryReadJsonBool3(JsonText, 'plugins', 'search', 'enabled', FlagVal) or
-     TryReadJsonBool2(JsonText, 'search', 'enabled', FlagVal) then
+  // 单次定位根节点与 plugins 子对象偏移，消除解释型 Pascal Script 对整份 config.json 的 15+ 遍重复从头扫描
+  RootPos := FindJsonRootObjectStart(JsonText);
+  if RootPos = 0 then Exit;
+  PluginsPos := 0;
+  HasPlugins := JsonFindObjectMember(JsonText, RootPos, 'plugins', PluginsPos);
+
+  if (HasPlugins and TryReadJsonBool2FromObj(JsonText, PluginsPos, 'search', 'enabled', FlagVal)) or
+     TryReadJsonBool2FromObj(JsonText, RootPos, 'search', 'enabled', FlagVal) then
     ApplyComponentSelectionFlag('search', FlagVal);
 
-  if TryReadJsonBool3(JsonText, 'plugins', 'capture', 'enabled', FlagVal) then
+  if HasPlugins and TryReadJsonBool2FromObj(JsonText, PluginsPos, 'capture', 'enabled', FlagVal) then
     ApplyComponentSelectionFlag('capture', FlagVal);
 
   if WizardIsComponentSelected('capture') and
-     TryReadJsonBool2(JsonText, 'ocr', 'autoDownloadPackOnStartup', FlagVal) then
+     TryReadJsonBool2FromObj(JsonText, RootPos, 'ocr', 'autoDownloadPackOnStartup', FlagVal) then
     ApplyComponentSelectionFlag('capture\ocr_models', FlagVal);
 
-  if TryReadJsonBool3(JsonText, 'plugins', 'gesture', 'enabled', FlagVal) then
+  if HasPlugins and TryReadJsonBool2FromObj(JsonText, PluginsPos, 'gesture', 'enabled', FlagVal) then
     ApplyComponentSelectionFlag('gesture', FlagVal)
-  else if TryReadJsonBool2(JsonText, 'gesture', 'enabled', FlagVal) then
+  else if TryReadJsonBool2FromObj(JsonText, RootPos, 'gesture', 'enabled', FlagVal) then
     ApplyComponentSelectionFlag('gesture', FlagVal);
 
-  if TryReadJsonBool3(JsonText, 'plugins', 'keycast', 'enabled', FlagVal) or
-     TryReadJsonBool2(JsonText, 'general', 'keycastEnabled', FlagVal) then
+  if (HasPlugins and TryReadJsonBool2FromObj(JsonText, PluginsPos, 'keycast', 'enabled', FlagVal)) or
+     TryReadJsonBool2FromObj(JsonText, RootPos, 'general', 'keycastEnabled', FlagVal) then
     ApplyComponentSelectionFlag('keycast', FlagVal);
 
-  if TryReadJsonBool3(JsonText, 'plugins', 'dialogenhancer', 'enabled', FlagVal) or
-     TryReadJsonBool2(JsonText, 'dialog', 'enabled', FlagVal) then
+  if (HasPlugins and TryReadJsonBool2FromObj(JsonText, PluginsPos, 'dialogenhancer', 'enabled', FlagVal)) or
+     TryReadJsonBool2FromObj(JsonText, RootPos, 'dialog', 'enabled', FlagVal) then
     ApplyComponentSelectionFlag('dialogenhancer', FlagVal);
 
-  if TryReadJsonBool3(JsonText, 'plugins', 'spotlight', 'enabled', FlagVal) or
-     TryReadJsonBool2(JsonText, 'spotlight', 'enabled', FlagVal) then
+  if (HasPlugins and TryReadJsonBool2FromObj(JsonText, PluginsPos, 'spotlight', 'enabled', FlagVal)) or
+     TryReadJsonBool2FromObj(JsonText, RootPos, 'spotlight', 'enabled', FlagVal) then
     ApplyComponentSelectionFlag('spotlight', FlagVal);
 
-  if TryReadJsonBool3(JsonText, 'plugins', 'remote_boost', 'enabled', FlagVal) or
-     TryReadJsonBool2(JsonText, 'remote_boost', 'enabled', FlagVal) then
+  if (HasPlugins and TryReadJsonBool2FromObj(JsonText, PluginsPos, 'remote_boost', 'enabled', FlagVal)) or
+     TryReadJsonBool2FromObj(JsonText, RootPos, 'remote_boost', 'enabled', FlagVal) then
     ApplyComponentSelectionFlag('remote', FlagVal);
 
   // 仅当已有配置明确启用了 picasa_viewer 时预勾（新装或旧配置未开启时保持默认不勾选）
-  if TryReadJsonBool3(JsonText, 'plugins', 'picasa_viewer', 'enabled', FlagVal) or
-     TryReadJsonBool2(JsonText, 'picasa_viewer', 'enabled', FlagVal) then
+  if (HasPlugins and TryReadJsonBool2FromObj(JsonText, PluginsPos, 'picasa_viewer', 'enabled', FlagVal)) or
+     TryReadJsonBool2FromObj(JsonText, RootPos, 'picasa_viewer', 'enabled', FlagVal) then
   begin
     ApplyComponentSelectionFlag('picasaviewer', FlagVal);
     if FlagVal then
@@ -2149,17 +2504,26 @@ end;
 procedure PreClearProcessesBeforeRestartManager(const TargetAppDir: String);
 var
   NormDir: String;
+  Released: Boolean;
 begin
   NormDir := RemoveBackslashUnlessRoot(Trim(TargetAppDir));
   if NormDir = '' then Exit;
+  PreClearCompletedForDir := '';
   Log(Format('PreClearProcessesBeforeRestartManager: Clearing running/stale Tools3000 processes before wpPreparing for %s...', [NormDir]));
   StopAndKillAllTools3000ProcessesForDir(NormDir);
-  WaitForProcessesAndFilesReleasedInDir(NormDir, 3000);
+  Released := WaitForProcessesAndFilesReleasedInDir(NormDir, 3000);
   ClearStaleAppPendingFileRenames(NormDir);
+  // 仅在进程清场与文件解锁均确认无残留时标记该目录已就绪，允许紧随其后的 PrepareToInstall 零耗时直通
+  if Released and (not HasAnyTools3000ProcessRunning(True)) then
+  begin
+    PreClearCompletedForDir := Lowercase(NormDir);
+    Log('PreClearProcessesBeforeRestartManager: Verified clean state for ' + NormDir);
+  end;
 end;
 
 procedure InitializeWizard();
 begin
+  PreClearCompletedForDir := '';
   ApplyComponentsListStyles();
   WizardForm.TasksList.ShowLines := False;
   UserVisitedComponentsPage := False;
@@ -2296,13 +2660,26 @@ begin
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  NormDir: String;
+  OldCursor: TCursor;
 begin
-  // 在用户点击“安装”(wpReady) 进入 wpPreparing 之前瞬间执行进程清场与 PFRO 自愈清理，
+  // 在用户点击“安装”(wpReady) 进入 wpPreparing 之前瞬间执行原生进程清场与 PFRO 自愈清理，
   // 抢在 Inno Setup 内置 wpPreparing Restart Manager / PendingFileRenameOperations 门禁之前消除锁定与重启拦截。
   if CurPageID = wpReady then
   begin
-    PreClearProcessesBeforeRestartManager(WizardDirValue);
-    ClearStaleAppPendingFileRenames(WizardDirValue);
+    NormDir := RemoveBackslashUnlessRoot(Trim(WizardDirValue));
+    if (NormDir <> '') and (CompareText(PreClearCompletedForDir, NormDir) <> 0) then
+    begin
+      OldCursor := WizardForm.Cursor;
+      WizardForm.Cursor := crHourGlass;
+      try
+        PreClearProcessesBeforeRestartManager(WizardDirValue);
+        ClearStaleAppPendingFileRenames(WizardDirValue);
+      finally
+        WizardForm.Cursor := OldCursor;
+      end;
+    end;
   end;
   Result := True;
 end;
@@ -2424,29 +2801,67 @@ begin
   Result := ServiceExists();
 end;
 
+function TaskCacheSubkeyExists(const SubKeyPath: String): Boolean;
+begin
+  if IsWin64 then
+    Result := RegKeyExists(HKLM64, SubKeyPath) or RegKeyExists(HKLM, SubKeyPath)
+  else
+    Result := RegKeyExists(HKLM, SubKeyPath);
+end;
+
 function AutoStartTaskExists(): Boolean;
 var
   ResultCode: Integer;
-  InteractiveUser: String;
+  CurrentUser, InteractiveUser, TaskSubKey: String;
 begin
-  // 检测当前用户专属规范任务 (Tools3000\Autorun for <User>)
+  CurrentUser := GetUserNameString();
+
+  // 1. 注册表毫秒快路径 (< 0.2ms)：直接查询 Windows TaskCache\Tree 原生 64 位视图，彻底消除向导启动时同步拉起 schtasks.exe 的卡顿
+  TaskSubKey := TASK_CACHE_TREE_SUBKEY + '\Tools3000\Autorun for ' + CurrentUser;
+  if TaskCacheSubkeyExists(TaskSubKey) then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  // 2. 兼容多账户 UAC 场景：检测物理登录用户的自启任务
+  InteractiveUser := GetInteractiveUserHint();
+  if (InteractiveUser <> '') and (CompareText(InteractiveUser, CurrentUser) <> 0) then
+  begin
+    TaskSubKey := TASK_CACHE_TREE_SUBKEY + '\Tools3000\Autorun for ' + InteractiveUser;
+    if TaskCacheSubkeyExists(TaskSubKey) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+
+  // 3. 检测注册表 Run 键 (HKCU Run 键)
+  if RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Tools3000') then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  // 4. 在标准 Windows（TaskCache\Tree 根键存在）下，上述均未命中即可 100% 确定无自启动项，零开销返回 False
+  if TaskCacheSubkeyExists(TASK_CACHE_TREE_SUBKEY) then
+  begin
+    Result := False;
+    Exit;
+  end;
+
+  // 5. 仅在无 TaskCache 注册表结构的非标准兼容环境（如 Wine）下兜底回退 schtasks.exe
   Result := Exec(ExpandConstant('{sys}\schtasks.exe'),
-    '/query /tn "Tools3000\Autorun for ' + GetUserNameString() + '"', '', SW_HIDE,
+    '/query /tn "Tools3000\Autorun for ' + CurrentUser + '"', '', SW_HIDE,
     ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
   if Result then Exit;
 
-  // 兼容多账户 UAC 场景：检测物理登录用户的自启任务
-  InteractiveUser := GetInteractiveUserHint();
-  if (InteractiveUser <> '') and (CompareText(InteractiveUser, GetUserNameString()) <> 0) then
+  if (InteractiveUser <> '') and (CompareText(InteractiveUser, CurrentUser) <> 0) then
   begin
     Result := Exec(ExpandConstant('{sys}\schtasks.exe'),
       '/query /tn "Tools3000\Autorun for ' + InteractiveUser + '"', '', SW_HIDE,
       ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
-    if Result then Exit;
   end;
-
-  // 检测注册表 Run 键 (HKCU Run 键)
-  Result := RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Tools3000');
 end;
 
 procedure CreateAutoStartTask();
@@ -3044,22 +3459,35 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  ResultCode: Integer;
   RetryCount: Integer;
   DllsLocked: Boolean;
   TargetDir: String;
 begin
   Result := '';
-  TargetDir := ExpandConstant('{app}');
+  TargetDir := RemoveBackslashUnlessRoot(Trim(ExpandConstant('{app}')));
   IsExistingInstallation :=
     FileExists(TargetDir + '\Tools3000.exe') or
     FileExists(TargetDir + '\unins000.exe') or
     FileExists(TargetDir + '\Tools3000_Service.exe');
   Log(Format('PrepareToInstall: Existing installation check for %s -> %d', [TargetDir, Ord(IsExistingInstallation)]));
-  Log('PrepareToInstall: Step 1 - Unconditionally terminating process tree and stopping services...');
 
-  // 1. 【强制终止进程树】：在 PrepareToInstall 阶段无条件执行 taskkill 和停止服务
-  StopAndKillAllTools3000Processes();
+  // 快路径直通：若 NextButtonClick(wpReady) 或静默预清场已针对同一目录完成清场与 PFRO 自愈，
+  // 且复核当前无活跃主程序/搜索服务/全系统残留进程/关键核心文件锁，则零耗时直接放行，彻底消除重复清场卡顿。
+  if (PreClearCompletedForDir <> '') and
+     (CompareText(PreClearCompletedForDir, TargetDir) = 0) and
+     (not IsTools3000Running()) and
+     (not IsSearchServiceRunning()) and
+     (not HasAnyTools3000ProcessRunning(True)) and
+     (not AreCriticalCoreFilesLockedInDir(TargetDir)) then
+  begin
+    Log('PrepareToInstall: Pre-clear already completed and verified clean for ' + TargetDir + ', skipping redundant clear.');
+    Exit;
+  end;
+
+  Log('PrepareToInstall: Step 1 - Clearing running Tools3000 processes and stopping services natively...');
+
+  // 1. 【原生清场与停服】：仅在尚未预清场、切换了安装目录或检测到新活跃实例/文件锁时执行
+  StopAndKillAllTools3000ProcessesForDir(TargetDir);
 
   // 2. 【句柄释放重试轮询】：在强杀后循环探测（最多重试 15 次，每次 Sleep 200ms，无锁时第 1 次 0ms 立即跳出）确保关键 DLL 文件不再处于锁定状态
   for RetryCount := 1 to 15 do
@@ -3074,17 +3502,11 @@ begin
     Log(Format('PrepareToInstall: Critical DLL files still locked, waiting 200ms (attempt %d/15)...', [RetryCount]));
     Sleep(200);
 
-    // 第 3 次与第 8 次探测若仍有锁定，补发一次 taskkill 确保彻底清场（针对 Tools3000.exe 严禁带 /t 防自杀）
+    // 第 3 次与第 8 次探测若仍有锁定，使用原生快照定向补杀残留目标进程（对 Tools3000.exe 严禁带 /t 防自杀）
     if ((RetryCount = 3) or (RetryCount = 8)) and DllsLocked then
     begin
-      Log(Format('PrepareToInstall: Locks still detected at attempt %d, re-issuing taskkill...', [RetryCount]));
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Tools3000.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Picasa_Viewer.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_WindowKit.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_GpuiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_UiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im tools3000-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      Log(Format('PrepareToInstall: Locks still detected at attempt %d, re-running native process sweep...', [RetryCount]));
+      TerminateTools3000ProcessesNative(True, True, True, TargetDir, True);
     end;
   end;
 

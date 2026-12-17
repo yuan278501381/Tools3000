@@ -55,6 +55,7 @@ struct PinPasteCandidate {
     bool isGeneratedCard = false;
     float cardCornerRadius = 0.0f;
     std::wstring sourceText;
+    std::wstring gifFilePath;        // 若源自本地多帧动画 GIF 文件，记录原始路径以便按动图贴图循环播放
     std::vector<TextCardBlockLayout> precomputedTextBlocks;
     std::string timestamp;
     uint64_t contentFingerprint = 0; // 64-bit 像素+文本内容指纹，用于防误杀同尺寸新图及桌面防重复套娃
@@ -101,6 +102,8 @@ public:
 
     /// 颜色与微晶字签生成单一事实源（供 PinWindow 及连续回溯会话调度器共享复用）
     static bool parseHexColor(const std::wstring& s, cv::Scalar& bgr, std::wstring& label);
+    /// 通用 CSS/设计色值解析：支持 #RGB/#RRGGBB/#RRGGBBAA、rgb()/rgba()、hsl()/hsla()
+    static bool parseColorString(const std::wstring& s, cv::Scalar& bgr, std::wstring& label);
     static cv::Mat renderColorSwatch(const cv::Scalar& bgr, const std::wstring& label, float dpiScaleOverride = 1.0f);
     static cv::Mat renderTextToImage(const std::wstring& text, float dpiScaleOverride = 0.0f);
     static cv::Mat renderTextCard(const std::wstring& text,

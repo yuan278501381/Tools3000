@@ -27,6 +27,33 @@ namespace {
 
 constexpr auto HotkeyDispatchTimeout = std::chrono::seconds(10);
 
+/// 判断是否为系统级硬禁止快捷键，并返回双语可读说明
+std::string describeHardBlockedHotkey(const HotkeyDef& def) {
+    const UINT mods = static_cast<UINT>(def.modifiers) & ~(static_cast<UINT>(MOD_NOREPEAT));
+    if (mods == MOD_WIN && def.virtualKey == 'L') {
+        return UiI18n::trUtf8("Win+L 为系统锁屏保留键，不可覆盖",
+                              "Win+L is reserved for Windows Lock Screen and cannot be overridden");
+    }
+    if ((mods & MOD_CONTROL) && (mods & MOD_ALT) && !(mods & MOD_WIN) && def.virtualKey == VK_DELETE) {
+        return UiI18n::trUtf8("Ctrl+Alt+Delete 为 Windows 安全保留键，不可覆盖",
+                              "Ctrl+Alt+Delete is a Windows security shortcut and cannot be overridden");
+    }
+    if (mods == MOD_ALT && def.virtualKey == VK_TAB) {
+        return UiI18n::trUtf8("Alt+Tab 为系统窗口切换保留键，不可覆盖",
+                              "Alt+Tab is reserved for window switching and cannot be overridden");
+    }
+    if (mods == (MOD_CONTROL | MOD_SHIFT) && def.virtualKey == VK_ESCAPE) {
+        return UiI18n::trUtf8("Ctrl+Shift+Esc 为系统任务管理器保留键，不可覆盖",
+                              "Ctrl+Shift+Esc is reserved for Task Manager and cannot be overridden");
+    }
+    if (mods == MOD_ALT && def.virtualKey == VK_F4) {
+        return UiI18n::trUtf8("Alt+F4 为系统关闭窗口保留键，不可覆盖",
+                              "Alt+F4 is reserved for closing windows and cannot be overridden");
+    }
+    return UiI18n::trUtf8("该组合键为系统保留快捷键，不可覆盖",
+                          "This shortcut is reserved by Windows and cannot be overridden");
+}
+
 bool isForeignHotkeyThread(DWORD ownerThreadId) noexcept {
     return ownerThreadId != 0 && ownerThreadId != GetCurrentThreadId();
 }
@@ -151,6 +178,14 @@ bool HotkeyDef::isSafe() const {
 
     // 严苛红线：严格禁止单字母 (A~Z)、单数字 (0~9)、单标点符号或单编辑键无修饰键注册为全局热键
     return false;
+}
+
+HotkeySafetyLevel HotkeyDef::safetyLevel() const noexcept {
+    return classifyHotkeySafety(static_cast<UINT>(modifiers), virtualKey, isDoubleTap());
+}
+
+HotkeySafetyLevel HotkeyManager::classifySafety(const HotkeyDef& def) noexcept {
+    return def.safetyLevel();
 }
 
 std::string HotkeyDef::toString() const {
@@ -1102,9 +1137,14 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
     }
     std::lock_guard lock(m_mutex);
 
-    // 0. 安全矩阵校验：严禁无修饰键的单字母、单数字、单标点符号注册为全局热键
+    // 0. 安全矩阵校验：严禁无修饰键的单字母、单数字、单标点符号以及系统硬保留键注册为全局热键
     if (!def.isSafe()) {
         LOG_WARN("拒绝注册不安全的全局快捷键: name={}, def={}", name, def.toString());
+        return false;
+    }
+    if (classifySafety(def) == HotkeySafetyLevel::HardBlocked) {
+        LOG_WARN("[HotkeyGuard] Rejected hard-blocked system shortcut during register: name={}, def={}",
+                 name, def.toString());
         return false;
     }
 
@@ -1274,11 +1314,10 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
         LOG_WARN("重绑定拒绝不安全的快捷键: name={}, def={}", name, newDef.toString());
         return false;
     }
-    // 系统内核锁屏硬红线：严禁覆盖 Win+L，防止用户工作站锁屏失效
-    if (!newDef.isDoubleTap() && newDef.virtualKey == 'L' &&
-        (static_cast<UINT>(newDef.modifiers) & static_cast<UINT>(ModKey::Win)) != 0 &&
-        (static_cast<UINT>(newDef.modifiers) & ~static_cast<UINT>(ModKey::Win)) == 0) {
-        LOG_WARN("[HotkeyGuard] Rejected system lock-screen shortcut Win+L for name={}", name);
+    // 系统级硬保留红线：严禁覆盖 Win+L / Ctrl+Alt+Delete / Alt+Tab / Ctrl+Shift+Esc / Alt+F4
+    if (classifySafety(newDef) == HotkeySafetyLevel::HardBlocked) {
+        LOG_WARN("[HotkeyGuard] Rejected hard-blocked system shortcut during rebind: name={}, def={}",
+                 name, newDef.toString());
         return false;
     }
 
@@ -1286,6 +1325,14 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
     auto it = m_hotkeys.find(name);
     if (it == m_hotkeys.end()) {
         LOG_WARN("尝试重绑定不存在的快捷键: name={}", name);
+        return false;
+    }
+
+    // 统一前置拦截内部重复绑定（彻底堵住 m_paused / useHook / armed=false / suspended 路径的静默双绑漏洞）
+    if (const auto internalConflict = checkInternalConflictLocked(newDef, name);
+        internalConflict.hasConflict) {
+        LOG_WARN("[HotkeyGuard] Rejected duplicate internal hotkey binding: name={}, def={}, conflictWith={}",
+                 name, newDef.toString(), internalConflict.conflictWith);
         return false;
     }
 
@@ -1712,6 +1759,23 @@ bool HotkeyManager::isConflict(const HotkeyDef& def) const {
     return false;
 }
 
+HotkeyConflictInfo HotkeyManager::checkInternalConflictLocked(
+    const HotkeyDef& def,
+    const std::string& currentName) const {
+    for (const auto& [name, entry] : m_hotkeys) {
+        if (!entry.featureEnabled) {
+            continue;
+        }
+        if (name != currentName && !entry.def.isEmpty() && entry.def == def) {
+            return {true, "internal", UiI18n::trFmtUtf8("与 [{0}] 冲突", "Conflicts with [{0}]", {name})};
+        }
+    }
+    if (const std::string extOwner = checkExternalDoubleTapConflictLocked(def); !extOwner.empty()) {
+        return {true, "internal", UiI18n::trFmtUtf8("与 [{0}] 冲突", "Conflicts with [{0}]", {extOwner})};
+    }
+    return {false, "none", ""};
+}
+
 HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std::string& currentName) const {
     const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
     if (isForeignHotkeyThread(ownerThreadId)) {
@@ -1727,10 +1791,8 @@ HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std:
     if (!def.isSafe()) {
         return {true, "unsafe", UiI18n::trUtf8("字母与符号键请搭配 Ctrl、Alt 或 Win 使用", "Letter and symbol keys must be combined with Ctrl, Alt, or Win")};
     }
-    if (!def.isDoubleTap() && def.virtualKey == 'L' &&
-        (static_cast<UINT>(def.modifiers) & static_cast<UINT>(ModKey::Win)) != 0 &&
-        (static_cast<UINT>(def.modifiers) & ~static_cast<UINT>(ModKey::Win)) == 0) {
-        return {true, "unsafe", UiI18n::trUtf8("Win+L 为系统锁屏保留键，不可覆盖", "Win+L is reserved for Windows Lock Screen and cannot be overridden")};
+    if (classifySafety(def) == HotkeySafetyLevel::HardBlocked) {
+        return {true, "unsafe", describeHardBlockedHotkey(def)};
     }
 
     std::lock_guard lock(m_mutex);
@@ -1740,16 +1802,9 @@ HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std:
     if (const auto selfIt = m_hotkeys.find(currentName); selfIt != m_hotkeys.end()) {
         currentIsScopedUnarmed = !selfIt->second.armed || !selfIt->second.featureEnabled;
     }
-    for (const auto& [name, entry] : m_hotkeys) {
-        if (!entry.featureEnabled) {
-            continue;
-        }
-        if (name != currentName && !entry.def.isEmpty() && entry.def == def) {
-            return {true, "internal", UiI18n::trFmtUtf8("与 [{0}] 冲突", "Conflicts with [{0}]", {name})};
-        }
-    }
-    if (const std::string extOwner = checkExternalDoubleTapConflictLocked(def); !extOwner.empty()) {
-        return {true, "internal", UiI18n::trFmtUtf8("与 [{0}] 冲突", "Conflicts with [{0}]", {extOwner})};
+    if (const auto internalConflict = checkInternalConflictLocked(def, currentName);
+        internalConflict.hasConflict) {
+        return internalConflict;
     }
 
     // 场景按需热键（如文件对话框前台热键、录屏期间热键）平时不占用全局系统热键，无需用全局探针误报外部冲突
@@ -1788,6 +1843,7 @@ void HotkeyManager::handleHotkeyMessage(WPARAM wParam) {
     }
     int id = static_cast<int>(wParam);
     std::string name;
+    HotkeyDef def;
     HotkeyCallback callback;
 
     {
@@ -1801,7 +1857,17 @@ void HotkeyManager::handleHotkeyMessage(WPARAM wParam) {
         if (!entryIt->second.featureEnabled || entryIt->second.suspendedByApp ||
             entryIt->second.suspendedByCaptureModal) return;
 
+        def = entryIt->second.def;
         callback = entryIt->second.callback;
+    }
+
+    // Issue #153 防线 1：RegisterHotKey(WM_HOTKEY) 触发含 Alt（非 Win）热键（如 Alt+V）后，
+    // 当用户松开 Alt 时，Chrome/Edge/Electron/Office 会将未伴随其他窗内键的 Alt 抬起判定为
+    // 激活顶部三点菜单栏并强行劫走 <textarea> 焦点；立即注入 0xFC (VK_NONAME) 中和脉冲彻底阻断。
+    const UINT effectiveMods = static_cast<UINT>(def.modifiers) & ~(static_cast<UINT>(MOD_NOREPEAT));
+    if ((effectiveMods & static_cast<UINT>(MOD_ALT)) != 0 &&
+        (effectiveMods & static_cast<UINT>(MOD_WIN)) == 0) {
+        KeyboardHook::suppressAltMenuActivation();
     }
 
     LOG_DEBUG("快捷键触发: name={}", name);

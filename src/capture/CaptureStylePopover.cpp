@@ -213,6 +213,16 @@ StylePopoverType resolveStylePopoverForButton(const ToolbarButton& btn, const Ca
             default:                         return StylePopoverType::TextColor;
         }
     }
+    if (btn.command == ToolbarCommand::CycleStrokeWidth) {
+        if (btn.tool == MarkupTool::Mosaic ||
+            btn.tool == MarkupTool::Blur ||
+            btn.tool == MarkupTool::Inpaint) {
+            return StylePopoverType::EffectBrushStyle;
+        }
+        if (btn.tool == MarkupTool::Eraser) {
+            return StylePopoverType::EraserStyle;
+        }
+    }
     return StylePopoverType::None;
 }
 
@@ -250,6 +260,8 @@ void closeStylePopover(CaptureState& state) {
     state.stylePopover.headerRect = {};
     state.stylePopover.titleRect = {};
     state.stylePopover.switchTrackRect = {};
+    state.stylePopover.sliderTrackRect = {};
+    state.stylePopover.isDraggingSlider = false;
     state.stylePopover.hitItems.clear();
     state.stylePopover.hoveredHitIndex = -1;
     state.stylePopover.openedByHover = false;
@@ -332,6 +344,10 @@ std::wstring stylePopoverTitle(const CaptureState& state, StylePopoverType type,
                 : tools3000::core::trWCstrFor(zh, L"文字外框", L"Text Border");
         case StylePopoverType::TextBoxFill:
             return tools3000::core::trWCstrFor(zh, L"背景填充", L"Background Fill");
+        case StylePopoverType::EffectBrushStyle:
+            return tools3000::core::trWCstrFor(zh, L"形态与笔刷", L"Mode & Brush");
+        case StylePopoverType::EraserStyle:
+            return tools3000::core::trWCstrFor(zh, L"橡皮擦半径", L"Eraser Radius");
         default:
             return L"";
     }
@@ -348,6 +364,7 @@ void layoutStylePopover(CaptureState& state, D2D1_SIZE_F surfaceSize, float scal
     pop.section1LabelY = 0.0f;
     pop.section2LabelY = 0.0f;
     pop.section3LabelY = 0.0f;
+    pop.sliderTrackRect = {};
 
     if (pop.type == StylePopoverType::None || surfaceSize.width <= 0.0f || surfaceSize.height <= 0.0f) {
         return;
@@ -355,6 +372,127 @@ void layoutStylePopover(CaptureState& state, D2D1_SIZE_F surfaceSize, float scal
 
     const float s = std::clamp(scale > 0.0f ? scale : 1.0f, 1.0f, 5.0f);
     const bool zh = state.toolbarLayoutChinese;
+
+    // 专属无色卡微面板：马赛克/模糊/消除形态与笔刷 + 画笔局部橡皮擦半径
+    if (pop.type == StylePopoverType::EffectBrushStyle || pop.type == StylePopoverType::EraserStyle) {
+        const float padX = 12.0f * s;
+        const float padY = 10.0f * s;
+        const float popupW = (pop.type == StylePopoverType::EffectBrushStyle ? 232.0f : 216.0f) * s;
+        const float innerW = popupW - padX * 2.0f;
+        const float headerH = 24.0f * s;
+        const float secLabelH = 16.0f * s;
+        const float modeRowH = 28.0f * s;
+        const float sliderH = 24.0f * s;
+        const float pillRowH = 26.0f * s;
+        const float secGap = 8.0f * s;
+
+        float popupH = padY + headerH + 6.0f * s;
+        if (pop.type == StylePopoverType::EffectBrushStyle) {
+            popupH += modeRowH + secGap;
+        }
+        popupH += secLabelH + 4.0f * s + sliderH + secGap + pillRowH + padY;
+
+        pop.popupRect = resolvePopoverAnchorRect(state, pop.anchorButtonRect, popupW, popupH, surfaceSize, s);
+        const float leftX = pop.popupRect.left + padX;
+        float curY = pop.popupRect.top + padY;
+
+        pop.headerRect = D2D1::RectF(leftX, curY, leftX + innerW, curY + headerH);
+        pop.titleRect = pop.headerRect;
+        curY += headerH + 6.0f * s;
+
+        auto appendPillRowLocal = [&](StylePopoverHitKind kind,
+                                      const std::vector<std::pair<int, std::wstring>>& entries,
+                                      int selectedIndex,
+                                      float rowHeight) {
+            const size_t n = entries.size();
+            if (n == 0) return;
+            const float pGap = 5.0f * s;
+            const float pW = (innerW - pGap * static_cast<float>(n - 1)) / static_cast<float>(n);
+            for (size_t i = 0; i < n; ++i) {
+                const float x0 = leftX + static_cast<float>(i) * (pW + pGap);
+                StylePopoverHitItem item{};
+                item.kind = kind;
+                item.intParam = entries[i].first;
+                item.label = entries[i].second;
+                item.isSelected = (static_cast<int>(i) == selectedIndex);
+                item.rect = D2D1::RectF(x0, curY, x0 + pW, curY + rowHeight);
+                pop.hitItems.push_back(std::move(item));
+            }
+            curY += rowHeight;
+        };
+
+        if (pop.type == StylePopoverType::EffectBrushStyle) {
+            const std::vector<std::pair<int, std::wstring>> modeEntries = {
+                {0, tools3000::core::trWCstrFor(zh, L"矩形框", L"Rectangle")},
+                {1, tools3000::core::trWCstrFor(zh, L"自由涂抹", L"Freehand")},
+            };
+            appendPillRowLocal(StylePopoverHitKind::EffectModeOption, modeEntries,
+                               state.effectFreehandMode ? 1 : 0, modeRowH);
+            curY += secGap;
+
+            pop.section1LabelY = curY;
+            curY += secLabelH + 4.0f * s;
+
+            pop.sliderMin = state.effectFreehandMode ? 8 : 2;
+            pop.sliderMax = state.effectFreehandMode ? 64 : 32;
+            pop.sliderValue = state.effectFreehandMode
+                ? std::clamp(state.effectBrushWidth, 8, 64)
+                : std::clamp(state.currentStrokeWidth, 2, 32);
+            pop.sliderTrackRect = D2D1::RectF(leftX, curY, leftX + innerW, curY + sliderH);
+            StylePopoverHitItem sliderItem{};
+            sliderItem.kind = StylePopoverHitKind::SliderTrack;
+            sliderItem.intParam = pop.sliderValue;
+            sliderItem.rect = pop.sliderTrackRect;
+            pop.hitItems.push_back(std::move(sliderItem));
+            curY += sliderH + secGap;
+
+            static constexpr std::array<int, 5> kFreehandSizes = {8, 16, 24, 40, 64};
+            static constexpr std::array<int, 5> kBoxStrengths = {4, 8, 14, 22, 32};
+            const auto& presets = state.effectFreehandMode ? kFreehandSizes : kBoxStrengths;
+            std::vector<std::pair<int, std::wstring>> wEntries;
+            int selIdx = -1;
+            int bestDist = 999;
+            for (size_t i = 0; i < presets.size(); ++i) {
+                wEntries.emplace_back(presets[i], std::format(L"{}", presets[i]));
+                const int d = std::abs(pop.sliderValue - presets[i]);
+                if (d < bestDist) {
+                    bestDist = d;
+                    selIdx = static_cast<int>(i);
+                }
+            }
+            appendPillRowLocal(StylePopoverHitKind::WidthOption, wEntries, selIdx, pillRowH);
+        } else {
+            pop.section1LabelY = curY;
+            curY += secLabelH + 4.0f * s;
+
+            pop.sliderMin = 8;
+            pop.sliderMax = 60;
+            pop.sliderValue = std::clamp(state.eraserRadius, 8, 60);
+            pop.sliderTrackRect = D2D1::RectF(leftX, curY, leftX + innerW, curY + sliderH);
+            StylePopoverHitItem sliderItem{};
+            sliderItem.kind = StylePopoverHitKind::SliderTrack;
+            sliderItem.intParam = pop.sliderValue;
+            sliderItem.rect = pop.sliderTrackRect;
+            pop.hitItems.push_back(std::move(sliderItem));
+            curY += sliderH + secGap;
+
+            static constexpr std::array<int, 5> kEraserRadii = {10, 18, 28, 44, 60};
+            std::vector<std::pair<int, std::wstring>> rEntries;
+            int selIdx = -1;
+            int bestDist = 999;
+            for (size_t i = 0; i < kEraserRadii.size(); ++i) {
+                rEntries.emplace_back(kEraserRadii[i], std::format(L"{}", kEraserRadii[i]));
+                const int d = std::abs(pop.sliderValue - kEraserRadii[i]);
+                if (d < bestDist) {
+                    bestDist = d;
+                    selIdx = static_cast<int>(i);
+                }
+            }
+            appendPillRowLocal(StylePopoverHitKind::WidthOption, rEntries, selIdx, pillRowH);
+        }
+        return;
+    }
+
     const bool curved = isCurvedTextActive(state);
     const bool hasSwitch = (pop.type != StylePopoverType::TextColor);
     const bool featureOn = isStylePopoverFeatureEnabled(state, pop.type);
@@ -878,7 +1016,62 @@ StylePopoverCommitResult applyStylePopoverItem(CaptureState& state, int hitIndex
                     el.textBoxBorder = true;
                     el.textBoxBorderWidth = bw;
                 });
+            } else if (type == StylePopoverType::EffectBrushStyle) {
+                if (state.effectFreehandMode) {
+                    const int bw = std::clamp(item.intParam, 8, 64);
+                    state.effectBrushWidth = bw;
+                    state.stylePopover.sliderValue = bw;
+                    if (state.activeElement && state.activeElement->isFreehandMask &&
+                        (state.activeElement->tool == MarkupTool::Mosaic ||
+                         state.activeElement->tool == MarkupTool::Blur ||
+                         state.activeElement->tool == MarkupTool::Inpaint)) {
+                        state.markup.pushUndoSnapshot();
+                        state.activeElement->thickness = static_cast<float>(bw);
+                        state.markup.invalidateFilterAndUnderlayCache();
+                        outMarkupDirty = true;
+                    }
+                } else {
+                    const int strength = std::clamp(item.intParam, 2, 32);
+                    state.currentStrokeWidth = strength;
+                    state.stylePopover.sliderValue = strength;
+                    state.saveCurrentToToolFamily(state.currentTool);
+                    if (state.activeElement &&
+                        (state.activeElement->tool == MarkupTool::Mosaic ||
+                         state.activeElement->tool == MarkupTool::Blur ||
+                         state.activeElement->tool == MarkupTool::Inpaint)) {
+                        state.markup.pushUndoSnapshot();
+                        if (state.activeElement->tool == MarkupTool::Mosaic) {
+                            state.activeElement->mosaicBlockSize = (std::max)(4, strength * 2);
+                        } else if (state.activeElement->tool == MarkupTool::Blur) {
+                            state.activeElement->mosaicBlockSize = (std::max)(3, strength * 3 + 1);
+                        } else {
+                            state.activeElement->inpaintRadius = std::clamp(strength, 1, 32);
+                        }
+                        state.markup.invalidateFilterAndUnderlayCache();
+                        outMarkupDirty = true;
+                    }
+                }
+            } else if (type == StylePopoverType::EraserStyle) {
+                const int rad = std::clamp(item.intParam, 8, 60);
+                state.eraserRadius = rad;
+                state.stylePopover.sliderValue = rad;
             }
+            break;
+        }
+
+        case StylePopoverHitKind::EffectModeOption: {
+            if (type == StylePopoverType::EffectBrushStyle) {
+                const bool wantFreehand = (item.intParam != 0);
+                state.effectFreehandMode = wantFreehand;
+                state.loupeToastUntil = GetTickCount() + 1300;
+                state.loupeToastMessage = wantFreehand
+                    ? tools3000::core::trWCstrFor(zh, L"已切换为自由画笔涂抹", L"Switched to Freehand Brush")
+                    : tools3000::core::trWCstrFor(zh, L"已切换为矩形框选", L"Switched to Rectangle Box");
+            }
+            break;
+        }
+
+        case StylePopoverHitKind::SliderTrack: {
             break;
         }
 
@@ -940,6 +1133,65 @@ StylePopoverCommitResult applyStylePopoverItem(CaptureState& state, int hitIndex
     saveUserMarkupPreferences(state);
     state.toolbarLayoutValid = false;
     return StylePopoverCommitResult::Applied;
+}
+
+bool applyStylePopoverSliderAtX(CaptureState& state, float x, bool& outMarkupDirty) {
+    outMarkupDirty = false;
+    auto& pop = state.stylePopover;
+    if (pop.type != StylePopoverType::EffectBrushStyle &&
+        pop.type != StylePopoverType::EraserStyle) {
+        return false;
+    }
+    const float trackW = pop.sliderTrackRect.right - pop.sliderTrackRect.left;
+    if (trackW <= 4.0f || pop.sliderMax <= pop.sliderMin) {
+        return false;
+    }
+
+    const float pad = 7.0f * (state.dpiScale > 0.0f ? state.dpiScale : 1.0f);
+    const float usableL = pop.sliderTrackRect.left + pad;
+    const float usableR = (std::max)(usableL + 1.0f, pop.sliderTrackRect.right - pad);
+    const float ratio = std::clamp((x - usableL) / (usableR - usableL), 0.0f, 1.0f);
+    const int newVal = std::clamp(
+        pop.sliderMin + static_cast<int>(std::lround(ratio * static_cast<float>(pop.sliderMax - pop.sliderMin))),
+        pop.sliderMin, pop.sliderMax);
+
+    if (newVal == pop.sliderValue) {
+        return false;
+    }
+    pop.sliderValue = newVal;
+
+    if (pop.type == StylePopoverType::EraserStyle) {
+        state.eraserRadius = newVal;
+    } else if (state.effectFreehandMode) {
+        state.effectBrushWidth = newVal;
+        if (state.activeElement && state.activeElement->isFreehandMask &&
+            (state.activeElement->tool == MarkupTool::Mosaic ||
+             state.activeElement->tool == MarkupTool::Blur ||
+             state.activeElement->tool == MarkupTool::Inpaint)) {
+            state.activeElement->thickness = static_cast<float>(newVal);
+            state.markup.invalidateFilterAndUnderlayCache();
+            outMarkupDirty = true;
+        }
+    } else {
+        state.currentStrokeWidth = newVal;
+        state.saveCurrentToToolFamily(state.currentTool);
+        if (state.activeElement &&
+            (state.activeElement->tool == MarkupTool::Mosaic ||
+             state.activeElement->tool == MarkupTool::Blur ||
+             state.activeElement->tool == MarkupTool::Inpaint)) {
+            if (state.activeElement->tool == MarkupTool::Mosaic) {
+                state.activeElement->mosaicBlockSize = (std::max)(4, newVal * 2);
+            } else if (state.activeElement->tool == MarkupTool::Blur) {
+                state.activeElement->mosaicBlockSize = (std::max)(3, newVal * 3 + 1);
+            } else {
+                state.activeElement->inpaintRadius = std::clamp(newVal, 1, 32);
+            }
+            state.markup.invalidateFilterAndUnderlayCache();
+            outMarkupDirty = true;
+        }
+    }
+    state.toolbarLayoutValid = false;
+    return true;
 }
 
 }  // namespace tools3000::capture

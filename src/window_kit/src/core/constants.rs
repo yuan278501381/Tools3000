@@ -52,6 +52,7 @@ pub const WM_WK_INTERNAL_WORKSPACE_PROGRESS: u32 = WM_APP + 113;
 pub const WM_WK_INTERNAL_SLINT_EVENT: u32 = WM_APP + 114;
 pub const WM_WK_INTERNAL_QS_KEY: u32 = WM_APP + 115;
 pub const WM_WK_INTERNAL_QS_OUTSIDE_CLICK: u32 = WM_APP + 116;
+pub const WM_WK_INTERNAL_SNAP_CYCLE_LAYOUT: u32 = WM_APP + 117;
 
 /// WM_WK_EXECUTE_ACTION (WM_APP + 2) 的 wParam 动作编码契约
 pub const ACTION_TOGGLE_ALWAYS_ON_TOP: usize = 1;
@@ -140,9 +141,21 @@ pub const BORDER_STYLE_PREVIEW_MS: u32 = 1200;
 pub const FOREIGN_SEND_TIMEOUT_MS: u32 = 100;
 pub const WORKSPACE_MATCH_TIMEOUT_MS: u64 = 8000;
 pub const WORKSPACE_POLL_INTERVAL_MS: u64 = 150;
+/// 工作区启动期间对 EVENT_OBJECT_SHOW (rememberLastZone / centerNewWindows) 的额外宽限抑制时长（毫秒）
+pub const WORKSPACE_LAUNCH_SUPPRESSION_GRACE_MS: u64 = 2500;
+/// 工作区窗口安置后稳态复核阶段时间点与允许像素容差（专治 Electron/浏览器冷启自我复位）
+pub const WORKSPACE_POST_VERIFY_STAGE1_MS: u64 = 350;
+pub const WORKSPACE_POST_VERIFY_STAGE2_MS: u64 = 850;
+pub const WORKSPACE_POST_VERIFY_TOLERANCE_PX: i32 = 8;
+/// 工作区捕获严格分区贴合判定阈值（防止普通自由摆放窗口被巧合 IoU 误绑 SnapZones 槽位）
+pub const STRICT_ZONE_MATCH_MIN_IOU: f64 = 0.94;
+pub const STRICT_ZONE_MATCH_MAX_EDGE_DIFF_PX: i32 = 16;
 
 /// 动效时长与物理阻尼参数（对标原生桌面丝滑体验）
 pub const ANIM_SNAP_OVERLAY_FADE_MS: f32 = 110.0;
+/// 滚轮切换分屏布局后顶部名称微晶浮标停留与淡出时长（合计 1.6s）
+pub const SNAP_LAYOUT_INDICATOR_HOLD_MS: f32 = 1320.0;
+pub const SNAP_LAYOUT_INDICATOR_FADE_MS: f32 = 280.0;
 pub const ANIM_AOT_PULSE_MS: f32 = 230.0;
 pub const SNAP_UNSNAP_RESTORE_DRAG_PX: i32 = 18;
 pub const SNAP_TOP_EDGE_CANCEL_PX: i32 = 160;

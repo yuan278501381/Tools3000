@@ -336,10 +336,15 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                 isActiveTool = (state.effectiveCornerRadius() > 0.5f ||
                                 state.sliderPopup.type == SliderPopupType::SelectionCornerRadius);
             }
+            if (button.command == ToolbarCommand::ToggleEffectBrushMode) {
+                isActiveTool = (button.intParam == (state.effectFreehandMode ? 1 : 0));
+            }
             if (button.command == ToolbarCommand::CycleStrokeWidth) {
                 isActiveTool = (state.sliderPopup.type == SliderPopupType::StrokeWidth ||
                                 state.sliderPopup.type == SliderPopupType::TextFontSize ||
-                                state.sliderPopup.type == SliderPopupType::MosaicBlockSize);
+                                state.sliderPopup.type == SliderPopupType::MosaicBlockSize ||
+                                state.stylePopover.type == StylePopoverType::EffectBrushStyle ||
+                                state.stylePopover.type == StylePopoverType::EraserStyle);
             }
             if (button.command == ToolbarCommand::CycleSpotlightDim) {
                 isActiveTool = (state.sliderPopup.type == SliderPopupType::SpotlightDim);
@@ -1214,9 +1219,9 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
             }
         }
     }
-    // 箭头样式下拉菜单 (标准箭头、细线箭头、燕尾箭头、双向箭头、立体箭头、路线箭头)
+    // 箭头样式下拉菜单 (标准箭头、细线箭头、燕尾箭头、双向箭头、渐隐弧箭、丝带曲线、空心锥形)
     else if (state.openSubmenu == SubmenuType::ArrowStyle) {
-        float menuW = 142.0f * scale;
+        float menuW = 152.0f * scale;
         float itemH = 31.0f * scale;
         float itemGap = 3.5f * scale;
         float padX = 8.0f * scale;
@@ -1225,12 +1230,13 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
         struct ArrowItem { ArrowStyle style; std::wstring label; };
         const bool zh = state.toolbarLayoutChinese;
         std::vector<ArrowItem> items = {
-            { ArrowStyle::Standard,    tools3000::core::trWCstrFor(zh, L"标准箭头", L"Standard") },
-            { ArrowStyle::Thin,        tools3000::core::trWCstrFor(zh, L"细线箭头", L"Thin") },
-            { ArrowStyle::Tech,        tools3000::core::trWCstrFor(zh, L"燕尾箭头", L"Stealth") },
-            { ArrowStyle::DoubleEnded, tools3000::core::trWCstrFor(zh, L"双向箭头", L"Double") },
-            { ArrowStyle::SweepFade,   tools3000::core::trWCstrFor(zh, L"渐隐弧箭", L"Sweep Fade") },
-            { ArrowStyle::CubicRibbon, tools3000::core::trWCstrFor(zh, L"丝带曲线", L"S-Curve Ribbon") },
+            { ArrowStyle::Standard,      tools3000::core::trWCstrFor(zh, L"标准箭头", L"Standard") },
+            { ArrowStyle::Thin,          tools3000::core::trWCstrFor(zh, L"细线箭头", L"Thin") },
+            { ArrowStyle::Tech,          tools3000::core::trWCstrFor(zh, L"燕尾箭头", L"Stealth") },
+            { ArrowStyle::DoubleEnded,   tools3000::core::trWCstrFor(zh, L"双向箭头", L"Double") },
+            { ArrowStyle::SweepFade,     tools3000::core::trWCstrFor(zh, L"渐隐弧箭", L"Sweep Fade") },
+            { ArrowStyle::CubicRibbon,   tools3000::core::trWCstrFor(zh, L"丝带曲线", L"S-Curve Ribbon") },
+            { ArrowStyle::HollowTapered, tools3000::core::trWCstrFor(zh, L"空心锥形", L"Hollow Tapered") },
         };
 
         float menuH = items.size() * itemH + (items.size() - 1) * itemGap + 2.0f * padY;
@@ -1277,6 +1283,7 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
                              : (items[i].style == ArrowStyle::Tech) ? CaptureIconId::ToolArrowWing
                              : (items[i].style == ArrowStyle::SweepFade) ? CaptureIconId::ToolArrowSweepFade
                              : (items[i].style == ArrowStyle::CubicRibbon) ? CaptureIconId::ToolArrowCubicRibbon
+                             : (items[i].style == ArrowStyle::HollowTapered) ? CaptureIconId::ToolArrowHollowTapered
                              : CaptureIconId::ToolArrowStandard;
             auto arrowRect = D2D1::RectF(itemRect.left + 6.0f * scale, itemRect.top, itemRect.left + 42.0f * scale, itemRect.bottom);
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), arrowIconId, arrowRect,
@@ -2428,6 +2435,20 @@ void CaptureRenderer::drawStylePopover(CaptureState& state) {
             drawSectionCaption(pop.section2LabelY, tools3000::core::trWCstrFor(zh, L"粗细", L"Width"));
             drawSectionCaption(pop.section3LabelY, tools3000::core::trWCstrFor(zh, L"圆角", L"Corner Radius"));
         }
+    } else if (pop.type == StylePopoverType::EffectBrushStyle) {
+        const std::wstring cap = state.effectFreehandMode
+            ? std::format(L"{} · {}px",
+                          tools3000::core::trWCstrFor(zh, L"笔刷粗细", L"Brush Width"),
+                          pop.sliderValue)
+            : std::format(L"{} · {}",
+                          tools3000::core::trWCstrFor(zh, L"效果强度", L"Strength"),
+                          pop.sliderValue);
+        drawSectionCaption(pop.section1LabelY, cap);
+    } else if (pop.type == StylePopoverType::EraserStyle) {
+        const std::wstring cap = std::format(L"{} · {}px",
+                                             tools3000::core::trWCstrFor(zh, L"橡皮擦半径", L"Eraser Radius"),
+                                             pop.sliderValue);
+        drawSectionCaption(pop.section1LabelY, cap);
     }
 
     // 4. 遍历绘制全部交互控件（2x5 大色块 + Auto + 彩虹自定义 + 线型/粗细/不透明度/圆角胶囊）
@@ -2544,7 +2565,50 @@ void CaptureRenderer::drawStylePopover(CaptureState& state) {
             continue;
         }
 
-        // 胶囊选项按钮（线型 / 粗细 / 不透明度 / 圆角 / 曲线两端圆点）
+        if (it.kind == StylePopoverHitKind::SliderTrack) {
+            const float pad = 7.0f * scale;
+            const float trackL = it.rect.left + pad;
+            const float trackR = (std::max)(trackL + 1.0f, it.rect.right - pad);
+            const float trackCy = (it.rect.top + it.rect.bottom) * 0.5f;
+            const float trackH = 4.0f * scale;
+            const float ratio = (pop.sliderMax > pop.sliderMin)
+                ? std::clamp(static_cast<float>(pop.sliderValue - pop.sliderMin) /
+                             static_cast<float>(pop.sliderMax - pop.sliderMin), 0.0f, 1.0f)
+                : 0.0f;
+            const float knobX = trackL + (trackR - trackL) * ratio;
+
+            ComPtr<ID2D1SolidColorBrush> trkBg, trkFill, knobBr, knobRim;
+            m_renderTarget->CreateSolidColorBrush(
+                isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f)
+                       : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.14f),
+                trkBg.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(pal.accent, trkFill.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), knobBr.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(pal.accentBorder, knobRim.GetAddressOf());
+
+            if (trkBg) {
+                m_renderTarget->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(trackL, trackCy - trackH * 0.5f, trackR, trackCy + trackH * 0.5f),
+                                      trackH * 0.5f, trackH * 0.5f),
+                    trkBg.Get());
+            }
+            if (trkFill && knobX > trackL + 0.5f) {
+                m_renderTarget->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(trackL, trackCy - trackH * 0.5f, knobX, trackCy + trackH * 0.5f),
+                                      trackH * 0.5f, trackH * 0.5f),
+                    trkFill.Get());
+            }
+            const float knobR = ((isHovered || pop.isDraggingSlider) ? 7.2f : 6.2f) * scale;
+            if (knobBr) {
+                m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knobX, trackCy), knobR, knobR), knobBr.Get());
+            }
+            if (knobRim) {
+                m_renderTarget->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(knobX, trackCy), knobR, knobR), knobRim.Get(), 1.4f * scale);
+            }
+            continue;
+        }
+
+        // 胶囊选项按钮（线型 / 粗细 / 不透明度 / 圆角 / 曲线两端圆点 / 效果形态）
         const auto pillRR = D2D1::RoundedRect(it.rect, 6.0f * scale, 6.0f * scale);
         if (it.isSelected) {
             if (activeBgBrush) m_renderTarget->FillRoundedRectangle(pillRR, activeBgBrush.Get());

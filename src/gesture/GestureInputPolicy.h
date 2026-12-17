@@ -170,6 +170,46 @@ inline constexpr const char* edgeSlideTriggerKeyForZone(ScreenEdgeZone edgeZone)
     }
 }
 
+/// 从已大写化的手势编码推导其所需的屏幕边缘触发器键名（非边缘手势返回空串）。
+/// 与前端 gesture_required_trigger_key 保持 100% 单一事实源同构，保障边缘预置与触发掩码开箱自动联动。
+inline constexpr std::string_view requiredEdgeTriggerKeyForUpperCode(std::string_view upper) noexcept {
+    enum class EdgeId { None, Top, Bottom, Left, Right };
+    EdgeId edge = EdgeId::None;
+    std::string_view rest;
+    if (upper.starts_with("TOPEDGE+")) { edge = EdgeId::Top; rest = upper.substr(8); }
+    else if (upper.starts_with("BOTTOMEDGE+")) { edge = EdgeId::Bottom; rest = upper.substr(11); }
+    else if (upper.starts_with("LEFTEDGE+")) { edge = EdgeId::Left; rest = upper.substr(9); }
+    else if (upper.starts_with("RIGHTEDGE+")) { edge = EdgeId::Right; rest = upper.substr(10); }
+    else { return {}; }
+
+    bool isMiddleBtn = false;
+    while (true) {
+        if (rest.starts_with("CTRL+")) { rest.remove_prefix(5); continue; }
+        if (rest.starts_with("ALT+")) { rest.remove_prefix(4); continue; }
+        if (rest.starts_with("SHIFT+")) { rest.remove_prefix(6); continue; }
+        if (rest.starts_with("MIDDLE+")) { isMiddleBtn = true; rest.remove_prefix(7); continue; }
+        if (rest.starts_with("LEFT+")) { rest.remove_prefix(5); continue; }
+        if (rest.starts_with("RIGHT+")) { rest.remove_prefix(6); continue; }
+        if (rest.starts_with("X1+")) { rest.remove_prefix(3); continue; }
+        if (rest.starts_with("X2+")) { rest.remove_prefix(3); continue; }
+        break;
+    }
+    const bool isWheel = (rest == "WHEELUP" || rest == "WHEELDOWN");
+    const bool isMClick = isMiddleBtn && (rest == "CLICK");
+    switch (edge) {
+        case EdgeId::Top:
+            return isWheel ? "edge_top_wheel" : (isMClick ? "edge_top_middle_click" : "edge_top_slide");
+        case EdgeId::Bottom:
+            return isWheel ? "edge_bottom_wheel" : (isMClick ? "edge_bottom_middle_click" : "edge_bottom_slide");
+        case EdgeId::Left:
+            return isWheel ? "edge_left_wheel" : (isMClick ? "edge_left_middle_click" : "edge_left_slide");
+        case EdgeId::Right:
+            return isWheel ? "edge_right_wheel" : (isMClick ? "edge_right_middle_click" : "edge_right_slide");
+        default:
+            return {};
+    }
+}
+
 /// 判定指定屏幕边缘区域是否启用了独立中键单击触发位
 inline constexpr bool isEdgeMiddleClickAllowed(uint32_t triggerMask, ScreenEdgeZone edgeZone) noexcept {
     const uint32_t bit = edgeMiddleClickMaskForZone(edgeZone);
@@ -710,20 +750,27 @@ inline bool isGestureExemptInteractiveClassName(std::wstring_view cls) noexcept 
            cls == L"Tools3000_OcrResultWindow" ||
            cls == L"Tools3000_QuickTranslatePopup" ||
            cls == L"Tools3000_DialogRibbon" ||
-           cls == L"Tools3000_DialogRibbonOverlay";
+           cls == L"Tools3000_DialogRibbonOverlay" ||
+           cls == L"Tools3000_ScreenAnnotatorCanvas" ||
+           cls == L"Tools3000_ScreenAnnotatorToolbar";
 }
 
-/// 检查是否存在全局模态交互浮层处于可见状态（如全屏截图、长截图穿透框）
+/// 检查是否存在全局模态交互浮层处于可见状态（如全屏截图、长截图穿透框、非穿透态屏幕画板）
 inline bool isGestureGlobalModalOverlayVisible() noexcept {
-    auto visibleByClass = [](const wchar_t* clsName) noexcept -> bool {
+    auto visibleByClass = [](const wchar_t* clsName, bool requireInteractive) noexcept -> bool {
         HWND hwnd = nullptr;
-        while ((hwnd = FindWindowExW(nullptr, hwnd, clsName, nullptr)) != nullptr) {
-            if (IsWindowVisible(hwnd)) return true;
+        for (int guard = 0; guard < 32 && (hwnd = FindWindowExW(nullptr, hwnd, clsName, nullptr)) != nullptr; ++guard) {
+            if (!IsWindowVisible(hwnd)) continue;
+            if (requireInteractive && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0) {
+                continue;
+            }
+            return true;
         }
         return false;
     };
-    return visibleByClass(L"Tools3000_CaptureOverlay") ||
-           visibleByClass(L"Tools3000_ScrollCaptureOverlay");
+    return visibleByClass(L"Tools3000_CaptureOverlay", false) ||
+           visibleByClass(L"Tools3000_ScrollCaptureOverlay", false) ||
+           visibleByClass(L"Tools3000_ScreenAnnotatorCanvas", true);
 }
 
 /// 钩子按下瞬间光标命中的目标窗口分类结果（单次 WindowFromPoint 扫描即可同时判定）
@@ -749,7 +796,8 @@ inline GestureHookPointClassification classifyGestureHookPoint(POINT pt) noexcep
     wchar_t hitCls[128]{};
     GetClassNameW(hit, hitCls, static_cast<int>(std::size(hitCls)));
     if (isGesturePassThroughClassName(hitCls)) {
-        for (HWND cur = GetTopWindow(nullptr); cur != nullptr; cur = GetWindow(cur, GW_HWNDNEXT)) {
+        int guard = 0;
+        for (HWND cur = GetTopWindow(nullptr); cur != nullptr && guard < 512; cur = GetWindow(cur, GW_HWNDNEXT), ++guard) {
             if (!IsWindowVisible(cur)) continue;
             RECT rc{};
             if (!GetWindowRect(cur, &rc) || !PtInRect(&rc, pt)) continue;
@@ -1542,6 +1590,483 @@ inline LocalTrailViewportPlan planLocalTrailViewport(
     plan.requiresSurfaceReplace = mustReplace;
     plan.requiresOffsetOrBindCommit = mustReplace || !contentBound || originChanged;
     return plan;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 战役 2 纯策略：修饰键临时放行 (bypassModifier)、双键摇杆手势 (Rocker)、HUD 位置夹紧
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 按住指定修饰键临时放行鼠标手势（优先于修饰键手势前缀）
+enum class GestureBypassModifier : uint8_t {
+    None  = 0,
+    Alt   = 1,
+    Shift = 2,
+    Ctrl  = 3
+};
+
+inline GestureBypassModifier parseGestureBypassModifier(std::string_view value) noexcept {
+    if (value == "alt")   return GestureBypassModifier::Alt;
+    if (value == "shift") return GestureBypassModifier::Shift;
+    if (value == "ctrl")  return GestureBypassModifier::Ctrl;
+    return GestureBypassModifier::None;
+}
+
+inline const char* gestureBypassModifierToString(GestureBypassModifier mod) noexcept {
+    switch (mod) {
+        case GestureBypassModifier::Alt:   return "alt";
+        case GestureBypassModifier::Shift: return "shift";
+        case GestureBypassModifier::Ctrl:  return "ctrl";
+        case GestureBypassModifier::None:
+        default:                           return "none";
+    }
+}
+
+inline bool isValidBypassModifierString(std::string_view value) noexcept {
+    return value == "none" || value == "alt" || value == "shift" || value == "ctrl";
+}
+
+inline constexpr bool isBypassModifierActiveInMask(GestureBypassModifier mod, uint8_t modifiersMask) noexcept {
+    switch (mod) {
+        case GestureBypassModifier::Alt:   return (modifiersMask & MOUSE_MOD_ALT) != 0;
+        case GestureBypassModifier::Shift: return (modifiersMask & MOUSE_MOD_SHIFT) != 0;
+        case GestureBypassModifier::Ctrl:  return (modifiersMask & MOUSE_MOD_CTRL) != 0;
+        case GestureBypassModifier::None:
+        default:                           return false;
+    }
+}
+
+inline bool isBypassModifierPhysicallyPressed(GestureBypassModifier mod) noexcept {
+    switch (mod) {
+        case GestureBypassModifier::Alt:   return (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        case GestureBypassModifier::Shift: return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        case GestureBypassModifier::Ctrl:  return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        case GestureBypassModifier::None:
+        default:                           return false;
+    }
+}
+
+/// 规范双键摇杆手势编码与防误伤移动阈值 (< 6px)
+inline constexpr const char* kRockerCodeRightLeft = "RButton+LClick";
+inline constexpr const char* kRockerCodeLeftRight = "LButton+RClick";
+inline constexpr const char* kRockerCodeRightMiddle = "RButton+MClick";
+inline constexpr const char* kRockerCodeLeftMiddle = "LButton+MClick";
+inline constexpr int kRockerLeftDragMaxDistancePx = 6;
+inline constexpr int kRockerLeftDragMaxDistanceSq = kRockerLeftDragMaxDistancePx * kRockerLeftDragMaxDistancePx;
+
+/// 判定光标位移是否严格在左键摇杆防误伤半径 (< 6px) 内（用于防止文字框选与文件拖拽误触）
+inline constexpr bool isWithinRockerLeftMoveLimit(POINT startPt, POINT curPt,
+                                                  int maxDistSq = kRockerLeftDragMaxDistanceSq) noexcept {
+    const int64_t dx = static_cast<int64_t>(curPt.x) - static_cast<int64_t>(startPt.x);
+    const int64_t dy = static_cast<int64_t>(curPt.y) - static_cast<int64_t>(startPt.y);
+    return (dx * dx + dy * dy) < static_cast<int64_t>(maxDistSq);
+}
+
+/// 纯策略判定：按住右键点左键摇杆 (RButton+LClick) 是否应当被拦截触发
+inline constexpr bool canTriggerRightLeftRocker(
+    bool rockerEnabled,
+    bool rightLeftBound,
+    bool rightTriggerTracking,
+    bool hasMovedBeyondStrokeThreshold,
+    bool bypassActive) noexcept {
+    return rockerEnabled && rightLeftBound && rightTriggerTracking &&
+           !hasMovedBeyondStrokeThreshold && !bypassActive;
+}
+
+/// 纯策略判定：按住右键点中键摇杆 (RButton+MClick) 是否应当被拦截触发
+inline constexpr bool canTriggerRightMiddleRocker(
+    bool rockerEnabled,
+    bool rightMiddleBound,
+    bool rightTriggerTracking,
+    bool hasMovedBeyondStrokeThreshold,
+    bool bypassActive) noexcept {
+    return rockerEnabled && rightMiddleBound && rightTriggerTracking &&
+           !hasMovedBeyondStrokeThreshold && !bypassActive;
+}
+
+/// 纯策略判定：按住左键点右键摇杆 (LButton+RClick) 是否应当被拦截触发
+inline constexpr bool canTriggerLeftRightRocker(
+    bool rockerEnabled,
+    bool leftRightBound,
+    bool leftButtonHeld,
+    bool withinMoveLimit,
+    bool bypassActive) noexcept {
+    return rockerEnabled && leftRightBound && leftButtonHeld &&
+           withinMoveLimit && !bypassActive;
+}
+
+/// 纯策略判定：按住左键点中键摇杆 (LButton+MClick) 是否应当被拦截触发
+inline constexpr bool canTriggerLeftMiddleRocker(
+    bool rockerEnabled,
+    bool leftMiddleBound,
+    bool leftButtonHeld,
+    bool withinMoveLimit,
+    bool bypassActive) noexcept {
+    return rockerEnabled && leftMiddleBound && leftButtonHeld &&
+           withinMoveLimit && !bypassActive;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 轨迹末端修饰键后缀 (Issue #272: [Prefixes+]DirectionTrack+Suffix) 纯策略 (SSOT)
+// 支持 7 种后缀：+LClick / +MClick / +RClick / +WheelUp / +WheelDown / +X1Click / +X2Click
+// 严格区分无轨迹双键摇杆 (RButton+LClick 等) 与无轨迹滚轮 (WheelUp / TopEdge+WheelUp)
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace StrokeSuffixMask {
+    static constexpr uint32_t None      = 0u;
+    static constexpr uint32_t LClick    = 1u << 0;
+    static constexpr uint32_t MClick    = 1u << 1;
+    static constexpr uint32_t RClick    = 1u << 2;
+    static constexpr uint32_t WheelUp   = 1u << 3;
+    static constexpr uint32_t WheelDown = 1u << 4;
+    static constexpr uint32_t X1Click   = 1u << 5;
+    static constexpr uint32_t X2Click   = 1u << 6;
+    static constexpr uint32_t AnyClick  = LClick | MClick | RClick | X1Click | X2Click;
+    static constexpr uint32_t AnyWheel  = WheelUp | WheelDown;
+    static constexpr uint32_t All       = AnyClick | AnyWheel;
+}
+
+/// 将鼠标事件类型映射为规范轨迹末端后缀编码（不支持的事件返回空串 ""）
+inline constexpr const char* strokeSuffixCodeForEvent(MouseEventType type) noexcept {
+    switch (type) {
+        case MouseEventType::LeftDown:   return "LClick";
+        case MouseEventType::MiddleDown: return "MClick";
+        case MouseEventType::RightDown:  return "RClick";
+        case MouseEventType::WheelUp:    return "WheelUp";
+        case MouseEventType::WheelDown:  return "WheelDown";
+        case MouseEventType::X1Down:     return "X1Click";
+        case MouseEventType::X2Down:     return "X2Click";
+        default:                         return "";
+    }
+}
+
+/// 将鼠标事件类型映射为对应的轨迹末端后缀位掩码
+inline constexpr uint32_t strokeSuffixMaskBitForEvent(MouseEventType type) noexcept {
+    switch (type) {
+        case MouseEventType::LeftDown:   return StrokeSuffixMask::LClick;
+        case MouseEventType::MiddleDown: return StrokeSuffixMask::MClick;
+        case MouseEventType::RightDown:  return StrokeSuffixMask::RClick;
+        case MouseEventType::WheelUp:    return StrokeSuffixMask::WheelUp;
+        case MouseEventType::WheelDown:  return StrokeSuffixMask::WheelDown;
+        case MouseEventType::X1Down:     return StrokeSuffixMask::X1Click;
+        case MouseEventType::X2Down:     return StrokeSuffixMask::X2Click;
+        default:                         return StrokeSuffixMask::None;
+    }
+}
+
+/// 零分配将后缀名称归一化为 7 种规范后缀字面量（大小写不敏感；非法返回空视图）
+inline constexpr std::string_view canonicalStrokeSuffixCode(std::string_view raw) noexcept {
+    auto asciiLower = [](char c) constexpr noexcept -> char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    auto eqIgnoreCase = [&](std::string_view a, std::string_view b) constexpr noexcept -> bool {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (asciiLower(a[i]) != asciiLower(b[i])) return false;
+        }
+        return true;
+    };
+    if (eqIgnoreCase(raw, "LClick"))    return "LClick";
+    if (eqIgnoreCase(raw, "MClick"))    return "MClick";
+    if (eqIgnoreCase(raw, "RClick"))    return "RClick";
+    if (eqIgnoreCase(raw, "WheelUp"))   return "WheelUp";
+    if (eqIgnoreCase(raw, "WheelDown")) return "WheelDown";
+    if (eqIgnoreCase(raw, "X1Click"))   return "X1Click";
+    if (eqIgnoreCase(raw, "X2Click"))   return "X2Click";
+    return {};
+}
+
+/// 将后缀名称（大小写不敏感）映射为对应的位掩码
+inline constexpr uint32_t strokeSuffixMaskBitForName(std::string_view suffix) noexcept {
+    const std::string_view canon = canonicalStrokeSuffixCode(suffix);
+    if (canon == "LClick")    return StrokeSuffixMask::LClick;
+    if (canon == "MClick")    return StrokeSuffixMask::MClick;
+    if (canon == "RClick")    return StrokeSuffixMask::RClick;
+    if (canon == "WheelUp")   return StrokeSuffixMask::WheelUp;
+    if (canon == "WheelDown") return StrokeSuffixMask::WheelDown;
+    if (canon == "X1Click")   return StrokeSuffixMask::X1Click;
+    if (canon == "X2Click")   return StrokeSuffixMask::X2Click;
+    return StrokeSuffixMask::None;
+}
+
+/// 零分配判定给定段是否为合法方向轨迹编码（由 '-' 连接的 1+ 个 8 方向令牌：U/D/L/R/UL/UR/DL/DR）
+inline constexpr bool isDirectionTrackSegment(std::string_view seg) noexcept {
+    if (seg.empty()) {
+        return false;
+    }
+    auto asciiUpper = [](char c) constexpr noexcept -> char {
+        return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+    };
+    auto isValidDirToken = [&](std::string_view tok) constexpr noexcept -> bool {
+        if (tok.size() == 1) {
+            const char c = asciiUpper(tok[0]);
+            return c == 'U' || c == 'D' || c == 'L' || c == 'R';
+        }
+        if (tok.size() == 2) {
+            const char c0 = asciiUpper(tok[0]);
+            const char c1 = asciiUpper(tok[1]);
+            return (c0 == 'U' && (c1 == 'L' || c1 == 'R')) ||
+                   (c0 == 'D' && (c1 == 'L' || c1 == 'R')) ||
+                   ((c0 == 'L' || c0 == 'R') && (c1 == 'U' || c1 == 'D'));
+        }
+        return false;
+    };
+
+    size_t pos = 0;
+    size_t count = 0;
+    while (pos <= seg.size()) {
+        const size_t dash = seg.find('-', pos);
+        const std::string_view tok = (dash == std::string_view::npos)
+            ? seg.substr(pos)
+            : seg.substr(pos, dash - pos);
+        if (!isValidDirToken(tok)) {
+            return false;
+        }
+        ++count;
+        if (dash == std::string_view::npos) {
+            break;
+        }
+        pos = dash + 1;
+        if (pos == seg.size()) {
+            return false; // 拒绝尾随 '-'
+        }
+    }
+    return count > 0;
+}
+
+/// 从完整手势编码中提取轨迹末端后缀：
+/// 仅当最后一段 '+' 之前紧邻有效方向轨迹段 (U / D-R 等) 且尾部为 7 种合法后缀之一时，
+/// 才识别为轨迹末端修饰后缀并返回规范后缀字面量，同时通过 outWithoutSuffix 返回剥离后缀后的编码；
+/// 严格区分纯摇杆 (RButton+LClick / LButton+RClick / RButton+MClick) 与纯滚轮 (WheelUp / TopEdge+WheelUp)。
+inline constexpr std::string_view extractStrokeSuffixFromCode(
+    std::string_view code,
+    std::string_view& outWithoutSuffix) noexcept {
+    outWithoutSuffix = code;
+    const size_t lastPlus = code.rfind('+');
+    if (lastPlus == std::string_view::npos || lastPlus == 0 || lastPlus + 1 >= code.size()) {
+        return {};
+    }
+    const std::string_view tail = code.substr(lastPlus + 1);
+    const std::string_view canonSuffix = canonicalStrokeSuffixCode(tail);
+    if (canonSuffix.empty()) {
+        return {};
+    }
+    const std::string_view head = code.substr(0, lastPlus);
+    const size_t prevPlus = head.rfind('+');
+    const std::string_view trackSeg = (prevPlus == std::string_view::npos)
+        ? head
+        : head.substr(prevPlus + 1);
+    if (!isDirectionTrackSegment(trackSeg)) {
+        return {};
+    }
+    outWithoutSuffix = head;
+    return canonSuffix;
+}
+
+/// 纯策略判定：在已划出有效轨迹的追踪状态下，到来的后缀按键/滚轮事件是否允许触发轨迹末端修饰手势。
+/// 1. 严禁同键自叠 (如 RightDown 追踪期间绝不触发 +RClick，LeftDown 绝不触发 +LClick 等)；
+/// 2. 必须已移动跨过手势段阈值 (hasMovedBeyondThreshold == true)，与无轨迹摇杆/原地滚轮彻底分离；
+/// 3. 处于屏幕直录模式 (inScreenRecord == true) 或已绑定对应后缀位掩码时返回 true。
+inline constexpr bool canTriggerStrokeSuffix(
+    uint32_t boundSuffixMask,
+    MouseEventType activeTriggerDown,
+    MouseEventType incomingDown,
+    bool hasMovedBeyondThreshold,
+    bool inScreenRecord) noexcept {
+    if (!hasMovedBeyondThreshold) {
+        return false;
+    }
+    if (activeTriggerDown == MouseEventType::Move) {
+        return false;
+    }
+    if (incomingDown == activeTriggerDown) {
+        return false;
+    }
+    const uint32_t bit = strokeSuffixMaskBitForEvent(incomingDown);
+    if (bit == StrokeSuffixMask::None) {
+        return false;
+    }
+    return inScreenRecord || ((boundSuffixMask & bit) != 0);
+}
+
+/// 轨迹 HUD 提示胶囊显示位置策略
+enum class GestureHudPosition : uint8_t {
+    Bottom = 0,
+    Center = 1,
+    Cursor = 2
+};
+
+inline GestureHudPosition parseGestureHudPosition(std::string_view value) noexcept {
+    if (value == "center") return GestureHudPosition::Center;
+    if (value == "cursor") return GestureHudPosition::Cursor;
+    return GestureHudPosition::Bottom;
+}
+
+inline const char* gestureHudPositionToString(GestureHudPosition pos) noexcept {
+    switch (pos) {
+        case GestureHudPosition::Center: return "center";
+        case GestureHudPosition::Cursor: return "cursor";
+        case GestureHudPosition::Bottom:
+        default:                         return "bottom";
+    }
+}
+
+inline bool isValidHudPositionString(std::string_view value) noexcept {
+    return value == "bottom" || value == "center" || value == "cursor";
+}
+
+/// 纯几何计算：按 hudPosition 计算 HUD 提示胶囊中心坐标，并严格夹紧在显示器工作区安全边界内绝不出屏
+inline POINT computeGestureHudCenter(
+    GestureHudPosition position,
+    const RECT& workArea,
+    POINT cursorPt,
+    int boxW,
+    int boxH,
+    float dpiScale = 1.0f) noexcept {
+    const float safeScale = (std::isfinite(dpiScale) && dpiScale > 0.0f) ? dpiScale : 1.0f;
+    const int workH = (std::max)(1, static_cast<int>(workArea.bottom - workArea.top));
+    const int safeW = (std::max)(1, boxW);
+    const int safeH = (std::max)(1, boxH);
+    const int margin = (std::max)(8, static_cast<int>(std::lround(16.0f * safeScale)));
+
+    int cx = (workArea.left + workArea.right) / 2;
+    int cy = workArea.top + static_cast<int>(static_cast<float>(workH) * 0.82f);
+
+    if (position == GestureHudPosition::Center) {
+        cx = (workArea.left + workArea.right) / 2;
+        cy = (workArea.top + workArea.bottom) / 2;
+    } else if (position == GestureHudPosition::Cursor) {
+        const int offsetX = static_cast<int>(std::lround(24.0f * safeScale));
+        const int offsetY = static_cast<int>(std::lround(28.0f * safeScale));
+        cx = cursorPt.x + offsetX + safeW / 2;
+        cy = cursorPt.y + offsetY + safeH / 2;
+        if (cx + safeW / 2 > workArea.right - margin) {
+            cx = cursorPt.x - offsetX - safeW / 2;
+        }
+        if (cy + safeH / 2 > workArea.bottom - margin) {
+            cy = cursorPt.y - offsetY - safeH / 2;
+        }
+    }
+
+    const int minCx = workArea.left + margin + safeW / 2;
+    const int maxCx = workArea.right - margin - safeW / 2;
+    const int minCy = workArea.top + margin + safeH / 2;
+    const int maxCy = workArea.bottom - margin - safeH / 2;
+
+    if (minCx <= maxCx) {
+        cx = std::clamp(cx, minCx, maxCx);
+    } else {
+        cx = (workArea.left + workArea.right) / 2;
+    }
+    if (minCy <= maxCy) {
+        cy = std::clamp(cy, minCy, maxCy);
+    } else {
+        cy = (workArea.top + workArea.bottom) / 2;
+    }
+    return POINT{cx, cy};
+}
+
+/// 判断鼠标事件是否为五键之一的按下事件
+inline constexpr bool isMouseButtonDownEvent(MouseEventType type) noexcept {
+    return type == MouseEventType::LeftDown || type == MouseEventType::MiddleDown ||
+           type == MouseEventType::RightDown || type == MouseEventType::X1Down ||
+           type == MouseEventType::X2Down;
+}
+
+/// 判断两点间欧氏位移是否已达到或超过阈值距离
+inline bool hasMovedBeyondDistance(POINT start, POINT cur, double minDistPx) noexcept {
+    const int64_t dx = static_cast<int64_t>(cur.x) - static_cast<int64_t>(start.x);
+    const int64_t dy = static_cast<int64_t>(cur.y) - static_cast<int64_t>(start.y);
+    return static_cast<double>(dx * dx + dy * dy) >= minDistPx * minDistPx;
+}
+
+/// 将轨迹末端后缀规范名格式化为中/英文人类可读展示文本（零 Emoji）
+inline const char* strokeSuffixDisplayLabel(std::string_view suffix, bool zh) noexcept {
+    if (suffix == "LClick")    return zh ? "左键" : "Left Click";
+    if (suffix == "MClick")    return zh ? "中键" : "Middle Click";
+    if (suffix == "RClick")    return zh ? "右键" : "Right Click";
+    if (suffix == "WheelUp")   return zh ? "滚轮上" : "Wheel Up";
+    if (suffix == "WheelDown") return zh ? "滚轮下" : "Wheel Down";
+    if (suffix == "X1Click")   return zh ? "侧键X1" : "X1 Click";
+    if (suffix == "X2Click")   return zh ? "侧键X2" : "X2 Click";
+    return "";
+}
+
+/// 轨迹末端修饰键配对抬起吞噬位（与 5 个鼠标物理按键一一对应）
+inline constexpr uint8_t suffixSwallowBitForDown(MouseEventType type) noexcept {
+    switch (type) {
+        case MouseEventType::RightDown:  return 1u << 0;
+        case MouseEventType::MiddleDown: return 1u << 1;
+        case MouseEventType::X1Down:     return 1u << 2;
+        case MouseEventType::X2Down:     return 1u << 3;
+        case MouseEventType::LeftDown:   return 1u << 4;
+        default:                         return 0;
+    }
+}
+
+inline constexpr uint8_t suffixSwallowBitForUp(MouseEventType type) noexcept {
+    switch (type) {
+        case MouseEventType::RightUp:  return 1u << 0;
+        case MouseEventType::MiddleUp: return 1u << 1;
+        case MouseEventType::X1Up:     return 1u << 2;
+        case MouseEventType::X2Up:     return 1u << 3;
+        case MouseEventType::LeftUp:   return 1u << 4;
+        default:                       return 0;
+    }
+}
+
+inline constexpr const char* screenEdgeToString(ScreenEdgeZone edge) noexcept {
+    switch (edge) {
+        case ScreenEdgeZone::Top:    return "top";
+        case ScreenEdgeZone::Bottom: return "bottom";
+        case ScreenEdgeZone::Left:   return "left";
+        case ScreenEdgeZone::Right:  return "right";
+        default:                     return "none";
+    }
+}
+
+inline constexpr const char* triggerDownToString(MouseEventType triggerDown) noexcept {
+    switch (triggerDown) {
+        case MouseEventType::MiddleDown: return "middle";
+        case MouseEventType::X1Down:     return "x1";
+        case MouseEventType::X2Down:     return "x2";
+        case MouseEventType::LeftDown:   return "left";
+        default:                         return "right";
+    }
+}
+
+inline constexpr uint32_t edgeWheelMaskForZone(ScreenEdgeZone edgeZone) noexcept {
+    switch (edgeZone) {
+        case ScreenEdgeZone::Top:    return GestureTriggerMask::EdgeTopWheel;
+        case ScreenEdgeZone::Bottom: return GestureTriggerMask::EdgeBottomWheel;
+        case ScreenEdgeZone::Left:   return GestureTriggerMask::EdgeLeftWheel;
+        case ScreenEdgeZone::Right:  return GestureTriggerMask::EdgeRightWheel;
+        default:                     return GestureTriggerMask::None;
+    }
+}
+
+inline bool isScreenRecordTriggerDown(const MouseEvent& event, uint32_t mask) noexcept {
+    switch (event.type) {
+        case MouseEventType::RightDown:
+        case MouseEventType::MiddleDown:
+        case MouseEventType::X1Down:
+        case MouseEventType::X2Down: {
+            const uint32_t btnBit = (event.type == MouseEventType::RightDown) ? GestureTriggerMask::Right
+                : (event.type == MouseEventType::MiddleDown) ? GestureTriggerMask::Middle
+                : (event.type == MouseEventType::X1Down) ? GestureTriggerMask::X1
+                : GestureTriggerMask::X2;
+            return ((mask & btnBit) != 0) ||
+                   (event.edgeZone != ScreenEdgeZone::None &&
+                    isEdgeTriggerAllowedForButton(event.type, mask, event.edgeZone));
+        }
+        case MouseEventType::LeftDown:
+            if (event.modifiers == 0 && event.edgeZone == ScreenEdgeZone::None) return false;
+            if (event.edgeZone != ScreenEdgeZone::None) {
+                return isLeftButtonGestureAllowed(event.edgeZone, event.modifiers, mask);
+            }
+            return (mask & GestureTriggerMask::Left) != 0;
+        default:
+            return false;
+    }
 }
 
 }  // namespace tools3000::gesture

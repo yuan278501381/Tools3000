@@ -3,9 +3,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::model::{
-    compute_text_content_hash, detect_color_hex, fnv1a_128_hex, now_epoch_ms, push_json_str,
-    sanitize_blob_filename, sanitize_group_name, ClipKind, ClipboardEntry, ClipboardGroup,
-    MAX_GROUPS, MAX_TEXT_BYTES,
+    base64_decode, base64_encode, compute_text_content_hash, detect_color_hex,
+    extract_safe_image_ext_from_filename, fnv1a_128_hex, has_path_traversal_or_invalid_blob_name,
+    now_epoch_ms, parse_json, push_json_str, sanitize_blob_filename, sanitize_group_name,
+    sanitize_image_ext, ClipKind, ClipboardEntry, ClipboardGroup, MAX_GROUPS, MAX_TEXT_BYTES,
 };
 use crate::storage::{
     blobs_dir, gc_unreferenced_blobs, load_snapshot, save_snapshot_with_sync,
@@ -274,6 +275,56 @@ impl ClipboardStore {
         if let Ok(mut inner) = self.inner.lock() {
             inner.flush_durable();
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_filtered_json(
+        &self,
+        include_text: bool,
+        include_color: bool,
+        include_image: bool,
+        include_file: bool,
+        max_image_bytes: usize,
+        max_total_image_bytes: usize,
+        max_items: usize,
+    ) -> String {
+        self.inner
+            .lock()
+            .map(|inner| {
+                inner.export_filtered_json(
+                    include_text,
+                    include_color,
+                    include_image,
+                    include_file,
+                    max_image_bytes,
+                    max_total_image_bytes,
+                    max_items,
+                )
+            })
+            .unwrap_or_else(|_| {
+                "{\"version\":1,\"groups\":[],\"counts\":{\"text\":0,\"color\":0,\"image\":0,\"file\":0,\"skippedImages\":0},\"entries\":[]}".to_string()
+            })
+    }
+
+    pub fn import_filtered_json(
+        &mut self,
+        payload_json: &str,
+        include_text: bool,
+        include_color: bool,
+        include_image: bool,
+        include_file: bool,
+    ) -> Result<usize, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "clipboard_store_lock_poisoned".to_string())?;
+        inner.import_filtered_json(
+            payload_json,
+            include_text,
+            include_color,
+            include_image,
+            include_file,
+        )
     }
 
     #[cfg(test)]
@@ -1080,6 +1131,617 @@ impl StoreInner {
             self.pending_durable_sync = false;
         }
     }
+
+    /// 按类型与体积护栏导出剪贴板快照 JSON（严格 MECE 分类：Text/Color/Image/Files 互不串扰）
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_filtered_json(
+        &self,
+        include_text: bool,
+        include_color: bool,
+        include_image: bool,
+        include_file: bool,
+        max_image_bytes: usize,
+        max_total_image_bytes: usize,
+        max_items: usize,
+    ) -> String {
+        let blobs = blobs_dir(&self.data_dir);
+        let item_cap = max_items.min(5000);
+
+        let mut text_count = 0usize;
+        let mut color_count = 0usize;
+        let mut image_count = 0usize;
+        let mut file_count = 0usize;
+        let mut skipped_images = 0usize;
+        let mut total_exported = 0usize;
+        let mut accumulated_image_bytes = 0usize;
+
+        let mut entries_json = String::with_capacity(item_cap.min(256).saturating_mul(256));
+        let mut first_entry = true;
+
+        for entry in &self.entries {
+            if total_exported >= item_cap {
+                break;
+            }
+            match entry.kind {
+                ClipKind::Text => {
+                    if !include_text {
+                        continue;
+                    }
+                    let html_b64 = read_optional_text_blob_base64(&blobs, &entry.html_rel_path);
+                    let rtf_b64 = read_optional_text_blob_base64(&blobs, &entry.rtf_rel_path);
+                    if !first_entry {
+                        entries_json.push(',');
+                    }
+                    first_entry = false;
+                    append_backup_entry_json(
+                        &mut entries_json,
+                        entry,
+                        None,
+                        None,
+                        html_b64.as_deref(),
+                        rtf_b64.as_deref(),
+                    );
+                    text_count += 1;
+                    total_exported += 1;
+                }
+                ClipKind::Color => {
+                    if !include_color {
+                        continue;
+                    }
+                    if !first_entry {
+                        entries_json.push(',');
+                    }
+                    first_entry = false;
+                    append_backup_entry_json(&mut entries_json, entry, None, None, None, None);
+                    color_count += 1;
+                    total_exported += 1;
+                }
+                ClipKind::Files => {
+                    if !include_file {
+                        continue;
+                    }
+                    // 文件类条目严格仅导出路径列表文本元数据，绝不读取任何实体磁盘文件
+                    if !first_entry {
+                        entries_json.push(',');
+                    }
+                    first_entry = false;
+                    append_backup_entry_json(&mut entries_json, entry, None, None, None, None);
+                    file_count += 1;
+                    total_exported += 1;
+                }
+                ClipKind::Image => {
+                    if !include_image {
+                        continue;
+                    }
+                    let safe_name = sanitize_blob_filename(&entry.image_rel_path);
+                    if safe_name.is_empty() || max_image_bytes == 0 || max_total_image_bytes == 0 {
+                        skipped_images += 1;
+                        continue;
+                    }
+                    let blob_path = blobs.join(&safe_name);
+                    let Ok(meta) = fs::metadata(&blob_path) else {
+                        skipped_images += 1;
+                        continue;
+                    };
+                    let fsz = meta.len() as usize;
+                    if fsz == 0
+                        || fsz > max_image_bytes
+                        || accumulated_image_bytes.saturating_add(fsz) > max_total_image_bytes
+                    {
+                        skipped_images += 1;
+                        continue;
+                    }
+                    let Ok(raw_bytes) = fs::read(&blob_path) else {
+                        skipped_images += 1;
+                        continue;
+                    };
+                    if raw_bytes.is_empty()
+                        || raw_bytes.len() > max_image_bytes
+                        || accumulated_image_bytes.saturating_add(raw_bytes.len())
+                            > max_total_image_bytes
+                    {
+                        skipped_images += 1;
+                        continue;
+                    }
+                    let ext = extract_safe_image_ext_from_filename(&safe_name);
+                    let b64 = base64_encode(&raw_bytes);
+                    accumulated_image_bytes = accumulated_image_bytes.saturating_add(raw_bytes.len());
+                    if !first_entry {
+                        entries_json.push(',');
+                    }
+                    first_entry = false;
+                    append_backup_entry_json(
+                        &mut entries_json,
+                        entry,
+                        Some(ext),
+                        Some(&b64),
+                        None,
+                        None,
+                    );
+                    image_count += 1;
+                    total_exported += 1;
+                }
+            }
+        }
+
+        let mut out = String::with_capacity(entries_json.len() + self.groups.len() * 80 + 192);
+        out.push_str("{\"version\":1,\"groups\":[");
+        for (idx, g) in self.groups.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"id\":");
+            push_json_str(&g.id, &mut out);
+            out.push_str(",\"name\":");
+            push_json_str(&g.name, &mut out);
+            out.push_str(",\"createdAt\":");
+            out.push_str(&g.created_ms.to_string());
+            out.push('}');
+        }
+        out.push_str("],\"counts\":{\"text\":");
+        out.push_str(&text_count.to_string());
+        out.push_str(",\"color\":");
+        out.push_str(&color_count.to_string());
+        out.push_str(",\"image\":");
+        out.push_str(&image_count.to_string());
+        out.push_str(",\"file\":");
+        out.push_str(&file_count.to_string());
+        out.push_str(",\"skippedImages\":");
+        out.push_str(&skipped_images.to_string());
+        out.push_str("},\"entries\":[");
+        out.push_str(&entries_json);
+        out.push_str("]}");
+        out
+    }
+
+    /// 按类型过滤并以幂等去重方式合并导入剪贴板快照（自动重建分组映射、严格拦截路径穿越、完成后刷盘）
+    pub fn import_filtered_json(
+        &mut self,
+        payload_json: &str,
+        include_text: bool,
+        include_color: bool,
+        include_image: bool,
+        include_file: bool,
+    ) -> Result<usize, String> {
+        const MAX_IMPORT_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+        const MAX_IMPORT_ENTRIES: usize = 5000;
+
+        let root = parse_json(payload_json)?;
+        if root.as_object().is_none() {
+            return Err("invalid_clipboard_backup_root".to_string());
+        }
+        let Some(entries_val) = root.get("entries").and_then(|v| v.as_array()) else {
+            return Err("missing_clipboard_entries".to_string());
+        };
+
+        let mut changed = false;
+        let mut group_id_map: HashMap<String, String> = HashMap::new();
+
+        // 1. 重建收藏分组并建立旧 ID -> 本机 ID 映射（按分组名不区分大小写幂等复用）
+        if let Some(groups_arr) = root.get("groups").and_then(|v| v.as_array()) {
+            for g in groups_arr {
+                let Some(old_id) = g.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Some(raw_name) = g.get("name").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let old_id_clean = old_id.trim();
+                let name = sanitize_group_name(raw_name);
+                if old_id_clean.is_empty() || name.is_empty() {
+                    continue;
+                }
+                if let Some(existing) = self
+                    .groups
+                    .iter()
+                    .find(|cur| cur.name.eq_ignore_ascii_case(&name))
+                {
+                    group_id_map.insert(old_id_clean.to_string(), existing.id.clone());
+                    continue;
+                }
+                if self.groups.len() >= MAX_GROUPS {
+                    continue;
+                }
+                let new_gid = format!("grp_{}", self.next_group_id);
+                self.next_group_id = self.next_group_id.saturating_add(1);
+                let created_ms = g
+                    .get("createdAt")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or_else(now_epoch_ms);
+                self.groups.push(ClipboardGroup {
+                    id: new_gid.clone(),
+                    name,
+                    created_ms,
+                });
+                group_id_map.insert(old_id_clean.to_string(), new_gid);
+                changed = true;
+            }
+        }
+
+        let blobs = blobs_dir(&self.data_dir);
+        let _ = fs::create_dir_all(&blobs);
+
+        let mut imported_count = 0usize;
+        let now_fallback = now_epoch_ms();
+
+        for item in entries_val.iter().take(MAX_IMPORT_ENTRIES) {
+            let Some(kind_str) = item.get("kind").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(kind) = ClipKind::from_str_loose(kind_str) else {
+                continue;
+            };
+
+            let allowed = match kind {
+                ClipKind::Text => include_text,
+                ClipKind::Color => include_color,
+                ClipKind::Image => include_image,
+                ClipKind::Files => include_file,
+            };
+            if !allowed {
+                continue;
+            }
+
+            let raw_group_id = item
+                .get("groupId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let resolved_group_id = if raw_group_id.is_empty() {
+                String::new()
+            } else if let Some(mapped) = group_id_map.get(raw_group_id) {
+                mapped.clone()
+            } else if self.groups.iter().any(|g| g.id == raw_group_id) {
+                raw_group_id.to_string()
+            } else {
+                String::new()
+            };
+
+            let pinned = item.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+            let copy_count = item
+                .get("copyCount")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1)
+                .clamp(1, u32::MAX as u64) as u32;
+            let source_app = item
+                .get("sourceApp")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let created_ms = item
+                .get("createdAt")
+                .and_then(|v| v.as_u64())
+                .filter(|&v| v > 0)
+                .unwrap_or(now_fallback);
+            let updated_ms = item
+                .get("updatedAt")
+                .and_then(|v| v.as_u64())
+                .filter(|&v| v > 0)
+                .unwrap_or(created_ms);
+
+            match kind {
+                ClipKind::Image => {
+                    // 严格路径穿越防御：拒绝任何包含路径分隔符/.. 或非白名单扩展名的恶意图片元数据
+                    if let Some(raw_img_file) = item.get("imageFile").and_then(|v| v.as_str()) {
+                        if has_path_traversal_or_invalid_blob_name(raw_img_file) {
+                            continue;
+                        }
+                    }
+                    let raw_ext = item
+                        .get("imageExt")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("png");
+                    let Some(safe_ext) = sanitize_image_ext(raw_ext) else {
+                        continue;
+                    };
+                    let Some(img_b64) = item.get("imageBase64").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let Ok(img_bytes) = base64_decode(img_b64, MAX_IMPORT_IMAGE_BYTES) else {
+                        continue;
+                    };
+                    if img_bytes.is_empty() {
+                        continue;
+                    }
+
+                    let blob_hash = fnv1a_128_hex(&img_bytes);
+                    let raw_hash = item
+                        .get("contentHash")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let content_hash = if !raw_hash.is_empty() && raw_hash.len() <= 128 {
+                        raw_hash
+                    } else {
+                        blob_hash.clone()
+                    };
+
+                    let image_width = item
+                        .get("imageWidth")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+                        .min(u32::MAX as u64) as u32;
+                    let image_height = item
+                        .get("imageHeight")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+                        .min(u32::MAX as u64) as u32;
+
+                    if let Some(existing) = self.entries.iter_mut().find(|e| {
+                        e.kind == ClipKind::Image
+                            && !e.content_hash.is_empty()
+                            && e.content_hash == content_hash
+                    }) {
+                        if pinned && !existing.pinned {
+                            existing.pinned = true;
+                            changed = true;
+                        }
+                        if existing.group_id.is_empty() && !resolved_group_id.is_empty() {
+                            existing.group_id = resolved_group_id;
+                            changed = true;
+                        }
+                        if created_ms < existing.created_ms || existing.created_ms == 0 {
+                            existing.created_ms = created_ms;
+                            changed = true;
+                        }
+                        if updated_ms > existing.updated_ms {
+                            existing.updated_ms = updated_ms;
+                            changed = true;
+                        }
+                        // 若本机缺失图片文件，则原地补全
+                        if !existing.image_rel_path.is_empty() {
+                            let safe_existing = sanitize_blob_filename(&existing.image_rel_path);
+                            if !safe_existing.is_empty() && !blobs.join(&safe_existing).is_file() {
+                                let _ = write_safe_blob(&blobs, &safe_existing, &img_bytes);
+                            }
+                        }
+                        continue;
+                    }
+
+                    let safe_file = format!("img_imp_{}.{}", &blob_hash[..16], safe_ext);
+                    if write_safe_blob(&blobs, &safe_file, &img_bytes).is_err() {
+                        continue;
+                    }
+
+                    let mut text = item
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if text.is_empty() {
+                        text = format!("Image {}x{}", image_width, image_height);
+                    }
+                    let id = self.next_id;
+                    self.next_id = self.next_id.saturating_add(1);
+                    let mut entry = ClipboardEntry {
+                        id,
+                        kind: ClipKind::Image,
+                        text,
+                        preview: String::new(),
+                        image_rel_path: safe_file,
+                        image_width,
+                        image_height,
+                        content_hash,
+                        source_app,
+                        color_hex: String::new(),
+                        byte_size: img_bytes.len() as u64,
+                        created_ms,
+                        updated_ms,
+                        pinned,
+                        copy_count,
+                        group_id: resolved_group_id,
+                        html_rel_path: String::new(),
+                        rtf_rel_path: String::new(),
+                        search_blob_lower: String::new(),
+                    };
+                    entry.rebuild_derived_fields();
+                    self.entries.push(entry);
+                    imported_count += 1;
+                    changed = true;
+                }
+                ClipKind::Text | ClipKind::Color | ClipKind::Files => {
+                    let Some(raw_text) = item.get("text").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let text = if raw_text.len() > MAX_TEXT_BYTES {
+                        truncate_utf8_bytes(raw_text, MAX_TEXT_BYTES)
+                    } else {
+                        raw_text.to_string()
+                    };
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    let color_hex = if kind == ClipKind::Color {
+                        let raw_hex = item
+                            .get("colorHex")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if !raw_hex.is_empty() {
+                            detect_color_hex(raw_hex).unwrap_or_else(|| raw_hex.to_string())
+                        } else {
+                            detect_color_hex(&text).unwrap_or_else(|| text.trim().to_string())
+                        }
+                    } else {
+                        String::new()
+                    };
+
+                    let content_hash = compute_text_content_hash(kind, &text);
+                    if let Some(existing) = self.entries.iter_mut().find(|e| {
+                        e.kind == kind
+                            && !e.content_hash.is_empty()
+                            && e.content_hash == content_hash
+                    }) {
+                        if pinned && !existing.pinned {
+                            existing.pinned = true;
+                            changed = true;
+                        }
+                        if existing.group_id.is_empty() && !resolved_group_id.is_empty() {
+                            existing.group_id = resolved_group_id;
+                            changed = true;
+                        }
+                        if created_ms < existing.created_ms || existing.created_ms == 0 {
+                            existing.created_ms = created_ms;
+                            changed = true;
+                        }
+                        if updated_ms > existing.updated_ms {
+                            existing.updated_ms = updated_ms;
+                            changed = true;
+                        }
+                        if existing.source_app.is_empty() && !source_app.is_empty() {
+                            existing.source_app = source_app;
+                            changed = true;
+                        }
+                        existing.rebuild_derived_fields();
+                        continue;
+                    }
+
+                    let mut html_rel_path = String::new();
+                    let mut rtf_rel_path = String::new();
+                    if kind == ClipKind::Text {
+                        if let Some(html_b64) = item.get("htmlBase64").and_then(|v| v.as_str()) {
+                            if let Ok(bytes) = base64_decode(html_b64, MAX_TEXT_BYTES) {
+                                if !bytes.is_empty() {
+                                    let h = fnv1a_128_hex(&bytes);
+                                    let fname = format!("h_imp_{}.html", &h[..16]);
+                                    if write_safe_blob(&blobs, &fname, &bytes).is_ok() {
+                                        html_rel_path = fname;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(rtf_b64) = item.get("rtfBase64").and_then(|v| v.as_str()) {
+                            if let Ok(bytes) = base64_decode(rtf_b64, MAX_TEXT_BYTES) {
+                                if !bytes.is_empty() {
+                                    let h = fnv1a_128_hex(&bytes);
+                                    let fname = format!("r_imp_{}.rtf", &h[..16]);
+                                    if write_safe_blob(&blobs, &fname, &bytes).is_ok() {
+                                        rtf_rel_path = fname;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let byte_size = text.len() as u64;
+                    let id = self.next_id;
+                    self.next_id = self.next_id.saturating_add(1);
+                    let mut entry = ClipboardEntry {
+                        id,
+                        kind,
+                        text,
+                        preview: String::new(),
+                        image_rel_path: String::new(),
+                        image_width: 0,
+                        image_height: 0,
+                        content_hash,
+                        source_app,
+                        color_hex,
+                        byte_size,
+                        created_ms,
+                        updated_ms,
+                        pinned,
+                        copy_count,
+                        group_id: resolved_group_id,
+                        html_rel_path,
+                        rtf_rel_path,
+                        search_blob_lower: String::new(),
+                    };
+                    entry.rebuild_derived_fields();
+                    self.entries.push(entry);
+                    imported_count += 1;
+                    changed = true;
+                }
+            }
+        }
+
+        if changed {
+            sort_entries(&mut self.entries);
+            self.persist()?;
+            self.flush_durable();
+        }
+        Ok(imported_count)
+    }
+}
+
+fn read_optional_text_blob_base64(blobs_dir: &std::path::Path, rel_name: &str) -> Option<String> {
+    let safe = sanitize_blob_filename(rel_name);
+    if safe.is_empty() {
+        return None;
+    }
+    let path = blobs_dir.join(&safe);
+    let meta = fs::metadata(&path).ok()?;
+    if meta.len() == 0 || meta.len() as usize > MAX_TEXT_BYTES {
+        return None;
+    }
+    let bytes = fs::read(&path).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_TEXT_BYTES {
+        return None;
+    }
+    Some(base64_encode(&bytes))
+}
+
+fn write_safe_blob(blobs_dir: &std::path::Path, safe_file_name: &str, bytes: &[u8]) -> Result<(), String> {
+    if has_path_traversal_or_invalid_blob_name(safe_file_name) || safe_file_name.is_empty() {
+        return Err("invalid_blob_filename".to_string());
+    }
+    let dest = blobs_dir.join(safe_file_name);
+    if dest.parent() != Some(blobs_dir) {
+        return Err("blob_path_escape".to_string());
+    }
+    fs::write(&dest, bytes).map_err(|e| format!("write_blob_failed: {}", e))
+}
+
+fn append_backup_entry_json(
+    out: &mut String,
+    entry: &ClipboardEntry,
+    image_ext: Option<&str>,
+    image_b64: Option<&str>,
+    html_b64: Option<&str>,
+    rtf_b64: Option<&str>,
+) {
+    out.push_str("{\"kind\":");
+    push_json_str(entry.kind.as_str(), out);
+    out.push_str(",\"text\":");
+    push_json_str(&entry.text, out);
+    out.push_str(",\"colorHex\":");
+    push_json_str(&entry.color_hex, out);
+    out.push_str(",\"sourceApp\":");
+    push_json_str(&entry.source_app, out);
+    out.push_str(",\"contentHash\":");
+    push_json_str(&entry.content_hash, out);
+    out.push_str(",\"byteSize\":");
+    out.push_str(&entry.byte_size.to_string());
+    out.push_str(",\"createdAt\":");
+    out.push_str(&entry.created_ms.to_string());
+    out.push_str(",\"updatedAt\":");
+    out.push_str(&entry.updated_ms.to_string());
+    out.push_str(",\"pinned\":");
+    out.push_str(if entry.pinned { "true" } else { "false" });
+    out.push_str(",\"copyCount\":");
+    out.push_str(&entry.copy_count.to_string());
+    out.push_str(",\"groupId\":");
+    push_json_str(&entry.group_id, out);
+    if let (Some(ext), Some(b64)) = (image_ext, image_b64) {
+        out.push_str(",\"imageWidth\":");
+        out.push_str(&entry.image_width.to_string());
+        out.push_str(",\"imageHeight\":");
+        out.push_str(&entry.image_height.to_string());
+        out.push_str(",\"imageExt\":");
+        push_json_str(ext, out);
+        out.push_str(",\"imageBase64\":");
+        push_json_str(b64, out);
+    }
+    if let Some(hb) = html_b64 {
+        out.push_str(",\"htmlBase64\":");
+        push_json_str(hb, out);
+    }
+    if let Some(rb) = rtf_b64 {
+        out.push_str(",\"rtfBase64\":");
+        push_json_str(rb, out);
+    }
+    out.push('}');
 }
 
 #[inline]
@@ -1604,6 +2266,214 @@ mod tests {
         let reopened = ClipboardStore::open_with_dedup(dir.clone(), true);
         let reopened_list = reopened.query_json("", "all", "", 10, 0);
         assert_eq!(extract_item_ids_in_order(&reopened_list), vec![id2, id1, id3]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filtered_backup_export_enforces_mece_types_image_size_guards_and_no_file_read() {
+        let dir = make_temp_dir("backup_filter_export");
+        let blobs = blobs_dir(&dir);
+        fs::create_dir_all(&blobs).unwrap();
+
+        let small_png = b"\x89PNG\r\n\x1a\nSMALL_IMAGE_PAYLOAD_1234";
+        let big_png = vec![0xABu8; 4096];
+        fs::write(blobs.join("small_img.png"), small_png).unwrap();
+        fs::write(blobs.join("big_img.png"), &big_png).unwrap();
+        fs::write(blobs.join("rich_a.html"), b"<b>Hello Rich</b>").unwrap();
+
+        let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+        let g_json = store.create_group("设计素材").unwrap();
+        assert!(g_json.contains("\"id\":\"grp_1\""));
+
+        let id_txt = store.add_item(0, "Tools3000 统一备份", "", 0, 0, "", "Code.exe", 0, 50, 30, "rich_a.html", "");
+        let id_col = store.add_item(0, "#2563EB", "", 0, 0, "", "Figma.exe", 0, 50, 30, "", "");
+        let id_img_small = store.add_item(1, "", "small_img.png", 320, 180, "hash_small", "Snip.exe", small_png.len() as u64, 50, 30, "", "");
+        let _id_img_big = store.add_item(1, "", "big_img.png", 1920, 1080, "hash_big", "Snip.exe", big_png.len() as u64, 50, 30, "", "");
+        // 文件类型指向一个并不存在的巨大路径，验证仅导出路径元数据绝不读取实体文件
+        let _id_file = store.add_item(2, "Z:\\nonexistent\\huge_4gb_video.mkv", "", 0, 0, "", "explorer.exe", 0, 50, 30, "", "");
+
+        assert_eq!(store.toggle_pin(id_col), Some(true));
+        assert_eq!(store.set_items_group(&[id_txt, id_img_small], "grp_1"), 2);
+
+        // 1. 仅勾选 text + color：0 图片、0 文件泄漏
+        let text_color_json = store.export_filtered_json(true, true, false, false, 2048, 8192, 500);
+        let parsed = parse_json(&text_color_json).expect("valid json");
+        let counts = parsed.get("counts").unwrap();
+        assert_eq!(counts.get("text").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(counts.get("color").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(counts.get("image").and_then(|v| v.as_u64()), Some(0));
+        assert_eq!(counts.get("file").and_then(|v| v.as_u64()), Some(0));
+        assert!(!text_color_json.contains("imageBase64"));
+        assert!(!text_color_json.contains("huge_4gb_video.mkv"));
+        assert!(text_color_json.contains("htmlBase64"));
+
+        // 2. 仅勾选 text（不勾 color）：严禁夹带 Color 条目
+        let text_only_json = store.export_filtered_json(true, false, false, false, 2048, 8192, 500);
+        let p_text = parse_json(&text_only_json).expect("valid json");
+        assert_eq!(p_text.get("counts").unwrap().get("text").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(p_text.get("counts").unwrap().get("color").and_then(|v| v.as_u64()), Some(0));
+        assert!(!text_only_json.contains("#2563EB"));
+
+        // 3. 全选但单图上限 1024B：小图导出、大图安全跳过计入 skippedImages=1，文件仅导出路径
+        let all_json = store.export_filtered_json(true, true, true, true, 1024, 8192, 500);
+        let p_all = parse_json(&all_json).expect("valid json");
+        let c_all = p_all.get("counts").unwrap();
+        assert_eq!(c_all.get("text").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(c_all.get("color").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(c_all.get("image").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(c_all.get("file").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(c_all.get("skippedImages").and_then(|v| v.as_u64()), Some(1));
+        assert!(all_json.contains("huge_4gb_video.mkv"));
+
+        // 4. 往返导入到全新空库：验证图片字节、富文本 HTML、分组映射与置顶态 100% 还原 + 幂等去重
+        let dir_dest = make_temp_dir("backup_filter_import_dest");
+        {
+            let mut dest = ClipboardStore::open_with_dedup(dir_dest.clone(), true);
+            let imported = dest
+                .import_filtered_json(&all_json, true, true, true, true)
+                .expect("import ok");
+            assert_eq!(imported, 4);
+
+            // 再次重复导入同一包：幂等去重，新增 0 条
+            let dup_imported = dest
+                .import_filtered_json(&all_json, true, true, true, true)
+                .expect("idempotent reimport ok");
+            assert_eq!(dup_imported, 0);
+
+            let stats = dest.stats_json();
+            assert!(stats.contains("\"totalCount\":4"), "stats={}", stats);
+            assert!(stats.contains("\"pinnedCount\":1"), "stats={}", stats);
+            assert!(stats.contains("\"groupCount\":1"), "stats={}", stats);
+            assert!(stats.contains("\"imageCount\":1"), "stats={}", stats);
+            assert!(stats.contains("\"filesCount\":1"), "stats={}", stats);
+            assert!(stats.contains("\"colorCount\":1"), "stats={}", stats);
+
+            let groups_json = dest.list_groups_json();
+            assert!(groups_json.contains("设计素材"), "groups={}", groups_json);
+            assert!(groups_json.contains("\"count\":2"), "groups={}", groups_json);
+
+            // 验证导入的图片落盘字节与原图逐字节一致
+            let img_query = dest.query_json("", "image", "", 10, 0);
+            let img_parsed = parse_json(&img_query).unwrap();
+            let img_file = img_parsed
+                .get("items")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|o| o.get("imageFile"))
+                .and_then(|v| v.as_str())
+                .unwrap();
+            let restored_bytes = fs::read(blobs_dir(&dir_dest).join(img_file)).unwrap();
+            assert_eq!(restored_bytes.as_slice(), small_png);
+        }
+
+        // 重启目标库确认持久化落盘无损
+        {
+            let reopened = ClipboardStore::open_with_dedup(dir_dest.clone(), true);
+            assert!(reopened.stats_json().contains("\"totalCount\":4"));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir_dest);
+    }
+
+    #[test]
+    fn filtered_backup_import_blocks_path_traversal_and_malicious_extensions() {
+        let dir = make_temp_dir("backup_traversal_block");
+        let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+        let payload = format!(
+            "{{\"version\":1,\"groups\":[],\"entries\":[\
+                {{\"kind\":\"image\",\"imageFile\":\"../../evil.png\",\"imageExt\":\"png\",\"imageBase64\":\"{}\"}},\
+                {{\"kind\":\"image\",\"imageExt\":\"../exe\",\"imageBase64\":\"{}\"}},\
+                {{\"kind\":\"image\",\"imageExt\":\"bat\",\"imageBase64\":\"{}\"}},\
+                {{\"kind\":\"text\",\"text\":\"Safe Entry\"}}\
+            ]}}",
+            base64_encode(b"bad1"),
+            base64_encode(b"bad2"),
+            base64_encode(b"bad3"),
+        );
+
+        let imported = store
+            .import_filtered_json(&payload, true, true, true, true)
+            .expect("safe entries still succeed while malicious ones blocked");
+        assert_eq!(imported, 1);
+        assert!(store.stats_json().contains("\"imageCount\":0"));
+        assert!(store.stats_json().contains("\"textCount\":1"));
+        assert!(!dir.join("evil.png").exists());
+        assert!(!dir.parent().unwrap().join("evil.png").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filtered_backup_enforces_total_image_budget_and_selective_import_scope() {
+        let dir_src = make_temp_dir("backup_budget_src");
+        let dir_dst = make_temp_dir("backup_budget_dst");
+        let blobs = blobs_dir(&dir_src);
+        fs::create_dir_all(&blobs).unwrap();
+
+        let img1 = vec![0x11u8; 600];
+        let img2 = vec![0x22u8; 600];
+        fs::write(blobs.join("img1.png"), &img1).unwrap();
+        fs::write(blobs.join("img2.png"), &img2).unwrap();
+
+        let mut src = ClipboardStore::open_with_dedup(dir_src.clone(), true);
+        src.add_item(0, "Plain text note", "", 0, 0, "", "Code.exe", 0, 50, 30, "", "");
+        src.add_item(0, "#EF4444", "", 0, 0, "", "Figma.exe", 0, 50, 30, "", "");
+        src.add_item(1, "", "img1.png", 100, 100, "h_img_1", "Snip.exe", 600, 50, 30, "", "");
+        src.add_item(1, "", "img2.png", 100, 100, "h_img_2", "Snip.exe", 600, 50, 30, "", "");
+        src.add_item(2, "D:\\work\\spec.pdf", "", 0, 0, "", "explorer.exe", 0, 50, 30, "", "");
+
+        // 单图上限 1000B 但总图片预算仅 1000B：第 1 张通过，第 2 张超累计预算被跳过
+        let exported = src.export_filtered_json(true, true, true, true, 1000, 1000, 500);
+        let parsed = parse_json(&exported).unwrap();
+        let counts = parsed.get("counts").unwrap();
+        assert_eq!(counts.get("image").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(counts.get("skippedImages").and_then(|v| v.as_u64()), Some(1));
+
+        // 目标库选择性导入：仅勾选 text + color，严禁导入 image 或 files
+        let mut dst = ClipboardStore::open_with_dedup(dir_dst.clone(), true);
+        let imported = dst
+            .import_filtered_json(&exported, true, true, false, false)
+            .expect("selective import ok");
+        assert_eq!(imported, 2);
+        let stats = dst.stats_json();
+        assert!(stats.contains("\"textCount\":1"), "stats={}", stats);
+        assert!(stats.contains("\"colorCount\":1"), "stats={}", stats);
+        assert!(stats.contains("\"imageCount\":0"), "stats={}", stats);
+        assert!(stats.contains("\"filesCount\":0"), "stats={}", stats);
+
+        let _ = fs::remove_dir_all(&dir_src);
+        let _ = fs::remove_dir_all(&dir_dst);
+    }
+
+    #[test]
+    fn reverse_touch_batch_preserves_original_relative_order_at_top() {
+        // Discussion #226 防回退：批量粘贴开启 promoteOnPaste 时按逆序调用 touch_item(id, 0)，
+        // 即使全部落在同一微秒内，单调 updated_ms 也必须保证批量选中条目浮顶后保持原有相对顺序！
+        let dir = make_temp_dir("batch_promote_reverse_order");
+        let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+
+        let id_a = store.add_item(0, "Alpha", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
+        let id_b = store.add_item(0, "Bravo", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
+        let id_c = store.add_item(0, "Charlie", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
+        let id_d = store.add_item(0, "Delta", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
+        let id_e = store.add_item(0, "Echo", "", 0, 0, "", "edge.exe", 0, 50, 30, "", "");
+
+        // 模拟用户多选了 [Alpha, Charlie, Echo] 并批量粘贴，调用方按逆序 [Echo, Charlie, Alpha] 依次 touch
+        let selected_in_order = [id_a, id_c, id_e];
+        for &id in selected_in_order.iter().rev() {
+            assert!(store.touch_item(id, 0), "touch_item({}) should succeed", id);
+        }
+
+        let q = store.query_json("", "all", "", 10, 0);
+        let parsed = parse_json(&q).unwrap();
+        let items = parsed.get("items").and_then(|v| v.as_array()).unwrap();
+        let got_ids: Vec<u64> = items
+            .iter()
+            .filter_map(|it| it.get("id").and_then(|v| v.as_u64()))
+            .collect();
+        assert_eq!(got_ids, vec![id_a, id_c, id_e, id_d, id_b]);
 
         let _ = fs::remove_dir_all(&dir);
     }

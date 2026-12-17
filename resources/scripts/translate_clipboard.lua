@@ -5,15 +5,15 @@
 -- 若剪贴板为空, 弹出提示。
 -- ─────────────────────────────────────────────────────────────────────────────
 
-local text = easy.clipboard.getText()
+local text = t3k.clipboard.getText()
 if not text or text == "" then
-    easy.ui.toast("剪贴板没有可翻译的文本")
+    t3k.toast("剪贴板没有可翻译的文本")
     return
 end
 
 text = text:gsub("^%s+", ""):gsub("%s+$", "")
 
 local url = "https://translate.google.com/?sl=auto&tl=zh-CN&op=translate&text="
-         .. easy.url.encode(text)
-easy.shell.open(url)
-easy.log.info("translate_clipboard: 已打开翻译页面")
+         .. t3k.url.encode(text)
+t3k.shell.open(url)
+t3k.log.info("translate_clipboard: 已打开翻译页面")

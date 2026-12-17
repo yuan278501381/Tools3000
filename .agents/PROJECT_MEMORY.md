@@ -6,6 +6,165 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-17] v1.7.0 发版前 Argus 遥测 4 项性能与内存治理收口 + 手势全开箱即用与方案 A 矢量示意图 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 长截图完成停稳后鼠标掠过主界面卡顿根治 (`ScrollCaptureOverlay.{h,cpp}`)**：
+  - *实锤根因*：覆盖 4K 虚拟全屏的 `WS_EX_LAYERED` 主选区框 `m_hwnd` 在 30Hz 驱动定时器中无脏检查，即便长截图已暂停/完成仅在预览窗调整头尾裁切，仍每秒 30 次执行 30MB `Clear` + `UpdateLayeredWindow`（~900MB/s 软件合成带宽占用）；
+  - *根治*：抽出纯函数 `ScrollCaptureOverlay::shouldRepaintMainBorderOverlay(...)` 与 `resetOverlayBorderDirtyState()`，仅在边框颜色、捕获区矩形、窗口尺寸变化，或拼接成功脉冲期内及脉冲结束首帧（清残影）重绘，停稳态 4K 全屏合成降至 0 次/秒。
+- **2. 主进程 15 分钟 1,854 万次缺页与 3 分钟 CPU 空耗根治 (`MouseFeedbackOverlayBase.cpp`)**：
+  - *实锤根因*：鼠标点击水波纹（`ClickEffectOverlay`）每次点击后 45s 退场时在 `releaseIdleCompositor()` 顺手调用进程级 `WinUtils::trimWorkingSet()`，将 124MB 热工作集瞬间砸到 6MB，随后 1000Hz 鼠标钩子与热路径立刻把页表全部缺页拉回（2 秒反复震荡触发上千万软缺页）；
+  - *根治*：严格落实冷热隔离原则——移除 `releaseIdleCompositor()` 中的进程级 `trimWorkingSet()`，仅释放其自身 D3D11/D2D/DComp 表面并调用 `dxgi3->Trim()` 释放显存。
+- **3. OCR Worker 显存窗口收敛与内存策略 SSOT 联动 + 超长截图贴图按需 OCR (`SystemResourceProfile.h`, `CaptureWorkerCommon.h`, `OcrWorkerClient.cpp`, `MessageBridgeConfigHandlers.cpp`, `PinMemoryGovernor.h`, `PinWindowInput.cpp`)**：
+  - *尊重历史避坑*：尊重 commit `ed07fbf8` 教训（45s 软修剪引发连续多图截图反复换页），阶段 1 软修剪收敛至 `90s`；阶段 2 16GB/32GB+ 退出时间从 `600s/900s` 收敛至 `300s`；
+  - *SSOT 策略联动*：在 `SystemResourceProfile.h` 沉淀 `kOcrWorkerAutoExitCapSec = 90` 与 `resolvePolicyAdjustedOcrWorkerIdleSeconds`，`OcrWorkerClient` 与 `MessageBridgeConfigHandlers` 共享同一套逻辑（并通过 `static_assert` 与 `CaptureWorkerCommon.h` 编译期锁死 0 反向依赖），当用户切换 `/general/gpuiMemoryPolicy == "auto_exit"` 时自动封顶 `90s` 快速归还 1.43GB 独显与 2GB 提交并实时同步至性能看板；
+  - *超长截图贴图按需识字*：`isTallScrollPinExplicitOcrOnly(w, h)`（`h > 2000 && h/w > 1.5`）禁止在贴图初现及鼠标路过 `WM_MOUSEMOVE` 悬停时抢跑分片 GPU OCR，仅在用户显式触发识别/翻译/划词时执行。
+- **4. GPUI 设置页背景空拉消除 (`settings_view.rs`)**：
+  - `capture:regionHistoryChanged` 增加 `if self.active_page == "capture"` 守卫，非截图页绝不后台空拉截图历史。
+- **5. 全部 48 条预置手势开箱即用 + 方案 A 矢量分镜示意图 (`GestureProfile.cpp`, `GestureInputPolicy.h`, `GestureEngine.cpp`, `views/gesture_studio/glyphs.rs`)**：
+  - 全套内置预置手势及四键位摇杆默认全部开启并置顶精选橱窗，`GestureEngine::computeTriggerMask()` 经 `requiredEdgeTriggerKeyForUpperCode` 自动联动边缘规则到 `MouseHook` 掩码；彻底移除 `+W↑/+L/+M` 遮挡角标，重构为 `70×36px` 两段时序矢量分镜（左轨迹 + 右物理鼠标 / 左起手鼠标 + 右轨迹），杜绝中键/侧键/右键撞脸。
+
+### [2026-12-17] v1.7.0 社区收官大闭环（PR #238 / #260 / #217 / #259 / #153 / Discussion #226 / 浮层实体治理 / 备份热重载 / 统计方案 1）
+- **1. 翻译工作台下拉框飞边透字根治 + 全仓 GPUI 浮层实体化 + 静态防回退门禁 Rule 5 (`ui_primitives.rs`, `translator_view.rs`, `settings_view.rs`, `search_web_rank.rs`, `check-architecture-boundaries.mjs`)**：
+  - *根因*：GPUI `Scrollable` 包装器内部会把 `.absolute().left(...).top(...)` 重挂在包装层外或丢失定高坐标，叠加半透 `surface_bg` 导致目标语言下拉框飞向最左侧且透出底层正文；
+  - *根治*：抽象 SSOT `opaque_popover_shell` + `compute_popover_list_height` 严格执行「外层实底定位壳 (`pal.popover_bg` + `.occlude()`) + 内层定高 `overflow_y_scrollbar`」物理分离（右侧留 `12px` 防滚动条压 `✓`），同步升格设置页右下角 Toast 与搜索拖拽条，并在 `check-architecture-boundaries.mjs` 落地 **Rule 5 (`checkRule5GpuiOverlaySafety`)** 词法栈扫描永久禁绝绝对定位与滚动条同链；
+  - *关于页极简落脚（选型 B）*：`about.rs` 精简为「`Copyright © 2026 Yy1 及开源贡献者`」+「`基于 GPL-3.0 开源协议发布`」+ SignPath 合规行。
+- **2. 搜索服务移动硬盘/U 盘 0 句柄安全弹出 (`#260`) + 卷级独立就绪 / 按盘排除索引 / 速率与 ETA (`#217` 前半) (`VolumeIndexPolicy.h`, `ServiceLifecyclePolicy.h`, `MftParser.{h,cpp}`, `src/service/main.cpp`, `SearchPlugin.cpp`, `cli`, `settings_control/search.rs`)**：
+  - `Tools3000_Service` 通过 `RegisterServiceCtrlHandlerExW` 接入 `SERVICE_CONTROL_DEVICEEVENT`，为每个活跃卷注册 `RegisterDeviceNotificationW(DBT_DEVTYP_HANDLE)`，收到 `DBT_DEVICEQUERYREMOVE` 即刻释放该卷 USN/MFT 句柄并暂停监控，移除取消 (`DBT_DEVICEQUERYREMOVEFAILED`) 自动无感恢复，彻底消除「设备正在使用中」无法安全弹出痛点；
+  - 抽象 `VolumeIndexPolicy.h`：支持 `/search/indexExcludeDrives` 按盘符排除底层索引并释放句柄、Partial-Ready 单卷独立就绪（坏盘/慢盘不再连坐已就绪卷），并实时暴露每卷 `recordsPerSec` 与 `etaSeconds`。
+- **3. 屏幕实时画图 / 标注子系统 (`#217` 后半) (`ScreenAnnotatorTypes.h`, `ScreenAnnotatorOverlay.{h,cpp}`, `BuiltinCommandBus.{h,cpp}`, `main.cpp`, `settings_control/spotlight.rs`, `catalog.rs`, `schema.rs`)**：
+  - 双窗物理分离：`ScreenAnnotatorCanvas` (`vw - 1, vh - 1` 严格遵守 FocusAssistAvoidance，首选 D3D11 + Direct2D1 + DXGI Composition + DirectComposition，自动回退 Layered DIB，严禁 `WDA_EXCLUDEFROMCAPTURE` 确保兼容截图与录屏) + 独立磨砂黑矢量工具栏 `ScreenAnnotatorToolbar` (`WS_EX_NOACTIVATE`)；
+  - 支持 7 大工具（自由画笔 / 均匀荧光笔 / 直线 / 矢量箭头 / 矩形 / 椭圆 / 对象级橡皮擦）、6 演示色快捷键 (`R/B/Y/G/O/W`)、`WM_POINTER` 数位板压感、`Shift` 45°/等比锁定、`Tab` 一键鼠标穿透保留标注、128 步撤销重做，新增 `BuiltinCommand::ToggleScreenAnnotator = 57` 与全局热键 `Toggle Screen Annotator`（默认 `Ctrl+Alt+D`），并在双窗创建时立即调用 `ImmAssociateContext(hwnd, nullptr)` 禁用 IME 组合上下文配合 `VK_PROCESSKEY -> ImmGetVirtualKey` 双保险（根治中文输入法态下按 `R/B/Y/G/O/W` 与 `1~7` 被吞键的实机暗坑），退场/锁屏/休眠时彻底释显存并执行冷路径 `trimWorkingSet`。
+- **4. OCR 默认换行处理 3 档 (`#259`) (`OcrEngine.{h,cpp}`, `OcrPresentationPolicy.h`, `PluginEntry.cpp`, `ScreenCapture.cpp`, `TransientResultOverlay.cpp`, `OcrResultWindow*`, `PinWindowOcr.cpp`, `schema.rs`)**：
+  - 新增 `/ocr/lineBreakMode`（`preserve` / `smart_merge` / `single_line`），严守「只作用于剪贴板文本格式化、绝不篡改原位 `OcrResult` 坐标框」原则，全链路覆盖静默复制、自动复制、无痕浮层、贴图提取全文与独立原位工作台。
+- **5. WindowKit `Alt+拖拽` 边缘吸附 (`PR #238` · `@fenraoA`) + `.t3kpack` v2 动作流/短语/翻译补全 + 公开统计方案 1 (`c=4` 追加 `use_draw`/`use_wf`)**：
+  - 保留 `@fenraoA` 可视边磁吸算法并补齐 10 DIP 高分屏缩放自适应 `snap_distance_for_dpi` 与 `settings.altDrag.snapToEdges` 开关；
+  - `.t3kpack` v2 补齐 `config/text_expander_rules.json`、`translate/history.json`、`translate/vocab.json` 打包与原子还原，并通过 `PostConfigSyncCallback` 实现超级面板/动作流/屏幕画图热键与短语库零重启热重载；
+  - 公开匿名统计依产品拍板（方案 1）在 `c=4` 仅追加 2 项粗粒度布尔月活 `use_draw`（屏幕实时画图）与 `use_wf`（动作流与超级面板），5 处单一事实源（C++ `StatsManager` + `UpdateChecker` + 触发埋点、`infra/update-worker` + 单测、`PRIVACY.md`、`stats.html`）100% 同步，零细分偏好与盘符泄露。
+
+### [2026-12-17] v1.7.0 终局架构与体验大升级：深色亚克力与零跳动重开根治、R2 双源竞速、统一 `.t3kpack` v2 全量备份、`MODULE_CATALOG v4`、搜服退出联动、巨石拆分 + 反依赖门禁与全仓文档瘦身 FAQ (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 深色磨砂亚克力灰白惨雾与设置窗关闭重开「跳一下」彻底根治 (`win32_shell/src/chrome.rs`, `theme_bridge.rs`, `window_shell.rs`, `main.rs`)**：
+  - *深色亚克力双重根因与修复*：① Windows 句柄池复用旧 HWND + GPUI `open_window` 初始化收尾按浅色系统覆写 DWM，而 `DWM_BACKDROP_CACHE` 未在关窗时清理导致 `diff.is_noop()` 跳过写入 `DWMWA_USE_IMMERSIVE_DARK_MODE=1`；② 深色 `Acrylic` 的 `window_bg` 原仅 `0x0A` (3.9%)，遇到纯白网页即冲白。新增 `apply_dwm_surface_backdrop_force` 并在全 7 窗 `on_window_should_close` 清理 DWM 缓存、建窗/重开时强制重写 DWM + 从 `theme_bridge` 进程级 SSOT (`ACTIVE_DARK_MODE`/`ACTIVE_ACCENT_ID`) 读取实时主题；深色 `Acrylic` 对齐 WinUI 3 Fluent 2 曜石压暗配方（`window_bg = 0x12151E @ 0x9E` ~62%，`floating_glass_bg = 0x141822 @ 0xB8` ~72%，`text_secondary/muted` 提亮至 WCAG AA > 7:1），新增防回退单测锁定；
+  - *设置窗关闭重开零跳动*：`build_settings_window_options` 升级为 `show: false` 隐身构建 + 建窗即按 `settings_window_placement.json` 算准目标坐标（`resolve_settings_target_rect_phys` 首次严格居中、同屏 1:1 像素复原）；`on_window_should_close` 趁 `HWND` 鲜活持久化位置与最大化态；`open_or_focus_settings` 在隐藏态完成两阶段落位 + 强制 DWM 对齐后，经 `window.on_next_frame` (+ 140ms 兜底) 首帧原地一次性揭幕，彻底消灭先居中闪现再拽回的跳动。
+- **2. Cloudflare R2 国内加速镜像 + 客户端双源竞速与零信任双验真 (`UpdateChecker.{h,cpp}`, `infra/update-worker/*`, `scripts/upload-r2-release.mjs`, `scripts/release.ps1`, `schema.rs`)**：
+  - 网关支持配置 `R2_PUBLIC_ORIGIN=https://dl.tools3000.org` 透传 `mirror_download_url`（旧 `browser_download_url` 仍锚定官方 GitHub 100% 兼容）；新增零第三方依赖 `scripts/upload-r2-release.mjs`（S3 SigV4 PUT + Wrangler 双策略，无凭据优雅跳过）并接入 `release.ps1`（覆盖正式版与 `-PreRelease`）；
+  - 客户端默认开启 `/general/updateMirrorEnabled`（可在设置页关闭），并发短超时（2500ms）`HEAD` 探测竞速择优，**权威 `SHA256SUMS.txt` 恒锚定官方 GitHub 并强制校验 SHA-256 + `.exe` Authenticode 双验真**，镜像下载或验真失败即删脏 `.part` 自动无缝回退官方 GitHub 重下。
+- **3. 统一 `.t3kpack` v2 全量可配置备份与本地导入导出 (`src/core/backup/*`, `rust_clipboard`, `ClipboardManager`, `todo_engine`, `MessageBridgeBackupHandlers.cpp`, `views/settings_system/backup.rs`, 全 16 语种)**：
+  - 彻底打通云备份（同步盘 / WebDAV / S3）与本地导出/导入为单一容器格式 `.t3kpack` / `.enc.t3kpack`（100% 向下兼容旧 `.t3kbak` 与裸 `config.json`），严格遵循 DIP 通过 `ClipboardBackupProvider` 与 `TodoReloadCallback` 注入零反向依赖；
+  - 支持自由勾选 4 大作用域（设置与热键 / 手势 Lua 脚本 / To Do 含 9 类 WAL 全量压实还原并通知热重载 / 历史剪贴板）及剪贴板 4 类 MECE 子开关（文本 / 颜色 / 图片[单张 64KB~16MB & 总量 1~48MB 护栏自动跳过] / 文件路径元数据），新增导入前包内容预览与选择性还原卡片。
+- **4. 细粒度子功能真实月活 (`MODULE_CATALOG v4`) 与搜索服务退出联动 (`StatsManager.{h,cpp}`, `UpdateChecker.cpp`, `infra/update-worker/*`, `SearchPlugin.cpp`, `src/service/main.cpp`, `src/main.cpp`, `schema.rs`)**：
+  - `StatsManager` 复用既有防抖落盘按 UTC 月份记录 6 项零隐私白名单子功能月活（`use_cap`/`use_rec`/`use_ocr`/`use_tr`/`use_pq`/`use_fm_3p`），远端升级 `CURRENT_MODULE_CATALOG_REV = 4` 并支持 `mod_cat:<month>:4` 独立分母防稀释与 `cu=1` 同月补报，同步更新 `PRIVACY.md` 与 `stats.html`；
+  - 新增 `/search/stopServiceOnExit`（默认 `false` 严守既有 `DEMAND_START` 会话常驻契约，开启后彻底退出主程序平滑停止索引服务/便携进程），同步将全链路 `idleStopMinutes`（`schema.rs` / `SearchPlugin.cpp` / `src/service/main.cpp`）下限统一放宽至 `1..=1440` 分钟。
+- **5. 全仓巨石模块化拆分 + 7 重反依赖 CI 门禁 + 文档同步瘦身 FAQ (`check-architecture-boundaries.mjs`, `WinUtils*.cpp`, `MessageBridge*.cpp`, `views/{settings_control,settings_media,settings_system,settings_modals,search}/*`, `README.md`, `docs/*`)**：
+  - 拆分 `WinUtils.cpp`（6,390 -> 5 单元 <=1,799 行）、`MessageBridge.cpp`（5,506 -> 4 单元 <=1,769 行）及 5 大 GPUI 巨石视图（合计 72,143 行 -> 50 个高内聚子模块，43 个 <=2,500 行、全员 <=3,337 行）；新增 `check-architecture-boundaries.mjs` 纳入 7 重静态门禁（锁死 `src/core/` 与 `src/ui_shared/` 0 反向依赖 + 全仓单文件行数单向棘轮）；
+  - 同步清理 `DEVELOPER.md`、`ARCHITECTURE_V2_NATIVE.md`、`BENCHMARK_AND_COMPARISON.md`、`compare.html`、`performance-tuning.md`、`CODE_SIGNING_AND_MULTI_SESSION.md` 旧 WebView2 现行残留；中英主 README 瘦身逾 50%（386 -> 187 行），下沉明细至 `docs/FEATURES.md` 并新增直击 5 大信任疑虑的核心 FAQ。
+
+### [2026-12-17] v1.7.0 社区 5 大高优 Issue 闭环（#252/#254/#256/#257/#264）+ 世界级长截屏与超级面板动作流重构 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. PixPin 空心渐变锥形尖尾箭头 (`#252`) 与世界级长截屏胶片舱重塑 (`#257` 延伸) (`src/capture/*`, `tests/unit/test_capture.inc`, 14 套原生词典)**：
+  - 新增 `ArrowStyle::HollowTapered = 6` + `buildHollowTaperedArrowGeometry` 6 顶点闭合对称纯函数，Direct2D 120Hz 预览与 GDI+ 离屏导出 100% 一致镂空透明，支持投影/外描边/橡皮擦与 7 项下拉矢量预览；
+  - 胶片舱 `kFilmstripMaxWidthPx` 由 `220 -> 420`（上限 `6144`），视口上下留白 `16*s` 让顶/底外凸剪刀裁切柄 0 截断且 0 遮挡保留首尾行文字，全宽可拖，新增手机级手抓拖拉卷轴、`kTimerIdDockAutoScroll` 60fps 边缘阻尼自滚、越界吸顶/吸底一键回跳胶囊、拖拽瞬间侧边弹出 **1:1 原始清晰度高清裁切放大带 (`Tools3000_ScrollCutLoupe`)**（基于水平梯度能量锁定正文区 + `copySourceBandAroundRow` 零整图克隆切片）、运行期三档滚速 (`Slow`/`Normal`/`Fast`) 与一键撤回末帧 (`undoLastSegment` / `Ctrl+Z`，同步修正溢盘分段偏移)。
+- **2. 剪贴板简洁模式智能紧凑分组栏 + 多通道切分组 (`#256`) (`src/clipboard_ui/*`)**：
+  - `show-group-bar` 单一事实源：无分组 0 高度保持极简，有分组在简洁模式渲染 28px 超紧凑水平分组胶囊条；
+  - 焦点安全多通道切换：搜索框未聚焦或为空时 `←/→` 切组（有字时 100% 透传光标），全态支持 `Ctrl+←/→`、`Alt+←/→`、`Ctrl+Tab`/`Ctrl+Shift+Tab`（无缝联动鼠标摇杆预设）+ 分组栏滚轮切组（`GroupWheelAccumulator` 18px 阈值兼容触控板）+ 无焦点 Win32 单调序号防重兜底（43/43 PASS）。
+- **3. 磁吸分屏拖拽滚轮切布局 (`#254`) + 工作区精准复原 3 大真 Bug 根治 (`#264`) (`src/window_kit/*`, `WindowKitController.cpp`, `schema.rs`)**：
+  - 磁吸分屏新增 `scrollWheelSwitchLayout`（默认 `true`），低级钩子仅在吸附浮层可见且非空布局 >= 2 时零干扰拦截滚轮首尾循环切换（含自定义布局），顶部居中弹出 1.6s 淡出微晶布局名指示胶囊，1:1 布局编辑器同步支持滚轮速切；
+  - 工作区定位 3 大根因根治：① `WorkspaceLaunchSuppression` + 原子快路径截止时间在 `EVENT_OBJECT_SHOW` 阻断 `rememberLastZone`/`centerNewWindows` 抢跑；② `--capture-workspace` 透传实时 `--config` 并升级 `detect_strict_snapped_zone_indices`（IoU >= 0.94 且四边 <= 16px，仅开启磁吸分屏才生效），自由窗严格按 `rect`/`relRect` 还原、`place_window_visual_rect` 轮询等待 `SW_RESTORE` 退出离屏态；③ 新增 `+350ms` / `+850ms` Post-Placement 二次稳态复核补偿防 Chrome/VS Code/Explorer 冷启自复位（120/120 PASS）。
+- **4. 超级面板与动作流世界级 UX 重塑 (`ActionPipelineEngine.{h,cpp}`, `main.cpp`, `settings_pages_system.rs`, `settings_view.rs`, 全 16 语种)**：
+  - 顶部零黑话「超级面板与快捷动作」引导卡（显式呼出快捷键标签 + 鼠标呼出直达入口 + 3 步微引导）；消除重复的原位翻译特权大卡，开放每条预设与自定义动作流平等绑定独立全局热键（`preset.translate_replace` 单源复用 `/hotkeys/Translate In-Place`，其余通过 `syncWorkflowHotkeys()` 动态注册 `"Workflow: <id>"` 并接入全站高危热键安全护栏）；
+  - 新增 `workflow.dryRun` 零副作用试跑接口与前端「动作流实时试炼沙盒」（并排展示输入样本 → 处理结果对比 + 一键复制），内置预设支持一键「复制改写」；
+  - 同步修复 `scripts/test_gesture_suite_e2e.ps1` Phase 1.3 原地右击后未收起系统右键菜单导致 Phase 2.1 画圆起点偶被原生菜单遮挡的测试环境污染。
+
+### [2026-12-17] 鼠标三摇杆预置体系 (`RButton+MClick` + 4 套经典场景方案) 与热键「避让应用」方案 B 极简降噪 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 第二黄金摇杆位 `RButton+MClick` 与默认 3 条克制预置 (`GestureInputPolicy.h`, `MouseHook.{h,cpp}`, `GestureEngine.{h,cpp}`, `GestureProfile.cpp`, 14 套原生词典)**：
+  - *对称无锁实现*：与 `RButton+LClick` 100% 同构新增 `kRockerCodeRightMiddle = "RButton+MClick"` 与 `canTriggerRightMiddleRocker`、`m_rockerRightMiddleBound`/`m_rockerSwallowMiddleUp`、`handleRightHoldRockerDownLocked`，支持按住右键连点多下中键、成对吞掉 `WM_MBUTTONUP` 防止浏览器自动滚屏、逆序松手保护与屏幕直录；
+  - *克制默认预置 + 一次性无损迁移*：`GestureProfile::createDefaultGlobal()` 预置 3 条默认关闭（`enabled = false`，零误触）摇杆（`RButton+LClick` 后退、`LButton+RClick` 前进、`RButton+MClick` 关闭标签页），并配一次性幂等迁移 `/gesture/rockerPresetsV1Migrated` 不覆写老用户自定义、删除不复活。
+- **2. GPUI 4 套经典摇杆场景预设 + 推荐高频动作一键快填 (`settings_model/src/catalog.rs`, `gesture_studio.rs`, `settings_pages_control.rs`, 全 16 语种)**：
+  - `ROCKER_SCENARIO_PRESETS`（经典导航流 / 多标签切换流 / 单手办公编辑流 / 零误触单边流）与 `ROCKER_QUICK_ACTIONS` 收敛于纯数据层 SSOT；
+  - 规则表新增互斥「摇杆」分类标签（仅点选「摇杆」分类时在列表上方展开 4 套场景一键套用卡片与「停用全部摇杆」，其他分类零视觉噪音）；编辑器扩展 3 摇杆卡 + 鼠标滚轮脉冲微动画 + 选中即显推荐高频动作胶囊快填。
+- **3. 热键「避让应用」方案 B 极简降噪 (`ui_primitives.rs::hotkey_exclusion_trigger`, `settings_pages_system.rs`, `settings_view.rs`)**：
+  - 根治全站「避让应用」纯白实底描边按钮与快捷键键帽视觉层级反转及锯齿错位问题；
+  - 沉淀单一事实源原语 `hotkey_exclusion_trigger`：空态默认 `.invisible()` 零噪音、仅在整行 `.group_hover` 时显现为 `26×26` 无框幽灵盾牌图标（与清空垃圾桶 1:1 等权且零布局跳动）；已配置态常驻克制柔和淡强调色微胶囊（盾牌 + 数量，悬停直显前 3 个已避让进程名）；「快捷键一览」置于键帽右侧 `38px` 固定对齐轨彻底拉直 47 行键帽右边缘，各独立功能设置页置于键帽左侧保持与 Switch 右边缘齐平。
+
+### [2026-12-17] v1.7.0 终局质感跃升：全站 13px 微晶按键重构、全标注智能橡皮擦与双环光标、AI 魔术棒图标、20 项截图工具栏自定义排序显隐与诊断剪贴板 Win32 加固 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 全站按钮“偏小发瘪”根因实锤与 `T3kButton` 微晶按键体系 (`theme_bridge.rs`, `ui_primitives.rs`, `settings_view.rs`)**：
+  - *底层根因*：① `theme.font_size = 13.0px` 时 `gpui-component` `Button` 默认 `Size::Medium` 写死 `.text_sm()` (`0.875rem = 11.375px`) 且裸 `400` 细体，跌破全站 `11.8px` 字号底线；② `theme.shadow = false` 一刀切抹平按钮立体投影；③ `Default + .outline()` 取近乎透明的 `input_background()` 在浅色磨砂亚克力下糊成一团；
+  - *终局重构*：开启 `theme.shadow = true`、`theme.radius = px(8.0)`，新增 `button_theme_surface_tokens(pal)` 与全站单一事实源 `T3kButton`（`BTN_H_STANDARD = 32px`, `BTN_H_COMPACT = 28px`，`Size::Size(px(19.0))` 锁死 `13.0px` 字号 + `14.25px` 图标，`MEDIUM 500` / 主按钮 `SEMIBOLD 600`），为白瓷/暗钛描边按钮与宝石主按钮配齐触地外影 + 顶部 1px 釉面内高光（`.ghost()`/`.link()` 零污染）。
+- **2. AI 智能消除与标注橡皮擦彻底分离 + 全标注智能橡皮擦 + 实时黑白双环光标 (`CaptureVectorIcons.cpp`, `MarkupEngine.{h,cpp}`, `CaptureRendererHud.cpp`, `CaptureToolbarAccessibility.h`)**：
+  - `ToolInpaint` 改绘为国际通用「AI 魔术棒 + 真二次贝塞尔三星闪耀」，`ToolEraser` 独享 45° 双段立体橡皮擦；
+  - `MarkupEngine::eraseAtPoint` 保持强异常安全两阶段原子归并，扩展支持全标注智能擦除（自由画笔/自由涂抹局部无损劈断；矩形/椭圆空心仅命中边框轮廓不误删内部、实心/箭头/直线/文字/序号/放大镜等几何相交即整元移除，同步 `recalculateNextNumbers()` + 50 步撤销）；
+  - `CaptureRendererHud.cpp` 在选区内实时渲染精确 `eraserRadius` 的高对比黑白双环圆形笔刷光标（`#0F172A @ 0.72` 外环 + `#FFFFFF @ 0.92` 内环 + 准星小点）。
+- **3. 截图主工具栏 20 项自由定制（排序 & 显隐）+ 所见即所得实时微预览 (`CaptureToolbarConfig.h`, `CaptureToolbarLayout.cpp`, `CaptureInput.cpp`, `PluginEntry.cpp`, `settings_pages_media.rs`, `settings_view.rs`)**：
+  - `CaptureToolbarConfig.h` 声明 20 项权威工具 ID 与 4 组逻辑分组，锁定最右 `cancel`/`confirm` 永不可隐藏；`CaptureToolbarLayout.cpp` 按 `/capture/toolbarOrder` & `/capture/toolbarHidden` 动态拼装并智能剔除首尾与连续冗余分隔线（默认全显与原布局 100% 一致）；主工具栏右键支持直达定制面板（且按 `hasDropdown` 动态识别形状按钮右键，不再硬编码 `[0]`）；
+  - 设置页「截图与标注」落地实时仿真微预览条 + 3 套一键预设（`全功能`/`标注精简`/`极简快截`）+ 20 项原生指针拖拽排序列表。
+- **4. 反馈诊断包剪贴板 Win32 原生加固 + GitHub 焦点防踩坑 (`FeedbackDiagnosticService.cpp`, `settings_modals.rs`)**：
+  - 根治 `OpenClipboard(nullptr)` 无所有者状态：采用进程级惰性复用 `HWND_MESSAGE` 辅助窗调用 `OpenClipboard` + `EmptyClipboard` + RAII 句柄释放，写入 `CF_HDROP` 同时补齐 Windows Shell 标准 `Preferred DropEffect = DROPEFFECT_COPY (1)` 及结构化日志；第 2 步引导明确提示「先点击正文输入框 (`Add a description`) 内部再按 `Ctrl + V`」，并保持标题/详细说明二选一容错同时去除易误导的红星标识。
+
+### [2026-12-16] v1.7.0 终局质量与体验收口：橡皮擦空壳崩溃根治、曜石黑极简 HUD、摇杆直录、Issue #261 自定义多模态 OCR、双通道反馈网关、全站原生图标、材质 OCP 与安装向导零卡顿 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. P0 崩溃铁证根治 (`src/capture/MarkupEngine.cpp`)**：
+  - *Move-Then-Early-Return 致命暗坑*：`MarkupEngine::eraseAtPoint` 此前在循环内提前将 `m_elements[i]` 经 `std::move` 移入局部 `rebuilt`，若整轮 `!anyChanged`（如橡皮擦点在空白或非画笔图元上）直接 `return false` 销毁 `rebuilt`，留下满屏 `nullptr` 空壳，紧接着 `getElementAtEx` (`MarkupEngine.cpp:919`) 解引用空指针触发 `0xC0000005`（通过本地 `llvm-symbolizer` + 同名 PDB 副本秒级还原实锤）；已重构为强异常安全两阶段实现（阶段 1 只读扫描收集替换项，阶段 2 事前拍 Undo 快照后原子归并），并加固全文件空指针与空画布防御。
+- **2. 曜石黑极简防遮挡截图 HUD (`CaptureHudPalette.h`, `ShortcutHintOverlay.{h,cpp}`, `CaptureInputKeyboard.cpp`, 14 套原生词典)**：
+  - 脱离旧灰底色板，采用 Obsidian Ink 曜石纯黑底板 (`#0B0D11 @ 0.90`) + 1px 微白高光内边 + 深炭锐利键帽 + 高对比纯白字；默认仅渲染 36px 轻薄单行核心胶囊（4~5 项高频键 + `? 全部快捷键`），面积缩减 80%+；按 `?`（`Shift + /`，不破坏 `/` 历史回放）展开/收起完整速查表；光标进入 24px 缓冲或默认态选区重叠时通过无源 DC `UpdateLayeredWindow` 60fps 阻尼淡隐至 `alpha=42`。
+- **3. 跨虚拟桌面 ToDesk 焦点穿透防护 (`CaptureOverlay.cpp`, `RemoteMasterEngine.{h,cpp}`)**：
+  - Windows 虚拟桌面切换仅对隐藏桌面的窗口做 DWM Cloak（`IsWindowVisible` 仍为 `TRUE`）；`CaptureOverlay` 退出隐藏前（持 Foreground Lock）主动向当前虚拟桌面且 `DWMWA_CLOAKED == 0` 的原前台窗还焦，隐藏后复核兜底；`RemoteMasterEngine::checkWindowIsRemote` 增加 `DWMWA_CLOAKED` + `IVirtualDesktopManager::IsWindowOnCurrentVirtualDesktop` 门禁，切桌面时即刻释放本机热键与输入法，杜绝盲打穿透隐藏远控端。
+- **4. 双键摇杆屏幕直录 & Lua `t3k` 统一提速 (`MouseHook.{h,cpp}`, `GestureEngine.{h,cpp}`, `LuaEngine.{h,cpp}`, `settings_pages_control.rs`)**：
+  - 解除 `inScreenRecord` 期间对 `RButton+LClick` / `LButton+RClick` 摇杆录制的屏蔽并处理正/逆序松手吞吐；新增上升沿检测 `hasNewlyActivatedRockerRule`，保存/启用/导入摇杆规则时自动开启 `enableRockerGestures`（尊重用户后续手动关闭）且前端乐观回显；
+  - Lua 主命名空间统一为 `t3k`（挂载便捷 `t3k.toast`，零开销保留 `tools3000 = t3k` / `easy = t3k` 兼容），`LUA_MASKCOUNT` 步长由 `1000 -> 16384`（实测 1,000 次热调用仅 `0.98 ms`，均耗时 `0.0010 ms/call`）。
+- **5. GitHub Issue `#261` (`@xunnv`) — OCR 可选「自定义 OpenAI 兼容多模态识图模型」(`VlmVisionOcr.h`, `OcrEngine.{h,cpp}`, `PluginEntry.cpp`, `settings_pages_media.rs`)**：
+  - 默认关闭、零侵入本地 OCR；配置收敛于 `/ocr/customVlm*`（DPAPI 加密密钥，支持一键复用 AI 翻译凭据、自由填写任意 Base URL 与模型名）；约定 `0..1000` 归一化行级坐标无缝接入「截图 → 自定义识图 → 翻译 → 原位贴回」全链路，无坐标时优雅降级纯文本，失败按 `customVlmFallbackLocal` 自动回退本地 OCR，并新增 `ocr.testCustomVlm` 端到端实测接口与高定配置卡片。
+- **6. 全站原生软件图标 + 材质彻底 OCP 化 + 方案 B「仅看已修改」(`MessageBridge.cpp`, `theme_bridge.rs`, `ui_primitives.rs`, `settings_view.rs`, `settings_pages_*.rs`, `tray_view.rs`, `schema.rs`)**：
+  - `window.getOpenWindows`、`window:screenPicked` 与新增异步 `system.getProcessIcons` 统一输出真实软件彩色 PNG Data URI（256 项后端 + 128 项前端真 LRU + 负缓存防重 + 冷退场归零），点亮全站拾取窗与全部排除芯片；
+  - `MaterialSpec` + `GpuiPalette` 升维为材质单一事实源（全仓除 `theme_bridge.rs` 外 0 处 `SurfaceMaterial` 硬编码 `match`）；
+  - 按用户拍板落地「仅看已修改」方案 B：`count_modified_settings_for_page` 按当前页/子页签严格隔离计数，无修改或纯信息页彻底隐藏按钮，切页/切子页签自动退出，点亮时彻底隐藏自定义工作台并补齐全部恢复默认后的空态引导。
+- **7. 双通道问题反馈（默认 GitHub 两步/单步向导 + 可选免登录一键直提网关）& 多图画廊 + 方案 A 核验页 (`FeedbackDiagnosticService.{h,cpp}`, `main.cpp`, `settings_modals.rs`, `infra/update-worker/*`)**：
+  - 弹窗新增 5 图画廊（`--worker=multi-image-dialog` 隔离子进程多选 + `cx.intercept_keystrokes` 单点 `Ctrl+V` 贴图 + 多图拖放）、方案 A 专注「脱敏数据核验页」、以及精炼双通道单选卡（默认 GitHub Issue 可沟通配动态 Stepper / 无附件 `github_direct` 单步直达 / 极简第 2 步 `pbt_keycap` 引导；可选免登录一键直提）；
+  - `infra/update-worker`（`api.tools3000.org`）已通过 D1 迁移 `0002_feedback_relay.sql` 与生产部署，新增零 IP 契约 `POST /v1/feedback`（SHA-256 4 零 PoW + 防重放 + 全局 30/h & 150/day 限流 + 512 KiB D1 分片免 R2 存多图 + 90 天过期）与 `GET /v1/feedback/asset/:id`（待注入最小权限 `FEEDBACK_GITHUB_TOKEN` 即可开启真实代建单，未配置或离线时自动优雅降级本地 GitHub 包零丢数据）。
+- **8. Inno Setup 安装向导零卡顿提速 (`packaging/installer/installer.iss`)**：
+  - 用单次 `CreateToolhelp32Snapshot` + `Process32FirstW/NextW`（首字符 `T/t` 剪枝、跳过自身 PID，实测全机 498 进程仅 `31ms`）取代 7~8 次串行 `taskkill.exe`，`PreClearCompletedForDir` 消除 `wpReady`/`PrepareToInstall` 重复清场，`AutoStartTaskExists` 直查 `TaskCache\Tree` 注册表 `0ms` 取代 `schtasks.exe`。
+
+### [2026-12-16] v1.7.0 四大战役终局落地：搜索拖拽与全仓热键护栏、鼠标手势/触发角、截图/标注/贴图/动图、独立多引擎翻译窗与 OCR 工作台 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 战役 1 — 搜索 6 类拖拽 `.occlude()` 死锁根治、全仓三级热键安全护栏与 9 处后端断链打通 (`4df00f9`)**：
+  - *GPUI 拖拽悬停死锁铁律 (`search_overlays.rs`)*：搜索设置浮层外框曾声明 `.occlude()`，把父容器 `on_mouse_move` / `on_mouse_up` 路由全部拦截在浮层内部导致 6 类优先级拖拽完全失效；改为在列表拖拽热区显式绑定 `on_mouse_move` + `on_mouse_up` + `on_mouse_up_out` + 窗级松手兜底，彻底根治拖拽失灵。
+  - *全局热键三级安全护栏 (`HotkeyPolicy.h`, `HotkeyManager.cpp`, `settings_view.rs`, `window_kit`)*：根治用户此前录制误将 `Ctrl+F` 绑到 `WindowKit: Open Quick Switch` 引发全域劫持的痛点——建立「`Block`（单字母/系统核心组合禁绑） / `Warn`（`Ctrl+F/C/V/S/Z/A/W/R/T/X` 等常用办公热键醒目警告，须二次显式确认或改键） / `Allow`」跨 C++/Rust 统一契约；同步打通 9 处全仓前后端断链（含快速全屏/当前窗口直存热键与多模块实时生效）。
+- **2. 战役 2 — 鼠标手势与屏幕触发角专业升维及试画沙盒 (`d24fec9`)**：
+  - *双键摇杆与修饰键临时放行 (`GestureEngine.{h,cpp}`, `MouseHook.{h,cpp}`)*：实现 `RButton+LClick` / `LButton+RClick` 摇杆手势并设定 `<6px` 移动死区，100% 防误伤正常框选与拖拽；修饰键放行（`none/alt/shift/ctrl`）在热路径微秒判定，游戏/设计软件按住修饰键即可零干扰让出右键；
+  - *窗口标题作用域、定时暂停与无剪贴板污染输入 (`ScopeRule`, `WinUtils::typeUnicodeText`, `LuaScriptEngine`)*：`ScopeRule::windowTitle` 纳入 LRU 缓存键（进程 + 标题哈希），支持通配符与正则；新增 `ActionType::SendText = 6` 通过 `KEYEVENTF_UNICODE` 直接键入长文本且 0 污染剪贴板；新增 `.t3kgesture.json` 独立导出/导入、轨迹 HUD 三方位（`bottom/center/cursor` 工作区夹紧）、外观页「手势练习与命中试画沙盒」（`gesture.testRecognize`）及触发角 5 模扩展（内置/快捷键/`run:`/`shell:`/`lua:`）。
+- **3. 战役 3 — 截图、标注、贴图、动图播放与截图历史全套升级 (`e6ece40`)**：
+  - *关键架构与真 Bug 避坑*：① `MarkupEngine::eraseAtPoint` 必须在遍历循环**之前**捕获事前快照（`captureSnapshot()`），切忌在循环中边 `std::move` 前序图元边延迟截快照导致 Undo 吞掉未命中前序图元（已由 `FreehandEffectBrushAndLocalStrokeEraserUndo` 回归锁死）；② `queryCaptureSourceWindowMeta` 下沉为 `ScreenCapture.h` 内联函数，消除 `capture_objects` 到插件的反向依赖 `LNK2019`；③ `PinContextMenuModel` 守住 7±2 认知上限，非裁剪态将「局部裁剪 (`K`)」和「取色 (`C`)」收敛于「旋转翻转与滤镜」二级菜单，仅裁剪态在根菜单置顶「退出局部裁剪」；④ 录屏与演播室调用动图贴图统一走 `PinGifLauncher` 回调接口实现 DIP 解耦。
+  - *核心新能力*：`CaptureFilenameTemplate.h` 占位符模板与重名自增、不抢焦圆形倒计时延时截图（`WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WDA_EXCLUDEFROMCAPTURE`）、顶部尺寸胶囊双击精确 `W×H` 输入、马赛克/模糊/AI 消除矩形与自由涂抹双态 + 局部橡皮擦、`PinRecycleBin`（64MB/10 条 `Shift+F3` 撤销闭贴）、`PinOleDragDrop` 标准 COM `CF_HDROP` 拖出 PNG/GIF、`rgb()/hsl()` 色卡、原生 WIC 多帧 GIF Disposal 合成循环播放（`PinGifDecoder.h`）、截图历史 `sourceApp`/`windowTitle`/`starred`（淘汰豁免）与一键再标注。
+- **4. 战役 4 — 独立原生多引擎翻译窗、Claude/词典/TTS/VLM 与 OCR 工作台 (`975557d`)**：
+  - *零常驻负载与零体积膨胀架构决策*：① 划词译浮标（`SelectionTranslateTrigger`）与三连空格就地翻译（`InPlaceTextReplacer`）默认关闭且采用**按需挂载 `WH_MOUSE_LL`/`WH_KEYBOARD_LL`**，关闭时 0 钩子 0 线程；② 数学公式 LaTeX / 复杂合并表 / 手写 / 竖排识别采用零安装包膨胀的多模态 **VLM Vision OCR**（`VlmVisionOcr.h`），拒绝内嵌数百 MB 离线大模型；③ 语音朗读采用 Windows 原生 SAPI5 懒启 STA 线程（0 额外依赖，退出析构安全清场）；
+  - *全链路新能力*：新增第 7 枚独立 GPUI 窗口 `translator_view.rs`（`Alt+Shift+T`，自由互译、防自触发剪贴板监听、置顶、1~4 引擎 `std::async` 并行对照、原生 Anthropic Claude、6 档 Prompt + 术语表 Glossary、词典卡、TTS 朗读、原子落盘历史与生词本 CSV/Anki 导出）；OCR 工作台支持表格 Markdown/CSV 导出、字符级划词、二次框选 ROI 重识、去空行/正则净化、拖放识字与 20 条历史；原位译图新增一步复制/保存译图、按住 `Space` 透视原图与双击单块 0ms 局部重绘（`rerenderSingleTranslatedBlock`）；Picasa 看图器接入 `--ocr-image` CLI 单实例转发直达 OCR 工作台（16 语种 + 192 DPI 视觉验收）。
+
+### [2026-12-16] 搜索双端 15 处事实源冲突根治、全站单选/折叠/标签原语升维与 7 大设置页世界级高定重构 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 文件搜索设置中心 vs `Alt+Space` 搜索窗口 15 处双端冲突与事实源分裂全量根治 (`SearchPlugin.cpp`, `SearchQueryConfigUtils.h`, `InstalledAppIndex.{h,cpp}`, `src/service/{main.cpp,MftParser.h,MftParserQuery.cpp,ViewportSession.h}`, `schema.rs`, `search_{view,overlays,web_rank}.rs`, `settings_pages_control.rs`, `tests/unit/test_search.inc`)**：
+  - *P0 级根治*：① `SearchPlugin.cpp::saveSettings` 只要 `patch` 非空落盘即无条件全量广播 `search:settingsChanged`（终结此前仅改 `previewShortcut` 才推送的断链）；② 修复 `excludeGitAndModules` 与 `pinnedSearches` 写顶层被后端静默丢弃导致重启丢失（后端兼容双写、前端规范写 `uiPreferences.*`）；③ 修复 `search_overlays.rs` 解析 `search.browseExcludeDirectory` 漏判裸字符串导致选择目录恒失效（`parse_browsed_folder_path` 优先 `as_str()`）；④ 新增 `reconcileSearchResultTypeSettings` 双向原子同步 `includeBookmarks` / `enableAppsAndCommands` / `webSearch` 与 `disabledResultTypes`，彻底消除单向死锁与同窗脑裂；⑤ `openViewport` 主路径全链路打通 `excludeFolders` / `excludeFiles` / `maxResults`（`MftParserQuery` + `ViewportSession` 精确过滤与封顶，并纳入查询缓存键）。
+  - *P1/P2 级对齐*：① `rankingProfile`（`balanced_frecency` / `files_first` / `launcher_first`）与 `resultTypeOrder` 3 套预设 1:1 严格对齐且切换档案自动派生同步顺序；② `excludeHidden` 与 `excludeSystem` 全链路正交独立（解除前端强制 OR 与后端隐式回退，设置中心拆为清晰双开关）；③ 155 种内置全文格式抽离至 `tools3000_settings_model::SEARCH_CONTENT_FORMAT_CATEGORIES` 单一事实源（终结 67 vs 153 种分裂），增删自定义格式同步清理 `disabledContentFormats`；④ `enabledDrives == ""` 枚举本机固定卷推送 `syncVolumes`（严守 `DEMAND_START`），搜索窗补齐至少保留 1 盘护栏；⑤ `RemoteSearchSyncSnapshot` 覆盖 20 项影响字段自动刷新热常驻搜索窗，补齐 `defaultCategory` `system` 项并统一 `keepWindowResident` 默认值 `false`。
+- **2. 全站通用设计原语升维与 4 大系统性 UI 病根根治 (`ui_primitives.rs`, `settings_view.rs`, `schema.rs`, `src/main.cpp`, `MessageBridge.cpp`, `PluginManager.cpp`)**：
+  - *淘汰笨重宽框圆点单选*：`settings_view.rs` 永久废除 `176px × 40px` 整行宽框圆点单选卡片，2~4 项选项统一升级为精致居右 `segmented_track` 分段器（超长多语种自动柔滑折行），5+ 项统一使用高克制 `selectable_chip`，彻底终结同页 3 种单选混用；
+  - *最小折叠收益护栏与轻盈披露条*：`schema.rs::query_settings` 新增 `deferred_count <= 2 || primary_count == 0` 自动直显提升规则，消灭为隐藏 1~2 项而生造整张 56px 大折叠卡的荒诞现象；`>= 3` 项采用 38px 极简轻量单行披露条；
+  - *全站重复总开关清零 + `file_locksmith` 误耦合解绑*：清理剩余 7 个重复模块总开关（`dlg-enabled`, `clip-enabled`, `te-enabled`, `rm-enabled`, `kc-enabled`, `spot-enabled`, `rem-enabled`）并解除子项孤儿依赖；解耦 `src/main.cpp::system.updateShellMenuConfig`，关闭资源管理器右键菜单不再误杀 `/plugins/file_locksmith/enabled` 功能模块；
+  - *全新高复用原语 (`ui_primitives.rs`)*：沉淀 `removable_entity_chip` + `entity_chip_remove_btn`（终结全站 4 处 700~1070px 稀疏空洞列表行与 3 处原始逗号/分号拼接长输入框）与 `inset_nav_row`（Apple Settings 风格标准导航行）。
+- **3. 7 大重点设置页 + 窗管黑名单世界级高定重构 (`settings_pages_{system,media,control}.rs`)**：
+  - *关于 (`about`)*：合并原割裂的两张顶部/更新卡片为一体化品牌更新主卡（状态条内联卡底）+ 4 行纯净 `inset_nav_row` 导航清单卡 + 默认折叠的 2 列工整技术栈结构化网格 + 保留渐隐微光「世事纷繁，托盘清净。」落款；
+  - *内存策略 (`performance`)*：砍掉 11 张冗余宣传与硬件大卡，收敛为 3 列等宽实时遥测 + 单行 4 维硬件画像 + 主题色自适应双模策略（清除硬编码 `0x2563EB`）+ 4 格完整不截断阈值微条 + 默认折叠的 22 项策略披露条；
+  - *文件占用解锁 (`file_locksmith`)*：拖放区、选择文件/文件夹双钮与路径检测栏融合为紧凑单卡，下方 2 行右键菜单直显无折叠卡；
+  - *文件对话框助手 (`dialog_enhancer`)*：拆为 `behavior`（首屏清爽聚焦，导航条停靠位置为精致右侧 4 格分段器）与 `lists`（收藏目录 / 路径记忆 / Tag Chips 黑名单 + 默认折叠常用预设）双页签；
+  - *文件搜索 (`search`)*：精简顶栏状态条、内嵌 4 列服务遥测槽、独立隐藏/系统双开关、共享 155 种折叠手风琴格式、CLI/MCP 允许与禁止路径升级为 Tag Chips + 浏览目录，清除残留「秒搜」旧词；
+  - *键盘映射 (`keyboard_remapper`)* & *窗管 (`snap_zones`)*：拆为 `rules`（作用域与 3 类规则融合一体主卡 + 精致空态引导）与 `filters`（Tag Chips 透传键帽流与排除进程流）双页签；同步将 `snap_zones` 黑名单升级为 Tag Chips；
+  - *剪贴板历史 (`clipboard`)*：拆为 `behavior`（单行 52px 概览条 + 折叠粘贴队列用法，告别 4 KPI 大砖块与 2 张便利贴）与 `privacy`（紧凑清理条 + 统一 Tag Chips 排除进程 + 屏幕抓窗/窗口选择 + 常见密码管理器一键补全，彻底取代原始逗号文本框）。
+
+### [2026-12-16] 浅色亚克力 Fluent 2 乳白光学调优、截图历史方案 B2 联动与 v1.7.0 本地预发暂存 (`fix/light-acrylic-and-capture-history-policy`)
+- **1. 全站 6 窗浅色亚克力（Light Acrylic）Fluent 2 乳白柔光校准与托盘 DWM 同步兜底 (`theme_bridge.rs`, `tray_view.rs`, `superpanel_view.rs`)**：
+  - *实锤根因*：Win11 原生 `DWMSBT_TRANSIENTWINDOW` 在浅色模式下不像 Mica 内置 80% 桌面柔白雾层，旧版 `window_bg = #FFFFFF @ 0x08 (3.1%)` 导致托盘菜单与超级面板压在深色壁纸或终端上时呈现暗灰浑浊，与 80% 纯白卡片形成刺眼的「白贴纸浮在脏玻璃上」割裂；且 `tray_view.rs` 仅在 `surface_material` 变化时补刷 DWM。
+  - *终局调优*：新增 `GpuiPalette::floating_glass_bg` 单一事实源令牌，浅色 Acrylic 校准为 `window_bg = #F8FAFD @ 0x94 (58%)`、`floating_glass_bg = #F9FAFD @ 0xB2 (70%)`、`paper_bg = #FFFFFF @ 0x5C (36% -> 叠加 73%)`、`surface_bg = #FFFFFF @ 0xC4 (77%)`（深色 Acrylic 与 Mica 零变动）；在 `tray_view.rs` 与 `superpanel_view.rs` 的 `sync_appearance_from_host` 与 `GeneralSettings` 中无条件补齐 `sync_own_popup_backdrop_by_title`；补充防回退单测校验浅色亚克力乳白柔光区间。
+- **2. 截图历史持久化与「自动复制 / 自动保存」联动 — 方案 B2 + 规则 A (`CaptureState.h`, `ScreenCapture.cpp`, `CaptureInputCommands.cpp`, `OcrPresentationCoordinator.h`, `CaptureHistory.cpp`, `schema.rs`, `settings_pages_media.rs`, `i18n/locales/*.json`)**：
+  - *规则 A 交付门禁*：`resolveCaptureDeliveryDecision` 与新增单一事实源 `resolveScrollCaptureDeliveryDecision` 统一收敛常规截图、滚动长截图、贴图与截图翻译 4 条链路——当「自动复制到剪贴板」与「同时自动保存到本地文件夹」均关闭且无显式复制/保存动作时，绝不私自记入截图历史；长截图贴图 100% 对齐常规贴图行为（按开关复制、不误自动另存），SaveAs 延迟至对话框真实落盘成功后再记入历史。
+  - *方案 B2 显式双开关正交模型*：`CaptureHistory::setPersistEnabled(false)` 立即调用 `clearPersistedCache()` 删除内部缓存目录全部 `index.json` / `entry_*.png` 并剔除无内存/用户文件背书的孤儿历史项（零磁盘残留、零空白破损卡）；同步更新 `cap-persist-history` 16 语种说明与截图历史页因果引导横幅。
+- **3. 测试稳定性加固与 v1.7.0 双语发版说明 (`tests/unit/test_capture.inc`, `docs/RELEASE_NOTES_v1.7.0.md`)**：
+  - 新增 `ScrollCaptureDeliveryAndHistoryHonorSchemeB2` 与 `CaptureHistoryPersistencePolicyTest`（隔离 `TOOLS3000_DATA_ROOT` 实测磁盘缓存写入与关闭持久化即时清盘）；修复 `PinContextMenuTest.LivePinContextMenuSurvivesHoverMouseMoveAndExecutesButtonClick` 硬编码 `tick == 1/2` 脆弱定时器与缺少 `PeekMessageW` 心跳刷新问题，以及 `PinWindowDragFirstAndZeroOcclusionTest` 移窗后 DWM 帧提交稳定等待（整套 `Tools3000Tests_Capture` 366/366 全绿）。
+  - 以已正式发布的 `v1.6.45` 为对比基线撰写双语纯用户向 `docs/RELEASE_NOTES_v1.7.0.md`（实证署名全部 20 位社区反馈者），并通过 `scripts/release.ps1 -Version 1.7.0 -StageOnly -Install` 执行 Build-Once 本地预发暂存与本机安装。
+- **4. 发版版本号单一事实源全覆盖加固 (`scripts/release.ps1`, `scripts/verify-version.ps1`, `src/ui_gpui/Cargo.toml`, `src/ui_shared/Cargo.toml`, `src/ui_gpui/gpui_host/gpui_host.rc`, `src/cli/Cargo.toml`, `settings_view.rs`, `settings_pages_system.rs`)**：
+  - *实机审图抓漏*：检查本地预发实机截图底栏时发现 `Tools3000_GpuiHost.exe` 产物仍为 `ProductVersion = 1.6.45`（且 `tools3000-cli` 滞留在 `1.4.5`、`settings_pages_system.rs` 关于页兜底残留硬编码 `"2.3.x"`），系新增 Rust GPUI / CLI 工作区未接入发版自动同步与 `verify-version.ps1` 强校验门禁；
+  - *永久根治*：将 `src/ui_gpui/`、`src/ui_shared/`、`gpui_host.rc` 与 `src/cli/` 全部纳入 `scripts/release.ps1` 自动同步与提交列表，将 `Tools3000_GpuiHost.exe`、`Tools3000_Service.exe`、`Tools3000Core.dll` 纳入发布前 `ProductVersion` 强校验与 `release_stage_manifest.json` 密码学哈希锁定列表，同步补齐 `scripts/verify-version.ps1` 第 9/10 节 CI 守卫，并清除关于页硬编码 `"2.3.x"` 兜底与设置页底栏联机优先读宿主 `appVersion`。
+
 ### [2026-12-16] 跨窗深色主题同步、搜索设置拖拽排序与全站控件升维、16 语种精校、Code Scanning High 根治与 Awesome GPUI 高清实机大片 (`fix/ui-theme-search-i18n-codescan`)
 - **1. GitHub Code Scanning High 告警 `#3` (`rust/access-invalid-pointer`) 根治 (`src/ui_gpui/gpui_host/Cargo.toml`, `src/ui_gpui/gpui_host/src/window_shell.rs`)**：
   - 彻底移除 69 行手写 COM `IVirtualDesktopManagerVtbl` 裸指针表与 `extern "system" CoCreateInstance`，为 `windows = "0.58"` 启用官方 `Win32_System_Com` + `Win32_UI_Shell` 特性，替换为微软官方安全 RAII `CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER)`。
@@ -5183,3 +5342,24 @@
 7. **文件搜索子句级 `matchFullPath` 隔离与多词精确主干+扩展名排序升级 (`#122`, `SearchExpression.{h,cpp}`, `MftParserQuery.cpp`)**:
    - 彻底移除 `SearchExpression::recomputePathRequirement` 中多词硬覆盖 `m_requiresFullPath = true` 的逻辑，改为子句级 `SearchClause::matchFullPath` 隔离（`matchPath=false` 下普通多词严格仅匹配文件名，仅显式 `matchPath=true`/路径分隔符/`path:`/`parent:`/跨路径通配符或单条否定排除词才查路径）；
    - 升级 `calculateRank` 与 `MftParserQuery` 跨盘 `PathTier` 排序：将完整文件名（含扩展名）纳入多词评分，目录拼凑降级至 `tier 4`、`rank == 0` 精确全文件名命中提权并叠加 `exactStemMatch` 比较，确保 `chrome exe` / `chrome` 下 `chrome.exe` 稳居首位。
+
+
+---
+
+## 2026-12-17 v1.7.0 万人发版前 6 项特性收口与「零连坐 / 零阻塞 / 原子防丢」专项加固
+1. **指定文件夹搜索 + 零慢盘冻结 (`#273`, `SearchPathPrefixCoalescer.h`, `MftParserQuery.cpp`, `views/search/folder_scope.rs`)**:
+   - **架构铁律**：无论服务端 `SearchPathPrefixCoalescer.h` 还是 GPUI 主线程 `folder_scope.rs`，执行本地目录存在性探测前**必须经过 Win32 `GetDriveTypeW` 白名单守卫（仅放行 `DRIVE_FIXED` 与 `DRIVE_RAMDISK`，绝对屏蔽 `DRIVE_REMOTE` / `DRIVE_CDROM` / `DRIVE_REMOVABLE` 与 UNC `\\...` 网络路径）**，并设置硬探测上限（前端 `<= 6` 次、服务端 `<= 12` 次），严防离线映射网盘/光驱/慢 U 盘连坐冻结单线程 GPUI 多窗口宿主；
+   - `MftParser::Search` 与 `CollectViewportSlots` 接收外层预解析的 `SearchExpression`，消除多卷 $(V+1)$ 倍重复解析与磁盘探测。
+2. **WGestures 轨迹末端修饰键 + 低层鼠标钩子零卡键自愈 (`#272`, `MouseHook.{h,cpp}`, `GestureInputPolicy.h`, `GestureEngine.cpp`)**:
+   - 支持划出方向轨迹后不松手叠加左/中/右/滚轮/侧键 X1/X2（如 `U+LClick`），严格与摇杆及纯滚轮隔离且禁止同键自叠；
+   - **低层钩子配对铁律**：任何在 `bypassModifier` / 任务栏 / 全屏 / 禁用名单 / 暂停态放行的 `WM_*BUTTONDOWN` 必须先清零对应键的 `*Swallow*Up` 位（放行 DOWN 绝不吞其配对 UP）；`resetTriggerState()` 默认结合 `GetAsyncKeyState(vk)` 校验真实物理键态自愈（根治 UAC/安全桌面丢 UP 后回到游戏或别的应用按键卡死）；`m_activeTriggerDown` 初始值恒为 `MouseEventType::Move`；空闲且未绑定边缘滚轮时 `WM_MOUSEWHEEL` 跳过 `classifyGestureHookPoint` 微秒直通。
+3. **全能力 `t3k todo` 零依赖 CLI + 原子崩溃自愈 + 后台零扫盘 (`src/cli/src/todo_{cli,store}/`, `todo_engine/src/store.rs`, `views/todo/mod.rs`, `window_shell.rs`)**:
+   - `src/cli` 保持 0 crates.io 第三方依赖且严格不触碰 `Tools3000_SearchService`（守住 `DEMAND_START`）；
+   - **数据永不归零铁律**：双端同构实现「主快照损坏自动隔离 `.corrupt.<ts>` 并回退 `.bak` 热备 + WAL 重放」、唯一临时文件 `.<pid>.<seq>.tmp` + Win32 `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` 重试（禁用非原子 `fs::copy` 降级）、PID 存活 + Token 校验 `todo.lock`、`TodoStore::with_write_tx` 持锁先合盘再修改（350ms UI 短超时防冻 GPUI，根治跨进程 Lost Update），且 `TodoView` 1200ms 监听在窗口隐藏/最小化时跳过 `fs::metadata`（切回立即同步）。
+4. **剪贴板跨条目单次无缝右键切换 + 全类型零污染文本/色值桌面贴图 (`EventBus.h`, `PinWindow.{h,cpp}`, `PluginEntry.cpp`, `SlintClipboardWindow.cpp`, `src/clipboard_ui/**/*`)**:
+   - Slint 剪贴板右键遮罩通过 `ClipListPane.row-at-window-point` 在单次右键按下时直切新条目并同步高亮（滚轮收起并 `reject` 透传滚动）；
+   - 新增解耦事件 `ActionPinTextEvent` 与单一事实源 `PinWindow::createFromText`（与 `F3` 共用 `renderTextCard` + 可划选 `PinOcrBlock` + 色卡识别 + 防重叠落位，0 剪贴板污染），打通右键菜单/悬停条/详情区三入口，并在 `capture` 插件停用时安全保护不误隐藏。
+5. **Directory Opus 13 三层目录探测 (`#216`, `DirectoryOpusHelper.{h,cpp}`, `ExplorerTracker.cpp`, `ActiveFolderDetector.cpp`, `WindowContextResolver.cpp`)**:
+   - `Tools3000Core` 统一收口 `queryDirectoryOpusPaths`（从 `dopus.exe` 同目录定位 `dopusrt.exe`，`CREATE_NO_WINDOW` + `40~350ms` 超时 + `350ms` TTL 缓存 + RAII 临时 XML 清理，精准提取双栏源窗格与全部多标签）与 `isDirectoryOpusPathControlClass`（补齐 DOpus 13 `dopus.pathfield` 类名），贯通 `Ctrl+G`、搜索自动限定与窗口上下文解析。
+6. **托盘「屏幕画图」快捷入口 + `NativeUiHostClient` 断连并发安全 (`tray_view.rs`, `main.cpp`, `NativeUiHostClient.cpp`, `install.ps1`)**:
+   - 托盘动作流新增「屏幕画图」及动态热键徽标；`NativeUiHostClient` 握手两段等待共享总截止时间、断连通过原子 PID 独立 `OpenProcess` 查退出码消除句柄竞态；`install.ps1` 补齐 `Tools3000_GpuiHost` / `Tools3000_WindowKit` / `tools3000-cli` 预清理。

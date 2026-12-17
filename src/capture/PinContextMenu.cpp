@@ -610,8 +610,9 @@ void PinContextMenu::drawPlaneContents(ID2D1RenderTarget* rt,
                 continue;
             }
 
-            const bool isHovered = (static_cast<int>(i) == plane.hoveredItemIndex) ||
-                                   (static_cast<int>(i) == plane.openSubmenuParentIndex);
+            const bool isHovered = !item.isDisabled &&
+                                   ((static_cast<int>(i) == plane.hoveredItemIndex) ||
+                                    (static_cast<int>(i) == plane.openSubmenuParentIndex));
             const bool isDangerHover = isHovered && item.isDanger;
 
             if (isHovered) {
@@ -665,9 +666,11 @@ void PinContextMenu::drawPlaneContents(ID2D1RenderTarget* rt,
                 const D2D1_RECT_F icRc = D2D1::RectF(
                     leadCenterX - icHalf, rowCenterY - icHalf,
                     leadCenterX + icHalf, rowCenterY + icHalf);
-                ID2D1Brush* icBr = isDangerHover
-                    ? (dangerTextBr ? dangerTextBr.Get() : textPrimaryBr.Get())
-                    : (isHovered ? textPrimaryBr.Get() : textSecondaryBr.Get());
+                ID2D1Brush* icBr = item.isDisabled
+                    ? textMutedBr.Get()
+                    : (isDangerHover
+                        ? (dangerTextBr ? dangerTextBr.Get() : textPrimaryBr.Get())
+                        : (isHovered ? textPrimaryBr.Get() : textSecondaryBr.Get()));
                 CaptureVectorIcons::renderIcon(rt, m_d2dFactory.Get(), item.icon, icRc, icBr, s * 0.94f);
             }
 
@@ -701,9 +704,11 @@ void PinContextMenu::drawPlaneContents(ID2D1RenderTarget* rt,
             // 主标题与内联微晶状态徽章（如 125% / 反色 / 4 张）
             const float labelLeft = rowRc.left + PinContextMenuMetrics::kItemIconLeadWidthDip * s + 4.0f * s;
             const float labelMaxRight = (std::max)(labelLeft + 24.0f * s, rightCursorX);
-            ID2D1Brush* lblBr = isDangerHover
-                ? (dangerTextBr ? dangerTextBr.Get() : textPrimaryBr.Get())
-                : (item.isChecked && accentTextBr ? accentTextBr.Get() : textPrimaryBr.Get());
+            ID2D1Brush* lblBr = item.isDisabled
+                ? textMutedBr.Get()
+                : (isDangerHover
+                    ? (dangerTextBr ? dangerTextBr.Get() : textPrimaryBr.Get())
+                    : (item.isChecked && accentTextBr ? accentTextBr.Get() : textPrimaryBr.Get()));
             IDWriteTextFormat* lblFmt = (item.isChecked && m_itemLabelBoldFmt) ? m_itemLabelBoldFmt.Get() : m_itemLabelFmt.Get();
 
             float badgeWidthTotal = 0.0f;

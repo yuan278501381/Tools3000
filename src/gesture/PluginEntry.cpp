@@ -9,6 +9,7 @@
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
+#include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
 #include "gesture/GestureEngine.h"
 #include "gesture/MouseHook.h"
@@ -21,6 +22,8 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string_view>
 #include <unordered_set>
@@ -67,27 +70,105 @@ std::optional<std::string> parseHotCornerKeyStroke(std::string_view rawShortcut)
     return std::string(HotCornerEngine::kHotkeyActionPrefix) + ks.toString();
 }
 
-nlohmann::json hotCornerActionToJson(const std::string& rawValue) {
-    const std::string_view prefix(HotCornerEngine::kHotkeyActionPrefix);
-    if (rawValue.size() >= prefix.size() && rawValue.compare(0, prefix.size(), prefix) == 0) {
+std::string trimHotCornerParam(std::string param) {
+    while (!param.empty() && std::isspace(static_cast<unsigned char>(param.front()))) {
+        param.erase(param.begin());
+    }
+    while (!param.empty() && std::isspace(static_cast<unsigned char>(param.back()))) {
+        param.pop_back();
+    }
+    return param;
+}
+
+std::string hotCornerParamConfigKey(const char* cornerKey) {
+    return std::string(cornerKey) + "Param";
+}
+
+nlohmann::json hotCornerActionToJson(const HotCornerConfig& cfg) {
+    const std::string& rawValue = cfg.action;
+    auto startsWith = [](std::string_view text, std::string_view prefix) noexcept {
+        return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
+    };
+
+    const std::string_view hotkeyPrefix(HotCornerEngine::kHotkeyActionPrefix);
+    if (startsWith(rawValue, hotkeyPrefix)) {
         return {
             {"actionType", "hotkey"},
             {"commandIndex", -1},
-            {"keyStroke", rawValue.substr(prefix.size())},
+            {"keyStroke", rawValue.substr(hotkeyPrefix.size())},
+            {"commandParam", ""},
+            {"raw", rawValue},
         };
     }
-    const int idx = hotCornerCommandIndex(rawValue);
+    const std::string_view runPrefix(HotCornerEngine::kRunProgramActionPrefix);
+    if (startsWith(rawValue, runPrefix)) {
+        const std::string prog = rawValue.substr(runPrefix.size());
+        return {
+            {"actionType", "run"},
+            {"commandIndex", -1},
+            {"keyStroke", ""},
+            {"commandParam", cfg.commandParam},
+            {"programPath", prog},
+            {"value", prog},
+            {"raw", rawValue},
+        };
+    }
+    const std::string_view shellPrefix(HotCornerEngine::kShellCommandActionPrefix);
+    if (startsWith(rawValue, shellPrefix)) {
+        const std::string cmd = rawValue.substr(shellPrefix.size());
+        return {
+            {"actionType", "shell"},
+            {"commandIndex", -1},
+            {"keyStroke", ""},
+            {"commandParam", cfg.commandParam},
+            {"shellCommand", cmd},
+            {"value", cmd},
+            {"raw", rawValue},
+        };
+    }
+    const std::string_view luaPrefix(HotCornerEngine::kLuaScriptActionPrefix);
+    if (startsWith(rawValue, luaPrefix)) {
+        const std::string script = rawValue.substr(luaPrefix.size());
+        return {
+            {"actionType", "lua"},
+            {"commandIndex", -1},
+            {"keyStroke", ""},
+            {"commandParam", cfg.commandParam},
+            {"luaScript", script},
+            {"value", script},
+            {"raw", rawValue},
+        };
+    }
+
+    std::string actionPart = rawValue;
+    const std::string_view builtinPrefix(HotCornerEngine::kBuiltinActionPrefix);
+    if (startsWith(actionPart, builtinPrefix)) {
+        actionPart = actionPart.substr(builtinPrefix.size());
+    }
+    std::string paramPart = cfg.commandParam;
+    if (const size_t colonPos = actionPart.find(':'); colonPos != std::string::npos) {
+        const std::string inlineParam = actionPart.substr(colonPos + 1);
+        actionPart = actionPart.substr(0, colonPos);
+        if (paramPart.empty()) {
+            paramPart = inlineParam;
+        }
+    }
+    const int idx = hotCornerCommandIndex(actionPart);
     if (idx >= 0) {
         return {
             {"actionType", "builtin"},
             {"commandIndex", idx},
             {"keyStroke", ""},
+            {"commandParam", paramPart},
+            {"raw", rawValue},
         };
     }
     return {
         {"actionType", "none"},
         {"commandIndex", -1},
         {"keyStroke", ""},
+        {"commandParam", ""},
+        {"raw", ""},
     };
 }
 
@@ -98,18 +179,58 @@ constexpr std::array<std::pair<const char*, HotCorner>, 4> kHotCorners{{
     {"bottomRight", HotCorner::BottomRight},
 }};
 
-std::optional<std::string> parseHotCornerCommand(const nlohmann::json& value) {
-    const std::string_view prefix(HotCornerEngine::kHotkeyActionPrefix);
+std::optional<HotCornerConfig> parseHotCornerCommand(const nlohmann::json& value) {
+    auto startsWith = [](std::string_view text, std::string_view prefix) noexcept {
+        return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
+    };
+    const std::string_view hotkeyPrefix(HotCornerEngine::kHotkeyActionPrefix);
+    const std::string_view builtinPrefix(HotCornerEngine::kBuiltinActionPrefix);
+    const std::string_view runPrefix(HotCornerEngine::kRunProgramActionPrefix);
+    const std::string_view shellPrefix(HotCornerEngine::kShellCommandActionPrefix);
+    const std::string_view luaPrefix(HotCornerEngine::kLuaScriptActionPrefix);
+
     if (value.is_string()) {
         const auto text = value.get<std::string>();
         if (text.empty() || text == "capture" || text == "search" ||
             text == "translate" || text == "quick_translate") {
-            return text;
+            return HotCornerConfig{text, ""};
         }
-        if (text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0) {
-            return parseHotCornerKeyStroke(std::string_view(text).substr(prefix.size()));
+        if (startsWith(text, hotkeyPrefix)) {
+            const auto ks = parseHotCornerKeyStroke(std::string_view(text).substr(hotkeyPrefix.size()));
+            if (!ks) return std::nullopt;
+            return HotCornerConfig{*ks, ""};
         }
-        if (parseCommandIndex(text)) return text;
+        if (startsWith(text, runPrefix)) {
+            const std::string prog = trimHotCornerParam(text.substr(runPrefix.size()));
+            if (prog.empty()) return std::nullopt;
+            return HotCornerConfig{std::string(runPrefix) + prog, ""};
+        }
+        if (startsWith(text, shellPrefix)) {
+            const std::string cmd = trimHotCornerParam(text.substr(shellPrefix.size()));
+            if (cmd.empty()) return std::nullopt;
+            return HotCornerConfig{std::string(shellPrefix) + cmd, ""};
+        }
+        if (startsWith(text, luaPrefix)) {
+            const std::string script = trimHotCornerParam(text.substr(luaPrefix.size()));
+            if (script.empty()) return std::nullopt;
+            return HotCornerConfig{std::string(luaPrefix) + script, ""};
+        }
+        std::string builtinText = text;
+        if (startsWith(builtinText, builtinPrefix)) {
+            builtinText = builtinText.substr(builtinPrefix.size());
+            if (builtinText == "capture" || builtinText == "search" ||
+                builtinText == "translate" || builtinText == "quick_translate") {
+                return HotCornerConfig{builtinText, ""};
+            }
+        }
+        if (const size_t colonPos = builtinText.find(':'); colonPos != std::string::npos) {
+            const std::string_view idxView(builtinText.data(), colonPos);
+            if (parseCommandIndex(idxView)) {
+                return HotCornerConfig{std::string(idxView), trimHotCornerParam(builtinText.substr(colonPos + 1))};
+            }
+            return std::nullopt;
+        }
+        if (parseCommandIndex(builtinText)) return HotCornerConfig{builtinText, ""};
         return std::nullopt;
     }
 
@@ -118,23 +239,75 @@ std::optional<std::string> parseHotCornerCommand(const nlohmann::json& value) {
             ? value["actionType"].get<std::string>()
             : std::string{};
         if (actionType == "none") {
-            return std::string{};
+            return HotCornerConfig{"", ""};
         }
         if (actionType == "hotkey") {
             if (!value.contains("keyStroke")) {
-                return std::string(HotCornerEngine::kHotkeyActionPrefix);
+                return HotCornerConfig{std::string(HotCornerEngine::kHotkeyActionPrefix), ""};
             }
             if (!value["keyStroke"].is_string()) {
                 return std::nullopt;
             }
-            return parseHotCornerKeyStroke(value["keyStroke"].get<std::string>());
+            const auto ks = parseHotCornerKeyStroke(value["keyStroke"].get<std::string>());
+            if (!ks) return std::nullopt;
+            return HotCornerConfig{*ks, ""};
+        }
+        if (actionType == "run") {
+            std::string prog;
+            if (value.contains("programPath") && value["programPath"].is_string()) {
+                prog = trimHotCornerParam(value["programPath"].get<std::string>());
+            } else if (value.contains("value") && value["value"].is_string()) {
+                prog = trimHotCornerParam(value["value"].get<std::string>());
+            }
+            if (prog.empty()) return std::nullopt;
+            std::string args;
+            if (value.contains("programArgs") && value["programArgs"].is_string()) {
+                args = trimHotCornerParam(value["programArgs"].get<std::string>());
+            } else if (value.contains("commandParam") && value["commandParam"].is_string()) {
+                args = trimHotCornerParam(value["commandParam"].get<std::string>());
+            }
+            return HotCornerConfig{std::string(runPrefix) + prog, std::move(args)};
+        }
+        if (actionType == "shell") {
+            std::string cmd;
+            if (value.contains("shellCommand") && value["shellCommand"].is_string()) {
+                cmd = trimHotCornerParam(value["shellCommand"].get<std::string>());
+            } else if (value.contains("value") && value["value"].is_string()) {
+                cmd = trimHotCornerParam(value["value"].get<std::string>());
+            }
+            if (cmd.empty()) return std::nullopt;
+            std::string param;
+            if (value.contains("commandParam") && value["commandParam"].is_string()) {
+                param = trimHotCornerParam(value["commandParam"].get<std::string>());
+            }
+            return HotCornerConfig{std::string(shellPrefix) + cmd, std::move(param)};
+        }
+        if (actionType == "lua") {
+            std::string script;
+            if (value.contains("luaScript") && value["luaScript"].is_string()) {
+                script = trimHotCornerParam(value["luaScript"].get<std::string>());
+            } else if (value.contains("value") && value["value"].is_string()) {
+                script = trimHotCornerParam(value["value"].get<std::string>());
+            }
+            if (script.empty()) return std::nullopt;
+            std::string param;
+            if (value.contains("commandParam") && value["commandParam"].is_string()) {
+                param = trimHotCornerParam(value["commandParam"].get<std::string>());
+            }
+            return HotCornerConfig{std::string(luaPrefix) + script, std::move(param)};
         }
         if (actionType.empty() || actionType == "builtin") {
             if (value.contains("commandIndex") && value["commandIndex"].is_number_integer()) {
                 const int index = value["commandIndex"].get<int>();
-                if (index == -1) return std::string{};
+                if (index == -1) return HotCornerConfig{"", ""};
                 if (!isValidBuiltinCommandIndex(index)) return std::nullopt;
-                return std::to_string(index);
+                std::string param;
+                if (value.contains("commandParam") && value["commandParam"].is_string()) {
+                    param = trimHotCornerParam(value["commandParam"].get<std::string>());
+                } else if (value.contains("builtinParam") && value["builtinParam"].is_string()) {
+                    param = trimHotCornerParam(value["builtinParam"].get<std::string>());
+                }
+                return HotCornerConfig{std::to_string(index), std::move(param)};
             }
             return std::nullopt;
         }
@@ -143,11 +316,11 @@ std::optional<std::string> parseHotCornerCommand(const nlohmann::json& value) {
 
     if (value.is_number_integer()) {
         const int index = value.get<int>();
-        if (index == -1) return std::string{};
+        if (index == -1) return HotCornerConfig{"", ""};
         if (!isValidBuiltinCommandIndex(index)) {
             return std::nullopt;
         }
-        return std::to_string(index);
+        return HotCornerConfig{std::to_string(index), ""};
     }
     return std::nullopt;
 }
@@ -160,7 +333,8 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
 
     static const std::unordered_set<std::string> allowedKeys = {
         "enabled", "autoBypassFullscreen", "delay", "triggerDelay", "corners",
-        "topLeft", "topRight", "bottomLeft", "bottomRight"
+        "topLeft", "topRight", "bottomLeft", "bottomRight",
+        "topLeftParam", "topRightParam", "bottomLeftParam", "bottomRightParam"
     };
     for (const auto& [key, value] : params.items()) {
         if (!allowedKeys.contains(key)) {
@@ -177,6 +351,10 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
         {"topRight", engine.getCornerAction(HotCorner::TopRight)},
         {"bottomLeft", engine.getCornerAction(HotCorner::BottomLeft)},
         {"bottomRight", engine.getCornerAction(HotCorner::BottomRight)},
+        {"topLeftParam", engine.getCornerCommandParam(HotCorner::TopLeft)},
+        {"topRightParam", engine.getCornerCommandParam(HotCorner::TopRight)},
+        {"bottomLeftParam", engine.getCornerCommandParam(HotCorner::BottomLeft)},
+        {"bottomRightParam", engine.getCornerCommandParam(HotCorner::BottomRight)},
     };
 
     if (params.contains("enabled")) {
@@ -213,21 +391,31 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
             if (known == kHotCorners.end()) {
                 return {{"success", false}, {"error", "unsupported corner: " + key}};
             }
-            const auto command = parseHotCornerCommand(value);
-            if (!command) {
+            const auto parsed = parseHotCornerCommand(value);
+            if (!parsed) {
                 return {{"success", false}, {"error", "invalid command for " + key}};
             }
-            desired[key] = *command;
+            desired[key] = parsed->action;
+            desired[hotCornerParamConfigKey(known->first)] = parsed->commandParam;
         }
     }
 
     for (const auto& [key, corner] : kHotCorners) {
-        if (!params.contains(key)) continue;
-        const auto command = parseHotCornerCommand(params[key]);
-        if (!command) {
-            return {{"success", false}, {"error", std::string("invalid command for ") + key}};
+        if (params.contains(key)) {
+            const auto parsed = parseHotCornerCommand(params[key]);
+            if (!parsed) {
+                return {{"success", false}, {"error", std::string("invalid command for ") + key}};
+            }
+            desired[key] = parsed->action;
+            desired[hotCornerParamConfigKey(key)] = parsed->commandParam;
         }
-        desired[key] = *command;
+        const std::string paramKey = hotCornerParamConfigKey(key);
+        if (params.contains(paramKey)) {
+            if (!params[paramKey].is_string()) {
+                return {{"success", false}, {"error", "invalid commandParam for " + std::string(key)}};
+            }
+            desired[paramKey] = trimHotCornerParam(params[paramKey].get<std::string>());
+        }
     }
 
     if (!tools3000::core::ConfigManager::instance().mergePatch(
@@ -240,7 +428,10 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
     engine.setAutoBypassFullscreen(desired.value("autoBypassFullscreen", true));
     engine.setTriggerDelay(desired["triggerDelay"].get<int>());
     for (const auto& [key, corner] : kHotCorners) {
-        engine.setCornerAction(corner, desired[key].get<std::string>());
+        engine.setCornerConfig(corner, HotCornerConfig{
+            desired[key].get<std::string>(),
+            desired.value(hotCornerParamConfigKey(key), std::string{})
+        });
     }
     if (enableHotCorners) {
         engine.start();
@@ -517,7 +708,9 @@ public:
             const nlohmann::json payload = {
                 {"paused", paused},
                 {"enabled", enabled},
-                {"active", active}
+                {"active", active},
+                {"ignoreNext", engine.isIgnoreNext()},
+                {"pauseRemainingSec", engine.pauseRemainingSec()}
             };
             tools3000::core::MessageBridge::instance().pushEvent("gesture.stateChanged", payload);
             tools3000::core::MessageBridge::instance().pushEvent("gesture:stateChanged", payload);
@@ -587,8 +780,9 @@ public:
             return result;
         });
 
-        mb.registerHandler("gesture.getState", [](const nlohmann::json&) -> nlohmann::json {
+        auto buildGestureStateJson = [](const nlohmann::json&) -> nlohmann::json {
             auto& engine = tools3000::gesture::GestureEngine::instance();
+            engine.checkTimedPauseExpiry();
             auto& config = tools3000::core::ConfigManager::instance();
             nlohmann::json proPresets = nlohmann::json::array();
             for (const auto& preset : tools3000::gesture::kProRightClickAppPresets) {
@@ -607,6 +801,8 @@ public:
                 {"paused", engine.isPaused()},
                 {"enabled", engine.isEnabled()},
                 {"active", engine.isEnabled() && !engine.isPaused()},
+                {"ignoreNext", engine.isIgnoreNext()},
+                {"pauseRemainingSec", engine.pauseRemainingSec()},
                 {"screenRecording", engine.isScreenRecording()},
                 {"triggerButton", engine.triggerButton()},
                 {"trailVisible", engine.trailVisible()},
@@ -625,6 +821,9 @@ public:
                 {"initialTimeoutMs", engine.initialTimeoutMs()},
                 {"minSegmentDistance", engine.minSegmentDistance()},
                 {"shapeMatchThreshold", engine.shapeMatchThreshold()},
+                {"enableRockerGestures", engine.enableRockerGestures()},
+                {"bypassModifier", engine.bypassModifier()},
+                {"hudPosition", engine.hudPosition()},
                 {"trailColorMode", config.get<std::string>("/gesture/trailColorMode", "auto")},
                 {"trailColor", config.get<std::string>("/gesture/trailColor", "#3B82F6")},
                 {"trailWidth", config.get<float>("/gesture/trailWidth", 2.5f)},
@@ -634,6 +833,234 @@ public:
                 {"volumeFeedbackSound", config.get<bool>("/general/volumeFeedbackSound", false)},
                 {"elevated", tools3000::core::WinUtils::isCurrentProcessElevated()},
                 {"runAsAdmin", config.get<bool>("/general/runAsAdmin", true)}
+            };
+        };
+        mb.registerHandler("gesture.getState", buildGestureStateJson);
+        mb.registerHandler("gesture.getSettings", buildGestureStateJson);
+        mb.registerHandler("gesture.getStatus", buildGestureStateJson);
+
+        mb.registerHandler("gesture.pauseForMinutes", [](const nlohmann::json& params) -> nlohmann::json {
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            int minutes = 0;
+            if (params.is_object() && params.contains("minutes")) {
+                if (!params["minutes"].is_number_integer()) {
+                    return {{"success", false}, {"error", "minutes must be an integer"}};
+                }
+                minutes = params["minutes"].get<int>();
+            }
+            const bool ok = engine.pauseForMinutes(minutes);
+            const nlohmann::json statePayload = {
+                {"paused", engine.isPaused()},
+                {"enabled", engine.isEnabled()},
+                {"active", engine.isEnabled() && !engine.isPaused()},
+                {"ignoreNext", engine.isIgnoreNext()},
+                {"pauseRemainingSec", engine.pauseRemainingSec()}
+            };
+            tools3000::core::MessageBridge::instance().pushEvent("gesture.stateChanged", statePayload);
+            tools3000::core::MessageBridge::instance().pushEvent("gesture:stateChanged", statePayload);
+            return {
+                {"success", ok},
+                {"paused", engine.isPaused()},
+                {"enabled", engine.isEnabled()},
+                {"active", engine.isEnabled() && !engine.isPaused()},
+                {"ignoreNext", engine.isIgnoreNext()},
+                {"pauseRemainingSec", engine.pauseRemainingSec()}
+            };
+        });
+
+        mb.registerHandler("gesture.ignoreNext", [](const nlohmann::json& params) -> nlohmann::json {
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            bool ignore = true;
+            if (params.is_object() && params.contains("enabled")) {
+                if (!params["enabled"].is_boolean()) {
+                    return {{"success", false}, {"error", "enabled must be boolean"}};
+                }
+                ignore = params["enabled"].get<bool>();
+            }
+            engine.setIgnoreNext(ignore);
+            const nlohmann::json statePayload = {
+                {"paused", engine.isPaused()},
+                {"enabled", engine.isEnabled()},
+                {"active", engine.isEnabled() && !engine.isPaused()},
+                {"ignoreNext", engine.isIgnoreNext()},
+                {"pauseRemainingSec", engine.pauseRemainingSec()}
+            };
+            tools3000::core::MessageBridge::instance().pushEvent("gesture.stateChanged", statePayload);
+            tools3000::core::MessageBridge::instance().pushEvent("gesture:stateChanged", statePayload);
+            return {
+                {"success", true},
+                {"ignoreNext", engine.isIgnoreNext()},
+                {"paused", engine.isPaused()},
+                {"pauseRemainingSec", engine.pauseRemainingSec()}
+            };
+        });
+
+        mb.registerHandler("gesture.exportProfile", [](const nlohmann::json& params) -> nlohmann::json {
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            std::string profileId;
+            if (params.is_object() && params.contains("profileId")) {
+                if (!params["profileId"].is_string()) {
+                    return {{"success", false}, {"error", "profileId must be a string"}, {"cancelled", false}, {"profileCount", 0}};
+                }
+                profileId = params["profileId"].get<std::string>();
+            }
+
+            const nlohmann::json pkg = engine.exportProfilePackageJson(profileId);
+            if (!pkg.is_object() || !pkg.contains("profiles") || !pkg["profiles"].is_array() || pkg["profiles"].empty()) {
+                return {{"success", false}, {"error", "profile not found"}, {"path", ""}, {"cancelled", false}, {"profileCount", 0}};
+            }
+            const int profileCount = static_cast<int>(pkg["profiles"].size());
+
+            tools3000::core::FileDialogRequest req{};
+            req.mode = tools3000::core::FileDialogMode::SaveFile;
+            req.title = tools3000::core::UiI18n::trW(L"导出手势配置包", L"Export Gesture Profile Package");
+            req.defaultExtension = L"t3kgesture.json";
+            std::wstring defaultFile = L"tools3000-gestures.t3kgesture.json";
+            if (!profileId.empty() && profileId != "all" && profileId != "*") {
+                std::string safeName;
+                safeName.reserve(profileId.size());
+                for (unsigned char ch : profileId) {
+                    if (std::isalnum(ch) || ch == '_' || ch == '-') {
+                        safeName.push_back(static_cast<char>(ch));
+                    }
+                }
+                if (!safeName.empty()) {
+                    defaultFile = tools3000::core::WinUtils::utf8ToWstring("gesture-" + safeName + ".t3kgesture.json");
+                }
+            }
+            req.defaultFileName = defaultFile;
+            req.filters = {
+                {L"Tools3000 Gesture Package (*.t3kgesture.json)", L"*.t3kgesture.json"},
+                {L"JSON Files (*.json)", L"*.json"}
+            };
+
+            const auto dlgRes = tools3000::core::OutOfProcessFileDialog::show(req);
+            if (!dlgRes.accepted || dlgRes.selectedPath.empty()) {
+                return {{"success", true}, {"path", ""}, {"cancelled", true}, {"profileCount", 0}};
+            }
+
+            std::filesystem::path targetPath = dlgRes.selectedPath;
+            const std::wstring lowerName = tools3000::core::WinUtils::toLower(targetPath.filename().wstring());
+            if (!lowerName.ends_with(L".t3kgesture.json") && !lowerName.ends_with(L".json")) {
+                targetPath += L".t3kgesture.json";
+            }
+
+            const std::string payload = pkg.dump(2);
+            if (!tools3000::core::WinUtils::atomicWriteFileWithFlush(targetPath.wstring(), payload)) {
+                return {
+                    {"success", false},
+                    {"error", "failed to write gesture package file"},
+                    {"path", tools3000::core::WinUtils::pathToUtf8(targetPath)},
+                    {"cancelled", false},
+                    {"profileCount", 0}
+                };
+            }
+            return {
+                {"success", true},
+                {"path", tools3000::core::WinUtils::pathToUtf8(targetPath)},
+                {"cancelled", false},
+                {"profileCount", profileCount}
+            };
+        });
+
+        mb.registerHandler("gesture.importProfile", [](const nlohmann::json& params) -> nlohmann::json {
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            std::string mode = "merge";
+            if (params.is_object() && params.contains("mode")) {
+                if (!params["mode"].is_string()) {
+                    return {{"success", false}, {"error", "mode must be a string"}, {"importedProfiles", 0}, {"importedMappings", 0}, {"cancelled", false}};
+                }
+                mode = params["mode"].get<std::string>();
+            }
+            if (mode != "merge" && mode != "replace") {
+                return {{"success", false}, {"error", "invalid mode: expected merge or replace"}, {"importedProfiles", 0}, {"importedMappings", 0}, {"cancelled", false}};
+            }
+
+            tools3000::core::FileDialogRequest req{};
+            req.mode = tools3000::core::FileDialogMode::OpenFile;
+            req.title = tools3000::core::UiI18n::trW(L"导入手势配置包", L"Import Gesture Profile Package");
+            req.filters = {
+                {L"Tools3000 Gesture Package (*.t3kgesture.json;*.json)", L"*.t3kgesture.json;*.json"},
+                {L"All Files (*.*)", L"*.*"}
+            };
+
+            const auto dlgRes = tools3000::core::OutOfProcessFileDialog::show(req);
+            if (!dlgRes.accepted || dlgRes.selectedPath.empty()) {
+                return {{"success", true}, {"importedProfiles", 0}, {"importedMappings", 0}, {"cancelled", true}};
+            }
+
+            std::error_code ec;
+            const auto fileSize = std::filesystem::file_size(dlgRes.selectedPath, ec);
+            if (ec || fileSize == 0 || fileSize > 16ULL * 1024ULL * 1024ULL) {
+                return {{"success", false}, {"error", "invalid or oversized gesture package file"}, {"importedProfiles", 0}, {"importedMappings", 0}, {"cancelled", false}};
+            }
+
+            std::ifstream in(dlgRes.selectedPath, std::ios::binary);
+            if (!in.is_open()) {
+                return {{"success", false}, {"error", "failed to open gesture package file"}, {"importedProfiles", 0}, {"importedMappings", 0}, {"cancelled", false}};
+            }
+            std::string content(static_cast<size_t>(fileSize), '\0');
+            in.read(content.data(), static_cast<std::streamsize>(fileSize));
+            if (!in) {
+                return {{"success", false}, {"error", "failed to read gesture package file"}, {"importedProfiles", 0}, {"importedMappings", 0}, {"cancelled", false}};
+            }
+            if (content.size() >= 3 &&
+                static_cast<unsigned char>(content[0]) == 0xEF &&
+                static_cast<unsigned char>(content[1]) == 0xBB &&
+                static_cast<unsigned char>(content[2]) == 0xBF) {
+                content.erase(0, 3);
+            }
+
+            const nlohmann::json parsed = nlohmann::json::parse(content, nullptr, false);
+            if (parsed.is_discarded()) {
+                return {{"success", false}, {"error", "malformed JSON in gesture package"}, {"importedProfiles", 0}, {"importedMappings", 0}, {"cancelled", false}};
+            }
+
+            const auto importRes = engine.importProfilePackageJson(parsed, mode, true);
+            if (!importRes.success) {
+                return {
+                    {"success", false},
+                    {"error", importRes.error},
+                    {"importedProfiles", 0},
+                    {"importedMappings", 0},
+                    {"cancelled", false}
+                };
+            }
+
+            const nlohmann::json changedPayload = {
+                {"mode", mode},
+                {"importedProfiles", importRes.importedProfiles},
+                {"importedMappings", importRes.importedMappings}
+            };
+            tools3000::core::MessageBridge::instance().pushEvent("gesture:configChanged", changedPayload);
+            tools3000::core::MessageBridge::instance().pushEvent("gesture.configChanged", changedPayload);
+            return {
+                {"success", true},
+                {"importedProfiles", importRes.importedProfiles},
+                {"importedMappings", importRes.importedMappings},
+                {"cancelled", false}
+            };
+        });
+
+        mb.registerHandler("gesture.testRecognize", [](const nlohmann::json& params) -> nlohmann::json {
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            std::string code;
+            std::string profileId = "default";
+            if (params.is_object()) {
+                if (params.contains("code") && params["code"].is_string()) {
+                    code = params["code"].get<std::string>();
+                }
+                if (params.contains("profileId") && params["profileId"].is_string()) {
+                    profileId = params["profileId"].get<std::string>();
+                }
+            }
+            const auto res = engine.testRecognizeCode(code, profileId);
+            return {
+                {"matched", res.matched},
+                {"actionName", res.actionName},
+                {"actionType", res.actionType},
+                {"profileName", res.profileName},
+                {"isDisabled", res.isDisabled}
             };
         });
 
@@ -651,6 +1078,7 @@ public:
                 "injectedMousePolicy",
                 "targetMode", "initialTimeoutMs", "minSegmentDistance",
                 "shapeMatchThreshold",
+                "enableRockerGestures", "bypassModifier", "hudPosition",
                 "pauseCancelEnabled", "pauseCancelMs",
                 "trailColorMode", "trailColor", "trailWidth", "trailOutlineWidth",
                 "enableScribbleCancel", "webSearchEngine", "replaceSimilarTracks",
@@ -670,11 +1098,14 @@ public:
                 (params.contains("loopVirtualDesktop") && !params["loopVirtualDesktop"].is_boolean()) ||
                 (params.contains("autoBypassProRightClickApps") && !params["autoBypassProRightClickApps"].is_boolean()) ||
                 (params.contains("enableScribbleCancel") && !params["enableScribbleCancel"].is_boolean()) ||
+                (params.contains("enableRockerGestures") && !params["enableRockerGestures"].is_boolean()) ||
                 (params.contains("replaceSimilarTracks") && !params["replaceSimilarTracks"].is_boolean()) ||
                 (params.contains("volumeFeedbackSound") && !params["volumeFeedbackSound"].is_boolean()) ||
                 (params.contains("pauseCancelEnabled") && !params["pauseCancelEnabled"].is_boolean()) ||
                 (params.contains("pauseCancelMs") && !params["pauseCancelMs"].is_number_integer()) ||
                 (params.contains("targetMode") && !params["targetMode"].is_string()) ||
+                (params.contains("bypassModifier") && !params["bypassModifier"].is_string()) ||
+                (params.contains("hudPosition") && !params["hudPosition"].is_string()) ||
                 (params.contains("initialTimeoutMs") && !params["initialTimeoutMs"].is_number_integer()) ||
                 (params.contains("minSegmentDistance") && !params["minSegmentDistance"].is_number_integer()) ||
                 (params.contains("shapeMatchThreshold") && !params["shapeMatchThreshold"].is_number_integer()) ||
@@ -732,6 +1163,20 @@ public:
                 params.value("minSegmentDistance", engine.minSegmentDistance()), 5, 100);
             const int shapeMatchThreshold = std::clamp(
                 params.value("shapeMatchThreshold", engine.shapeMatchThreshold()), 50, 100);
+            const bool enableRockerGestures =
+                params.value("enableRockerGestures", engine.enableRockerGestures());
+            std::string bypassModifier = params.value("bypassModifier", engine.bypassModifier());
+            std::transform(bypassModifier.begin(), bypassModifier.end(), bypassModifier.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!isValidBypassModifierString(bypassModifier)) {
+                return {{"success", false}, {"error", "invalid bypassModifier"}};
+            }
+            std::string hudPosition = params.value("hudPosition", engine.hudPosition());
+            std::transform(hudPosition.begin(), hudPosition.end(), hudPosition.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!isValidHudPositionString(hudPosition)) {
+                return {{"success", false}, {"error", "invalid hudPosition"}};
+            }
 
             std::string trailColorMode = params.value("trailColorMode", config.get<std::string>("/gesture/trailColorMode", "auto"));
             if (trailColorMode != "auto" && trailColorMode != "custom") {
@@ -776,6 +1221,9 @@ public:
                 {"initialTimeoutMs", initialTimeoutMs},
                 {"minSegmentDistance", minSegmentDistance},
                 {"shapeMatchThreshold", shapeMatchThreshold},
+                {"enableRockerGestures", enableRockerGestures},
+                {"bypassModifier", bypassModifier},
+                {"hudPosition", hudPosition},
                 {"trailColorMode", trailColorMode},
                 {"trailColor", trailColor},
                 {"trailWidth", trailWidth},
@@ -810,6 +1258,9 @@ public:
             engine.setPauseCancelMs(pauseCancelMs);
             engine.setMinSegmentDistance(minSegmentDistance);
             engine.setShapeMatchThreshold(shapeMatchThreshold);
+            engine.setEnableRockerGestures(enableRockerGestures);
+            engine.setBypassModifier(bypassModifier);
+            engine.setHudPosition(hudPosition);
             tools3000::gesture::RecognizerConfig recConfig = engine.recognizerConfig();
             recConfig.minSegmentDistance = engine.minSegmentDistance();
             recConfig.enableScribbleCancel = enableScribbleCancel;
@@ -850,6 +1301,8 @@ public:
                 {"paused", engine.isPaused()},
                 {"enabled", engine.isEnabled()},
                 {"active", engine.isEnabled() && !engine.isPaused()},
+                {"ignoreNext", engine.isIgnoreNext()},
+                {"pauseRemainingSec", engine.pauseRemainingSec()},
                 {"screenRecording", engine.isScreenRecording()},
                 {"triggerButton", engine.triggerButton()},
                 {"trailVisible", engine.trailVisible()},
@@ -867,6 +1320,9 @@ public:
                 {"initialTimeoutMs", engine.initialTimeoutMs()},
                 {"minSegmentDistance", engine.minSegmentDistance()},
                 {"shapeMatchThreshold", engine.shapeMatchThreshold()},
+                {"enableRockerGestures", engine.enableRockerGestures()},
+                {"bypassModifier", engine.bypassModifier()},
+                {"hudPosition", engine.hudPosition()},
                 {"trailColorMode", trailColorMode},
                 {"trailColor", trailColor},
                 {"trailWidth", trailWidth},
@@ -1079,10 +1535,10 @@ public:
                 {"autoBypassFullscreen", hce.autoBypassFullscreen()},
                 {"delay", config.get<int>("/gesture/hotCorners/triggerDelay", 300)},
                 {"corners", {
-                    {"topLeft", hotCornerActionToJson(hce.getCornerAction(tools3000::gesture::HotCorner::TopLeft))},
-                    {"topRight", hotCornerActionToJson(hce.getCornerAction(tools3000::gesture::HotCorner::TopRight))},
-                    {"bottomLeft", hotCornerActionToJson(hce.getCornerAction(tools3000::gesture::HotCorner::BottomLeft))},
-                    {"bottomRight", hotCornerActionToJson(hce.getCornerAction(tools3000::gesture::HotCorner::BottomRight))}
+                    {"topLeft", hotCornerActionToJson(hce.getCornerConfig(tools3000::gesture::HotCorner::TopLeft))},
+                    {"topRight", hotCornerActionToJson(hce.getCornerConfig(tools3000::gesture::HotCorner::TopRight))},
+                    {"bottomLeft", hotCornerActionToJson(hce.getCornerConfig(tools3000::gesture::HotCorner::BottomLeft))},
+                    {"bottomRight", hotCornerActionToJson(hce.getCornerConfig(tools3000::gesture::HotCorner::BottomRight))}
                 }}
             };
         });
@@ -1101,10 +1557,22 @@ public:
             tools3000::core::MouseHook::parseInjectedMousePolicy(
                 config.get<std::string>("/gesture/injectedMousePolicy", "auto")));
         auto& hce = tools3000::gesture::HotCornerEngine::instance();
-        hce.setCornerAction(tools3000::gesture::HotCorner::TopLeft, config.get<std::string>("/gesture/hotCorners/topLeft", ""));
-        hce.setCornerAction(tools3000::gesture::HotCorner::TopRight, config.get<std::string>("/gesture/hotCorners/topRight", "capture")); // 默认右上角截图
-        hce.setCornerAction(tools3000::gesture::HotCorner::BottomLeft, config.get<std::string>("/gesture/hotCorners/bottomLeft", ""));
-        hce.setCornerAction(tools3000::gesture::HotCorner::BottomRight, config.get<std::string>("/gesture/hotCorners/bottomRight", "search")); // 默认右下角搜索
+        hce.setCornerConfig(tools3000::gesture::HotCorner::TopLeft, HotCornerConfig{
+            config.get<std::string>("/gesture/hotCorners/topLeft", ""),
+            config.get<std::string>("/gesture/hotCorners/topLeftParam", "")
+        });
+        hce.setCornerConfig(tools3000::gesture::HotCorner::TopRight, HotCornerConfig{
+            config.get<std::string>("/gesture/hotCorners/topRight", "capture"), // 默认右上角截图
+            config.get<std::string>("/gesture/hotCorners/topRightParam", "")
+        });
+        hce.setCornerConfig(tools3000::gesture::HotCorner::BottomLeft, HotCornerConfig{
+            config.get<std::string>("/gesture/hotCorners/bottomLeft", ""),
+            config.get<std::string>("/gesture/hotCorners/bottomLeftParam", "")
+        });
+        hce.setCornerConfig(tools3000::gesture::HotCorner::BottomRight, HotCornerConfig{
+            config.get<std::string>("/gesture/hotCorners/bottomRight", "search"), // 默认右下角搜索
+            config.get<std::string>("/gesture/hotCorners/bottomRightParam", "")
+        });
         hce.setEnabled(config.get<bool>("/gesture/hotCorners/enabled", false));
         hce.setAutoBypassFullscreen(config.get<bool>("/gesture/hotCorners/autoBypassFullscreen", true));
         hce.setTriggerDelay(std::clamp(config.get<int>("/gesture/hotCorners/triggerDelay", 300), 100, 2000));

@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// ConfigBackupService.cpp — 配置云备份领域服务实现
+// ConfigBackupService.cpp — 统一 .t3kpack v2 全量可配置备份与云同步领域服务实现
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/backup/ConfigBackupService.h"
@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdio>
 #include <fstream>
 #include <unordered_set>
@@ -42,6 +43,21 @@ constexpr const char* kCfgPassphraseEnc = "/backup/encryptionPassphraseEnc";
 constexpr const char* kCfgLastAt = "/backup/lastBackupAtIso";
 constexpr const char* kCfgLastStatus = "/backup/lastBackupStatus";
 constexpr const char* kCfgLastFile = "/backup/lastBackupFile";
+
+constexpr const char* kCfgScopeIncludeSettings = "/backup/scope/includeSettings";
+constexpr const char* kCfgScopeIncludeGestureScripts = "/backup/scope/includeGestureScripts";
+constexpr const char* kCfgScopeIncludeTodo = "/backup/scope/includeTodo";
+constexpr const char* kCfgScopeIncludeClipboard = "/backup/scope/includeClipboard";
+constexpr const char* kCfgScopeClipboardText = "/backup/scope/clipboardText";
+constexpr const char* kCfgScopeClipboardColor = "/backup/scope/clipboardColor";
+constexpr const char* kCfgScopeClipboardImage = "/backup/scope/clipboardImage";
+constexpr const char* kCfgScopeClipboardFile = "/backup/scope/clipboardFile";
+constexpr const char* kCfgScopeClipboardMaxImageKb = "/backup/scope/clipboardMaxImageKb";
+constexpr const char* kCfgScopeClipboardMaxTotalImageMb = "/backup/scope/clipboardMaxTotalImageMb";
+constexpr const char* kCfgScopeClipboardMaxItems = "/backup/scope/clipboardMaxItems";
+
+constexpr const char* kTodoDefaultListTasks = "tasks";
+constexpr size_t kMaxAuxJsonFileBytes = 8u * 1024u * 1024u;  // 单个附属 JSON 文件最大 8 MB 防 OOM
 
 std::string currentUtcIsoString() {
     SYSTEMTIME st{};
@@ -135,7 +151,595 @@ bool atomicWriteUtf8File(const std::filesystem::path& target, const std::string&
     return true;
 }
 
+bool endsWithLuaIgnoreCase(std::string_view name) noexcept {
+    if (name.size() < 4u) return false;
+    const size_t off = name.size() - 4u;
+    return name[off] == '.' &&
+           std::tolower(static_cast<unsigned char>(name[off + 1u])) == 'l' &&
+           std::tolower(static_cast<unsigned char>(name[off + 2u])) == 'u' &&
+           std::tolower(static_cast<unsigned char>(name[off + 3u])) == 'a';
+}
+
+bool hasAnyClipboardSubtype(const BackupScope& scope) noexcept {
+    return scope.includeClipboard &&
+           (scope.clipboardText || scope.clipboardColor || scope.clipboardImage || scope.clipboardFile);
+}
+
+bool hasAnyBackupSelection(const BackupScope& scope) noexcept {
+    return scope.includeSettings ||
+           scope.includeGestureScripts ||
+           scope.includeTodo ||
+           hasAnyClipboardSubtype(scope);
+}
+
+std::string jsonStringField(const nlohmann::json& obj, const char* key) {
+    if (!obj.is_object() || !obj.contains(key) || !obj[key].is_string()) {
+        return {};
+    }
+    return obj[key].get<std::string>();
+}
+
+nlohmann::json normalizeTodoDatabaseJson(const nlohmann::json& raw) {
+    nlohmann::json db = {
+        {"schema_version", 2},
+        {"groups", nlohmann::json::array()},
+        {"lists", nlohmann::json::array()},
+        {"tasks", nlohmann::json::array()},
+        {"view_prefs", nlohmann::json::object()},
+    };
+    if (!raw.is_object()) {
+        return db;
+    }
+    if (raw.contains("schema_version") && raw["schema_version"].is_number_integer()) {
+        const int sv = raw["schema_version"].get<int>();
+        if (sv >= 1) db["schema_version"] = sv;
+    }
+    if (raw.contains("groups") && raw["groups"].is_array()) {
+        db["groups"] = raw["groups"];
+    }
+    if (raw.contains("lists") && raw["lists"].is_array()) {
+        db["lists"] = raw["lists"];
+    }
+    if (raw.contains("tasks") && raw["tasks"].is_array()) {
+        db["tasks"] = raw["tasks"];
+    }
+    if (raw.contains("view_prefs") && raw["view_prefs"].is_object()) {
+        db["view_prefs"] = raw["view_prefs"];
+    }
+    return db;
+}
+
+void upsertByIdInArray(nlohmann::json& arr, const nlohmann::json& item) {
+    if (!arr.is_array() || !item.is_object()) return;
+    const std::string id = jsonStringField(item, "id");
+    if (id.empty()) return;
+    for (auto& existing : arr) {
+        if (existing.is_object() && jsonStringField(existing, "id") == id) {
+            existing = item;
+            return;
+        }
+    }
+    arr.push_back(item);
+}
+
+void eraseByIdInArray(nlohmann::json& arr, const std::string& targetId) {
+    if (!arr.is_array() || targetId.empty()) return;
+    nlohmann::json kept = nlohmann::json::array();
+    for (auto& item : arr) {
+        if (item.is_object() && jsonStringField(item, "id") == targetId) {
+            continue;
+        }
+        kept.push_back(std::move(item));
+    }
+    arr = std::move(kept);
+}
+
+/// 1:1 等价重放 todo_engine::store::WalRecord 全部 9 类事务操作，确保未压实 WAL 零丢失
+void applyTodoWalRecord(nlohmann::json& db, const nlohmann::json& rec) {
+    if (!rec.is_object()) return;
+    const std::string op = jsonStringField(rec, "op");
+    if (op == "upsert_group") {
+        if (rec.contains("group") && rec["group"].is_object()) {
+            upsertByIdInArray(db["groups"], rec["group"]);
+        }
+    } else if (op == "delete_group") {
+        const std::string groupId = jsonStringField(rec, "group_id");
+        if (!groupId.empty()) {
+            eraseByIdInArray(db["groups"], groupId);
+            for (auto& listObj : db["lists"]) {
+                if (listObj.is_object() && jsonStringField(listObj, "group_id") == groupId) {
+                    listObj["group_id"] = "";
+                }
+            }
+        }
+    } else if (op == "upsert_list") {
+        if (rec.contains("list") && rec["list"].is_object()) {
+            upsertByIdInArray(db["lists"], rec["list"]);
+        }
+    } else if (op == "delete_list") {
+        const std::string listId = jsonStringField(rec, "list_id");
+        if (!listId.empty()) {
+            eraseByIdInArray(db["lists"], listId);
+            for (auto& taskObj : db["tasks"]) {
+                if (taskObj.is_object() && jsonStringField(taskObj, "list_id") == listId) {
+                    taskObj["list_id"] = kTodoDefaultListTasks;
+                }
+            }
+        }
+    } else if (op == "delete_list_with_tasks") {
+        const std::string listId = jsonStringField(rec, "list_id");
+        const bool deleteTasks = rec.contains("delete_tasks") && rec["delete_tasks"].is_boolean()
+            ? rec["delete_tasks"].get<bool>()
+            : false;
+        if (!listId.empty()) {
+            eraseByIdInArray(db["lists"], listId);
+            if (deleteTasks) {
+                nlohmann::json kept = nlohmann::json::array();
+                for (auto& taskObj : db["tasks"]) {
+                    if (taskObj.is_object() && jsonStringField(taskObj, "list_id") == listId) {
+                        continue;
+                    }
+                    kept.push_back(std::move(taskObj));
+                }
+                db["tasks"] = std::move(kept);
+            } else {
+                for (auto& taskObj : db["tasks"]) {
+                    if (taskObj.is_object() && jsonStringField(taskObj, "list_id") == listId) {
+                        taskObj["list_id"] = kTodoDefaultListTasks;
+                    }
+                }
+            }
+        }
+    } else if (op == "upsert_task") {
+        if (rec.contains("task") && rec["task"].is_object()) {
+            upsertByIdInArray(db["tasks"], rec["task"]);
+        }
+    } else if (op == "delete_task") {
+        const std::string taskId = jsonStringField(rec, "task_id");
+        if (!taskId.empty()) {
+            eraseByIdInArray(db["tasks"], taskId);
+        }
+    } else if (op == "upsert_view_pref") {
+        const std::string viewId = jsonStringField(rec, "view_id");
+        if (!viewId.empty() && rec.contains("pref") && rec["pref"].is_object()) {
+            db["view_prefs"][viewId] = rec["pref"];
+        }
+    } else if (op == "replace_all") {
+        if (rec.contains("db") && rec["db"].is_object()) {
+            db = normalizeTodoDatabaseJson(rec["db"]);
+        }
+    }
+}
+
+bool looksLikeLegacyConfigJson(const nlohmann::json& obj) {
+    if (!obj.is_object() || obj.empty()) return false;
+    if (obj.contains("format") || obj.contains("payload")) return false;
+    static constexpr std::array<const char*, 29> kKnownConfigRoots = {
+        "general", "appearance", "hotkeys", "gesture", "gestures",
+        "clipboard", "search", "screenshot", "capture", "ocr",
+        "recording", "plugins", "windowKit", "actions", "actionFlows",
+        "workflows", "translate", "textExpander", "keyboardRemapper", "remapper",
+        "quickLook", "tray", "spotlight", "keycast", "todo",
+        "mouse", "window", "shortcuts", "backup"
+    };
+    for (const char* key : kKnownConfigRoots) {
+        if (obj.contains(key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int countWorkflowsInConfig(const nlohmann::json& cfgJson) noexcept {
+    if (!cfgJson.is_object() || !cfgJson.contains("workflows") || !cfgJson["workflows"].is_object()) {
+        return 0;
+    }
+    const auto& wf = cfgJson["workflows"];
+    if (wf.contains("items") && wf["items"].is_array()) {
+        return static_cast<int>(wf["items"].size());
+    }
+    return 0;
+}
+
+int countTextExpanderRulesPayload(const nlohmann::json& rulesJson) noexcept {
+    if (rulesJson.is_array()) {
+        return static_cast<int>(rulesJson.size());
+    }
+    if (rulesJson.is_object() && rulesJson.contains("rules") && rulesJson["rules"].is_array()) {
+        return static_cast<int>(rulesJson["rules"].size());
+    }
+    return 0;
+}
+
+int countTranslateListPayload(const nlohmann::json& doc) noexcept {
+    if (doc.is_array()) {
+        return static_cast<int>(doc.size());
+    }
+    if (!doc.is_object()) {
+        return 0;
+    }
+    for (const char* field : {"items", "history", "entries"}) {
+        if (doc.contains(field) && doc[field].is_array()) {
+            return static_cast<int>(doc[field].size());
+        }
+    }
+    return 0;
+}
+
+bool tryReadOptionalJsonFile(const std::filesystem::path& filePath, nlohmann::json& outJson) {
+    outJson = nullptr;
+    std::error_code ec;
+    if (filePath.empty() || !std::filesystem::is_regular_file(filePath, ec) || ec) {
+        return false;
+    }
+    const auto sz = std::filesystem::file_size(filePath, ec);
+    if (ec || sz == 0 || sz > kMaxAuxJsonFileBytes) {
+        return false;
+    }
+    std::ifstream ifs(filePath, std::ios::binary);
+    if (!ifs) {
+        return false;
+    }
+    nlohmann::json parsed = nlohmann::json::parse(ifs, nullptr, false);
+    if (parsed.is_discarded() || (!parsed.is_object() && !parsed.is_array())) {
+        return false;
+    }
+    outJson = std::move(parsed);
+    return true;
+}
+
+bool restoreAuxiliaryJsonFileAtomically(
+    const std::filesystem::path& targetFile,
+    const char* preRestorePrefix,
+    const nlohmann::json& payloadJson,
+    std::string* outPreRestorePath) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(targetFile, ec) && !ec) {
+        const std::filesystem::path preRestore =
+            targetFile.parent_path() /
+            WinUtils::utf8ToWstring(
+                std::string(preRestorePrefix) + currentLocalStampCompact() + ".json");
+        std::filesystem::copy_file(
+            targetFile, preRestore, std::filesystem::copy_options::overwrite_existing, ec);
+        if (!ec && outPreRestorePath) {
+            *outPreRestorePath = WinUtils::wstringToUtf8(preRestore.wstring());
+        }
+    }
+    return atomicWriteUtf8File(targetFile, payloadJson.dump(2));
+}
+
+ClipboardBackupCounts countClipboardPayload(const nlohmann::json& clipJson) {
+    ClipboardBackupCounts counts{};
+    if (!clipJson.is_object()) return counts;
+    if (clipJson.contains("entries") && clipJson["entries"].is_array()) {
+        for (const auto& entry : clipJson["entries"]) {
+            if (!entry.is_object()) continue;
+            const std::string k = jsonStringField(entry, "kind");
+            if (k == "text") ++counts.text;
+            else if (k == "color") ++counts.color;
+            else if (k == "image") ++counts.image;
+            else if (k == "files" || k == "file") ++counts.file;
+        }
+    }
+    if (clipJson.contains("counts") && clipJson["counts"].is_object()) {
+        const auto& c = clipJson["counts"];
+        if (c.contains("skippedImages") && c["skippedImages"].is_number_integer()) {
+            counts.skippedImages = std::max(0, c["skippedImages"].get<int>());
+        }
+    }
+    return counts;
+}
+
+bool readFileBoundedUtf8(
+    const std::filesystem::path& filePath,
+    size_t maxBytes,
+    std::string& outBytes,
+    std::string& outError) {
+    outBytes.clear();
+    outError.clear();
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(filePath, ec)) {
+        outError = "file_not_found";
+        return false;
+    }
+    const auto sz = std::filesystem::file_size(filePath, ec);
+    if (ec || sz == 0 || sz > maxBytes) {
+        outError = (sz > maxBytes) ? "payload_too_large" : "snapshot_invalid_size";
+        return false;
+    }
+    std::ifstream ifs(filePath, std::ios::binary);
+    if (!ifs) {
+        outError = "file_read_failed";
+        return false;
+    }
+    outBytes.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+    if (outBytes.empty()) {
+        outError = "file_read_failed";
+        return false;
+    }
+    return true;
+}
+
+bool serializePackageBytes(
+    const nlohmann::json& fullConfigJson,
+    const std::filesystem::path& dataDir,
+    const BackupScope& rawScope,
+    bool encrypt,
+    const std::string& passphraseUtf8,
+    const ClipboardBackupProvider* clipboardProvider,
+    std::string& outWireBytes,
+    BackupPackageSummary& outSummary,
+    std::string& outError) {
+    outWireBytes.clear();
+    outSummary = {};
+    outError.clear();
+
+    const BackupScope scope = ConfigBackupService::sanitizeScope(rawScope);
+    if (!hasAnyBackupSelection(scope)) {
+        outError = "empty_backup_scope";
+        return false;
+    }
+    if (encrypt && passphraseUtf8.empty()) {
+        outError = "empty_passphrase";
+        return false;
+    }
+
+    std::string clipErr;
+    const nlohmann::json envelopeDoc = ConfigBackupService::buildSnapshotEnvelope(
+        fullConfigJson, dataDir, scope, clipboardProvider, &clipErr);
+    if (!clipErr.empty() && clipboardProvider && clipboardProvider->exportSnapshot) {
+        outError = clipErr;
+        return false;
+    }
+
+    std::string plainWire = envelopeDoc.dump(2);
+    if (plainWire.size() > kMaxBackupPayloadBytes) {
+        outError = "payload_too_large";
+        return false;
+    }
+
+    // 通过权威解包统计填充摘要（单一事实源）
+    std::string inspectErr;
+    (void)ConfigBackupService::inspectPackageBytes(plainWire, "", outSummary, inspectErr);
+    outSummary.encrypted = encrypt;
+
+    if (encrypt) {
+        std::string encryptedEnv;
+        if (!BackupCrypto::encryptEnvelope(plainWire, passphraseUtf8, encryptedEnv, outError)) {
+            return false;
+        }
+        if (encryptedEnv.size() > kMaxBackupWireBytes) {
+            outError = "payload_too_large";
+            return false;
+        }
+        outWireBytes = std::move(encryptedEnv);
+    } else {
+        outWireBytes = std::move(plainWire);
+    }
+    return true;
+}
+
+bool restoreTodoDatabaseAtomically(
+    const std::filesystem::path& dataDir,
+    const nlohmann::json& todoDbJson,
+    const TodoReloadCallback* todoReloadCallback,
+    std::string& outPreRestorePath,
+    int& outRestoredTaskCount,
+    std::string& outError) {
+    outPreRestorePath.clear();
+    outRestoredTaskCount = 0;
+    outError.clear();
+
+    if (dataDir.empty() || !todoDbJson.is_object()) {
+        outError = "invalid_todo_payload";
+        return false;
+    }
+
+    const std::filesystem::path todoDir = dataDir / L"todo";
+    const std::filesystem::path snapshotPath = todoDir / L"todo.db.json";
+    const std::filesystem::path walPath = todoDir / L"todo.wal.jsonl";
+    std::error_code ec;
+    std::filesystem::create_directories(todoDir, ec);
+
+    // 恢复前强制留存包含未压实 WAL 的完整旧库保险快照
+    nlohmann::json existingCompacted;
+    if (ConfigBackupService::loadCompactedTodoDatabase(dataDir, existingCompacted)) {
+        const std::filesystem::path preRestoreTodo =
+            todoDir / WinUtils::utf8ToWstring(
+                std::string(kPreRestoreTodoFilePrefix) + currentLocalStampCompact() + ".json");
+        if (atomicWriteUtf8File(preRestoreTodo, existingCompacted.dump(2))) {
+            outPreRestorePath = WinUtils::wstringToUtf8(preRestoreTodo.wstring());
+        }
+    }
+
+    const nlohmann::json normalized = normalizeTodoDatabaseJson(todoDbJson);
+    if (!atomicWriteUtf8File(snapshotPath, normalized.dump(2))) {
+        outError = "write_todo_failed";
+        return false;
+    }
+    // 清空旧 WAL 防止残留旧事务重放覆盖刚恢复的新库
+    if (!atomicWriteUtf8File(walPath, "")) {
+        outError = "clear_todo_wal_failed";
+        return false;
+    }
+
+    if (normalized.contains("tasks") && normalized["tasks"].is_array()) {
+        outRestoredTaskCount = static_cast<int>(normalized["tasks"].size());
+    }
+
+    if (todoReloadCallback && todoReloadCallback->onTodoRestored) {
+        try {
+            todoReloadCallback->onTodoRestored();
+        } catch (...) {
+            LOG_WARN("ConfigBackupService: onTodoRestored callback threw an exception");
+        }
+    }
+    return true;
+}
+
+bool applyExtractedPackage(
+    const ExtractedBackupPackage& pkg,
+    const BackupScope& rawRestoreScope,
+    const std::filesystem::path& targetConfigFile,
+    const std::filesystem::path& dataDir,
+    const nlohmann::json& currentLocalBackupSubtree,
+    const ClipboardBackupProvider* clipboardProvider,
+    const TodoReloadCallback* todoReloadCallback,
+    BackupOperationResult& res) {
+    const BackupScope scope = ConfigBackupService::sanitizeScope(rawRestoreScope);
+    bool appliedAny = false;
+
+    // 1. 还原配置 (config.json)
+    if (scope.includeSettings && pkg.summary.hasSettings && pkg.configJson.is_object()) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(targetConfigFile, ec)) {
+            const std::filesystem::path preRestore =
+                targetConfigFile.parent_path() /
+                WinUtils::utf8ToWstring(
+                    std::string(kPreRestoreFilePrefix) + currentLocalStampCompact() + ".json");
+            std::filesystem::copy_file(
+                targetConfigFile, preRestore, std::filesystem::copy_options::overwrite_existing, ec);
+            if (!ec) {
+                res.preRestoreBackupPath = WinUtils::wstringToUtf8(preRestore.wstring());
+            }
+        }
+
+        nlohmann::json mergedConfig = pkg.configJson;
+        mergedConfig.erase("backup");
+        // 严格保留本机云备份凭据子树，防止恢复旧快照后把本机云端配置与凭据抹除
+        if (currentLocalBackupSubtree.is_object() && !currentLocalBackupSubtree.empty()) {
+            mergedConfig["backup"] = currentLocalBackupSubtree;
+        }
+
+        if (!atomicWriteUtf8File(targetConfigFile, mergedConfig.dump(2))) {
+            res.errorCode = "write_config_failed";
+            res.message = "Failed to write restored config.json";
+            return false;
+        }
+        appliedAny = true;
+    }
+
+    // 1b. 随基础设置原子还原文本扩展器短语库与翻译历史/生词本（旧包缺省字段静默跳过，绝不覆盖现有文件）
+    if (scope.includeSettings && !dataDir.empty()) {
+        if (pkg.textExpanderRulesJson.is_object() || pkg.textExpanderRulesJson.is_array()) {
+            const std::filesystem::path teFile = dataDir / L"config" / L"text_expander_rules.json";
+            if (!restoreAuxiliaryJsonFileAtomically(
+                    teFile,
+                    kPreRestoreTextExpanderFilePrefix,
+                    pkg.textExpanderRulesJson,
+                    &res.preRestoreTextExpanderBackupPath)) {
+                res.errorCode = "write_text_expander_rules_failed";
+                res.message = "Failed to write restored text_expander_rules.json";
+                return false;
+            }
+            res.restoredTextExpanderRules = pkg.summary.textExpanderRuleCount;
+            appliedAny = true;
+        }
+        if (pkg.translateHistoryJson.is_object() || pkg.translateHistoryJson.is_array()) {
+            const std::filesystem::path trHistFile = dataDir / L"translate" / L"history.json";
+            if (!restoreAuxiliaryJsonFileAtomically(
+                    trHistFile,
+                    kPreRestoreTranslateHistoryFilePrefix,
+                    pkg.translateHistoryJson,
+                    &res.preRestoreTranslateHistoryBackupPath)) {
+                res.errorCode = "write_translate_history_failed";
+                res.message = "Failed to write restored translate/history.json";
+                return false;
+            }
+            res.restoredTranslateHistory = pkg.summary.translateHistoryCount;
+            appliedAny = true;
+        }
+        if (pkg.translateVocabJson.is_object() || pkg.translateVocabJson.is_array()) {
+            const std::filesystem::path trVocabFile = dataDir / L"translate" / L"vocab.json";
+            if (!restoreAuxiliaryJsonFileAtomically(
+                    trVocabFile,
+                    kPreRestoreTranslateVocabFilePrefix,
+                    pkg.translateVocabJson,
+                    nullptr)) {
+                res.errorCode = "write_translate_vocab_failed";
+                res.message = "Failed to write restored translate/vocab.json";
+                return false;
+            }
+            res.restoredTranslateVocab = pkg.summary.translateVocabCount;
+            appliedAny = true;
+        }
+    }
+
+    // 2. 还原自定义 Lua 手势脚本
+    if (scope.includeGestureScripts && pkg.customScriptsJson.is_object() &&
+        !pkg.customScriptsJson.empty() && !dataDir.empty()) {
+        std::error_code ec;
+        const std::filesystem::path scriptsDir = dataDir / L"gestures" / L"scripts";
+        std::filesystem::create_directories(scriptsDir, ec);
+        for (auto it = pkg.customScriptsJson.begin(); it != pkg.customScriptsJson.end(); ++it) {
+            if (!it.value().is_string() ||
+                !isSafeBackupFileName(it.key()) ||
+                !endsWithLuaIgnoreCase(it.key())) {
+                continue;
+            }
+            if (atomicWriteUtf8File(
+                    scriptsDir / WinUtils::utf8ToWstring(it.key()),
+                    it.value().get<std::string>())) {
+                ++res.restoredGestureScripts;
+                appliedAny = true;
+            }
+        }
+    }
+
+    // 3. 还原 To Do 待办数据库
+    if (scope.includeTodo && pkg.summary.hasTodo && pkg.todoDbJson.is_object() && !dataDir.empty()) {
+        std::string todoErr;
+        if (!restoreTodoDatabaseAtomically(
+                dataDir,
+                pkg.todoDbJson,
+                todoReloadCallback,
+                res.preRestoreTodoBackupPath,
+                res.restoredTodoTasks,
+                todoErr)) {
+            res.errorCode = todoErr;
+            res.message = "Failed to restore todo database";
+            return false;
+        }
+        appliedAny = true;
+    }
+
+    // 4. 还原剪贴板历史（按用户选择的类型过滤 + 幂等去重合并）
+    if (hasAnyClipboardSubtype(scope) && pkg.summary.hasClipboard && pkg.clipboardJson.is_object()) {
+        if (!clipboardProvider || !clipboardProvider->importSnapshot) {
+            if (!appliedAny) {
+                res.errorCode = "clipboard_provider_unavailable";
+                res.message = "Clipboard backup provider is not registered";
+                return false;
+            }
+            LOG_WARN("ConfigBackupService: clipboard provider unavailable during restore");
+        } else {
+            int importedCount = 0;
+            std::string clipErr;
+            if (!clipboardProvider->importSnapshot(scope, pkg.clipboardJson, importedCount, clipErr)) {
+                res.errorCode = clipErr.empty() ? "clipboard_import_failed" : clipErr;
+                res.message = res.errorCode;
+                return false;
+            }
+            res.restoredClipboardItems = importedCount;
+            appliedAny = true;
+        }
+    }
+
+    if (!appliedAny) {
+        res.errorCode = "empty_restore_scope";
+        res.message = "Selected restore scope does not match any module present in package";
+        return false;
+    }
+
+    res.hasSummary = true;
+    res.summary = pkg.summary;
+    return true;
+}
+
 }  // namespace
+
+ConfigBackupService::ConfigBackupService() = default;
+ConfigBackupService::~ConfigBackupService() = default;
 
 ConfigBackupService& ConfigBackupService::instance() {
     static ConfigBackupService svc;
@@ -159,6 +763,59 @@ BackupProviderType ConfigBackupService::providerFromString(std::string_view valu
     return BackupProviderType::None;
 }
 
+BackupScope ConfigBackupService::sanitizeScope(const BackupScope& raw) {
+    BackupScope out = raw;
+    out.clipboardMaxImageKb = std::clamp(
+        out.clipboardMaxImageKb, kMinClipboardMaxImageKb, kMaxClipboardMaxImageKb);
+    out.clipboardMaxTotalImageMb = std::clamp(
+        out.clipboardMaxTotalImageMb, kMinClipboardMaxTotalImageMb, kMaxClipboardMaxTotalImageMb);
+    out.clipboardMaxItems = std::clamp(
+        out.clipboardMaxItems, kMinClipboardMaxItems, kMaxClipboardMaxItems);
+    return out;
+}
+
+void ConfigBackupService::setClipboardBackupProvider(ClipboardBackupProvider provider) {
+    std::lock_guard<std::mutex> lock(m_providerMutex);
+    m_clipboardProvider = std::move(provider);
+}
+
+ClipboardBackupProvider ConfigBackupService::getClipboardBackupProvider() const {
+    std::lock_guard<std::mutex> lock(m_providerMutex);
+    return m_clipboardProvider;
+}
+
+void ConfigBackupService::setTodoReloadCallback(TodoReloadCallback callback) {
+    std::lock_guard<std::mutex> lock(m_providerMutex);
+    m_todoReloadCallback = std::move(callback);
+}
+
+TodoReloadCallback ConfigBackupService::getTodoReloadCallback() const {
+    std::lock_guard<std::mutex> lock(m_providerMutex);
+    return m_todoReloadCallback;
+}
+
+void ConfigBackupService::setPostConfigSyncCallback(PostConfigSyncCallback callback) {
+    std::lock_guard<std::mutex> lock(m_providerMutex);
+    m_postConfigSyncCallback = std::move(callback);
+}
+
+PostConfigSyncCallback ConfigBackupService::getPostConfigSyncCallback() const {
+    std::lock_guard<std::mutex> lock(m_providerMutex);
+    return m_postConfigSyncCallback;
+}
+
+void ConfigBackupService::notifyPostConfigSync(const char* source) const {
+    PostConfigSyncCallback cb = getPostConfigSyncCallback();
+    if (!cb.onPostConfigSync) {
+        return;
+    }
+    try {
+        cb.onPostConfigSync(source ? source : "config_sync");
+    } catch (...) {
+        LOG_WARN("ConfigBackupService: onPostConfigSync callback threw an exception");
+    }
+}
+
 CloudBackupSettings ConfigBackupService::getSettings() const {
     auto& cfg = ConfigManager::instance();
     CloudBackupSettings s{};
@@ -168,6 +825,20 @@ CloudBackupSettings ConfigBackupService::getSettings() const {
     s.autoBackupOnExit = cfg.get<bool>(kCfgAutoOnExit, false);
     s.keepCount = std::clamp(cfg.get<int>(kCfgKeepCount, kDefaultKeepCount), kMinKeepCount, kMaxKeepCount);
     s.encryptionEnabled = cfg.get<bool>(kCfgEncryption, false);
+
+    BackupScope scope{};
+    scope.includeSettings = cfg.get<bool>(kCfgScopeIncludeSettings, true);
+    scope.includeGestureScripts = cfg.get<bool>(kCfgScopeIncludeGestureScripts, true);
+    scope.includeTodo = cfg.get<bool>(kCfgScopeIncludeTodo, true);
+    scope.includeClipboard = cfg.get<bool>(kCfgScopeIncludeClipboard, false);
+    scope.clipboardText = cfg.get<bool>(kCfgScopeClipboardText, true);
+    scope.clipboardColor = cfg.get<bool>(kCfgScopeClipboardColor, true);
+    scope.clipboardImage = cfg.get<bool>(kCfgScopeClipboardImage, false);
+    scope.clipboardFile = cfg.get<bool>(kCfgScopeClipboardFile, false);
+    scope.clipboardMaxImageKb = cfg.get<int>(kCfgScopeClipboardMaxImageKb, kDefaultClipboardMaxImageKb);
+    scope.clipboardMaxTotalImageMb = cfg.get<int>(kCfgScopeClipboardMaxTotalImageMb, kDefaultClipboardMaxTotalImageMb);
+    scope.clipboardMaxItems = cfg.get<int>(kCfgScopeClipboardMaxItems, kDefaultClipboardMaxItems);
+    s.scope = sanitizeScope(scope);
 
     s.folderPath = cfg.get<std::string>(kCfgFolderPath, "");
     s.webdavUrl = cfg.get<std::string>(kCfgWebdavUrl, "");
@@ -195,11 +866,25 @@ bool ConfigBackupService::saveSettings(
     const CloudBackupSecretUpdates& secrets) {
     std::lock_guard<std::mutex> lock(m_opMutex);
     auto& cfg = ConfigManager::instance();
+    const BackupScope scope = sanitizeScope(next.scope);
+
     cfg.set(kCfgEnabled, next.enabled);
     cfg.set(kCfgProvider, providerToString(next.provider));
     cfg.set(kCfgAutoOnExit, next.autoBackupOnExit);
     cfg.set(kCfgKeepCount, std::clamp(next.keepCount, kMinKeepCount, kMaxKeepCount));
     cfg.set(kCfgEncryption, next.encryptionEnabled);
+
+    cfg.set(kCfgScopeIncludeSettings, scope.includeSettings);
+    cfg.set(kCfgScopeIncludeGestureScripts, scope.includeGestureScripts);
+    cfg.set(kCfgScopeIncludeTodo, scope.includeTodo);
+    cfg.set(kCfgScopeIncludeClipboard, scope.includeClipboard);
+    cfg.set(kCfgScopeClipboardText, scope.clipboardText);
+    cfg.set(kCfgScopeClipboardColor, scope.clipboardColor);
+    cfg.set(kCfgScopeClipboardImage, scope.clipboardImage);
+    cfg.set(kCfgScopeClipboardFile, scope.clipboardFile);
+    cfg.set(kCfgScopeClipboardMaxImageKb, scope.clipboardMaxImageKb);
+    cfg.set(kCfgScopeClipboardMaxTotalImageMb, scope.clipboardMaxTotalImageMb);
+    cfg.set(kCfgScopeClipboardMaxItems, scope.clipboardMaxItems);
 
     cfg.set(kCfgFolderPath, next.folderPath);
     cfg.set(kCfgWebdavUrl, next.webdavUrl);
@@ -242,6 +927,9 @@ ResolvedBackupConfig ConfigBackupService::resolveRuntimeConfig(const nlohmann::j
         }
         if (d.contains("encryptionEnabled") && d["encryptionEnabled"].is_boolean()) {
             out.settings.encryptionEnabled = d["encryptionEnabled"].get<bool>();
+        }
+        if (d.contains("scope") && d["scope"].is_object()) {
+            out.settings.scope = scopeFromJson(d["scope"], out.settings.scope);
         }
         if (d.contains("folderPath") && d["folderPath"].is_string()) {
             out.settings.folderPath = d["folderPath"].get<std::string>();
@@ -383,66 +1071,220 @@ std::vector<DetectedSyncFolder> ConfigBackupService::detectLocalSyncFolders() {
     return out;
 }
 
-nlohmann::json ConfigBackupService::buildSnapshotEnvelope(
-    const nlohmann::json& fullConfigJson,
-    const std::filesystem::path& dataDir) {
-    nlohmann::json sanitizedConfig = fullConfigJson.is_object() ? fullConfigJson : nlohmann::json::object();
-    // 严格剔除云备份自身凭据子树与临时更新状态，防止凭据循环上传云端
-    sanitizedConfig.erase("backup");
-    sanitizedConfig.erase("update");
+bool ConfigBackupService::loadCompactedTodoDatabase(
+    const std::filesystem::path& dataDir,
+    nlohmann::json& outTodoDb) {
+    outTodoDb = nlohmann::json::object();
+    if (dataDir.empty()) return false;
 
-    nlohmann::json customScripts = nlohmann::json::object();
+    const std::filesystem::path todoDir = dataDir / L"todo";
+    const std::filesystem::path snapshotPath = todoDir / L"todo.db.json";
+    const std::filesystem::path walPath = todoDir / L"todo.wal.jsonl";
+
     std::error_code ec;
-    if (!dataDir.empty()) {
-        const std::filesystem::path scriptsDir = dataDir / L"gestures" / L"scripts";
-        if (std::filesystem::is_directory(scriptsDir, ec)) {
-            for (const auto& entry : std::filesystem::directory_iterator(scriptsDir, ec)) {
-                if (ec || !entry.is_regular_file(ec)) continue;
-                const std::wstring ext = entry.path().extension().wstring();
-                if (_wcsicmp(ext.c_str(), L".lua") != 0) continue;
-                const auto fsz = entry.file_size(ec);
-                if (ec || fsz > 256u * 1024u) continue;
-                std::ifstream ifs(entry.path(), std::ios::binary);
-                if (!ifs) continue;
-                std::string scriptText(
-                    (std::istreambuf_iterator<char>(ifs)),
-                    std::istreambuf_iterator<char>());
-                const std::string name = WinUtils::wstringToUtf8(entry.path().filename().wstring());
-                if (isSafeBackupFileName(name)) {
-                    customScripts[name] = std::move(scriptText);
-                }
+    const bool hasSnapshot = std::filesystem::is_regular_file(snapshotPath, ec);
+    ec.clear();
+    const bool hasWal = std::filesystem::is_regular_file(walPath, ec) &&
+                        std::filesystem::file_size(walPath, ec) > 0;
+    if (!hasSnapshot && !hasWal) {
+        return false;
+    }
+
+    nlohmann::json db = normalizeTodoDatabaseJson(nlohmann::json::object());
+    if (hasSnapshot) {
+        std::ifstream ifs(snapshotPath, std::ios::binary);
+        if (ifs) {
+            nlohmann::json parsed = nlohmann::json::parse(ifs, nullptr, false);
+            if (parsed.is_object()) {
+                db = normalizeTodoDatabaseJson(parsed);
             }
         }
     }
 
-    const nlohmann::json payload = {
-        {"config", std::move(sanitizedConfig)},
-        {"customGestureScripts", std::move(customScripts)},
-    };
+    if (hasWal) {
+        std::ifstream wal(walPath, std::ios::binary);
+        std::string line;
+        while (std::getline(wal, line)) {
+            if (line.empty()) continue;
+            nlohmann::json rec = nlohmann::json::parse(line, nullptr, false);
+            if (!rec.is_object()) continue;
+            applyTodoWalRecord(db, rec);
+        }
+    }
+
+    outTodoDb = std::move(db);
+    return true;
+}
+
+nlohmann::json ConfigBackupService::buildSnapshotEnvelope(
+    const nlohmann::json& fullConfigJson,
+    const std::filesystem::path& dataDir) {
+    return buildSnapshotEnvelope(fullConfigJson, dataDir, BackupScope{}, nullptr, nullptr);
+}
+
+nlohmann::json ConfigBackupService::buildSnapshotEnvelope(
+    const nlohmann::json& fullConfigJson,
+    const std::filesystem::path& dataDir,
+    const BackupScope& rawScope,
+    const ClipboardBackupProvider* clipboardProvider,
+    std::string* outClipboardWarning) {
+    if (outClipboardWarning) outClipboardWarning->clear();
+    const BackupScope scope = sanitizeScope(rawScope);
+
+    nlohmann::json payload = nlohmann::json::object();
+    bool hasSettings = false;
+    int workflowCount = 0;
+    int textExpanderRuleCount = 0;
+    int translateHistoryCount = 0;
+    int translateVocabCount = 0;
+    int gestureScriptCount = 0;
+    bool hasTodo = false;
+    int todoTaskCount = 0;
+    int todoListCount = 0;
+    int todoGroupCount = 0;
+    bool hasClipboard = false;
+    ClipboardBackupCounts clipCounts{};
+
+    // 1. 基础设置（强制剥离 /backup 凭据子树与临时 /update 状态，严防凭据循环上传云端；并附带短语库与翻译历史/生词本）
+    if (scope.includeSettings) {
+        nlohmann::json sanitizedConfig = fullConfigJson.is_object() ? fullConfigJson : nlohmann::json::object();
+        sanitizedConfig.erase("backup");
+        sanitizedConfig.erase("update");
+        workflowCount = countWorkflowsInConfig(sanitizedConfig);
+        payload["config"] = std::move(sanitizedConfig);
+        hasSettings = true;
+
+        if (!dataDir.empty()) {
+            nlohmann::json teRulesJson;
+            if (tryReadOptionalJsonFile(dataDir / L"config" / L"text_expander_rules.json", teRulesJson)) {
+                textExpanderRuleCount = countTextExpanderRulesPayload(teRulesJson);
+                payload["textExpanderRules"] = std::move(teRulesJson);
+            }
+            nlohmann::json trHistJson;
+            if (tryReadOptionalJsonFile(dataDir / L"translate" / L"history.json", trHistJson)) {
+                translateHistoryCount = countTranslateListPayload(trHistJson);
+                payload["translateHistory"] = std::move(trHistJson);
+            }
+            nlohmann::json trVocabJson;
+            if (tryReadOptionalJsonFile(dataDir / L"translate" / L"vocab.json", trVocabJson)) {
+                translateVocabCount = countTranslateListPayload(trVocabJson);
+                payload["translateVocab"] = std::move(trVocabJson);
+            }
+        }
+    }
+
+    // 2. 自定义手势 Lua 脚本 (gestures/scripts/*.lua)
+    if (scope.includeGestureScripts) {
+        nlohmann::json customScripts = nlohmann::json::object();
+        std::error_code ec;
+        if (!dataDir.empty()) {
+            const std::filesystem::path scriptsDir = dataDir / L"gestures" / L"scripts";
+            if (std::filesystem::is_directory(scriptsDir, ec)) {
+                for (const auto& entry : std::filesystem::directory_iterator(scriptsDir, ec)) {
+                    if (ec || !entry.is_regular_file(ec)) continue;
+                    const std::wstring ext = entry.path().extension().wstring();
+                    if (_wcsicmp(ext.c_str(), L".lua") != 0) continue;
+                    const auto fsz = entry.file_size(ec);
+                    if (ec || fsz > 256u * 1024u) continue;
+                    std::ifstream ifs(entry.path(), std::ios::binary);
+                    if (!ifs) continue;
+                    std::string scriptText(
+                        (std::istreambuf_iterator<char>(ifs)),
+                        std::istreambuf_iterator<char>());
+                    const std::string name = WinUtils::wstringToUtf8(entry.path().filename().wstring());
+                    if (isSafeBackupFileName(name)) {
+                        customScripts[name] = std::move(scriptText);
+                    }
+                }
+            }
+        }
+        gestureScriptCount = static_cast<int>(customScripts.size());
+        payload["customGestureScripts"] = std::move(customScripts);
+    }
+
+    // 3. To Do 待办数据库快照（自动完整重放 todo.wal.jsonl，零丢失）
+    if (scope.includeTodo && !dataDir.empty()) {
+        nlohmann::json todoDb;
+        if (loadCompactedTodoDatabase(dataDir, todoDb)) {
+            todoTaskCount = todoDb.contains("tasks") && todoDb["tasks"].is_array()
+                ? static_cast<int>(todoDb["tasks"].size())
+                : 0;
+            todoListCount = todoDb.contains("lists") && todoDb["lists"].is_array()
+                ? static_cast<int>(todoDb["lists"].size())
+                : 0;
+            todoGroupCount = todoDb.contains("groups") && todoDb["groups"].is_array()
+                ? static_cast<int>(todoDb["groups"].size())
+                : 0;
+            payload["todo"] = std::move(todoDb);
+            hasTodo = true;
+        }
+    }
+
+    // 4. 剪贴板快照（严格 DIP：仅通过已注入的 ClipboardBackupProvider 回调导出）
+    if (hasAnyClipboardSubtype(scope)) {
+        if (clipboardProvider && clipboardProvider->exportSnapshot) {
+            nlohmann::json clipPayload;
+            std::string clipErr;
+            if (clipboardProvider->exportSnapshot(scope, clipPayload, clipErr)) {
+                clipCounts = countClipboardPayload(clipPayload);
+                payload["clipboard"] = std::move(clipPayload);
+                hasClipboard = true;
+            } else if (outClipboardWarning) {
+                *outClipboardWarning = clipErr.empty() ? "clipboard_export_failed" : clipErr;
+            }
+        } else if (outClipboardWarning) {
+            *outClipboardWarning = "clipboard_provider_unavailable";
+        }
+    }
+
     const std::string canonicalPayload = payload.dump();
     const std::string checksum = BackupCrypto::sha256Hex(canonicalPayload);
 
     return nlohmann::json{
-        {"format", "tools3000-config-backup"},
+        {"format", kBackupFormatV2},
         {"schemaVersion", kBackupSchemaVersion},
         {"encrypted", false},
         {"appVersion", tools3000::version::string()},
         {"exportedAt", currentUtcIsoString()},
         {"machineName", getLocalMachineNameUtf8()},
+        {"scope", scopeToJson(scope)},
+        {"summary", {
+            {"hasSettings", hasSettings},
+            {"workflowCount", workflowCount},
+            {"textExpanderRuleCount", textExpanderRuleCount},
+            {"translateHistoryCount", translateHistoryCount},
+            {"translateVocabCount", translateVocabCount},
+            {"gestureScriptCount", gestureScriptCount},
+            {"hasTodo", hasTodo},
+            {"todoTaskCount", todoTaskCount},
+            {"todoListCount", todoListCount},
+            {"todoGroupCount", todoGroupCount},
+            {"hasClipboard", hasClipboard},
+            {"clipboardCounts", {
+                {"text", clipCounts.text},
+                {"color", clipCounts.color},
+                {"image", clipCounts.image},
+                {"file", clipCounts.file},
+                {"skippedImages", clipCounts.skippedImages},
+            }},
+        }},
         {"sha256", checksum},
-        {"payload", payload},
+        {"payload", std::move(payload)},
     };
 }
 
-bool ConfigBackupService::verifyAndExtractSnapshot(
+bool ConfigBackupService::verifyAndExtractPackage(
     const std::string& rawOrEncryptedBytes,
     const std::string& passphraseUtf8,
-    nlohmann::json& outConfigJson,
-    nlohmann::json& outCustomScriptsJson,
+    ExtractedBackupPackage& outPackage,
     std::string& outError) {
-    outConfigJson = nlohmann::json::object();
-    outCustomScriptsJson = nlohmann::json::object();
+    outPackage = {};
     outError.clear();
+
+    if (rawOrEncryptedBytes.empty() || rawOrEncryptedBytes.size() > kMaxBackupWireBytes) {
+        outError = rawOrEncryptedBytes.empty() ? "invalid_backup_json" : "payload_too_large";
+        return false;
+    }
 
     nlohmann::json outer;
     try {
@@ -456,8 +1298,9 @@ bool ConfigBackupService::verifyAndExtractSnapshot(
         return false;
     }
 
+    const bool wasEncrypted = outer.value("encrypted", false);
     nlohmann::json plainDoc;
-    if (outer.value("encrypted", false)) {
+    if (wasEncrypted) {
         std::string plainText;
         if (!BackupCrypto::decryptEnvelope(rawOrEncryptedBytes, passphraseUtf8, plainText, outError)) {
             return false;
@@ -472,32 +1315,393 @@ bool ConfigBackupService::verifyAndExtractSnapshot(
         plainDoc = std::move(outer);
     }
 
-    if (!plainDoc.is_object() ||
-        plainDoc.value("format", "") != "tools3000-config-backup" ||
-        plainDoc.value("schemaVersion", 0) != kBackupSchemaVersion ||
-        !plainDoc.contains("payload") || !plainDoc["payload"].is_object()) {
-        outError = "unsupported_backup_schema";
+    if (!plainDoc.is_object()) {
+        outError = "invalid_backup_root";
         return false;
     }
 
-    const std::string expectedSha = plainDoc.value("sha256", "");
-    const std::string actualSha = BackupCrypto::sha256Hex(plainDoc["payload"].dump());
-    if (expectedSha.empty() || expectedSha != actualSha) {
-        outError = "checksum_mismatch";
+    const std::string format = jsonStringField(plainDoc, "format");
+    const int schemaVer = plainDoc.contains("schemaVersion") && plainDoc["schemaVersion"].is_number_integer()
+        ? plainDoc["schemaVersion"].get<int>()
+        : 0;
+
+    // ── 格式 1: v2 统一可配置备份包 (.t3kpack / .enc.t3kpack) ──
+    if (format == kBackupFormatV2 && schemaVer == kBackupSchemaVersion) {
+        if (!plainDoc.contains("payload") || !plainDoc["payload"].is_object()) {
+            outError = "unsupported_backup_schema";
+            return false;
+        }
+        const std::string expectedSha = jsonStringField(plainDoc, "sha256");
+        const std::string actualSha = BackupCrypto::sha256Hex(plainDoc["payload"].dump());
+        if (expectedSha.empty() || expectedSha != actualSha) {
+            outError = "checksum_mismatch";
+            return false;
+        }
+
+        const auto& payload = plainDoc["payload"];
+        auto& sum = outPackage.summary;
+        sum.format = kBackupFormatV2;
+        sum.schemaVersion = kBackupSchemaVersion;
+        sum.encrypted = wasEncrypted;
+        sum.requiresPassphrase = false;
+        sum.appVersion = jsonStringField(plainDoc, "appVersion");
+        sum.exportedAt = jsonStringField(plainDoc, "exportedAt");
+        sum.machineName = jsonStringField(plainDoc, "machineName");
+        sum.scope = plainDoc.contains("scope") && plainDoc["scope"].is_object()
+            ? scopeFromJson(plainDoc["scope"])
+            : BackupScope{};
+
+        if (payload.contains("config") && payload["config"].is_object()) {
+            outPackage.configJson = payload["config"];
+            outPackage.configJson.erase("backup");
+            sum.hasSettings = true;
+            sum.workflowCount = countWorkflowsInConfig(outPackage.configJson);
+        }
+        if (payload.contains("textExpanderRules") &&
+            (payload["textExpanderRules"].is_object() || payload["textExpanderRules"].is_array())) {
+            outPackage.textExpanderRulesJson = payload["textExpanderRules"];
+            sum.textExpanderRuleCount = countTextExpanderRulesPayload(outPackage.textExpanderRulesJson);
+        }
+        if (payload.contains("translateHistory") &&
+            (payload["translateHistory"].is_object() || payload["translateHistory"].is_array())) {
+            outPackage.translateHistoryJson = payload["translateHistory"];
+            sum.translateHistoryCount = countTranslateListPayload(outPackage.translateHistoryJson);
+        }
+        if (payload.contains("translateVocab") &&
+            (payload["translateVocab"].is_object() || payload["translateVocab"].is_array())) {
+            outPackage.translateVocabJson = payload["translateVocab"];
+            sum.translateVocabCount = countTranslateListPayload(outPackage.translateVocabJson);
+        }
+        if (payload.contains("customGestureScripts") && payload["customGestureScripts"].is_object()) {
+            outPackage.customScriptsJson = payload["customGestureScripts"];
+            sum.gestureScriptCount = static_cast<int>(outPackage.customScriptsJson.size());
+        }
+        if (payload.contains("todo") && payload["todo"].is_object()) {
+            outPackage.todoDbJson = normalizeTodoDatabaseJson(payload["todo"]);
+            sum.hasTodo = true;
+            sum.todoTaskCount = static_cast<int>(outPackage.todoDbJson["tasks"].size());
+            sum.todoListCount = static_cast<int>(outPackage.todoDbJson["lists"].size());
+            sum.todoGroupCount = static_cast<int>(outPackage.todoDbJson["groups"].size());
+        }
+        if (payload.contains("clipboard") && payload["clipboard"].is_object()) {
+            outPackage.clipboardJson = payload["clipboard"];
+            sum.hasClipboard = true;
+            sum.clipboardCounts = countClipboardPayload(outPackage.clipboardJson);
+        }
+
+        // 按实际包内容校准摘要中的作用域标志，防止元数据与实际 payload 脱节
+        sum.scope.includeSettings = sum.hasSettings;
+        sum.scope.includeGestureScripts = sum.gestureScriptCount > 0;
+        sum.scope.includeTodo = sum.hasTodo;
+        sum.scope.includeClipboard = sum.hasClipboard;
+        if (sum.hasClipboard) {
+            sum.scope.clipboardText = sum.clipboardCounts.text > 0 || sum.scope.clipboardText;
+            sum.scope.clipboardColor = sum.clipboardCounts.color > 0 || sum.scope.clipboardColor;
+            sum.scope.clipboardImage = sum.clipboardCounts.image > 0 || sum.scope.clipboardImage;
+            sum.scope.clipboardFile = sum.clipboardCounts.file > 0 || sum.scope.clipboardFile;
+        }
+        return true;
+    }
+
+    // ── 格式 2: v1 历史云备份包 (.t3kbak / .enc.t3kbak) 向下兼容 ──
+    if (format == kBackupFormatV1 && schemaVer == kLegacyBackupSchemaVersion) {
+        if (!plainDoc.contains("payload") || !plainDoc["payload"].is_object()) {
+            outError = "unsupported_backup_schema";
+            return false;
+        }
+        const std::string expectedSha = jsonStringField(plainDoc, "sha256");
+        const std::string actualSha = BackupCrypto::sha256Hex(plainDoc["payload"].dump());
+        if (expectedSha.empty() || expectedSha != actualSha) {
+            outError = "checksum_mismatch";
+            return false;
+        }
+        const auto& payload = plainDoc["payload"];
+        if (!payload.contains("config") || !payload["config"].is_object()) {
+            outError = "missing_config_payload";
+            return false;
+        }
+
+        outPackage.configJson = payload["config"];
+        outPackage.configJson.erase("backup");
+        if (payload.contains("customGestureScripts") && payload["customGestureScripts"].is_object()) {
+            outPackage.customScriptsJson = payload["customGestureScripts"];
+        }
+
+        auto& sum = outPackage.summary;
+        sum.format = kBackupFormatV1;
+        sum.schemaVersion = kLegacyBackupSchemaVersion;
+        sum.encrypted = wasEncrypted;
+        sum.requiresPassphrase = false;
+        sum.appVersion = jsonStringField(plainDoc, "appVersion");
+        sum.exportedAt = jsonStringField(plainDoc, "exportedAt");
+        sum.machineName = jsonStringField(plainDoc, "machineName");
+        sum.hasSettings = true;
+        sum.workflowCount = countWorkflowsInConfig(outPackage.configJson);
+        sum.gestureScriptCount = static_cast<int>(outPackage.customScriptsJson.size());
+        sum.scope.includeSettings = true;
+        sum.scope.includeGestureScripts = sum.gestureScriptCount > 0;
+        sum.scope.includeTodo = false;
+        sum.scope.includeClipboard = false;
+        return true;
+    }
+
+    // ── 格式 3: 旧版裸 config.json 向下兼容 ──
+    if (format.empty() && looksLikeLegacyConfigJson(plainDoc)) {
+        outPackage.configJson = std::move(plainDoc);
+        outPackage.configJson.erase("backup");
+
+        auto& sum = outPackage.summary;
+        sum.format = kLegacyConfigJsonFormat;
+        sum.schemaVersion = 0;
+        sum.encrypted = wasEncrypted;
+        sum.requiresPassphrase = false;
+        sum.hasSettings = true;
+        sum.workflowCount = countWorkflowsInConfig(outPackage.configJson);
+        sum.gestureScriptCount = 0;
+        sum.scope.includeSettings = true;
+        sum.scope.includeGestureScripts = false;
+        sum.scope.includeTodo = false;
+        sum.scope.includeClipboard = false;
+        return true;
+    }
+
+    outError = "unsupported_backup_schema";
+    return false;
+}
+
+bool ConfigBackupService::inspectPackageBytes(
+    const std::string& rawOrEncryptedBytes,
+    const std::string& passphraseUtf8,
+    BackupPackageSummary& outSummary,
+    std::string& outError) {
+    outSummary = {};
+    outError.clear();
+
+    if (rawOrEncryptedBytes.empty() || rawOrEncryptedBytes.size() > kMaxBackupWireBytes) {
+        outError = rawOrEncryptedBytes.empty() ? "invalid_backup_json" : "payload_too_large";
         return false;
     }
 
-    const auto& payload = plainDoc["payload"];
-    if (!payload.contains("config") || !payload["config"].is_object()) {
+    nlohmann::json outer;
+    try {
+        outer = nlohmann::json::parse(rawOrEncryptedBytes);
+    } catch (...) {
+        outError = "invalid_backup_json";
+        return false;
+    }
+    if (!outer.is_object()) {
+        outError = "invalid_backup_root";
+        return false;
+    }
+
+    // 未提供口令的端到端加密包：提前返回 encrypted=true + requiresPassphrase=true 供 UI 弹窗索要口令
+    if (outer.value("encrypted", false) && passphraseUtf8.empty()) {
+        outSummary.format = jsonStringField(outer, "format");
+        if (outSummary.format.empty()) outSummary.format = kBackupEnvelopeFormat;
+        outSummary.schemaVersion = outer.contains("schemaVersion") && outer["schemaVersion"].is_number_integer()
+            ? outer["schemaVersion"].get<int>()
+            : kBackupSchemaVersion;
+        outSummary.encrypted = true;
+        outSummary.requiresPassphrase = true;
+        return true;
+    }
+
+    ExtractedBackupPackage pkg{};
+    if (!verifyAndExtractPackage(rawOrEncryptedBytes, passphraseUtf8, pkg, outError)) {
+        return false;
+    }
+    outSummary = std::move(pkg.summary);
+    return true;
+}
+
+bool ConfigBackupService::inspectLocalPackageFile(
+    const std::filesystem::path& sourceFile,
+    const std::string& passphraseUtf8,
+    BackupPackageSummary& outSummary,
+    std::string& outError) {
+    std::string rawBytes;
+    if (!readFileBoundedUtf8(sourceFile, kMaxBackupWireBytes, rawBytes, outError)) {
+        return false;
+    }
+    return inspectPackageBytes(rawBytes, passphraseUtf8, outSummary, outError);
+}
+
+bool ConfigBackupService::verifyAndExtractSnapshot(
+    const std::string& rawOrEncryptedBytes,
+    const std::string& passphraseUtf8,
+    nlohmann::json& outConfigJson,
+    nlohmann::json& outCustomScriptsJson,
+    std::string& outError) {
+    outConfigJson = nlohmann::json::object();
+    outCustomScriptsJson = nlohmann::json::object();
+    outError.clear();
+
+    ExtractedBackupPackage pkg{};
+    if (!verifyAndExtractPackage(rawOrEncryptedBytes, passphraseUtf8, pkg, outError)) {
+        return false;
+    }
+    if (!pkg.summary.hasSettings || !pkg.configJson.is_object()) {
         outError = "missing_config_payload";
         return false;
     }
-    outConfigJson = payload["config"];
-    outConfigJson.erase("backup");
-    if (payload.contains("customGestureScripts") && payload["customGestureScripts"].is_object()) {
-        outCustomScriptsJson = payload["customGestureScripts"];
-    }
+    outConfigJson = std::move(pkg.configJson);
+    outCustomScriptsJson = std::move(pkg.customScriptsJson);
     return true;
+}
+
+BackupOperationResult ConfigBackupService::exportLocalPackage(
+    const std::filesystem::path& targetFile,
+    const BackupScope& scope,
+    bool encrypt,
+    const std::string& passphraseUtf8,
+    const nlohmann::json& fullConfigJson,
+    const std::filesystem::path& dataDir,
+    const ClipboardBackupProvider* clipboardProvider) {
+    BackupOperationResult res{};
+    if (targetFile.empty()) {
+        res.errorCode = "invalid_target_path";
+        res.message = "Target file path is empty";
+        return res;
+    }
+
+    std::string wireBytes;
+    BackupPackageSummary summary{};
+    std::string err;
+    if (!serializePackageBytes(
+            fullConfigJson, dataDir, scope, encrypt, passphraseUtf8,
+            clipboardProvider, wireBytes, summary, err)) {
+        res.errorCode = err;
+        res.message = err;
+        return res;
+    }
+
+    if (!atomicWriteUtf8File(targetFile, wireBytes)) {
+        res.errorCode = "file_write_failed";
+        res.message = "Failed to write local backup package";
+        return res;
+    }
+
+    res.success = true;
+    res.snapshotName = WinUtils::wstringToUtf8(targetFile.filename().wstring());
+    res.bytesTransferred = static_cast<uint64_t>(wireBytes.size());
+    res.hasSummary = true;
+    res.summary = std::move(summary);
+    res.message = "exported";
+    return res;
+}
+
+BackupOperationResult ConfigBackupService::importLocalPackage(
+    const std::filesystem::path& sourceFile,
+    const BackupScope& restoreScope,
+    const std::string& passphraseUtf8,
+    const std::filesystem::path& targetConfigFile,
+    const std::filesystem::path& dataDir,
+    const nlohmann::json& currentLocalBackupSubtree,
+    const ClipboardBackupProvider* clipboardProvider,
+    const TodoReloadCallback* todoReloadCallback) {
+    BackupOperationResult res{};
+    std::string wireBytes;
+    std::string err;
+    if (!readFileBoundedUtf8(sourceFile, kMaxBackupWireBytes, wireBytes, err)) {
+        res.errorCode = err;
+        res.message = err;
+        return res;
+    }
+
+    ExtractedBackupPackage pkg{};
+    if (!verifyAndExtractPackage(wireBytes, passphraseUtf8, pkg, err)) {
+        res.errorCode = err;
+        res.message = err;
+        return res;
+    }
+
+    if (!applyExtractedPackage(
+            pkg, restoreScope, targetConfigFile, dataDir, currentLocalBackupSubtree,
+            clipboardProvider, todoReloadCallback, res)) {
+        return res;
+    }
+
+    res.success = true;
+    res.snapshotName = WinUtils::wstringToUtf8(sourceFile.filename().wstring());
+    res.bytesTransferred = static_cast<uint64_t>(wireBytes.size());
+    res.message = "imported";
+    return res;
+}
+
+BackupOperationResult ConfigBackupService::exportLocalPackageNow(
+    const std::filesystem::path& targetFile,
+    const BackupScope& scope,
+    bool encrypt,
+    const std::string& passphraseUtf8) {
+    std::lock_guard<std::mutex> lock(m_opMutex);
+    auto& cfg = ConfigManager::instance();
+    nlohmann::json fullCfg = nlohmann::json::object();
+    try {
+        fullCfg = nlohmann::json::parse(cfg.toJsonString(0));
+    } catch (...) {
+        fullCfg = nlohmann::json::object();
+    }
+    const auto dataDir = WinUtils::getAppDataDirectory();
+    const ClipboardBackupProvider clipProv = getClipboardBackupProvider();
+    const ClipboardBackupProvider* clipPtr = clipProv.exportSnapshot ? &clipProv : nullptr;
+
+    BackupOperationResult res = exportLocalPackage(
+        targetFile, scope, encrypt, passphraseUtf8, fullCfg, dataDir, clipPtr);
+    if (res.success) {
+        LOG_INFO("ConfigBackupService: local export succeeded (file={}, bytes={})",
+                 res.snapshotName, res.bytesTransferred);
+    } else {
+        LOG_WARN("ConfigBackupService: local export failed (error={})", res.errorCode);
+    }
+    return res;
+}
+
+BackupOperationResult ConfigBackupService::importLocalPackageNow(
+    const std::filesystem::path& sourceFile,
+    const BackupScope& restoreScope,
+    const std::string& passphraseUtf8) {
+    std::lock_guard<std::mutex> lock(m_opMutex);
+    auto& cfg = ConfigManager::instance();
+    nlohmann::json fullCfg = nlohmann::json::object();
+    try {
+        fullCfg = nlohmann::json::parse(cfg.toJsonString(0));
+    } catch (...) {
+        fullCfg = nlohmann::json::object();
+    }
+    const nlohmann::json localBackupSubtree =
+        (fullCfg.is_object() && fullCfg.contains("backup") && fullCfg["backup"].is_object())
+            ? fullCfg["backup"]
+            : nlohmann::json::object();
+
+    const std::filesystem::path dataDir = WinUtils::getAppDataDirectory();
+    const std::filesystem::path configPath = dataDir / L"config" / L"config.json";
+    const ClipboardBackupProvider clipProv = getClipboardBackupProvider();
+    const TodoReloadCallback todoCb = getTodoReloadCallback();
+    const ClipboardBackupProvider* clipPtr = clipProv.importSnapshot ? &clipProv : nullptr;
+    const TodoReloadCallback* todoPtr = todoCb.onTodoRestored ? &todoCb : nullptr;
+
+    BackupOperationResult res = importLocalPackage(
+        sourceFile, restoreScope, passphraseUtf8, configPath, dataDir,
+        localBackupSubtree, clipPtr, todoPtr);
+    if (res.success && restoreScope.includeSettings && res.summary.hasSettings) {
+        std::ifstream ifs(configPath, std::ios::binary);
+        if (ifs) {
+            std::string restoredJson(
+                (std::istreambuf_iterator<char>(ifs)),
+                std::istreambuf_iterator<char>());
+            if (!restoredJson.empty()) {
+                cfg.fromJsonString(restoredJson);
+                cfg.flush();
+            }
+        }
+    }
+    if (res.success) {
+        LOG_INFO("ConfigBackupService: local import succeeded (file={}, todoTasks={}, clipItems={})",
+                 res.snapshotName, res.restoredTodoTasks, res.restoredClipboardItems);
+    } else {
+        LOG_WARN("ConfigBackupService: local import failed (error={})", res.errorCode);
+    }
+    return res;
 }
 
 BackupOperationResult ConfigBackupService::testConnection(const nlohmann::json* draftOverride) const {
@@ -524,7 +1728,8 @@ BackupOperationResult ConfigBackupService::testConnection(const nlohmann::json* 
 BackupOperationResult ConfigBackupService::backupWithConfig(
     const ResolvedBackupConfig& resolved,
     const nlohmann::json& fullConfigJson,
-    const std::filesystem::path& dataDir) {
+    const std::filesystem::path& dataDir,
+    const ClipboardBackupProvider* clipboardProvider) {
     BackupOperationResult res{};
     std::string err;
     auto transport = createBackupTransport(resolved, err);
@@ -534,22 +1739,21 @@ BackupOperationResult ConfigBackupService::backupWithConfig(
         return res;
     }
 
-    const nlohmann::json snapshotDoc = buildSnapshotEnvelope(fullConfigJson, dataDir);
-    std::string wirePayload = snapshotDoc.dump(2);
-
-    if (resolved.settings.encryptionEnabled) {
-        if (resolved.encryptionPassphrase.empty()) {
-            res.errorCode = "empty_passphrase";
-            res.message = "Encryption is enabled but passphrase is empty";
-            return res;
-        }
-        std::string encryptedEnv;
-        if (!BackupCrypto::encryptEnvelope(wirePayload, resolved.encryptionPassphrase, encryptedEnv, err)) {
-            res.errorCode = err;
-            res.message = err;
-            return res;
-        }
-        wirePayload = std::move(encryptedEnv);
+    std::string wirePayload;
+    BackupPackageSummary summary{};
+    if (!serializePackageBytes(
+            fullConfigJson,
+            dataDir,
+            resolved.settings.scope,
+            resolved.settings.encryptionEnabled,
+            resolved.encryptionPassphrase,
+            clipboardProvider,
+            wirePayload,
+            summary,
+            err)) {
+        res.errorCode = err;
+        res.message = err;
+        return res;
     }
 
     const char* fileExt = resolved.settings.encryptionEnabled
@@ -579,6 +1783,8 @@ BackupOperationResult ConfigBackupService::backupWithConfig(
     res.success = true;
     res.snapshotName = fileName;
     res.bytesTransferred = static_cast<uint64_t>(wirePayload.size());
+    res.hasSummary = true;
+    res.summary = std::move(summary);
     res.message = "ok";
     return res;
 }
@@ -607,7 +1813,10 @@ BackupOperationResult ConfigBackupService::restoreWithConfig(
     const std::string& passphraseOverride,
     const std::filesystem::path& targetConfigFile,
     const std::filesystem::path& dataDir,
-    const nlohmann::json& currentLocalBackupSubtree) {
+    const nlohmann::json& currentLocalBackupSubtree,
+    const BackupScope* restoreScopeOverride,
+    const ClipboardBackupProvider* clipboardProvider,
+    const TodoReloadCallback* todoReloadCallback) {
     BackupOperationResult res{};
     std::string err;
     auto transport = createBackupTransport(resolved, err);
@@ -626,48 +1835,29 @@ BackupOperationResult ConfigBackupService::restoreWithConfig(
 
     const std::string effectivePassphrase =
         !passphraseOverride.empty() ? passphraseOverride : resolved.encryptionPassphrase;
-    nlohmann::json restoredConfig;
-    nlohmann::json customScripts;
-    if (!verifyAndExtractSnapshot(wireBytes, effectivePassphrase, restoredConfig, customScripts, err)) {
+    ExtractedBackupPackage pkg{};
+    if (!verifyAndExtractPackage(wireBytes, effectivePassphrase, pkg, err)) {
         res.errorCode = err;
         res.message = err;
         return res;
     }
 
-    // 恢复前强制留存本机当前配置保险快照（防误恢复炸机）
-    std::error_code ec;
-    if (std::filesystem::is_regular_file(targetConfigFile, ec)) {
-        const std::filesystem::path preRestore =
-            targetConfigFile.parent_path() /
-            WinUtils::utf8ToWstring(std::string(kPreRestoreFilePrefix) + currentLocalStampCompact() + ".json");
-        std::filesystem::copy_file(
-            targetConfigFile, preRestore, std::filesystem::copy_options::overwrite_existing, ec);
-        if (!ec) {
-            res.preRestoreBackupPath = WinUtils::wstringToUtf8(preRestore.wstring());
-        }
+    // 未显式指定恢复作用域时，按快照内实际包含模块恢复（跨新设备一键恢复时不漏模块）
+    BackupScope effectiveScope = restoreScopeOverride ? *restoreScopeOverride : pkg.summary.scope;
+    if (!restoreScopeOverride && pkg.summary.hasClipboard && (!clipboardProvider || !clipboardProvider->importSnapshot)) {
+        effectiveScope.includeClipboard = false;
     }
 
-    // 保留本机云备份配置子树，防止恢复旧快照后把刚配好的云端凭据抹掉
-    if (currentLocalBackupSubtree.is_object() && !currentLocalBackupSubtree.empty()) {
-        restoredConfig["backup"] = currentLocalBackupSubtree;
-    }
-
-    if (!atomicWriteUtf8File(targetConfigFile, restoredConfig.dump(2))) {
-        res.errorCode = "write_config_failed";
-        res.message = "Failed to write restored config.json";
+    if (!applyExtractedPackage(
+            pkg,
+            effectiveScope,
+            targetConfigFile,
+            dataDir,
+            currentLocalBackupSubtree,
+            clipboardProvider,
+            todoReloadCallback,
+            res)) {
         return res;
-    }
-
-    // 还原自定义 Lua 手势脚本
-    if (customScripts.is_object() && !customScripts.empty() && !dataDir.empty()) {
-        const std::filesystem::path scriptsDir = dataDir / L"gestures" / L"scripts";
-        std::filesystem::create_directories(scriptsDir, ec);
-        for (auto it = customScripts.begin(); it != customScripts.end(); ++it) {
-            if (!it.value().is_string() || !isSafeBackupFileName(it.key())) continue;
-            atomicWriteUtf8File(
-                scriptsDir / WinUtils::utf8ToWstring(it.key()),
-                it.value().get<std::string>());
-        }
     }
 
     res.success = true;
@@ -688,8 +1878,10 @@ BackupOperationResult ConfigBackupService::backupNow() {
         fullCfg = nlohmann::json::object();
     }
     const auto dataDir = WinUtils::getAppDataDirectory();
+    const ClipboardBackupProvider clipProv = getClipboardBackupProvider();
+    const ClipboardBackupProvider* clipPtr = clipProv.exportSnapshot ? &clipProv : nullptr;
 
-    BackupOperationResult res = backupWithConfig(resolved, fullCfg, dataDir);
+    BackupOperationResult res = backupWithConfig(resolved, fullCfg, dataDir, clipPtr);
     cfg.set(kCfgLastAt, currentUtcIsoString());
     cfg.set(kCfgLastStatus, res.success ? std::string("ok") : res.errorCode);
     if (res.success && !res.snapshotName.empty()) {
@@ -711,9 +1903,49 @@ BackupOperationResult ConfigBackupService::listSnapshots(const nlohmann::json* d
     return listWithConfig(resolved);
 }
 
+BackupOperationResult ConfigBackupService::inspectRemoteSnapshot(
+    const std::string& snapshotId,
+    const std::string& passphraseOverride,
+    const nlohmann::json* draftOverride) const {
+    BackupOperationResult res{};
+    const ResolvedBackupConfig resolved = resolveRuntimeConfig(draftOverride);
+    std::string err;
+    auto transport = createBackupTransport(resolved, err);
+    if (!transport) {
+        res.errorCode = err;
+        res.message = err;
+        return res;
+    }
+
+    std::string wireBytes;
+    if (!transport->downloadSnapshot(snapshotId, wireBytes, err)) {
+        res.errorCode = err;
+        res.message = err;
+        return res;
+    }
+
+    const std::string effectivePassphrase =
+        !passphraseOverride.empty() ? passphraseOverride : resolved.encryptionPassphrase;
+    BackupPackageSummary summary{};
+    if (!inspectPackageBytes(wireBytes, effectivePassphrase, summary, err)) {
+        res.errorCode = err;
+        res.message = err;
+        return res;
+    }
+
+    res.success = true;
+    res.snapshotName = snapshotId;
+    res.bytesTransferred = static_cast<uint64_t>(wireBytes.size());
+    res.hasSummary = true;
+    res.summary = std::move(summary);
+    res.message = "ok";
+    return res;
+}
+
 BackupOperationResult ConfigBackupService::restoreSnapshot(
     const std::string& snapshotId,
-    const std::string& passphraseOverride) {
+    const std::string& passphraseOverride,
+    const BackupScope* restoreScopeOverride) {
     std::lock_guard<std::mutex> lock(m_opMutex);
     auto& cfg = ConfigManager::instance();
     const ResolvedBackupConfig resolved = resolveRuntimeConfig(nullptr);
@@ -730,9 +1962,18 @@ BackupOperationResult ConfigBackupService::restoreSnapshot(
 
     const std::filesystem::path dataDir = WinUtils::getAppDataDirectory();
     const std::filesystem::path configPath = dataDir / L"config" / L"config.json";
+    const ClipboardBackupProvider clipProv = getClipboardBackupProvider();
+    const TodoReloadCallback todoCb = getTodoReloadCallback();
+    const ClipboardBackupProvider* clipPtr = clipProv.importSnapshot ? &clipProv : nullptr;
+    const TodoReloadCallback* todoPtr = todoCb.onTodoRestored ? &todoCb : nullptr;
+
     BackupOperationResult res = restoreWithConfig(
-        resolved, snapshotId, passphraseOverride, configPath, dataDir, localBackupSubtree);
-    if (res.success) {
+        resolved, snapshotId, passphraseOverride, configPath, dataDir,
+        localBackupSubtree, restoreScopeOverride, clipPtr, todoPtr);
+    const bool restoredSettings = res.success &&
+        (!restoreScopeOverride || restoreScopeOverride->includeSettings) &&
+        res.summary.hasSettings;
+    if (restoredSettings) {
         std::ifstream ifs(configPath, std::ios::binary);
         if (ifs) {
             std::string restoredJson(
@@ -743,8 +1984,10 @@ BackupOperationResult ConfigBackupService::restoreSnapshot(
                 cfg.flush();
             }
         }
-        LOG_INFO("ConfigBackupService: restored snapshot {} (preRestore={})",
-                 snapshotId, res.preRestoreBackupPath);
+    }
+    if (res.success) {
+        LOG_INFO("ConfigBackupService: restored snapshot {} (preRestore={}, todoTasks={}, clipItems={})",
+                 snapshotId, res.preRestoreBackupPath, res.restoredTodoTasks, res.restoredClipboardItems);
     } else {
         LOG_WARN("ConfigBackupService: restore snapshot {} failed (error={})", snapshotId, res.errorCode);
     }
@@ -760,6 +2003,93 @@ void ConfigBackupService::runAutoBackupOnExitIfEnabled() {
     (void)backupNow();
 }
 
+nlohmann::json ConfigBackupService::scopeToJson(const BackupScope& raw) {
+    const BackupScope s = sanitizeScope(raw);
+    return nlohmann::json{
+        {"includeSettings", s.includeSettings},
+        {"includeGestureScripts", s.includeGestureScripts},
+        {"includeTodo", s.includeTodo},
+        {"includeClipboard", s.includeClipboard},
+        {"clipboardText", s.clipboardText},
+        {"clipboardColor", s.clipboardColor},
+        {"clipboardImage", s.clipboardImage},
+        {"clipboardFile", s.clipboardFile},
+        {"clipboardMaxImageKb", s.clipboardMaxImageKb},
+        {"clipboardMaxTotalImageMb", s.clipboardMaxTotalImageMb},
+        {"clipboardMaxItems", s.clipboardMaxItems},
+    };
+}
+
+BackupScope ConfigBackupService::scopeFromJson(const nlohmann::json& j, const BackupScope& fallback) {
+    BackupScope s = fallback;
+    if (!j.is_object()) return sanitizeScope(s);
+    if (j.contains("includeSettings") && j["includeSettings"].is_boolean()) {
+        s.includeSettings = j["includeSettings"].get<bool>();
+    }
+    if (j.contains("includeGestureScripts") && j["includeGestureScripts"].is_boolean()) {
+        s.includeGestureScripts = j["includeGestureScripts"].get<bool>();
+    }
+    if (j.contains("includeTodo") && j["includeTodo"].is_boolean()) {
+        s.includeTodo = j["includeTodo"].get<bool>();
+    }
+    if (j.contains("includeClipboard") && j["includeClipboard"].is_boolean()) {
+        s.includeClipboard = j["includeClipboard"].get<bool>();
+    }
+    if (j.contains("clipboardText") && j["clipboardText"].is_boolean()) {
+        s.clipboardText = j["clipboardText"].get<bool>();
+    }
+    if (j.contains("clipboardColor") && j["clipboardColor"].is_boolean()) {
+        s.clipboardColor = j["clipboardColor"].get<bool>();
+    }
+    if (j.contains("clipboardImage") && j["clipboardImage"].is_boolean()) {
+        s.clipboardImage = j["clipboardImage"].get<bool>();
+    }
+    if (j.contains("clipboardFile") && j["clipboardFile"].is_boolean()) {
+        s.clipboardFile = j["clipboardFile"].get<bool>();
+    }
+    if (j.contains("clipboardMaxImageKb") && j["clipboardMaxImageKb"].is_number_integer()) {
+        s.clipboardMaxImageKb = j["clipboardMaxImageKb"].get<int>();
+    }
+    if (j.contains("clipboardMaxTotalImageMb") && j["clipboardMaxTotalImageMb"].is_number_integer()) {
+        s.clipboardMaxTotalImageMb = j["clipboardMaxTotalImageMb"].get<int>();
+    }
+    if (j.contains("clipboardMaxItems") && j["clipboardMaxItems"].is_number_integer()) {
+        s.clipboardMaxItems = j["clipboardMaxItems"].get<int>();
+    }
+    return sanitizeScope(s);
+}
+
+nlohmann::json ConfigBackupService::summaryToJson(const BackupPackageSummary& summary) {
+    return nlohmann::json{
+        {"format", summary.format},
+        {"schemaVersion", summary.schemaVersion},
+        {"encrypted", summary.encrypted},
+        {"requiresPassphrase", summary.requiresPassphrase},
+        {"appVersion", summary.appVersion},
+        {"exportedAt", summary.exportedAt},
+        {"machineName", summary.machineName},
+        {"scope", scopeToJson(summary.scope)},
+        {"hasSettings", summary.hasSettings},
+        {"workflowCount", summary.workflowCount},
+        {"textExpanderRuleCount", summary.textExpanderRuleCount},
+        {"translateHistoryCount", summary.translateHistoryCount},
+        {"translateVocabCount", summary.translateVocabCount},
+        {"gestureScriptCount", summary.gestureScriptCount},
+        {"hasTodo", summary.hasTodo},
+        {"todoTaskCount", summary.todoTaskCount},
+        {"todoListCount", summary.todoListCount},
+        {"todoGroupCount", summary.todoGroupCount},
+        {"hasClipboard", summary.hasClipboard},
+        {"clipboardCounts", {
+            {"text", summary.clipboardCounts.text},
+            {"color", summary.clipboardCounts.color},
+            {"image", summary.clipboardCounts.image},
+            {"file", summary.clipboardCounts.file},
+            {"skippedImages", summary.clipboardCounts.skippedImages},
+        }},
+    };
+}
+
 nlohmann::json ConfigBackupService::settingsToJson(const CloudBackupSettings& s) {
     return nlohmann::json{
         {"enabled", s.enabled},
@@ -767,6 +2097,7 @@ nlohmann::json ConfigBackupService::settingsToJson(const CloudBackupSettings& s)
         {"autoBackupOnExit", s.autoBackupOnExit},
         {"keepCount", s.keepCount},
         {"encryptionEnabled", s.encryptionEnabled},
+        {"scope", scopeToJson(s.scope)},
         {"folderPath", s.folderPath},
         {"webdavUrl", s.webdavUrl},
         {"webdavUsername", s.webdavUsername},
@@ -796,16 +2127,29 @@ nlohmann::json ConfigBackupService::resultToJson(const BackupOperationResult& r)
             {"encrypted", item.encrypted},
         });
     }
-    return nlohmann::json{
+    nlohmann::json out = {
         {"success", r.success},
         {"errorCode", r.errorCode},
         {"message", r.message},
         {"snapshotName", r.snapshotName},
         {"preRestoreBackupPath", r.preRestoreBackupPath},
+        {"preRestoreTodoBackupPath", r.preRestoreTodoBackupPath},
+        {"preRestoreTextExpanderBackupPath", r.preRestoreTextExpanderBackupPath},
+        {"preRestoreTranslateHistoryBackupPath", r.preRestoreTranslateHistoryBackupPath},
         {"bytesTransferred", r.bytesTransferred},
         {"prunedCount", r.prunedCount},
+        {"restoredGestureScripts", r.restoredGestureScripts},
+        {"restoredTodoTasks", r.restoredTodoTasks},
+        {"restoredClipboardItems", r.restoredClipboardItems},
+        {"restoredTextExpanderRules", r.restoredTextExpanderRules},
+        {"restoredTranslateHistory", r.restoredTranslateHistory},
+        {"restoredTranslateVocab", r.restoredTranslateVocab},
         {"snapshots", std::move(list)},
     };
+    if (r.hasSummary) {
+        out["summary"] = summaryToJson(r.summary);
+    }
+    return out;
 }
 
 nlohmann::json ConfigBackupService::detectedFoldersToJson(const std::vector<DetectedSyncFolder>& folders) {

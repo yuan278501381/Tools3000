@@ -179,6 +179,18 @@ public static class UnifiedGestureSimulator {
     [DllImport("winmm.dll")]
     public static extern uint timeEndPeriod(uint uPeriod);
 
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    public static void DismissContextMenu() {
+        const byte VK_ESCAPE = 0x1B;
+        const uint KEYEVENTF_KEYUP = 0x0002;
+        keybd_event(VK_ESCAPE, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(15);
+        keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        Thread.Sleep(60);
+    }
+
     public const int SM_XVIRTUALSCREEN = 76;
     public const int SM_YVIRTUALSCREEN = 77;
     public const int SM_CXVIRTUALSCREEN = 78;
@@ -629,6 +641,8 @@ try {
     Start-Sleep -Milliseconds 20
     [UnifiedGestureSimulator]::SendRightUp(500, 320)
     Start-Sleep -Milliseconds 120
+    # 清理 1.3 原地右击穿透后系统可能弹出的原生右键菜单，避免遮挡后续 Phase 2.1 的画圆起点
+    [UnifiedGestureSimulator]::DismissContextMenu()
     Write-Host "  [OK] 1.3 原地普通右击穿透验证通过！" -ForegroundColor Green
 
     # ═════════════════════════════════════════════════════════════════════════

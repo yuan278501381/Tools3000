@@ -917,6 +917,7 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
     state.sliderPopup.isDragging = false;
     state.openSubmenu = SubmenuType::None;
     state.isSizeMenuOpen = false;
+    state.sizeInlineEdit.reset();
     state.qrResultPopup.reset();
     if (state.stylePopover.type != StylePopoverType::None) {
         closeStylePopover(state);
@@ -2002,6 +2003,7 @@ void closeAllCapturePopups(CaptureState& state, bool restoreDropdownPreview) {
     state.sliderPopup.isDragging = false;
     state.openSubmenu = SubmenuType::None;
     state.isSizeMenuOpen = false;
+    state.sizeInlineEdit.reset();
     state.qrResultPopup.reset();
     state.hoverMenu.active = false;
     state.hoverMenu.openedByHover = false;

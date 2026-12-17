@@ -30,11 +30,47 @@ constexpr ULONG_PTR kInternalPasteQueueInjectedTag = 0x54335051u;  // "T3PQ"
 constexpr ULONG_PTR kInternalTextExpanderInjectedTag = 0x54334B54u; // "T3KT"
 constexpr ULONG_PTR kTestInjectedExtraInfoTag = 0x54455354u;       // "TEST"
 constexpr uint64_t kStaleInjectedHookVkHealMs = 1500;
-constexpr uint64_t kSoftReleaseWindowMs = 30000;
 constexpr uint64_t kNativeCaptureConsumedKeyUpTtlMs = 2000;
 constexpr uint64_t kHookSlowCallbackWarnMs = 50;
 constexpr uint64_t kHookSlowCallbackLogThrottleMs = 2000;
 constexpr uint64_t kAutoReinstallCooldownMs = 5000;
+
+/// 亚毫秒零阻塞判断当前前台窗口是否属于 Tools3000 自身进程（Tools3000.exe / Tools3000_GpuiHost.exe）。
+/// 使用无锁 1-entry 原子缓存 (pid << 1 | isOwn)，同一前台窗口期间仅 ~10ns 零系统调用。
+bool isForegroundTools3000Process() noexcept {
+    const HWND fg = GetForegroundWindow();
+    if (!fg) {
+        return false;
+    }
+    DWORD fgPid = 0;
+    (void)GetWindowThreadProcessId(fg, &fgPid);
+    if (fgPid == 0) {
+        return false;
+    }
+    if (fgPid == GetCurrentProcessId()) {
+        return true;
+    }
+
+    static std::atomic<uint64_t> s_cachedPidResult{0};
+    const uint64_t cached = s_cachedPidResult.load(std::memory_order_acquire);
+    if ((cached >> 1) == static_cast<uint64_t>(fgPid)) {
+        return (cached & 1ULL) != 0;
+    }
+
+    bool isOwn = false;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, fgPid);
+    if (proc) {
+        wchar_t pathBuf[MAX_PATH]{};
+        DWORD len = static_cast<DWORD>(std::size(pathBuf));
+        if (QueryFullProcessImageNameW(proc, 0, pathBuf, &len) != FALSE && len > 0) {
+            isOwn = KeyboardHook::isTools3000CaptureProcessName(std::wstring_view(pathBuf, len));
+        }
+        CloseHandle(proc);
+    }
+    s_cachedPidResult.store((static_cast<uint64_t>(fgPid) << 1) | (isOwn ? 1ULL : 0ULL),
+                            std::memory_order_release);
+    return isOwn;
+}
 
 uint8_t queryLiveLogicalModMask(uint8_t testMods) noexcept {
     uint8_t logicalMask = 0;
@@ -254,6 +290,66 @@ uint8_t KeyboardHook::collapsePhysicalModBits(uint8_t physicalModBits) noexcept 
     return mask;
 }
 
+bool KeyboardHook::isTools3000CaptureProcessName(std::wstring_view imagePathOrName) noexcept {
+    if (imagePathOrName.empty()) {
+        return false;
+    }
+    const size_t slashPos = imagePathOrName.find_last_of(L"\\/");
+    const std::wstring_view base = (slashPos == std::wstring_view::npos)
+        ? imagePathOrName
+        : imagePathOrName.substr(slashPos + 1);
+    auto equalsAsciiIgnoreCase = [](std::wstring_view a, std::wstring_view b) noexcept -> bool {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            wchar_t ca = a[i];
+            wchar_t cb = b[i];
+            if (ca >= L'A' && ca <= L'Z') ca = static_cast<wchar_t>(ca - L'A' + L'a');
+            if (cb >= L'A' && cb <= L'Z') cb = static_cast<wchar_t>(cb - L'A' + L'a');
+            if (ca != cb) return false;
+        }
+        return true;
+    };
+    return equalsAsciiIgnoreCase(base, L"Tools3000.exe") ||
+           equalsAsciiIgnoreCase(base, L"Tools3000_GpuiHost.exe");
+}
+
+bool KeyboardHook::isConsumedContextVkAlive(uint64_t consumedTickMs, uint64_t nowTickMs) noexcept {
+    return consumedTickMs != 0 && nowTickMs >= consumedTickMs &&
+           (nowTickMs - consumedTickMs) <= kConsumedContextVkTtlMs;
+}
+
+uint8_t KeyboardHook::computeStalePhysicalModBitsToHeal(
+    uint8_t curPhysBits,
+    uint8_t liveLogicalMask,
+    uint8_t softReleasedMask,
+    uint64_t nowTickMs,
+    uint64_t softReleasedTickMs,
+    uint64_t lastPhysicalModDownTickMs) noexcept {
+    if (curPhysBits == 0) {
+        return 0;
+    }
+    const bool softWithinWindow =
+        (softReleasedMask != 0) && (softReleasedTickMs != 0) && (nowTickMs >= softReleasedTickMs) &&
+        ((nowTickMs - softReleasedTickMs) <= kSoftReleaseWindowMs);
+    const bool softBeyondQuickHeal =
+        (softReleasedTickMs == 0) || (nowTickMs < softReleasedTickMs) ||
+        ((nowTickMs - softReleasedTickMs) >= kPhysicalModStaleHealMs);
+    const bool physDownBeyondQuickHeal =
+        (lastPhysicalModDownTickMs == 0) || (nowTickMs < lastPhysicalModDownTickMs) ||
+        ((nowTickMs - lastPhysicalModDownTickMs) >= kPhysicalModStaleHealMs);
+    const uint8_t effectiveSoftProtection =
+        (softWithinWindow && !(softBeyondQuickHeal && physDownBeyondQuickHeal))
+            ? softReleasedMask
+            : 0;
+
+    uint8_t staleMask = 0;
+    if (!(liveLogicalMask & kModMaskCtrl)  && !(effectiveSoftProtection & kModMaskCtrl))  staleMask |= (kPhysBitLCtrl | kPhysBitRCtrl);
+    if (!(liveLogicalMask & kModMaskAlt)   && !(effectiveSoftProtection & kModMaskAlt))   staleMask |= (kPhysBitLAlt | kPhysBitRAlt);
+    if (!(liveLogicalMask & kModMaskShift) && !(effectiveSoftProtection & kModMaskShift)) staleMask |= (kPhysBitLShift | kPhysBitRShift);
+    if (!(liveLogicalMask & kModMaskWin)   && !(effectiveSoftProtection & kModMaskWin))   staleMask |= (kPhysBitLWin | kPhysBitRWin);
+    return static_cast<uint8_t>(curPhysBits & staleMask);
+}
+
 uint8_t KeyboardHook::resolveEffectiveModifierMask(
     uint8_t logicalModMask,
     uint8_t physicalModBits,
@@ -311,6 +407,7 @@ void KeyboardHook::resetPhysicalModifierStateForTesting() noexcept {
     m_physicalModBits.store(0, std::memory_order_release);
     m_softReleasedModMask.store(0, std::memory_order_release);
     m_softReleasedTickMs.store(0, std::memory_order_release);
+    m_lastPhysicalModDownTickMs.store(0, std::memory_order_release);
     m_lastSeenSidecarAltComboSeq.store(SharedInputCoherence::instance().altComboSeq(), std::memory_order_release);
     m_doubleTapResetPending.store(true, std::memory_order_release);
 }
@@ -424,6 +521,7 @@ void KeyboardHook::uninstall() {
     m_physicalModBits.store(0, std::memory_order_release);
     m_softReleasedModMask.store(0, std::memory_order_release);
     m_softReleasedTickMs.store(0, std::memory_order_release);
+    m_lastPhysicalModDownTickMs.store(0, std::memory_order_release);
     m_pendingModifierVk.store(0, std::memory_order_relaxed);
     m_comboTriggered.store(false, std::memory_order_relaxed);
     m_doubleTapResetPending.store(true, std::memory_order_release);
@@ -533,6 +631,14 @@ void KeyboardHook::setScrollCaptureOverlayVisible(bool visible) noexcept {
 bool KeyboardHook::isAnyCaptureOverlayVisible() const noexcept {
     return m_captureOverlayVisible.load(std::memory_order_acquire) ||
            m_scrollCaptureOverlayVisible.load(std::memory_order_acquire);
+}
+
+void KeyboardHook::setScreenAnnotatorDrawing(bool drawing) noexcept {
+    m_screenAnnotatorDrawing.store(drawing, std::memory_order_release);
+}
+
+bool KeyboardHook::isScreenAnnotatorDrawing() const noexcept {
+    return m_screenAnnotatorDrawing.load(std::memory_order_acquire);
 }
 
 bool KeyboardHook::injectTestKeyEvent(DWORD vkCode, UINT scanCode, bool isKeyUp, DWORD flags) {
@@ -1021,6 +1127,13 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
             (GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", nullptr, 0) > 0);
         if (data) {
             const bool isUnitTestSyntheticCapture = (data->dwExtraInfo == kTestInjectedExtraInfoTag);
+            // 安全门禁：仅当前台窗口归属 Tools3000 自身进程（Tools3000.exe / Tools3000_GpuiHost.exe）时才拦截录键；
+            // 一旦用户切到外部软件，立即自动放行绝不吞键。
+            if (!isUnitTestSyntheticCapture && !isForegroundTools3000Process()) {
+                self.m_nativeCapturePendingSoloWinVk.store(0, std::memory_order_release);
+                self.m_nativeCaptureSawOtherKeyDuringWin.store(false, std::memory_order_release);
+                return CallNextHookEx(self.m_hookHandle.load(std::memory_order_relaxed), nCode, wParam, lParam);
+            }
             const DWORD vk = data->vkCode;
             const bool isKeyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
             const bool isKeyUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
@@ -1200,6 +1313,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                             const uint8_t groupMask = modMaskForPhysicalBit(physBit);
                             if (evDown) {
                                 self.m_physicalModBits.fetch_or(physBit, std::memory_order_acq_rel);
+                                self.m_lastPhysicalModDownTickMs.store(entryTickMs, std::memory_order_release);
                                 // 用户重新物理按下修饰键时，逻辑态已恢复，清除历史软释放标记
                                 if (groupMask != 0) {
                                     self.m_softReleasedModMask.fetch_and(static_cast<uint8_t>(~groupMask), std::memory_order_acq_rel);
@@ -1213,7 +1327,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                 }
                             }
                         } else if (evDown && !KeyTranslator::isModifierKey(data->vkCode)) {
-                            // 跨 UAC / 锁屏陈旧物理位前置自愈（让 lowLevelInterceptor 如 KeyboardRemapper 同样受益）：
+                            // 跨 UAC / 锁屏陈旧物理位前置自愈（逻辑松开超过 150ms 即无条件清零，绝不被软释放掩码抑制）：
                             // 平时未按修饰键时单次原子读即跳过（~1ns）；仅当残留物理位非零时核查并清除过期陈旧位。
                             const uint8_t curPhysBits = self.m_physicalModBits.load(std::memory_order_acquire);
                             if (curPhysBits != 0) {
@@ -1221,23 +1335,24 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                     ? self.m_testModifierMask.load(std::memory_order_relaxed)
                                     : 0;
                                 const uint8_t liveLogicalMask = queryLiveLogicalModMask(healTestMods);
-                                const uint64_t healNowTick = GetTickCount64();
                                 const uint64_t healSoftTick = self.m_softReleasedTickMs.load(std::memory_order_acquire);
                                 uint8_t healSoftMask = self.m_softReleasedModMask.load(std::memory_order_acquire);
+                                const uint64_t lastPhysDownTick = self.m_lastPhysicalModDownTickMs.load(std::memory_order_acquire);
                                 const bool healSoftWithinWindow =
-                                    (healSoftMask != 0) && (healSoftTick != 0) && (healNowTick >= healSoftTick) &&
-                                    ((healNowTick - healSoftTick) <= kSoftReleaseWindowMs);
+                                    (healSoftMask != 0) && (healSoftTick != 0) && (entryTickMs >= healSoftTick) &&
+                                    ((entryTickMs - healSoftTick) <= kSoftReleaseWindowMs);
                                 if (healSoftMask != 0 && !healSoftWithinWindow) {
                                     self.m_softReleasedModMask.store(0, std::memory_order_release);
                                     healSoftMask = 0;
                                 }
-                                uint8_t staleMask = 0;
-                                if (!(liveLogicalMask & kModMaskCtrl)  && !(healSoftMask & kModMaskCtrl))  staleMask |= (kPhysBitLCtrl | kPhysBitRCtrl);
-                                if (!(liveLogicalMask & kModMaskAlt)   && !(healSoftMask & kModMaskAlt))   staleMask |= (kPhysBitLAlt | kPhysBitRAlt);
-                                if (!(liveLogicalMask & kModMaskShift) && !(healSoftMask & kModMaskShift)) staleMask |= (kPhysBitLShift | kPhysBitRShift);
-                                if (!(liveLogicalMask & kModMaskWin)   && !(healSoftMask & kModMaskWin))   staleMask |= (kPhysBitLWin | kPhysBitRWin);
-                                if (staleMask != 0 && (curPhysBits & staleMask) != 0) {
-                                    self.m_physicalModBits.fetch_and(static_cast<uint8_t>(~staleMask), std::memory_order_acq_rel);
+                                const uint8_t staleToClear = computeStalePhysicalModBitsToHeal(
+                                    curPhysBits, liveLogicalMask, healSoftMask, entryTickMs, healSoftTick, lastPhysDownTick);
+                                if (staleToClear != 0) {
+                                    self.m_physicalModBits.fetch_and(static_cast<uint8_t>(~staleToClear), std::memory_order_acq_rel);
+                                    const uint8_t clearedGroupMask = collapsePhysicalModBits(staleToClear);
+                                    if (clearedGroupMask != 0) {
+                                        self.m_softReleasedModMask.fetch_and(static_cast<uint8_t>(~clearedGroupMask), std::memory_order_acq_rel);
+                                    }
                                 }
                             }
                         }
@@ -1316,7 +1431,19 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                 bool wasConsumed = false;
                                 {
                                     std::lock_guard ctxLock(self.m_contextConsumeMutex);
-                                    wasConsumed = (self.m_consumedContextVks.erase(ctxVk) > 0);
+                                    if (const auto it = self.m_consumedContextVks.find(ctxVk);
+                                        it != self.m_consumedContextVks.end()) {
+                                        wasConsumed = isConsumedContextVkAlive(it->second, entryTickMs);
+                                        self.m_consumedContextVks.erase(it);
+                                    }
+                                    for (auto cleanIt = self.m_consumedContextVks.begin();
+                                         cleanIt != self.m_consumedContextVks.end();) {
+                                        if (!isConsumedContextVkAlive(cleanIt->second, entryTickMs)) {
+                                            cleanIt = self.m_consumedContextVks.erase(cleanIt);
+                                        } else {
+                                            ++cleanIt;
+                                        }
+                                    }
                                     if (self.m_consumedContextVks.empty()) {
                                         self.m_hasConsumedContextVk.store(false, std::memory_order_release);
                                     }
@@ -1328,7 +1455,26 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                 bool alreadyConsumed = false;
                                 {
                                     std::lock_guard ctxLock(self.m_contextConsumeMutex);
-                                    alreadyConsumed = self.m_consumedContextVks.contains(ctxVk);
+                                    if (const auto it = self.m_consumedContextVks.find(ctxVk);
+                                        it != self.m_consumedContextVks.end()) {
+                                        if (isConsumedContextVkAlive(it->second, entryTickMs)) {
+                                            alreadyConsumed = true;
+                                        } else {
+                                            // 超过 1500ms TTL 自动自愈，绝不永久吞掉后续普通打字字母
+                                            self.m_consumedContextVks.erase(it);
+                                        }
+                                    }
+                                    for (auto cleanIt = self.m_consumedContextVks.begin();
+                                         cleanIt != self.m_consumedContextVks.end();) {
+                                        if (!isConsumedContextVkAlive(cleanIt->second, entryTickMs)) {
+                                            cleanIt = self.m_consumedContextVks.erase(cleanIt);
+                                        } else {
+                                            ++cleanIt;
+                                        }
+                                    }
+                                    if (self.m_consumedContextVks.empty()) {
+                                        self.m_hasConsumedContextVk.store(false, std::memory_order_release);
+                                    }
                                 }
                                 if (alreadyConsumed) {
                                     return 1;
@@ -1357,7 +1503,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                 if ((*ctxInterceptor)(ctxVk, wParam, ctxMods)) {
                                     {
                                         std::lock_guard ctxLock(self.m_contextConsumeMutex);
-                                        self.m_consumedContextVks.insert(ctxVk);
+                                        self.m_consumedContextVks[ctxVk] = entryTickMs;
                                         self.m_hasConsumedContextVk.store(true, std::memory_order_release);
                                     }
                                     if (ctxWin && !isUnitTestSynthetic) {
@@ -1516,17 +1662,21 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                     softMask = 0;
                                 }
 
-                                // 跨 UAC / 锁屏陈旧物理位自愈：未处于我方软释放态且逻辑态已弹起的物理位立即清零
+                                // 跨 UAC / 锁屏陈旧物理位自愈：逻辑松开超过 150ms 即无条件清零，绝不被软释放掩码长时抑制
                                 uint8_t physBits = self.m_physicalModBits.load(std::memory_order_acquire);
-                                uint8_t staleClearMask = 0;
-                                if (!(logicalMask & kModMaskCtrl)  && !(softMask & kModMaskCtrl))  staleClearMask |= (kPhysBitLCtrl | kPhysBitRCtrl);
-                                if (!(logicalMask & kModMaskAlt)   && !(softMask & kModMaskAlt))   staleClearMask |= (kPhysBitLAlt | kPhysBitRAlt);
-                                if (!(logicalMask & kModMaskShift) && !(softMask & kModMaskShift)) staleClearMask |= (kPhysBitLShift | kPhysBitRShift);
-                                if (!(logicalMask & kModMaskWin)   && !(softMask & kModMaskWin))   staleClearMask |= (kPhysBitLWin | kPhysBitRWin);
-                                if (staleClearMask != 0 && (physBits & staleClearMask) != 0) {
+                                const uint64_t lastPhysDownTick = self.m_lastPhysicalModDownTickMs.load(std::memory_order_acquire);
+                                const uint8_t staleClearMask = computeStalePhysicalModBitsToHeal(
+                                    physBits, logicalMask, softMask, nowTick, softTick, lastPhysDownTick);
+                                if (staleClearMask != 0) {
                                     physBits = static_cast<uint8_t>(
                                         self.m_physicalModBits.fetch_and(static_cast<uint8_t>(~staleClearMask), std::memory_order_acq_rel) &
                                         static_cast<uint8_t>(~staleClearMask));
+                                    const uint8_t clearedGroupMask = collapsePhysicalModBits(staleClearMask);
+                                    if (clearedGroupMask != 0) {
+                                        softMask = static_cast<uint8_t>(
+                                            self.m_softReleasedModMask.fetch_and(static_cast<uint8_t>(~clearedGroupMask), std::memory_order_acq_rel) &
+                                            static_cast<uint8_t>(~clearedGroupMask));
+                                    }
                                 }
 
                                 const uint8_t effectiveMask = resolveEffectiveModifierMask(

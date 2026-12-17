@@ -164,6 +164,9 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
                 case MarkupTool::Inpaint:
                     CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ToolInpaint, rect, brush, scale);
                     return;
+                case MarkupTool::Eraser:
+                    CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ToolEraser, rect, brush, scale);
+                    return;
                 default: break;
             }
             break;
@@ -452,6 +455,7 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
                         : (button.arrowStyleParam == ArrowStyle::Tech) ? CaptureIconId::ToolArrowWing
                         : (button.arrowStyleParam == ArrowStyle::SweepFade) ? CaptureIconId::ToolArrowSweepFade
                         : (button.arrowStyleParam == ArrowStyle::CubicRibbon) ? CaptureIconId::ToolArrowCubicRibbon
+                        : (button.arrowStyleParam == ArrowStyle::HollowTapered) ? CaptureIconId::ToolArrowHollowTapered
                         : CaptureIconId::ToolArrowStandard;
             // 30px 正方形满尺寸光学视口，杜绝 26px 窄矩形触发 0.63 二次微缩
             const float btnH = rect.bottom - rect.top;
@@ -466,8 +470,17 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
         case ToolbarCommand::CycleStrokeWidth: {
             const auto stepperIcon = (button.tool == MarkupTool::Text)
                 ? CaptureIconId::PropFontSize
-                : CaptureIconId::PropStrokeWidth;
+                : (button.tool == MarkupTool::Eraser)
+                    ? CaptureIconId::ToolEraser
+                    : CaptureIconId::PropStrokeWidth;
             drawStepperIconAndLabel(stepperIcon);
+            return;
+        }
+        case ToolbarCommand::ToggleEffectBrushMode: {
+            CaptureVectorIcons::renderIcon(
+                m_renderTarget.Get(), m_d2dFactory.Get(),
+                button.intParam == 1 ? CaptureIconId::PropEffectBrush : CaptureIconId::ToolRectangle,
+                rect, brush, scale);
             return;
         }
         case ToolbarCommand::ToggleCornerRadius:
@@ -1403,6 +1416,48 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
         case MarkupTool::Blur:
         case MarkupTool::Inpaint:
         case MarkupTool::Watermark: {
+            if (state.currentTool != MarkupTool::Watermark &&
+                state.effectFreehandMode &&
+                !state.penPoints.empty()) {
+                const float brushW = std::clamp(static_cast<float>(state.effectBrushWidth), 8.0f, 64.0f);
+                ComPtr<ID2D1SolidColorBrush> strokeFill, strokeOutline;
+                m_renderTarget->CreateSolidColorBrush(
+                    (state.currentTool == MarkupTool::Inpaint)
+                        ? D2D1::ColorF(0.16f, 0.80f, 0.56f, 0.36f)
+                        : D2D1::ColorF(0.24f, 0.54f, 0.98f, 0.34f),
+                    strokeFill.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(
+                    (state.currentTool == MarkupTool::Inpaint)
+                        ? D2D1::ColorF(0.10f, 0.72f, 0.48f, 0.85f)
+                        : D2D1::ColorF(0.23f, 0.51f, 0.96f, 0.85f),
+                    strokeOutline.GetAddressOf());
+                if (state.penPoints.size() == 1) {
+                    const D2D1_POINT_2F c = D2D1::Point2F(
+                        selectionRect.left + static_cast<float>(state.penPoints[0].x),
+                        selectionRect.top + static_cast<float>(state.penPoints[0].y));
+                    if (strokeFill) m_renderTarget->FillEllipse(D2D1::Ellipse(c, brushW * 0.5f, brushW * 0.5f), strokeFill.Get());
+                    if (strokeOutline) m_renderTarget->DrawEllipse(D2D1::Ellipse(c, brushW * 0.5f, brushW * 0.5f), strokeOutline.Get(), 1.2f);
+                } else if (m_d2dFactory && strokeFill) {
+                    ComPtr<ID2D1PathGeometry> geo;
+                    if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(geo.GetAddressOf())) && geo) {
+                        ComPtr<ID2D1GeometrySink> sink;
+                        if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
+                            sink->BeginFigure(D2D1::Point2F(
+                                selectionRect.left + static_cast<float>(state.penPoints[0].x),
+                                selectionRect.top + static_cast<float>(state.penPoints[0].y)), D2D1_FIGURE_BEGIN_HOLLOW);
+                            for (size_t i = 1; i < state.penPoints.size(); ++i) {
+                                sink->AddLine(D2D1::Point2F(
+                                    selectionRect.left + static_cast<float>(state.penPoints[i].x),
+                                    selectionRect.top + static_cast<float>(state.penPoints[i].y)));
+                            }
+                            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                            sink->Close();
+                            m_renderTarget->DrawGeometry(geo.Get(), strokeFill.Get(), brushW, solidRoundStyle.Get());
+                        }
+                    }
+                }
+                break;
+            }
             ComPtr<ID2D1SolidColorBrush> boxFill;
             m_renderTarget->CreateSolidColorBrush(
                 (state.currentTool == MarkupTool::Inpaint)
@@ -1803,13 +1858,85 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                     break;
                 }
 
-                // 两种世界级现代高级曲线箭头 120Hz Direct2D 实时预览（与 GDI+ 落盘 100% 共享 MarkupArrowGeometry.h SSOT 轮廓，松手零跳变）：
-                //   - ArrowStyle::SweepFade   : 弧形渐隐扫掠箭头（3点二次贝塞尔，宽尾平滑收窄至飞翼箭头，沿轴线性 Alpha 渐隐）
-                //   - ArrowStyle::CubicRibbon : S 形双柄丝带燕尾箭头（4点三次贝塞尔，深 V 燕尾 + 防自交丝带 + 柔和投影 + 可选白边 + 双绿柄预览）
+                // 三种自定义轮廓箭头 120Hz Direct2D 实时预览（与 GDI+ 落盘 100% 共享 MarkupArrowGeometry.h SSOT 轮廓，松手零跳变）：
+                //   - ArrowStyle::SweepFade     : 弧形渐隐扫掠箭头（3点二次贝塞尔，宽尾平滑收窄至飞翼箭头，沿轴线性 Alpha 渐隐）
+                //   - ArrowStyle::CubicRibbon   : S 形双柄丝带燕尾箭头（4点三次贝塞尔，深 V 燕尾 + 防自交丝带 + 柔和投影 + 可选白边 + 双绿柄预览）
+                //   - ArrowStyle::HollowTapered : PixPin 同款空心渐变锥形尖尾箭头（6 顶点闭合圆角描边，内部 100% 镂空透明）
                 if (state.currentTool == MarkupTool::Arrow &&
                     (state.currentArrowStyle == ArrowStyle::SweepFade ||
-                     state.currentArrowStyle == ArrowStyle::CubicRibbon) &&
-                    m_d2dFactory && dist >= 4.0f) {
+                     state.currentArrowStyle == ArrowStyle::CubicRibbon ||
+                     state.currentArrowStyle == ArrowStyle::HollowTapered) &&
+                    m_d2dFactory && dist >= 1.5f) {
+                    if (state.currentArrowStyle == ArrowStyle::HollowTapered) {
+                        const float effThick = std::clamp(strokeW, 1.0f, 32.0f);
+                        const auto mesh = arrow_geom::buildHollowTaperedArrowGeometry({x1, y1}, {x2, y2}, effThick);
+                        if (mesh.valid) {
+                            ComPtr<ID2D1PathGeometry> geo;
+                            if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(geo.GetAddressOf())) && geo) {
+                                ComPtr<ID2D1GeometrySink> sink;
+                                if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
+                                    sink->BeginFigure(D2D1::Point2F(mesh.vertices[0].x, mesh.vertices[0].y), D2D1_FIGURE_BEGIN_HOLLOW);
+                                    for (size_t i = 1; i < mesh.vertices.size(); ++i) {
+                                        sink->AddLine(D2D1::Point2F(mesh.vertices[i].x, mesh.vertices[i].y));
+                                    }
+                                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                                    sink->Close();
+                                }
+                            }
+                            if (geo) {
+                                ComPtr<ID2D1StrokeStyle> roundStyle;
+                                m_d2dFactory->CreateStrokeStyle(
+                                    D2D1::StrokeStyleProperties(
+                                        D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                        D2D1_LINE_JOIN_ROUND, 4.0f, D2D1_DASH_STYLE_SOLID, 0.0f),
+                                    nullptr, 0, roundStyle.GetAddressOf());
+
+                                const float rf = state.currentColor.r / 255.0f;
+                                const float gf = state.currentColor.g / 255.0f;
+                                const float bf = state.currentColor.b / 255.0f;
+                                const float lum = 0.299f * rf + 0.587f * gf + 0.114f * bf;
+                                const float borderW = (state.currentArrowOutlineWidth > 0)
+                                    ? std::clamp(static_cast<float>(state.currentArrowOutlineWidth), 0.0f, 12.0f)
+                                    : 0.0f;
+                                const float bAlpha = (state.currentArrowOutlineColor.a > 0)
+                                    ? (state.currentArrowOutlineColor.a / 255.0f)
+                                    : 1.0f;
+                                const D2D1_COLOR_F borderRgb = !state.currentArrowOutlineColor.isAuto()
+                                    ? D2D1::ColorF(state.currentArrowOutlineColor.r / 255.0f,
+                                                   state.currentArrowOutlineColor.g / 255.0f,
+                                                   state.currentArrowOutlineColor.b / 255.0f, bAlpha * liveAlpha)
+                                    : (lum > 0.78f
+                                           ? D2D1::ColorF(30.0f / 255.0f, 41.0f / 255.0f, 59.0f / 255.0f, liveAlpha)
+                                           : D2D1::ColorF(1.0f, 1.0f, 1.0f, liveAlpha));
+
+                                if (state.currentArrowShadow) {
+                                    ComPtr<ID2D1SolidColorBrush> shBr;
+                                    m_renderTarget->CreateSolidColorBrush(
+                                        D2D1::ColorF(12.0f / 255.0f, 18.0f / 255.0f, 30.0f / 255.0f, 0.28f * liveAlpha),
+                                        shBr.GetAddressOf());
+                                    if (shBr) {
+                                        D2D1_MATRIX_3X2_F oldTx{};
+                                        m_renderTarget->GetTransform(&oldTx);
+                                        m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(2.0f, 3.0f) * oldTx);
+                                        const float shW = effThick + (borderW > 0.05f ? borderW * 2.0f : 0.0f);
+                                        m_renderTarget->DrawGeometry(geo.Get(), shBr.Get(), shW, roundStyle.Get());
+                                        m_renderTarget->SetTransform(oldTx);
+                                    }
+                                }
+                                if (borderW > 0.05f) {
+                                    ComPtr<ID2D1SolidColorBrush> bBr;
+                                    if (SUCCEEDED(m_renderTarget->CreateSolidColorBrush(borderRgb, bBr.GetAddressOf())) && bBr) {
+                                        m_renderTarget->DrawGeometry(geo.Get(), bBr.Get(), effThick + borderW * 2.0f, roundStyle.Get());
+                                    }
+                                }
+                                m_renderTarget->DrawGeometry(geo.Get(), toolBrush, effThick, roundStyle.Get());
+                            }
+                        }
+                        break;
+                    }
+                    if (dist < 4.0f) {
+                        break;
+                    }
                     const float effThick = (std::max)(2.0f, strokeW);
                     const float rf = state.currentColor.r / 255.0f;
                     const float gf = state.currentColor.g / 255.0f;

@@ -122,15 +122,20 @@ public:
     HWND hwnd() const noexcept { return m_hwnd; }
     Mode mode() const noexcept { return m_mode; }
     bool isShowingTranslation() const noexcept {
-        return m_showingTranslation && !m_translatedImageBgra.empty();
+        return m_showingTranslation && !m_peekingOriginal && !m_translatedImageBgra.empty();
     }
+    bool isPeekingOriginal() const noexcept { return m_peekingOriginal; }
     bool hasTranslation() const noexcept { return !m_translatedImageBgra.empty(); }
     bool isBusy() const noexcept { return m_busy.load(std::memory_order_acquire); }
     size_t ocrLineCount() const noexcept { return m_ocrLines.size(); }
 
     void toggleTranslationView();
+    void setPeekOriginal(bool peeking);
     void triggerTranslate(const std::string& targetLangOverride = {});
     bool copyActiveText();
+    bool copyTranslatedImage();
+    bool saveTranslatedImage();
+    bool saveTranslatedImageToPath(const std::wstring& filePath);
     bool promoteToPin();
     bool openInWorkbench();
 
@@ -173,14 +178,17 @@ private:
     static void unregisterInstance(TransientResultOverlay* inst);
 
     enum class ActionId : uint8_t {
-        ToggleOrigTrans = 0,
-        TargetLang      = 1,
-        Copy            = 2,
-        TranslateNow    = 3,
-        OpenWorkbench   = 4,
-        PinToDesktop    = 5,
-        Close           = 6,
-        UpgradeDeepOcr  = 7,
+        ToggleOrigTrans   = 0,
+        TargetLang        = 1,
+        Copy              = 2,
+        TranslateNow      = 3,
+        OpenWorkbench     = 4,
+        PinToDesktop      = 5,
+        Close             = 6,
+        UpgradeDeepOcr    = 7,
+        PeekOriginal      = 8,
+        CopyTranslatedImg = 9,
+        SaveTranslatedImg = 10,
     };
 
     struct BarButton {
@@ -216,6 +224,9 @@ private:
     std::wstring m_providerDetail;
     bool m_ocrDone = false;
     bool m_showingTranslation = false;
+    bool m_peekingOriginal = false;
+    bool m_holdingPeekBtn = false;
+    bool m_holdingSpacePeek = false;
     bool m_waitingDeepOcrUpgrade = false;
 
     float m_dpiScale = 1.0f;

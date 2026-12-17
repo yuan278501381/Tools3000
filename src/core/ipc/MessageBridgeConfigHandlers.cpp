@@ -1,0 +1,1343 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// MessageBridgeConfigHandlers.cpp — 配置、通用设置、热键、统计、性能与更新 IPC 处理器
+// ─────────────────────────────────────────────────────────────────────────────
+
+#include "core/ipc/MessageBridgeInternal.h"
+#include "core/ipc/WindowKitController.h"
+#include "core/i18n/UiI18n.h"
+#include "core/logger/Logger.h"
+#include "core/config/ConfigManager.h"
+#include "core/config/TrayClickPolicy.h"
+#include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/KeyboardHook.h"
+#include "core/utils/ThemeUtils.h"
+#include "core/utils/SystemResourceProfile.h"
+#include "core/utils/WinUtils.h"
+#include "core/utils/FileManagerLauncher.h"
+#include "core/utils/OutOfProcessFileDialog.h"
+#include "core/utils/QuickLookSelectionProvider.h"
+#include "core/stats/StatsManager.h"
+#include "core/stats/PerformanceMonitor.h"
+#include "core/update/UpdateChecker.h"
+#include "core/events/EventBus.h"
+#include "core/backup/ConfigBackupService.h"
+
+#include <windows.h>
+#include <shellapi.h>
+#include <algorithm>
+#include <array>
+#include <cwchar>
+#include <filesystem>
+#include <optional>
+#include <ranges>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace tools3000::core::bridge_detail {
+
+std::optional<std::filesystem::path> choosePath(bool save, bool folder) {
+    const bool isZh = tools3000::core::isUiLanguageChinese();
+    tools3000::core::FileDialogRequest req{};
+    req.ownerHwnd = nullptr;
+    if (folder) {
+        req.mode = tools3000::core::FileDialogMode::PickFolder;
+        req.title = tools3000::core::trWCstrFor(isZh, L"选择保存目录", L"Select Save Directory");
+    } else {
+        req.mode = save ? tools3000::core::FileDialogMode::SaveFile : tools3000::core::FileDialogMode::OpenFile;
+        if (save) {
+            req.filters = {
+                {tools3000::core::trWCstrFor(isZh, L"Tools3000 配置 (*.json)", L"Tools3000 Configuration (*.json)"), L"*.json"},
+                {tools3000::core::trWCstrFor(isZh, L"所有文件 (*.*)", L"All Files (*.*)"), L"*.*"},
+            };
+            req.defaultExtension = L"json";
+            req.defaultFileName = L"Tools3000-config.json";
+            req.title = tools3000::core::trWCstrFor(isZh, L"导出 Tools3000 配置", L"Export Tools3000 Configuration");
+        } else {
+            req.filters = {
+                {tools3000::core::trWCstrFor(
+                    isZh,
+                    L"Tools3000 备份与配置 (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)",
+                    L"Tools3000 Backup & Config (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json)"),
+                 L"*.t3kpack;*.enc.t3kpack;*.t3kbak;*.enc.t3kbak;*.json"},
+                {tools3000::core::trWCstrFor(isZh, L"Tools3000 配置 (*.json)", L"Tools3000 Configuration (*.json)"), L"*.json"},
+                {tools3000::core::trWCstrFor(isZh, L"所有文件 (*.*)", L"All Files (*.*)"), L"*.*"},
+            };
+            req.defaultExtension = L"t3kpack";
+            req.title = tools3000::core::trWCstrFor(
+                isZh,
+                L"导入 Tools3000 配置或备份包",
+                L"Import Tools3000 Config or Backup Package");
+        }
+    }
+    const auto res = tools3000::core::OutOfProcessFileDialog::show(req);
+    if (!res.accepted || res.selectedPath.empty()) {
+        return std::nullopt;
+    }
+    return res.selectedPath;
+}
+
+bool isPathWithin(const std::filesystem::path& candidate,
+                  const std::filesystem::path& directory) {
+    auto candidateIt = candidate.begin();
+    for (auto directoryIt = directory.begin(); directoryIt != directory.end();
+         ++directoryIt, ++candidateIt) {
+        if (candidateIt == candidate.end() ||
+            _wcsicmp(directoryIt->c_str(), candidateIt->c_str()) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void broadcastAppearanceChangedEvent(bool notifyWindowKit) {
+    auto& config = tools3000::core::ConfigManager::instance();
+    if (notifyWindowKit) {
+        tools3000::core::WindowKitController::instance().notifyHostEnvironmentChanged();
+    }
+    const std::string lang = config.get<std::string>("/general/language", "auto");
+    tools3000::core::EventBus::instance().publish(tools3000::core::ConfigChangedEvent{
+        "/general/language", "", lang
+    });
+    tools3000::core::MessageBridge::instance().pushEvent("appearance:changed", {
+        {"theme", config.get<std::string>("/general/theme", "system")},
+        {"dark", tools3000::core::NativeThemePalette::isEffectiveDarkMode()},
+        {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
+        {"surfaceMaterial", config.get<std::string>("/general/surfaceMaterial", "mica")},
+        {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
+        {"language", lang},
+        {"systemLanguage", tools3000::core::UiI18n::getSystemLanguageTag()},
+        {"rawSystemLanguage", tools3000::core::UiI18n::getRawSystemLocaleTag()},
+        {"resolvedLanguage", tools3000::core::UiI18n::getEffectiveLanguageTag()},
+        {"activeCustomPackId", tools3000::core::UiI18n::getActiveCustomPackId()},
+        {"isRtl", tools3000::core::UiI18n::isEffectiveLanguageRtl()},
+        {"fontFamily", config.get<std::string>("/general/fontFamily", "auto")}
+    });
+}
+
+namespace {
+
+// A path selected by the native picker carries an explicit user gesture and is
+// allowed outside AppData. A path supplied directly by WebView IPC does not;
+// constrain that untrusted route to the application's config directory.
+bool isApprovedDirectConfigPath(const std::filesystem::path& input, bool importing) {
+    const std::wstring extLower = tools3000::core::WinUtils::toLower(input.extension().wstring());
+    const bool extAllowed = importing
+        ? (extLower == L".json" || extLower == L".t3kpack" || extLower == L".t3kbak")
+        : (extLower == L".json");
+    if (input.empty() || !input.is_absolute() || !extAllowed ||
+        std::any_of(input.begin(), input.end(), [](const auto& component) {
+            return component == L"..";
+        })) {
+        return false;
+    }
+
+    std::error_code ec;
+    const auto approvedDirectory = std::filesystem::canonical(
+        tools3000::core::WinUtils::getConfigDirectory(), ec);
+    if (ec) return false;
+
+    std::filesystem::path resolved;
+    if (importing) {
+        resolved = std::filesystem::canonical(input, ec);
+    } else {
+        const auto parent = std::filesystem::canonical(input.parent_path(), ec);
+        if (!ec) resolved = (parent / input.filename()).lexically_normal();
+    }
+    return !ec && isPathWithin(resolved, approvedDirectory);
+}
+
+void applyLogLevel(const std::string& level) {
+    using spdlog::level::level_enum;
+    static const std::unordered_map<std::string, level_enum> levels = {
+        {"trace", level_enum::trace}, {"debug", level_enum::debug},
+        {"info", level_enum::info}, {"warn", level_enum::warn},
+        {"error", level_enum::err},
+    };
+    if (const auto it = levels.find(level); it != levels.end()) {
+        tools3000::core::Logger::setLevel(it->second);
+        tools3000::core::WindowKitController::instance().notifyHostEnvironmentChanged();
+    }
+}
+
+std::string canonicalHotkeyName(std::string name) {
+    static const std::unordered_map<std::string, std::string> aliases = {
+        {"Recording", "Record"}, {"capture", "Screenshot"},
+        {"recording", "Record"}, {"ocr", "OCR"},
+        {"gesturePause", "Pause Gestures"},
+    };
+    if (const auto it = aliases.find(name); it != aliases.end()) return it->second;
+    return name;
+}
+
+}  // namespace
+
+void syncRuntimeSettingsFromConfig(const char* source) {
+    auto& config = tools3000::core::ConfigManager::instance();
+    const bool desiredAutoStart = config.get<bool>("/general/autoStart", false);
+    setAutoStart(desiredAutoStart);
+
+    const std::string language = config.get<std::string>("/general/language", "auto");
+    tools3000::core::UiI18n::setConfiguredLanguage(language);
+    tools3000::core::UiI18n::reloadCustomPacks();
+    tools3000::core::Logger::setLanguage(language);
+    applyLogLevel(config.get<std::string>("/general/logLevel", tools3000::core::Logger::kDefaultLogLevel));
+    tools3000::core::Logger::setRetentionDays(config.get<uint32_t>("/general/logRetentionDays", 7));
+
+    tools3000::core::WinUtils::setFullscreenPolicyMode(
+        tools3000::core::WinUtils::parseFullscreenPolicyMode(
+            config.get<std::string>("/general/fullscreenMode", "smart")));
+
+    tools3000::core::KeyboardHook::instance().syncConfigCache();
+
+    auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
+    for (const auto& entry : hotkeyMgr.getAllHotkeys()) {
+        const std::string cfgKey = "/hotkeys/" + entry.name;
+        if (!config.has(cfgKey)) {
+            continue;
+        }
+        const std::string text = config.get<std::string>(cfgKey, "");
+        if (text.empty()) {
+            hotkeyMgr.clearHotkey(entry.name);
+        } else if (const auto parsed = tools3000::core::HotkeyDef::fromString(text)) {
+            hotkeyMgr.rebindHotkey(entry.name, *parsed);
+        }
+    }
+
+    const std::string theme = config.get<std::string>("/general/theme", "system");
+    const std::string accentColor = config.get<std::string>("/general/accentColor", "blue");
+    const std::string surfaceMaterial = config.get<std::string>("/general/surfaceMaterial", "mica");
+    const std::string trayIconTheme = config.get<std::string>("/general/trayIconTheme", "system");
+    const std::string fontFamily = config.get<std::string>("/general/fontFamily", "auto");
+
+    tools3000::core::WinUtils::applyNativeMenuTheme(theme);
+    tools3000::core::WindowKitController::instance().notifyHostEnvironmentChanged();
+    tools3000::core::EventBus::instance().publish(tools3000::core::ThemeChangedEvent{
+        theme,
+        accentColor,
+        trayIconTheme
+    });
+    tools3000::core::EventBus::instance().publish(tools3000::core::ConfigChangedEvent{
+        "/general/language", "", language
+    });
+    tools3000::core::MessageBridge::instance().pushEvent("appearance:changed", {
+        {"theme", theme},
+        {"dark", tools3000::core::NativeThemePalette::isEffectiveDarkMode()},
+        {"accentColor", accentColor},
+        {"surfaceMaterial", surfaceMaterial},
+        {"trayIconTheme", trayIconTheme},
+        {"language", language},
+        {"systemLanguage", tools3000::core::UiI18n::getSystemLanguageTag()},
+        {"rawSystemLanguage", tools3000::core::UiI18n::getRawSystemLocaleTag()},
+        {"resolvedLanguage", tools3000::core::UiI18n::getEffectiveLanguageTag()},
+        {"activeCustomPackId", tools3000::core::UiI18n::getActiveCustomPackId()},
+        {"isRtl", tools3000::core::UiI18n::isEffectiveLanguageRtl()},
+        {"fontFamily", fontFamily}
+    });
+    tools3000::core::MessageBridge::instance().pushEvent("config:changed", {
+        {"source", source}
+    });
+    tools3000::core::UpdateChecker::instance().onSettingsChanged(
+        config.get<bool>("/general/checkUpdates", true),
+        config.get<bool>("/general/autoDownloadUpdates", true));
+    syncFullscreenRuntimeState();
+    // 通过依赖倒置 (DIP) 回调通知宿主热重载动作流热键、超级面板热键与文本扩展器短语库
+    tools3000::core::backup::ConfigBackupService::instance().notifyPostConfigSync(source);
+}
+
+void registerConfigHandlers(MessageBridge& bridge) {
+    bridge.registerHandler("config.get", [](const json& params) -> json {
+        std::string key = params.value("key", "");
+        if (key.empty() || key.front() != '/') {
+            throw std::invalid_argument("key must be a JSON pointer beginning with '/'");
+        }
+        auto& config = ConfigManager::instance();
+        if (config.has(key)) return config.get<json>(key);
+        return nullptr;
+    });
+    bridge.registerHandler("config.set", [](const json& params) -> json {
+        std::string key = params.value("key", "");
+        if (key.empty() || key.front() != '/') {
+            throw std::invalid_argument("key must be a JSON pointer beginning with '/'");
+        }
+        json value = params.value("value", json{});
+        const bool saved = ConfigManager::instance().set(key, value);
+        return {{"success", saved}, {"error", saved ? "" : "failed to persist config"}};
+    });
+
+    bridge.registerHandler("stats.getToday", [](const json&) -> json {
+        return StatsManager::instance().getTodayStats().toJson();
+    });
+    bridge.registerHandler("stats.getHistory", [](const json& params) -> json {
+        int days = std::clamp(params.value("days", 7), 1, 366);
+        return StatsManager::instance().getHistory(days);
+    });
+    bridge.registerHandler("stats.getTotal", [](const json&) -> json {
+        return StatsManager::instance().getTotalStats();
+    });
+    bridge.registerHandler("stats.clearToday", [](const json&) -> json {
+        StatsManager::instance().clearToday();
+        return {{"success", true}};
+    });
+    bridge.registerHandler("stats.getKeyboardLockStates", [](const json&) -> json {
+#if defined(_WIN32)
+        const bool numLock = (::GetKeyState(VK_NUMLOCK) & 0x0001) != 0;
+        const bool capsLock = (::GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+        const bool scrollLock = (::GetKeyState(VK_SCROLL) & 0x0001) != 0;
+        return {
+            {"numLock", numLock},
+            {"capsLock", capsLock},
+            {"scrollLock", scrollLock}
+        };
+#else
+        return {
+            {"numLock", false},
+            {"capsLock", false},
+            {"scrollLock", false}
+        };
+#endif
+    });
+
+    // ── 性能监控与跨硬件资源治理画像（只读 SSOT）─────────────────────────
+    bridge.registerHandler("perf.getResourceProfile", [](const json&) -> json {
+        const auto& hw = currentFullHostHardwareSnapshot();
+        bool appDataOnHdd = hw.systemDriveRotational;
+        try {
+            appDataOnHdd = WinUtils::isPathOnRotationalDisk(WinUtils::getAppDataDirectory());
+        } catch (...) {
+        }
+        const auto snap = buildResourceProfileSnapshot(hw, appDataOnHdd);
+        const auto& b = snap.budgets;
+        using C = ResourceGovernanceConstants;
+        constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+        const double maxMp = static_cast<double>(b.pinAutoWarmupMaxPixels / 100'000ULL) / 10.0;
+        const bool isWin11 = hw.osBuildNumber >= resource_profile_detail::kWin11FirstBuild;
+        const std::string activeGpuiPolicy = ConfigManager::instance().get<std::string>(
+            "/general/gpuiMemoryPolicy", defaultGpuiMemoryPolicyId(snap.budgets.memoryTier));
+        const int effectiveOcrIdleExitSec =
+            resolvePolicyAdjustedOcrWorkerIdleSeconds(b.ocrWorkerIdleSeconds, activeGpuiPolicy);
+
+        return {
+            {"hardware", {
+                {"memoryTier", memoryTierToString(b.memoryTier)},
+                {"totalMemoryGB", snap.totalMemoryGB},
+                {"storageType", hw.systemDriveRotational ? "hdd" : "ssd"},
+                {"appDataOnHdd", snap.appDataOnHdd},
+                {"osGeneration", isWin11 ? "win11" : "win10"},
+                {"osBuildNumber", hw.osBuildNumber},
+                {"isRemoteSession", hw.isRemoteSession},
+                {"gpuClass", gpuAdapterClassToString(hw.gpuClass)},
+                {"dedicatedVramMB", snap.dedicatedVramMB},
+                {"reducedGpuEffects", b.reducedGpuEffects}
+            }},
+            {"budgets", {
+                {"pinHotPixelBudgetMB", b.pinHotPixelBudgetBytes / kMiB},
+                {"pinWarmCompressIdleSec", b.pinWarmCompressIdleMs / 1000ULL},
+                {"pinAutoWarmupMaxMP", maxMp},
+                {"pinAutoWarmupMaxActivePins", b.pinAutoWarmupMaxActivePins},
+                {"captureHistoryMaxMemoryMB", b.captureHistoryMaxMemoryBytes / kMiB},
+                {"inpaintCacheMaxMB", b.inpaintCacheMaxBytes / kMiB},
+                {"inpaintUseDirectMlGpu", b.inpaintPlan.useDirectMlGpu},
+                {"inpaintMaxInferSide", b.inpaintPlan.maxInferSide},
+                {"inpaintIdleUnloadSec", b.inpaintPlan.idleUnloadTimeoutMs / 1000ULL},
+                {"ocrWorkerSoftTrimSec", C::kOcrWorkerSoftTrimSec},
+                {"ocrWorkerIdleExitSec", effectiveOcrIdleExitSec},
+                {"deepOcrIdleUnloadSec", C::kDeepOcrIdleUnloadSec},
+                {"settingsIdleDestroyMin", snap.settingsIdleDestroyMin},
+                {"settingsIdleDestroySsdMin", C::kSettingsIdleDestroySsdMin},
+                {"settingsIdleDestroyHddMin", C::kSettingsIdleDestroyHddMin},
+                {"clipboardSuspendSec", C::kClipboardSuspendSec},
+                {"clipboardIdleDestroyMin", b.clipboardIdleDestroyMs / 60'000u},
+                {"clipboardThumbMaxEdgePx", C::kClipboardThumbMaxEdgePx},
+                {"quickLookSuspendSec", C::kQuickLookSuspendSec},
+                {"quickLookIdleDestroySec", C::kQuickLookIdleDestroySec},
+                {"searchSuspendSec", C::kSearchSuspendSec},
+                {"searchIdleDestroyMin", b.searchIdleDestroyMs / 60'000u},
+                {"searchHistoryMaxRecords", C::kSearchHistoryMaxRecords},
+                {"traySuspendSec", C::kTraySuspendSec},
+                {"trayIdleDestroyMin", b.trayIdleDestroyMs / 60'000u},
+                {"overlayCompositorIdleReleaseSec", b.overlayCompositorIdleReleaseMs / 1000u},
+                {"idleTrimCooldownSec", b.idleTrimCooldownMs / 1000ULL},
+                {"idlePrivateWsWatermarkMB", b.idlePrivateWsWatermarkBytes / kMiB},
+                {"idleTotalWsWatermarkMB", b.idleTotalWsWatermarkBytes / kMiB},
+                {"statsSaveIntervalSec", b.statsSaveIntervalMs / 1000u},
+                {"hddPagefileGuardActive", snap.hddPagefileGuardActive},
+                {"gpuiMemoryPolicy", activeGpuiPolicy},
+                {"gpuiIdleExitSsdSec", snap.gpuiIdleExitSsdSec},
+                {"gpuiIdleExitHddSec", C::kGpuiIdleExitHddSec},
+                {"gpuiPopupIdleDestroySsdSec", C::kGpuiPopupIdleDestroySsdSec},
+                {"gpuiPopupIdleDestroyHddSec", C::kGpuiPopupIdleDestroyHddSec},
+                {"gpuiSearchIdleDestroySsdSec", C::kGpuiSearchIdleDestroySsdSec},
+                {"gpuiSearchIdleDestroyHddSec", C::kGpuiSearchIdleDestroyHddSec},
+                {"gpuiQuickLookIdleDestroySsdSec", C::kGpuiQuickLookIdleDestroySsdSec},
+                {"gpuiQuickLookIdleDestroyHddSec", C::kGpuiQuickLookIdleDestroyHddSec}
+            }}
+        };
+    });
+
+    bridge.registerHandler("perf.getMetrics", [](const json&) -> json {
+        return PerformanceMonitor::instance().getMetrics().toJson();
+    });
+    bridge.registerHandler("perf.trimMemory", [](const json&) -> json {
+        const auto before = PerformanceMonitor::instance().sampleNow();
+        // 用户在设置页显式点击「立即清理内存」：绕过节流且允许在 HDD 上执行完整工作集收缩，
+        // 同时通过 EventBus 零耦合通知 GPUI 宿主执行隐藏窗销毁与物理工作集修剪
+        WinUtils::trimWorkingSet(true, true);
+        EventBus::instance().publish(ConfigChangedEvent{"/perf/trimMemoryRequested", "1"});
+        const auto after = PerformanceMonitor::instance().sampleNow();
+        WinUtils::scheduleQuietIdleTrim(1500);
+        return {
+            {"success", true},
+            {"beforePrivateMemoryMB", before.privateMemoryMB},
+            {"afterPrivateMemoryMB", after.privateMemoryMB},
+            {"beforeMemoryMB", before.memoryMB},
+            {"afterMemoryMB", after.memoryMB},
+            {"metrics", after.toJson()}
+        };
+    });
+
+    // ── 配置管理（导入/导出/重置）────────────────────────────────────────
+    bridge.registerHandler("config.export", [](const json& params) -> json {
+        std::optional<std::filesystem::path> selected;
+        const auto supplied = params.value("path", "");
+        if (!supplied.empty()) {
+            const std::filesystem::path candidate = WinUtils::utf8ToWstring(supplied);
+            if (!isApprovedDirectConfigPath(candidate, false)) {
+                LOG_WARN("拒绝 WebView IPC 提供的未授权配置导出路径");
+                return {{"success", false}, {"error", "path is outside the approved config directory"}};
+            }
+            selected = candidate;
+        } else {
+            selected = choosePath(true);
+        }
+        if (!selected) return {{"success", false}, {"cancelled", true}};
+        auto path = *selected;
+        bool ok = ConfigManager::instance().exportTo(path);
+        return {{"success", ok}, {"path", WinUtils::wstringToUtf8(path.wstring())}};
+    });
+    bridge.registerHandler("config.import", [](const json& params) -> json {
+        std::string path = params.is_object() ? params.value("path", "") : "";
+        const std::string passphrase = params.is_object() ? params.value("passphrase", "") : "";
+        if (path.empty()) {
+            const auto selected = choosePath(false);
+            if (!selected) return {{"success", false}, {"cancelled", true}};
+            path = WinUtils::wstringToUtf8(selected->wstring());
+        } else {
+            const std::filesystem::path candidate = WinUtils::utf8ToWstring(path);
+            if (!isApprovedDirectConfigPath(candidate, true)) {
+                LOG_WARN("拒绝 WebView IPC 提供的未授权配置导入路径");
+                return {{"success", false}, {"error", "path is outside the approved config directory"}};
+            }
+        }
+        const std::filesystem::path importPath = WinUtils::utf8ToWstring(path);
+        const std::wstring extLower = WinUtils::toLower(importPath.extension().wstring());
+        const bool isPackExt = (extLower == L".t3kpack" || extLower == L".t3kbak");
+
+        bool delegateToBackupService = isPackExt;
+        tools3000::core::backup::BackupPackageSummary inspectedSummary{};
+        bool inspectedOk = false;
+        if (!delegateToBackupService && extLower == L".json") {
+            std::string inspectErr;
+            inspectedOk = tools3000::core::backup::ConfigBackupService::inspectLocalPackageFile(
+                importPath, passphrase, inspectedSummary, inspectErr);
+            if (inspectedOk &&
+                (inspectedSummary.encrypted ||
+                 inspectedSummary.format == tools3000::core::backup::kBackupFormatV2 ||
+                 inspectedSummary.format == tools3000::core::backup::kBackupFormatV1 ||
+                 inspectedSummary.format == tools3000::core::backup::kBackupEnvelopeFormat)) {
+                delegateToBackupService = true;
+            }
+        }
+
+        if (delegateToBackupService) {
+            using namespace tools3000::core::backup;
+            auto& svc = ConfigBackupService::instance();
+            std::string effectivePassphrase = passphrase;
+            if (!inspectedOk) {
+                std::string inspectErr;
+                inspectedOk = ConfigBackupService::inspectLocalPackageFile(
+                    importPath, effectivePassphrase, inspectedSummary, inspectErr);
+            }
+            if (inspectedOk && inspectedSummary.requiresPassphrase && effectivePassphrase.empty()) {
+                const std::string savedPass = svc.resolveRuntimeConfig(nullptr).encryptionPassphrase;
+                if (!savedPass.empty()) {
+                    BackupPackageSummary retrySummary{};
+                    std::string retryErr;
+                    if (ConfigBackupService::inspectLocalPackageFile(
+                            importPath, savedPass, retrySummary, retryErr) &&
+                        !retrySummary.requiresPassphrase) {
+                        effectivePassphrase = savedPass;
+                        inspectedSummary = std::move(retrySummary);
+                    }
+                }
+            }
+            if (inspectedOk && inspectedSummary.requiresPassphrase && effectivePassphrase.empty()) {
+                return {
+                    {"success", false},
+                    {"errorCode", "passphrase_required"},
+                    {"error", "passphrase_required"},
+                    {"requiresPassphrase", true},
+                    {"encrypted", true},
+                    {"filePath", path},
+                    {"summary", ConfigBackupService::summaryToJson(inspectedSummary)},
+                };
+            }
+
+            BackupScope restoreScope = inspectedOk ? inspectedSummary.scope : svc.getSettings().scope;
+            if (params.is_object() && params.contains("scope") && params["scope"].is_object()) {
+                restoreScope = ConfigBackupService::scopeFromJson(params["scope"], restoreScope);
+            } else if (restoreScope.includeClipboard && !svc.getClipboardBackupProvider().importSnapshot) {
+                restoreScope.includeClipboard = false;
+            }
+            const auto res = svc.importLocalPackageNow(importPath, restoreScope, effectivePassphrase);
+            const bool restoredSettings = res.success &&
+                restoreScope.includeSettings &&
+                ((res.hasSummary && res.summary.hasSettings) ||
+                 res.restoredTextExpanderRules > 0 ||
+                 res.restoredTranslateHistory > 0 ||
+                 res.restoredTranslateVocab > 0);
+            if (restoredSettings) {
+                syncRuntimeSettingsFromConfig("import");
+            } else if (res.success && res.restoredGestureScripts > 0) {
+                MessageBridge::instance().pushEvent("config:changed", {{"source", "import"}});
+            }
+            json out = ConfigBackupService::resultToJson(res);
+            out["filePath"] = path;
+            out["path"] = path;
+            return out;
+        }
+
+        bool ok = ConfigManager::instance().importFrom(importPath);
+        if (ok) {
+            syncRuntimeSettingsFromConfig("import");
+        }
+        return {{"success", ok}};
+    });
+    bridge.registerHandler("config.reset", [](const json&) -> json {
+        // 只有备份成功后才允许清空，避免磁盘异常时造成不可逆的数据丢失。
+        auto& cfg = ConfigManager::instance();
+        if (!cfg.exportTo(
+                WinUtils::getConfigDirectory() / "config_backup.json")) {
+            return {{"success", false}, {"error", "failed to back up config"}};
+        }
+        // 保留本机零隐私去重与 72h 首次安装时间戳，杜绝用户恢复默认设置造成同日/同月重复统计
+        const int64_t preservedFirstSeen = cfg.get<int64_t>("/app/firstSeenUnix", 0);
+        const std::string preservedPingDay = cfg.get<std::string>("/update/lastPingDay", "");
+        const std::string preservedPingWeek = cfg.get<std::string>("/update/lastPingWeek", "");
+        const std::string preservedPingMonth = cfg.get<std::string>("/update/lastPingMonth", "");
+        const std::string preservedEnvMonth = cfg.get<std::string>("/update/lastEnvPingMonth", "");
+        const std::string preservedModMonth = cfg.get<std::string>("/update/lastModPingMonth", "");
+
+        const bool reset = cfg.reset();
+        if (reset) {
+            if (preservedFirstSeen > 0) cfg.set<int64_t>("/app/firstSeenUnix", preservedFirstSeen);
+            if (!preservedPingDay.empty()) cfg.set<std::string>("/update/lastPingDay", preservedPingDay);
+            if (!preservedPingWeek.empty()) cfg.set<std::string>("/update/lastPingWeek", preservedPingWeek);
+            if (!preservedPingMonth.empty()) cfg.set<std::string>("/update/lastPingMonth", preservedPingMonth);
+            if (!preservedEnvMonth.empty()) cfg.set<std::string>("/update/lastEnvPingMonth", preservedEnvMonth);
+            if (!preservedModMonth.empty()) cfg.set<std::string>("/update/lastModPingMonth", preservedModMonth);
+            cfg.set("/general/autoStart", false);
+            (void)cfg.flush();
+            WinUtils::setFullscreenPolicyMode(FullscreenPolicyMode::Smart);
+            syncRuntimeSettingsFromConfig("reset");
+            syncFullscreenRuntimeState();
+            LOG_INFO("配置已重置为默认值");
+        }
+        return {{"success", reset}, {"error", reset ? "" : "failed to persist config"}};
+    });
+
+    // ── 快捷键管理 ───────────────────────────────────────────────────────
+    bridge.registerHandler("hotkey.getAll", [](const json&) -> json {
+        json hotkeys = json::array();
+        for (const auto& entry : HotkeyManager::instance().getAllHotkeys()) {
+            hotkeys.push_back({
+                {"name", entry.name},
+                {"shortcut", entry.def.toString()},
+                {"registered", entry.registered},
+                {"armed", entry.armed},
+                {"scope", entry.scope},
+                {"suspendedByApp", entry.suspendedByApp},
+                {"excludedApps", entry.excludedApps},
+                {"conflict", entry.conflict},
+                {"conflictType", entry.conflictType},
+                {"conflictWith", entry.conflictWith}
+            });
+        }
+        auto hotkeyPriorityRank = [](std::string_view name) noexcept -> int {
+            static constexpr std::array<std::string_view, 29> kPriorityOrder = {
+                "Screenshot",
+                "Repeat Last Capture",
+                "Quick Fullscreen Capture",
+                "Quick Window Capture",
+                "Toggle Clipboard",
+                "Toggle Search",
+                "Search In Current Folder",
+                "Paste Queue Next",
+                "Toggle Paste Queue Recording",
+                "Paste Queue Auto-Fill Tab",
+                "Pin Paste",
+                "Pin Toggle",
+                "Pin Hide All",
+                "Pin Arrange",
+                "OCR",
+                "Translate Selection",
+                "Record",
+                "Record Pause",
+                "Record Snapshot",
+                "Mute System Audio",
+                "Mute Microphone",
+                "Dialog Quick Jump",
+                "Dialog Inline Search",
+                "WindowKit: Open Workspace Hub",
+                "Toggle Spotlight",
+                "Toggle Screen Annotator",
+                "Toggle Keycast",
+                "Quick Add Todo",
+                "Pause Gestures",
+            };
+            for (size_t i = 0; i < kPriorityOrder.size(); ++i) {
+                if (kPriorityOrder[i] == name) {
+                    return static_cast<int>(i);
+                }
+            }
+            return 10000;
+        };
+        std::sort(hotkeys.begin(), hotkeys.end(), [&](const json& a, const json& b) {
+            const std::string na = a.value("name", "");
+            const std::string nb = b.value("name", "");
+            const int ra = hotkeyPriorityRank(na);
+            const int rb = hotkeyPriorityRank(nb);
+            if (ra != rb) return ra < rb;
+            return na < nb;
+        });
+        return hotkeys;
+    });
+    bridge.registerHandler("hotkey.rebind", [](const json& params) -> json {
+        const std::string name = canonicalHotkeyName(params.value("name", ""));
+        const std::string text = params.value("hotkey", "");
+        const bool allowDangerousCommon = params.value("allowDangerousCommon", false);
+        if (name.empty()) {
+            return {{"success", false}, {"error", "invalid hotkey"}};
+        }
+        auto& manager = HotkeyManager::instance();
+        const auto entries = manager.getAllHotkeys();
+        const auto previous = std::ranges::find_if(entries, [&name](const auto& entry) {
+            return entry.name == name;
+        });
+        if (previous == entries.end()) {
+            return {{"success", false}, {"error", "unknown hotkey"}};
+        }
+        auto syncDomainHotkeyMirror = [](const std::string& hotkeyName, const std::string& shortcutStr) {
+            if (hotkeyName == "Dialog Quick Jump") {
+                ConfigManager::instance().set("/dialog/quickJumpHotkey", shortcutStr);
+                DialogHotkeysChangedEvent ev{};
+                ev.quickJumpHotkey = shortcutStr;
+                ev.hasQuickJump = true;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("dialog:configChanged", {{"quickJumpHotkey", shortcutStr}});
+            } else if (hotkeyName == "Dialog Inline Search") {
+                ConfigManager::instance().set("/dialog/inlineSearchHotkey", shortcutStr);
+                DialogHotkeysChangedEvent ev{};
+                ev.inlineSearchHotkey = shortcutStr;
+                ev.hasInlineSearch = true;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("dialog:configChanged", {{"inlineSearchHotkey", shortcutStr}});
+            } else if (hotkeyName == "Toggle Spotlight") {
+                ConfigManager::instance().set("/spotlight/triggerHotkey", shortcutStr);
+                ConfigManager::instance().set("/spotlight/triggerDoubleCtrl", !shortcutStr.empty());
+                SpotlightHotkeyChangedEvent ev{};
+                ev.triggerHotkey = shortcutStr;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("spotlight:stateChanged", {
+                    {"triggerHotkey", shortcutStr},
+                    {"triggerDoubleCtrl", !shortcutStr.empty()},
+                });
+            } else if (hotkeyName == "Toggle Screen Annotator") {
+                MessageBridge::instance().pushEvent("screenAnnotator:stateChanged", {
+                    {"triggerHotkey", shortcutStr},
+                });
+            } else if (hotkeyName == "Toggle Clipboard") {
+                ClipboardHotkeysChangedEvent ev{};
+                ev.hotkey = shortcutStr;
+                ev.hasHotkey = true;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("clipboard:settingsChanged", {{"hotkey", shortcutStr}});
+            } else if (hotkeyName == "Paste Queue Next") {
+                ClipboardHotkeysChangedEvent ev{};
+                ev.pasteQueuePasteHotkey = shortcutStr;
+                ev.hasPasteQueuePasteHotkey = true;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("clipboard:settingsChanged", {{"pasteQueuePasteHotkey", shortcutStr}});
+            } else if (hotkeyName == "Toggle Paste Queue Recording") {
+                ClipboardHotkeysChangedEvent ev{};
+                ev.pasteQueueRecordHotkey = shortcutStr;
+                ev.hasPasteQueueRecordHotkey = true;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("clipboard:settingsChanged", {{"pasteQueueRecordHotkey", shortcutStr}});
+            } else if (hotkeyName == "Paste Queue Auto-Fill Tab") {
+                ClipboardHotkeysChangedEvent ev{};
+                ev.pasteQueueAutoFillHotkey = shortcutStr;
+                ev.hasPasteQueueAutoFillHotkey = true;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("clipboard:settingsChanged", {{"pasteQueueAutoFillHotkey", shortcutStr}});
+            } else if (hotkeyName.rfind("WindowKit: ", 0) == 0) {
+                WindowKitController::instance().syncHotkeyFromOverview(hotkeyName, shortcutStr);
+            }
+            MessageBridge::instance().pushEvent("hotkeys:changed", {{"name", hotkeyName}, {"shortcut", shortcutStr}});
+        };
+        if (text.empty()) {
+            if (!manager.clearHotkey(name)) {
+                return {{"success", false}, {"error", "could not disable hotkey"}};
+            }
+            if (!ConfigManager::instance().set("/hotkeys/" + name, "")) {
+                if (!previous->def.isEmpty()) manager.rebindHotkey(name, previous->def);
+                return {{"success", false}, {"error", "failed to persist hotkey"},
+                        {"name", name}, {"shortcut", previous->def.toString()}};
+            }
+            syncDomainHotkeyMirror(name, "");
+            return {{"success", true}, {"name", name}, {"shortcut", ""}};
+        }
+        const auto parsed = HotkeyDef::fromString(text);
+        if (!parsed) return {{"success", false}, {"error", "invalid hotkey"}};
+
+        const HotkeySafetyLevel safety = HotkeyManager::classifySafety(*parsed);
+        if (safety == HotkeySafetyLevel::HardBlocked) {
+            return {
+                {"success", false},
+                {"error", "system_reserved_hotkey"},
+                {"safetyLevel", "hard_blocked"},
+                {"hotkey", text},
+                {"name", name},
+                {"shortcut", previous->def.toString()}
+            };
+        }
+        if (safety == HotkeySafetyLevel::DangerousCommon && !allowDangerousCommon) {
+            return {
+                {"success", false},
+                {"error", "dangerous_common_hotkey"},
+                {"safetyLevel", "dangerous_common"},
+                {"hotkey", text},
+                {"name", name},
+                {"shortcut", previous->def.toString()}
+            };
+        }
+
+        // 所有热键统一前置执行内部与外部冲突校验并返回结构化 conflictType / conflictWith
+        const auto preConflict = manager.checkConflict(*parsed, name);
+        if (preConflict.hasConflict) {
+            return {
+                {"success", false},
+                {"error", preConflict.conflictWith},
+                {"conflictType", preConflict.conflictType},
+                {"conflictWith", preConflict.conflictWith},
+                {"safetyLevel", hotkeySafetyLevelToString(safety)},
+                {"name", name},
+                {"shortcut", previous->def.toString()}
+            };
+        }
+        if (!manager.rebindHotkey(name, *parsed)) {
+            auto conflictInfo = manager.checkConflict(*parsed, name);
+            std::string errMsg = conflictInfo.hasConflict && !conflictInfo.conflictWith.empty()
+                ? conflictInfo.conflictWith
+                : UiI18n::trUtf8("快捷键已被其他程序或系统占用", "Shortcut is occupied by another app or the system");
+            return {{"success", false}, {"error", errMsg},
+                    {"conflictType", conflictInfo.conflictType},
+                    {"conflictWith", conflictInfo.conflictWith},
+                    {"safetyLevel", hotkeySafetyLevelToString(safety)},
+                    {"name", name}, {"shortcut", previous->def.toString()}};
+        }
+        if (!ConfigManager::instance().set("/hotkeys/" + name, parsed->toString())) {
+            const bool rolledBack = previous->def.isEmpty()
+                ? manager.clearHotkey(name)
+                : manager.rebindHotkey(name, previous->def);
+            if (!rolledBack) {
+                LOG_ERROR("快捷键持久化失败且运行时回滚失败: name={}", name);
+            }
+            return {{"success", false}, {"error", "failed to persist hotkey"},
+                    {"name", name}, {"shortcut", previous->def.toString()}};
+        }
+        bool autoDisabledSpotlightDoubleCtrl = false;
+        if (parsed->isDoubleTap() && parsed->modifiers == ModKey::Ctrl) {
+            autoDisabledSpotlightDoubleCtrl = manager.yieldExternalDoubleTapIfNeeded(ModKey::Ctrl);
+            if (autoDisabledSpotlightDoubleCtrl) {
+                MessageBridge::instance().pushEvent(
+                    "hotkey:spotlightDoubleCtrlYielded",
+                    {{"hotkeyName", name}, {"shortcut", parsed->toString()}});
+            }
+        }
+        syncDomainHotkeyMirror(name, parsed->toString());
+        const bool overrideSystemHotkey =
+            !parsed->isDoubleTap() &&
+            ((static_cast<UINT>(parsed->modifiers) & static_cast<UINT>(ModKey::Win)) != 0);
+        return {
+            {"success", true},
+            {"name", name},
+            {"shortcut", parsed->toString()},
+            {"autoDisabledSpotlightDoubleCtrl", autoDisabledSpotlightDoubleCtrl},
+            {"overrideSystemHotkey", overrideSystemHotkey}
+        };
+    });
+    // 注册原生钩子辅助录键推送通道（捕获 Win+V / Win+E / Win+Shift+S 等系统保留键并零弹窗直推前端）
+    KeyboardHook::instance().setNativeCaptureCallback([](const std::string& hotkeyStr) {
+        if (!hotkeyStr.empty()) {
+            MessageBridge::instance().pushEvent("hotkey:nativeKeyCaptured", {{"hotkey", hotkeyStr}});
+        }
+    });
+    bridge.registerHandler("hotkey.setPaused", [](const json& params) -> json {
+        const bool paused = params.value("paused", false);
+        const bool nativeCapture = paused && params.value("nativeCapture", false);
+        const bool allowSystemCombos = nativeCapture && params.value("allowSystemCombos", false);
+        HotkeyManager::instance().setPaused(paused);
+        KeyboardHook::instance().setNativeCaptureActive(nativeCapture, allowSystemCombos);
+        return {
+            {"success", true},
+            {"paused", paused},
+            {"nativeCapture", nativeCapture},
+            {"allowSystemCombos", allowSystemCombos}
+        };
+    });
+    bridge.registerHandler("hotkey.getExclusions", [](const json&) -> json {
+        auto& manager = HotkeyManager::instance();
+        json perHotkey = json::object();
+        for (const auto& [name, apps] : manager.getAllPerHotkeyExcludedApps()) {
+            perHotkey[name] = apps;
+        }
+        return {
+            {"global", manager.getGlobalExcludedApps()},
+            {"perHotkey", perHotkey}
+        };
+    });
+    bridge.registerHandler("hotkey.setGlobalExclusions", [](const json& params) -> json {
+        std::vector<std::string> apps;
+        if (params.contains("apps") && params["apps"].is_array()) {
+            for (const auto& item : params["apps"]) {
+                if (item.is_string()) {
+                    apps.push_back(item.get<std::string>());
+                }
+            }
+        }
+        auto& manager = HotkeyManager::instance();
+        manager.setGlobalExcludedApps(apps);
+        const auto saved = manager.getGlobalExcludedApps();
+        ConfigManager::instance().mergePatch({
+            {"hotkeys", {
+                {"appExclusionInitialized", true},
+                {"globalExcludedApps", saved}
+            }}
+        }, "/hotkeys/globalExcludedApps");
+        return {{"success", true}, {"apps", saved}};
+    });
+    bridge.registerHandler("hotkey.setHotkeyExclusions", [](const json& params) -> json {
+        const std::string name = canonicalHotkeyName(params.value("name", ""));
+        if (name.empty()) {
+            return {{"success", false}, {"error", "invalid hotkey"}};
+        }
+        std::vector<std::string> apps;
+        if (params.contains("apps") && params["apps"].is_array()) {
+            for (const auto& item : params["apps"]) {
+                if (item.is_string()) {
+                    apps.push_back(item.get<std::string>());
+                }
+            }
+        }
+        auto& manager = HotkeyManager::instance();
+        manager.setHotkeyExcludedApps(name, apps);
+        json perHotkeyJson = json::object();
+        for (const auto& [k, v] : manager.getAllPerHotkeyExcludedApps()) {
+            perHotkeyJson[k] = v;
+        }
+        ConfigManager::instance().set("/hotkeys/appExclusionInitialized", true);
+        ConfigManager::instance().set("/hotkeys/perHotkeyExcludedApps", perHotkeyJson);
+        return {{"success", true}, {"name", name}, {"apps", manager.getHotkeyExcludedApps(name)}};
+    });
+
+    // ── 通用设置与系统交互 ───────────────────────────────────────────────
+    bridge.registerHandler("general.getSettings", [](const json&) -> json {
+        auto& config = ConfigManager::instance();
+        bool autoStart = false;
+        if (config.has("/general/autoStart")) {
+            const bool desiredAutoStart = config.get<bool>("/general/autoStart", false);
+            if (desiredAutoStart) {
+                autoStart = getCachedAutoStart();
+                if (!autoStart) {
+                    LOG_WARN("AutoStart is enabled in settings but its OS registration is missing; recreating it.");
+                    autoStart = setAutoStart(true);
+                    if (autoStart) LOG_INFO("Missing AutoStart registration recreated successfully.");
+                    else LOG_ERROR("Failed to recreate missing AutoStart registration.");
+                }
+            }
+        } else {
+            // Migrate installations that predate the persisted /general/autoStart key.
+            autoStart = getCachedAutoStart();
+        }
+        const auto parsedFullscreenMode = WinUtils::parseFullscreenPolicyMode(
+            config.get<std::string>("/general/fullscreenMode", "smart"));
+        WinUtils::setFullscreenPolicyMode(parsedFullscreenMode);
+        return {
+            {"autoStart", autoStart},
+            {"runAsAdmin", config.get<bool>("/general/runAsAdmin", true)},
+            {"elevated", WinUtils::isCurrentProcessElevated()},
+            {"minimizeToTray", config.get<bool>("/general/minimizeToTray", true)},
+            {"checkUpdates", config.get<bool>("/general/checkUpdates", true)},
+            {"autoDownloadUpdates", config.get<bool>("/general/autoDownloadUpdates", true)},
+            {"updateMirrorEnabled", config.get<bool>("/general/updateMirrorEnabled", true)},
+            {"anonymousUpdatePing", config.get<bool>("/general/anonymousUpdatePing", true)},
+            {"showChangelogOnUpdate", config.get<bool>("/general/showChangelogOnUpdate", true)},
+            {"autoReleaseSettingsMemory", config.get<bool>("/general/autoReleaseSettingsMemory", true)},
+            {"gpuiMemoryPolicy", config.get<std::string>("/general/gpuiMemoryPolicy", currentDefaultGpuiMemoryPolicyId())},
+            {"fullscreenMode", WinUtils::fullscreenPolicyModeToString(parsedFullscreenMode)},
+            {"keycastEnabled", config.get<bool>("/general/keycastEnabled", true)},
+            {"showOnboarding", config.get<bool>("/general/showOnboarding", false)},
+            {"isPortableMode", WinUtils::isPortableMode()},
+            {"dataDirectory", WinUtils::wstringToUtf8(WinUtils::getAppDataDirectory().wstring())},
+            {"language", config.get<std::string>("/general/language", "auto")},
+            {"systemLanguage", UiI18n::getSystemLanguageTag()},
+            {"rawSystemLanguage", UiI18n::getRawSystemLocaleTag()},
+            {"resolvedLanguage", UiI18n::getEffectiveLanguageTag()},
+            {"activeCustomPackId", UiI18n::getActiveCustomPackId()},
+            {"isRtl", UiI18n::isEffectiveLanguageRtl()},
+            {"fontFamily", config.get<std::string>("/general/fontFamily", "auto")},
+            {"logLevel", config.get<std::string>("/general/logLevel", tools3000::core::Logger::kDefaultLogLevel)},
+            {"logRetentionDays", config.get<uint32_t>("/general/logRetentionDays", 7)},
+            {"theme", config.get<std::string>("/general/theme", "system")},
+            {"dark", NativeThemePalette::isEffectiveDarkMode()},
+            {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
+            {"surfaceMaterial", config.get<std::string>("/general/surfaceMaterial", "mica")},
+            {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
+            {"trayLeftClickAction", normalizeTrayLeftClickAction(config.get<std::string>("/general/trayLeftClickAction", std::string(kDefaultTrayLeftClickAction)))},
+            {"trayLeftClickFeature", normalizeTrayLeftClickFeature(config.get<std::string>("/general/trayLeftClickFeature", std::string(kDefaultTrayLeftClickFeature)))},
+        };
+    });
+    bridge.registerHandler("general.getFileManagerConfig", [](const json& params) -> json {
+        const bool forceRefresh = params.is_object() && params.value("forceRefresh", false);
+        return FileManagerLauncher::getConfigAndDetectedJson(forceRefresh);
+    });
+    bridge.registerHandler("general.getPrivacyPingPreview", [](const json&) -> json {
+        const auto parsed = json::parse(
+            UpdateChecker::instance().getPrivacyPingPreviewJsonString(), nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object()) {
+            return {{"success", false}};
+        }
+        return parsed;
+    });
+    bridge.registerHandler("general.updateFileManagerConfig", [](const json& params) -> json {
+        return FileManagerLauncher::updateConfigFromJson(params);
+    });
+    bridge.registerHandler("general.browseFileManagerExe", [](const json&) -> json {
+        FileDialogRequest req;
+        req.mode = FileDialogMode::OpenFile;
+        req.title = trW(L"选择第三方文件管理器可执行程序", L"Select Third-Party File Manager Executable");
+        req.filters.push_back({trW(L"可执行程序 (*.exe)", L"Executables (*.exe)"), L"*.exe"});
+        req.defaultExtension = L"exe";
+        const auto res = OutOfProcessFileDialog::show(req);
+        if (!res.accepted || res.selectedPath.empty()) {
+            return {{"accepted", false}};
+        }
+        return {
+            {"accepted", true},
+            {"exePath", WinUtils::pathToUtf8(res.selectedPath.lexically_normal())}
+        };
+    });
+    bridge.registerHandler("general.testFileManager", [](const json&) -> json {
+        const auto testDir = WinUtils::getAppDataDirectory();
+        const auto res = FileManagerLauncher::testConfiguredManager(testDir.wstring());
+        return {
+            {"success", res.success},
+            {"path", res.path},
+            {"resolvedId", res.resolvedId},
+            {"displayName", res.displayName},
+            {"exePath", res.exePath},
+            {"args", res.args},
+            {"errorCode", res.errorCode},
+        };
+    });
+    bridge.registerHandler("autoStart.set", [](const json& params) -> json {
+        bool enabled = params.value("enabled", params.value("autoStart", false));
+        bool success = setAutoStart(enabled);
+        if (success) {
+            ConfigManager::instance().set("/general/autoStart", enabled);
+        }
+        return {{"success", success}, {"enabled", enabled}};
+    });
+    bridge.registerHandler("autoStart.get", [](const json&) -> json {
+        return {{"enabled", getCachedAutoStart()}};
+    });
+    bridge.registerHandler("general.updateSettings", [](const json& params) -> json {
+        static const std::unordered_set<std::string> boolKeys = {
+            "autoStart", "runAsAdmin", "minimizeToTray", "checkUpdates", "autoDownloadUpdates", "updateMirrorEnabled", "anonymousUpdatePing", "showChangelogOnUpdate", "autoReleaseSettingsMemory", "keycastEnabled", "showOnboarding"
+        };
+        static const std::unordered_set<std::string> themes = {"system", "light", "dark"};
+        static const std::unordered_set<std::string> trayIconThemes = {"system", "auto", "light", "dark", "color"};
+        static const std::unordered_set<std::string> logLevels = {"trace", "debug", "info", "warn", "error"};
+        static const std::unordered_set<std::string> fontFamilies = {
+            "auto", "noto-sans-sc", "harmony-sans", "yahei", "pingfang", "system"
+        };
+        static const std::unordered_set<std::string> fullscreenModes = {
+            "smart", "strict_all", "gesture_only", "off"
+        };
+        static const std::unordered_set<std::string> readOnlyKeys = {
+            "elevated", "isPortableMode", "dataDirectory", "activeCustomPackId", "isRtl",
+            "systemLanguage", "rawSystemLanguage", "resolvedLanguage"
+        };
+        static const std::unordered_set<std::string> accents = {
+            "violet", "cyan", "amber", "blue", "mint", "coral", "emerald", "rose"
+        };
+        static const std::unordered_set<std::string> surfaceMaterials = {
+            "mica", "mica_alt", "acrylic", "solid", "warm"
+        };
+        static const std::unordered_set<std::string> gpuiMemoryPolicies = {
+            "auto_exit", "warm_standby"
+        };
+        if (!params.is_object() || params.empty()) {
+            return {{"success", false}, {"error", "no settings supplied"}};
+        }
+        auto& config = ConfigManager::instance();
+        const bool previousAutoStart = config.get<bool>("/general/autoStart", false);
+        json sanitizedPatch = json::object();
+        for (const auto& [key, value] : params.items()) {
+            if (readOnlyKeys.contains(key)) {
+                continue;
+            }
+            if (boolKeys.contains(key) && !value.is_boolean()) {
+                return {{"success", false}, {"error", key + " must be boolean"}};
+            }
+            if (key == "theme" && (!value.is_string() || !themes.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid theme"}};
+            }
+            if (key == "trayIconTheme" && (!value.is_string() || !trayIconThemes.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid tray icon theme"}};
+            }
+            if (key == "trayLeftClickAction" && (!value.is_string() || !isValidTrayLeftClickAction(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid tray left click action"}};
+            }
+            if (key == "trayLeftClickFeature" && (!value.is_string() || !isValidTrayLeftClickFeature(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid tray left click feature"}};
+            }
+            if (key == "accentColor" &&
+                (!value.is_string() ||
+                 (!accents.contains(value.get<std::string>()) &&
+                  !isValidHexColor(value.get<std::string>())))) {
+                return {{"success", false}, {"error", "invalid accent color"}};
+            }
+            if (key == "surfaceMaterial" &&
+                (!value.is_string() || !surfaceMaterials.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid surface material"}};
+            }
+            if (key == "gpuiMemoryPolicy" &&
+                (!value.is_string() || !gpuiMemoryPolicies.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid gpui memory policy"}};
+            }
+            if (key == "logLevel" && (!value.is_string() || !logLevels.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid log level"}};
+            }
+            if (key == "language" && (!value.is_string() ||
+                value.get<std::string>().empty() ||
+                !UiI18n::isSupportedLanguageSetting(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid language"}};
+            }
+            if (key == "fontFamily" && (!value.is_string() ||
+                !fontFamilies.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid font family"}};
+            }
+            if (key == "fullscreenMode" && (!value.is_string() ||
+                !fullscreenModes.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid fullscreen mode"}};
+            }
+            if (key == "logRetentionDays") {
+                if (!value.is_number_integer() || value.get<int64_t>() < 0 || value.get<int64_t>() > 3650) {
+                    return {{"success", false}, {"error", "invalid log retention days"}};
+                }
+            }
+            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "surfaceMaterial" && key != "gpuiMemoryPolicy" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
+                return {{"success", false}, {"error", "unsupported setting: " + key}};
+            }
+            if (key == "accentColor" && value.is_string()) {
+                const std::string raw = value.get<std::string>();
+                if (raw == "emerald") {
+                    sanitizedPatch[key] = "mint";
+                } else if (raw == "rose") {
+                    sanitizedPatch[key] = "coral";
+                } else {
+                    sanitizedPatch[key] = value;
+                }
+            } else {
+                sanitizedPatch[key] = value;
+            }
+        }
+        if (sanitizedPatch.empty()) {
+            return {{"success", true}};
+        }
+        if (sanitizedPatch.contains("autoStart") && !setAutoStart(sanitizedPatch["autoStart"].get<bool>())) {
+            return {{"success", false}, {"error", "failed to update auto-start"}};
+        }
+        if (sanitizedPatch.contains("showOnboarding")) {
+            const bool showOb = sanitizedPatch["showOnboarding"].get<bool>();
+            config.set<bool>("/app/onboardingCompleted", !showOb);
+        }
+        if (sanitizedPatch.contains("language")) {
+            const std::string newLang = sanitizedPatch["language"].get<std::string>();
+            sanitizedPatch["languageExplicit"] = !UiI18n::isFollowSystemSetting(newLang);
+        }
+        const bool saved = config.mergePatch({{"general", sanitizedPatch}}, "/general");
+        if (!saved) {
+            if (sanitizedPatch.contains("autoStart")) setAutoStart(previousAutoStart);
+            return {{"success", false}, {"error", "failed to persist settings"}};
+        }
+        if (sanitizedPatch.contains("fullscreenMode")) {
+            WinUtils::setFullscreenPolicyMode(
+                WinUtils::parseFullscreenPolicyMode(sanitizedPatch["fullscreenMode"].get<std::string>()));
+            syncFullscreenRuntimeState();
+        }
+        if (sanitizedPatch.contains("gpuiMemoryPolicy")) {
+            EventBus::instance().publish(ConfigChangedEvent{
+                "/general/gpuiMemoryPolicy",
+                sanitizedPatch["gpuiMemoryPolicy"].get<std::string>()
+            });
+        }
+        if (sanitizedPatch.contains("language")) {
+            const std::string newLang = sanitizedPatch["language"].get<std::string>();
+            UiI18n::setConfiguredLanguage(newLang);
+            Logger::setLanguage(newLang);
+        }
+        if (sanitizedPatch.contains("logLevel")) applyLogLevel(sanitizedPatch["logLevel"].get<std::string>());
+        if (sanitizedPatch.contains("logRetentionDays")) {
+            Logger::setRetentionDays(sanitizedPatch["logRetentionDays"].get<uint32_t>());
+        }
+        if (sanitizedPatch.contains("theme") || sanitizedPatch.contains("accentColor") ||
+            sanitizedPatch.contains("surfaceMaterial") ||
+            sanitizedPatch.contains("trayIconTheme") || sanitizedPatch.contains("fontFamily")) {
+            const std::string effectiveTheme = config.get<std::string>("/general/theme", "system");
+            WinUtils::applyNativeMenuTheme(effectiveTheme);
+            EventBus::instance().publish(ThemeChangedEvent{
+                effectiveTheme,
+                config.get<std::string>("/general/accentColor", "blue"),
+                config.get<std::string>("/general/trayIconTheme", "system")
+            });
+        }
+        if (sanitizedPatch.contains("theme") || sanitizedPatch.contains("accentColor") ||
+            sanitizedPatch.contains("surfaceMaterial") ||
+            sanitizedPatch.contains("trayIconTheme") || sanitizedPatch.contains("language") ||
+            sanitizedPatch.contains("fontFamily")) {
+            // 实时同步主题、动态强调色、表面材质与界面语种至全部原生引擎，确保毫秒级联动
+            broadcastAppearanceChangedEvent(true);
+        }
+        if (sanitizedPatch.contains("checkUpdates") || sanitizedPatch.contains("autoDownloadUpdates")) {
+            UpdateChecker::instance().onSettingsChanged(
+                config.get<bool>("/general/checkUpdates", true),
+                config.get<bool>("/general/autoDownloadUpdates", true));
+        }
+        return {{"success", true}};
+    });
+
+    // ── 空格快速预览第三方文件管理器 / 桌面整理适配配置 (OCP 策略开关) ────
+    bridge.registerHandler("quicklook.getSettings", [](const json&) -> json {
+        auto& cfg = ConfigManager::instance();
+        const bool tc = cfg.get<bool>("/quickLook/adapters/totalCommander", true);
+        const bool coodesker = cfg.get<bool>("/quickLook/adapters/coodesker", true);
+        const bool oneCommander = cfg.get<bool>("/quickLook/adapters/oneCommander", true);
+        const bool arke = cfg.get<bool>("/quickLook/adapters/arke", true);
+        return {
+            {"success", true},
+            {"adapters", {
+                {"totalCommander", tc},
+                {"coodesker", coodesker},
+                {"oneCommander", oneCommander},
+                {"arke", arke},
+            }}
+        };
+    });
+    bridge.registerHandler("quicklook.updateSettings", [](const json& params) -> json {
+        if (!params.is_object()) {
+            return {{"success", false}, {"error", "invalid quicklook settings"}};
+        }
+        auto& cfg = ConfigManager::instance();
+        const json& src = (params.contains("adapters") && params["adapters"].is_object())
+            ? params["adapters"]
+            : params;
+        QuickLookAdapterSettings next = QuickLookSelectionRegistry::instance().getAdapterSettings();
+        if (src.contains("totalCommander")) {
+            if (!src["totalCommander"].is_boolean()) {
+                return {{"success", false}, {"error", "totalCommander must be boolean"}};
+            }
+            next.totalCommander = src["totalCommander"].get<bool>();
+            cfg.set<bool>("/quickLook/adapters/totalCommander", next.totalCommander);
+        }
+        if (src.contains("coodesker")) {
+            if (!src["coodesker"].is_boolean()) {
+                return {{"success", false}, {"error", "coodesker must be boolean"}};
+            }
+            next.coodesker = src["coodesker"].get<bool>();
+            cfg.set<bool>("/quickLook/adapters/coodesker", next.coodesker);
+        }
+        if (src.contains("oneCommander")) {
+            if (!src["oneCommander"].is_boolean()) {
+                return {{"success", false}, {"error", "oneCommander must be boolean"}};
+            }
+            next.oneCommander = src["oneCommander"].get<bool>();
+            cfg.set<bool>("/quickLook/adapters/oneCommander", next.oneCommander);
+        }
+        if (src.contains("arke")) {
+            if (!src["arke"].is_boolean()) {
+                return {{"success", false}, {"error", "arke must be boolean"}};
+            }
+            next.arke = src["arke"].get<bool>();
+            cfg.set<bool>("/quickLook/adapters/arke", next.arke);
+        }
+        QuickLookSelectionRegistry::instance().setAdapterSettings(next);
+        return {
+            {"success", true},
+            {"adapters", {
+                {"totalCommander", next.totalCommander},
+                {"coodesker", next.coodesker},
+                {"oneCommander", next.oneCommander},
+                {"arke", next.arke},
+            }}
+        };
+    });
+
+    // ── 自定义单文件语言包 (*.t3klang.json) 导出 / 校验 / 导入 / 热覆盖 ────
+
+    bridge.registerAsyncHostHandler("capture.browseDirectory", [](const json&) -> json {
+        const auto selected = choosePath(false, true);
+        return selected ? json(WinUtils::wstringToUtf8(selected->wstring())) : json(nullptr);
+    });
+    bridge.registerAsyncHostHandler("search.browseExcludeDirectory", [](const json&) -> json {
+        const auto selected = choosePath(false, true);
+        return selected ? json(WinUtils::wstringToUtf8(selected->wstring())) : json(nullptr);
+    });
+    bridge.registerAsyncHostHandler("capture.openSaveDirectory", [](const json& params) -> json {
+        auto trimWs = [](std::string s) {
+            while (!s.empty() && static_cast<unsigned char>(s.front()) <= 0x20) {
+                s.erase(s.begin());
+            }
+            while (!s.empty() && static_cast<unsigned char>(s.back()) <= 0x20) {
+                s.pop_back();
+            }
+            return s;
+        };
+
+        const std::string kind = params.value("kind", "capture");
+        std::string dirUtf8 = trimWs(params.value("path", ""));
+        auto& cfg = ConfigManager::instance();
+        if (dirUtf8.empty()) {
+            if (kind == "recording") {
+                dirUtf8 = trimWs(cfg.get<std::string>("/recording/saveDirectory", ""));
+                if (dirUtf8.empty()) {
+                    dirUtf8 = trimWs(cfg.get<std::string>("/recording/savePath", ""));
+                }
+            } else {
+                dirUtf8 = trimWs(cfg.get<std::string>("/capture/saveDirectory", ""));
+                if (dirUtf8.empty()) {
+                    dirUtf8 = trimWs(cfg.get<std::string>("/capture/savePath", ""));
+                }
+            }
+        }
+
+        std::filesystem::path targetDir;
+        if (!dirUtf8.empty()) {
+            targetDir = std::filesystem::path(WinUtils::utf8ToWstring(dirUtf8));
+        } else if (kind == "recording") {
+            targetDir = WinUtils::getAppDataDirectory() / L"Recordings";
+        } else {
+            targetDir = WinUtils::getAppDataDirectory() / L"Screenshots";
+        }
+
+        std::error_code ec;
+        std::filesystem::create_directories(targetDir, ec);
+        const std::string resolvedUtf8 = WinUtils::wstringToUtf8(targetDir.wstring());
+        if (ec && !std::filesystem::exists(targetDir, ec)) {
+            return {
+                {"success", false},
+                {"path", resolvedUtf8},
+                {"error", tools3000::core::trUtf8Cstr("无法创建保存目录", "Failed to create save directory")}
+            };
+        }
+
+        if (params.value("dryRun", false)) {
+            return {{"success", true}, {"path", resolvedUtf8}};
+        }
+
+        const HINSTANCE hInst = ShellExecuteW(
+            nullptr, L"open", targetDir.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        const bool ok = reinterpret_cast<INT_PTR>(hInst) > 32;
+        if (!ok) {
+            return {
+                {"success", false},
+                {"path", resolvedUtf8},
+                {"error", tools3000::core::trUtf8Cstr("无法打开保存目录", "Failed to open save directory")}
+            };
+        }
+        return {{"success", true}, {"path", resolvedUtf8}};
+    });
+
+    bridge.registerHostHandler("app.checkForUpdates", [](const json&) -> json {
+        const bool started = UpdateChecker::instance().checkAsync(true);
+        return {{"success", true}, {"started", started}};
+    });
+    bridge.registerHostHandler("app.getUpdateState", [](const json&) -> json {
+        auto state = json::parse(UpdateChecker::instance().getStateJsonString(), nullptr, false);
+        if (!state.is_object()) state = json::object();
+        state["success"] = true;
+        return state;
+    });
+    bridge.registerHostHandler("tray.getSnapshot", [&bridge](const json&) -> json {
+        auto safeCall = [&bridge](const std::string& method, const json& params = json::object()) -> json {
+            if (!bridge.hasHandler(method)) return json::object();
+            try {
+                return bridge.invokeHandler(method, params);
+            } catch (...) {
+                return json::object();
+            }
+        };
+        return {
+            {"success", true},
+            {"general", safeCall("general.getSettings")},
+            {"plugins", safeCall("plugins.getAll")},
+            {"hotkeys", safeCall("hotkey.getAll")},
+            {"updateState", safeCall("app.getUpdateState")},
+            {"gestureState", safeCall("gesture.getState")},
+            {"pinGroups", safeCall("capture.pinGroupControl", {{"action", "status"}})},
+            {"remoteSettings", safeCall("remote.getSettings")},
+            {"screenAnnotator", safeCall("screenAnnotator.getSettings")},
+        };
+    });
+    bridge.registerHostHandler("app.downloadUpdate", [](const json&) -> json {
+        const bool started = UpdateChecker::instance().downloadUpdateAsync();
+        auto state = json::parse(UpdateChecker::instance().getStateJsonString(), nullptr, false);
+        if (!state.is_object()) state = json::object();
+        state["success"] = true;
+        state["started"] = started;
+        return state;
+    });
+    bridge.registerHostHandler("app.installUpdate", [](const json&) -> json {
+        std::string err;
+        const bool ok = UpdateChecker::instance().installDownloadedUpdate(err);
+        return {{"success", ok}, {"cancelled", err == "cancelled"}, {"error", err}};
+    });
+    bridge.registerHostHandler("app.dismissUpdate", [](const json&) -> json {
+        const bool dismissed = UpdateChecker::instance().dismissCurrentUpdate();
+        auto state = json::parse(UpdateChecker::instance().getStateJsonString(), nullptr, false);
+        if (!state.is_object()) state = json::object();
+        state["success"] = true;
+        state["dismissedAction"] = dismissed;
+        return state;
+    });
+    bridge.registerHostHandler("app.getChangelogState", [](const json&) -> json {
+        auto state = json::parse(UpdateChecker::instance().getChangelogStateJsonString(), nullptr, false);
+        if (!state.is_object()) state = json::object();
+        state["success"] = true;
+        return state;
+    });
+    bridge.registerHostHandler("app.markChangelogSeen", [](const json&) -> json {
+        const bool saved = UpdateChecker::instance().markChangelogSeen();
+        auto state = json::parse(UpdateChecker::instance().getChangelogStateJsonString(), nullptr, false);
+        if (!state.is_object()) state = json::object();
+        state["success"] = saved;
+        return state;
+    });
+}
+
+}  // namespace tools3000::core::bridge_detail

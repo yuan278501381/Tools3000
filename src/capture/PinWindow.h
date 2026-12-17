@@ -14,6 +14,7 @@
 #define TOOLS3000_CAPTURE_PINWINDOW_H
 
 #include "capture/PinContextMenuModel.h"
+#include "capture/PinGridLayout.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
 #include "capture/PinMemoryGovernor.h"
@@ -29,6 +30,7 @@
 #include <wrl/client.h>
 #include <opencv2/core.hpp>
 #include <array>
+#include <climits>
 #include <vector>
 #include <memory>
 #include <cstdint>
@@ -55,8 +57,19 @@ public:
                                              std::vector<PinOcrBlock> precomputedTextBlocks = {},
                                              float initialScale = 1.0f);
 
-    /// 将剪贴板内容（图像 / 文本 / #颜色）智能贴成浮空贴图
+    /// 将剪贴板内容（图像 / 文本 / #颜色 / 动画 GIF）智能贴成浮空贴图
     static std::shared_ptr<PinWindow> createFromClipboard();
+
+    /// 从本地多帧 GIF 动图文件创建循环播放的浮空贴图（x/y == INT_MIN 时自动计算智能弹出坐标）
+    static std::shared_ptr<PinWindow> createFromGifFile(const std::wstring& gifPath,
+                                                        int x = INT_MIN,
+                                                        int y = INT_MIN);
+
+    /// 从有界回收栈撤销最近一次关闭的贴图（精准恢复坐标/多屏自愈/缩放/透明度/滤镜/标注/分组/动图状态）
+    static std::shared_ptr<PinWindow> undoLastClosed();
+
+    /// 当前回收栈内待恢复贴图数量
+    static size_t closedRecycleCount() noexcept;
 
     /// 连续历史贴图会话调度入口：按时间先后倒序依次贴出历史截图（或当前剪贴板内容）
     /// 支持连续触发快捷键依次贴出倒数第 1 张、倒数第 2 张、倒数第 3 张...直至第 N 张
@@ -64,8 +77,12 @@ public:
 
     /// 颜色与文本卡片生成工具（供贴图渲染及连续回溯会话调度器复用）
     static bool parseHexColor(const std::wstring& s, cv::Scalar& bgr, std::wstring& label);
+    static bool parseColorString(const std::wstring& s, cv::Scalar& bgr, std::wstring& label);
     static cv::Mat renderColorSwatch(const cv::Scalar& bgr, const std::wstring& label, float dpiScaleOverride = 1.0f);
     static cv::Mat renderTextToImage(const std::wstring& text);
+
+    /// 直接从纯文本或色值字符串创建高清悬浮贴图（零剪贴板污染，自动识别色卡与可划选文字卡片）
+    static std::shared_ptr<PinWindow> createFromText(const std::wstring& text);
 
     /// 根据图像大小与来源上下文，智能计算世界级最佳贴图生成坐标
     /// 若剪贴板图像与最近一次截图匹配，则精确贴在原截图坐标；
@@ -167,6 +184,27 @@ public:
     /// 折叠 / 展开贴图 (微晶迷你胶囊, 快捷键 M)
     void toggleFold();
     bool isFolded() const { return m_folded; }
+
+    /// 贴图内直接像素取色（默认 HEX，complementaryFormat=true 输出 rgb(r, g, b)），写入剪贴板并展示 1.6s 微晶色块 Toast
+    bool pickColorAtClientPoint(POINT clientPt, bool complementaryFormat = false);
+    POINT lastRightClickClientPt() const noexcept { return m_lastRightClickClientPt; }
+
+    /// 贴图内局部二次裁剪状态机（支持 Enter/双击确认、Esc 取消与 Ctrl+Z 单步撤销）
+    void startCropMode();
+    void cancelCropMode();
+    bool commitCrop();
+    bool undoLastCrop();
+    bool isCropMode() const noexcept { return m_cropMode; }
+    bool canUndoLastCrop() const noexcept { return m_hasPreCropUndo; }
+
+    /// 动图 GIF 贴图循环播放控制
+    bool isAnimatedGif() const noexcept { return m_gifFrames.size() > 1; }
+    bool isGifPlaying() const noexcept { return m_gifPlaying && isAnimatedGif(); }
+    void toggleGifPlayback();
+    const std::wstring& gifSourcePath() const noexcept { return m_gifSourcePath; }
+
+    /// 原生 OLE 拖出贴图图片文件（拖入微信/QQ/浏览器/资源管理器；动图贴图直接拖出原 GIF）
+    bool startDragOutFile();
 
     /// 贴图分组归属 (0 = 未分组, 1..32 = 第 1~32 组)
     int groupId() const noexcept { return m_groupId; }
@@ -436,8 +474,24 @@ public:
     /// 隐藏/显示所有贴图（在屏幕贴满时一键看桌面；隐藏后靠快捷键恢复）
     static void toggleHideAll();
 
-    /// 整理所有贴图：归拢为从主屏左上角开始的整齐层叠堆，并恢复可见
-    static void arrangeAll();
+    /// 自适应网格平铺输入与输出类型（复用 PinGridLayout.h 单一事实源）
+    using PinGridItemInput = tools3000::capture::PinGridItemInput;
+    using PinGridCellRect = tools3000::capture::PinGridCellRect;
+
+    /// 默认沿用当前活跃分组过滤器（单组筛选态仅整理该组，全部态整理所有贴图）
+    static constexpr int kArrangeUseActiveFilter = -2;
+
+    /// 纯算法：基于工作区尺寸计算最优 (cols, rows) 不重叠网格平铺坐标与等比缩放目标尺寸
+    static std::vector<PinGridCellRect> computeAdaptiveGridTileLayout(
+        const RECT& workArea,
+        const std::vector<PinGridItemInput>& items,
+        float dpiScale,
+        bool reserveTopGroupBar) {
+        return computeAdaptivePinGridTileLayout(workArea, items, dpiScale, reserveTopGroupBar);
+    }
+
+    /// 整理贴图：以不重叠自适应网格平铺在所在显示器工作区，尊重单组过滤参数并恢复可见
+    static void arrangeAll(int groupFilter = kArrangeUseActiveFilter);
 
     /// ── 贴图分组与按组查看全局编排 ───────────────────────────────────────
     static bool isAllHidden() noexcept { return s_allHidden; }
@@ -518,6 +572,15 @@ private:
     static constexpr UINT_PTR kTimerIdZoomStageIdleRelease = 5;
     static constexpr UINT_PTR kTimerIdBusySpinner = 6;
     static constexpr UINT_PTR kTimerIdTranslatePillHide = 7;
+    static constexpr UINT_PTR kTimerIdGifAnim = 8;
+    static constexpr UINT_PTR kTimerIdColorToast = 9;
+
+    void scheduleNextGifFrameTimer();
+    void stopGifAnimTimer() noexcept;
+    void advanceGifFrame();
+    void applyCurrentGifFrameToDisplay();
+    void pushSnapshotToRecycleBin();
+    cv::Rect clientCropRectToImageRect() const noexcept;
 
     static LRESULT CALLBACK pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -547,6 +610,36 @@ private:
     int m_pressedToolbarBtn = -1;
     POINT m_pressStartClientPt{};
     bool m_dragThresholdExceeded = false;
+    bool m_pendingCtrlDragOut = false;
+    POINT m_lastRightClickClientPt{0, 0};
+
+    // 贴图内直接取色微晶色块 Toast 状态 (1.6s 平滑淡出)
+    std::wstring m_colorToastText;
+    D2D1_COLOR_F m_colorToastSwatch{0.0f, 0.0f, 0.0f, 1.0f};
+    uint64_t m_colorToastStartTick = 0;
+    uint64_t m_colorToastUntilTick = 0;
+
+    // 贴图内局部二次裁剪状态机与单步撤销快照
+    bool m_cropMode = false;
+    bool m_cropDragging = false;
+    POINT m_cropStartPt{0, 0};
+    RECT m_cropClientRect{0, 0, 0, 0};
+    bool m_hasPreCropUndo = false;
+    cv::Mat m_preCropImage;
+    cv::Mat m_preCropCleanBase;
+    std::vector<MarkupElement> m_preCropElements;
+    RECT m_preCropWindowRect{0, 0, 0, 0};
+    float m_preCropScale = 1.0f;
+
+    // 动图 GIF 贴图多帧循环播放状态
+    std::vector<cv::Mat> m_gifFrames;
+    std::vector<int> m_gifFrameDelaysMs;
+    size_t m_gifFrameIndex = 0;
+    bool m_gifPlaying = true;
+    std::wstring m_gifSourcePath;
+    bool m_gifAnimTimerActive = false;
+    std::wstring m_gifPauseBadgeText;
+    uint64_t m_gifPauseBadgeUntilTick = 0;
     bool m_clickThrough = false;
     bool m_showShadow = true;
     bool m_suppressZOrderRaise = false;

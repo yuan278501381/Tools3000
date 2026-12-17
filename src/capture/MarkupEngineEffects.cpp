@@ -1172,16 +1172,188 @@ void blendMaskedPatchOntoCanvas(cv::Mat& dstRoi, const cv::Mat& filteredRoi, con
     }
 }
 
+cv::Rect computeFreehandEffectBox(const MarkupElement& element) {
+    if (element.penPoints.empty()) {
+        return cv::Rect();
+    }
+    int minX = element.penPoints.front().x;
+    int minY = element.penPoints.front().y;
+    int maxX = minX;
+    int maxY = minY;
+    for (const auto& p : element.penPoints) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+    }
+    const int halfR = static_cast<int>(std::ceil(std::clamp(element.thickness, 4.0f, 96.0f) * 0.5f)) + 2;
+    return cv::Rect(minX - halfR, minY - halfR,
+                    (std::max)(1, (maxX - minX) + halfR * 2),
+                    (std::max)(1, (maxY - minY) + halfR * 2));
+}
+
+cv::Mat buildFreehandStrokeMask(const std::vector<cv::Point>& points,
+                                float brushWidth,
+                                const cv::Rect& roi,
+                                bool antialiased) {
+    cv::Mat mask = cv::Mat::zeros(roi.size(), CV_8UC1);
+    if (points.empty() || roi.width <= 0 || roi.height <= 0) {
+        return mask;
+    }
+    const float safeW = std::clamp(brushWidth, 4.0f, 96.0f);
+    const int strokePx = (std::max)(4, static_cast<int>(std::lround(safeW)));
+    const int radiusPx = (std::max)(2, strokePx / 2);
+    const int lineType = antialiased ? cv::LINE_AA : cv::LINE_8;
+
+    if (points.size() == 1) {
+        const cv::Point localPt(points[0].x - roi.x, points[0].y - roi.y);
+        cv::circle(mask, localPt, radiusPx, cv::Scalar(255), cv::FILLED, lineType);
+        return mask;
+    }
+
+    std::vector<cv::Point> localPts;
+    localPts.reserve(points.size());
+    for (const auto& p : points) {
+        localPts.emplace_back(p.x - roi.x, p.y - roi.y);
+    }
+    cv::polylines(mask, localPts, false, cv::Scalar(255), strokePx, lineType);
+    // 在首尾与折点补圆端帽，防止尖角处出现切角裂口
+    cv::circle(mask, localPts.front(), radiusPx, cv::Scalar(255), cv::FILLED, lineType);
+    cv::circle(mask, localPts.back(), radiusPx, cv::Scalar(255), cv::FILLED, lineType);
+    return mask;
+}
+
+HitArea hitTestFreehandEffect(const MarkupElement& element,
+                              cv::Point pt,
+                              int padding,
+                              float handleScale) {
+    if (element.penPoints.empty()) return HitArea::None;
+    const cv::Rect bbox = computeFreehandEffectBox(element);
+    if (element.isActive && bbox.width > 0 && bbox.height > 0) {
+        const float effScale = (handleScale > 0.0f) ? handleScale : (element.dpiScale > 0.0f ? element.dpiScale : 1.0f);
+        const int hitHalf = HandleGeometry::scaledHandleHitHalfSize(effScale, padding);
+        const HitArea h = HandleGeometry::hitTestHandles(bbox, pt, hitHalf);
+        if (h != HitArea::None) return h;
+    }
+
+    const float halfStroke = std::clamp(element.thickness, 4.0f, 96.0f) * 0.5f;
+    const float thresh = halfStroke + static_cast<float>((std::max)(4, padding));
+    const float threshSq = thresh * thresh;
+
+    if (element.penPoints.size() == 1) {
+        const float dx = static_cast<float>(pt.x - element.penPoints[0].x);
+        const float dy = static_cast<float>(pt.y - element.penPoints[0].y);
+        return (dx * dx + dy * dy <= threshSq) ? HitArea::Body : HitArea::None;
+    }
+
+    for (size_t i = 1; i < element.penPoints.size(); ++i) {
+        const float ax = static_cast<float>(element.penPoints[i - 1].x);
+        const float ay = static_cast<float>(element.penPoints[i - 1].y);
+        const float bx = static_cast<float>(element.penPoints[i].x);
+        const float by = static_cast<float>(element.penPoints[i].y);
+        const float vx = bx - ax;
+        const float vy = by - ay;
+        const float lenSq = vx * vx + vy * vy;
+        float t = 0.0f;
+        if (lenSq > 1e-5f) {
+            t = std::clamp(((static_cast<float>(pt.x) - ax) * vx + (static_cast<float>(pt.y) - ay) * vy) / lenSq,
+                           0.0f, 1.0f);
+        }
+        const float dx = static_cast<float>(pt.x) - (ax + t * vx);
+        const float dy = static_cast<float>(pt.y) - (ay + t * vy);
+        if (dx * dx + dy * dy <= threshSq) {
+            return HitArea::Body;
+        }
+    }
+    return HitArea::None;
+}
+
+void resizeFreehandEffect(MarkupElement& element, int dx, int dy, HitArea handle) {
+    if (element.penPoints.empty()) return;
+    const cv::Rect oldBox = computeFreehandEffectBox(element);
+    if (oldBox.width <= 0 || oldBox.height <= 0) return;
+    const cv::Rect newBox = HandleGeometry::computeResizedRect(oldBox, dx, dy, handle, 12, 12);
+    const double sx = (oldBox.width > 1) ? (static_cast<double>(newBox.width) / oldBox.width) : 1.0;
+    const double sy = (oldBox.height > 1) ? (static_cast<double>(newBox.height) / oldBox.height) : 1.0;
+    for (auto& p : element.penPoints) {
+        p.x = newBox.x + static_cast<int>(std::lround((p.x - oldBox.x) * sx));
+        p.y = newBox.y + static_cast<int>(std::lround((p.y - oldBox.y) * sy));
+    }
+    const cv::Rect updated = computeFreehandEffectBox(element);
+    element.startPt = cv::Point(updated.x, updated.y);
+    element.endPt = cv::Point(updated.x + updated.width, updated.y + updated.height);
+}
+
 class MosaicHandler : public DefaultBoxHandler {
 public:
+    cv::Rect getBoundingBox(const MarkupElement& element) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            return computeFreehandEffectBox(element);
+        }
+        return DefaultBoxHandler::getBoundingBox(element);
+    }
+
+    HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            return hitTestFreehandEffect(element, pt, padding, 0.0f);
+        }
+        return DefaultBoxHandler::hitTest(element, pt, padding);
+    }
+
+    HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding, float handleScale) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            return hitTestFreehandEffect(element, pt, padding, handleScale);
+        }
+        return DefaultBoxHandler::hitTest(element, pt, padding, handleScale);
+    }
+
+    void resize(MarkupElement& element, int dx, int dy, HitArea handle) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            resizeFreehandEffect(element, dx, dy, handle);
+            return;
+        }
+        DefaultBoxHandler::resize(element, dx, dy, handle);
+    }
+
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
+        const int bs = (std::max)(2, element.mosaicBlockSize);
+
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            const cv::Rect canvasBounds(0, 0, canvas.cols, canvas.rows);
+            const cv::Rect aabb = computeFreehandEffectBox(element) & canvasBounds;
+            if (aabb.width <= 0 || aabb.height <= 0) return;
+
+            // 全局对齐马赛克网格，防止自由涂抹追加采样点或微调位置时块网格闪烁漂移
+            const int alignedX1 = (aabb.x / bs) * bs;
+            const int alignedY1 = (aabb.y / bs) * bs;
+            const int alignedX2 = (std::min)(canvas.cols, ((aabb.x + aabb.width + bs - 1) / bs) * bs);
+            const int alignedY2 = (std::min)(canvas.rows, ((aabb.y + aabb.height + bs - 1) / bs) * bs);
+            const cv::Rect gridRoi(alignedX1, alignedY1,
+                                   (std::max)(1, alignedX2 - alignedX1),
+                                   (std::max)(1, alignedY2 - alignedY1));
+            cv::Mat filteredGrid = canvas(gridRoi).clone();
+            for (int yy = 0; yy < filteredGrid.rows; yy += bs) {
+                for (int xx = 0; xx < filteredGrid.cols; xx += bs) {
+                    const int bw = (std::min)(bs, filteredGrid.cols - xx);
+                    const int bh = (std::min)(bs, filteredGrid.rows - yy);
+                    cv::Mat block = filteredGrid(cv::Rect(xx, yy, bw, bh));
+                    block.setTo(cv::mean(block));
+                }
+            }
+            const cv::Rect innerInGrid(aabb.x - gridRoi.x, aabb.y - gridRoi.y, aabb.width, aabb.height);
+            const cv::Mat filtered = filteredGrid(innerInGrid);
+            const cv::Mat mask = buildFreehandStrokeMask(element.penPoints, element.thickness, aabb, true);
+            cv::Mat dst = canvas(aabb);
+            blendMaskedPatchOntoCanvas(dst, filtered, mask);
+            return;
+        }
+
         const int rawX1 = (std::min)(element.startPt.x, element.endPt.x);
         const int rawY1 = (std::min)(element.startPt.y, element.endPt.y);
         const int rawX2 = (std::max)(element.startPt.x, element.endPt.x);
         const int rawY2 = (std::max)(element.startPt.y, element.endPt.y);
         if (rawX2 <= rawX1 || rawY2 <= rawY1) return;
 
-        const int bs = (std::max)(2, element.mosaicBlockSize);
         if (transform2d::isRotated(element.rotationDeg)) {
             const cv::Rect localBox(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
             const cv::Rect aabb = transform2d::computeWorldAabb(localBox, element.rotationDeg, 2) &
@@ -1223,13 +1395,36 @@ public:
 
 class BlurHandler : public DefaultBoxHandler {
 public:
-    void render(cv::Mat& canvas, const MarkupElement& element) const override {
-        const int rawX1 = (std::min)(element.startPt.x, element.endPt.x);
-        const int rawY1 = (std::min)(element.startPt.y, element.endPt.y);
-        const int rawX2 = (std::max)(element.startPt.x, element.endPt.x);
-        const int rawY2 = (std::max)(element.startPt.y, element.endPt.y);
-        if (rawX2 <= rawX1 || rawY2 <= rawY1) return;
+    cv::Rect getBoundingBox(const MarkupElement& element) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            return computeFreehandEffectBox(element);
+        }
+        return DefaultBoxHandler::getBoundingBox(element);
+    }
 
+    HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            return hitTestFreehandEffect(element, pt, padding, 0.0f);
+        }
+        return DefaultBoxHandler::hitTest(element, pt, padding);
+    }
+
+    HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding, float handleScale) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            return hitTestFreehandEffect(element, pt, padding, handleScale);
+        }
+        return DefaultBoxHandler::hitTest(element, pt, padding, handleScale);
+    }
+
+    void resize(MarkupElement& element, int dx, int dy, HitArea handle) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            resizeFreehandEffect(element, dx, dy, handle);
+            return;
+        }
+        DefaultBoxHandler::resize(element, dx, dy, handle);
+    }
+
+    void render(cv::Mat& canvas, const MarkupElement& element) const override {
         auto blurMatInPlace = [&](cv::Mat& target) {
             int ksize = element.mosaicBlockSize;
             if (ksize % 2 == 0) ksize += 1;
@@ -1247,6 +1442,33 @@ public:
                 } catch (...) {}
             }
         };
+
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            const cv::Rect canvasBounds(0, 0, canvas.cols, canvas.rows);
+            const cv::Rect aabb = computeFreehandEffectBox(element) & canvasBounds;
+            if (aabb.width <= 0 || aabb.height <= 0) return;
+
+            const int pad = std::clamp(element.mosaicBlockSize / 2 + 2, 4, 24);
+            const cv::Rect padded = cv::Rect(
+                aabb.x - pad, aabb.y - pad,
+                aabb.width + pad * 2, aabb.height + pad * 2) & canvasBounds;
+            if (padded.width <= 0 || padded.height <= 0) return;
+
+            cv::Mat blurredPadded = canvas(padded).clone();
+            blurMatInPlace(blurredPadded);
+            const cv::Rect innerRect(aabb.x - padded.x, aabb.y - padded.y, aabb.width, aabb.height);
+            const cv::Mat filtered = blurredPadded(innerRect);
+            const cv::Mat mask = buildFreehandStrokeMask(element.penPoints, element.thickness, aabb, true);
+            cv::Mat dst = canvas(aabb);
+            blendMaskedPatchOntoCanvas(dst, filtered, mask);
+            return;
+        }
+
+        const int rawX1 = (std::min)(element.startPt.x, element.endPt.x);
+        const int rawY1 = (std::min)(element.startPt.y, element.endPt.y);
+        const int rawX2 = (std::max)(element.startPt.x, element.endPt.x);
+        const int rawY2 = (std::max)(element.startPt.y, element.endPt.y);
+        if (rawX2 <= rawX1 || rawY2 <= rawY1) return;
 
         if (transform2d::isRotated(element.rotationDeg)) {
             const cv::Rect localBox(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
@@ -3300,9 +3522,43 @@ public:
 
 class InpaintHandler : public DefaultBoxHandler {
 public:
+    cv::Rect getBoundingBox(const MarkupElement& element) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            return computeFreehandEffectBox(element);
+        }
+        return DefaultBoxHandler::getBoundingBox(element);
+    }
+
+    HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            return hitTestFreehandEffect(element, pt, padding, 0.0f);
+        }
+        return DefaultBoxHandler::hitTest(element, pt, padding);
+    }
+
+    HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding, float handleScale) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            return hitTestFreehandEffect(element, pt, padding, handleScale);
+        }
+        return DefaultBoxHandler::hitTest(element, pt, padding, handleScale);
+    }
+
+    void resize(MarkupElement& element, int dx, int dy, HitArea handle) const override {
+        if (element.isFreehandMask && !element.penPoints.empty()) {
+            resizeFreehandEffect(element, dx, dy, handle);
+            return;
+        }
+        DefaultBoxHandler::resize(element, dx, dy, handle);
+    }
+
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
         (void)tools3000::capture::renderInpaintElementWithPipeline(canvas, element, false, {});
     }
+};
+
+class EraserNoopHandler : public DefaultBoxHandler {
+public:
+    void render(cv::Mat& /*canvas*/, const MarkupElement& /*element*/) const override {}
 };
 
 class TextReplaceHandler : public IMarkupToolHandler {
@@ -3379,17 +3635,26 @@ InpaintQualityTier renderInpaintElementWithPipeline(cv::Mat& canvas,
     const auto t0 = std::chrono::steady_clock::now();
     const int userStrength = std::clamp(element.inpaintRadius, 1, 32);
 
-    const int rawX1 = std::min(element.startPt.x, element.endPt.x);
-    const int rawY1 = std::min(element.startPt.y, element.endPt.y);
-    const int rawX2 = std::max(element.startPt.x, element.endPt.x);
-    const int rawY2 = std::max(element.startPt.y, element.endPt.y);
-    if (rawX2 <= rawX1 || rawY2 <= rawY1) {
-        return interactivePreview ? InpaintQualityTier::InteractivePreview : InpaintQualityTier::FastTelea;
+    const bool isFreehand = element.isFreehandMask && !element.penPoints.empty();
+    cv::Rect localBox;
+    if (isFreehand) {
+        localBox = computeFreehandEffectBox(element);
+        if (localBox.width <= 0 || localBox.height <= 0) {
+            return interactivePreview ? InpaintQualityTier::InteractivePreview : InpaintQualityTier::FastTelea;
+        }
+    } else {
+        const int rawX1 = (std::min)(element.startPt.x, element.endPt.x);
+        const int rawY1 = (std::min)(element.startPt.y, element.endPt.y);
+        const int rawX2 = (std::max)(element.startPt.x, element.endPt.x);
+        const int rawY2 = (std::max)(element.startPt.y, element.endPt.y);
+        if (rawX2 <= rawX1 || rawY2 <= rawY1) {
+            return interactivePreview ? InpaintQualityTier::InteractivePreview : InpaintQualityTier::FastTelea;
+        }
+        localBox = cv::Rect(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
     }
 
-    const cv::Rect localBox(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
     const cv::Rect canvasBounds(0, 0, canvas.cols, canvas.rows);
-    const bool rotated = transform2d::isRotated(element.rotationDeg);
+    const bool rotated = !isFreehand && transform2d::isRotated(element.rotationDeg);
     const cv::Rect dstRoi = rotated
         ? (transform2d::computeWorldAabb(localBox, element.rotationDeg, 1) & canvasBounds)
         : (localBox & canvasBounds);
@@ -3399,10 +3664,10 @@ InpaintQualityTier renderInpaintElementWithPipeline(cv::Mat& canvas,
 
     auto extractSubBgrAndMask = [&](int pad, cv::Rect& outSubRect, cv::Rect& outInnerRect,
                                     cv::Mat& outBgr, cv::Mat& outMask) -> bool {
-        const int rx1 = std::max(0, dstRoi.x - pad);
-        const int ry1 = std::max(0, dstRoi.y - pad);
-        const int rx2 = std::min(canvas.cols, dstRoi.x + dstRoi.width + pad);
-        const int ry2 = std::min(canvas.rows, dstRoi.y + dstRoi.height + pad);
+        const int rx1 = (std::max)(0, dstRoi.x - pad);
+        const int ry1 = (std::max)(0, dstRoi.y - pad);
+        const int rx2 = (std::min)(canvas.cols, dstRoi.x + dstRoi.width + pad);
+        const int ry2 = (std::min)(canvas.rows, dstRoi.y + dstRoi.height + pad);
         outSubRect = cv::Rect(rx1, ry1, rx2 - rx1, ry2 - ry1);
         outInnerRect = cv::Rect(dstRoi.x - rx1, dstRoi.y - ry1, dstRoi.width, dstRoi.height);
         if (outSubRect.width <= 0 || outSubRect.height <= 0) return false;
@@ -3418,25 +3683,29 @@ InpaintQualityTier renderInpaintElementWithPipeline(cv::Mat& canvas,
             return false;
         }
 
-        outMask = cv::Mat::zeros(outSubRect.size(), CV_8UC1);
-        if (rotated) {
-            const auto corners = transform2d::getRotatedCornersF(localBox, element.rotationDeg);
-            std::vector<cv::Point> poly;
-            poly.reserve(4);
-            for (const auto& cf : corners) {
-                poly.emplace_back(
-                    static_cast<int>(std::lround(cf.x - static_cast<float>(rx1))),
-                    static_cast<int>(std::lround(cf.y - static_cast<float>(ry1))));
-            }
-            cv::fillConvexPoly(outMask, poly, cv::Scalar(255));
+        if (isFreehand) {
+            outMask = buildFreehandStrokeMask(element.penPoints, element.thickness, outSubRect, /*antialiased=*/false);
         } else {
-            cv::rectangle(outMask, outInnerRect, cv::Scalar(255), cv::FILLED);
+            outMask = cv::Mat::zeros(outSubRect.size(), CV_8UC1);
+            if (rotated) {
+                const auto corners = transform2d::getRotatedCornersF(localBox, element.rotationDeg);
+                std::vector<cv::Point> poly;
+                poly.reserve(4);
+                for (const auto& cf : corners) {
+                    poly.emplace_back(
+                        static_cast<int>(std::lround(cf.x - static_cast<float>(rx1))),
+                        static_cast<int>(std::lround(cf.y - static_cast<float>(ry1))));
+                }
+                cv::fillConvexPoly(outMask, poly, cv::Scalar(255));
+            } else {
+                cv::rectangle(outMask, outInnerRect, cv::Scalar(255), cv::FILLED);
+            }
         }
         return true;
     };
 
     auto commitRepairedBgr = [&](const cv::Mat& repairedContextBgr, const cv::Mat& mask, const cv::Rect& innerRect) {
-        if (rotated) {
+        if (rotated || isFreehand) {
             cv::Mat innerMask = mask(innerRect);
             if (canvas.channels() == 4) {
                 cv::Mat result4;
@@ -3541,6 +3810,7 @@ void registerEffectMarkupHandlers(MarkupToolRegistry& registry) {
     registry.registerHandler(MarkupTool::Watermark, std::make_shared<WatermarkHandler>());
     registry.registerHandler(MarkupTool::Inpaint, std::make_shared<InpaintHandler>());
     registry.registerHandler(MarkupTool::TextReplace, std::make_shared<TextReplaceHandler>());
+    registry.registerHandler(MarkupTool::Eraser, std::make_shared<EraserNoopHandler>());
 }
 } // namespace markup_detail
 

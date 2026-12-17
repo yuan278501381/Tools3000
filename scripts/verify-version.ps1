@@ -163,4 +163,57 @@ if (Test-Path -LiteralPath $ClipboardUiDllPath) {
     throw "已启用 -RequireBinary，但找不到待校验二进制: $ClipboardUiDllPath"
 }
 
+# 9. 校验 Rust GPUI 原生桌面宿主与共享模型工作区源码及产物版本一致性
+$UiGpuiCargoToml = Join-Path $ProjectRoot "src\ui_gpui\Cargo.toml"
+if (Test-Path -LiteralPath $UiGpuiCargoToml) {
+    $GpuiCargoRaw = [System.IO.File]::ReadAllText($UiGpuiCargoToml, [System.Text.Encoding]::UTF8)
+    $GpuiCargoMatch = [regex]::Match($GpuiCargoRaw, '(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"')
+    if (-not $GpuiCargoMatch.Success -or $GpuiCargoMatch.Groups[1].Value -ne $Version) {
+        throw "src/ui_gpui/Cargo.toml [workspace.package] 版本号与根目录 VERSION ($Version) 不一致"
+    }
+}
+$UiSharedCargoToml = Join-Path $ProjectRoot "src\ui_shared\Cargo.toml"
+if (Test-Path -LiteralPath $UiSharedCargoToml) {
+    $SharedCargoRaw = [System.IO.File]::ReadAllText($UiSharedCargoToml, [System.Text.Encoding]::UTF8)
+    $SharedCargoMatch = [regex]::Match($SharedCargoRaw, '(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"')
+    if (-not $SharedCargoMatch.Success -or $SharedCargoMatch.Groups[1].Value -ne $Version) {
+        throw "src/ui_shared/Cargo.toml [workspace.package] 版本号与根目录 VERSION ($Version) 不一致"
+    }
+}
+$GpuiHostRc = Join-Path $ProjectRoot "src\ui_gpui\gpui_host\gpui_host.rc"
+if (Test-Path -LiteralPath $GpuiHostRc) {
+    $GpuiRcRaw = [System.IO.File]::ReadAllText($GpuiHostRc, [System.Text.Encoding]::UTF8)
+    foreach ($Chk in $RcChecks) {
+        $m = [regex]::Match($GpuiRcRaw, $Chk.Pattern)
+        if (-not $m.Success) {
+            throw "无法从 src/ui_gpui/gpui_host/gpui_host.rc 解析 $($Chk.Name) 字段"
+        }
+        if ($m.Groups[1].Value -ne $Chk.Expected) {
+            throw "src/ui_gpui/gpui_host/gpui_host.rc $($Chk.Name) ($($m.Groups[1].Value)) 与根目录 VERSION ($($Chk.Expected)) 不一致"
+        }
+    }
+}
+$GpuiHostExePath = Join-Path $ResolvedBinaryDir "Tools3000_GpuiHost.exe"
+if (Test-Path -LiteralPath $GpuiHostExePath) {
+    $GpuiVerInfo = (Get-Item -LiteralPath $GpuiHostExePath).VersionInfo
+    $GpuiProdVer = [string]$GpuiVerInfo.ProductVersion
+    $GpuiSemVer = "$($GpuiVerInfo.ProductMajorPart).$($GpuiVerInfo.ProductMinorPart).$($GpuiVerInfo.ProductBuildPart)"
+    if ($GpuiProdVer -ne $Version -and ($IsPreRelease -or $GpuiSemVer -ne $Version)) {
+        throw "$GpuiHostExePath 的 ProductVersion ($GpuiProdVer / $GpuiSemVer) 与根目录 VERSION ($Version) 不一致"
+    }
+    Write-Output "[OK] Tools3000_GpuiHost.exe ProductVersion verified: $GpuiProdVer"
+} elseif ($RequireBinary) {
+    throw "已启用 -RequireBinary，但找不到待校验二进制: $GpuiHostExePath"
+}
+
+# 10. 校验 Rust CLI / MCP 源码版本一致性
+$CliCargoToml = Join-Path $ProjectRoot "src\cli\Cargo.toml"
+if (Test-Path -LiteralPath $CliCargoToml) {
+    $CliCargoRaw = [System.IO.File]::ReadAllText($CliCargoToml, [System.Text.Encoding]::UTF8)
+    $CliCargoMatch = [regex]::Match($CliCargoRaw, '(?ms)^\[package\][^\[]*?^version\s*=\s*"([^"]+)"')
+    if (-not $CliCargoMatch.Success -or $CliCargoMatch.Groups[1].Value -ne $Version) {
+        throw "src/cli/Cargo.toml 版本号与根目录 VERSION ($Version) 不一致"
+    }
+}
+
 Write-Output "[OK] Tools3000 product version verified across VERSION and Rust native manifests: $Version"

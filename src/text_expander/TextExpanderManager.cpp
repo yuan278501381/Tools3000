@@ -346,6 +346,41 @@ void TextExpanderManager::initialize() {
     }
 }
 
+void TextExpanderManager::reloadFromConfigAndDisk() {
+    bool previousEnabled = false;
+    bool nextEnabled = false;
+    size_t ruleCount = 0;
+    {
+        std::lock_guard lock(m_stateMutex);
+        if (m_rulesFilePath.empty()) {
+            m_rulesFilePath = tools3000::core::WinUtils::getConfigDirectory() / L"text_expander_rules.json";
+        }
+        previousEnabled = m_settings.enabled;
+        loadSettingsFromConfigLocked();
+        loadRulesFromDiskLocked();
+        syncMatcherRulesLocked();
+        nextEnabled = m_settings.enabled;
+        m_enabled.store(nextEnabled, std::memory_order_release);
+        m_policyEpoch.fetch_add(1, std::memory_order_acq_rel);
+        m_initialized = true;
+        ruleCount = m_rules.size();
+    }
+
+    if (nextEnabled) {
+        startRuntimeWorkers();
+    } else {
+        stopRuntimeWorkers();
+        std::lock_guard lock(m_matcherMutex);
+        m_matcher.clear();
+    }
+
+    if (previousEnabled != nextEnabled) {
+        pushStateChangedEvents(nextEnabled);
+    }
+
+    LOG_INFO("TextExpander reloaded from config and disk (enabled={}, rules={})", nextEnabled, ruleCount);
+}
+
 void TextExpanderManager::shutdown() {
     m_enabled.store(false, std::memory_order_release);
     stopRuntimeWorkers();

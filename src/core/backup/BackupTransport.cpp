@@ -36,6 +36,52 @@ bool isSafeBackupFileName(std::string_view fileName) noexcept {
     return true;
 }
 
+bool isManagedBackupFileName(std::string_view name) noexcept {
+    if (!isSafeBackupFileName(name)) return false;
+    const auto startsWithCi = [](std::string_view text, std::string_view prefix) noexcept {
+        if (text.size() < prefix.size()) return false;
+        for (size_t i = 0; i < prefix.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(text[i])) !=
+                std::tolower(static_cast<unsigned char>(prefix[i]))) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto endsWithCi = [](std::string_view text, std::string_view suffix) noexcept {
+        if (text.size() < suffix.size()) return false;
+        const size_t offset = text.size() - suffix.size();
+        for (size_t i = 0; i < suffix.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(text[offset + i])) !=
+                std::tolower(static_cast<unsigned char>(suffix[i]))) {
+                return false;
+            }
+        }
+        return true;
+    };
+    return startsWithCi(name, kBackupFilePrefix) &&
+           (endsWithCi(name, kBackupFileExtension) ||
+            endsWithCi(name, kLegacyBackupFileExtension) ||
+            endsWithCi(name, ".json"));
+}
+
+bool isEncryptedBackupFileName(std::string_view name) noexcept {
+    const auto endsWithCi = [](std::string_view text, std::string_view suffix) noexcept {
+        if (text.size() < suffix.size()) return false;
+        const size_t offset = text.size() - suffix.size();
+        for (size_t i = 0; i < suffix.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(text[offset + i])) !=
+                std::tolower(static_cast<unsigned char>(suffix[i]))) {
+                return false;
+            }
+        }
+        return true;
+    };
+    return endsWithCi(name, kEncryptedBackupFileExtension) ||
+           endsWithCi(name, kLegacyEncryptedBackupFileExtension) ||
+           endsWithCi(name, ".enc.json");
+}
+
 namespace {
 
 std::string trimStr(std::string_view sv) {
@@ -52,27 +98,6 @@ std::string toLowerAscii(std::string_view sv) {
         return static_cast<char>(std::tolower(ch));
     });
     return out;
-}
-
-bool endsWithIgnoreCase(std::string_view text, std::string_view suffix) {
-    if (text.size() < suffix.size()) return false;
-    return toLowerAscii(text.substr(text.size() - suffix.size())) == toLowerAscii(suffix);
-}
-
-bool startsWithIgnoreCase(std::string_view text, std::string_view prefix) {
-    if (text.size() < prefix.size()) return false;
-    return toLowerAscii(text.substr(0, prefix.size())) == toLowerAscii(prefix);
-}
-
-bool isManagedBackupFileName(std::string_view name) {
-    return isSafeBackupFileName(name) &&
-           startsWithIgnoreCase(name, kBackupFilePrefix) &&
-           (endsWithIgnoreCase(name, kBackupFileExtension) || endsWithIgnoreCase(name, ".json"));
-}
-
-bool isEncryptedBackupFileName(std::string_view name) {
-    return endsWithIgnoreCase(name, kEncryptedBackupFileExtension) ||
-           endsWithIgnoreCase(name, ".enc.json");
 }
 
 std::string xmlDecodeBasic(std::string_view s) {
@@ -293,7 +318,7 @@ WinHttpResponse executeWinHttpRequest(
         if (!WinHttpQueryDataAvailable(hRequest, &available) || available == 0) {
             break;
         }
-        if (resp.body.size() + available > kMaxBackupPayloadBytes) {
+        if (resp.body.size() + available > kMaxBackupWireBytes) {
             resp.error = "response_too_large";
             break;
         }
@@ -436,20 +461,29 @@ public:
             item.sizeBytes = entry.file_size(ec);
             item.modifiedAtIso = fileTimeToIsoUtc(entry.last_write_time(ec));
 
-            // 优先通过规范后缀判断加密状态，并兼容扫描旧版未带 .enc 后缀的加密包尾部字段
+            // 优先通过规范后缀判断加密状态，并兼容扫描未带 .enc 后缀的加密包头尾字段
             item.encrypted = isEncryptedBackupFileName(name);
             if (!item.encrypted) {
                 std::ifstream ifs(entry.path(), std::ios::binary);
                 if (ifs) {
-                    const uint64_t fsz = item.sizeBytes;
-                    if (fsz > 1024u) {
-                        ifs.seekg(static_cast<std::streamoff>(fsz - 1024u), std::ios::beg);
+                    const auto hasEncryptedFlag = [](std::string_view sv) {
+                        return sv.find("\"encrypted\":true") != std::string_view::npos ||
+                               sv.find("\"encrypted\": true") != std::string_view::npos;
+                    };
+                    char head[513]{};
+                    ifs.read(head, 512);
+                    const std::string_view headSv(head, static_cast<size_t>(ifs.gcount()));
+                    if (hasEncryptedFlag(headSv)) {
+                        item.encrypted = true;
+                    } else if (item.sizeBytes > 512u) {
+                        ifs.clear();
+                        const uint64_t seekPos = item.sizeBytes > 1024u ? (item.sizeBytes - 1024u) : 0u;
+                        ifs.seekg(static_cast<std::streamoff>(seekPos), std::ios::beg);
+                        char tail[1025]{};
+                        ifs.read(tail, 1024);
+                        const std::string_view tailSv(tail, static_cast<size_t>(ifs.gcount()));
+                        item.encrypted = hasEncryptedFlag(tailSv);
                     }
-                    char tail[1025]{};
-                    ifs.read(tail, 1024);
-                    const std::string_view sv(tail, static_cast<size_t>(ifs.gcount()));
-                    item.encrypted = sv.find("\"encrypted\":true") != std::string_view::npos ||
-                                     sv.find("\"encrypted\": true") != std::string_view::npos;
                 }
             }
             outEntries.push_back(std::move(item));
@@ -474,7 +508,7 @@ public:
             return false;
         }
         const auto sz = std::filesystem::file_size(src, ec);
-        if (ec || sz == 0 || sz > kMaxBackupPayloadBytes) {
+        if (ec || sz == 0 || sz > kMaxBackupWireBytes) {
             outError = "snapshot_invalid_size";
             return false;
         }

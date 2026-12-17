@@ -1471,6 +1471,102 @@ void renderAdvancedCurvedArrow(cv::Mat& canvas, const MarkupElement& element) {
     blendGdiPlusOverlayOntoCanvas(canvas, roi, overlay);
 }
 
+/// 渲染 PixPin / Snipaste 同款「空心渐变锥形尖尾箭头 (ArrowStyle::HollowTapered)」：
+/// 100% 共享 MarkupArrowGeometry.h 6 顶点 SSOT 轮廓，GDI+ 亚像素抗锯齿闭合圆角描边，内部 100% 镂空透明，
+/// 完美支持柔和投影 (textShadow) 与独立外描边 (hasCustomOutline)。
+void renderHollowTaperedArrow(cv::Mat& canvas, const MarkupElement& element) {
+    if (canvas.empty()) return;
+    ensureGdiplusStartup();
+
+    const float strokeW = std::clamp(element.thickness, 1.0f, 32.0f);
+    const FloatPoint2D tail{static_cast<float>(element.startPt.x), static_cast<float>(element.startPt.y)};
+    const FloatPoint2D tip{static_cast<float>(element.endPt.x), static_cast<float>(element.endPt.y)};
+    const auto mesh = arrow_geom::buildHollowTaperedArrowGeometry(tail, tip, strokeW);
+    if (!mesh.valid) return;
+
+    const BYTE baseR = element.color.r;
+    const BYTE baseG = element.color.g;
+    const BYTE baseB = element.color.b;
+    const BYTE baseA = (element.color.a > 0) ? element.color.a : 255;
+    const float lum = (0.299f * baseR + 0.587f * baseG + 0.114f * baseB) / 255.0f;
+
+    const MarkupColor borderMc = !element.textOutlineColor.isAuto()
+        ? element.textOutlineColor
+        : (lum > 0.78f ? MarkupColor(30, 41, 59, 255) : MarkupColor(255, 255, 255, 255));
+    const float borderW = (element.hasCustomOutline && element.outlineThickness > 0.05f)
+        ? std::clamp(element.outlineThickness, 0.0f, 12.0f)
+        : 0.0f;
+
+    float minX = mesh.vertices[0].x, maxX = mesh.vertices[0].x;
+    float minY = mesh.vertices[0].y, maxY = mesh.vertices[0].y;
+    for (const auto& p : mesh.vertices) {
+        minX = (std::min)(minX, p.x);
+        maxX = (std::max)(maxX, p.x);
+        minY = (std::min)(minY, p.y);
+        maxY = (std::max)(maxY, p.y);
+    }
+
+    const int pad = (std::max)(12, static_cast<int>(std::ceil(strokeW + borderW * 2.0f)) + 10);
+    const cv::Rect rawRoi(
+        static_cast<int>(std::floor(minX)) - pad,
+        static_cast<int>(std::floor(minY)) - pad,
+        static_cast<int>(std::ceil(maxX - minX)) + pad * 2,
+        static_cast<int>(std::ceil(maxY - minY)) + pad * 2);
+    const cv::Rect roi = rawRoi & cv::Rect(0, 0, canvas.cols, canvas.rows);
+    if (roi.width <= 0 || roi.height <= 0) return;
+
+    cv::Mat overlay(roi.height, roi.width, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+    {
+        Gdiplus::Bitmap bmp(roi.width, roi.height, static_cast<INT>(overlay.step), PixelFormat32bppARGB, overlay.data);
+        Gdiplus::Graphics g(&bmp);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+        Gdiplus::PointF gPts[6];
+        for (size_t i = 0; i < 6; ++i) {
+            gPts[i] = Gdiplus::PointF(
+                mesh.vertices[i].x - static_cast<float>(roi.x),
+                mesh.vertices[i].y - static_cast<float>(roi.y));
+        }
+
+        Gdiplus::GraphicsPath path(Gdiplus::FillModeWinding);
+        path.AddPolygon(gPts, 6);
+
+        const float opScale = static_cast<float>(baseA) / 255.0f;
+        // 1. 可选柔和投影（仅描边轮廓投影，绝不填充内部，保持 100% 内部镂空通透）
+        if (element.textShadow) {
+            const float shW = strokeW + (borderW > 0.05f ? borderW * 2.0f : 0.0f);
+            const BYTE shA = static_cast<BYTE>(std::clamp(static_cast<int>(std::lround(72.0f * opScale)), 12, 96));
+            Gdiplus::Pen shPen(Gdiplus::Color(shA, 12, 18, 30), shW);
+            shPen.SetLineJoin(Gdiplus::LineJoinRound);
+            shPen.SetStartCap(Gdiplus::LineCapRound);
+            shPen.SetEndCap(Gdiplus::LineCapRound);
+            g.TranslateTransform(2.0f, 3.0f);
+            g.DrawPath(&shPen, &path);
+            g.ResetTransform();
+        }
+
+        // 2. 可选外描边（同样仅闭合描边，绝不填死内部透明区）
+        if (borderW > 0.05f) {
+            const BYTE bA = static_cast<BYTE>(std::lround(static_cast<float>(borderMc.a > 0 ? borderMc.a : 255) * opScale));
+            Gdiplus::Pen borderPen(Gdiplus::Color(bA, borderMc.r, borderMc.g, borderMc.b), strokeW + borderW * 2.0f);
+            borderPen.SetLineJoin(Gdiplus::LineJoinRound);
+            borderPen.SetStartCap(Gdiplus::LineCapRound);
+            borderPen.SetEndCap(Gdiplus::LineCapRound);
+            g.DrawPath(&borderPen, &path);
+        }
+
+        // 3. 主色 6 顶点闭合空心轮廓描边（100% 内部镂空透明）
+        Gdiplus::Pen mainPen(Gdiplus::Color(baseA, baseR, baseG, baseB), strokeW);
+        mainPen.SetLineJoin(Gdiplus::LineJoinRound);
+        mainPen.SetStartCap(Gdiplus::LineCapRound);
+        mainPen.SetEndCap(Gdiplus::LineCapRound);
+        g.DrawPath(&mainPen, &path);
+    }
+
+    blendGdiPlusOverlayOntoCanvas(canvas, roi, overlay);
+}
+
 std::vector<cv::Point> generateRoundedRectContour(int x1, int y1, int x2, int y2, float radius) {
     int left = (std::min)(x1, x2);
     int top = (std::min)(y1, y2);
@@ -2051,6 +2147,30 @@ public:
     }
 
     cv::Rect getBoundingBox(const MarkupElement& element) const override {
+        if (element.arrowStyle == ArrowStyle::HollowTapered) {
+            const auto mesh = arrow_geom::buildHollowTaperedArrowGeometry(
+                {static_cast<float>(element.startPt.x), static_cast<float>(element.startPt.y)},
+                {static_cast<float>(element.endPt.x), static_cast<float>(element.endPt.y)},
+                element.thickness);
+            if (mesh.valid) {
+                float minX = mesh.vertices[0].x, maxX = mesh.vertices[0].x;
+                float minY = mesh.vertices[0].y, maxY = mesh.vertices[0].y;
+                for (const auto& v : mesh.vertices) {
+                    minX = (std::min)(minX, v.x);
+                    maxX = (std::max)(maxX, v.x);
+                    minY = (std::min)(minY, v.y);
+                    maxY = (std::max)(maxY, v.y);
+                }
+                const float outlinePad = (element.hasCustomOutline && element.outlineThickness > 0.05f)
+                    ? element.outlineThickness : 0.0f;
+                const int pad = (std::max)(8, static_cast<int>(std::ceil(mesh.strokeWidth * 0.6f + outlinePad)) + 6);
+                const int ix1 = static_cast<int>(std::floor(minX)) - pad;
+                const int iy1 = static_cast<int>(std::floor(minY)) - pad;
+                const int ix2 = static_cast<int>(std::ceil(maxX)) + pad;
+                const int iy2 = static_cast<int>(std::ceil(maxY)) + pad;
+                return cv::Rect(ix1, iy1, (std::max)(1, ix2 - ix1), (std::max)(1, iy2 - iy1));
+            }
+        }
         int x1 = (std::min)(element.startPt.x, element.endPt.x);
         int y1 = (std::min)(element.startPt.y, element.endPt.y);
         int x2 = (std::max)(element.startPt.x, element.endPt.x);
@@ -2108,6 +2228,11 @@ public:
                 if (std::hypot(pt.x - element.endPt.x, pt.y - element.endPt.y) <= static_cast<double>(hw + 1)) {
                     return HitArea::RB;
                 }
+            } else if (element.arrowStyle == ArrowStyle::HollowTapered) {
+                cv::Rect h1(element.startPt.x - hw, element.startPt.y - hw, hw * 2, hw * 2);
+                if (h1.contains(pt)) return HitArea::LT; // Tail handle
+                cv::Rect h2(element.endPt.x - hw, element.endPt.y - hw, hw * 2, hw * 2);
+                if (h2.contains(pt)) return HitArea::RB; // Tip handle
             } else {
                 cv::Rect h1(element.startPt.x - hw, element.startPt.y - hw, hw * 2, hw * 2);
                 if (h1.contains(pt)) return HitArea::LT; // Tail handle
@@ -2119,6 +2244,26 @@ public:
                     if (hm.contains(pt)) return HitArea::T; // Curve bend handle
                 }
             }
+        }
+
+        if (element.arrowStyle == ArrowStyle::HollowTapered) {
+            const auto mesh = arrow_geom::buildHollowTaperedArrowGeometry(
+                {static_cast<float>(element.startPt.x), static_cast<float>(element.startPt.y)},
+                {static_cast<float>(element.endPt.x), static_cast<float>(element.endPt.y)},
+                element.thickness);
+            const double tol = (std::max)(static_cast<double>(padding),
+                                          static_cast<double>(element.thickness) * 0.5 + 6.0);
+            if (mesh.valid) {
+                bool inside = false;
+                const float edgeDist = arrow_geom::distanceToHollowTaperedOutline(
+                    {static_cast<float>(pt.x), static_cast<float>(pt.y)}, mesh.vertices, inside);
+                if (inside || static_cast<double>(edgeDist) <= tol) {
+                    return HitArea::Body;
+                }
+                return HitArea::None;
+            }
+            const double dist = std::hypot(pt.x - element.startPt.x, pt.y - element.startPt.y);
+            return (dist <= tol) ? HitArea::Body : HitArea::None;
         }
 
         const bool isStyledCurved = (element.arrowStyle == ArrowStyle::SweepFade ||
@@ -2306,6 +2451,17 @@ public:
             return;
         }
 
+        if (element.arrowStyle == ArrowStyle::HollowTapered) {
+            cv::Scalar activeColor(255, 140, 0);
+            drawPatternedLine(canvas, element.startPt, element.endPt, activeColor, 1, LineStyle::Dashed);
+            cv::Point handles[2] = { element.startPt, element.endPt };
+            for (const auto& pt : handles) {
+                cv::circle(canvas, pt, r + 1, cv::Scalar(255, 255, 255), cv::FILLED, cv::LINE_AA);
+                cv::circle(canvas, pt, r + 1, activeColor, 1, cv::LINE_AA);
+            }
+            return;
+        }
+
         cv::Scalar activeColor(255, 140, 0); // Azure/Blue
         if (element.smoothCurve || element.penPoints.size() >= 3) {
             drawPatternedPolyline(canvas, buildLineOrCurvePath(element), false, activeColor, 1, LineStyle::Dashed);
@@ -2326,6 +2482,10 @@ public:
     }
 
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
+        if (element.arrowStyle == ArrowStyle::HollowTapered) {
+            renderHollowTaperedArrow(canvas, element);
+            return;
+        }
         if (element.arrowStyle == ArrowStyle::SweepFade ||
             element.arrowStyle == ArrowStyle::CubicRibbon) {
             renderAdvancedCurvedArrow(canvas, element);
@@ -2583,6 +2743,22 @@ public:
                 return cv::Rect(minX, minY, maxX - minX, maxY - minY);
             }
         }
+        if (!element.penPoints.empty()) {
+            int minX = element.penPoints.front().x;
+            int minY = element.penPoints.front().y;
+            int maxX = minX;
+            int maxY = minY;
+            for (const auto& p : element.penPoints) {
+                minX = (std::min)(minX, p.x);
+                minY = (std::min)(minY, p.y);
+                maxX = (std::max)(maxX, p.x);
+                maxY = (std::max)(maxY, p.y);
+            }
+            const int halfR = static_cast<int>(std::ceil((std::max)(8.0f, element.thickness) * 0.5f)) + 2;
+            return cv::Rect(minX - halfR, minY - halfR,
+                            (std::max)(1, (maxX - minX) + halfR * 2),
+                            (std::max)(1, (maxY - minY) + halfR * 2));
+        }
         return DefaultBoxHandler::getBoundingBox(element);
     }
 
@@ -2626,6 +2802,66 @@ public:
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
         if (!element.textSpans.empty()) {
             renderTextSpansHighlightImpl(canvas, element.textSpans, element.color);
+            return;
+        }
+        if (!element.penPoints.empty()) {
+            const cv::Rect canvasBounds(0, 0, canvas.cols, canvas.rows);
+            const cv::Rect aabb = getBoundingBox(element) & canvasBounds;
+            if (aabb.width <= 0 || aabb.height <= 0) return;
+
+            const uchar hr = element.color.r;
+            const uchar hg = element.color.g;
+            const uchar hb = element.color.b;
+            const float alpha = (element.color.a > 0) ? (element.color.a / 255.0f) : 0.85f;
+            const int strokePx = (std::max)(8, static_cast<int>(std::lround(element.thickness)));
+            const int radiusPx = (std::max)(4, strokePx / 2);
+
+            cv::Mat mask = cv::Mat::zeros(aabb.size(), CV_8UC1);
+            if (element.penPoints.size() == 1) {
+                cv::circle(mask, cv::Point(element.penPoints[0].x - aabb.x, element.penPoints[0].y - aabb.y),
+                           radiusPx, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
+            } else {
+                std::vector<cv::Point> localPts;
+                localPts.reserve(element.penPoints.size());
+                for (const auto& p : element.penPoints) {
+                    localPts.emplace_back(p.x - aabb.x, p.y - aabb.y);
+                }
+                cv::polylines(mask, localPts, false, cv::Scalar(255), strokePx, cv::LINE_AA);
+                cv::circle(mask, localPts.front(), radiusPx, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
+                cv::circle(mask, localPts.back(), radiusPx, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
+            }
+
+            cv::Mat roi = canvas(aabb);
+            for (int r = 0; r < roi.rows; ++r) {
+                const uchar* mRow = mask.ptr<uchar>(r);
+                if (roi.channels() == 3) {
+                    cv::Vec3b* ptr = roi.ptr<cv::Vec3b>(r);
+                    for (int c = 0; c < roi.cols; ++c) {
+                        if (mRow[c] == 0) continue;
+                        const float effA = alpha * (static_cast<float>(mRow[c]) / 255.0f);
+                        cv::Vec3b& px = ptr[c];
+                        const int mb = (px[0] * hb) / 255;
+                        const int mg = (px[1] * hg) / 255;
+                        const int mr = (px[2] * hr) / 255;
+                        px[0] = static_cast<uchar>(px[0] * (1.0f - effA) + mb * effA);
+                        px[1] = static_cast<uchar>(px[1] * (1.0f - effA) + mg * effA);
+                        px[2] = static_cast<uchar>(px[2] * (1.0f - effA) + mr * effA);
+                    }
+                } else if (roi.channels() == 4) {
+                    cv::Vec4b* ptr = roi.ptr<cv::Vec4b>(r);
+                    for (int c = 0; c < roi.cols; ++c) {
+                        if (mRow[c] == 0) continue;
+                        const float effA = alpha * (static_cast<float>(mRow[c]) / 255.0f);
+                        cv::Vec4b& px = ptr[c];
+                        const int mb = (px[0] * hb) / 255;
+                        const int mg = (px[1] * hg) / 255;
+                        const int mr = (px[2] * hr) / 255;
+                        px[0] = static_cast<uchar>(px[0] * (1.0f - effA) + mb * effA);
+                        px[1] = static_cast<uchar>(px[1] * (1.0f - effA) + mg * effA);
+                        px[2] = static_cast<uchar>(px[2] * (1.0f - effA) + mr * effA);
+                    }
+                }
+            }
             return;
         }
         const int rawX1 = (std::min)(element.startPt.x, element.endPt.x);

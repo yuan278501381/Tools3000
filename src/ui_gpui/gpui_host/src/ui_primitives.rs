@@ -10,36 +10,356 @@
 //   4. 零裸英文错误泄漏：统一将后端错误码翻译为清晰自然的中文指引。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gpui_kit::component::animation::ease_out_cubic;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariant, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, Icon};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Disableable, Icon, Selectable, Sizable, Size,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, hsla, linear_color_stop, linear_gradient, point, pulsating_between, px, rgb,
-    Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, Div, ElementId, FontWeight,
-    Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, hsla, img, linear_color_stop, linear_gradient, point, pulsating_between, px, rgb,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent, Div, ElementId,
+    FontWeight, Hsla, Image, ImageFormat, ImageSource, InteractiveElement, Interactivity,
+    IntoElement, MouseButton, ObjectFit, ParentElement, PathBuilder, Pixels, RenderOnce,
+    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
+    StyledImage as _, Window,
 };
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
 use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
-use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette, SurfaceMaterial};
+use crate::theme_bridge::{
+    cached_mono_font_family, calibrated_rgb, hex_alpha, GpuiPalette, MaterialSpec,
+    MaterialSwatchKind,
+};
 #[allow(unused_imports)]
 pub use crate::typography::{
     quantize_type_size, tabular_num_features, TypographyExt, LH_CAPTION, TYPE_BODY, TYPE_CAPTION,
     TYPE_DISPLAY, TYPE_HARDWARE_SILKSCREEN, TYPE_SUBHEAD, TYPE_TITLE, WEIGHT_BODY, WEIGHT_STRONG,
 };
 
-/// 精密桌面控件高度令牌（对齐 Arke / Argus / Windows 11 原生桌面尺度）
-pub const BTN_H_COMPACT: f32 = 26.0;
-pub const BTN_H_STANDARD: f32 = 30.0;
+/// 精密桌面控件高度令牌（对齐 WinUI 3 Fluent 2 / macOS Sequoia / Linear 舒展按键尺度）
+pub const BTN_H_COMPACT: f32 = 28.0;
+pub const BTN_H_STANDARD: f32 = 32.0;
 pub const TAB_H_STANDARD: f32 = 28.0;
 pub const TITLEBAR_H: f32 = 36.0;
 pub const STATUSBAR_H: f32 = 26.0;
+
+/// 微晶物理按钮标准字号锚点：`Size::Size(px(19.0))` 让 `gpui-component` 按钮内文走 `.text_base()` (13.0px)
+/// 并使内置图标自动落于 `19.0 * 0.75 = 14.25px` 黄金比例，彻底打破 `.text_sm()` 11.375px 细小死锁。
+pub const BTN_SIZE_TOKEN_PX: f32 = 19.0;
+/// 微晶物理按钮统一圆角（8px 温润现代圆角）
+pub const BTN_RADIUS_PX: f32 = 8.0;
+
+/// 次级白瓷 / 暗钛实体按钮两层微晶物理光影（外层触地微影 + 顶部 1px 微白釉面内高光）
+pub fn button_surface_shadows(dark: bool) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if dark { 0.30 } else { 0.075 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 1.0, if dark { 0.10 } else { 0.70 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+    ]
+}
+
+/// 主行动按钮三层精工微晶光影（紧贴触地微影 + 柔和主题色漫反射轻影 + 顶部 1px 微白釉面内高光）
+pub fn button_primary_shadows(dark: bool, accent: Hsla) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if dark { 0.34 } else { 0.14 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(
+                accent.h,
+                accent.s,
+                if dark { 0.45 } else { 0.38 },
+                if dark { 0.24 } else { 0.22 },
+            ),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(5.0),
+            spread_radius: px(-1.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 1.0, if dark { 0.22 } else { 0.26 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+    ]
+}
+
+/// 语义实心按钮（Danger / Warning / Success / Info）两层微晶光影（外层触地微影 + 顶部 1px 釉面内高光）
+pub fn button_semantic_shadows(dark: bool) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if dark { 0.32 } else { 0.13 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 1.0, if dark { 0.20 } else { 0.24 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+    ]
+}
+
+/// Tools3000 全站微晶物理按键原语（零侵入透明包装 `gpui-component::Button`）
+///
+/// 5 大根治升级（单一事实源，自动覆盖全软件所有调用方）：
+///   1. 通过 `Size::Size(px(19.0))` 彻底打破 `gpui-component` `.text_sm()` 11.375px 蚂蚁字死锁 -> 精确 `13.0px` + `14.25px` 图标；
+///   2. 默认字重 `MEDIUM (500)`、主按钮/危险实心按钮自动升格 `SEMIBOLD (600)`，饱满锐利零发虚；
+///   3. `.outline()` 次级按钮走白瓷/暗钛实体底色 (`theme.colors.button`) + 清晰 1px 边框 (`theme.colors.input`)，
+///      彻底消除浅色亚克力/云母材质下 `input_background()` 全透明糊成一团的缺陷；
+///   4. 仅对非禁用实体/主/语义按键挂载克制两~三层微晶触地微影与顶部 1px 釉面内高光；
+///   5. `.ghost()` / `.link()` / `.text()` 100% 保持纯净零阴影零边框，`.disabled(true)` 自动撤影。
+#[derive(IntoElement)]
+pub struct T3kButton {
+    inner: Button,
+    variant: ButtonVariant,
+    outline: bool,
+    disabled: bool,
+}
+
+#[allow(dead_code)]
+impl T3kButton {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, height: f32) -> Self {
+        let pad_x = if height >= BTN_H_STANDARD { 13.0 } else { 11.0 };
+        let inner = Button::new(id.into())
+            .with_size(Size::Size(px(BTN_SIZE_TOKEN_PX)))
+            .h(px(height))
+            .px(px(pad_x))
+            .rounded(px(BTN_RADIUS_PX))
+            .font_weight(FontWeight::MEDIUM)
+            .label(label.into());
+        Self {
+            inner,
+            variant: ButtonVariant::Default,
+            outline: false,
+            disabled: false,
+        }
+    }
+
+    /// 标记次级描边/实体风格；Default 变体自动保留白瓷/暗钛实体按键表面，彻底避免透明糊底。
+    pub fn outline(mut self) -> Self {
+        self.outline = true;
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.inner = self.inner.label(label);
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.inner = self.inner.icon(icon.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.inner = self.inner.tooltip(tooltip);
+        self
+    }
+
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.inner = self.inner.loading(loading);
+        self
+    }
+
+    pub fn loading_icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.inner = self.inner.loading_icon(icon.into());
+        self
+    }
+
+    pub fn compact(mut self) -> Self {
+        self.inner = self.inner.compact();
+        self
+    }
+
+    pub fn rounded(mut self, rounded: impl Into<ButtonRounded>) -> Self {
+        self.inner = self.inner.rounded(rounded);
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.inner = self.inner.on_click(handler);
+        self
+    }
+
+    pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.inner = self.inner.on_hover(handler);
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.inner = self.inner.accessibility_label(label);
+        self
+    }
+
+    pub fn dropdown_caret(mut self, dropdown_caret: bool) -> Self {
+        self.inner = self.inner.dropdown_caret(dropdown_caret);
+        self
+    }
+}
+
+impl ButtonVariants for T3kButton {
+    fn with_variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self.inner = self.inner.with_variant(variant);
+        self
+    }
+}
+
+impl Disableable for T3kButton {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self.inner = self.inner.disabled(disabled);
+        self
+    }
+}
+
+impl Selectable for T3kButton {
+    fn selected(mut self, selected: bool) -> Self {
+        self.inner = self.inner.selected(selected);
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.inner.is_selected()
+    }
+
+    fn open(mut self, open: bool) -> Self {
+        self.inner = self.inner.open(open);
+        self
+    }
+
+    fn is_open(&self) -> bool {
+        self.inner.is_open()
+    }
+}
+
+impl Sizable for T3kButton {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.inner = self.inner.with_size(size);
+        self
+    }
+}
+
+impl gpui_kit::Styled for T3kButton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.inner.style()
+    }
+}
+
+impl InteractiveElement for T3kButton {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.inner.interactivity()
+    }
+}
+
+impl ParentElement for T3kButton {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.inner.extend(elements);
+    }
+}
+
+impl RenderOnce for T3kButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let is_dark = cx.theme().is_dark();
+        let accent = cx.theme().primary;
+        let mut btn = self.inner;
+
+        match self.variant {
+            ButtonVariant::Ghost | ButtonVariant::Link | ButtonVariant::Text => {
+                // 幽灵 / 链接 / 文本按钮 100% 保持清爽，绝不挂载实体边界或投影
+            }
+            ButtonVariant::Primary if !self.outline => {
+                let rim = if is_dark {
+                    hsla(accent.h, accent.s, (accent.l + 0.14).min(0.86), 0.34)
+                } else {
+                    hsla(accent.h, accent.s, (accent.l - 0.10).max(0.12), 0.68)
+                };
+                btn = btn
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .border_1()
+                    .border_color(rim);
+                if !self.disabled {
+                    btn = btn.shadow(button_primary_shadows(is_dark, accent));
+                }
+            }
+            ButtonVariant::Danger
+            | ButtonVariant::Warning
+            | ButtonVariant::Success
+            | ButtonVariant::Info
+                if !self.outline =>
+            {
+                let rim = hsla(0.0, 0.0, if is_dark { 1.0 } else { 0.0 }, if is_dark { 0.18 } else { 0.16 });
+                btn = btn
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .border_1()
+                    .border_color(rim);
+                if !self.disabled {
+                    btn = btn.shadow(button_semantic_shadows(is_dark));
+                }
+            }
+            ButtonVariant::Default | ButtonVariant::Secondary => {
+                // Default + .outline() 不再转发给 gpui-component 的透明 input_background()，
+                // 而是直接使用 theme.colors.button 白瓷/暗钛实体底色 + theme.colors.input 1px 清晰边框 + 两层微晶光影！
+                if !self.disabled {
+                    btn = btn.shadow(button_surface_shadows(is_dark));
+                }
+            }
+            _ => {
+                if self.outline {
+                    btn = btn.outline();
+                }
+                if !self.disabled {
+                    btn = btn.shadow(button_surface_shadows(is_dark));
+                }
+            }
+        }
+
+        btn
+    }
+}
+
+/// 构造全站统一微晶物理质感按钮（13px 清晰字号 / 500+ 饱满字重 / 28px 紧凑或 32px 标准高度）
+pub fn t3k_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    height: f32,
+) -> T3kButton {
+    T3kButton::new(id, label, height)
+}
 
 /// 同心圆圆角阶梯（r_5 芯片键帽 / r_7 常规控件 / r_10 纸张卡片 / r_14 浮窗）
 pub const R_CHIP: f32 = 5.0;
@@ -76,6 +396,176 @@ pub fn card_shadows(dark: bool) -> Vec<BoxShadow> {
             },
         ]
     }
+}
+
+/// 材质色板感知的正文卡片轻盈空气阴影（读取 `GpuiPalette::card_shadow_warm_tint`，护眼暖纸自动带微暖茶影）
+pub fn card_shadows_for_palette(pal: GpuiPalette) -> Vec<BoxShadow> {
+    if pal.dark {
+        vec![BoxShadow {
+            color: pal.card_shadow_warm_tint,
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(3.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    } else {
+        vec![
+            BoxShadow {
+                color: pal.card_shadow_warm_tint,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(
+                    pal.card_shadow_warm_tint.h,
+                    pal.card_shadow_warm_tint.s,
+                    pal.card_shadow_warm_tint.l,
+                    (pal.card_shadow_warm_tint.a * 0.85).min(0.06),
+                ),
+                offset: point(px(0.0), px(3.0)),
+                blur_radius: px(10.0),
+                spread_radius: px(-3.0),
+                inset: false,
+            },
+        ]
+    }
+}
+
+/// 数据驱动材质缩略预览条（标准尺寸 26px，零材质枚举硬编码；新增材质仅需在 `theme_bridge::MATERIAL_PRESETS` 注册）
+pub fn material_preview_swatch(spec: &MaterialSpec, is_dark: bool, pal: GpuiPalette) -> Div {
+    material_preview_swatch_sized(spec, is_dark, 26.0, 5.0, pal)
+}
+
+/// 自定义尺寸的材质缩略预览条（顶栏紧凑浮卡 18px / 系统设置页标准卡 26px 单一事实源复用）
+pub fn material_preview_swatch_sized(
+    spec: &MaterialSpec,
+    is_dark: bool,
+    height_px: f32,
+    radius_px: f32,
+    pal: GpuiPalette,
+) -> Div {
+    let sw = spec.preview_swatch_spec;
+    let sp = if is_dark { sw.dark } else { sw.light };
+    let compact = height_px <= 20.0;
+    let pad = if compact { 2.5 } else { 3.0 };
+    let inner_r = if compact { 2.0 } else { 3.0 };
+    let sidebar_w = if compact { 12.0 } else { 17.0 };
+
+    let border_col = if sp.border_alpha == 0 {
+        pal.border_hairline
+    } else {
+        hex_alpha(sp.border_hex, sp.border_alpha)
+    };
+    let sidebar_bg = hex_alpha(sp.sidebar_hex, sp.sidebar_alpha);
+    let card_bg = hex_alpha(sp.card_hex, sp.card_alpha);
+
+    let mut shell = h_flex()
+        .relative()
+        .h(px(height_px))
+        .w_full()
+        .rounded(px(radius_px))
+        .overflow_hidden()
+        .border_1()
+        .border_color(border_col);
+
+    if sp.bg_start_hex != sp.bg_end_hex {
+        shell = shell.bg(linear_gradient(
+            sp.gradient_angle_deg as f32,
+            linear_color_stop(calibrated_rgb(sp.bg_start_hex), 0.0),
+            linear_color_stop(calibrated_rgb(sp.bg_end_hex), 1.0),
+        ));
+    } else {
+        shell = shell.bg(calibrated_rgb(sp.bg_start_hex));
+    }
+
+    if sw.has_frosted_grain || matches!(sw.kind, MaterialSwatchKind::FrostedGlass) {
+        if sp.glow_a_alpha > 0 {
+            shell = shell.child(
+                div()
+                    .absolute()
+                    .left(px(if compact { 5.0 } else { 8.0 }))
+                    .top(px(-2.0))
+                    .size(px(if compact { 16.0 } else { 22.0 }))
+                    .rounded(px(99.0))
+                    .bg(hex_alpha(sp.glow_a_hex, sp.glow_a_alpha)),
+            );
+        }
+        if sp.glow_b_alpha > 0 {
+            shell = shell.child(
+                div()
+                    .absolute()
+                    .right(px(if compact { 6.0 } else { 10.0 }))
+                    .bottom(px(-3.0))
+                    .size(px(if compact { 15.0 } else { 20.0 }))
+                    .rounded(px(99.0))
+                    .bg(hex_alpha(sp.glow_b_hex, sp.glow_b_alpha)),
+            );
+        }
+        if sw.has_frosted_grain {
+            // 极轻微晶磨砂点阵高光（零材质枚举分支，表达毛玻璃折射层次）
+            let grain_col = if is_dark {
+                hsla(0.0, 0.0, 1.0, 0.16)
+            } else {
+                hsla(0.0, 0.0, 1.0, 0.55)
+            };
+            for &(gx, gy) in &[(10.0_f32, 4.0_f32), (26.0, 10.0), (44.0, 5.0)] {
+                shell = shell.child(
+                    div()
+                        .absolute()
+                        .left(px(gx))
+                        .top(px(gy))
+                        .size(px(1.5))
+                        .rounded(px(99.0))
+                        .bg(grain_col),
+                );
+            }
+        }
+    }
+
+    let inner = match sw.kind {
+        MaterialSwatchKind::AmbientGradient if !compact => h_flex()
+            .relative()
+            .size_full()
+            .p(px(pad + 0.5))
+            .gap(px(pad))
+            .child(
+                div()
+                    .w(px(sidebar_w - 2.0))
+                    .h_full()
+                    .rounded(px(inner_r))
+                    .bg(sidebar_bg),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .rounded(px(inner_r))
+                    .bg(card_bg),
+            ),
+        _ => h_flex()
+            .relative()
+            .size_full()
+            .p(px(pad))
+            .gap(px(pad))
+            .child(
+                div()
+                    .w(px(sidebar_w))
+                    .h_full()
+                    .rounded(px(inner_r))
+                    .bg(sidebar_bg),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .rounded(px(inner_r))
+                    .bg(card_bg),
+            ),
+    };
+
+    shell.child(inner)
 }
 
 /// 分段激活块极轻 1px 贴地轮廓影（浅色下令白色分段块自然立起，零脏灰晕染）
@@ -117,6 +607,43 @@ pub fn floating_shadows(dark: bool) -> Vec<BoxShadow> {
             inset: false,
         },
     ]
+}
+
+/// 同窗口悬浮下拉/弹出菜单的单一事实源实底外壳原语（零透字重影 + 防锚点漂移）
+///
+/// 架构铁律：
+///   1. GPUI 同 HWND 内半透 `pal.surface_bg` 无局部高斯模糊，叠在文字上必产生重影，
+///      因此一切下拉菜单/上下文浮层强制使用 100% 不透明 `pal.popover_bg` + `pal.overlay_border` + `.occlude()`；
+///   2. 严禁在本原语返回的 `.absolute()` 外壳上直接链式调用 `.overflow_*_scrollbar()`
+///      （`gpui-component` 滚动包装盒会吞掉绝对定位坐标导致菜单飞至左边界）；
+///      若内容需滚动，必须通过 `.child(div().w_full().h(px(body_h)).overflow_y_scrollbar()...)` 物理分层挂载。
+pub fn opaque_popover_shell(id: impl Into<ElementId>, pal: GpuiPalette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .rounded(px(R_OVERLAY))
+        .bg(pal.popover_bg)
+        .border_1()
+        .border_color(pal.overlay_border)
+        .shadow(floating_shadows(pal.dark))
+        .overflow_hidden()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// 计算不透明下拉列表的确定外框高度（含 2px 上下边框，供外层定位壳与内层定高滚动区协同使用）
+pub fn compute_popover_list_height(
+    item_count: usize,
+    row_h: f32,
+    gap: f32,
+    pad_y: f32,
+    max_h: f32,
+) -> f32 {
+    if item_count == 0 {
+        return (pad_y + 2.0).min(max_h);
+    }
+    let rows_h = item_count as f32 * row_h + (item_count.saturating_sub(1)) as f32 * gap;
+    (rows_h + pad_y + 2.0).min(max_h)
 }
 
 /// Tools3000 官方 3D 折带 T 标志 (T-Ribbon Color Vector · 1:1 复刻 resources/logo.svg)
@@ -259,31 +786,30 @@ struct PbtKeycapTokens {
 }
 
 fn pbt_keycap_tokens(pal: GpuiPalette) -> PbtKeycapTokens {
-    let warm = pal.material == SurfaceMaterial::Warm;
     if pal.dark {
         PbtKeycapTokens {
-            face_bg: Hsla::from(rgb(if warm { 0x2F2A24 } else { 0x272D3C })),
-            border_top_side: Hsla::from(rgb(if warm { 0x4C443B } else { 0x3E475D })),
-            wall_bottom: Hsla::from(rgb(if warm { 0x15120F } else { 0x0F121A })),
-            text_col: Hsla::from(rgb(if warm { 0xF4EEE6 } else { 0xEAF0FA })),
+            face_bg: pal.keycap_face_bg,
+            border_top_side: pal.keycap_border,
+            wall_bottom: pal.keycap_wall_bottom,
+            text_col: pal.keycap_text,
             top_highlight: hsla(0.0, 0.0, 1.0, 0.11),
             contact_shadow: hsla(0.0, 0.0, 0.0, 0.48),
             ambient_shadow: hsla(0.0, 0.0, 0.0, 0.34),
-            slot_well_bg: Hsla::from(rgb(if warm { 0x171411 } else { 0x12151E })),
-            slot_well_hover_bg: Hsla::from(rgb(if warm { 0x1D1A16 } else { 0x171B26 })),
+            slot_well_bg: pal.keycap_slot_bg,
+            slot_well_hover_bg: pal.keycap_slot_hover_bg,
             slot_inset_shadow: hsla(0.0, 0.0, 0.0, 0.38),
         }
     } else {
         PbtKeycapTokens {
-            face_bg: Hsla::from(rgb(if warm { 0xFDFBF7 } else { 0xFCFDFE })),
-            border_top_side: Hsla::from(rgb(if warm { 0xDDD5C8 } else { 0xD5DCE7 })),
-            wall_bottom: Hsla::from(rgb(if warm { 0xC6BCAC } else { 0xBDC6D7 })),
-            text_col: Hsla::from(rgb(if warm { 0x2F281F } else { 0x262E3D })),
+            face_bg: pal.keycap_face_bg,
+            border_top_side: pal.keycap_border,
+            wall_bottom: pal.keycap_wall_bottom,
+            text_col: pal.keycap_text,
             top_highlight: hsla(0.0, 0.0, 1.0, 0.96),
             contact_shadow: hsla(0.0, 0.0, 0.0, 0.08),
             ambient_shadow: hsla(0.0, 0.0, 0.0, 0.06),
-            slot_well_bg: Hsla::from(rgb(if warm { 0xEFECE4 } else { 0xEDF1F7 })),
-            slot_well_hover_bg: Hsla::from(rgb(if warm { 0xF5F2EB } else { 0xF3F6FB })),
+            slot_well_bg: pal.keycap_slot_bg,
+            slot_well_hover_bg: pal.keycap_slot_hover_bg,
             slot_inset_shadow: hsla(0.0, 0.0, 0.0, 0.065),
         }
     }
@@ -790,6 +1316,93 @@ pub fn hotkey_empty_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -> D
         .child(localized)
 }
 
+/// 快捷键总览页右侧「避让应用」操作轨固定宽度（保证空态 26px 幽灵盾牌与已配置态柔和微胶囊均不偏移 47 行键帽右边缘）
+pub const HOTKEY_EXCLUSION_RAIL_WIDTH_PX: f32 = 38.0;
+
+/// 生成热键避让应用触发器的精准 Tooltip 文案（纯函数，支持预览前 3 个已避让进程名）
+pub fn format_hotkey_exclusion_tooltip(excluded_apps: &[String]) -> SharedString {
+    if excluded_apps.is_empty() {
+        return i18n::t_or(
+            "hotkey.exclusionEmptyTip",
+            "设置此热键的避让应用（在指定软件内自动让出）",
+            "Set app exclusions for this shortcut (yields automatically in selected apps)",
+        );
+    }
+    let preview = if excluded_apps.len() <= 3 {
+        excluded_apps.join(", ")
+    } else {
+        format!("{} ...", excluded_apps[..3].join(", "))
+    };
+    let count_s = excluded_apps.len().to_string();
+    let tpl = i18n::t_or_str(
+        "hotkey.exclusionConfiguredTip",
+        "已避让 {{count}} 个应用：{{apps}}（点击编辑）",
+        "Excluded in {{count}} app(s): {{apps}} (click to edit)",
+    );
+    SharedString::from(
+        tpl.replace("{{count}}", &count_s)
+            .replace("{{apps}}", &preview),
+    )
+}
+
+/// 热键应用避让触发器（方案 B · VS Code / Notion 极简列表流，全站单一事实源）：
+/// - 未配置避让（空态）：平时完全隐身（`.invisible()`，零噪点），仅在整行 `row_group` 悬停时显现为
+///   26x26 无框无底幽灵盾牌图标（与右侧清空按钮视觉重量 1:1 对称，绝不推动键帽）；
+/// - 已配置避让（count > 0）：常驻克制柔和的淡强调色微胶囊（盾牌图标 + 数量），悬停即预览避让进程名单。
+pub fn hotkey_exclusion_trigger(
+    id: impl Into<ElementId>,
+    row_group: SharedString,
+    excluded_apps: &[String],
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let tip = format_hotkey_exclusion_tooltip(excluded_apps);
+    if excluded_apps.is_empty() {
+        div()
+            .id(id)
+            .size(px(26.0))
+            .flex_shrink_0()
+            .rounded(px(R_CONTROL))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .invisible()
+            .group_hover(row_group, |s| s.visible())
+            .text_color(pal.text_muted)
+            .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .child(lucide_svg("shield", 13.5).text_color(pal.text_muted))
+    } else {
+        let hover_bg = hex_alpha(pal.accent_hex, if pal.dark { 0x36 } else { 0x22 });
+        let count_str = excluded_apps.len().to_string();
+        h_dir()
+            .id(id)
+            .h(px(24.0))
+            .px(px(6.5))
+            .flex_shrink_0()
+            .rounded(px(R_CHIP))
+            .items_center()
+            .justify_center()
+            .gap(px(3.5))
+            .cursor_pointer()
+            .bg(pal.accent_soft)
+            .border_1()
+            .border_color(pal.accent_border)
+            .hover(move |s| s.bg(hover_bg))
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .child(lucide_svg("shield", 12.0).text_color(pal.accent_text))
+            .child(
+                div()
+                    .text_size(px(TYPE_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.accent_text)
+                    .tabular_nums()
+                    .whitespace_nowrap()
+                    .child(count_str),
+            )
+    }
+}
+
 /// 将快捷键字符串统一规范为宽敞舒展的物理键帽文本（如 `"Ctrl+Shift+Escape"` -> `"Ctrl + Shift + Esc"`）
 #[cfg(test)]
 pub fn format_display_keycap_combo(raw: &str) -> String {
@@ -963,7 +1576,7 @@ pub fn elevated_card(pal: GpuiPalette) -> Div {
         .bg(pal.surface_bg)
         .border_1()
         .border_color(pal.border_subtle)
-        .shadow(card_shadows(pal.dark))
+        .shadow(card_shadows_for_palette(pal))
 }
 
 /// 嵌入式纸张画布（嵌于云母 / 亚克力 / 白瓷 / 曜石外框内的 r_10 浮起主画布）
@@ -977,7 +1590,7 @@ pub fn paper_surface(pal: GpuiPalette) -> Div {
         .bg(pal.paper_bg)
         .border_1()
         .border_color(pal.border_subtle)
-        .shadow(card_shadows(pal.dark))
+        .shadow(card_shadows_for_palette(pal))
         .overflow_hidden()
 }
 
@@ -2196,29 +2809,31 @@ pub fn offline_model_manifest_panel(
                                         .items_center()
                                         .gap(px(4.0))
                                         .child(
-                                            Button::new(SharedString::from(format!(
-                                                "{prefix}-f{fi}-u{ui}-cp"
-                                            )))
+                                            t3k_button(
+                                                SharedString::from(format!(
+                                                    "{prefix}-f{fi}-u{ui}-cp"
+                                                )),
+                                                i18n::t_or("", "复制链接", "Copy Link"),
+                                                BTN_H_COMPACT,
+                                            )
                                             .outline()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(8.0))
-                                            .rounded(px(R_CONTROL))
+                                            .px(px(9.0))
                                             .icon(t3k_btn_icon("copy"))
-                                            .label(i18n::t_or("", "复制链接", "Copy Link"))
                                             .on_click(move |_, window, cx| {
                                                 on_copy(url_copy.clone(), window, cx);
                                             }),
                                         )
                                         .child(
-                                            Button::new(SharedString::from(format!(
-                                                "{prefix}-f{fi}-u{ui}-open"
-                                            )))
+                                            t3k_button(
+                                                SharedString::from(format!(
+                                                    "{prefix}-f{fi}-u{ui}-open"
+                                                )),
+                                                i18n::t_or("", "浏览器打开", "Open in Browser"),
+                                                BTN_H_COMPACT,
+                                            )
                                             .outline()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(8.0))
-                                            .rounded(px(R_CONTROL))
+                                            .px(px(9.0))
                                             .icon(t3k_btn_icon("external-link"))
-                                            .label(i18n::t_or("", "浏览器打开", "Open in Browser"))
                                             .on_click(move |_, window, cx| {
                                                 on_open(url_open.clone(), window, cx);
                                             }),
@@ -2241,71 +2856,76 @@ pub fn offline_model_manifest_panel(
                 .when(has_any_url, |bar| {
                     let payload_all = all_urls_text.clone();
                     bar.child(
-                        Button::new(SharedString::from(format!("{prefix}-copy-all")))
-                            .outline()
-                            .h(px(BTN_H_COMPACT))
-                            .px(px(9.0))
-                            .rounded(px(R_CONTROL))
-                            .icon(t3k_btn_icon("copy"))
-                            .label(i18n::t_or("", "复制全部链接", "Copy All Links"))
-                            .on_click(move |_, window, cx| {
-                                copy_all_cb(payload_all.clone(), window, cx);
-                            }),
+                        t3k_button(
+                            SharedString::from(format!("{prefix}-copy-all")),
+                            i18n::t_or("", "复制全部链接", "Copy All Links"),
+                            BTN_H_COMPACT,
+                        )
+                        .outline()
+                        .px(px(10.0))
+                        .icon(t3k_btn_icon("copy"))
+                        .on_click(move |_, window, cx| {
+                            copy_all_cb(payload_all.clone(), window, cx);
+                        }),
                     )
                 })
                 .child(
-                    Button::new(SharedString::from(format!("{prefix}-import-files")))
-                        .primary()
-                        .h(px(BTN_H_COMPACT))
-                        .px(px(10.0))
-                        .rounded(px(R_CONTROL))
-                        .icon(t3k_btn_icon("upload"))
-                        .label(i18n::t_or(
+                    t3k_button(
+                        SharedString::from(format!("{prefix}-import-files")),
+                        i18n::t_or(
                             "",
                             "导入本地文件 / 压缩包 (.onnx/.zip)",
                             "Import Files / Archive (.onnx/.zip)",
-                        ))
-                        .on_click(move |_, window, cx| {
-                            import_files_cb(window, cx);
-                        }),
+                        ),
+                        BTN_H_COMPACT,
+                    )
+                    .primary()
+                    .px(px(11.0))
+                    .icon(t3k_btn_icon("upload"))
+                    .on_click(move |_, window, cx| {
+                        import_files_cb(window, cx);
+                    }),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("{prefix}-import-folder")))
-                        .outline()
-                        .h(px(BTN_H_COMPACT))
-                        .px(px(9.0))
-                        .rounded(px(R_CONTROL))
-                        .icon(t3k_btn_icon("folder-input"))
-                        .label(i18n::t_or("", "导入文件夹", "Import Folder"))
-                        .on_click(move |_, window, cx| {
-                            import_folder_cb(window, cx);
-                        }),
+                    t3k_button(
+                        SharedString::from(format!("{prefix}-import-folder")),
+                        i18n::t_or("", "导入文件夹", "Import Folder"),
+                        BTN_H_COMPACT,
+                    )
+                    .outline()
+                    .px(px(10.0))
+                    .icon(t3k_btn_icon("folder-input"))
+                    .on_click(move |_, window, cx| {
+                        import_folder_cb(window, cx);
+                    }),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("{prefix}-rescan")))
-                        .outline()
-                        .h(px(BTN_H_COMPACT))
-                        .px(px(9.0))
-                        .rounded(px(R_CONTROL))
-                        .icon(t3k_btn_icon("refresh-cw"))
-                        .label(i18n::t_or("", "重新扫描目录", "Rescan Directory"))
-                        .on_click(move |_, window, cx| {
-                            rescan_cb(window, cx);
-                        }),
+                    t3k_button(
+                        SharedString::from(format!("{prefix}-rescan")),
+                        i18n::t_or("", "重新扫描目录", "Rescan Directory"),
+                        BTN_H_COMPACT,
+                    )
+                    .outline()
+                    .px(px(10.0))
+                    .icon(t3k_btn_icon("refresh-cw"))
+                    .on_click(move |_, window, cx| {
+                        rescan_cb(window, cx);
+                    }),
                 )
                 .when(!target_dir.is_empty(), |bar| {
                     let dir_arg = target_dir.clone();
                     bar.child(
-                        Button::new(SharedString::from(format!("{prefix}-open-dir")))
-                            .ghost()
-                            .h(px(BTN_H_COMPACT))
-                            .px(px(9.0))
-                            .rounded(px(R_CONTROL))
-                            .icon(t3k_btn_icon("folder-open"))
-                            .label(i18n::t_or("", "打开模型目录", "Open Model Folder"))
-                            .on_click(move |_, window, cx| {
-                                open_dir_cb(dir_arg.clone(), window, cx);
-                            }),
+                        t3k_button(
+                            SharedString::from(format!("{prefix}-open-dir")),
+                            i18n::t_or("", "打开模型目录", "Open Model Folder"),
+                            BTN_H_COMPACT,
+                        )
+                        .ghost()
+                        .px(px(10.0))
+                        .icon(t3k_btn_icon("folder-open"))
+                        .on_click(move |_, window, cx| {
+                            open_dir_cb(dir_arg.clone(), window, cx);
+                        }),
                     )
                 }),
         )
@@ -2459,6 +3079,460 @@ pub fn neutral_checkbox_tile(
         )
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 纯净通用层原始软件图标缓存与渲染原语（零业务耦合、零反向依赖、128 项有界 LRU）
+// ─────────────────────────────────────────────────────────────────────────────
+
+const APP_ICON_CACHE_MAX_ENTRIES: usize = 128;
+const APP_ICON_MAX_DECODED_BYTES: usize = 2 * 1024 * 1024;
+const PROCESS_ICON_KEY_PREFIX: &str = "proc:";
+
+struct LruAppIconEntry {
+    uri_hash: u64,
+    image: Option<Arc<Image>>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct AppIconCacheState {
+    clock: u64,
+    entries: HashMap<String, LruAppIconEntry>,
+}
+
+impl AppIconCacheState {
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn evict_lru_if_needed(&mut self) {
+        while self.entries.len() >= APP_ICON_CACHE_MAX_ENTRIES {
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = victim {
+                self.entries.remove(&k);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+fn app_icon_cache() -> &'static Mutex<AppIconCacheState> {
+    static CACHE: OnceLock<Mutex<AppIconCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(AppIconCacheState::default()))
+}
+
+fn hash_str_64(s: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn normalize_process_icon_key(process_name: &str) -> String {
+    let trimmed = process_name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn decode_base64_icon_bytes(input: &str) -> Option<Vec<u8>> {
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.is_empty() || clean.len() % 4 != 0 {
+        return None;
+    }
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
+fn detect_icon_image_format(mime_hint: &str, bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some(ImageFormat::Png);
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some(ImageFormat::Jpeg);
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(ImageFormat::Webp);
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some(ImageFormat::Gif);
+    }
+    if bytes.len() >= 2 && &bytes[..2] == b"BM" {
+        return Some(ImageFormat::Bmp);
+    }
+    if bytes.len() >= 4 && &bytes[..4] == b"\x00\x00\x01\x00" {
+        return Some(ImageFormat::Ico);
+    }
+    let lower = mime_hint.to_ascii_lowercase();
+    if lower.contains("png") {
+        Some(ImageFormat::Png)
+    } else if lower.contains("jpeg") || lower.contains("jpg") {
+        Some(ImageFormat::Jpeg)
+    } else if lower.contains("webp") {
+        Some(ImageFormat::Webp)
+    } else if lower.contains("gif") {
+        Some(ImageFormat::Gif)
+    } else if lower.contains("bmp") {
+        Some(ImageFormat::Bmp)
+    } else if lower.contains("icon") || lower.contains("ico") {
+        Some(ImageFormat::Ico)
+    } else {
+        None
+    }
+}
+
+fn decode_icon_data_uri_raw(data_uri: &str) -> Option<Arc<Image>> {
+    let trimmed = data_uri.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (mime_hint, b64_part) = if let Some(comma) = trimmed.find(',') {
+        (&trimmed[..comma], &trimmed[comma + 1..])
+    } else {
+        ("", trimmed)
+    };
+    let bytes = decode_base64_icon_bytes(b64_part)?;
+    if bytes.is_empty() || bytes.len() > APP_ICON_MAX_DECODED_BYTES {
+        return None;
+    }
+    let fmt = detect_icon_image_format(mime_hint, &bytes)?;
+    Some(Arc::new(Image::from_bytes(fmt, bytes)))
+}
+
+/// 解码或从有界 128 项 LRU 缓存中 O(1) 读取软件图标（相同键且内容哈希一致时直接复用）
+pub fn decode_or_get_cached_app_icon(cache_key: &str, data_uri: &str) -> Option<Arc<Image>> {
+    let key = cache_key.trim();
+    let uri = data_uri.trim();
+    if key.is_empty() || uri.is_empty() {
+        return None;
+    }
+    let uri_hash = hash_str_64(uri);
+    if let Ok(mut guard) = app_icon_cache().lock() {
+        let tick = guard.next_tick();
+        if let Some(entry) = guard.entries.get_mut(key) {
+            if entry.uri_hash == uri_hash {
+                entry.last_used = tick;
+                return entry.image.clone();
+            }
+        }
+    }
+
+    let decoded = decode_icon_data_uri_raw(uri);
+    if let Ok(mut guard) = app_icon_cache().lock() {
+        let tick = guard.next_tick();
+        if !guard.entries.contains_key(key) {
+            guard.evict_lru_if_needed();
+        }
+        guard.entries.insert(
+            key.to_string(),
+            LruAppIconEntry {
+                uri_hash,
+                image: decoded.clone(),
+                last_used: tick,
+            },
+        );
+    }
+    decoded
+}
+
+/// 清空全局软件图标 LRU 缓存（供关窗或冷路径内存修剪调用，立即归还位图堆内存）
+#[allow(dead_code)]
+pub fn clear_app_icon_cache() {
+    if let Ok(mut guard) = app_icon_cache().lock() {
+        guard.entries.clear();
+        guard.clock = 0;
+    }
+}
+
+/// 将进程名与真实软件图标 Data URI 规范化写入全局 LRU 缓存（统一小写 exe 名，全站进程芯片 O(1) 共享）
+pub fn cache_process_icon_uri(process_name: &str, data_uri: &str) {
+    let norm = normalize_process_icon_key(process_name);
+    if norm.is_empty() || data_uri.trim().is_empty() {
+        return;
+    }
+    let key = format!("{PROCESS_ICON_KEY_PREFIX}{norm}");
+    let _ = decode_or_get_cached_app_icon(&key, data_uri);
+}
+
+/// 按进程名 O(1) 查询全局软件图标缓存（自动归一化大小写与路径前缀）
+pub fn get_cached_process_icon(process_name: &str) -> Option<Arc<Image>> {
+    let norm = normalize_process_icon_key(process_name);
+    if norm.is_empty() {
+        return None;
+    }
+    let prefixed = format!("{PROCESS_ICON_KEY_PREFIX}{norm}");
+    let mut guard = app_icon_cache().lock().ok()?;
+    let tick = guard.next_tick();
+    if let Some(entry) = guard.entries.get_mut(&prefixed) {
+        entry.last_used = tick;
+        return entry.image.clone();
+    }
+    if let Some(entry) = guard.entries.get_mut(&norm) {
+        entry.last_used = tick;
+        return entry.image.clone();
+    }
+    None
+}
+
+/// 纯净通用软件图标渲染原语：命中真实彩色图标时以高分屏 `ObjectFit::Contain` 锐利渲染，
+/// 否则优雅降级为指定 Lucide 矢量图标。
+pub fn app_icon_badge(
+    icon_img: Option<Arc<Image>>,
+    fallback_lucide: &'static str,
+    size_px: f32,
+    fallback_color: Hsla,
+) -> AnyElement {
+    if let Some(image) = icon_img {
+        img(ImageSource::Image(image))
+            .size(px(size_px))
+            .flex_shrink_0()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element()
+    } else {
+        lucide_svg(fallback_lucide, size_px)
+            .flex_shrink_0()
+            .text_color(fallback_color)
+            .into_any_element()
+    }
+}
+
+/// 紧凑实体标签右侧清除小叉按钮原语（搭配 `removable_entity_chip` 复用，全站统一进程/路径/快捷键标签流）
+pub fn entity_chip_remove_btn(id: impl Into<ElementId>, pal: GpuiPalette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(18.0))
+        .flex_shrink_0()
+        .rounded(px(99.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(pal.text_muted)
+        .hover(move |s| s.bg(pal.wash).text_color(pal.danger))
+        .child(lucide_svg("x", 11.0))
+}
+
+/// 可定制图标元素的紧凑可移除实体标签胶囊底层封装
+pub fn removable_entity_chip_custom_icon(
+    icon_el: AnyElement,
+    label: impl Into<String>,
+    is_mono: bool,
+    max_width_px: f32,
+    pal: GpuiPalette,
+    remove_btn: Stateful<Div>,
+) -> Div {
+    let text = label.into();
+    let display = if is_mono {
+        ltr_isolate(&text).to_string()
+    } else {
+        text.clone()
+    };
+    let text_el = div()
+        .min_w_0()
+        .max_w(px(max_width_px))
+        .truncate()
+        .text_size(px(TYPE_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(pal.text_primary)
+        .when(is_mono, |el| el.font_family(cached_mono_font_family()))
+        .child(display);
+
+    h_dir()
+        .h(px(28.0))
+        .max_w_full()
+        .pl(px(9.0))
+        .pr(px(5.0))
+        .gap(px(6.0))
+        .items_center()
+        .rounded(px(R_CONTROL))
+        .bg(pal.surface_elevated)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .child(icon_el)
+        .child(text_el)
+        .child(remove_btn)
+}
+
+/// 世界级紧凑可移除实体标签胶囊（彻底取代 700~1070px 稀疏空洞列表行与原始逗号/分号拼接长输入框）
+pub fn removable_entity_chip(
+    icon_name: &str,
+    label: impl Into<String>,
+    is_mono: bool,
+    max_width_px: f32,
+    pal: GpuiPalette,
+    remove_btn: Stateful<Div>,
+) -> Div {
+    let icon_el = lucide_svg(icon_name, 12.5)
+        .flex_shrink_0()
+        .text_color(pal.text_muted)
+        .into_any_element();
+    removable_entity_chip_custom_icon(icon_el, label, is_mono, max_width_px, pal, remove_btn)
+}
+
+/// 世界级紧凑可移除实体标签胶囊（兄弟原语：支持传入真实软件图标 `AnyElement` + 内置 Tooltip 移除小叉回调）
+pub fn removable_entity_chip_with_icon(
+    id: impl Into<ElementId>,
+    icon_el: AnyElement,
+    label: impl Into<String>,
+    remove_tip: impl Into<SharedString>,
+    pal: GpuiPalette,
+    on_remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let tip: SharedString = remove_tip.into();
+    let rm_btn = entity_chip_remove_btn(id, pal)
+        .when(!tip.is_empty(), move |btn| {
+            let tip_c = tip.clone();
+            btn.tooltip(move |w, cx| Tooltip::new(tip_c.clone()).build(w, cx))
+        })
+        .on_click(on_remove);
+    removable_entity_chip_custom_icon(icon_el, label, true, 220.0, pal, rm_btn)
+}
+
+/// Apple / Linear 风格 Inset Grouped 标准导航行（左图标 + 主副标题 + 右侧轻量徽章与方向箭头）
+pub fn inset_nav_row(
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    trailing_badge: Option<SharedString>,
+    show_top_divider: bool,
+    external_link: bool,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let sub: SharedString = subtitle.into();
+    let arrow_icon = if external_link {
+        "external-link"
+    } else if i18n::is_rtl() {
+        "chevron-left"
+    } else {
+        "chevron-right"
+    };
+    h_dir()
+        .id(id)
+        .w_full()
+        .min_h(px(46.0))
+        .px(px(14.0))
+        .py(px(9.0))
+        .gap(px(12.0))
+        .items_center()
+        .justify_between()
+        .cursor_pointer()
+        .when(show_top_divider, |r| {
+            r.border_t_1().border_color(pal.border_hairline)
+        })
+        .hover(move |s| s.bg(pal.wash))
+        .child(
+            h_dir()
+                .flex_1()
+                .min_w_0()
+                .gap(px(10.0))
+                .items_center()
+                .child(
+                    div()
+                        .size(px(28.0))
+                        .flex_shrink_0()
+                        .rounded(px(7.0))
+                        .bg(pal.surface_elevated)
+                        .border_1()
+                        .border_color(pal.border_hairline)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(lucide_svg(icon_name, 14.0).text_color(pal.text_secondary)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_start_dir()
+                        .gap(px(1.5))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .text_start_dir()
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_primary)
+                                .child(title.into()),
+                        )
+                        .when(!sub.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_start_dir()
+                                    .text_size(px(TYPE_CAPTION))
+                                    .text_color(pal.text_muted)
+                                    .child(sub),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            h_dir()
+                .flex_shrink_0()
+                .gap(px(8.0))
+                .items_center()
+                .when_some(trailing_badge, |row, badge| {
+                    row.child(
+                        div()
+                            .px(px(7.5))
+                            .py(px(2.0))
+                            .rounded(px(R_CHIP))
+                            .bg(pal.control_track)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .text_size(px(TYPE_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .tabular_nums()
+                            .text_color(pal.text_secondary)
+                            .child(badge),
+                    )
+                })
+                .child(lucide_svg(arrow_icon, 13.5).text_color(pal.text_muted)),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2535,8 +3609,9 @@ mod tests {
     fn studio_alabaster_and_obsidian_palette_have_airy_card_shadows_and_layered_surfaces() {
         assert!(!card_shadows(false).is_empty());
         assert!(!card_shadows(true).is_empty());
-        let light = GpuiPalette::build_palette(false, "blue", crate::theme_bridge::SurfaceMaterial::Solid, false);
-        let dark = GpuiPalette::build_palette(true, "blue", crate::theme_bridge::SurfaceMaterial::Solid, false);
+        let solid_mat = crate::theme_bridge::find_material_spec_by_id("solid").material;
+        let light = GpuiPalette::build_palette(false, "blue", solid_mat, false);
+        let dark = GpuiPalette::build_palette(true, "blue", solid_mat, false);
         assert!(!light.dark && dark.dark);
         assert_ne!(light.window_bg, light.paper_bg);
         assert_ne!(dark.window_bg, dark.paper_bg);
@@ -2555,14 +3630,10 @@ mod tests {
 
     #[test]
     fn closing_motto_rule_gradient_has_visible_peak_and_consistent_hue() {
+        let mica_mat = crate::theme_bridge::find_material_spec_by_id("mica").material;
         for accent in ["blue", "amber", "emerald", "violet", "rose"] {
             for dark in [false, true] {
-                let pal = GpuiPalette::build_palette(
-                    dark,
-                    accent,
-                    crate::theme_bridge::SurfaceMaterial::Mica,
-                    true,
-                );
+                let pal = GpuiPalette::build_palette(dark, accent, mica_mat, true);
                 let peak = closing_motto_rule_peak_color(pal);
                 // 严禁退回低对比度 accent_soft (alpha ~0.08 隐形线)，确保 1px 细线在深浅色下均温润清晰
                 assert!(
@@ -2573,6 +3644,59 @@ mod tests {
                 assert!(peak.s >= 0.14 && peak.s <= 0.52);
             }
         }
+    }
+
+    #[test]
+    fn material_preview_swatch_renders_all_registered_presets_without_panic() {
+        for spec in crate::theme_bridge::MATERIAL_PRESETS {
+            for dark in [false, true] {
+                let pal = GpuiPalette::build_palette(dark, "blue", spec.material, true);
+                let _std_swatch = material_preview_swatch(spec, dark, pal);
+                let _mini_swatch = material_preview_swatch_sized(spec, dark, 18.0, 4.5, pal);
+                let _shadows = card_shadows_for_palette(pal);
+            }
+        }
+    }
+
+    #[test]
+    fn app_icon_lru_cache_normalizes_process_names_and_enforces_128_bound() {
+        // 最小合法 1x1 透明 PNG
+        const PNG_1X1_URI: &str =
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        clear_app_icon_cache();
+
+        // 非法或空输入安全返回 None
+        assert!(decode_or_get_cached_app_icon("", PNG_1X1_URI).is_none());
+        assert!(decode_or_get_cached_app_icon("k1", "").is_none());
+        assert!(decode_or_get_cached_app_icon("k1", "data:image/png;base64,!!!").is_none());
+
+        // 进程名大小写与路径规范化共享缓存
+        cache_process_icon_uri("C:\\Program Files\\VSCode\\Code.EXE", PNG_1X1_URI);
+        let hit_a = get_cached_process_icon("code.exe").expect("cached lowercase match");
+        let hit_b = get_cached_process_icon("  CODE.exe ").expect("cached trimmed uppercase match");
+        assert!(Arc::ptr_eq(&hit_a, &hit_b));
+
+        // 填满 128 项并验证真正 LRU 淘汰最冷条目、保留近期热点条目
+        clear_app_icon_cache();
+        for idx in 0..APP_ICON_CACHE_MAX_ENTRIES {
+            let k = format!("slot-{idx}");
+            assert!(decode_or_get_cached_app_icon(&k, PNG_1X1_URI).is_some());
+        }
+        // 刷新 slot-0 使其成为最新热点，此时 slot-1 成为最冷项
+        assert!(decode_or_get_cached_app_icon("slot-0", PNG_1X1_URI).is_some());
+        // 插入第 129 项：应淘汰 slot-1，保留 slot-0
+        assert!(decode_or_get_cached_app_icon("slot-overflow", PNG_1X1_URI).is_some());
+        {
+            let guard = app_icon_cache().lock().unwrap();
+            assert_eq!(guard.entries.len(), APP_ICON_CACHE_MAX_ENTRIES);
+            assert!(guard.entries.contains_key("slot-0"));
+            assert!(guard.entries.contains_key("slot-overflow"));
+            assert!(!guard.entries.contains_key("slot-1"));
+        }
+
+        // 清空释放
+        clear_app_icon_cache();
+        assert!(get_cached_process_icon("code.exe").is_none());
     }
 
     #[test]
@@ -2622,5 +3746,55 @@ mod tests {
         assert!(all_urls.contains("ch_PP-OCRv5_rec_server_infer.onnx"));
         assert!(all_urls.contains("https://modelscope.cn/models/example/server.onnx"));
         assert!(all_urls.contains("https://hf-mirror.com/example/server.onnx"));
+    }
+
+    #[test]
+    fn microcrystal_button_metrics_and_shadow_stacks_meet_design_floors() {
+        assert!(BTN_H_STANDARD >= 32.0, "standard button height must be >= 32px");
+        assert!(BTN_H_COMPACT >= 28.0, "compact button height must be >= 28px");
+        assert!(BTN_H_STANDARD > BTN_H_COMPACT);
+        assert!(BTN_RADIUS_PX >= 8.0);
+        // Size::Size(19px) -> button text uses text_base() (13px) and icon is 14.25px
+        assert!((BTN_SIZE_TOKEN_PX * 0.75 - 14.25).abs() < 0.01);
+
+        for dark in [false, true] {
+            let surf = button_surface_shadows(dark);
+            assert_eq!(surf.len(), 2);
+            assert!(!surf[0].inset, "outer contact shadow must not be inset");
+            assert!(surf[1].inset, "inner top highlight bevel must be inset");
+
+            let prim = button_primary_shadows(dark, hsla(217.0 / 360.0, 0.85, 0.54, 1.0));
+            assert_eq!(prim.len(), 3);
+            assert!(!prim[0].inset);
+            assert!(!prim[1].inset);
+            assert!(prim[2].inset);
+
+            let sem = button_semantic_shadows(dark);
+            assert_eq!(sem.len(), 2);
+            assert!(!sem[0].inset);
+            assert!(sem[1].inset);
+        }
+    }
+
+    #[test]
+    fn hotkey_exclusion_tooltip_formats_empty_short_and_truncated_lists() {
+        assert!(HOTKEY_EXCLUSION_RAIL_WIDTH_PX >= 36.0);
+        let empty = format_hotkey_exclusion_tooltip(&[]);
+        assert!(!empty.is_empty());
+
+        let one = format_hotkey_exclusion_tooltip(&["antigravity.exe".to_string()]);
+        assert!(one.contains("1"));
+        assert!(one.contains("antigravity.exe"));
+        assert!(!one.contains("..."));
+
+        let many = format_hotkey_exclusion_tooltip(&[
+            "a.exe".to_string(),
+            "b.exe".to_string(),
+            "c.exe".to_string(),
+            "d.exe".to_string(),
+        ]);
+        assert!(many.contains("4"));
+        assert!(many.contains("a.exe, b.exe, c.exe ..."));
+        assert!(!many.contains("d.exe"));
     }
 }

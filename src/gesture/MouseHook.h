@@ -276,7 +276,9 @@ public:
     bool isInstalled() const;
 
     /// 显式复位触发键状态（防止取消或异常时按键状态失步）
-    void resetTriggerState() noexcept;
+    /// 默认结合真实硬件键态自愈清零因 UAC/安全桌面丢失 UP 残留的配对吞噬标志；
+    /// 仅在正常主触发键抬起收敛时传入 preserveHeldAuxiliarySwallow = true 以支持逆序松手配对吞噬。
+    void resetTriggerState(bool preserveHeldAuxiliarySwallow = false) noexcept;
 
     /// 查询当前触发按键是否处于逻辑按下状态
     bool isTriggerButtonDown() const noexcept { return m_triggerButtonDown.load(std::memory_order_relaxed); }
@@ -328,10 +330,78 @@ public:
         return m_isTracking.load(std::memory_order_relaxed);
     }
 
+    /// 修饰键临时放行控制 (0=None, 1=Alt, 2=Shift, 3=Ctrl，优先于修饰键手势前缀)
+    void setBypassModifierCode(uint8_t code) noexcept {
+        m_bypassModifierCode.store(code, std::memory_order_release);
+    }
+    uint8_t bypassModifierCode() const noexcept {
+        return m_bypassModifierCode.load(std::memory_order_acquire);
+    }
+
+    /// 单次忽略下一次手势触发控制（单一事实源，供低级钩子热路径与测试注入共用）
+    void setIgnoreNext(bool ignore) noexcept {
+        m_ignoreNext.store(ignore, std::memory_order_release);
+    }
+    bool isIgnoreNext() const noexcept {
+        return m_ignoreNext.load(std::memory_order_acquire);
+    }
+    bool consumeIgnoreNext() noexcept {
+        return m_ignoreNext.exchange(false, std::memory_order_acq_rel);
+    }
+
+    /// 双键摇杆手势 (RButton+LClick / LButton+RClick / RButton+MClick / LButton+MClick) 无锁原子配置同步
+    void setRockerConfig(bool enabled, bool rightLeftBound, bool leftRightBound,
+                         int dragThresholdPx = 24, bool rightMiddleBound = false,
+                         bool leftMiddleBound = false) noexcept {
+        m_rockerDragThresholdPx.store(dragThresholdPx > 0 ? dragThresholdPx : 24, std::memory_order_relaxed);
+        m_rockerRightLeftBound.store(rightLeftBound, std::memory_order_release);
+        m_rockerLeftRightBound.store(leftRightBound, std::memory_order_release);
+        m_rockerRightMiddleBound.store(rightMiddleBound, std::memory_order_release);
+        m_rockerLeftMiddleBound.store(leftMiddleBound, std::memory_order_release);
+        m_rockerEnabled.store(enabled, std::memory_order_release);
+        if (!enabled) {
+            m_leftHoldActive.store(false, std::memory_order_release);
+            m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
+        }
+    }
+    void setRockerDragThreshold(int dragThresholdPx) noexcept {
+        m_rockerDragThresholdPx.store(dragThresholdPx > 0 ? dragThresholdPx : 24, std::memory_order_relaxed);
+    }
+    bool isRockerEnabled() const noexcept { return m_rockerEnabled.load(std::memory_order_acquire); }
+    bool isRockerRightLeftBound() const noexcept { return m_rockerRightLeftBound.load(std::memory_order_acquire); }
+    bool isRockerLeftRightBound() const noexcept { return m_rockerLeftRightBound.load(std::memory_order_acquire); }
+    bool isRockerRightMiddleBound() const noexcept { return m_rockerRightMiddleBound.load(std::memory_order_acquire); }
+    bool isRockerLeftMiddleBound() const noexcept { return m_rockerLeftMiddleBound.load(std::memory_order_acquire); }
+
+    /// 轨迹末端修饰键后缀 (Issue #272: +LClick/+MClick/+RClick/+WheelUp/+WheelDown/+X1Click/+X2Click) 无锁原子绑定掩码
+    void setBoundStrokeSuffixMask(uint32_t mask) noexcept;
+    uint32_t boundStrokeSuffixMask() const noexcept;
+
+    /// 屏幕录制模式同步（录制态屏蔽 bypassModifier / ignoreNext 干扰，并开放双键摇杆与轨迹后缀实时录制）
+    void setScreenRecordActive(bool active) noexcept {
+        m_screenRecordMode.store(active, std::memory_order_release);
+        if (active) {
+            m_leftHoldActive.store(false, std::memory_order_release);
+            m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
+            m_triggerMovedBeyondStroke.store(false, std::memory_order_release);
+        }
+    }
+
+    /// 测试专用：完整复位摇杆/后缀配对抑制与左键锚点态
+    void resetRockerStateForTesting() noexcept {
+        clearAllSwallowUpFlags();
+        m_triggerMovedBeyondStroke.store(false, std::memory_order_release);
+    }
+
 private:
     MouseHook() = default;
     MouseHook(const MouseHook&) = delete;
     MouseHook& operator=(const MouseHook&) = delete;
+
+    /// 放行任意按键按下事件前立即清零该键残留的配对抬起吞噬标志（铁律：放行 DOWN 绝不吞配对 UP）
+    void clearSwallowUpForDownEvent(UINT msg, const MSLLHOOKSTRUCT& data) noexcept;
+    /// 同步清零全部 5 个配对抬起吞噬原子位与左键按住锚点态（用于暂停/停用/卸载复位）
+    void clearAllSwallowUpFlags() noexcept;
 
     /// 将事件入队或同步回调处理。返回 true 表示需要拦截
     bool processEvent(const MouseEvent& event);
@@ -353,7 +423,7 @@ private:
     std::atomic<uint32_t> m_hardwareButtonMask{0};
     std::atomic<TriggerMode> m_configuredTriggerMode{TriggerMode::RightOnly};
     std::atomic<MouseEventType> m_configuredTriggerDown{MouseEventType::RightDown};
-    std::atomic<MouseEventType> m_activeTriggerDown{MouseEventType::RightDown};
+    std::atomic<MouseEventType> m_activeTriggerDown{MouseEventType::Move};
     std::atomic<uint32_t> m_activeTriggerMask{GestureTriggerMask::Right};
 
     HWND m_cachedForegroundWindow = nullptr;
@@ -368,6 +438,30 @@ private:
     std::atomic<HANDLE> m_workerWakeEvent{nullptr};
     std::atomic<bool> m_workerActive{false};
     std::atomic<bool> m_isTracking{false};
+
+    // 战役 2：修饰键放行、单次忽略、双键摇杆无锁状态机
+    std::atomic<uint8_t> m_bypassModifierCode{0};
+    std::atomic<bool> m_ignoreNext{false};
+    std::atomic<bool> m_screenRecordMode{false};
+    std::atomic<bool> m_rockerEnabled{false};
+    std::atomic<bool> m_rockerRightLeftBound{false};
+    std::atomic<bool> m_rockerLeftRightBound{false};
+    std::atomic<bool> m_rockerRightMiddleBound{false};
+    std::atomic<bool> m_rockerLeftMiddleBound{false};
+    std::atomic<int> m_rockerDragThresholdPx{24};
+    std::atomic<bool> m_rockerSwallowLeftUp{false};
+    std::atomic<bool> m_rockerSwallowRightUp{false};
+    std::atomic<bool> m_rockerSwallowMiddleUp{false};
+    std::atomic<bool> m_suffixSwallowX1Up{false};
+    std::atomic<bool> m_suffixSwallowX2Up{false};
+    std::atomic<uint32_t> m_boundStrokeSuffixMask{0};
+    std::atomic<bool> m_leftHoldActive{false};
+    std::atomic<bool> m_leftHoldMovedBeyondLimit{false};
+    std::atomic<int32_t> m_leftHoldStartX{0};
+    std::atomic<int32_t> m_leftHoldStartY{0};
+    std::atomic<int32_t> m_triggerDownStartX{0};
+    std::atomic<int32_t> m_triggerDownStartY{0};
+    std::atomic<bool> m_triggerMovedBeyondStroke{false};
 
     // 直接回调模式 (支持无锁极速原子派发)
     MouseEventCallback m_callback;

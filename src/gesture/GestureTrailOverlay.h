@@ -14,6 +14,7 @@
 
 #include "core/utils/SpscRingBuffer.h"
 #include "core/utils/ThemeUtils.h"
+#include "gesture/GestureInputPolicy.h"
 #include "gesture/GesturePacer.h"
 #include "gesture/GestureRecognizer.h"
 
@@ -116,6 +117,14 @@ public:
     /// 是否显示手势动作提示文字胶囊（关闭后仅画纯轨迹线）
     void setShowActionHint(bool enabled) noexcept { m_showActionHint.store(enabled, std::memory_order_release); }
     bool showActionHint() const noexcept { return m_showActionHint.load(std::memory_order_acquire); }
+
+    /// 轨迹 HUD 提示胶囊显示位置 ("bottom" | "center" | "cursor")
+    void setHudPosition(GestureHudPosition position) noexcept {
+        m_hudPosition.store(position, std::memory_order_release);
+    }
+    GestureHudPosition hudPosition() const noexcept {
+        return m_hudPosition.load(std::memory_order_acquire);
+    }
 
     /// 创建 Direct2D 资源 (按需初始化)
     bool createD2DResources();
@@ -281,7 +290,9 @@ private:
     bool presentToastLocked(const std::string& resultText, bool recognized, bool excessive,
                             int toastCenterX, int toastCenterY, float toastScale,
                             float pulseIntensity, bool& outNeedLayeredShow,
-                            bool isBannerMode = false);
+                            bool isBannerMode = false,
+                            const RECT* workArea = nullptr,
+                            const POINT* cursorAnchor = nullptr);
     void hideToastWindow();
 
     struct GpuSurfaceContext {
@@ -538,6 +549,7 @@ private:
     std::atomic<bool> m_drawTrailLine{true};
     std::atomic<bool> m_fadeEnabled{true};
     std::atomic<bool> m_showActionHint{true};
+    std::atomic<GestureHudPosition> m_hudPosition{GestureHudPosition::Bottom};
     std::atomic<bool> m_excessiveFade{false};
     std::atomic<bool> m_standaloneToastMode{false};
     std::atomic<DWORD> m_standaloneToastHoldMs{750};

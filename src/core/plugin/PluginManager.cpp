@@ -284,14 +284,17 @@ void PluginManager::reconcilePluginConfigs() {
     patch["quicklook"]["enabled"] = quickLookEnabled;
     patch["plugins"]["quick_look"]["enabled"] = quickLookEnabled;
 
-    // 14. file_locksmith: 右键查看文件占用菜单默认关闭，双向强同构保留用户配置
+    // 14. file_locksmith: 模块总开关与资源管理器右键菜单独立治理（关闭右键菜单不应停用模块工作台）
     bool fileLocksmithEnabled = false;
     if (cfg.has("/plugins/file_locksmith/enabled")) {
         fileLocksmithEnabled = cfg.get<bool>("/plugins/file_locksmith/enabled", false);
     } else if (cfg.has("/general/shellMenuLocksmithEnabled")) {
         fileLocksmithEnabled = cfg.get<bool>("/general/shellMenuLocksmithEnabled", false);
     }
-    patch["general"]["shellMenuLocksmithEnabled"] = fileLocksmithEnabled;
+    const bool shellMenuEnabled = cfg.has("/general/shellMenuLocksmithEnabled")
+        ? cfg.get<bool>("/general/shellMenuLocksmithEnabled", false)
+        : fileLocksmithEnabled;
+    patch["general"]["shellMenuLocksmithEnabled"] = shellMenuEnabled;
     patch["plugins"]["file_locksmith"]["enabled"] = fileLocksmithEnabled;
 
     cfg.mergePatch(patch, "/plugins");

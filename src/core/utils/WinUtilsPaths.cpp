@@ -1,0 +1,506 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// WinUtilsPaths.cpp — 路径寻址、便携模式探测、磁盘介质检测与 OS 页缓存预读
+// ─────────────────────────────────────────────────────────────────────────────
+
+#include "core/utils/WinUtils.h"
+
+#include <windows.h>
+#include <aclapi.h>
+#include <winioctl.h>
+#include <shlobj.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <cwctype>
+#include <string_view>
+#include <system_error>
+#include <vector>
+
+namespace tools3000::core {
+
+std::filesystem::path WinUtils::getExePath() {
+    std::vector<wchar_t> buffer(MAX_PATH, L'\0');
+    while (buffer.size() <= 32768) {
+        SetLastError(ERROR_SUCCESS);
+        const DWORD copied = GetModuleFileNameW(
+            nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (copied == 0) {
+            return {};
+        }
+        if (copied < buffer.size() - 1 && GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+            return std::filesystem::path(std::wstring(buffer.data(), copied));
+        }
+        if (buffer.size() >= 32768) {
+            return std::filesystem::path(std::wstring(buffer.data(), copied));
+        }
+        buffer.resize(buffer.size() * 2, L'\0');
+    }
+    return {};
+}
+
+namespace {
+
+std::wstring stripExtendedLocalDrivePrefix(std::wstring pathStr) {
+    if (pathStr.size() >= 7 && pathStr.starts_with(L"\\\\?\\") &&
+        std::iswalpha(pathStr[4]) && pathStr[5] == L':' && pathStr[6] == L'\\' &&
+        pathStr.size() - 4 < MAX_PATH) {
+        return pathStr.substr(4);
+    }
+    return pathStr;
+}
+
+std::wstring normalizeComparePath(std::wstring pathStr) {
+    pathStr = stripExtendedLocalDrivePrefix(std::move(pathStr));
+    for (wchar_t& ch : pathStr) {
+        if (ch == L'/') ch = L'\\';
+        ch = static_cast<wchar_t>(std::towlower(ch));
+    }
+    while (pathStr.size() > 3 && !pathStr.empty() && pathStr.back() == L'\\') {
+        pathStr.pop_back();
+    }
+    return pathStr;
+}
+
+bool isUnderDirectoryPrefix(const std::wstring& normTarget, const std::wstring& normBase) {
+    if (normBase.empty() || normTarget.size() < normBase.size()) {
+        return false;
+    }
+    if (normTarget.compare(0, normBase.size(), normBase) != 0) {
+        return false;
+    }
+    return normTarget.size() == normBase.size() || normTarget[normBase.size()] == L'\\';
+}
+
+bool isSafeResolvedLocalDirectory(const std::filesystem::path& resolved, bool requireNonSystemOwner) noexcept {
+    const std::wstring norm = normalizeComparePath(resolved.wstring());
+    // 1. 必须为本地驱动器下的具体子目录（排除驱动器根目录本身、UNC 共享及 \\.\ 设备命名空间）
+    if (norm.size() <= 3 || !std::iswalpha(norm[0]) || norm[1] != L':' || norm[2] != L'\\') {
+        return false;
+    }
+
+    // 2. 严禁任何重解析点解析到 %SystemRoot%（如 C:\Windows 及其任意子目录）
+    wchar_t winDirBuf[MAX_PATH] = {};
+    const UINT winDirLen = GetWindowsDirectoryW(winDirBuf, MAX_PATH);
+    if (winDirLen > 0 && winDirLen < MAX_PATH) {
+        const std::wstring normWinDir = normalizeComparePath(std::wstring(winDirBuf, winDirLen));
+        if (isUnderDirectoryPrefix(norm, normWinDir)) {
+            return false;
+        }
+    }
+
+    // 3. 提权运行时经过重解析点跳转的目标目录，严禁归属 SYSTEM / LocalService / NetworkService
+    if (requireNonSystemOwner) {
+        PSID ownerSid = nullptr;
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        const DWORD secErr = GetNamedSecurityInfoW(
+            resolved.c_str(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &ownerSid,
+            nullptr,
+            nullptr,
+            nullptr,
+            &sd);
+        if (secErr != ERROR_SUCCESS || !ownerSid) {
+            if (sd) LocalFree(sd);
+            return false;
+        }
+        const bool isSystemOwned =
+            IsWellKnownSid(ownerSid, WinLocalSystemSid) ||
+            IsWellKnownSid(ownerSid, WinLocalServiceSid) ||
+            IsWellKnownSid(ownerSid, WinNetworkServiceSid);
+        LocalFree(sd);
+        if (isSystemOwned) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+std::filesystem::path WinUtils::resolveTrustedDirectoryPath(const std::filesystem::path& rawDir) {
+    if (rawDir.empty()) {
+        return rawDir;
+    }
+
+    // 向上定位最近存在的祖先目录（支持首次启动时末尾 config / logs 子目录尚未创建的场景）
+    std::filesystem::path probe = rawDir.lexically_normal();
+    std::vector<std::filesystem::path> missingTail;
+    std::error_code ec;
+    while (!probe.empty() && !std::filesystem::exists(probe, ec)) {
+        ec.clear();
+        const auto parent = probe.parent_path();
+        if (parent.empty() || parent == probe) {
+            return rawDir;
+        }
+        if (!probe.filename().empty()) {
+            missingTail.push_back(probe.filename());
+        }
+        probe = parent;
+    }
+    if (ec || probe.empty() || !std::filesystem::is_directory(probe, ec) || ec) {
+        return rawDir;
+    }
+
+    const std::filesystem::path canonicalBaseRaw = std::filesystem::canonical(probe, ec);
+    if (ec || canonicalBaseRaw.empty()) {
+        return rawDir;
+    }
+    std::filesystem::path canonicalBase(stripExtendedLocalDrivePrefix(canonicalBaseRaw.wstring()));
+
+    // 检查是否确实经过了重解析点（Directory Junction / Symlink）
+    const bool traversedReparse =
+        normalizeComparePath(probe.wstring()) != normalizeComparePath(canonicalBase.wstring());
+    if (traversedReparse) {
+        const bool elevated = isProcessElevated();
+        if (!isSafeResolvedLocalDirectory(canonicalBase, elevated)) {
+            // 不信任的目标（如指向 %SystemRoot% / UNC / SYSTEM 拥有目录）：拒绝解析，交由下游 fail-closed 拦截
+            return rawDir;
+        }
+    }
+
+    std::filesystem::path result = std::move(canonicalBase);
+    for (auto it = missingTail.rbegin(); it != missingTail.rend(); ++it) {
+        result /= *it;
+    }
+    return result;
+}
+
+std::filesystem::path WinUtils::getExeDirectory() {
+    return resolveTrustedDirectoryPath(getExePath().parent_path());
+}
+
+bool WinUtils::isPortableMode() {
+    const auto exeDir = getExeDirectory();
+    std::error_code ec;
+    if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) return true;
+    if (std::filesystem::is_directory(exeDir / L"data", ec)) return true;
+    if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) return true;
+    if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
+        !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
+        return true;
+    }
+    return false;
+}
+
+std::filesystem::path WinUtils::getAppDataDirectory() {
+    const auto exeDir = getExeDirectory();
+    std::error_code ec;
+
+    // CI/生命周期门禁可为待测进程和它派生的索引进程提供完全隔离的数据根。
+    // 只接受绝对路径，避免主进程与服务因工作目录不同而落到两个位置。
+    const DWORD overrideLength = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
+    if (overrideLength > 1) {
+        std::vector<wchar_t> overrideBuffer(overrideLength);
+        const DWORD copied = GetEnvironmentVariableW(
+            L"TOOLS3000_DATA_ROOT", overrideBuffer.data(), overrideLength);
+        if (copied > 0 && copied < overrideLength) {
+            std::filesystem::path overridePath(overrideBuffer.data());
+            if (overridePath.is_absolute()) {
+                overridePath = resolveTrustedDirectoryPath(overridePath);
+                std::filesystem::create_directories(overridePath, ec);
+                if (!ec) return resolveTrustedDirectoryPath(overridePath);
+                ec.clear();
+            }
+        }
+    }
+    
+    // 1. 便携模式检测：若主程序同级目录下存在 .tools3000 / data / portable_data 目录，优先作为数据根目录
+    //    通过 resolveTrustedDirectoryPath 安全展开 Scoop persist\data 等合法目录联接，
+    //    确保下游原子刷盘与安全校验均落于无重解析点的真实物理目录。
+    if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) {
+        return resolveTrustedDirectoryPath(exeDir / L".tools3000");
+    }
+    if (std::filesystem::is_directory(exeDir / L"data", ec)) {
+        return resolveTrustedDirectoryPath(exeDir / L"data");
+    }
+    if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) {
+        return resolveTrustedDirectoryPath(exeDir / L"portable_data");
+    }
+
+    // 1b. 显式 portable.flag（官方 portable.zip 标配标记，且非 Inno Setup 安装目录）：
+    //     自动创建 exeDir\data 作为真正便携数据目录；若此前因旧版未识别 portable.flag 而将配置落在
+    //     %LOCALAPPDATA%\Tools3000\config\config.json，无损复制迁移至 data\config\ 以防老便携用户升级后丢配置。
+    if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
+        !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
+        auto portableDataDir = exeDir / L"data";
+        std::filesystem::create_directories(portableDataDir / L"config", ec);
+        if (!ec) {
+            const auto targetCfg = portableDataDir / L"config" / L"config.json";
+            std::error_code migEc;
+            if (!std::filesystem::exists(targetCfg, migEc) ||
+                std::filesystem::file_size(targetCfg, migEc) == 0) {
+                wchar_t localPath[MAX_PATH] = {};
+                if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, localPath))) {
+                    const auto legacyCfg = std::filesystem::path(localPath) / L"Tools3000" / L"config" / L"config.json";
+                    std::error_code srcEc;
+                    if (std::filesystem::is_regular_file(legacyCfg, srcEc) &&
+                        std::filesystem::file_size(legacyCfg, srcEc) > 0 && !srcEc) {
+                        std::filesystem::copy_file(
+                            legacyCfg, targetCfg,
+                            std::filesystem::copy_options::overwrite_existing, migEc);
+                        const auto legacyBak = std::filesystem::path(localPath) / L"Tools3000" / L"config" / L"config.json.bak";
+                        if (std::filesystem::is_regular_file(legacyBak, srcEc) && !srcEc) {
+                            std::filesystem::copy_file(
+                                legacyBak, portableDataDir / L"config" / L"config.json.bak",
+                                std::filesystem::copy_options::overwrite_existing, migEc);
+                        }
+                    }
+                }
+            }
+            return resolveTrustedDirectoryPath(portableDataDir);
+        }
+        ec.clear();
+    }
+
+    // 2. 标准系统模式：回退到 %LOCALAPPDATA%\Tools3000
+    wchar_t path[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, path))) {
+        auto dir = resolveTrustedDirectoryPath(std::filesystem::path(path) / L"Tools3000");
+        std::filesystem::create_directories(dir, ec);
+        return resolveTrustedDirectoryPath(dir);
+    }
+    return resolveTrustedDirectoryPath(exeDir / L"data");
+}
+
+std::filesystem::path WinUtils::getLogDirectory() {
+    auto dir = getAppDataDirectory() / L"logs";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+std::filesystem::path WinUtils::getConfigDirectory() {
+    auto dir = getAppDataDirectory() / L"config";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+std::vector<WinUtils::SystemDriveInfo> WinUtils::getSystemDrives() {
+    std::vector<SystemDriveInfo> drives;
+    DWORD driveMask = GetLogicalDrives();
+    for (char letter = 'A'; letter <= 'Z'; ++letter) {
+        if (!(driveMask & (1u << (letter - 'A')))) continue;
+
+        SystemDriveInfo info;
+        info.letter = letter;
+        info.path = std::wstring{static_cast<wchar_t>(letter), L':', L'\\'};
+
+        UINT driveType = GetDriveTypeW(info.path.c_str());
+        switch (driveType) {
+            case DRIVE_FIXED:     info.typeStr = L"fixed"; break;
+            case DRIVE_REMOTE:    info.typeStr = L"remote"; break;
+            case DRIVE_REMOVABLE: info.typeStr = L"removable"; break;
+            case DRIVE_CDROM:     info.typeStr = L"cdrom"; break;
+            case DRIVE_RAMDISK:   info.typeStr = L"ramdisk"; break;
+            default:              info.typeStr = L"unknown"; break;
+        }
+
+        wchar_t volumeName[MAX_PATH + 1] = {};
+        wchar_t fileSystemName[MAX_PATH + 1] = {};
+        DWORD serialNumber = 0, maxComponentLen = 0, flags = 0;
+        if (GetVolumeInformationW(info.path.c_str(), volumeName, MAX_PATH + 1,
+                                 &serialNumber, &maxComponentLen, &flags,
+                                 fileSystemName, MAX_PATH + 1)) {
+            info.volumeLabel = volumeName;
+            info.fileSystem = fileSystemName;
+        }
+
+        ULARGE_INTEGER freeBytesAvailable, totalNumberOfBytes, totalNumberOfFreeBytes;
+        if (GetDiskFreeSpaceExW(info.path.c_str(), &freeBytesAvailable, &totalNumberOfBytes, &totalNumberOfFreeBytes)) {
+            info.totalBytes = totalNumberOfBytes.QuadPart;
+            info.freeBytes = totalNumberOfFreeBytes.QuadPart;
+        }
+
+        drives.push_back(std::move(info));
+    }
+    return drives;
+}
+
+bool WinUtils::flushFileToPhysicalDisk(HANDLE hFile) {
+    if (!hFile || hFile == INVALID_HANDLE_VALUE) return false;
+    return FlushFileBuffers(hFile) != FALSE;
+}
+
+bool WinUtils::atomicWriteFileWithFlush(const std::wstring& targetPath, const std::string& data) {
+    return tools3000::common::atomicWriteFileWithFlush(targetPath, data);
+}
+
+bool WinUtils::isPathOnRotationalDisk(const std::filesystem::path& path) noexcept {
+    wchar_t driveLetter = L'\0';
+    try {
+        const std::wstring raw = path.wstring();
+        if (raw.size() >= 2 && raw[1] == L':') {
+            driveLetter = raw[0];
+        } else {
+            const std::wstring exeRaw = getExePath().wstring();
+            if (exeRaw.size() >= 2 && exeRaw[1] == L':') {
+                driveLetter = exeRaw[0];
+            }
+        }
+    } catch (...) {
+        return false;
+    }
+
+    if (driveLetter >= L'a' && driveLetter <= L'z') {
+        driveLetter = static_cast<wchar_t>(driveLetter - (L'a' - L'A'));
+    }
+    if (driveLetter < L'A' || driveLetter > L'Z') {
+        return false;
+    }
+
+    // 每盘符无锁原子缓存：0=未探测, 1=SSD/非机械盘, 2=机械硬盘(HDD)
+    static std::array<std::atomic<int8_t>, 26> s_rotationalCache{};
+
+    const size_t idx = static_cast<size_t>(driveLetter - L'A');
+    const int8_t cached = s_rotationalCache[idx].load(std::memory_order_acquire);
+    if (cached != 0) {
+        return cached == 2;
+    }
+
+    bool isRotational = false;
+    wchar_t volPath[] = L"\\\\.\\C:";
+    volPath[4] = driveLetter;
+    HANDLE hVol = CreateFileW(
+        volPath,
+        0,  // 零权限句柄即可查询存储设备属性，无需管理员权限
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_EXISTING,
+        0,
+        nullptr);
+    if (hVol != INVALID_HANDLE_VALUE) {
+        STORAGE_PROPERTY_QUERY seekQuery{};
+        seekQuery.PropertyId = StorageDeviceSeekPenaltyProperty;
+        seekQuery.QueryType = PropertyStandardQuery;
+        DEVICE_SEEK_PENALTY_DESCRIPTOR seekDesc{};
+        DWORD bytesRet = 0;
+        if (DeviceIoControl(
+                hVol,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                &seekQuery,
+                sizeof(seekQuery),
+                &seekDesc,
+                sizeof(seekDesc),
+                &bytesRet,
+                nullptr) &&
+            bytesRet >= sizeof(DEVICE_SEEK_PENALTY_DESCRIPTOR)) {
+            isRotational = (seekDesc.IncursSeekPenalty != FALSE);
+        } else {
+            // 部分老式 SATA/AHCI/RAID 控制器不支持 SeekPenalty，回退检测 TRIM 支持
+            STORAGE_PROPERTY_QUERY trimQuery{};
+            trimQuery.PropertyId = StorageDeviceTrimProperty;
+            trimQuery.QueryType = PropertyStandardQuery;
+            DEVICE_TRIM_DESCRIPTOR trimDesc{};
+            bytesRet = 0;
+            if (DeviceIoControl(
+                    hVol,
+                    IOCTL_STORAGE_QUERY_PROPERTY,
+                    &trimQuery,
+                    sizeof(trimQuery),
+                    &trimDesc,
+                    sizeof(trimDesc),
+                    &bytesRet,
+                    nullptr) &&
+                bytesRet >= sizeof(DEVICE_TRIM_DESCRIPTOR)) {
+                isRotational = (trimDesc.TrimEnabled == FALSE);
+            }
+        }
+        CloseHandle(hVol);
+    }
+
+    s_rotationalCache[idx].store(isRotational ? int8_t{2} : int8_t{1}, std::memory_order_release);
+    return isRotational;
+}
+
+bool WinUtils::enterBackgroundIoPriority() noexcept {
+    return SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != FALSE;
+}
+
+void WinUtils::leaveBackgroundIoPriority() noexcept {
+    (void)SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+}
+
+bool WinUtils::prefetchFileToOsCache(const std::filesystem::path& path, size_t maxBytes) noexcept {
+    if (path.empty() || maxBytes == 0) {
+        return false;
+    }
+
+    std::wstring widePath;
+    try {
+        widePath = path.wstring();
+    } catch (...) {
+        return false;
+    }
+    if (widePath.empty()) {
+        return false;
+    }
+
+    HANDLE hFile = CreateFileW(
+        widePath.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+        nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    LARGE_INTEGER fileSize{};
+    if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart <= 0) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    const uint64_t cappedSize = (std::min)(static_cast<uint64_t>(fileSize.QuadPart),
+                                           static_cast<uint64_t>(maxBytes));
+    const size_t mapBytes = static_cast<size_t>(cappedSize);
+
+    bool prefetched = false;
+    HANDLE hMapping = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (hMapping != nullptr) {
+        void* view = MapViewOfFile(hMapping, FILE_MAP_READ, 0, 0, mapBytes);
+        if (view != nullptr) {
+            using PrefetchVirtualMemoryFn = BOOL(WINAPI*)(
+                HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
+            static PrefetchVirtualMemoryFn s_prefetchFn = []() noexcept -> PrefetchVirtualMemoryFn {
+                HMODULE hKernel = GetModuleHandleW(L"kernel32.dll");
+                if (!hKernel) return nullptr;
+                return reinterpret_cast<PrefetchVirtualMemoryFn>(
+                    GetProcAddress(hKernel, "PrefetchVirtualMemory"));
+            }();
+
+            if (s_prefetchFn != nullptr) {
+                WIN32_MEMORY_RANGE_ENTRY entry{};
+                entry.VirtualAddress = view;
+                entry.NumberOfBytes = mapBytes;
+                prefetched = (s_prefetchFn(GetCurrentProcess(), 1, &entry, 0) != FALSE);
+            }
+
+            if (!prefetched) {
+                // 极老系统/虚拟化卷回退路径：按 64KB 步长顺序轻触映射页以引导内核顺序预读
+                constexpr size_t kStepBytes = 64u * 1024u;
+                const auto* bytes = static_cast<const volatile uint8_t*>(view);
+                uint8_t sink = 0;
+                for (size_t offset = 0; offset < mapBytes; offset += kStepBytes) {
+                    sink ^= bytes[offset];
+                }
+                sink ^= bytes[mapBytes - 1];
+                (void)sink;
+                prefetched = true;
+            }
+            UnmapViewOfFile(view);
+        }
+        CloseHandle(hMapping);
+    }
+
+    CloseHandle(hFile);
+    return prefetched;
+}
+
+}  // namespace tools3000::core

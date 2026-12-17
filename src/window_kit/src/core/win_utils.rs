@@ -1880,7 +1880,7 @@ pub fn is_system_dark_mode() -> bool {
     }
 }
 
-/// 两阶段 DPI 安全 DWM 零缝隙精确定位（自动解除最大化，先跨屏触发 WM_DPICHANGED，再按目标屏 DPI 补偿隐形阴影边框）
+/// 两阶段 DPI 安全 DWM 零缝隙精确定位（自动解除最大化/最小化并等待状态落稳，先跨屏触发 WM_DPICHANGED，再按目标屏 DPI 补偿隐形阴影边框）
 /// 若遭遇 UIPI 权限拒绝（提权窗口），静默返回 false 绝不刷错误日志
 pub fn place_window_visual_rect(hwnd: HWND, desired_visible: RectI) -> bool {
     // 底层写屏障物理熔断：绝不允许将屏幕坐标 SetWindowPos 下发至任何 WS_CHILD 或非顶层子控件！
@@ -1888,12 +1888,29 @@ pub fn place_window_visual_rect(hwnd: HWND, desired_visible: RectI) -> bool {
         return false;
     }
     unsafe {
-        if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+        let was_iconic_or_zoomed = IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool();
+        if was_iconic_or_zoomed {
             let _ = ShowWindow(hwnd, SW_RESTORE);
+            // 跨进程窗口执行 SW_RESTORE 后，GetWindowRect 与 DWM 阴影边框存在短异步窗口：
+            // 最多等待 150ms 直到窗口实际退出最小化/最大化态且离开 -32000 离屏占位区，避免误算隐形边框导致移位缩放。
+            let restore_deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
+            while std::time::Instant::now() < restore_deadline {
+                if !IsWindow(hwnd).as_bool() {
+                    return false;
+                }
+                let still_special = IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool();
+                let mut probe = RECT::default();
+                let offscreen_minimized = GetWindowRect(hwnd, &mut probe).is_ok()
+                    && (probe.left <= -30000 || probe.top <= -30000);
+                if !still_special && !offscreen_minimized {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
 
-        // 执行最多 2 轮定位：第 1 轮迁移至目标显示器触发 WM_DPICHANGED，第 2 轮按新 DPI 下隐形阴影精确贴齐
-        for pass in 0..2 {
+        // 执行最多 3 轮定位：第 1 轮迁移至目标显示器触发 WM_DPICHANGED，后续按新 DPI 下隐形阴影精确贴齐
+        for pass in 0..3 {
             let mut win_rc = RECT::default();
             if GetWindowRect(hwnd, &mut win_rc).is_err() {
                 return false;
@@ -1901,7 +1918,7 @@ pub fn place_window_visual_rect(hwnd: HWND, desired_visible: RectI) -> bool {
             let win_rect = rect_from_win32(win_rc);
             let ext_rect = get_window_visual_rect(hwnd).unwrap_or(win_rect);
 
-            if pass == 1 && ext_rect == desired_visible {
+            if pass >= 1 && ext_rect == desired_visible {
                 break;
             }
             let compensated = compensate_dwm_frame_bounds(desired_visible, win_rect, ext_rect);
@@ -1918,6 +1935,10 @@ pub fn place_window_visual_rect(hwnd: HWND, desired_visible: RectI) -> bool {
             {
                 // UIPI 拒绝或窗口句柄并发销毁：静默退出不刷错误
                 return false;
+            }
+            if pass == 0 && was_iconic_or_zoomed {
+                // 刚从最小化/最大化恢复后的首轮落位，短暂让步等待跨进程窗口同步更新 DWM 边框再做精确补偿
+                std::thread::sleep(std::time::Duration::from_millis(12));
             }
         }
         true

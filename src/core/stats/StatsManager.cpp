@@ -3,13 +3,64 @@
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <filesystem>
 #include <chrono>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 namespace tools3000::core {
+
+namespace {
+
+constexpr const char* kFeatureUsageHistoryKey = "_featureUsage";
+constexpr size_t kMaxRetainedFeatureUsageMonths = 24;
+
+constexpr std::array<std::string_view, 8> kWhitelistedFeatureUsageCodes = {
+    "use_cap",
+    "use_rec",
+    "use_ocr",
+    "use_tr",
+    "use_pq",
+    "use_fm_3p",
+    "use_draw",
+    "use_wf",
+};
+
+bool isValidMonthKeyFormat(std::string_view monthKey) noexcept {
+    if (monthKey.size() != 7 || monthKey[4] != '-') {
+        return false;
+    }
+    for (size_t i = 0; i < monthKey.size(); ++i) {
+        if (i == 4) continue;
+        if (monthKey[i] < '0' || monthKey[i] > '9') {
+            return false;
+        }
+    }
+    const int month = (monthKey[5] - '0') * 10 + (monthKey[6] - '0');
+    return month >= 1 && month <= 12;
+}
+
+void pruneOldFeatureUsageMonthsLocked(
+    std::unordered_map<std::string, std::unordered_map<std::string, uint64_t>>& byMonth) {
+    if (byMonth.size() <= kMaxRetainedFeatureUsageMonths) {
+        return;
+    }
+    std::vector<std::string> months;
+    months.reserve(byMonth.size());
+    for (const auto& [m, _] : byMonth) {
+        months.push_back(m);
+    }
+    std::sort(months.begin(), months.end());
+    const size_t removeCount = months.size() - kMaxRetainedFeatureUsageMonths;
+    for (size_t i = 0; i < removeCount; ++i) {
+        byMonth.erase(months[i]);
+    }
+}
+
+} // namespace
 
 nlohmann::json DailyStats::toJson() const {
     nlohmann::json j;
@@ -104,6 +155,9 @@ void StatsManager::shutdown() {
 }
 
 void StatsManager::loadFromFile() {
+    m_todayStats = DailyStats();
+    m_featureUsageByMonth.clear();
+
     std::error_code ec;
     const auto dir = WinUtils::getAppDataDirectory() / L"stats";
     std::filesystem::create_directories(dir, ec);
@@ -129,12 +183,42 @@ void StatsManager::loadFromFile() {
         std::ifstream ifs(path);
         m_historyData = nlohmann::json::parse(ifs);
         if (!m_historyData.is_object()) throw std::runtime_error("统计文件根节点不是对象");
-        if (m_historyData.contains(m_currentDate)) {
+        if (m_historyData.contains(m_currentDate) && m_historyData[m_currentDate].is_object()) {
             m_todayStats = DailyStats::fromJson(m_historyData[m_currentDate]);
+        }
+        if (m_historyData.contains(kFeatureUsageHistoryKey) &&
+            m_historyData[kFeatureUsageHistoryKey].is_object()) {
+            for (const auto& [monthKey, monthVal] : m_historyData[kFeatureUsageHistoryKey].items()) {
+                if (!isValidMonthKeyFormat(monthKey) || !monthVal.is_object()) {
+                    continue;
+                }
+                auto& bucket = m_featureUsageByMonth[monthKey];
+                for (const auto& [code, countVal] : monthVal.items()) {
+                    if (!isWhitelistedFeatureUsageCode(code)) {
+                        continue;
+                    }
+                    if (countVal.is_number_unsigned()) {
+                        const uint64_t cnt = countVal.get<uint64_t>();
+                        if (cnt > 0) {
+                            bucket[code] = cnt;
+                        }
+                    } else if (countVal.is_number_integer()) {
+                        const int64_t cnt = countVal.get<int64_t>();
+                        if (cnt > 0) {
+                            bucket[code] = static_cast<uint64_t>(cnt);
+                        }
+                    }
+                }
+                if (bucket.empty()) {
+                    m_featureUsageByMonth.erase(monthKey);
+                }
+            }
+            pruneOldFeatureUsageMonthsLocked(m_featureUsageByMonth);
         }
     } catch (const std::exception& e) {
         LOG_ERROR("加载统计数据失败: {}", e.what());
         m_historyData = nlohmann::json::object();
+        m_featureUsageByMonth.clear();
     }
 }
 
@@ -147,7 +231,38 @@ bool StatsManager::saveToFile() {
         return false;
     }
     auto path = dir / L"stats.json";
-    m_historyData[m_currentDate] = m_todayStats.toJson();
+    if (!m_historyData.is_object()) {
+        m_historyData = nlohmann::json::object();
+    }
+    if (!m_currentDate.empty()) {
+        m_historyData[m_currentDate] = m_todayStats.toJson();
+    }
+
+    pruneOldFeatureUsageMonthsLocked(m_featureUsageByMonth);
+    if (!m_featureUsageByMonth.empty()) {
+        nlohmann::json featureJson = nlohmann::json::object();
+        for (const auto& [monthKey, codeMap] : m_featureUsageByMonth) {
+            if (!isValidMonthKeyFormat(monthKey) || codeMap.empty()) {
+                continue;
+            }
+            nlohmann::json monthObj = nlohmann::json::object();
+            for (const auto& [code, cnt] : codeMap) {
+                if (isWhitelistedFeatureUsageCode(code) && cnt > 0) {
+                    monthObj[code] = cnt;
+                }
+            }
+            if (!monthObj.empty()) {
+                featureJson[monthKey] = std::move(monthObj);
+            }
+        }
+        if (!featureJson.empty()) {
+            m_historyData[kFeatureUsageHistoryKey] = std::move(featureJson);
+        } else {
+            m_historyData.erase(kFeatureUsageHistoryKey);
+        }
+    } else {
+        m_historyData.erase(kFeatureUsageHistoryKey);
+    }
 
     try {
         const std::string payload = m_historyData.dump(2);
@@ -205,6 +320,104 @@ void StatsManager::recordMouseDistance(double pixels) {
     if (pixels > 0.0) m_pendingMouseDistance.fetch_add(pixels, std::memory_order_relaxed);
 }
 
+bool StatsManager::isWhitelistedFeatureUsageCode(std::string_view featureCode) noexcept {
+    for (const auto allowed : kWhitelistedFeatureUsageCodes) {
+        if (allowed == featureCode) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> StatsManager::whitelistedFeatureUsageCodes() {
+    std::vector<std::string> result;
+    result.reserve(kWhitelistedFeatureUsageCodes.size());
+    for (const auto code : kWhitelistedFeatureUsageCodes) {
+        result.emplace_back(code);
+    }
+    return result;
+}
+
+std::string StatsManager::currentUtcMonthKey() {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t rawTime = std::chrono::system_clock::to_time_t(now);
+    std::tm utcTm{};
+    gmtime_s(&utcTm, &rawTime);
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "%04d-%02d", utcTm.tm_year + 1900, utcTm.tm_mon + 1);
+    return std::string(buf);
+}
+
+void StatsManager::recordFeatureUsage(std::string_view featureCode) {
+    if (!isWhitelistedFeatureUsageCode(featureCode)) {
+        return;
+    }
+    recordFeatureUsageForMonth(featureCode, currentUtcMonthKey());
+}
+
+void StatsManager::recordFeatureUsageForMonth(std::string_view featureCode, std::string_view monthKey) {
+    if (!isWhitelistedFeatureUsageCode(featureCode) || !isValidMonthKeyFormat(monthKey)) {
+        return;
+    }
+    std::lock_guard lock(m_mutex);
+    auto& monthBucket = m_featureUsageByMonth[std::string(monthKey)];
+    auto& counter = monthBucket[std::string(featureCode)];
+    if (counter < (std::numeric_limits<uint64_t>::max)()) {
+        ++counter;
+    }
+    pruneOldFeatureUsageMonthsLocked(m_featureUsageByMonth);
+    m_dirty = true;
+}
+
+std::vector<std::string> StatsManager::getMonthlyUsedFeatures(const std::string& monthKey) {
+    const std::string resolvedMonth = monthKey.empty() ? currentUtcMonthKey() : monthKey;
+    if (!isValidMonthKeyFormat(resolvedMonth)) {
+        return {};
+    }
+    std::vector<std::string> used;
+    {
+        std::lock_guard lock(m_mutex);
+        const auto it = m_featureUsageByMonth.find(resolvedMonth);
+        if (it != m_featureUsageByMonth.end()) {
+            used.reserve(it->second.size());
+            for (const auto& [code, cnt] : it->second) {
+                if (cnt > 0 && isWhitelistedFeatureUsageCode(code)) {
+                    used.push_back(code);
+                }
+            }
+        }
+    }
+    std::sort(used.begin(), used.end());
+    return used;
+}
+
+std::unordered_map<std::string, uint64_t> StatsManager::getAllFeatureUsageCounts(const std::string& monthKey) {
+    const std::string resolvedMonth = monthKey.empty() ? currentUtcMonthKey() : monthKey;
+    if (!isValidMonthKeyFormat(resolvedMonth)) {
+        return {};
+    }
+    std::lock_guard lock(m_mutex);
+    const auto it = m_featureUsageByMonth.find(resolvedMonth);
+    if (it == m_featureUsageByMonth.end()) {
+        return {};
+    }
+    return it->second;
+}
+
+void StatsManager::clearFeatureUsage(const std::string& monthKey) {
+    std::lock_guard lock(m_mutex);
+    if (monthKey.empty()) {
+        m_featureUsageByMonth.clear();
+    } else {
+        m_featureUsageByMonth.erase(monthKey);
+    }
+    m_dirty = true;
+    if (m_initialized.load(std::memory_order_acquire)) {
+        saveToFile();
+        m_lastSaveTick = GetTickCount64();
+    }
+}
+
 DailyStats StatsManager::getTodayStats() {
     flushPending(false);
     std::lock_guard lock(m_mutex);
@@ -254,6 +467,12 @@ nlohmann::json StatsManager::getTotalStats() {
 
     uint64_t totalKeystrokes = 0;
     for (const auto& [dateStr, dailyJson] : m_historyData.items()) {
+        if (!dateStr.empty() && dateStr[0] == '_') {
+            continue;
+        }
+        if (!dailyJson.is_object()) {
+            continue;
+        }
         totalKeystrokes += dailyJson.value("totalKeys", 0ULL);
     }
     

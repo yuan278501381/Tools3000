@@ -77,6 +77,9 @@ HistoryEntry materializeEntryCopy(const HistoryEntry& stored) {
     out.timestamp = stored.timestamp;
     out.filePath = stored.filePath;
     out.cacheFilePath = stored.cacheFilePath;
+    out.sourceApp = stored.sourceApp;
+    out.windowTitle = stored.windowTitle;
+    out.starred = stored.starred;
     if (!stored.image.empty()) {
         out.image = stored.image.clone();
     } else if (!stored.compressedPng.empty()) {
@@ -160,6 +163,9 @@ struct PersistEntrySnapshot {
     std::string timestamp;
     std::string filePath;
     std::string cacheFileName;
+    std::string sourceApp;
+    std::string windowTitle;
+    bool starred = false;
     std::vector<uint8_t> pngBytes;
 };
 
@@ -197,11 +203,11 @@ void flushPersistSnapshotToDisk(const PersistBatchSnapshot& batch, const std::at
     nlohmann::json entriesJson = nlohmann::json::array();
     std::unordered_set<std::wstring> keptCacheFiles;
     uint64_t usedDiskBytes = 0;
-    int persistedCount = 0;
+    int nonStarredPersistedCount = 0;
 
     for (const auto& item : batch.entries) {
         if (batch.epoch != liveEpoch.load(std::memory_order_acquire)) return;
-        if (persistedCount >= batch.maxEntries) break;
+        if (!item.starred && nonStarredPersistedCount >= batch.maxEntries) continue;
 
         std::string savedCacheFile;
         if (!item.cacheFileName.empty() && isSafeCacheFileName(item.cacheFileName)) {
@@ -219,7 +225,7 @@ void flushPersistSnapshotToDisk(const PersistBatchSnapshot& batch, const std::at
             if (pngSize == 0) {
                 continue;
             }
-            if (usedDiskBytes + pngSize > batch.maxDiskBytes) {
+            if (!item.starred && usedDiskBytes + pngSize > batch.maxDiskBytes) {
                 if (usedDiskBytes > 0 || pngSize > batch.maxDiskBytes) {
                     continue;
                 }
@@ -245,6 +251,9 @@ void flushPersistSnapshotToDisk(const PersistBatchSnapshot& batch, const std::at
             {"timestamp", item.timestamp},
             {"filePath", item.filePath},
             {"cacheFile", savedCacheFile},
+            {"sourceApp", item.sourceApp},
+            {"windowTitle", item.windowTitle},
+            {"starred", item.starred},
             {"imageWidth", item.imageWidth},
             {"imageHeight", item.imageHeight},
             {"contentFingerprint", item.contentFingerprint},
@@ -256,7 +265,9 @@ void flushPersistSnapshotToDisk(const PersistBatchSnapshot& batch, const std::at
                 {"cornerRadius", item.region.cornerRadius}
             }}
         });
-        ++persistedCount;
+        if (!item.starred) {
+            ++nonStarredPersistedCount;
+        }
     }
 
     if (batch.epoch != liveEpoch.load(std::memory_order_acquire)) return;
@@ -421,7 +432,9 @@ uint64_t CaptureHistory::computeImageFingerprint(const cv::Mat& image) noexcept 
 
 void CaptureHistory::push(const cv::Mat& image, const CaptureRegion& region,
                            const std::string& filePath,
-                           const std::vector<uint8_t>* preEncodedPng) {
+                           const std::vector<uint8_t>* preEncodedPng,
+                           const std::string& sourceApp,
+                           const std::string& windowTitle) {
     if (image.empty()) {
         LOG_WARN("CaptureHistory: 忽略空图像");
         return;
@@ -434,6 +447,9 @@ void CaptureHistory::push(const cv::Mat& image, const CaptureRegion& region,
     entry.imageHeight = image.rows;
     entry.contentFingerprint = computeImageFingerprint(image);
     entry.filePath = filePath;
+    entry.sourceApp = sourceApp;
+    entry.windowTitle = windowTitle;
+    entry.starred = false;
     if (entry.region.width <= 0) entry.region.width = image.cols;
     if (entry.region.height <= 0) entry.region.height = image.rows;
 
@@ -477,15 +493,50 @@ void CaptureHistory::push(const cv::Mat& image, const CaptureRegion& region,
         m_totalBytes += computeResidentEntryBytes(entry);
         m_entries.push_front(std::move(entry));
 
-        // 同时限制条目数和按物理内存自适应的纯内存缓存上限；有磁盘文件背书时历史常驻仅约 ~15KB 缩略图。
+        // 同时限制条目数和按物理内存自适应的纯内存缓存上限；
+        // 星标收藏条目严格豁免自动容量与内存淘汰，优先从最旧的非星标条目开始淘汰。
         const size_t adaptiveMaxBytes =
             tools3000::core::currentAdaptiveResourceBudgets().captureHistoryMaxMemoryBytes;
+        auto evictOldestNonStarred = [&]() -> bool {
+            for (size_t i = m_entries.size(); i > 1; --i) {
+                const size_t idx = i - 1;
+                if (!m_entries[idx].starred) {
+                    const size_t bytes = computeResidentEntryBytes(m_entries[idx]);
+                    m_totalBytes = (m_totalBytes > bytes) ? (m_totalBytes - bytes) : 0;
+                    m_entries.erase(m_entries.begin() + static_cast<ptrdiff_t>(idx));
+                    return true;
+                }
+            }
+            return false;
+        };
         while (m_entries.size() > 1 &&
                (static_cast<int>(m_entries.size()) > m_maxSize || m_totalBytes > adaptiveMaxBytes)) {
-            const auto& oldest = m_entries.back();
-            const size_t oldestBytes = computeResidentEntryBytes(oldest);
-            m_totalBytes = (m_totalBytes > oldestBytes) ? (m_totalBytes - oldestBytes) : 0;
-            m_entries.pop_back();
+            if (!evictOldestNonStarred()) {
+                // 其余全部为星标收藏：绝不误删星标条目，仅对有磁盘文件背书的最旧条目释放冗余内存 PNG
+                bool trimmedMemory = false;
+                if (m_totalBytes > adaptiveMaxBytes) {
+                    for (size_t i = m_entries.size(); i > 1; --i) {
+                        auto& candidate = m_entries[i - 1];
+                        const bool hasDiskBacking =
+                            hasReadableBackingFile(candidate.filePath) ||
+                            hasReadableBackingFile(candidate.cacheFilePath);
+                        if (hasDiskBacking && (!candidate.compressedPng.empty() || !candidate.image.empty())) {
+                            const size_t beforeBytes = computeResidentEntryBytes(candidate);
+                            candidate.compressedPng.clear();
+                            candidate.compressedPng.shrink_to_fit();
+                            candidate.image.release();
+                            const size_t afterBytes = computeResidentEntryBytes(candidate);
+                            const size_t freed = (beforeBytes > afterBytes) ? (beforeBytes - afterBytes) : 0;
+                            m_totalBytes = (m_totalBytes > freed) ? (m_totalBytes - freed) : 0;
+                            trimmedMemory = true;
+                            break;
+                        }
+                    }
+                }
+                if (!trimmedMemory) {
+                    break;
+                }
+            }
         }
         shouldPersist = m_persistEnabled;
     }
@@ -542,6 +593,9 @@ std::optional<HistoryEntryMetadata> CaptureHistory::getMetadata(int index) const
     meta.contentFingerprint = entry.contentFingerprint;
     meta.timestamp = entry.timestamp;
     meta.filePath = entry.filePath;
+    meta.sourceApp = entry.sourceApp;
+    meta.windowTitle = entry.windowTitle;
+    meta.starred = entry.starred;
     return meta;
 }
 
@@ -687,16 +741,65 @@ bool CaptureHistory::removeById(uint64_t id) {
     return true;
 }
 
-void CaptureHistory::clear() {
+bool CaptureHistory::setStarred(uint64_t id, bool starred) {
+    if (id == 0) return false;
+    bool updated = false;
     bool shouldPersist = false;
     {
         std::lock_guard lock(m_mutex);
-        m_entries.clear();
-        m_totalBytes = 0;
-        if (!m_persistEnabled) {
-            m_loadedCacheDir.clear();
+        for (auto& entry : m_entries) {
+            if (entry.id == id) {
+                if (entry.starred != starred) {
+                    entry.starred = starred;
+                    shouldPersist = m_persistEnabled;
+                }
+                updated = true;
+                break;
+            }
+        }
+    }
+    if (shouldPersist) {
+        saveToDiskAsync();
+    }
+    if (updated) {
+        LOG_INFO("CaptureHistory: updated starred state id={} starred={}", id, starred ? 1 : 0);
+    }
+    return updated;
+}
+
+bool CaptureHistory::isStarred(uint64_t id) const {
+    if (id == 0) return false;
+    std::lock_guard lock(m_mutex);
+    for (const auto& entry : m_entries) {
+        if (entry.id == id) {
+            return entry.starred;
+        }
+    }
+    return false;
+}
+
+void CaptureHistory::clear(bool includeStarred) {
+    bool shouldPersist = false;
+    {
+        std::lock_guard lock(m_mutex);
+        if (includeStarred) {
+            m_entries.clear();
+            m_totalBytes = 0;
+            if (!m_persistEnabled) {
+                m_loadedCacheDir.clear();
+            } else {
+                m_loadedCacheDir = resolveHistoryCacheDir().wstring();
+            }
         } else {
-            m_loadedCacheDir = resolveHistoryCacheDir().wstring();
+            m_entries.erase(
+                std::remove_if(m_entries.begin(), m_entries.end(),
+                               [](const HistoryEntry& e) { return !e.starred; }),
+                m_entries.end());
+            size_t total = 0;
+            for (const auto& e : m_entries) {
+                total += computeResidentEntryBytes(e);
+            }
+            m_totalBytes = total;
         }
         shouldPersist = m_persistEnabled;
     }
@@ -715,11 +818,22 @@ void CaptureHistory::setMaxSize(int maxSize) {
         m_maxSize = (std::max)(1, maxSize);
         appliedMax = m_maxSize;
         while (static_cast<int>(m_entries.size()) > m_maxSize) {
-            const auto& oldest = m_entries.back();
-            const size_t oldestBytes = computeResidentEntryBytes(oldest);
-            m_totalBytes = (m_totalBytes > oldestBytes) ? (m_totalBytes - oldestBytes) : 0;
-            m_entries.pop_back();
-            trimmed = true;
+            bool evictedOne = false;
+            for (size_t i = m_entries.size(); i > 0; --i) {
+                const size_t idx = i - 1;
+                if (!m_entries[idx].starred) {
+                    const size_t entryBytes = computeResidentEntryBytes(m_entries[idx]);
+                    m_totalBytes = (m_totalBytes > entryBytes) ? (m_totalBytes - entryBytes) : 0;
+                    m_entries.erase(m_entries.begin() + static_cast<ptrdiff_t>(idx));
+                    trimmed = true;
+                    evictedOne = true;
+                    break;
+                }
+            }
+            if (!evictedOne) {
+                // 全部剩余条目均为星标收藏，严禁误删
+                break;
+            }
         }
         shouldPersist = (trimmed && m_persistEnabled);
     }
@@ -746,7 +860,10 @@ std::string CaptureHistory::toMetadataJson() const {
             {"timestamp", e.timestamp},
             {"width", e.region.width},
             {"height", e.region.height},
-            {"filePath", e.filePath}
+            {"filePath", e.filePath},
+            {"sourceApp", e.sourceApp},
+            {"windowTitle", e.windowTitle},
+            {"starred", e.starred}
         });
     }
 
@@ -755,6 +872,7 @@ std::string CaptureHistory::toMetadataJson() const {
 
 void CaptureHistory::setPersistEnabled(bool enabled) {
     bool triggerSave = false;
+    bool triggerClearCache = false;
     {
         std::lock_guard lock(m_mutex);
         if (m_persistEnabled == enabled) {
@@ -762,10 +880,30 @@ void CaptureHistory::setPersistEnabled(bool enabled) {
         }
         m_persistEnabled = enabled;
         triggerSave = (enabled && !m_entries.empty());
+        triggerClearCache = !enabled;
     }
     LOG_INFO("CaptureHistory: persistence {}", enabled ? "enabled" : "disabled");
     if (triggerSave) {
         saveToDiskAsync();
+    } else if (triggerClearCache) {
+        // 方案 B2：关闭「重启后保留截图历史」立即清扫内部磁盘缓存目录，做到零残留；
+        // 同步剔除仅依赖被删缓存文件背书（已无内存数据与正式用户落盘文件）的历史项，防止 UI 出现破损空白卡。
+        clearPersistedCache();
+        {
+            std::lock_guard lock(m_mutex);
+            m_entries.erase(
+                std::remove_if(m_entries.begin(), m_entries.end(), [](const HistoryEntry& e) {
+                    return e.image.empty() &&
+                           e.compressedPng.empty() &&
+                           !hasReadableBackingFile(e.filePath);
+                }),
+                m_entries.end());
+            size_t total = 0;
+            for (const auto& e : m_entries) {
+                total += computeResidentEntryBytes(e);
+            }
+            m_totalBytes = total;
+        }
     }
 }
 
@@ -861,6 +999,9 @@ void CaptureHistory::loadFromDiskIfNeeded() {
         entry.timestamp = item.value("timestamp", std::string{});
         entry.filePath = filePath;
         entry.cacheFilePath = std::move(resolvedCachePath);
+        entry.sourceApp = item.value("sourceApp", std::string{});
+        entry.windowTitle = item.value("windowTitle", std::string{});
+        entry.starred = item.value("starred", false);
         entry.imageWidth = item.value("imageWidth", 0);
         entry.imageHeight = item.value("imageHeight", 0);
         entry.contentFingerprint = item.value("contentFingerprint", static_cast<uint64_t>(0));
@@ -878,9 +1019,6 @@ void CaptureHistory::loadFromDiskIfNeeded() {
 
         maxLoadedId = (std::max)(maxLoadedId, entry.id);
         restored.push_back(std::move(entry));
-        if (static_cast<int>(restored.size()) >= maxAllowed) {
-            break;
-        }
     }
 
     size_t restoredCount = 0;
@@ -890,13 +1028,21 @@ void CaptureHistory::loadFromDiskIfNeeded() {
             m_nextId = maxLoadedId + 1;
         }
         std::unordered_set<uint64_t> existingIds;
+        int nonStarredCount = 0;
         for (const auto& e : m_entries) {
             existingIds.insert(e.id);
+            if (!e.starred) {
+                ++nonStarredCount;
+            }
         }
         for (auto& e : restored) {
-            if (static_cast<int>(m_entries.size()) >= m_maxSize) break;
+            if (!e.starred && nonStarredCount >= m_maxSize) continue;
             if (existingIds.insert(e.id).second) {
+                const bool isStar = e.starred;
                 m_entries.push_back(std::move(e));
+                if (!isStar) {
+                    ++nonStarredCount;
+                }
                 ++restoredCount;
             }
         }
@@ -935,6 +1081,9 @@ void CaptureHistory::saveToDiskAsync() {
             pe.contentFingerprint = e.contentFingerprint;
             pe.timestamp = e.timestamp;
             pe.filePath = e.filePath;
+            pe.sourceApp = e.sourceApp;
+            pe.windowTitle = e.windowTitle;
+            pe.starred = e.starred;
 
             const bool userFileReadable = !e.filePath.empty() &&
                                           e.compressedPng.empty() &&

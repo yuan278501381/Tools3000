@@ -19,6 +19,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace tools3000::core::translate {
@@ -44,6 +45,27 @@ public:
         const TranslationSettings& settings,
         const std::atomic<bool>* cancelFlag = nullptr);
 
+    /// 多引擎同屏并行对照翻译（按勾选顺序并发请求最多 4 家独立引擎，互不容灾、客观返回各家译文与耗时）
+    MultiEngineTranslateResult translateMultiEngine(
+        const std::string& text,
+        const std::vector<std::string>& engineIds,
+        const std::string& sourceLangOverride,
+        const std::string& targetLangOverride,
+        const std::string& uiLanguageCode,
+        const std::string& promptPresetOverride = "",
+        const std::atomic<bool>* cancelFlag = nullptr);
+
+    /// 多引擎同屏并行对照翻译（注入显式设置，便于测试与未保存预览）
+    MultiEngineTranslateResult translateMultiEngineWithSettings(
+        const std::string& text,
+        const std::vector<std::string>& engineIds,
+        const std::string& sourceLangOverride,
+        const std::string& targetLangOverride,
+        const std::string& uiLanguageCode,
+        const TranslationSettings& baseSettings,
+        const std::string& promptPresetOverride = "",
+        const std::atomic<bool>* cancelFlag = nullptr);
+
     /// 清除内存中的临时令牌缓存（插件卸载或切换网络环境时调用）
     void clearTokenCache();
 
@@ -61,6 +83,24 @@ public:
 
     /// 规范化 OpenAI 兼容接口地址（自动补全 /chat/completions，允许本地 localhost HTTP）
     static bool normalizeOpenAiChatUrl(std::string_view baseUrl, std::string& outFullUrl);
+
+    /// 规范化 Anthropic Claude Messages 接口地址（自动补全 /v1/messages 或 /messages）
+    static bool normalizeClaudeMessagesUrl(std::string_view baseUrl, std::string& outFullUrl);
+
+    /// 解析专业术语表文本（支持每行 "A = B" / "A -> B" / "A: B"，忽略注释与空行，上限 120 条）
+    static std::vector<std::pair<std::string, std::string>> parseGlossaryEntries(std::string_view glossaryText);
+
+    /// 按场景 Prompt 预设（accurate/academic/natural/code/polish/custom）与术语表构建 AI 系统提示词
+    static std::string buildAiSystemPrompt(
+        const TranslationSettings& settings,
+        std::string_view targetLangHumanName);
+
+    /// 构建 AI 系统提示词完整重载（支持显式源语言名与批量 JSON 数组模式约束）
+    static std::string buildAiSystemPrompt(
+        const TranslationSettings& settings,
+        std::string_view targetLangHumanName,
+        std::string_view sourceLangHumanName,
+        bool batchJsonMode);
 
     /// 判断 URL 是否指向本机环回地址（localhost / 127.0.0.1 / [::1]），本地 Ollama 免 Key 放行
     static bool isLoopbackHttpUrl(std::string_view url) noexcept;
@@ -141,6 +181,13 @@ public:
         size_t expectedCount,
         std::vector<std::string>& outTranslations,
         std::string& outDetectedLang);
+
+    /// 解析 Anthropic Claude Messages API 响应（提取 content[].type=="text" 并复用思考链剥离与批量 JSON 解析）
+    static bool parseClaudeTranslateResponse(
+        std::string_view responseBody,
+        size_t expectedCount,
+        std::vector<std::string>& outTexts,
+        std::string& outError);
 
     /// 从微软 Bing/Edge 翻译页 HTML 提取按需会话凭据（纯函数，支持离线单测）
     static bool parseBingTranslatorCredentials(

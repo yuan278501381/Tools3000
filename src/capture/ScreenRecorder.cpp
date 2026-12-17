@@ -13,9 +13,11 @@
 #include "core/i18n/UiI18n.h"
 #include "capture/RecordingEnvironmentGuard.h"
 #include "capture/ScreenCapture.h"
+#include "capture/CaptureFilenameTemplate.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/WatermarkRenderer.h"
 #include "common/AtomicFile.h"
+#include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/stats/PerformanceMonitor.h"
 #include "core/utils/ThemeUtils.h"
@@ -3116,18 +3118,37 @@ void ScreenRecorder::cleanupEncoder(bool& closeOk) {
 }
 
 std::string ScreenRecorder::generateOutputPath(RecordFormat format) const {
-    auto now = std::chrono::system_clock::now();
-    auto time_t = std::chrono::system_clock::to_time_t(now);
+    const auto now = std::chrono::system_clock::now();
+    const auto timeT = std::chrono::system_clock::to_time_t(now);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        now.time_since_epoch()) % 1000;
 
     std::tm localTime{};
-    localtime_s(&localTime, &time_t);
+    localtime_s(&localTime, &timeT);
 
-    std::ostringstream oss;
-    oss << "Tools3000_Rec_" << std::put_time(&localTime, "%Y%m%d_%H%M%S")
-        << "." << formatExtension(format);
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    std::string tmpl = cfg.get<std::string>("/recording/filenameTemplate", "");
+    if (tmpl.empty()) {
+        tmpl = cfg.get<std::string>("/capture/filenameTemplate", "");
+    }
+    if (tmpl.empty() || tmpl == "Tools3000_{datetime}") {
+        tmpl = "Tools3000_Rec_{datetime}";
+    }
 
-    auto dir = tools3000::core::WinUtils::getAppDataDirectory() / L"Recordings";
-    return tools3000::core::WinUtils::wstringToUtf8((dir / oss.str()).wstring());
+    const auto srcMeta = queryCaptureSourceWindowMeta(m_options.targetWindowHwnd);
+    FilenameTemplateContext ctx{};
+    ctx.localTime = localTime;
+    ctx.milliseconds = static_cast<int>(ms.count());
+    ctx.appName = srcMeta.appName;
+    ctx.windowTitle = srcMeta.windowTitle;
+    ctx.sequenceNumber = nextDailySequenceNumber(&localTime);
+    ctx.defaultPrefix = "Tools3000_Rec";
+
+    const std::string fileNameUtf8 = formatCaptureFilename(tmpl, ctx, formatExtension(format));
+    const auto dir = tools3000::core::WinUtils::getAppDataDirectory() / L"Recordings";
+    const auto uniquePath = resolveUniqueCaptureFilePath(
+        dir, tools3000::core::WinUtils::utf8ToPath(fileNameUtf8));
+    return tools3000::core::WinUtils::wstringToUtf8(uniquePath.wstring());
 }
 
 std::string ScreenRecorder::formatExtension(RecordFormat format) {

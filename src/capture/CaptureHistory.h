@@ -39,6 +39,9 @@ struct HistoryEntry {
     std::string timestamp;             // ISO 8601 时间戳
     std::string filePath;              // 保存路径（如有）
     std::string cacheFilePath;         // 内部缓存 PNG 路径（仅未另存剪贴板截图持久化使用）
+    std::string sourceApp;             // 来源应用进程名（如 "Code.exe"）
+    std::string windowTitle;           // 来源窗口标题
+    bool starred = false;              // 星标收藏标记（豁免容量/内存自动淘汰）
 
     /// 生成缩略图
     static cv::Mat createThumbnail(const cv::Mat& source, int maxWidth = 160);
@@ -53,6 +56,9 @@ struct HistoryEntryMetadata {
     uint64_t contentFingerprint = 0;
     std::string timestamp;
     std::string filePath;
+    std::string sourceApp;
+    std::string windowTitle;
+    bool starred = false;
 };
 
 /// 截图历史记录管理器
@@ -68,9 +74,13 @@ public:
     /// @param region 截取区域
     /// @param filePath 保存路径（可为空）
     /// @param preEncodedPng 可选的已编码 PNG 字节流（无磁盘背书时直接复用，避免二次 PNG 编码）
+    /// @param sourceApp 来源应用进程名（如 "Code.exe"，可为空）
+    /// @param windowTitle 来源窗口标题（可为空）
     void push(const cv::Mat& image, const CaptureRegion& region,
               const std::string& filePath = "",
-              const std::vector<uint8_t>* preEncodedPng = nullptr);
+              const std::vector<uint8_t>* preEncodedPng = nullptr,
+              const std::string& sourceApp = "",
+              const std::string& windowTitle = "");
 
     /// 获取指定索引的历史记录（0 = 最新，自动按需无损解码原图）
     std::optional<HistoryEntry> get(int index) const;
@@ -98,8 +108,14 @@ public:
     /// 按稳定条目 ID 移除历史记录（防并发位移误删）
     bool removeById(uint64_t id);
 
-    /// 清空所有历史
-    void clear();
+    /// 设置或取消历史条目的星标收藏标记（星标条目豁免容量与内存自动淘汰）
+    bool setStarred(uint64_t id, bool starred);
+
+    /// 查询指定历史条目是否已星标收藏
+    bool isStarred(uint64_t id) const;
+
+    /// 清空历史记录（默认包含星标，传 false 可保留星标收藏）
+    void clear(bool includeStarred = true);
 
     /// 设置最大历史记录数
     void setMaxSize(int maxSize);
@@ -108,7 +124,7 @@ public:
     int maxSize() const;
 
     /// 获取所有条目的元数据（不含图像数据，用于 IPC 列表展示）
-    /// 返回 JSON 数组: [{id, index, timestamp, width, height, filePath}, ...]
+    /// 返回 JSON 数组: [{id, index, timestamp, width, height, filePath, sourceApp, windowTitle, starred}, ...]
     std::string toMetadataJson() const;
 
     /// 持久化开关与磁盘缓存生命周期契约（默认开启）

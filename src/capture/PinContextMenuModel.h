@@ -132,6 +132,13 @@ enum class PinMenuAction {
     CloseAllPins,
     ClosePin,
 
+    // 战役 3B 扩展：回收栈撤销关闭、像素取色、贴图局部二次裁剪、动图播放控制与文件拖出
+    UndoClosePin,
+    PickPixelColor,         // param = 0 (HEX) / 1 (complementary RGB)
+    StartCropMode,
+    ToggleGifPlayback,
+    DragOutFile,
+
     // 贴图分组与按组过滤动作家族
     GroupAssign,            // param = groupId (1..32)
     GroupCreateAndAssign,
@@ -288,6 +295,10 @@ struct PinContextMenuSnapshot {
     int nextAvailableGroupId = 1;
     size_t totalPinCount = 1;
     size_t ungroupedPinCount = 1;
+    size_t closedRecycleCount = 0;
+    bool isAnimatedGif = false;
+    bool isGifPlaying = false;
+    bool isCropMode = false;
     bool allPinsHidden = false;
     std::wstring hideAllShortcutText = L"Ctrl+Alt+Shift+H";
     bool currentGroupHasCustomization = false;
@@ -334,11 +345,12 @@ struct PinMenuItem {
     std::wstring shortcutText;
     bool isChecked = false;
     bool isDanger = false;
+    bool isDisabled = false;
     PinMenuCommand command{};
     std::vector<PinMenuItem> submenu;
 
     bool hasSubmenu() const noexcept { return !submenu.empty(); }
-    bool isSelectable() const noexcept { return !isSeparator && (command.isValid() || hasSubmenu()); }
+    bool isSelectable() const noexcept { return !isSeparator && !isDisabled && (command.isValid() || hasSubmenu()); }
 };
 
 /// 完整菜单面板数据模型

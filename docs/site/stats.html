@@ -1354,6 +1354,11 @@
           <div class="card-sub num" id="wmSubDenominatorSub">--</div>
           <div class="mod-grid" id="bdWmSubmodules"></div>
         </div>
+        <div class="wm-panel" id="featureUsageSection">
+          <div class="bd-subhead"><span data-i18n="subFeatureUsage">Granular Sub-Feature Monthly Activity (6 Built-in Capabilities · Catalog Rev c&gt;=4)</span></div>
+          <div class="card-sub num" id="featureUsageDenominatorSub">--</div>
+          <div class="mod-grid" id="bdFeatureUsage"></div>
+        </div>
       </article>
 
       <section class="bd-grid anchor-target" id="environment">
@@ -1442,8 +1447,8 @@
           <div class="audit-slot">
             <div class="audit-slot-top">
               <div class="audit-slot-title" data-i18n="slot3Title">Slot 3 · Steady-State Modules (72h+, 1x / Month)</div>
-              <div class="audit-slot-desc" data-i18n="slot3Desc">Strips version &amp; all hardware; never wakes Search Service or loads OCR models. Catalog rev c=2 (with optional cu=1 same-month delta) isolates new sub-module denominators.</div>
-              <div class="audit-url" id="auditUrlSlot3"><span class="m">GET</span>https://api.tools3000.org/v1/mod?f=cap,clp,sch,te,wm,wm_sz&amp;ocr=winml_gpu&amp;idx=500k_2m&amp;c=2</div>
+              <div class="audit-slot-desc" data-i18n="slot3Desc">Strips version &amp; all hardware; never wakes Search Service or loads OCR models. Catalog rev c=4 (with optional cu=1 same-month delta) isolates new sub-module &amp; monthly-active sub-feature denominators.</div>
+              <div class="audit-url" id="auditUrlSlot3"><span class="m">GET</span>https://api.tools3000.org/v1/mod?f=cap,clp,sch,td,te,use_cap,use_ocr,wm,wm_sz&amp;ocr=winml_gpu&amp;idx=500k_2m&amp;c=4</div>
             </div>
             <div class="audit-slot-actions">
               <button type="button" class="pill-btn pill-btn--sm" data-copy-slot="slot3" data-copy-mode="url"></button>
@@ -1499,9 +1504,10 @@
     ];
     const CORE_MODULE_ORDER = [
       'cap', 'sch', 'clp', 'gst', 'dlg', 'kc', 'sp',
-      'te', 'wm', 'cl', 'ql', 'rb', 'fl', 'pv',
+      'te', 'wm', 'cl', 'ql', 'rb', 'fl', 'pv', 'td',
     ];
     const WM_SUBMODULE_CODES = ['wm_sz', 'wm_ws', 'wm_qs', 'wm_top', 'wm_op', 'wm_drag', 'wm_fb', 'wm_mm'];
+    const FEATURE_USAGE_CODES = ['use_cap', 'use_rec', 'use_ocr', 'use_tr', 'use_pq', 'use_fm_3p', 'use_draw', 'use_wf'];
 
     const ICONS = {
       arrowUp: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>',
@@ -1599,6 +1605,9 @@
         subWmModules: 'Window Manager Sub-Modules (8 Built-in Toggles · Catalog Rev c>=2)',
         wmSubDenomFmt: 'Eligible catalog-rev c>=2 steady-state denominator: {n} installs (counted only when Window Manager master switch is ON; zero cross-version dilution)',
         wmSubPendingMsg: 'Accumulating from v1.6.9+ (catalog rev c=2) once installs reach the 72h steady-state threshold — older installs are never mixed into this denominator.',
+        subFeatureUsage: 'Granular Sub-Feature Monthly Activity (6 Built-in Capabilities · Catalog Rev c>=4)',
+        featureUsageDenomFmt: 'Eligible catalog-rev c>=4 steady-state denominator: {n} installs (boolean monthly trigger only; zero counts, zero content, zero timestamps)',
+        featureUsagePendingMsg: 'Accumulating once installs on catalog rev c>=4 reach the 72h steady-state threshold — older installs are never mixed into this denominator.',
         cardDiskIdx: 'Fixed Disk Topology & Local Search Index Scale',
         subDisk: 'Fixed Drives Only (DRIVE_FIXED · USB Excluded)',
         subIdx: 'Local Snapshot Index Size (Read-Only Header Peek)',
@@ -1618,7 +1627,7 @@
         slot2Title: 'Slot 2 · Static Hardware (1x / Month)',
         slot2Desc: 'Strips version, OS, language & modules; coarse buckets only.',
         slot3Title: 'Slot 3 · Steady-State Modules (72h+, 1x / Month)',
-        slot3Desc: 'Strips version & all hardware; never wakes Search Service or loads OCR models. Catalog rev c=2 (with optional cu=1 same-month delta) isolates new sub-module denominators.',
+        slot3Desc: 'Strips version & all hardware; never wakes Search Service or loads OCR models. Catalog rev c=4 (with optional cu=1 same-month delta) isolates new sub-module & monthly-active sub-feature denominators.',
         copyUrlBtn: 'Copy URL',
         copyCurlBtn: 'Copy curl',
         copyEndpointBtn: 'Copy Stats URL',
@@ -1633,10 +1642,14 @@
             gst: 'Mouse Gestures (gst)', dlg: 'Dialog Enhancer (dlg)', kc: 'Keycast Overlay (kc)',
             sp: 'Mouse Spotlight (sp)', te: 'Text Expander (te)', wm: 'Window Manager (wm)',
             cl: 'Keyboard Remapper (cl)', ql: 'Spacebar QuickLook (ql)', rb: 'Remote Boost (rb)',
-            fl: 'File Locksmith (fl)', pv: 'Picasa Viewer (pv)',
+            fl: 'File Locksmith (fl)', pv: 'Picasa Viewer (pv)', td: 'To Do List (td)',
             wm_sz: 'SnapZones (wm_sz)', wm_ws: 'Workspaces (wm_ws)', wm_qs: 'Alt+Tab Quick Switch (wm_qs)',
             wm_top: 'Always on Top (wm_top)', wm_op: 'Window Opacity (wm_op)', wm_drag: 'Alt-Drag Move & Resize (wm_drag)',
             wm_fb: 'Focus Border (wm_fb)', wm_mm: 'Multi-Monitor & Auto-Center (wm_mm)',
+            use_cap: 'Screenshot & Pin (use_cap)', use_rec: 'Screen Recording (use_rec)',
+            use_ocr: 'OCR Text Recognition (use_ocr)', use_tr: 'In-Place & Capture Translate (use_tr)',
+            use_pq: 'Clipboard Paste Queue (use_pq)', use_fm_3p: '3rd-Party File Manager Integration (use_fm_3p)',
+            use_draw: 'Screen Drawing & Annotation (use_draw)', use_wf: 'Workflows & Super Panel (use_wf)',
           },
           lang: {
             zh: 'Simplified Chinese (zh)', 'zh-tw': 'Traditional Chinese (zh-tw)',
@@ -1736,7 +1749,7 @@
         cardOsArch: '本月系统大类与 CPU 架构',
         subOs: 'Windows 系统大类',
         subArch: 'CPU 架构',
-        cardModules: '内置 14 模块稳态启用率（安装满 72 小时样本）',
+        cardModules: '内置 15 模块稳态启用率（安装满 72 小时样本）',
         modSortRate: '启用率排行',
         modSortCatalog: '默认目录',
         modTierHigh: '>= 65% 高频',
@@ -1747,6 +1760,9 @@
         subWmModules: '窗口管理套件细分子模块（8 项内置开关 · 目录修订 c>=2）',
         wmSubDenomFmt: '有效稳态基数 (目录修订 c>=2，满 72h): {n} 台设备 · 仅在窗口管理总开关开启时计入，绝不被旧版本样本稀释',
         wmSubPendingMsg: '自 v1.6.9+（目录修订 c=2）设备满 72h 稳态后自动开始累积；旧版设备不会混入该分母，确保比例严谨准确。',
+        subFeatureUsage: '细粒度子功能真实月活分布（6 项内置能力 · 目录修订 c>=4）',
+        featureUsageDenomFmt: '有效稳态基数 (目录修订 c>=4，满 72h): {n} 台设备 · 仅记录当月是否真实触发过（零次数、零路径、零内容、零时间戳）',
+        featureUsagePendingMsg: '自目录修订 c>=4 设备满 72h 稳态后自动开始累积；旧版设备不会混入该分母，确保比例严谨准确。',
         cardDiskIdx: '固定磁盘介质与本地搜索索引规模',
         subDisk: '本机固定盘拓扑（仅 DRIVE_FIXED · 排除 U 盘与移动盘）',
         subIdx: '本地索引快照条数规模（只读文件头 · 绝不唤醒服务）',
@@ -1766,7 +1782,7 @@
         slot2Title: '槽 2 · 静态硬件粗桶（每月 1 次）',
         slot2Desc: '彻底剥离版本、系统、语言与模块列表，仅留 6 项粗档位。',
         slot3Title: '槽 3 · 稳态模块与引擎（满 72h 后每月 1 次）',
-        slot3Desc: '彻底剥离版本与所有硬件信息；绝不唤醒搜索服务或加载 OCR 模型。目录修订 c=2（支持同月 cu=1 增量补报）确保新增子模块分母零稀释。',
+        slot3Desc: '彻底剥离版本与所有硬件信息；绝不唤醒搜索服务或加载 OCR 模型。目录修订 c=4（支持同月 cu=1 增量补报）确保新增子模块与细粒度子功能月活分母零稀释。',
         copyUrlBtn: '复制 URL',
         copyCurlBtn: '复制 curl',
         copyEndpointBtn: '复制统计 URL',
@@ -1781,11 +1797,15 @@
             gst: '鼠标手势 (gst)', dlg: '文件对话框助手 (dlg)', kc: '屏幕按键显示 (kc)',
             sp: '鼠标演示与特效 (sp)', te: '文本扩展器 (te)', wm: '窗口管理套件 (wm)',
             cl: '键盘映射 (cl)', ql: '空格快速预览 (ql)', rb: '远程协助增强 (rb)',
-            fl: '文件占用解锁 (fl)', pv: 'Picasa 图片查看器 (pv)',
+            fl: '文件占用解锁 (fl)', pv: 'Picasa 图片查看器 (pv)', td: '待办清单 To Do (td)',
             wm_sz: '屏幕分区停靠 SnapZones (wm_sz)', wm_ws: '工作区快照 Workspaces (wm_ws)',
             wm_qs: 'Alt+Tab 快速切窗增强 (wm_qs)', wm_top: '窗口置顶 (wm_top)',
             wm_op: '窗口透明度调节 (wm_op)', wm_drag: 'Alt 随处拖移与缩放 (wm_drag)',
             wm_fb: '焦点窗口高亮边框 (wm_fb)', wm_mm: '多屏与新窗自动居中 (wm_mm)',
+            use_cap: '截图与贴图 (use_cap)', use_rec: '屏幕录制 (use_rec)',
+            use_ocr: 'OCR 文字识别 (use_ocr)', use_tr: '划词与截屏原位翻译 (use_tr)',
+            use_pq: '剪贴板粘贴队列 (use_pq)', use_fm_3p: '第三方文件管理器适配 (use_fm_3p)',
+            use_draw: '屏幕实时画图与标注 (use_draw)', use_wf: '动作流与超级面板 (use_wf)',
           },
           lang: {
             zh: '简体中文 (zh)', 'zh-tw': '繁體中文 (zh-tw)',
@@ -2002,7 +2022,7 @@
         return `${API_BASE}/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1`;
       }
       if (slotKey === 'slot3') {
-        return `${API_BASE}/v1/mod?f=cap,clp,sch,te,wm,wm_sz&ocr=winml_gpu&idx=500k_2m&c=2`;
+        return `${API_BASE}/v1/mod?f=cap,clp,sch,td,te,use_cap,use_ocr,wm,wm_sz&ocr=winml_gpu&idx=500k_2m&c=4`;
       }
       return `${API_BASE}/v1/public-stats`;
     }
@@ -2766,8 +2786,10 @@
       const el = document.getElementById('bdModules');
       const list = Array.isArray(items) ? items : [];
       const topRaw = list.filter((it) => {
-        const parent = it.parent || (moduleMeta && moduleMeta[it.label] && moduleMeta[it.label].parent);
-        return !parent;
+        const meta = moduleMeta && moduleMeta[it.label];
+        const parent = it.parent || (meta && meta.parent);
+        const kind = it.kind || (meta && meta.kind) || (FEATURE_USAGE_CODES.includes(it.label) ? 'usage' : 'module');
+        return !parent && kind !== 'usage';
       });
 
       const sortRows = (rows, fallbackDenom, catalogOrder) => {
@@ -2849,6 +2871,32 @@
           }));
           const sortedWm = sortRows(wmRaw, wmEligible, WM_SUBMODULE_CODES);
           wmSubEl.innerHTML = renderRows(sortedWm, false);
+        }
+      }
+
+      const usageEl = document.getElementById('bdFeatureUsage');
+      const usageDenomEl = document.getElementById('featureUsageDenominatorSub');
+      if (usageEl && usageDenomEl) {
+        const usageCodes = moduleMeta
+          ? Object.keys(moduleMeta).filter((code) => moduleMeta[code] && moduleMeta[code].kind === 'usage')
+          : [];
+        const targetUsageCodes = usageCodes.length > 0 ? usageCodes : FEATURE_USAGE_CODES;
+        const usageCountMap = new Map(list.map((it) => [it.label, Number(it.count) || 0]));
+        const usageEligible = targetUsageCodes.reduce((mx, code) => {
+          const v = Number(moduleMeta && moduleMeta[code] && moduleMeta[code].eligibleSamples) || 0;
+          return Math.max(mx, v);
+        }, 0);
+        usageDenomEl.textContent = fmtTemplate(dict.featureUsageDenomFmt, { n: fmtNum(usageEligible) });
+        if (usageEligible <= 0) {
+          usageEl.innerHTML = `<p class="empty-msg">${esc(dict.featureUsagePendingMsg)}</p>`;
+        } else {
+          const usageRaw = targetUsageCodes.map((code) => ({
+            label: code,
+            count: usageCountMap.get(code) || 0,
+            eligibleSamples: usageEligible,
+          }));
+          const sortedUsage = sortRows(usageRaw, usageEligible, FEATURE_USAGE_CODES);
+          usageEl.innerHTML = renderRows(sortedUsage, false);
         }
       }
     }

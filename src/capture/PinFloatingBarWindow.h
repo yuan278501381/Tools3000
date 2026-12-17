@@ -70,6 +70,7 @@ struct PinFloatingBarItem {
     D2D1_COLOR_F leadingDotColor{1.0f, 1.0f, 1.0f, 1.0f};
     D2D1_COLOR_F customAccent{0.0f, 0.0f, 0.0f, 0.0f};
     bool hasCustomAccent = false;
+    bool isDragTrigger = false; // true = 按下并拖动 >4px 即触发原生 OLE 文件拖拽 (onDragStart)
     float fixedWidthDip = 0.0f;
 };
 
@@ -90,6 +91,7 @@ struct PinFloatingBarShowRequest {
     bool preferAbove = true;
     std::vector<PinFloatingBarItem> items;
     std::function<void(int commandId, bool shiftHeld, POINT anchorScreenPt)> onCommand;
+    std::function<void(int commandId)> onDragStart;
     std::function<void()> onHoverEnter;
     std::function<void()> onHoverLeave;
     std::function<void()> onOwnershipLost;
@@ -205,6 +207,8 @@ private:
     float m_lastAccentB = -1.0f;
     int m_hoveredIndex = -1;
     int m_pressedIndex = -1;
+    POINT m_pressLocalPt{0, 0};
+    bool m_dragStarted = false;
     uint64_t m_outsideSinceTick = 0;
     uint64_t m_lastInsideSafeZoneTick = 0;
     uint64_t m_lastOnOwnerOrBarTick = 0;
@@ -216,6 +220,7 @@ private:
     SIZE m_windowSize{0, 0};
 
     std::function<void(int commandId, bool shiftHeld, POINT anchorScreenPt)> m_onCommand;
+    std::function<void(int commandId)> m_onDragStart;
     std::function<void()> m_onHoverEnter;
     std::function<void()> m_onHoverLeave;
     std::function<void()> m_onOwnershipLost;

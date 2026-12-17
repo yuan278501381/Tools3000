@@ -14,6 +14,7 @@
 #define TOOLS3000_CORE_HOTKEY_HOTKEYMANAGER_H
 
 #include "core/utils/Export.h"
+#include "core/hotkey/HotkeyPolicy.h"
 
 #include <windows.h>
 #include <string>
@@ -62,6 +63,9 @@ struct TOOLS3000CORE_API HotkeyDef {
     /// 检查快捷键是否符合四级安全矩阵标准（杜绝打字劫持灾难）
     bool isSafe() const;
 
+    /// 评估快捷键安全分级（Safe / DangerousCommon / HardBlocked）
+    HotkeySafetyLevel safetyLevel() const noexcept;
+
     bool operator==(const HotkeyDef& other) const noexcept;
 };
 
@@ -106,6 +110,9 @@ public:
 
     /// 判断是否为单功能键（F1~F24, PrintScreen, Pause 等）
     static bool isSingleFunctionKey(const HotkeyDef& def);
+
+    /// 评估快捷键安全分级（Safe / DangerousCommon / HardBlocked）
+    static HotkeySafetyLevel classifySafety(const HotkeyDef& def) noexcept;
 
     /// 初始化（需要传入消息窗口的 HWND）
     void initialize(HWND messageWindow);
@@ -224,6 +231,7 @@ private:
     void syncAppExclusionsLocked();
     bool applyHotkeyFeatureEnabledLocked(const std::string& name, bool enabled);
     std::string checkExternalDoubleTapConflictLocked(const HotkeyDef& def) const;
+    HotkeyConflictInfo checkInternalConflictLocked(const HotkeyDef& def, const std::string& currentName) const;
 
     HWND m_hwnd = nullptr;
     std::atomic<DWORD> m_ownerThreadId{0};

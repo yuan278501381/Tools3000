@@ -77,6 +77,9 @@ export component ClipDetailPane inherits Rectangle {
     callback copy-all-file-paths();
 
     background: ThemeTokens.bg-surface;
+    property <bool> compact-height: root.height < 310px;
+    property <length> action-btn-height: root.compact-height ? 26px : 32px;
+    property <length> action-row-gap: root.compact-height ? 5px : 7px;
 
     if !root.has-selection : Text {
         width: 100%;
@@ -90,12 +93,12 @@ export component ClipDetailPane inherits Rectangle {
     }
 
     if root.has-selection : VerticalLayout {
-        padding: 14px;
-        spacing: 12px;
+        padding: root.compact-height ? 9px : 14px;
+        spacing: root.compact-height ? 7px : 12px;
 
         // ── 1. 详情顶栏：来源应用胶囊 + 富文本徽标 + 单条归组选择胶囊 ──
         HorizontalLayout {
-            height: 28px;
+            height: root.compact-height ? 25px : 28px;
             spacing: 8px;
             alignment: space-between;
 
@@ -207,10 +210,10 @@ export component ClipDetailPane inherits Rectangle {
             }
         }
 
-        // ── 2. 预览主体区（进入编辑态自动亮起同家族双层同心焦点环） ──
+        // ── 2. 预览主体区（进入编辑态自动亮起同家族双层同心焦点环；矮窗自适应收缩防挤裁底部操作栏） ──
         FocusRingFrame {
             vertical-stretch: 1;
-            min-height: 126px;
+            min-height: root.compact-height ? 56px : 112px;
             focused: root.is-editing;
             inner-radius: 12px;
             ring-pad: 3px;
@@ -489,11 +492,12 @@ export component ClipDetailPane inherits Rectangle {
             }
         }
 
-        // ── 3. 动作按钮矩阵（100% 复刻截图布局 + 补齐看图/另存为/打开目录） ──
+        // ── 3. 动作按钮矩阵（100% 复刻截图布局 + 补齐看图/另存为/打开目录，矮窗自动紧凑零裁切） ──
         if root.is-editing : HorizontalLayout {
             spacing: 8px;
             alignment: start;
             ActionButton {
+                btn-height: root.action-btn-height;
                 label: I18nStrings.action-save-edit;
                 icon-source: LucideIcons.check;
                 primary: true;
@@ -501,6 +505,7 @@ export component ClipDetailPane inherits Rectangle {
                 clicked => { root.save-edit-clicked(root.edit-draft); }
             }
             ActionButton {
+                btn-height: root.action-btn-height;
                 label: I18nStrings.action-cancel-edit;
                 icon-source: LucideIcons.close;
                 clicked => { root.cancel-edit-clicked(); }
@@ -508,7 +513,7 @@ export component ClipDetailPane inherits Rectangle {
         }
 
         if !root.is-editing : VerticalLayout {
-            spacing: 7px;
+            spacing: root.action-row-gap;
 
             // Row 1: 粘贴 / (富文本时拆两行防 760px 或长语种水平溢出) / 仅复制 / + 加入队列
             if !root.has-rich-text : HorizontalLayout {
@@ -516,34 +521,39 @@ export component ClipDetailPane inherits Rectangle {
                 alignment: start;
 
                 ActionButton {
+                    btn-height: root.action-btn-height;
                     label: I18nStrings.action-paste;
                     icon-source: LucideIcons.corner-down-left;
                     primary: true;
                     clicked => { root.paste-clicked(false); }
                 }
                 ActionButton {
+                    btn-height: root.action-btn-height;
                     label: I18nStrings.action-copy-only;
                     icon-source: LucideIcons.copy;
                     clicked => { root.copy-only-clicked(); }
                 }
                 ActionButton {
+                    btn-height: root.action-btn-height;
                     label: "+ " + I18nStrings.action-add-to-queue;
                     clicked => { root.add-to-queue-clicked(); }
                 }
             }
 
             if root.has-rich-text : VerticalLayout {
-                spacing: 7px;
+                spacing: root.action-row-gap;
                 HorizontalLayout {
                     spacing: 7px;
                     alignment: start;
                     ActionButton {
+                        btn-height: root.action-btn-height;
                         label: I18nStrings.action-paste;
                         icon-source: LucideIcons.corner-down-left;
                         primary: true;
                         clicked => { root.paste-clicked(false); }
                     }
                     ActionButton {
+                        btn-height: root.action-btn-height;
                         label: I18nStrings.action-paste-plain;
                         icon-source: LucideIcons.file-text;
                         clicked => { root.paste-clicked(true); }
@@ -553,11 +563,13 @@ export component ClipDetailPane inherits Rectangle {
                     spacing: 7px;
                     alignment: start;
                     ActionButton {
+                        btn-height: root.action-btn-height;
                         label: I18nStrings.action-copy-only;
                         icon-source: LucideIcons.copy;
                         clicked => { root.copy-only-clicked(); }
                     }
                     ActionButton {
+                        btn-height: root.action-btn-height;
                         label: "+ " + I18nStrings.action-add-to-queue;
                         clicked => { root.add-to-queue-clicked(); }
                     }
@@ -570,16 +582,19 @@ export component ClipDetailPane inherits Rectangle {
                 alignment: start;
 
                 ActionButton {
+                    btn-height: root.action-btn-height;
                     label: root.pin-image-btn-label;
                     icon-source: LucideIcons.sticky-note;
                     clicked => { root.pin-image-clicked(false, false); }
                 }
                 ActionButton {
+                    btn-height: root.action-btn-height;
                     label: I18nStrings.action-ocr-image;
                     icon-source: LucideIcons.scan-text;
                     clicked => { root.pin-image-clicked(true, false); }
                 }
                 ActionButton {
+                    btn-height: root.action-btn-height;
                     label: I18nStrings.action-translate-image;
                     icon-source: LucideIcons.languages;
                     clicked => { root.pin-image-clicked(false, true); }
@@ -587,16 +602,18 @@ export component ClipDetailPane inherits Rectangle {
             }
 
             if root.kind == "image" && root.width < 320px : VerticalLayout {
-                spacing: 7px;
+                spacing: root.action-row-gap;
                 HorizontalLayout {
                     spacing: 7px;
                     alignment: start;
                     ActionButton {
+                        btn-height: root.action-btn-height;
                         label: root.pin-image-btn-label;
                         icon-source: LucideIcons.sticky-note;
                         clicked => { root.pin-image-clicked(false, false); }
                     }
                     ActionButton {
+                        btn-height: root.action-btn-height;
                         label: I18nStrings.action-ocr-image;
                         icon-source: LucideIcons.scan-text;
                         clicked => { root.pin-image-clicked(true, false); }
@@ -606,6 +623,7 @@ export component ClipDetailPane inherits Rectangle {
                     spacing: 7px;
                     alignment: start;
                     ActionButton {
+                        btn-height: root.action-btn-height;
                         label: I18nStrings.action-translate-image;
                         icon-source: LucideIcons.languages;
                         clicked => { root.pin-image-clicked(false, true); }
@@ -613,20 +631,36 @@ export component ClipDetailPane inherits Rectangle {
                 }
             }
 
-            // Row 2B: 文本/色值专属动作（有拆行入队时单独一行 [拆行入队] [编辑]；无拆行时与置顶/删除齐整合并为 2 行）
-            if (root.kind == "text" || root.kind == "color") && root.split-line-count >= 2 : HorizontalLayout {
-                spacing: 7px;
-                alignment: start;
+            // Row 2B: 文本/色值专属动作（支持桌面贴图、拆行入队与编辑；窄栏自动双行零截断）
+            if (root.kind == "text" || root.kind == "color") && (root.split-line-count >= 2 || root.width < 340px) : VerticalLayout {
+                spacing: root.action-row-gap;
+                HorizontalLayout {
+                    spacing: 7px;
+                    alignment: start;
 
-                ActionButton {
-                    label: root.split-lines-label;
-                    icon-source: LucideIcons.split;
-                    clicked => { root.split-lines-queue-clicked(); }
+                    ActionButton {
+                        btn-height: root.action-btn-height;
+                        label: root.pin-image-btn-label;
+                        icon-source: LucideIcons.sticky-note;
+                        clicked => { root.pin-image-clicked(false, false); }
+                    }
+                    ActionButton {
+                        btn-height: root.action-btn-height;
+                        label: I18nStrings.action-edit;
+                        icon-source: LucideIcons.pencil;
+                        clicked => { root.start-edit-clicked(); }
+                    }
                 }
-                ActionButton {
-                    label: I18nStrings.action-edit;
-                    icon-source: LucideIcons.pencil;
-                    clicked => { root.start-edit-clicked(); }
+                if root.split-line-count >= 2 : HorizontalLayout {
+                    spacing: 7px;
+                    alignment: start;
+
+                    ActionButton {
+                        btn-height: root.action-btn-height;
+                        label: root.split-lines-label;
+                        icon-source: LucideIcons.split;
+                        clicked => { root.split-lines-queue-clicked(); }
+                    }
                 }
             }
 
@@ -636,34 +670,45 @@ export component ClipDetailPane inherits Rectangle {
                 alignment: start;
 
                 ActionButton {
+                    btn-height: root.action-btn-height;
                     label: I18nStrings.open-folder-btn;
                     icon-source: LucideIcons.folder-open;
                     clicked => { root.open-file-folder(""); }
                 }
                 ActionButton {
+                    btn-height: root.action-btn-height;
                     label: I18nStrings.copy-paths-btn;
                     icon-source: LucideIcons.copy;
                     clicked => { root.copy-all-file-paths(); }
                 }
             }
 
-            // Row 3: (无拆行文本时顺带收纳 [编辑] 保持整洁两行) / 置顶 / 删除(+批量删除路由)
+            // Row 3: (宽屏无拆行文本时顺带收纳 [贴图] [编辑] 保持整洁两行) / 置顶 / 删除(+批量删除路由)
             HorizontalLayout {
                 spacing: 7px;
                 alignment: start;
 
-                if (root.kind == "text" || root.kind == "color") && root.split-line-count < 2 : ActionButton {
+                if (root.kind == "text" || root.kind == "color") && root.split-line-count < 2 && root.width >= 340px : ActionButton {
+                    btn-height: root.action-btn-height;
+                    label: root.pin-image-btn-label;
+                    icon-source: LucideIcons.sticky-note;
+                    clicked => { root.pin-image-clicked(false, false); }
+                }
+                if (root.kind == "text" || root.kind == "color") && root.split-line-count < 2 && root.width >= 340px : ActionButton {
+                    btn-height: root.action-btn-height;
                     label: I18nStrings.action-edit;
                     icon-source: LucideIcons.pencil;
                     clicked => { root.start-edit-clicked(); }
                 }
                 ActionButton {
+                    btn-height: root.action-btn-height;
                     label: root.pinned ? I18nStrings.action-unpin : I18nStrings.action-pin;
                     icon-source: root.pinned ? LucideIcons.pin-off : LucideIcons.pin;
                     active: root.pinned;
                     clicked => { root.toggle-pin-clicked(); }
                 }
                 ActionButton {
+                    btn-height: root.action-btn-height;
                     label: root.batch-selected-count > 0 ? root.batch-delete-label : I18nStrings.action-delete;
                     icon-source: LucideIcons.trash;
                     danger: root.batch-selected-count > 0;

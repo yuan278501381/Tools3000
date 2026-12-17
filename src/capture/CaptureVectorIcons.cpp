@@ -262,6 +262,27 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
+        // ── 5.3 空心渐变锥形尖尾箭头 (HollowTapered：尖尾渐宽倒钩闭合描边，内部完全镂空) ─
+        case CaptureIconId::ToolArrowHollowTapered: {
+            auto hollowGeo = createPath({
+                p(2.6f, 12.0f),   // tail
+                p(14.2f, 9.6f),   // leftNeck
+                p(12.2f, 5.4f),   // leftWing (后掠倒钩)
+                p(21.4f, 12.0f),  // tip
+                p(12.2f, 18.6f),  // rightWing
+                p(14.2f, 14.4f)   // rightNeck
+            }, true);
+            if (hollowGeo) {
+                rt->DrawGeometry(hollowGeo.Get(), brush, stroke * 0.96f, roundStroke.Get());
+            } else {
+                drawPolyline({
+                    p(2.6f, 12.0f), p(14.2f, 9.6f), p(12.2f, 5.4f),
+                    p(21.4f, 12.0f), p(12.2f, 18.6f), p(14.2f, 14.4f)
+                }, true, stroke * 0.96f);
+            }
+            break;
+        }
+
         // ── 6. 现代绘图画笔 (流线型笔身 + 平滑 S 型贝塞尔墨迹) ─────────────────────
         case CaptureIconId::ToolPen: {
             drawPolyline({
@@ -391,27 +412,77 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
-        // ── 11. 智能消除 / 橡皮擦 (世界级满格 45° 双段立体橡皮擦 + 底部擦除基线 + 右上克制单星芒) ──
+        // ── 11. AI 智能消除 (国际通用 AI 魔术棒 + 三星闪耀：斜 45° 纤细魔术棒 + 左上大四角星芒 + 右侧两颗层次小星芒) ──
         case CaptureIconId::ToolInpaint: {
-            // 1. 上半段橡皮护套柔和半透底衬（赋予经典双色橡皮擦饱满体量感）
+            auto drawFourPointSparkle = [&](float sx, float sy, float outerR, float ctrlInset) {
+                const D2D1_POINT_2F topPt = p(sx, sy - outerR);
+                const D2D1_POINT_2F rightPt = p(sx + outerR, sy);
+                const D2D1_POINT_2F botPt = p(sx, sy + outerR);
+                const D2D1_POINT_2F leftPt = p(sx - outerR, sy);
+                if (factory) {
+                    Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
+                    if (SUCCEEDED(factory->CreatePathGeometry(geo.GetAddressOf())) && geo) {
+                        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                        if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
+                            sink->BeginFigure(topPt, D2D1_FIGURE_BEGIN_FILLED);
+                            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(p(sx + ctrlInset, sy - ctrlInset), rightPt));
+                            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(p(sx + ctrlInset, sy + ctrlInset), botPt));
+                            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(p(sx - ctrlInset, sy + ctrlInset), leftPt));
+                            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(p(sx - ctrlInset, sy - ctrlInset), topPt));
+                            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                            sink->Close();
+                            rt->FillGeometry(geo.Get(), brush);
+                            return;
+                        }
+                    }
+                }
+                const float mid = outerR * 0.32f;
+                if (auto star = createPath({
+                        topPt, p(sx + mid, sy - mid), rightPt, p(sx + mid, sy + mid),
+                        botPt, p(sx - mid, sy + mid), leftPt, p(sx - mid, sy - mid)
+                    }, true)) {
+                    rt->FillGeometry(star.Get(), brush);
+                }
+            };
+
+            // 1. 魔术棒发光棒尖柔和半透底衬（赋予魔术棒顶端明确光学焦点）
+            if (auto tipFill = makeSubBrush(0.28f)) {
+                if (auto tipGeo = createPath({ p(11.2f, 10.6f), p(14.2f, 7.6f), p(16.2f, 9.6f), p(13.2f, 12.6f) }, true)) {
+                    rt->FillGeometry(tipGeo.Get(), tipFill.Get());
+                }
+            }
+            // 2. 斜 45° 纤细魔术棒主体轮廓（修长克制，居中饱满）
+            drawPolyline({ p(3.2f, 18.6f), p(14.2f, 7.6f), p(16.2f, 9.6f), p(5.2f, 20.6f) }, true, stroke * 0.96f);
+            // 3. 魔术棒发光尖端斜分界线
+            rt->DrawLine(p(11.2f, 10.6f), p(13.2f, 12.6f), brush, stroke * 0.88f, roundStroke.Get());
+            // 4. 三颗层次分明的四角星芒（左上大星 + 右上中星 + 右下小星，18px 清晰辨识）
+            drawFourPointSparkle(7.4f, 6.4f, 3.8f, 0.72f);
+            drawFourPointSparkle(18.8f, 5.4f, 2.6f, 0.55f);
+            drawFourPointSparkle(19.2f, 14.0f, 2.2f, 0.48f);
+            break;
+        }
+
+        // ── 11b. 标注橡皮擦 (纯净经典 45° 斜切双段立体橡皮擦 + 简洁底部擦除线) ──
+        case CaptureIconId::ToolEraser: {
             if (auto sleeveFill = makeSubBrush(0.24f)) {
                 if (auto sleeveGeo = createPath({ p(7.6f, 9.0f), p(12.6f, 4.0f), p(19.6f, 11.0f), p(14.6f, 16.0f) }, true)) {
                     rt->FillGeometry(sleeveGeo.Get(), sleeveFill.Get());
                 }
             }
-            // 2. 饱满 45° 斜切双段橡皮擦外轮廓（贴底平切，一眼识别橡皮擦）
             drawPolyline({ p(3.0f, 13.6f), p(12.6f, 4.0f), p(19.6f, 11.0f), p(11.0f, 19.6f), p(6.8f, 19.6f) }, true, stroke * 1.02f);
-            // 3. 橡皮护套与擦头斜分界线
             rt->DrawLine(p(7.6f, 9.0f), p(14.6f, 16.0f), brush, stroke * 0.96f, roundStroke.Get());
-            // 4. 底部利落水平擦除基准线
             rt->DrawLine(p(6.8f, 19.6f), p(20.6f, 19.6f), brush, stroke * 1.02f, roundStroke.Get());
-            // 5. 右上角一颗克制干净的四角星芒（点睛“智能消除”语义，绝不画杂乱碎十字）
-            if (auto star = createPath({
-                    p(19.6f, 2.8f), p(20.2f, 4.4f), p(21.8f, 5.0f), p(20.2f, 5.6f),
-                    p(19.6f, 7.2f), p(19.0f, 5.6f), p(17.4f, 5.0f), p(19.0f, 4.4f)
-                }, true)) {
-                rt->FillGeometry(star.Get(), brush);
+            break;
+        }
+
+        // ── 11c. 自由涂抹画笔形态图标 (宽圆头软刷 + S 形柔和涂抹笔触，与矩形框选一眼区分) ──
+        case CaptureIconId::PropEffectBrush: {
+            if (auto trailBrush = makeSubBrush(0.32f)) {
+                rt->DrawLine(p(4.4f, 18.6f), p(13.6f, 18.6f), trailBrush.Get(), stroke * 2.4f, roundStroke.Get());
             }
+            drawPolyline({ p(18.6f, 4.4f), p(20.6f, 6.4f), p(11.6f, 15.4f), p(8.2f, 16.4f), p(9.2f, 13.0f) }, true, stroke * 0.96f);
+            rt->DrawLine(p(15.6f, 7.4f), p(17.6f, 9.4f), brush, stroke * 0.90f, roundStroke.Get());
+            rt->FillEllipse(D2D1::Ellipse(p(6.0f, 18.4f), 1.7f * s, 1.7f * s), brush);
             break;
         }
 

@@ -41,6 +41,12 @@ struct OcrTableGrid {
 
     /// 序列化为语义纯净、带 HTML 实体转义的 <table>...</table> 片段
     std::string toHtmlTable() const;
+
+    /// 序列化为 GFM 标准 Markdown 表格（管道符转义为 \|，换行转为空格）
+    std::string toMarkdown() const;
+
+    /// 序列化为严格 RFC 4180 CSV（可选前导 UTF-8 BOM 以兼容 Windows Excel 双击直开）
+    std::string toCsv(bool withUtf8Bom = true) const;
 };
 
 class OcrTableReconstructor {
@@ -59,6 +65,12 @@ public:
 
     /// 将重建好的表格以 CF_HTML + CF_UNICODETEXT (TSV) 双格式原子写入 Windows 系统剪贴板
     static bool copyTableToClipboard(const OcrTableGrid& grid, HWND owner = nullptr);
+
+    /// 将重建好的表格序列化为 GFM Markdown 并写入 Windows 系统剪贴板
+    static bool copyMarkdownTableToClipboard(const OcrTableGrid& grid, HWND owner = nullptr);
+
+    /// 将重建好的表格以 UTF-8 BOM + RFC 4180 CSV 格式原子安全落盘至指定文件路径
+    static bool exportTableToCsvFile(const OcrTableGrid& grid, const std::wstring& filePath);
 };
 
 } // namespace tools3000::ocr

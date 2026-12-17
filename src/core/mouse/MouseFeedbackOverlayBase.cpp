@@ -878,11 +878,11 @@ void MouseFeedbackOverlayBase::releaseCompositorLocked() {
 }
 
 void MouseFeedbackOverlayBase::releaseIdleCompositor() {
-    {
-        std::lock_guard lock(m_baseMutex);
-        releaseCompositorLocked();
-    }
-    tools3000::core::WinUtils::trimWorkingSet();
+    // 严格遵守冷热隔离原则：仅释放本浮层自身的 D3D11/D2D/DComp 设备并经由 dxgi3->Trim() 归还显存，
+    // 绝不在此高频水波纹/聚光灯退场路径上连坐调用全进程 WinUtils::trimWorkingSet()（避免把主进程与 GPUI 活跃页
+    // 反复踢出工作集制造千万级软/硬缺页风暴与 CPU 空耗）。
+    std::lock_guard lock(m_baseMutex);
+    releaseCompositorLocked();
 }
 
 bool MouseFeedbackOverlayBase::createSwapChainForSizeLocked(int width, int height) {

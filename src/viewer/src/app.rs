@@ -26,11 +26,11 @@ use crate::folder::{is_supported_image_path, normalize_full_path, scan_sibling_i
 use crate::i18n::ViewerLanguage;
 use crate::integration::{
     copy_frame_and_file_to_clipboard, copy_path_to_clipboard, load_default_window_mode,
-    load_default_zoom_mode, load_saved_window_rect, move_to_recycle_bin,
+    load_default_zoom_mode, load_saved_window_rect, move_to_recycle_bin, ocr_image_via_tools3000,
     open_viewer_settings_in_tools3000, open_with_system_dialog, pin_image_via_tools3000,
     reveal_in_explorer, save_default_window_mode, save_default_zoom_mode,
     save_frame_as_png_dialog, save_window_rect, set_as_desktop_wallpaper, show_native_context_menu,
-    ContextMenuState,
+    ContextMenuState, TOOLS3000_HOST_NOT_FOUND_ERR,
 };
 use crate::panorama::PanoramaCamera;
 use crate::physics::exp_smooth;
@@ -2363,6 +2363,18 @@ impl ViewerApp {
                     }
                 }
             }
+            ToolbarAction::OcrImage => {
+                self.touch_activity();
+                if let Some(path) = self.current_path().cloned() {
+                    match ocr_image_via_tools3000(&path) {
+                        Ok(()) => self.show_toast(s.toast_ocr_sending),
+                        Err(err) if err == TOOLS3000_HOST_NOT_FOUND_ERR => {
+                            self.show_toast(s.toast_tools3000_missing);
+                        }
+                        Err(_) => self.show_toast(s.toast_ocr_failed),
+                    }
+                }
+            }
             ToolbarAction::OpenViewerSettings => {
                 self.touch_activity();
                 match open_viewer_settings_in_tools3000() {
@@ -4236,8 +4248,10 @@ impl ViewerApp {
                     x if x == b'W' as u16 && !ctrl => {
                         self.execute_action(ToolbarAction::FitToWidth)
                     }
-                    x if x == b'O' as u16 => {
-                        self.execute_action(ToolbarAction::OpenImageFile)
+                    x if resolve_ocr_or_open_shortcut(x, ctrl, shift).is_some() => {
+                        if let Some(act) = resolve_ocr_or_open_shortcut(x, ctrl, shift) {
+                            self.execute_action(act);
+                        }
                     }
                     x if x == b'H' as u16 && !ctrl => {
                         self.execute_action(ToolbarAction::FlipHorizontal)
@@ -4537,6 +4551,21 @@ unsafe extern "system" fn viewer_wnd_proc(
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+/// 统一裁决 OCR 识字 (`Ctrl+Shift+O` 或单键 `T`) 与打开文件 (`O` / `Ctrl+O`) 快捷键，杜绝 `O` 截胡 `Ctrl+Shift+O`
+pub(crate) fn resolve_ocr_or_open_shortcut(
+    vk: u16,
+    ctrl: bool,
+    shift: bool,
+) -> Option<ToolbarAction> {
+    if (vk == b'O' as u16 && ctrl && shift) || (vk == b'T' as u16 && !ctrl && !shift) {
+        Some(ToolbarAction::OcrImage)
+    } else if vk == b'O' as u16 {
+        Some(ToolbarAction::OpenImageFile)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -4940,5 +4969,41 @@ mod tests {
         assert!(((detached.left + detached.right) / 2 - 960).abs() <= 1);
         assert!(detached.top >= work.top && detached.bottom <= work.bottom);
         assert!(detached.left >= work.left && detached.right <= work.right);
+    }
+
+    #[test]
+    fn ocr_shortcuts_do_not_conflict_with_open_file_or_pin() {
+        // Ctrl+Shift+O 与单键 T 精准触发 OCR，绝不被 O (打开文件) 截胡
+        assert_eq!(
+            super::resolve_ocr_or_open_shortcut(b'O' as u16, true, true),
+            Some(ToolbarAction::OcrImage)
+        );
+        assert_eq!(
+            super::resolve_ocr_or_open_shortcut(b'T' as u16, false, false),
+            Some(ToolbarAction::OcrImage)
+        );
+        // 带修饰键的 T 不误触发
+        assert_eq!(
+            super::resolve_ocr_or_open_shortcut(b'T' as u16, true, false),
+            None
+        );
+        assert_eq!(
+            super::resolve_ocr_or_open_shortcut(b'T' as u16, false, true),
+            None
+        );
+        // 普通 O / Ctrl+O 仍保持打开本地图片
+        assert_eq!(
+            super::resolve_ocr_or_open_shortcut(b'O' as u16, false, false),
+            Some(ToolbarAction::OpenImageFile)
+        );
+        assert_eq!(
+            super::resolve_ocr_or_open_shortcut(b'O' as u16, true, false),
+            Some(ToolbarAction::OpenImageFile)
+        );
+        // P (PinToScreen) 与其他按键不受影响
+        assert_eq!(
+            super::resolve_ocr_or_open_shortcut(b'P' as u16, false, false),
+            None
+        );
     }
 }

@@ -18,3 +18,8 @@ binding = "STATS_DB"
 database_name = "tools3000-stats"
 database_id = "5f326b5c-709e-4e21-aca4-69a15786e623"
 migrations_dir = "migrations"
+
+# Cloudflare R2 国内高速下载镜像公开域名（零出口流量费；仅白名单允许 https://dl.tools3000.org）
+# 创建 R2 Bucket `tools3000-releases` 并绑定自定义域名 `dl.tools3000.org` 后取消下方注释重新部署：
+# [vars]
+# R2_PUBLIC_ORIGIN = "https://dl.tools3000.org"

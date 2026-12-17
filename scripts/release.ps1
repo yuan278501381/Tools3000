@@ -559,6 +559,95 @@ if (Test-Path -LiteralPath $ClipboardUiRcPath) {
     Write-Host "[OK] src/clipboard_ui/clipboard_ui.rc 版本资源已同步为: $TargetVersion ($TargetNumericCore.0)" -ForegroundColor Green
 }
 
+# 同步更新 Rust GPUI 原生桌面宿主与共享模型工作区版本号（Cargo.toml / Cargo.lock / gpui_host.rc）
+$UiGpuiCargoTomlPath = Join-Path $ScriptDir "src\ui_gpui\Cargo.toml"
+if (Test-Path -LiteralPath $UiGpuiCargoTomlPath) {
+    $gpuiCargoRaw = [System.IO.File]::ReadAllText($UiGpuiCargoTomlPath, [System.Text.Encoding]::UTF8)
+    $gpuiCargoUpdated = [regex]::Replace(
+        $gpuiCargoRaw,
+        '(?ms)(^\[workspace\.package\][^\[]*?^version\s*=\s*")[^"]+(")',
+        "`${1}$TargetVersion`${2}",
+        1
+    )
+    if ($gpuiCargoUpdated -eq $gpuiCargoRaw -and $gpuiCargoRaw -notmatch "(?m)^version\s*=\s*`"$([regex]::Escape($TargetVersion))`"") {
+        throw "无法在 src/ui_gpui/Cargo.toml 中定位 [workspace.package] version 字段！"
+    }
+    Write-TextIfChanged -Path $UiGpuiCargoTomlPath -Original $gpuiCargoRaw -Updated $gpuiCargoUpdated -Encoding $Utf8NoBom
+    Write-Host "[OK] src/ui_gpui/Cargo.toml workspace version 已同步为: $TargetVersion" -ForegroundColor Green
+}
+
+$UiSharedCargoTomlPath = Join-Path $ScriptDir "src\ui_shared\Cargo.toml"
+if (Test-Path -LiteralPath $UiSharedCargoTomlPath) {
+    $sharedCargoRaw = [System.IO.File]::ReadAllText($UiSharedCargoTomlPath, [System.Text.Encoding]::UTF8)
+    $sharedCargoUpdated = [regex]::Replace(
+        $sharedCargoRaw,
+        '(?ms)(^\[workspace\.package\][^\[]*?^version\s*=\s*")[^"]+(")',
+        "`${1}$TargetVersion`${2}",
+        1
+    )
+    if ($sharedCargoUpdated -eq $sharedCargoRaw -and $sharedCargoRaw -notmatch "(?m)^version\s*=\s*`"$([regex]::Escape($TargetVersion))`"") {
+        throw "无法在 src/ui_shared/Cargo.toml 中定位 [workspace.package] version 字段！"
+    }
+    Write-TextIfChanged -Path $UiSharedCargoTomlPath -Original $sharedCargoRaw -Updated $sharedCargoUpdated -Encoding $Utf8NoBom
+    Write-Host "[OK] src/ui_shared/Cargo.toml workspace version 已同步为: $TargetVersion" -ForegroundColor Green
+}
+
+$GpuiWorkspacePkgPattern = '(?ms)(name\s*=\s*"tools3000_(?:gpui_host|design_tokens|ipc_client|settings_model|todo_engine|win32_shell)"\r?\nversion\s*=\s*")[^"]+(")'
+$UiGpuiCargoLockPath = Join-Path $ScriptDir "src\ui_gpui\Cargo.lock"
+if (Test-Path -LiteralPath $UiGpuiCargoLockPath) {
+    $gpuiLockRaw = [System.IO.File]::ReadAllText($UiGpuiCargoLockPath, [System.Text.Encoding]::UTF8)
+    $gpuiLockUpdated = [regex]::Replace($gpuiLockRaw, $GpuiWorkspacePkgPattern, "`${1}$TargetVersion`${2}")
+    Write-TextIfChanged -Path $UiGpuiCargoLockPath -Original $gpuiLockRaw -Updated $gpuiLockUpdated -Encoding $Utf8NoBom
+    Write-Host "[OK] src/ui_gpui/Cargo.lock 自有工作区包 version 已同步为: $TargetVersion" -ForegroundColor Green
+}
+
+$UiSharedCargoLockPath = Join-Path $ScriptDir "src\ui_shared\Cargo.lock"
+if (Test-Path -LiteralPath $UiSharedCargoLockPath) {
+    $sharedLockRaw = [System.IO.File]::ReadAllText($UiSharedCargoLockPath, [System.Text.Encoding]::UTF8)
+    $sharedLockUpdated = [regex]::Replace($sharedLockRaw, $GpuiWorkspacePkgPattern, "`${1}$TargetVersion`${2}")
+    Write-TextIfChanged -Path $UiSharedCargoLockPath -Original $sharedLockRaw -Updated $sharedLockUpdated -Encoding $Utf8NoBom
+    Write-Host "[OK] src/ui_shared/Cargo.lock 自有工作区包 version 已同步为: $TargetVersion" -ForegroundColor Green
+}
+
+$GpuiHostRcPath = Join-Path $ScriptDir "src\ui_gpui\gpui_host\gpui_host.rc"
+if (Test-Path -LiteralPath $GpuiHostRcPath) {
+    $gpuiRcRaw = [System.IO.File]::ReadAllText($GpuiHostRcPath, [System.Text.Encoding]::UTF8)
+    $gpuiRcUpdated = $gpuiRcRaw
+    $gpuiRcUpdated = [regex]::Replace($gpuiRcUpdated, '(?m)(^\s*FILEVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
+    $gpuiRcUpdated = [regex]::Replace($gpuiRcUpdated, '(?m)(^\s*PRODUCTVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
+    $gpuiRcUpdated = [regex]::Replace($gpuiRcUpdated, '(VALUE\s+"FileVersion"\s*,\s*")[^"]+(")', "`${1}$TargetNumericCore.0`${2}")
+    $gpuiRcUpdated = [regex]::Replace($gpuiRcUpdated, '(VALUE\s+"ProductVersion"\s*,\s*")[^"]+(")', "`${1}$TargetVersion`${2}")
+    Write-TextIfChanged -Path $GpuiHostRcPath -Original $gpuiRcRaw -Updated $gpuiRcUpdated -Encoding $Utf8NoBom
+    Write-Host "[OK] src/ui_gpui/gpui_host/gpui_host.rc 版本资源已同步为: $TargetVersion ($TargetNumericCore.0)" -ForegroundColor Green
+}
+
+# 同步更新 Rust CLI / MCP 服务器版本号（Cargo.toml / Cargo.lock）
+$CliCargoTomlPath = Join-Path $ScriptDir "src\cli\Cargo.toml"
+if (Test-Path -LiteralPath $CliCargoTomlPath) {
+    $cliCargoRaw = [System.IO.File]::ReadAllText($CliCargoTomlPath, [System.Text.Encoding]::UTF8)
+    $cliCargoUpdated = [regex]::Replace(
+        $cliCargoRaw,
+        '(?ms)(^\[package\][^\[]*?^version\s*=\s*")[^"]+(")',
+        "`${1}$TargetVersion`${2}",
+        1
+    )
+    Write-TextIfChanged -Path $CliCargoTomlPath -Original $cliCargoRaw -Updated $cliCargoUpdated -Encoding $Utf8NoBom
+    Write-Host "[OK] src/cli/Cargo.toml version 已同步为: $TargetVersion" -ForegroundColor Green
+}
+
+$CliCargoLockPath = Join-Path $ScriptDir "src\cli\Cargo.lock"
+if (Test-Path -LiteralPath $CliCargoLockPath) {
+    $cliLockRaw = [System.IO.File]::ReadAllText($CliCargoLockPath, [System.Text.Encoding]::UTF8)
+    $cliLockUpdated = [regex]::Replace(
+        $cliLockRaw,
+        '(?ms)(name\s*=\s*"tools3000_cli"\r?\nversion\s*=\s*")[^"]+(")',
+        "`${1}$TargetVersion`${2}",
+        1
+    )
+    Write-TextIfChanged -Path $CliCargoLockPath -Original $cliLockRaw -Updated $cliLockUpdated -Encoding $Utf8NoBom
+    Write-Host "[OK] src/cli/Cargo.lock 主包 version 已同步为: $TargetVersion" -ForegroundColor Green
+}
+
 $SiteIndexPath = Join-Path $ScriptDir "docs\site\index.html"
 if (-not $IsPreRelease -and (Test-Path -LiteralPath $SiteIndexPath)) {
     $siteRaw = [System.IO.File]::ReadAllText($SiteIndexPath, [System.Text.Encoding]::UTF8)
@@ -598,6 +687,13 @@ if (Test-Path -LiteralPath $WindowKitManifestPath) { $FilesToStage += "src/windo
 if (Test-Path -LiteralPath $ClipboardUiCargoTomlPath) { $FilesToStage += "src/clipboard_ui/Cargo.toml" }
 if (Test-Path -LiteralPath $ClipboardUiCargoLockPath) { $FilesToStage += "src/clipboard_ui/Cargo.lock" }
 if (Test-Path -LiteralPath $ClipboardUiRcPath) { $FilesToStage += "src/clipboard_ui/clipboard_ui.rc" }
+if (Test-Path -LiteralPath $UiGpuiCargoTomlPath) { $FilesToStage += "src/ui_gpui/Cargo.toml" }
+if (Test-Path -LiteralPath $UiGpuiCargoLockPath) { $FilesToStage += "src/ui_gpui/Cargo.lock" }
+if (Test-Path -LiteralPath $UiSharedCargoTomlPath) { $FilesToStage += "src/ui_shared/Cargo.toml" }
+if (Test-Path -LiteralPath $UiSharedCargoLockPath) { $FilesToStage += "src/ui_shared/Cargo.lock" }
+if (Test-Path -LiteralPath $GpuiHostRcPath) { $FilesToStage += "src/ui_gpui/gpui_host/gpui_host.rc" }
+if (Test-Path -LiteralPath $CliCargoTomlPath) { $FilesToStage += "src/cli/Cargo.toml" }
+if (Test-Path -LiteralPath $CliCargoLockPath) { $FilesToStage += "src/cli/Cargo.lock" }
 git add -- @FilesToStage
 if ($LASTEXITCODE -ne 0) { throw "暂存版本与发布说明失败！" }
 $HasStaged = @(git diff --cached --name-only)
@@ -687,8 +783,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Host "[OK] deploy_dist 全部可执行文件/动态库及外层安装包 Authenticode 签名与时间戳批量验证通过" -ForegroundColor Green
 
-# 8. 二进制版本强校验门禁（覆盖主程序、Rust Picasa 看图器、Rust WindowKit 与 Rust/Slint 剪贴板动态库）
-foreach ($BuiltExe in @("deploy_dist\Tools3000.exe", "deploy_dist\Tools3000_Picasa_Viewer.exe", "deploy_dist\Tools3000_WindowKit.exe", "deploy_dist\Tools3000_ClipboardUi.dll")) {
+# 8. 二进制版本强校验门禁（覆盖主程序、GPUI 桌面宿主、核心服务、Rust Picasa 看图器、Rust WindowKit 与 Rust/Slint 剪贴板动态库）
+foreach ($BuiltExe in @("deploy_dist\Tools3000.exe", "deploy_dist\Tools3000_GpuiHost.exe", "deploy_dist\Tools3000_Service.exe", "deploy_dist\Tools3000Core.dll", "deploy_dist\Tools3000_Picasa_Viewer.exe", "deploy_dist\Tools3000_WindowKit.exe", "deploy_dist\Tools3000_ClipboardUi.dll")) {
     if (-not (Test-Path -LiteralPath $BuiltExe)) { throw "未找到编译产物: $BuiltExe" }
     $VersionInfo = (Get-Item -LiteralPath $BuiltExe).VersionInfo
     $ExeVersion = $VersionInfo.ProductVersion
@@ -746,7 +842,7 @@ $null = Write-ReleaseStageManifest `
     -SetupExeRelPath "release_assets/Tools3000-$TargetTag-Setup.exe" `
     -PortableZipRelPath "release_assets/Tools3000-$TargetTag-win-x64-portable.zip" `
     -ChecksumsRelPath "release_assets/SHA256SUMS.txt" `
-    -BinaryRelPaths @("deploy_dist/Tools3000.exe", "deploy_dist/Tools3000_Picasa_Viewer.exe", "deploy_dist/Tools3000_WindowKit.exe", "deploy_dist/Tools3000_ClipboardUi.dll") `
+    -BinaryRelPaths @("deploy_dist/Tools3000.exe", "deploy_dist/Tools3000_GpuiHost.exe", "deploy_dist/Tools3000_Service.exe", "deploy_dist/Tools3000Core.dll", "deploy_dist/Tools3000_Picasa_Viewer.exe", "deploy_dist/Tools3000_WindowKit.exe", "deploy_dist/Tools3000_ClipboardUi.dll") `
     -IsPreRelease $IsPreRelease
 Write-Host "[OK] 已签发密码学暂存凭证: release_assets\release_stage_manifest.json (tree=$($StagedTreeHash.Substring(0,12)))" -ForegroundColor Green
 
@@ -899,6 +995,25 @@ if (-not $LocalOnly -and -not $SkipGitHubPublish) {
         }
     }
     Write-Host "[OK] GitHub Release 原子发布并验真成功！" -ForegroundColor Green
+
+    # 11.5 Cloudflare R2 国内高速镜像自动同步（同步支持正式版与 -PreRelease 测试版；未配 R2 凭据自动优雅跳过）
+    $R2Uploader = Join-Path $ScriptDir "scripts\upload-r2-release.mjs"
+    if ((Test-Path -LiteralPath $R2Uploader -PathType Leaf) -and (Get-Command "node" -ErrorAction SilentlyContinue)) {
+        Write-Host "[R2] 检测 Cloudflare R2 镜像同步配置 ($TargetTag)..." -ForegroundColor Cyan
+        $R2UploadArgs = @(
+            $R2Uploader,
+            "--tag", $TargetTag,
+            "--asset", $TargetSetup,
+            "--asset", $TargetZip,
+            "--asset", $ChecksumFile
+        )
+        & node @R2UploadArgs
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[WARN] Cloudflare R2 镜像同步失败（退出码: $LASTEXITCODE），不影响已发布的 GitHub Release；可稍后手动执行 scripts/upload-r2-release.mjs 补传。" -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host "[INFO] 未检测到 Node.js 或 R2 同步脚本，跳过 Cloudflare R2 镜像同步" -ForegroundColor Yellow
+    }
 } elseif ($LocalOnly) {
     Write-Host "[INFO] [LocalOnly] 跳过 GitHub Release 官方发布" -ForegroundColor Yellow
 }

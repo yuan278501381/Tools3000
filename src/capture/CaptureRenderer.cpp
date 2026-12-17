@@ -1172,6 +1172,13 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
         ? std::format(L"{}, {}", posX, posY) : L"";
     const std::wstring mainSizeStr = std::format(L"{} \u00D7 {}", displayW, displayH);
 
+    // 原地行内精确尺寸编辑态：计算固定清爽双输入框尺寸，保证与普通尺寸胶囊平稳过渡不跳动
+    const bool isInlineEditing = hasLockedSelection && state.sizeInlineEdit.active;
+    const float editBoxW = 54.0f * scale;
+    const float editBoxH = 24.0f * scale;
+    const float editCrossW = 16.0f * scale;
+    const float editHintW = 24.0f * scale;
+
     std::vector<std::wstring> badges;
     if (state.aspectRatio != AspectRatioPreset::Free) {
         switch (state.aspectRatio) {
@@ -1236,9 +1243,11 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
         totalBadgesW += badgeGap + bw;
     }
 
-    const float labelW = padX + iconSz + iconGap +
-                         (posW > 0.0f ? (posW + dividerZone) : 0.0f) +
-                         mainW + unitGap + unitW + totalBadgesW + chevronZone + padX;
+    const float labelW = isInlineEditing
+        ? (padX + iconSz + iconGap + editBoxW + editCrossW + editBoxW + 6.0f * scale + editHintW + padX)
+        : (padX + iconSz + iconGap +
+           (posW > 0.0f ? (posW + dividerZone) : 0.0f) +
+           mainW + unitGap + unitW + totalBadgesW + chevronZone + padX);
     const float labelH = 36.0f * scale;
 
     const auto surfaceSize = m_renderTarget->GetSize();
@@ -1467,7 +1476,7 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
 
     // 1. 统一复用动态明暗主题微晶浮岛底板（雪瓷白 / 黑曜石微晶玻璃 + 动态强调色）
     const auto pal = FloatingGlassBar::resolveHudPalette();
-    const bool activeState = isHovered || state.isSizeMenuOpen;
+    const bool activeState = isHovered || state.isSizeMenuOpen || isInlineEditing;
     FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), pillRect, pillRadius, pal.isDark);
 
     ComPtr<ID2D1SolidColorBrush> pillBorder, pillText, posTextBrush, accentBrush, dividerBrush, subPillBg, subPillBorder;
@@ -1511,6 +1520,67 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
         m_renderTarget->DrawLine(D2D1::Point2F(ix2, iy2), D2D1::Point2F(ix2, iy2 - arm), accentBrush.Get(), sw);
     }
     cursorX += iconSz + iconGap;
+
+    // 3.1b 原地精确尺寸输入模式：[ W ] × [ H ] px
+    if (isInlineEditing) {
+        const float boxTop = midY - editBoxH * 0.5f;
+        const D2D1_RECT_F wBox = D2D1::RectF(cursorX, boxTop, cursorX + editBoxW, boxTop + editBoxH);
+        cursorX += editBoxW;
+        const D2D1_RECT_F xBox = D2D1::RectF(cursorX, labelY, cursorX + editCrossW, labelY + labelH);
+        cursorX += editCrossW;
+        const D2D1_RECT_F hBox = D2D1::RectF(cursorX, boxTop, cursorX + editBoxW, boxTop + editBoxH);
+        cursorX += editBoxW + 6.0f * scale;
+        const D2D1_RECT_F unitBox = D2D1::RectF(cursorX, labelY, pillRect.right - padX * 0.6f, labelY + labelH);
+
+        state.sizeInlineEdit.widthBoxRect = wBox;
+        state.sizeInlineEdit.heightBoxRect = hBox;
+        state.sizeHudAspectBadgeRect = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+
+        ComPtr<ID2D1SolidColorBrush> inputBg, inputInactiveBorder, inputActiveBorder, caretBrush;
+        m_renderTarget->CreateSolidColorBrush(
+            pal.isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f),
+            inputBg.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(pal.panelBorder, inputInactiveBorder.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(pal.accent, inputActiveBorder.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(pal.accent, caretBrush.GetAddressOf());
+
+        const bool showCaret = ((GetTickCount() - state.sizeInlineEdit.lastInputTick) < 500u) ||
+                               ((GetTickCount() / 500u) % 2u == 0u);
+        auto drawEditField = [&](const D2D1_RECT_F& box, const std::wstring& txt, bool focused) {
+            const auto rr = D2D1::RoundedRect(box, 5.5f * scale, 5.5f * scale);
+            if (inputBg) m_renderTarget->FillRoundedRectangle(rr, inputBg.Get());
+            ID2D1Brush* bBr = focused ? inputActiveBorder.Get() : inputInactiveBorder.Get();
+            if (bBr) m_renderTarget->DrawRoundedRectangle(rr, bBr, (focused ? 1.5f : 0.9f) * scale);
+            if (primaryFmt && pillText) {
+                TextFormatScope sc(primaryFmt, DWRITE_TEXT_ALIGNMENT_CENTER,
+                                   DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+                m_renderTarget->DrawTextW(txt.c_str(), static_cast<UINT32>(txt.size()),
+                                          primaryFmt, box, pillText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            if (focused && showCaret && caretBrush) {
+                const float tw = txt.empty() ? 0.0f : measureSpanWidth(txt, primaryFmt, 8.2f);
+                const float cxCaret = (std::min)(box.right - 4.0f * scale, (box.left + box.right) * 0.5f + tw * 0.5f + 1.5f * scale);
+                m_renderTarget->DrawLine(
+                    D2D1::Point2F(cxCaret, box.top + 4.5f * scale),
+                    D2D1::Point2F(cxCaret, box.bottom - 4.5f * scale),
+                    caretBrush.Get(), 1.5f * scale);
+            }
+        };
+
+        drawEditField(wBox, state.sizeInlineEdit.widthBuf, !state.sizeInlineEdit.editingHeight);
+        if (badgeFmt && posTextBrush) {
+            TextFormatScope sc(badgeFmt, DWRITE_TEXT_ALIGNMENT_CENTER,
+                               DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            m_renderTarget->DrawTextW(L"\u00D7", 1, badgeFmt, xBox, posTextBrush.Get());
+        }
+        drawEditField(hBox, state.sizeInlineEdit.heightBuf, state.sizeInlineEdit.editingHeight);
+        if (badgeFmt && accentBrush) {
+            TextFormatScope sc(badgeFmt, DWRITE_TEXT_ALIGNMENT_LEADING,
+                               DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            m_renderTarget->DrawTextW(L"px", 2, badgeFmt, unitBox, accentBrush.Get());
+        }
+        return;
+    }
 
     // 3.2 可选光标/选区坐标段 + 竖向微晶刻痕
     if (!posStr.empty() && badgeFmt && posTextBrush) {
@@ -1744,6 +1814,95 @@ void CaptureRenderer::drawSizeMenu(const D2D1_RECT_F& hudRect, CaptureState& sta
     drawToggleRow(lay.unitRowRect, lay.unitSwitchRect,
                   state.toolbarLayoutChinese ? L"显示单位" : L"Unit Suffix",
                   state.showUnitInHud);
+
+    // 5. 第 5 区：常用固定像素预设芯片 + 自定义精确尺寸 (W × H)
+    if (dividerBrush) {
+        m_renderTarget->DrawLine(
+            D2D1::Point2F(menuRect.left + 14.0f * scale, lay.presetsDividerY),
+            D2D1::Point2F(menuRect.right - 14.0f * scale, lay.presetsDividerY),
+            dividerBrush.Get(), 1.0f * scale);
+    }
+
+    if (badgeFmt && formulaTextBrush) {
+        TextFormatScope hdrScope(badgeFmt, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+        const std::wstring hdrText = tools3000::core::trWCstrFor(
+            state.toolbarLayoutChinese, L"常用像素尺寸", L"Common Sizes");
+        m_renderTarget->DrawTextW(hdrText.c_str(), static_cast<UINT32>(hdrText.size()),
+                                  badgeFmt, lay.presetsHeaderRect, formulaTextBrush.Get());
+    }
+
+    const int curSelW = std::abs(state.dragEnd.x - state.dragStart.x);
+    const int curSelH = std::abs(state.dragEnd.y - state.dragStart.y);
+
+    ComPtr<ID2D1SolidColorBrush> chipBg, chipBorder, chipActiveBg, chipActiveText;
+    m_renderTarget->CreateSolidColorBrush(
+        pal.isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.06f)
+                   : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.045f),
+        chipBg.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.panelBorder, chipBorder.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.accentSoftBg, chipActiveBg.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.accentText, chipActiveText.GetAddressOf());
+
+    if (badgeFmt) {
+        TextFormatScope chipScope(badgeFmt, DWRITE_TEXT_ALIGNMENT_CENTER,
+                                  DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+        for (size_t i = 0; i < CaptureSelectionGeometry::kCommonSizePresets.size(); ++i) {
+            const auto& preset = CaptureSelectionGeometry::kCommonSizePresets[i];
+            const auto& chipRc = lay.presetChipRects[i];
+            const bool matched = (curSelW == preset.width && curSelH == preset.height);
+            const bool hovered = isCursorIn(chipRc);
+            const auto rr = D2D1::RoundedRect(chipRc, 6.0f * scale, 6.0f * scale);
+            if (matched && chipActiveBg) {
+                m_renderTarget->FillRoundedRectangle(rr, chipActiveBg.Get());
+                if (segActiveBorder) m_renderTarget->DrawRoundedRectangle(rr, segActiveBorder.Get(), 1.0f * scale);
+            } else {
+                if (hovered && rowHoverBg) {
+                    m_renderTarget->FillRoundedRectangle(rr, rowHoverBg.Get());
+                } else if (chipBg) {
+                    m_renderTarget->FillRoundedRectangle(rr, chipBg.Get());
+                }
+                if (chipBorder) m_renderTarget->DrawRoundedRectangle(rr, chipBorder.Get(), 0.85f * scale);
+            }
+            ID2D1Brush* txtBr = matched
+                ? static_cast<ID2D1Brush*>(chipActiveText.Get())
+                : static_cast<ID2D1Brush*>(primaryTextBrush.Get());
+            if (txtBr && preset.label) {
+                m_renderTarget->DrawTextW(preset.label, static_cast<UINT32>(wcslen(preset.label)),
+                                          badgeFmt, chipRc, txtBr, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+    }
+
+    // 底部全宽自定义精确尺寸行（点击原地激活 W×H 输入）
+    const auto customRR = D2D1::RoundedRect(lay.customSizeRowRect, 6.5f * scale, 6.5f * scale);
+    if (isCursorIn(lay.customSizeRowRect) && rowHoverBg) {
+        m_renderTarget->FillRoundedRectangle(customRR, rowHoverBg.Get());
+    } else if (chipBg) {
+        m_renderTarget->FillRoundedRectangle(customRR, chipBg.Get());
+    }
+    if (chipBorder) {
+        m_renderTarget->DrawRoundedRectangle(customRR, chipBorder.Get(), 0.85f * scale);
+    }
+    if (ctrlFmt && primaryTextBrush) {
+        TextFormatScope cScope(ctrlFmt, DWRITE_TEXT_ALIGNMENT_LEADING,
+                               DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+        const std::wstring customLabel = tools3000::core::trWCstrFor(
+            state.toolbarLayoutChinese, L"自定义尺寸 (W \u00D7 H)", L"Custom Size (W x H)");
+        const D2D1_RECT_F lblRc = D2D1::RectF(
+            lay.customSizeRowRect.left + 8.0f * scale, lay.customSizeRowRect.top,
+            lay.customSizeRowRect.right - 34.0f * scale, lay.customSizeRowRect.bottom);
+        m_renderTarget->DrawTextW(customLabel.c_str(), static_cast<UINT32>(customLabel.size()),
+                                  ctrlFmt, lblRc, primaryTextBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+    if (badgeFmt && chipActiveText) {
+        TextFormatScope kScope(badgeFmt, DWRITE_TEXT_ALIGNMENT_TRAILING,
+                               DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+        const D2D1_RECT_F hintRc = D2D1::RectF(
+            lay.customSizeRowRect.right - 36.0f * scale, lay.customSizeRowRect.top,
+            lay.customSizeRowRect.right - 8.0f * scale, lay.customSizeRowRect.bottom);
+        m_renderTarget->DrawTextW(L"2x", 2, badgeFmt, hintRc, chipActiveText.Get());
+    }
 }
 
 } // namespace tools3000::capture

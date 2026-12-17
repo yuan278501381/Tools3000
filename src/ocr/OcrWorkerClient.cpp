@@ -6,6 +6,7 @@
 
 #include "ocr/OcrWorkerClient.h"
 #include "ocr/OcrWorkerProtocol.h"
+#include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/SystemResourceProfile.h"
@@ -211,7 +212,15 @@ bool OcrWorkerClient::ensureWorkerConnectedLocked(
         const bool isRemote = (GetSystemMetrics(SM_REMOTESESSION) != 0);
         const int adaptiveIdleSec = worker::resolveAdaptiveOcrWorkerIdleSeconds(totalPhysBytes, isRemote);
         const int profileIdleSec = tools3000::core::currentAdaptiveResourceBudgets().ocrWorkerIdleSeconds;
-        idleSec = (std::max)(adaptiveIdleSec, profileIdleSec);
+        const int hwIdleSec = (std::max)(adaptiveIdleSec, profileIdleSec);
+        const std::string memPolicy = tools3000::core::ConfigManager::instance().get<std::string>(
+            "/general/gpuiMemoryPolicy",
+            tools3000::core::currentDefaultGpuiMemoryPolicyId());
+        static_assert(
+            worker::Constants::kAutoExitPolicyOcrIdleCapSeconds ==
+                static_cast<int>(tools3000::core::ResourceGovernanceConstants::kOcrWorkerAutoExitCapSec),
+            "OCR Worker auto_exit cap must match SystemResourceProfile SSOT");
+        idleSec = worker::resolvePolicyAdjustedOcrWorkerIdleSeconds(hwIdleSec, memPolicy);
     }
 
     std::vector<std::wstring> args = {

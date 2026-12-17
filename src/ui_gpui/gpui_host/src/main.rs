@@ -44,10 +44,10 @@ use crate::memory_governor::{
     REMINDER_IDLE_DESTROY_SECS,
 };
 use crate::theme_bridge::{
-    apply_gpui_theme, current_surface_material, detect_system_dark_mode,
-    has_preferred_cjk_font_installed, normalize_accent_id, read_bundled_font_bytes,
-    register_bundled_font_bytes, set_current_surface_material, sync_theme_font_for_current_locale,
-    SurfaceMaterial,
+    apply_gpui_theme, current_effective_accent_id, current_effective_dark_mode,
+    current_surface_material, detect_system_dark_mode, has_preferred_cjk_font_installed,
+    normalize_accent_id, read_bundled_font_bytes, register_bundled_font_bytes,
+    set_current_surface_material, sync_theme_font_for_current_locale, SurfaceMaterial,
 };
 use crate::views::quicklook::{QuickLookAppView, QUICKLOOK_WINDOW_TITLE};
 use crate::views::search_view::SearchAppView;
@@ -58,20 +58,26 @@ use crate::views::todo::reminder_popup::{
     REMINDER_WINDOW_TITLE,
 };
 use crate::views::todo::{TodoAppView, TODO_WINDOW_TITLE};
+use crate::views::translator_view::{
+    TranslatorAppView, TRANSLATOR_DEFAULT_HEIGHT_DIP, TRANSLATOR_DEFAULT_WIDTH_DIP,
+    TRANSLATOR_MIN_HEIGHT_DIP, TRANSLATOR_MIN_WIDTH_DIP, TRANSLATOR_WINDOW_TITLE,
+};
 use crate::views::tray_view::{
     TrayMenuView, TRAY_DEFAULT_HEIGHT_DIP, TRAY_DEFAULT_WIDTH_DIP, TRAY_WINDOW_TITLE,
 };
 use crate::window_shell::{
     build_app_window_options, build_floating_popup_options, build_material_popup_options_at,
     build_search_window_options, build_settings_window_options,
-    configure_gpu_fallback_before_app_start, configure_gpu_fallback_fast_before_app_start,
-    current_working_set_mb, find_own_window_hwnd_u64, hide_own_window_by_title,
-    is_own_window_visible, is_search_window_foreground_on_current_desktop,
+    cleanup_own_window_backdrop_cache_by_title, configure_gpu_fallback_before_app_start,
+    configure_gpu_fallback_fast_before_app_start, current_working_set_mb, find_own_window_hwnd_u64,
+    hide_own_window_by_title, is_own_window_visible, is_search_window_foreground_on_current_desktop,
     place_and_focus_popup_window, place_bottom_right_toast_window, predict_popup_origin_dip,
-    restore_search_window_placement_and_check_maximized, restore_settings_window_placement,
-    reveal_and_focus_own_window, reveal_and_focus_own_window_with_maximize,
-    save_settings_window_placement, sync_own_popup_backdrop_by_title,
-    sync_own_window_backdrop_by_title, DEFAULT_SETTINGS_HEIGHT_DIP, DEFAULT_SETTINGS_WIDTH_DIP,
+    restore_search_window_placement_and_check_maximized,
+    restore_settings_window_placement_and_check_maximized, reveal_and_focus_own_window,
+    reveal_and_focus_own_window_with_maximize, save_settings_window_placement,
+    sync_own_popup_backdrop_by_title, sync_own_popup_backdrop_by_title_force,
+    sync_own_window_backdrop_by_title, sync_own_window_backdrop_by_title_force,
+    DEFAULT_SETTINGS_HEIGHT_DIP, DEFAULT_SETTINGS_WIDTH_DIP,
     GpuiHostDiagnostics,
 };
 
@@ -229,6 +235,7 @@ struct OpenWindows {
     tray: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
     superpanel: Option<(AnyWindowHandle, Entity<SuperPanelView>)>,
     quicklook: Option<(AnyWindowHandle, Entity<QuickLookAppView>)>,
+    translator: Option<(AnyWindowHandle, Entity<TranslatorAppView>)>,
     opening_settings: bool,
     opening_search: bool,
     search_desired_visible: bool,
@@ -239,12 +246,14 @@ struct OpenWindows {
     opening_tray: bool,
     opening_superpanel: bool,
     opening_quicklook: bool,
+    opening_translator: bool,
     // L1/L2 内存治理时间追踪（纯内存计时，零额外 OS 句柄）
     search_hidden_since: Option<Instant>,
     tray_hidden_since: Option<Instant>,
     superpanel_hidden_since: Option<Instant>,
     reminder_hidden_since: Option<Instant>,
     quicklook_hidden_since: Option<Instant>,
+    translator_hidden_since: Option<Instant>,
     all_windows_gone_since: Option<Instant>,
     standby_trimmed_once: bool,
     pending_close_trim_at: Option<Instant>,
@@ -390,6 +399,11 @@ impl OpenWindows {
             }
             any_closed = true;
         }
+        if self.translator.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
+            self.translator = None;
+            self.translator_hidden_since = None;
+            any_closed = true;
+        }
         if any_closed {
             // 关窗 850ms 后的冷路径触发一次温和工作集修剪（避开动画/输入热路径）
             self.pending_close_trim_at = Some(Instant::now() + Duration::from_millis(850));
@@ -404,6 +418,7 @@ impl OpenWindows {
             || self.tray.is_some()
             || self.superpanel.is_some()
             || self.quicklook.is_some()
+            || self.translator.is_some()
             || self.opening_settings
             || self.opening_search
             || self.opening_todo
@@ -411,6 +426,7 @@ impl OpenWindows {
             || self.opening_tray
             || self.opening_superpanel
             || self.opening_quicklook
+            || self.opening_translator
     }
 
     fn mark_active(&mut self) {
@@ -446,6 +462,12 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConf
             v.update(cx, |view, cx| view.release_heavy_caches(cx));
         });
     }
+    let translator_slot = wins.borrow().translator.clone();
+    if let Some((h, v)) = translator_slot {
+        let _ = h.update(cx, |_, _, cx| {
+            v.update(cx, |view, cx| view.release_transient_caches(cx));
+        });
+    }
 
     let mut handles_to_destroy = Vec::new();
     {
@@ -478,6 +500,12 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConf
         if g.quicklook.is_some() && !is_own_window_visible(QUICKLOOK_WINDOW_TITLE) {
             if let Some((h, _)) = g.quicklook.take() {
                 g.quicklook_hidden_since = None;
+                handles_to_destroy.push(h);
+            }
+        }
+        if g.translator.is_some() && !is_own_window_visible(TRANSLATOR_WINDOW_TITLE) {
+            if let Some((h, _)) = g.translator.take() {
+                g.translator_hidden_since = None;
                 handles_to_destroy.push(h);
             }
         }
@@ -576,6 +604,21 @@ fn run_memory_governance_tick(
             }
         }
 
+        // 3.6 检测并回收已隐藏的独立翻译工作台（闲置后自动释放 D3D11 SwapChain，复用 QuickLook 同档 SSD/HDD 阈值）
+        if g.translator.is_some() {
+            if is_own_window_visible(TRANSLATOR_WINDOW_TITLE) {
+                g.translator_hidden_since = None;
+            } else {
+                let since = *g.translator_hidden_since.get_or_insert(now);
+                if now.duration_since(since) >= quicklook_delay {
+                    if let Some((h, _)) = g.translator.take() {
+                        g.translator_hidden_since = None;
+                        handles_to_destroy.push(h);
+                    }
+                }
+            }
+        }
+
         // 4. 检测并回收已隐藏的全局秒搜窗口（严格遵守 /search/keepWindowResident 开关）
         if g.search.is_some() {
             if is_own_window_visible(TITLE_SEARCH) {
@@ -654,6 +697,10 @@ fn open_or_focus_settings(
     accent: String,
     cx: &mut App,
 ) {
+    // 始终对齐进程级主题/强调色单一事实源，防止设置页切换深浅色后重开窗口误用过期闭包副本
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
+
     // 严格先在独立语句中取出克隆并释放 Ref，杜绝 Rust 2021 if-let 临时借用存活期触发 BorrowMutError 瘫痪全局调度
     let existing = wins.borrow().settings.clone();
     if let Some((handle, view)) = existing {
@@ -669,9 +716,14 @@ fn open_or_focus_settings(
             reveal_and_focus_own_window(TITLE_SETTINGS);
             if window_shell::sync_color_profile_for_window_title(TITLE_SETTINGS) {
                 let _ = handle.update(cx, |_, window, cx| {
-                    apply_gpui_theme(dark, &accent, Some(window), cx);
+                    apply_gpui_theme(live_dark, &live_accent, Some(window), cx);
                 });
             }
+            sync_own_window_backdrop_by_title(
+                TITLE_SETTINGS,
+                live_dark,
+                current_surface_material(),
+            );
             return;
         }
         wins.borrow_mut().settings = None;
@@ -689,10 +741,17 @@ fn open_or_focus_settings(
         580.0,
         cx,
     );
-    let accent_after = accent.clone();
+    let accent_in_view = live_accent.clone();
+    let accent_after = live_accent;
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
-        apply_gpui_theme(dark, &accent, Some(window), cx);
-        cx.new(|cx| SettingsAppView::new(diag, page, sub_tab, dark, accent, window, cx))
+        // 趁 HWND 鲜活时在窗口关闭前持久化最终位置与最大化态，并清空 DWM 句柄缓存防止句柄复用污染
+        window.on_window_should_close(cx, move |_window, _cx| {
+            save_settings_window_placement(TITLE_SETTINGS);
+            cleanup_own_window_backdrop_cache_by_title(TITLE_SETTINGS);
+            true
+        });
+        apply_gpui_theme(live_dark, &accent_in_view, Some(window), cx);
+        cx.new(|cx| SettingsAppView::new(diag, page, sub_tab, live_dark, accent_in_view, window, cx))
     });
     cx.spawn(async move |cx| {
         let res = task.await;
@@ -702,16 +761,63 @@ fn open_or_focus_settings(
             let handle = pair.0;
             guard.settings = Some(pair);
             drop(guard);
-            let _ = restore_settings_window_placement(TITLE_SETTINGS);
-            reveal_and_focus_own_window(TITLE_SETTINGS);
+
+            // 隐藏态精准落位 + 强制重写 DWM 沉浸暗色与材质，杜绝：
+            //   1. 先居中闪现再拽回记忆坐标的“跳一下”；
+            //   2. 新/复用 HWND 未写入 DWMWA_USE_IMMERSIVE_DARK_MODE 导致的深色亚克力灰白惨雾！
+            let (_restored, want_max) =
+                restore_settings_window_placement_and_check_maximized(TITLE_SETTINGS);
             if window_shell::sync_color_profile_for_window_title(TITLE_SETTINGS) {
                 let _ = cx.update(|cx| {
                     let _ = handle.update(cx, |_, window, cx| {
-                        apply_gpui_theme(dark, &accent_after, Some(window), cx);
+                        apply_gpui_theme(live_dark, &accent_after, Some(window), cx);
                     });
                 });
             }
-            sync_own_window_backdrop_by_title(TITLE_SETTINGS, dark, current_surface_material());
+            let mat_now = current_surface_material();
+            sync_own_window_backdrop_by_title_force(TITLE_SETTINGS, live_dark, mat_now);
+
+            // 等待 GPUI 首帧 GPU 渲染提交后再原地一次性显现（加 140ms 兜底防隐藏不触发 VSync）
+            let revealed_once = Arc::new(AtomicBool::new(false));
+            let reveal_on_frame_once = revealed_once.clone();
+            let _ = cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, _cx| {
+                    window.refresh();
+                    window.on_next_frame(move |_window, cx| {
+                        if reveal_on_frame_once.swap(true, Ordering::AcqRel) {
+                            return;
+                        }
+                        cx.spawn(async move |_cx| {
+                            let eff_dark = current_effective_dark_mode(live_dark);
+                            let eff_mat = current_surface_material();
+                            sync_own_window_backdrop_by_title_force(
+                                TITLE_SETTINGS,
+                                eff_dark,
+                                eff_mat,
+                            );
+                            reveal_and_focus_own_window_with_maximize(TITLE_SETTINGS, want_max);
+                            sync_own_window_backdrop_by_title_force(
+                                TITLE_SETTINGS,
+                                eff_dark,
+                                eff_mat,
+                            );
+                        })
+                        .detach();
+                    });
+                });
+            });
+
+            cx.background_executor()
+                .timer(Duration::from_millis(140))
+                .await;
+            if revealed_once.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let eff_dark = current_effective_dark_mode(live_dark);
+            let eff_mat = current_surface_material();
+            sync_own_window_backdrop_by_title_force(TITLE_SETTINGS, eff_dark, eff_mat);
+            reveal_and_focus_own_window_with_maximize(TITLE_SETTINGS, want_max);
+            sync_own_window_backdrop_by_title_force(TITLE_SETTINGS, eff_dark, eff_mat);
         }
     })
     .detach();
@@ -900,7 +1006,8 @@ fn open_or_focus_search(
             }
             let (_restored, want_max) =
                 restore_search_window_placement_and_check_maximized(TITLE_SEARCH);
-            sync_own_window_backdrop_by_title(TITLE_SEARCH, dark, current_surface_material());
+            let live_dark = current_effective_dark_mode(dark);
+            sync_own_window_backdrop_by_title_force(TITLE_SEARCH, live_dark, current_surface_material());
 
             // 冷启建窗等待首帧 GPU 提交（window.on_next_frame）+ 150ms 兜底后再揭幕，
             // 彻底杜绝首帧闪白/黑底，且揭幕前强校验 reveal_epoch 防止过期任务拉起已取消窗口。
@@ -1034,11 +1141,18 @@ fn open_or_focus_quicklook(
     }
     wins.borrow_mut().opening_quicklook = true;
 
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
     let opts = build_app_window_options(QUICKLOOK_WINDOW_TITLE, 940.0, 660.0, 520.0, 360.0, cx);
-    let accent_after = accent.clone();
+    let accent_in_view = live_accent.clone();
+    let accent_after = live_accent;
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
-        apply_gpui_theme(dark, &accent, Some(window), cx);
-        cx.new(|cx| QuickLookAppView::new(path, dark, accent, window, cx))
+        window.on_window_should_close(cx, move |_window, _cx| {
+            cleanup_own_window_backdrop_cache_by_title(QUICKLOOK_WINDOW_TITLE);
+            true
+        });
+        apply_gpui_theme(live_dark, &accent_in_view, Some(window), cx);
+        cx.new(|cx| QuickLookAppView::new(path, live_dark, accent_in_view, window, cx))
     });
     cx.spawn(async move |cx| {
         let res = task.await;
@@ -1056,9 +1170,9 @@ fn open_or_focus_quicklook(
                     });
                 });
             }
-            sync_own_window_backdrop_by_title(
+            sync_own_window_backdrop_by_title_force(
                 QUICKLOOK_WINDOW_TITLE,
-                dark,
+                current_effective_dark_mode(dark),
                 current_surface_material(),
             );
         }
@@ -1074,6 +1188,123 @@ fn hide_quicklook_window(wins: Rc<RefCell<OpenWindows>>, cx: &mut App) {
         });
     } else {
         let _ = hide_own_window_by_title(QUICKLOOK_WINDOW_TITLE);
+    }
+}
+
+fn open_or_focus_translator(
+    wins: Rc<RefCell<OpenWindows>>,
+    initial_text: Option<String>,
+    auto_translate: bool,
+    is_toggle: bool,
+    dark: bool,
+    accent: String,
+    cx: &mut App,
+) {
+    let has_text = initial_text
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let existing = wins.borrow().translator.clone();
+    if let Some((handle, view)) = existing {
+        if is_toggle && !has_text && is_own_window_visible(TRANSLATOR_WINDOW_TITLE) {
+            let _ = handle.update(cx, |_, _, cx| {
+                view.update(cx, |v, cx| v.hide_self(cx));
+            });
+            return;
+        }
+        let text_clone = initial_text.clone();
+        let accent_sync = accent.clone();
+        let ok = handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| {
+                    v.on_reshown(text_clone, auto_translate, window, cx);
+                });
+                window.activate_window();
+            })
+            .is_ok();
+        if ok {
+            reveal_and_focus_own_window(TRANSLATOR_WINDOW_TITLE);
+            if window_shell::sync_color_profile_for_window_title(TRANSLATOR_WINDOW_TITLE) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    apply_gpui_theme(dark, &accent_sync, Some(window), cx);
+                });
+            }
+            sync_own_window_backdrop_by_title_force(
+                TRANSLATOR_WINDOW_TITLE,
+                current_effective_dark_mode(dark),
+                current_surface_material(),
+            );
+            return;
+        }
+        wins.borrow_mut().translator = None;
+    }
+    if wins.borrow().opening_translator {
+        return;
+    }
+    wins.borrow_mut().opening_translator = true;
+
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
+    let opts = build_app_window_options(
+        TRANSLATOR_WINDOW_TITLE,
+        TRANSLATOR_DEFAULT_WIDTH_DIP,
+        TRANSLATOR_DEFAULT_HEIGHT_DIP,
+        TRANSLATOR_MIN_WIDTH_DIP,
+        TRANSLATOR_MIN_HEIGHT_DIP,
+        cx,
+    );
+    let accent_in_view = live_accent.clone();
+    let accent_after = live_accent;
+    let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        window.on_window_should_close(cx, move |_window, _cx| {
+            cleanup_own_window_backdrop_cache_by_title(TRANSLATOR_WINDOW_TITLE);
+            true
+        });
+        apply_gpui_theme(live_dark, &accent_in_view, Some(window), cx);
+        cx.new(|cx| {
+            TranslatorAppView::new(
+                initial_text,
+                auto_translate,
+                live_dark,
+                accent_in_view,
+                window,
+                cx,
+            )
+        })
+    });
+    cx.spawn(async move |cx| {
+        let res = task.await;
+        let mut guard = wins.borrow_mut();
+        guard.opening_translator = false;
+        if let Ok(pair) = res {
+            let handle = pair.0;
+            guard.translator = Some(pair);
+            drop(guard);
+            reveal_and_focus_own_window(TRANSLATOR_WINDOW_TITLE);
+            if window_shell::sync_color_profile_for_window_title(TRANSLATOR_WINDOW_TITLE) {
+                let _ = cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        apply_gpui_theme(dark, &accent_after, Some(window), cx);
+                    });
+                });
+            }
+            sync_own_window_backdrop_by_title_force(
+                TRANSLATOR_WINDOW_TITLE,
+                current_effective_dark_mode(dark),
+                current_surface_material(),
+            );
+        }
+    })
+    .detach();
+}
+
+fn hide_translator_window(wins: Rc<RefCell<OpenWindows>>, cx: &mut App) {
+    let slot = wins.borrow().translator.clone();
+    if let Some((handle, view)) = slot {
+        let _ = handle.update(cx, |_, _, cx| {
+            view.update(cx, |v, cx| v.hide_self(cx));
+        });
+    } else {
+        let _ = hide_own_window_by_title(TRANSLATOR_WINDOW_TITLE);
     }
 }
 
@@ -1114,11 +1345,17 @@ fn open_or_focus_todo(
     let preview_theme = parse_flag_value("--todo-preview-theme");
 
     // 最小宽设为 330px，确保「保持在顶部 (Alt+向上)」画中画专注微窗可无阻收缩至 368×596 DIP
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
     let opts = build_app_window_options(TITLE_TODO, 1120.0, 720.0, 330.0, 420.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
-        apply_gpui_theme(dark, &accent, Some(window), cx);
+        window.on_window_should_close(cx, move |_window, _cx| {
+            cleanup_own_window_backdrop_cache_by_title(TITLE_TODO);
+            true
+        });
+        apply_gpui_theme(live_dark, &live_accent, Some(window), cx);
         cx.new(|cx| {
-            let mut v = TodoAppView::new(view_name, task_id, dark, accent, window, cx);
+            let mut v = TodoAppView::new(view_name, task_id, live_dark, live_accent, window, cx);
             if preview_compact
                 || preview_drawer
                 || preview_more
@@ -1147,7 +1384,11 @@ fn open_or_focus_todo(
             guard.todo = Some(pair);
             drop(guard);
             reveal_and_focus_own_window(TITLE_TODO);
-            sync_own_window_backdrop_by_title(TITLE_TODO, dark, current_surface_material());
+            sync_own_window_backdrop_by_title_force(
+                TITLE_TODO,
+                current_effective_dark_mode(dark),
+                current_surface_material(),
+            );
         }
     })
     .detach();
@@ -1289,9 +1530,15 @@ fn toggle_tray_window(
         initial_origin,
         cx,
     );
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
-        apply_gpui_theme(dark, &accent, Some(window), cx);
-        cx.new(|cx| TrayMenuView::new(dark, accent, invoker, window, cx))
+        window.on_window_should_close(cx, move |_window, _cx| {
+            cleanup_own_window_backdrop_cache_by_title(TRAY_WINDOW_TITLE);
+            true
+        });
+        apply_gpui_theme(live_dark, &live_accent, Some(window), cx);
+        cx.new(|cx| TrayMenuView::new(live_dark, live_accent, invoker, window, cx))
     });
     cx.spawn(async move |cx| {
         let res = task.await;
@@ -1307,9 +1554,9 @@ fn toggle_tray_window(
                     });
                 });
             });
-            let _ = sync_own_popup_backdrop_by_title(
+            let _ = sync_own_popup_backdrop_by_title_force(
                 TRAY_WINDOW_TITLE,
-                dark,
+                current_effective_dark_mode(live_dark),
                 current_surface_material(),
             );
             let _ = place_and_focus_popup_window(
@@ -1402,9 +1649,15 @@ fn show_superpanel_window(
         initial_origin,
         cx,
     );
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
-        apply_gpui_theme(dark, &accent, Some(window), cx);
-        cx.new(|cx| SuperPanelView::new(payload, dark, accent, window, cx))
+        window.on_window_should_close(cx, move |_window, _cx| {
+            cleanup_own_window_backdrop_cache_by_title(SUPERPANEL_WINDOW_TITLE);
+            true
+        });
+        apply_gpui_theme(live_dark, &live_accent, Some(window), cx);
+        cx.new(|cx| SuperPanelView::new(payload, live_dark, live_accent, window, cx))
     });
     cx.spawn(async move |_| {
         let res = task.await;
@@ -1413,9 +1666,9 @@ fn show_superpanel_window(
         if let Ok(pair) = res {
             guard.superpanel = Some(pair);
             drop(guard);
-            let _ = sync_own_popup_backdrop_by_title(
+            let _ = sync_own_popup_backdrop_by_title_force(
                 SUPERPANEL_WINDOW_TITLE,
-                dark,
+                current_effective_dark_mode(live_dark),
                 current_surface_material(),
             );
             let _ = place_and_focus_popup_window(
@@ -1710,6 +1963,19 @@ fn main() {
                         cx,
                     );
                 }
+                "translator" => {
+                    let init_text = parse_flag_value("--text");
+                    let auto_tr = init_text.is_some();
+                    open_or_focus_translator(
+                        wins.clone(),
+                        init_text,
+                        auto_tr,
+                        false,
+                        initial_dark,
+                        initial_accent.clone(),
+                        cx,
+                    );
+                }
                 "all" => {
                     open_or_focus_settings(
                         wins.clone(),
@@ -1915,12 +2181,59 @@ fn main() {
                                     }
                                 });
                             }
+                            HostUiCommand::ShowTranslator {
+                                initial_text,
+                                auto_translate,
+                            } => {
+                                let w = wins.clone();
+                                w.borrow_mut().mark_active();
+                                let a = cur_accent.clone();
+                                let dk = cur_dark;
+                                let _ = cx.update(|cx| {
+                                    open_or_focus_translator(
+                                        w,
+                                        initial_text,
+                                        auto_translate,
+                                        false,
+                                        dk,
+                                        a,
+                                        cx,
+                                    );
+                                });
+                            }
+                            HostUiCommand::ToggleTranslator {
+                                initial_text,
+                                auto_translate,
+                            } => {
+                                let w = wins.clone();
+                                w.borrow_mut().mark_active();
+                                let a = cur_accent.clone();
+                                let dk = cur_dark;
+                                let _ = cx.update(|cx| {
+                                    open_or_focus_translator(
+                                        w,
+                                        initial_text,
+                                        auto_translate,
+                                        true,
+                                        dk,
+                                        a,
+                                        cx,
+                                    );
+                                });
+                            }
+                            HostUiCommand::HideTranslator => {
+                                let w = wins.clone();
+                                let _ = cx.update(|cx| {
+                                    hide_translator_window(w, cx);
+                                });
+                            }
                             HostUiCommand::HostEvent { event, payload } => {
                                 let w = wins.clone();
                                 let _ = cx.update(|cx| {
                                     let tray_slot = w.borrow().tray.clone();
                                     let settings_slot = w.borrow().settings.clone();
                                     let search_slot = w.borrow().search.clone();
+                                    let translator_slot = w.borrow().translator.clone();
                                     if let Some((h, v)) = tray_slot {
                                         let ev = event.clone();
                                         let pl = payload.clone();
@@ -1940,6 +2253,13 @@ fn main() {
                                         let pl = payload.clone();
                                         let _ = h.update(cx, |_, win, cx| {
                                             v.update(cx, |view, cx| view.handle_host_event(&ev, &pl, win, cx));
+                                        });
+                                    }
+                                    if let Some((h, v)) = translator_slot {
+                                        let ev = event.clone();
+                                        let pl = payload.clone();
+                                        let _ = h.update(cx, |_, _, cx| {
+                                            v.update(cx, |view, cx| view.handle_host_event(&ev, &pl, cx));
                                         });
                                     }
                                 });
@@ -2045,6 +2365,7 @@ fn main() {
                                     let tray_slot = w.borrow().tray.clone();
                                     let super_slot = w.borrow().superpanel.clone();
                                     let ql_slot = w.borrow().quicklook.clone();
+                                    let translator_slot = w.borrow().translator.clone();
                                     if let Some((h, v)) = settings_slot {
                                         let _ = h.update(cx, |_, _win, cx| {
                                             v.update(cx, |view, cx| {
@@ -2105,6 +2426,14 @@ fn main() {
                                             });
                                         });
                                     }
+                                    if let Some((h, v)) = translator_slot {
+                                        let _ = h.update(cx, |_, _win, cx| {
+                                            v.update(cx, |view, cx| {
+                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                                if lang_changed { cx.notify(); }
+                                            });
+                                        });
+                                    }
                                 });
                             }
                             HostUiCommand::RefreshLocale => {
@@ -2131,6 +2460,9 @@ fn main() {
                                         let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
                                     }
                                     if let Some((h, v)) = slots.quicklook.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
+                                    }
+                                    if let Some((h, v)) = slots.translator.clone() {
                                         let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
                                     }
                                 });

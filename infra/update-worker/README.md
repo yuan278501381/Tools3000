@@ -54,15 +54,15 @@ GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1
 剥离版本与所有硬件信息；仅在客户端首次使用满 **72 小时**后每月最多发送 1 次，避免首日默认配置污染：
 
 ```http
-GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,te&ocr=winml_gpu&idx=500k_2m&c=1
+GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,te,use_cap,use_ocr&ocr=winml_gpu&idx=500k_2m&c=4
 ```
 
 | 参数 | 含义 | 允许白名单 |
 | :--- | :--- | :--- |
-| `f` | 当前已开启的内置主模块短码（逗号分隔去重） | `cap`, `sch`, `clp`, `gst`, `dlg`, `kc`, `sp`, `rb`, `te`, `pv`, `wm`, `cl`, `fl`, `ql` |
+| `f` | 当前已开启的内置主模块、窗口子模块与当月真实触发过的子功能短码（逗号分隔去重） | 核心 15 项（含 `td`）+ 窗口 8 子模块（`wm_*`）+ 子功能真实月活 6 项（`use_cap`, `use_rec`, `use_ocr`, `use_tr`, `use_pq`, `use_fm_3p`） |
 | `ocr` | 离线 OCR 最近实际运行的推理后端（绝不主动加载模型） | `none`, `winml_gpu`, `winml_cpu`, `opencv` |
 | `idx` | 搜索快照索引条数粗桶（只读头部，绝不唤醒搜索服务） | `off`, `lt500k`, `500k_2m`, `gt2m` |
-| `c` | 内置模块目录修订代号（用于新增功能分母隔离，非版本号） | 整数 `1`..`99` |
+| `c` | 内置模块目录修订代号（用于新增功能分母隔离，非版本号） | 整数 `1`..`99`（当前 `c=4`） |
 
 ## 本地测试
 
@@ -90,9 +90,60 @@ npx wrangler secret put STATS_TOKEN
 # 5. （可选）设置只读 GitHub Token 将上游限额从 60/h 提升至 5000/h
 # npx wrangler secret put GITHUB_TOKEN
 
-# 6. 发布上线（自动绑定自定义域 https://api.tools3000.org 并签发 HTTPS 证书）
+# 6. （可选）配置应用内免登录反馈一键直提专用 GitHub Fine-grained PAT（最小权限：仅 yuan278501381/Tools3000 单仓 Issues: Read and write）
+# npx wrangler secret put FEEDBACK_GITHUB_TOKEN
+
+# 7. 发布上线（自动绑定自定义域 https://api.tools3000.org 并签发 HTTPS 证书）
 npx wrangler deploy
 ```
+
+## Cloudflare R2 国内高速下载镜像接入（`dl.tools3000.org` · 零出口流量费）
+
+Cloudflare R2 对公开自定义域（`dl.tools3000.org`）出站流量永久 **$0/GB**（免费层含 10 GB 存储与千万级读操作），结合客户端**双源并发竞速 + 官方 `SHA256SUMS.txt` 哈希与 Authenticode 零信任双验真**，可在不信任任何镜像节点的前提下显著加速国内安装包下载：
+
+1. **创建 R2 存储桶**：
+   ```powershell
+   npx wrangler r2 bucket create tools3000-releases
+   ```
+2. **绑定官方公开自定义域名 `dl.tools3000.org`**：
+   - 进入 Cloudflare Dashboard -> `R2 Object Storage` -> `tools3000-releases` -> `Settings` -> `Custom Domains`；
+   - 点击 `Connect Domain`，填写 `dl.tools3000.org`（自动完成 DNS 解析与全链路 HTTPS 证书签发）。
+3. **在网关启用镜像下发**：
+   - 在 `infra/update-worker/wrangler.toml` 中取消注释：
+     ```toml
+     [vars]
+     R2_PUBLIC_ORIGIN = "https://dl.tools3000.org"
+     ```
+   - 重新执行 `npx wrangler deploy`。网关仅放行白名单官方域 `https://dl.tools3000.org`，在保留 `browser_download_url` 永久指向官方 GitHub Releases 的同时，为每个受信任资产附加 `mirror_download_url: "https://dl.tools3000.org/releases/<tag>/<filename>"` 与顶层 `mirror_origin`。
+4. **配置发版自动同步凭据**：
+   - 在 Cloudflare Dashboard -> `R2` -> `Manage R2 API Tokens` 创建仅限 `tools3000-releases` 桶的 `Object Read & Write` Token；
+   - 在本地发布环境或 CI Secrets 中配置以下环境变量（未配置时 `scripts/release.ps1` 自动 `[INFO]` 优雅跳过，绝不阻断 GitHub Release 正常发版）：
+     - `T3K_R2_ACCOUNT_ID`：Cloudflare Account ID
+     - `T3K_R2_ACCESS_KEY_ID`：R2 S3 Access Key ID
+     - `T3K_R2_SECRET_ACCESS_KEY`：R2 S3 Secret Access Key
+     - `T3K_R2_BUCKET`：目标存储桶名称（可选，默认 `tools3000-releases`）
+   - 若本地已登录 `wrangler` 且希望免 S3 密钥上传，也可单独设置 `T3K_R2_USE_WRANGLER=1`（脚本自动走 `wrangler r2 object put --remote` 双策略回退）。
+   - 手动补传示例：
+     ```powershell
+     node scripts/upload-r2-release.mjs --tag v1.8.0 --asset release_assets/Tools3000-v1.8.0-Setup.exe --asset release_assets/Tools3000-v1.8.0-win-x64-portable.zip --asset release_assets/SHA256SUMS.txt
+     ```
+
+## 应用内免登录反馈边缘直提网关（`POST /v1/feedback` & `GET /v1/feedback/asset/:id`）
+
+- **零 IP / 零设备指纹契约**：严格继承全站零隐私铁律——源码不读取 `CF-Connecting-IP` / `X-Forwarded-For` / `Cookie` / `User-Agent`，D1 迁移文件 [`migrations/0002_feedback_relay.sql`](./migrations/0002_feedback_relay.sql) 绝无任何 IP 列、设备 ID 列或用户代理列。
+- **反垃圾与防刷护栏（零 IP 方案）**：
+  - 客户端本地完成轻量 SHA-256 PoW（`X-Tools3000-Pow-Challenge: t3k-<unixSec>` 偏差 <= ±900 秒，`X-Tools3000-Pow-Nonce` 满足 4 位十六进制前导 `0`）；
+  - D1 `feedback_pow_nonces` 强制单次防重放并自动清理过期记录；
+  - D1 `feedback_rate_buckets` 实施全局小时/天总限流（默认每小时 30 条、每天 150 条），超限返回 `429 {"ok":false,"error":"rate_limited"}`，客户端自动无损降级为本地 `.zip` + 预填 GitHub Issue。
+- **$0/月无 R2 高清多图分片承载**：
+  - 支持最多 5 张 PNG/JPEG/WebP 截图（单张 <= 2.5 MB，总计 <= 6 MB），严格校验真实图片文件头魔术字节防止伪造载荷；
+  - 按 512 KiB Base64 分片存入 D1 `feedback_assets` + `feedback_asset_chunks`（90 天 TTL 惰性清理），避开 D1 单行 1 MB 上限；
+  - 通过 `GET /v1/feedback/asset/<32位hex>` 以只读二进制流内嵌渲染于 GitHub Issue，响应头强制 `X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'` 与 24 小时不可变缓存。
+- **最小权限凭证配置 (`FEEDBACK_GITHUB_TOKEN`)**：
+  1. 在 GitHub `Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens` 新建 Token；
+  2. `Repository access` 仅选择单个仓库 `yuan278501381/Tools3000`；
+  3. `Repository permissions` 仅开启 **`Issues: Read and write`**（其余权限全部保持 `No access`）；
+  4. 执行 `npx wrangler secret put FEEDBACK_GITHUB_TOKEN` 写入 Cloudflare 加密 Secret；未配置时接口安全返回 `503 {"ok":false,"error":"relay_not_configured"}`。
 
 ## 接口清单
 
@@ -100,6 +151,8 @@ npx wrangler deploy
 - `GET /v1/latest`：更新检查缓存接口与活跃聚合计数（与 GitHub Release JSON 兼容，仅透传官方信任下载链接）。
 - `GET /v1/env`：每月 1 次静态环境粗桶聚合接口（当场拆散为独立单维计数，0 原报文留存）。
 - `GET /v1/mod`：满 72h 稳态内置模块启用态与引擎粗桶聚合接口（当场拆散为独立单维计数）。
+- `POST /v1/feedback`：应用内免登录反馈一键直提接口（SHA-256 PoW + D1 防重放 + 全局零 IP 限流 + 多图魔术字节校验与 512 KiB D1 分片托管 + 兜底脱敏 + 自动建单并回传 `#IssueNumber`）。
+- `GET /v1/feedback/asset/:id`：脱敏反馈截图只读二进制分发接口（严格 32 位十六进制 ID、90 天 TTL、`nosniff` + `CSP: default-src 'none'`）。
 - `GET /v1/public-stats`：面向官网公开统计页（`https://tools3000.org/stats.html`）的免 Token 只读聚合 JSON 接口，启用 CORS 与 5 分钟边缘缓存保护 D1 免费额度。
 - `GET /v1/stats`：需携带 `Authorization: Bearer <STATS_TOKEN>` 或 `?token=<STATS_TOKEN>`，返回实时无缓存 JSON 聚合统计。
 - `GET /stats`：需携带 `?token=<STATS_TOKEN>`，渲染零外部 CDN 深浅自适应私人统计看板。
