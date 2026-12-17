@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// settings_media/text_expander.rs — 快捷短语 15 宏、光标预览与敏感进程避让工作台 (text_expander)
+// settings_media/text_expander.rs — 快捷短语 30 宏/内置函数、光标预览与敏感进程避让工作台 (text_expander)
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
@@ -20,16 +20,126 @@ pub(super) const DEFAULT_SENSITIVE_PROCESSES: &[&str] = &[
 ];
 
 
+fn compute_quarter(month: u32) -> u32 {
+    let clamped = month.clamp(1, 12);
+    ((clamped - 1) / 3) + 1
+}
+
+fn compute_iso_week(year: i64, month: i64, day: i64) -> u32 {
+    let days = days_from_civil(year, month, day);
+    let w = (days + 4).rem_euclid(7); // 0=Sun..6=Sat
+    let iso_dow = if w == 0 { 7 } else { w };
+    let thursday_days = days + (4 - iso_dow);
+    let (iso_year, _, _) = civil_from_days(thursday_days);
+    let jan1_days = days_from_civil(iso_year, 1, 1);
+    (((thursday_days - jan1_days) / 7) + 1) as u32
+}
+
+fn format_date_by_pattern(
+    year: i64,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    pattern: &str,
+) -> String {
+    let mut out = String::with_capacity(pattern.len() + 16);
+    let mut rest = pattern;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("YYYY") {
+            out.push_str(&format!("{year:04}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("YY") {
+            out.push_str(&format!("{:02}", year.rem_euclid(100)));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("MM") {
+            out.push_str(&format!("{month:02}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('M') {
+            out.push_str(&format!("{month}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("DD") {
+            out.push_str(&format!("{day:02}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('D') {
+            out.push_str(&format!("{day}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("HH") {
+            out.push_str(&format!("{hour:02}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('H') {
+            out.push_str(&format!("{hour}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("mm") {
+            out.push_str(&format!("{minute:02}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('m') {
+            out.push_str(&format!("{minute}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("ss") {
+            out.push_str(&format!("{second:02}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('s') {
+            out.push_str(&format!("{second}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('Q') {
+            out.push_str(&format!("{}", compute_quarter(month)));
+            rest = after;
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn parse_date_offset_head(head: &str) -> Option<i64> {
+    if head == "date" {
+        return Some(0);
+    }
+    let rest = head.strip_prefix("date")?;
+    let num_part = rest.strip_suffix('d').or_else(|| rest.strip_suffix('D'))?;
+    if !(num_part.starts_with('+') || num_part.starts_with('-')) || num_part.len() < 2 {
+        return None;
+    }
+    let delta = num_part.parse::<i64>().ok()?;
+    if delta.abs() <= 36_500 {
+        Some(delta)
+    } else {
+        None
+    }
+}
+
 /// 将快捷短语正文展开为实时预览（返回 `(光标前文本, 是否含 {{cursor}}, 光标后文本)`）
 pub(super) fn expand_text_expander_preview(template: &str) -> (String, bool, String) {
     let st = local_now();
-    let base_days = days_from_civil(st.year as i64, st.month as i64, st.day as i64);
-    let date_std = format!("{:04}-{:02}-{:02}", st.year, st.month, st.day);
-    let date_compact = format!("{:04}{:02}{:02}", st.year, st.month, st.day);
-    let date_slash = format!("{:04}/{:02}/{:02}", st.year, st.month, st.day);
-    let time_hm = format!("{:02}:{:02}", st.hour, st.minute);
-    let time_hms = format!("{:02}:{:02}:{:02}", st.hour, st.minute, st.second);
+    let year = st.year as i64;
+    let month = st.month as u32;
+    let day = st.day as u32;
+    let hour = st.hour as u32;
+    let minute = st.minute as u32;
+    let second = st.second as u32;
+    let base_days = days_from_civil(year, month as i64, day as i64);
+    let date_std = format!("{year:04}-{month:02}-{day:02}");
+    let date_compact = format!("{year:04}{month:02}{day:02}");
+    let date_slash = format!("{year:04}/{month:02}/{day:02}");
+    let time_hm = format!("{hour:02}:{minute:02}");
+    let time_hms = format!("{hour:02}:{minute:02}:{second:02}");
     let datetime = format!("{date_std} {time_hm}");
+    let year_str = format!("{year:04}");
+    let year2_str = format!("{:02}", year.rem_euclid(100));
+    let month_str = format!("{month:02}");
+    let month_num_str = format!("{month}");
+    let day_str = format!("{day:02}");
+    let day_num_str = format!("{day}");
+    let hour_str = format!("{hour:02}");
+    let minute_str = format!("{minute:02}");
+    let second_str = format!("{second:02}");
+    let quarter_str = format!("Q{}", compute_quarter(month));
+    let week_str = format!("W{:02}", compute_iso_week(year, month as i64, day as i64));
     let weekday = match st.day_of_week {
         0 => i18n::tr_zh_str("星期日"),
         1 => i18n::tr_zh_str("星期一"),
@@ -55,8 +165,8 @@ pub(super) fn expand_text_expander_preview(template: &str) -> (String, bool, Str
     while i < bytes.len() {
         if i + 1 < bytes.len() && bytes[i] == b'{' && bytes[i + 1] == b'{' {
             if let Some(rel_end) = template[i + 2..].find("}}") {
-                if rel_end <= 28 {
-                    let token = &template[i + 2..i + 2 + rel_end];
+                let token = &template[i + 2..i + 2 + rel_end];
+                if token.chars().count() <= 64 {
                     let target = if has_cursor { &mut after } else { &mut before };
                     let mut consumed = true;
                     match token {
@@ -67,8 +177,29 @@ pub(super) fn expand_text_expander_preview(template: &str) -> (String, bool, Str
                         "time_sec" => target.push_str(&time_hms),
                         "datetime" => target.push_str(&datetime),
                         "weekday" => target.push_str(&weekday),
+                        "year" => target.push_str(&year_str),
+                        "year2" => target.push_str(&year2_str),
+                        "month" => target.push_str(&month_str),
+                        "month_num" => target.push_str(&month_num_str),
+                        "day" => target.push_str(&day_str),
+                        "day_num" => target.push_str(&day_num_str),
+                        "hour" => target.push_str(&hour_str),
+                        "minute" => target.push_str(&minute_str),
+                        "second" => target.push_str(&second_str),
+                        "quarter" => target.push_str(&quarter_str),
+                        "week" => target.push_str(&week_str),
                         "clipboard" => target.push_str(&i18n::tr_zh_str("[剪贴板文本]")),
                         "clipboard_trim" => target.push_str(&i18n::tr_zh_str("[去空格剪贴板]")),
+                        "upper:clipboard" | "upper:clipboard_trim" => target.push_str(&i18n::t_or_str(
+                            "",
+                            "[剪贴板大写文本]",
+                            "[CLIPBOARD UPPER]",
+                        )),
+                        "lower:clipboard" | "lower:clipboard_trim" => target.push_str(&i18n::t_or_str(
+                            "",
+                            "[剪贴板小写文本]",
+                            "[clipboard lower]",
+                        )),
                         "uuid" => target.push_str("550e8400-e29b-41d4-a716-446655440000"),
                         "timestamp" => target.push_str(&unix_ts),
                         "user" => target.push_str(&win_user),
@@ -78,33 +209,24 @@ pub(super) fn expand_text_expander_preview(template: &str) -> (String, bool, Str
                             }
                         }
                         other => {
-                            if let Some(rest) = other
-                                .strip_prefix("date")
-                                .or_else(|| other.strip_prefix("DATE"))
-                            {
-                                let rest_trim = rest.trim();
-                                if let Some(num_part) =
-                                    rest_trim.strip_suffix('d').or_else(|| rest_trim.strip_suffix('D'))
+                            if let Some((head, pattern)) = other.split_once(':') {
+                                if !pattern.is_empty()
+                                    && !pattern.contains(['\r', '\n', '{', '}'])
                                 {
-                                    if (num_part.starts_with('+') || num_part.starts_with('-'))
-                                        && num_part.len() >= 2
-                                    {
-                                        if let Ok(delta) = num_part.parse::<i64>() {
-                                            if delta.abs() <= 36_500 {
-                                                let (sy, sm, sd) = civil_from_days(base_days + delta);
-                                                target.push_str(&format!("{sy:04}-{sm:02}-{sd:02}"));
-                                            } else {
-                                                consumed = false;
-                                            }
-                                        } else {
-                                            consumed = false;
-                                        }
+                                    if let Some(delta) = parse_date_offset_head(head) {
+                                        let (sy, sm, sd) = civil_from_days(base_days + delta);
+                                        target.push_str(&format_date_by_pattern(
+                                            sy, sm, sd, hour, minute, second, pattern,
+                                        ));
                                     } else {
                                         consumed = false;
                                     }
                                 } else {
                                     consumed = false;
                                 }
+                            } else if let Some(delta) = parse_date_offset_head(other) {
+                                let (sy, sm, sd) = civil_from_days(base_days + delta);
+                                target.push_str(&format!("{sy:04}-{sm:02}-{sd:02}"));
                             } else {
                                 consumed = false;
                             }
@@ -187,7 +309,11 @@ impl SettingsAppView {
         let is_simple_mode = matches!(self.view_mode, SettingsViewMode::Simple);
         let body_area = self.get_or_create_textarea(
             "te-body-area",
-            &i18n::tr_zh_str("输入展开后的多行正文，支持点击下方 15 枚真实动态宏一键插入..."),
+            &i18n::t_or_str(
+                "",
+                "输入展开后的多行正文，支持点击下方内置动态宏与格式函数一键插入...",
+                "Enter multi-line expansion text; click dynamic macros & format functions below to insert...",
+            ),
             3,
             8,
             window,
@@ -329,7 +455,7 @@ impl SettingsAppView {
         let body_for_macros = body_area.clone();
         let body_for_list_edit = body_area.clone();
 
-        let macro_groups: &[&str] = &["日期时间", "剪贴板与光标", "开发与系统"];
+        let macro_groups = tools3000_settings_model::TEXT_EXPANDER_MACRO_GROUPS;
 
         v_flex()
             .gap(px(14.0))
@@ -776,7 +902,11 @@ impl SettingsAppView {
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_secondary)
-                                                .child(i18n::tr_zh_str("展开效果实时预览（支持 {{date±Nd}} 任意天偏移）")),
+                                                .child(i18n::t_or_str(
+                                                    "",
+                                                    "展开效果实时预览（支持 {{date±Nd}} 偏移与 {{date:YYYY-MM-DD}} 自定义格式）",
+                                                    "Live preview (supports {{date±Nd}} offsets & {{date:YYYY-MM-DD}} custom formats)",
+                                                )),
                                         ),
                                 )
                                 .child(if live_body_val.is_empty() {
@@ -858,7 +988,11 @@ impl SettingsAppView {
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_secondary)
-                                                        .child(i18n::tr_zh_str("15 枚内置动态宏（点击插入到展开正文）")),
+                                                        .child(i18n::t_or_str(
+                                                            "",
+                                                            "内置动态宏与格式函数（点击插入到展开正文）",
+                                                            "Built-in dynamic macros & format functions (click to insert)",
+                                                        )),
                                                 )
                                                 .when(!macros_collapsed, |r| {
                                                     r.child(
@@ -866,7 +1000,11 @@ impl SettingsAppView {
                                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
-                                                            .child(i18n::tr_zh_str("支持任意天偏移：如 {{date+7d}} / {{date-30d}}")),
+                                                            .child(i18n::t_or_str(
+                                                                "",
+                                                                "支持偏移与函数：如 {{date+7d}} / {{date:YYYY年MM月DD日}} / {{upper:clipboard}}",
+                                                                "Supports offsets & functions: e.g. {{date+7d}} / {{date:YYYY-MM-DD}} / {{upper:clipboard}}",
+                                                            )),
                                                     )
                                                 }),
                                         )
@@ -874,7 +1012,11 @@ impl SettingsAppView {
                                             std_button(
                                                 "te-macros-toggle",
                                                 if macros_collapsed {
-                                                    i18n::tr_zh_str("展开 15 枚动态宏速查")
+                                                    i18n::t_or_str(
+                                                        "",
+                                                        "展开动态宏速查",
+                                                        "Expand macro reference",
+                                                    )
                                                 } else {
                                                     i18n::tr_zh_str("收起速查")
                                                 },
@@ -903,30 +1045,40 @@ impl SettingsAppView {
                                                 .iter()
                                                 .filter(|m| m.group == *gname)
                                                 .collect();
+                                            let group_label = i18n::t_or_str(
+                                                "",
+                                                gname,
+                                                tools3000_settings_model::text_expander_macro_group_en(gname),
+                                            );
                                             h_dir()
                                                 .gap(px(5.0))
                                                 .flex_wrap()
                                                 .items_center()
                                                 .child(
                                                     div()
-                                                        .min_w(px(74.0))
+                                                        .min_w(px(88.0))
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
                                                         .child(i18n::tr_zh_fmt(
                                                             "{{group}}：",
-                                                            &[("group", &i18n::tr_zh_str(gname))],
+                                                            &[("group", &group_label)],
                                                         )),
                                                 )
                                                 .children(items.into_iter().enumerate().map(
                                                     |(mi, m)| {
                                                         let tok = m.token;
                                                         let area_ins = body_for_macros.clone();
+                                                        let macro_label = i18n::t_or_str(
+                                                            "",
+                                                            m.label,
+                                                            tools3000_settings_model::text_expander_macro_en(m.token).0,
+                                                        );
                                                         std_button(
                                                             SharedString::from(format!(
                                                                 "te-rmac-{gi}-{mi}"
                                                             )),
-                                                            format!("{} {}", ltr_isolate(m.token), i18n::tr_zh_str(m.label)),
+                                                            format!("{} {}", ltr_isolate(m.token), macro_label),
                                                             BTN_H_COMPACT,
                                                         )
                                                         .outline()
@@ -1651,4 +1803,45 @@ impl SettingsAppView {
             )
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_supports_atomic_date_parts_custom_formats_and_clipboard_case() {
+        assert_eq!(compute_quarter(1), 1);
+        assert_eq!(compute_quarter(5), 2);
+        assert_eq!(compute_quarter(9), 3);
+        assert_eq!(compute_quarter(12), 4);
+        assert_eq!(compute_iso_week(2026, 1, 1), 1);
+        assert_eq!(compute_iso_week(2026, 12, 31), 53);
+        assert_eq!(compute_iso_week(2023, 1, 1), 52);
+
+        assert_eq!(
+            format_date_by_pattern(2026, 5, 8, 9, 4, 7, "YYYY年MM月DD日 HH:mm:ss Q"),
+            "2026年05月08日 09:04:07 2"
+        );
+        assert_eq!(
+            format_date_by_pattern(2026, 5, 8, 9, 4, 7, "YY/M/D H:m:s"),
+            "26/5/8 9:4:7"
+        );
+
+        let (before, has_cursor, after) = expand_text_expander_preview(
+            "{{year}}-{{month}}-{{day}} {{quarter}} {{week}} {{date:YYYY/MM}} {{upper:clipboard}} {{lower:clipboard}}{{cursor}}!",
+        );
+        assert!(has_cursor);
+        assert_eq!(after, "!");
+        assert!(!before.contains("{{year}}"));
+        assert!(!before.contains("{{date:YYYY/MM}}"));
+        assert!(!before.contains("{{upper:clipboard}}"));
+        assert!(!before.contains("{{lower:clipboard}}"));
+
+        // 超长畸形格式串 (> 64 字符) 原样保留防 DoS
+        let overlong = format!("{{{{date:{}}}}}", "Y".repeat(70));
+        let (raw_out, raw_cur, _) = expand_text_expander_preview(&overlong);
+        assert!(!raw_cur);
+        assert_eq!(raw_out, overlong);
+    }
 }

@@ -6,6 +6,17 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-18] v1.7.2 全栈高分屏与 Windows 缩放统一架构、全仓 Press-then-Release 交互红线及 9 大社区高优闭环 (`fix/v1.7.2-high-priority-and-ui-scale`)
+- **1. 全栈统一高分屏 + Windows 缩放 SSOT（4 套渲染栈 100% 联动 + 1:1 业务像素隔离）(`DpiUtils.h`, `WinUtilsWindowDwm.cpp`, `design_tokens/src/lib.rs`, `window_kit/src/core/ui_scale.rs`, `typography.rs`, `theme_bridge.rs`, `window_shell.rs`, `SlintClipboardWindow.cpp`, `QuickTranslatePopupWindow.cpp`, `FileLocksmithWindow.cpp`, `ScreenAnnotatorOverlay.cpp`)**：
+  - *三端字节级等价策略*：废弃按 `DPI >= 144` 盲目叠乘导致 `4K@200%` 过度放大至 `224%` 的初版写法，升级为「有效逻辑视口 (`phys / OS_DPI`) + 高 PPI 笔记本特征 + Windows 系统辅助功能 `TextScaleFactor`（只读 `HKCU\Software\Microsoft\Accessibility\TextScaleFactor`，`auto` 下温和融合封顶 `1.30x`）」综合策略：`4K@100% -> 1.18x`、`2K@100%/4K@150% -> 1.12x`、`2.5K@150% -> 1.08x`、`4K@200% -> 1.00x`、`1080p -> 1.00x`；支持 `/general/uiScale`（`auto` / `90..150`）与 `Ctrl+=`/`Ctrl+-`/`Ctrl+0` 热同步全进程；
+  - *绝对红线*：截图底图、选区物理坐标、放大镜采样与 100% 贴图原图严格保持 1:1 物理像素，绝不消费 `uiScale`；全站窗口建窗/缩放/跨屏均强制执行工作区安全钳位与双向互逆存盘防滚雪球膨胀。
+- **2. 全仓原生浮层 Press-then-Release 交互红线 (`#206`) (`QuickTranslatePopupWindow`, `CaptureState.h` / `CaptureInput*`, `RecordingIndicator`, `StudioPreviewWindowInput`, `PinWindowInput`, `FileLocksmithWindow`)**：
+  - 全部 6 处原生按钮统一收口为「`WM_LBUTTONDOWN` 仅记录按压态 + `SetCapture` -> `WM_LBUTTONUP` 先局部快照复位再 `ReleaseCapture()`（抵御同步 `WM_CAPTURECHANGED` 误清）+ 4px 容差同按钮校验执行 -> `WM_CAPTURECHANGED/WM_CANCELMODE` 复位」，严守 100% 保留截图工具栏 `WM_MOUSEMOVE` 悬停自动展开二级菜单与 `hoverMenu` 防误闭守卫。
+- **3. 游戏热键分级放行 (`#290`/`#282`)、录屏软编直降 (`#283`)、剪贴板防假成功 + 可选 `CF_HDROP`、贴图禁 `Alt` 偷启 OCR、索引升级防重扫、`UnicodePinyinData.h` 下沉 `common/` (`#281`)、TextExpander 原子片段/格式函数 (`#285`) 与 To Do 焦点/独立 Quick Add/深夜提醒 (`#279`/`#280`/`#284`)**：
+  - `UnicodePinyinData.h` 下沉至纯净公共层 `src/common/UnicodePinyinData.h`（每行 10 音节/6 条目压缩至 685 行，旧位置保留 3 行兼容转发）并拆分 `src/search/InstalledAppPinyin.h`，彻底消除 `search->service` 横向越权耦合与单文件膨胀；
+  - `ScreenRecorder` 孤立子进程补齐 COM/MF RAII + `6s` 短超时熔断，进程内降级强制 `softwareFallbackOnly=true` 直奔软编（并为 `MP4_H265` 补齐 `libx264` 兜底）；
+  - `installer.iss` 停服优雅等待放宽至 `10s`、`ServiceMemoryPolicy.h` USN 回放阈值放宽至 `256MiB/512MiB`、解耦小幅增量追平与全库重写，杜绝更新后全盘重扫与写放大。
+
 ### [2026-12-17] v1.7.0 发版后首轮加固：PR #276 HDR 同步、3 处 GdiFlush + 直截 HDR、PinGroupBar 析构防死锁、全屏截图/录屏 HUD 误淡隐根治、dl.tools3000.org 零成本加速镜像与统计官方版锚定 (`main`)
 - **1. 采纳 PR `#276` (`@x0342`) + 全仓同类 3 处 `GdiFlush()` & 静默直截 HDR 对齐 (`CaptureBackend.cpp`, `CaptureOverlay.cpp`, `ScreenCapture.cpp`, `test_capture.inc`)**：
   - 保留原作者提交 `19d3efc`（`CaptureOverlay::freezeScreen` 补 `GdiFlush()`、`DuplicateOutput1` 同时声明 `{FP16, BGRA8}`、飞书 7 色样 240 nit / 5 档白电平 / 高光压缩 3 项回归）；

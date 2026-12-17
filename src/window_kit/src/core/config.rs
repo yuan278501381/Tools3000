@@ -12,6 +12,10 @@ use crate::core::geometry::{
 use crate::core::i18n::WindowKitLanguage;
 use crate::core::json::{parse_json, JsonValue};
 use crate::core::topology::{MonitorOrientation, NormalizedWorkRect};
+use crate::core::ui_scale::{
+    effective_ui_scale_for_monitor, load_ui_scale_from_sibling_main_config,
+    normalize_ui_scale_setting, user_ui_scale_for_monitor,
+};
 use crate::core::win_utils::MonitorInfo;
 use std::fs;
 use std::path::Path;
@@ -1166,6 +1170,7 @@ pub struct WindowKitConfig {
     pub theme: String,
     pub accent_color: String,
     pub ui_lang: String,
+    pub ui_scale: String,
     pub log_dir: String,
     pub log_level: String,
     pub fullscreen_muted: bool,
@@ -1190,6 +1195,7 @@ impl Default for WindowKitConfig {
             theme: "system".to_string(),
             accent_color: "#3B82F6".to_string(),
             ui_lang: "auto".to_string(),
+            ui_scale: "auto".to_string(),
             log_dir: String::new(),
             // TODO(pre-release): 待缺陷收敛进入正式发版周期前，切回 "info"
             log_level: "trace".to_string(),
@@ -1228,6 +1234,16 @@ impl WindowKitConfig {
     /// Resolve active UI language from configured `ui_lang` (`"auto"` detects system UI language).
     pub fn resolved_language(&self) -> WindowKitLanguage {
         WindowKitLanguage::from_tag(&self.ui_lang)
+    }
+
+    /// 返回指定显示器上的用户 UI 缩放倍率（0.85..=1.50，`auto` 下 2.5K/4K 高分屏自动 1.08x~1.12x）
+    pub fn user_ui_scale_multiplier(&self, mon: &MonitorInfo) -> f32 {
+        user_ui_scale_for_monitor(&self.ui_scale, mon)
+    }
+
+    /// 返回指定显示器上的有效视觉 UI 缩放（= 物理 DPI * 用户 UI 倍率，范围 0.85..=6.0）
+    pub fn effective_ui_scale(&self, mon: &MonitorInfo) -> f32 {
+        effective_ui_scale_for_monitor(&self.ui_scale, mon)
     }
 
     /// 合并全局排除应用列表与模块专属排除应用列表
@@ -1321,7 +1337,20 @@ impl WindowKitConfig {
     /// 从磁盘配置文件加载（失败时安全返回默认关闭配置并记录原因）
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
         let raw = fs::read_to_string(path).map_err(|e| format!("failed to read config: {e}"))?;
-        Self::from_json_str(&raw)
+        let has_inline_ui_scale = parse_json(&raw)
+            .ok()
+            .map(|r| {
+                r.get("uiScale").is_some()
+                    || r.get("general").and_then(|g| g.get("uiScale")).is_some()
+            })
+            .unwrap_or(false);
+        let mut cfg = Self::from_json_str(&raw)?;
+        if !has_inline_ui_scale {
+            if let Some(inherited) = load_ui_scale_from_sibling_main_config(path) {
+                cfg.ui_scale = inherited;
+            }
+        }
+        Ok(cfg)
     }
 
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
@@ -1332,6 +1361,16 @@ impl WindowKitConfig {
         cfg.theme = root.get_str("theme", "dark").to_string();
         cfg.accent_color = root.get_str("accentColor", "#3B82F6").to_string();
         cfg.ui_lang = root.get_str("uiLang", "auto").to_string();
+        if let Some(val) = root
+            .get("uiScale")
+            .or_else(|| root.get("general").and_then(|g| g.get("uiScale")))
+        {
+            if let Some(s) = val.as_str() {
+                cfg.ui_scale = normalize_ui_scale_setting(s);
+            } else if let Some(n) = val.as_f64() {
+                cfg.ui_scale = normalize_ui_scale_setting(&n.to_string());
+            }
+        }
         cfg.log_dir = root.get_str("logDir", "").to_string();
         cfg.log_level = root.get_str("logLevel", "trace").to_string();
         cfg.fullscreen_muted = root.get_bool("fullscreenMuted", false);
@@ -2336,5 +2375,36 @@ mod tests {
         let mut single_cfg = WindowKitConfig::default();
         single_cfg.snap_zones.layouts = only_one;
         assert!(!single_cfg.snap_zones.has_multiple_cyclable_layouts());
+    }
+
+    #[test]
+    fn config_loads_ui_scale_from_inline_and_sibling_config_json() {
+        let cfg = WindowKitConfig::from_json_str(r#"{"general":{"uiScale":"135%"}}"#).unwrap();
+        assert_eq!(cfg.ui_scale, "135");
+
+        let dir = std::env::temp_dir().join(format!(
+            "t3k_wk_cfg_uiscale_{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let main_path = dir.join("config.json");
+        let rt_path = dir.join("window_kit_runtime.json");
+        fs::write(&main_path, r#"{"general":{"uiScale":"120"}}"#).unwrap();
+        fs::write(&rt_path, r#"{"enabled":true}"#).unwrap();
+        let loaded = WindowKitConfig::load_from_file(&rt_path).unwrap();
+        assert_eq!(loaded.ui_scale, "120");
+        let mon_4k = MonitorInfo {
+            hmonitor: 0,
+            id: "M1".to_string(),
+            device_name: "D1".to_string(),
+            friendly_name: "4K".to_string(),
+            physical_rect: RectI::from_xywh(0, 0, 3840, 2160),
+            work_rect: RectI::from_xywh(0, 0, 3840, 2112),
+            dpi: 144,
+            scale_percent: 150,
+            is_primary: true,
+        };
+        assert!((loaded.effective_ui_scale(&mon_4k) - 1.80).abs() < 1e-5);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

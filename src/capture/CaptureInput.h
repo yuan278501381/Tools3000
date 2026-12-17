@@ -48,6 +48,13 @@ private:
     
     ToolbarButton* hitTestToolbar(POINT point);
     void rebuildToolbarButtons(const D2D1_RECT_F& selectionRect);
+    void beginToolbarButtonPress(HWND hwnd, const ToolbarButton& button, int buttonIndex,
+                                 bool isSubmenu, bool openShapeModeDropdown);
+    void completeToolbarButtonPress(HWND hwnd, POINT releasePt);
+    void cancelToolbarButtonPress();
+    bool applyToolbarInPlaceToggle(bool restoreAll, std::string_view hideCustomId = {});
+    void handleToolbarMiddleClick(POINT mpt);
+    void handleToolbarRightClick(HWND hwnd, POINT rpt);
     void pickCustomColor();
     
     void setCurrentTool(MarkupTool tool);

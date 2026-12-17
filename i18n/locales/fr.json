@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "Tracez d’abord une direction",
     "gesture_suffix_hint": "Appuyez sans relâcher après le tracé pour distinguer un même geste (ex. ↑ + Clic gauche)",
     "gesture_suffix_draw_first_tip": "Veuillez d’abord enregistrer ou choisir une direction",
-    "gesture_suffix_same_trigger_tip": "Ne peut pas être identique au bouton déclencheur actif"
+    "gesture_suffix_same_trigger_tip": "Ne peut pas être identique au bouton déclencheur actif",
+    "todo_rem_invalid_date": "Format de date invalide. Saisissez YYYY-MM-DD",
+    "todo_rem_invalid_time": "Format d’heure invalide. Saisissez HH:MM (ex. 22:30)",
+    "todo_qa_placeholder": "Ajouter une tâche rapide... Entrée pour enregistrer, Échap pour annuler",
+    "todo_qa_added_more": "{{count}} ajoutée(s). Continuez à saisir pour en ajouter une autre",
+    "todo_qa_switch_list": "Changer de liste cible ({{current}}/{{total}})",
+    "todo_qa_title": "Ajout rapide",
+    "todo_qa_keep_adding": "Enchaîner",
+    "todo_qa_cancel_esc": "Annuler (Échap)",
+    "todo_qa_due_today": "Échéance aujourd’hui",
+    "todo_qa_open_full": "Ouvrir les tâches",
+    "ui_scale_toast_auto": "Échelle de l’interface : Auto ({{pct}}%)",
+    "ui_scale_toast_fixed": "Échelle de l’interface : {{pct}}%",
+    "gen_ui_scale_title": "Échelle globale de l’interface",
+    "gen_ui_scale_auto": "Automatique (HiDPI intelligent)",
+    "cap_copy_drop_file_title": "Copier aussi la capture en tant que fichier image (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "Super Panneau et actions rapides",

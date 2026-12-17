@@ -2270,7 +2270,9 @@ bool GestureTrailOverlay::createD2DResources() {
 }
 
 bool GestureTrailOverlay::updateTextFormat(float dpiScale) {
-    dpiScale = std::clamp(dpiScale, 1.0f, 5.0f);
+    dpiScale = std::clamp(dpiScale,
+                          tools3000::core::dpi::MinUserUiScale,
+                          tools3000::core::dpi::MaxEffectiveUiScale);
     if (m_textFormat && std::abs(m_textScale - dpiScale) < 0.01f) return true;
     if (!m_dwriteFactory) {
         DWriteCreateFactory(
@@ -2310,7 +2312,9 @@ bool GestureTrailOverlay::updateTextFormat(float dpiScale) {
 }
 
 bool GestureTrailOverlay::updateBannerTextFormat(float dpiScale) {
-    dpiScale = std::clamp(dpiScale, 1.0f, 5.0f);
+    dpiScale = std::clamp(dpiScale,
+                          tools3000::core::dpi::MinUserUiScale,
+                          tools3000::core::dpi::MaxEffectiveUiScale);
     if (m_bannerTextFormat && std::abs(m_bannerTextScale - dpiScale) < 0.01f) return true;
     if (!m_dwriteFactory) {
         DWriteCreateFactory(
@@ -3140,7 +3144,7 @@ bool GestureTrailOverlay::render() {
         }
     }
     const RECT toastWork = pacing.rcWork;
-    const float toastScale = pacing.dpiScale;
+    const float toastScale = tools3000::core::WinUtils::getUiScaleAtPoint(pacingAnchor);
     const GestureHudPosition hudPos = m_hudPosition.load(std::memory_order_acquire);
     const int defaultHudBoxW = static_cast<int>(std::ceil(240.0f * toastScale));
     const int defaultHudBoxH = static_cast<int>(std::ceil(104.0f * toastScale));

@@ -10,4 +10,5 @@ pub mod logger;
 pub mod pinyin;
 pub mod project_resolver;
 pub mod topology;
+pub mod ui_scale;
 pub mod win_utils;

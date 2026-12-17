@@ -237,7 +237,11 @@ private:
     void handleMouseDown(float lx, float ly, bool isDoubleClick = false);
     void handleRightMouseDown(float lx, float ly);
     void handleMouseMove(float lx, float ly, bool leftButtonDown);
-    void handleMouseUp();
+    void handleMouseUp(float lx, float ly);
+    void beginPressedActionHit(int hitId, const D2D1_RECT_F& rect) noexcept;
+    bool isPressedActionReleasedInside(int hitId, const D2D1_RECT_F& pressedRc, float lx, float ly) const noexcept;
+    void executePressedActionHit(int hitId);
+    void cancelPressedActionHit() noexcept;
     void handleMouseWheel(float lx, float ly, int wheelDelta);
     void handleMouseLeave();
     void handleCharInput(wchar_t ch);
@@ -337,6 +341,8 @@ private:
     POINT m_dragStartScreen{};
     POINT m_windowStartPos{};
     int m_hoveredHitId = 0;
+    int m_pressedActionHitId = 0;
+    D2D1_RECT_F m_pressedActionRect{};
     int m_hoveredZoomIdx = -1;
     int m_selectedClipIdx = -1;
     int m_selectedZoomIdx = -1;

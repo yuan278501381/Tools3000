@@ -1582,5 +1582,13 @@
   "高刷||Smooth": "Suave",
   "高精度||Medium": "Alta precisão",
   "默认||Default": "Padrão",
-  "鼠标自动运镜||Auto Zoom": "Zoom auto do mouse"
+  "鼠标自动运镜||Auto Zoom": "Zoom auto do mouse",
+  "Toolbar button hidden (middle-click grip to restore, right-click toolbar to customize)": "Botão ocultado (clique do meio na alça para restaurar, clique direito na barra para personalizar)",
+  "All screenshot toolbar buttons restored": "Todos os botões da barra de captura foram restaurados",
+  "Hide this button": "Ocultar este botão",
+  "Restore all toolbar buttons": "Restaurar todos os botões",
+  "Customize toolbar...": "Personalizar barra de ferramentas...",
+  "Clipboard is busy; copy failed (saved to history, please retry)": "Área de transferência ocupada; falha ao copiar (salvo no histórico, tente novamente)",
+  "Clipboard is busy; copy failed, please retry": "Área de transferência ocupada; falha ao copiar, tente novamente",
+  "Recording encoder initialization failed. Please switch format or retry": "Falha ao inicializar o codificador de gravação. Altere o formato ou tente novamente"
 }

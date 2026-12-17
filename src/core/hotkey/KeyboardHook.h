@@ -169,7 +169,11 @@ public:
 
     /// 注册由底层键盘钩子接管的快捷键 (针对 F1/F3 等系统抢占热键或单功能键)
     /// @param highPriority true 表示瞬态高优先上下文热键（如长截图运行期热键），同键撞车时严格优先于普通全局钩子热键
-    bool registerHookHotkey(int id, const HotkeyDef& def, const std::string& name, HotkeyCallback cb, bool highPriority = false);
+    /// @param allowDuringFullscreen true 表示该钩子热键已通过全屏分级放行/豁免，在全屏游戏免打扰期间仍允许触发
+    bool registerHookHotkey(int id, const HotkeyDef& def, const std::string& name, HotkeyCallback cb, bool highPriority = false, bool allowDuringFullscreen = false);
+
+    /// 动态更新已注册钩子热键在全屏挂起期间的放行标记
+    void setHookHotkeyAllowDuringFullscreen(int id, bool allow);
 
     /// 注销底层键盘钩子接管的快捷键
     void unregisterHookHotkey(int id);
@@ -212,6 +216,7 @@ private:
     static LRESULT CALLBACK lowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam);
     void inputThreadWorker(HANDLE readyEvent);
     void reclaimRetiredCallbacksLocked() noexcept;
+    void rebuildHookHotkeyIndicesLocked() noexcept;
 
     struct HookHotkeyEntry {
         int id = 0;
@@ -219,6 +224,7 @@ private:
         std::string name;
         HotkeyCallback callback;
         bool highPriority = false;
+        bool allowDuringFullscreen = false;
     };
 
     using KeycastCallbackFn = std::function<void(const std::string&)>;
@@ -322,7 +328,9 @@ private:
     std::atomic<bool> m_comboTriggered{false};
 
     std::atomic<bool> m_hasHookHotkeys{false};
+    std::atomic<bool> m_hasFullscreenAllowedHookHotkeys{false};
     std::atomic<uint8_t> m_doubleTapMask{0};
+    std::atomic<uint8_t> m_fullscreenAllowedDoubleTapMask{0};
     std::atomic<bool> m_doubleTapMouseAbort{false};
     std::atomic<bool> m_doubleTapResetPending{false};
     std::atomic<uint64_t> m_lastSeenSidecarAltComboSeq{0};

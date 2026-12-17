@@ -15,16 +15,22 @@
 //   3. 字体引擎零失真：O(1) DirectWrite 探针锁定单一合法字族，严禁传递 CSS 逗号栈。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{
-    font, hsla, px, App, Hsla, SharedString, Window, WindowBackgroundAppearance,
+    font, hsla, App, Hsla, SharedString, Window, WindowBackgroundAppearance,
 };
 pub use crate::color_management::{calibrate_srgb_hsla, calibrated_rgb, calibrated_rgba};
+use crate::typography::{
+    current_ui_scale_factor, fpx, scaled_rem_size_px, set_ui_scale_pref, spx,
+    sync_ui_scale_for_monitor, ui_scale_revision, TYPE_BODY,
+};
+use serde_json::Value;
+use tools3000_design_tokens::ui_scale::{normalize_ui_scale_pref, DEFAULT_PREF};
 use tools3000_design_tokens::{
     find_bundled_noto_sans_sc_font, preferred_font_stack_for_locale,
 };
@@ -515,11 +521,223 @@ struct AppliedThemeSignature {
     accent: String,
     material: SurfaceMaterial,
     icc_rev: u64,
+    ui_scale_bits: u32,
+    ui_scale_rev: u64,
 }
 
 static LAST_APPLIED_THEME: OnceLock<Mutex<Option<AppliedThemeSignature>>> = OnceLock::new();
 static LAST_DWM_BROADCAST: OnceLock<Mutex<Option<(bool, DwmBackdropMode)>>> = OnceLock::new();
 static BACKDROP_TRANSITION_GEN: AtomicU64 = AtomicU64::new(0);
+static UI_SCALE_BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
+
+/// 定位 Tools3000 权威配置文件 `<appData>/config/config.json`（与 C++ `WinUtils::getAppDataDirectory` 100% 对齐）
+pub fn resolve_tools3000_config_path() -> Option<std::path::PathBuf> {
+    if let Some(override_root) = std::env::var_os("TOOLS3000_DATA_ROOT") {
+        let root = std::path::PathBuf::from(override_root);
+        if root.is_absolute() {
+            return Some(root.join("config").join("config.json"));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for rel in [".tools3000", "data", "portable_data"] {
+                let dir = exe_dir.join(rel);
+                if dir.is_dir() {
+                    return Some(dir.join("config").join("config.json"));
+                }
+            }
+            if exe_dir.join("portable.flag").is_file() && !exe_dir.join("unins000.exe").exists() {
+                return Some(exe_dir.join("data").join("config").join("config.json"));
+            }
+        }
+    }
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    Some(
+        std::path::PathBuf::from(local)
+            .join("Tools3000")
+            .join("config")
+            .join("config.json"),
+    )
+}
+
+/// 纯函数：从 `config.json` 原文解析 `/general/uiScale` 并归一化为 `"auto"` 或 `"85".."150"`
+pub fn parse_ui_scale_pref_from_config_json(raw: &str) -> String {
+    let Ok(root) = serde_json::from_str::<Value>(raw) else {
+        return DEFAULT_PREF.to_string();
+    };
+    let Some(val) = root.pointer("/general/uiScale") else {
+        return DEFAULT_PREF.to_string();
+    };
+    if let Some(s) = val.as_str() {
+        return normalize_ui_scale_pref(s);
+    }
+    if let Some(n) = val.as_f64() {
+        return normalize_ui_scale_pref(&n.to_string());
+    }
+    DEFAULT_PREF.to_string()
+}
+
+/// 读取当前用户落盘配置中的 `/general/uiScale`（失败或缺失安全回退 `"auto"`）
+pub fn read_ui_scale_pref_from_config() -> String {
+    let Some(path) = resolve_tools3000_config_path() else {
+        return DEFAULT_PREF.to_string();
+    };
+    match std::fs::read_to_string(path) {
+        Ok(raw) => parse_ui_scale_pref_from_config_json(&raw),
+        Err(_) => DEFAULT_PREF.to_string(),
+    }
+}
+
+#[link(name = "shcore")]
+extern "system" {
+    fn GetDpiForMonitor(
+        hmonitor: *mut core::ffi::c_void,
+        dpi_type: u32,
+        dpi_x: *mut u32,
+        dpi_y: *mut u32,
+    ) -> i32;
+}
+
+/// 探测当前活动显示器（光标所在显示器，回退主显示器）真实物理分辨率与 DPI 倍率（无 `window_shell` 反向依赖）
+pub fn query_active_monitor_physical_metrics() -> (i32, i32, f32) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint, DEVMODEW, ENUM_CURRENT_SETTINGS,
+        MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+    unsafe {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if !hmon.0.is_null() {
+            let mut mi = MONITORINFOEXW::default();
+            mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            let got_info = GetMonitorInfoW(
+                hmon,
+                &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO,
+            )
+            .as_bool();
+
+            let mut dpi_x: u32 = 96;
+            let mut dpi_y: u32 = 96;
+            let hr = GetDpiForMonitor(hmon.0, 0, &mut dpi_x, &mut dpi_y);
+            let dpi_scale = if hr == 0 && dpi_x >= 96 {
+                (dpi_x as f32 / 96.0).clamp(1.0, 4.0)
+            } else {
+                1.0
+            };
+
+            if got_info {
+                let mut dm = DEVMODEW {
+                    dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                    ..Default::default()
+                };
+                if EnumDisplaySettingsW(
+                    PCWSTR(mi.szDevice.as_ptr()),
+                    ENUM_CURRENT_SETTINGS,
+                    &mut dm,
+                )
+                .as_bool()
+                    && dm.dmPelsWidth > 0
+                    && dm.dmPelsHeight > 0
+                {
+                    return (dm.dmPelsWidth as i32, dm.dmPelsHeight as i32, dpi_scale);
+                }
+                let rw = (mi.monitorInfo.rcMonitor.right - mi.monitorInfo.rcMonitor.left).max(0);
+                let rh = (mi.monitorInfo.rcMonitor.bottom - mi.monitorInfo.rcMonitor.top).max(0);
+                if rw > 0 && rh > 0 {
+                    return (rw, rh, dpi_scale);
+                }
+            }
+        }
+        let sw = GetSystemMetrics(SM_CXSCREEN).max(1920);
+        let sh = GetSystemMetrics(SM_CYSCREEN).max(1080);
+        (sw, sh, 1.0)
+    }
+}
+
+/// 启动一次性初始化：读取 `config.json` `/general/uiScale` 并立即按当前活动显示器解析初始缩放倍率
+pub fn ensure_ui_scale_initialized_from_config() -> f32 {
+    if UI_SCALE_BOOTSTRAPPED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let pref = read_ui_scale_pref_from_config();
+        set_ui_scale_pref(&pref);
+        let (phys_w, phys_h, dpi_scale) = query_active_monitor_physical_metrics();
+        return sync_ui_scale_for_monitor(phys_w, phys_h, dpi_scale);
+    }
+    current_ui_scale_factor()
+}
+
+/// 幂等同步单个 GPUI 窗口的 `rem_size` 至当前全局 UI 缩放倍率（整数像素对齐）
+#[inline]
+pub fn sync_window_rem_size(window: &mut Window) {
+    let target = scaled_rem_size_px();
+    if window.rem_size() != target {
+        window.set_rem_size(target);
+    }
+}
+
+/// 同步当前窗口与进程内其余全部已打开 GPUI 窗口的 `rem_size`（避开正在可变借用的窗口防重入）
+fn sync_all_windows_rem_size(window: Option<&mut Window>, cx: &mut App) {
+    let skip_id = if let Some(w) = window {
+        sync_window_rem_size(w);
+        Some(w.window_handle().window_id())
+    } else {
+        None
+    };
+    for handle in cx.windows() {
+        if Some(handle.window_id()) == skip_id {
+            continue;
+        }
+        let _ = handle.update(cx, |_, win, _| {
+            sync_window_rem_size(win);
+        });
+    }
+}
+
+/// 格式化缩放即时反馈提示文案（供 `Ctrl+=`/`Ctrl+-`/`Ctrl+0` 快捷缩放后的 Toast / 状态条复用）
+pub fn format_ui_scale_toast_label(pref: &str, resolved_factor: f32) -> String {
+    let norm = normalize_ui_scale_pref(pref);
+    let pct = (resolved_factor * 100.0).round().clamp(85.0, 150.0) as i32;
+    let pct_s = pct.to_string();
+    if norm == DEFAULT_PREF {
+        let tmpl = crate::i18n::t_or_str(
+            "",
+            "界面缩放：自动 ({{pct}}%)",
+            "UI Scale: Auto ({{pct}}%)",
+        );
+        tools3000_settings_model::i18n::format_interpolated(
+            &tmpl,
+            &[("pct", pct_s.as_str())],
+            crate::i18n::is_rtl(),
+        )
+    } else {
+        let tmpl = crate::i18n::t_or_str("", "界面缩放：{{pct}}%", "UI Scale: {{pct}}%");
+        tools3000_settings_model::i18n::format_interpolated(
+            &tmpl,
+            &[("pct", pct_s.as_str())],
+            crate::i18n::is_rtl(),
+        )
+    }
+}
+
+/// `main.rs` 与全部视图统一的 UI 缩放热更新入口：
+/// - 归一化并持久化内存偏好 -> 基于当前活动显示器即时重算解析倍率 -> 刷新全局 GPUI `Theme` 字号与全 8 窗 `rem_size` 并触发全窗重绘。
+pub fn apply_appearance_ui_scale_update(pref: &str, window: Option<&mut Window>, cx: &mut App) {
+    UI_SCALE_BOOTSTRAPPED.store(true, Ordering::Release);
+    set_ui_scale_pref(pref);
+    let (phys_w, phys_h, dpi_scale) = query_active_monitor_physical_metrics();
+    let _ = sync_ui_scale_for_monitor(phys_w, phys_h, dpi_scale);
+    let dark = current_effective_dark_mode(detect_system_dark_mode());
+    let accent = current_effective_accent_id("blue");
+    apply_gpui_theme(dark, &accent, window, cx);
+    cx.refresh_windows();
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct AccentSpec {
@@ -1479,7 +1697,8 @@ pub fn button_theme_surface_tokens(pal: GpuiPalette) -> ButtonThemeSurfaceTokens
 ///   3. 同明暗下仅调用单次 `Theme::update(...)`，避免 `Theme::change` 重置默认配色引发双刷新瞬闪；
 ///   4. 半透明 <-> 实体实底采用 2 阶段零闪烁时序（`DeferDwmAfterOpaqueFrame` / `SyncDwmBeforeTheme`），
 ///      彻底消除 D3D11 前缓冲与 DWM 材质切换竞态导致的黑/透明一闪！
-pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window>, cx: &mut App) {
+pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>, cx: &mut App) {
+    let _ = ensure_ui_scale_initialized_from_config();
     let material = current_surface_material();
     let canonical_accent = normalize_accent_id(accent_id);
     ACTIVE_DARK_MODE.store(if dark { 2 } else { 1 }, Ordering::Release);
@@ -1492,11 +1711,15 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
         }
     }
     let icc_rev = crate::color_management::color_profile_revision();
+    let ui_scale_bits = current_ui_scale_factor().to_bits();
+    let ui_scale_rev = ui_scale_revision();
     let next_sig = AppliedThemeSignature {
         dark,
         accent: canonical_accent.to_string(),
         material,
         icc_rev,
+        ui_scale_bits,
+        ui_scale_rev,
     };
 
     let theme_lock = LAST_APPLIED_THEME.get_or_init(|| Mutex::new(None));
@@ -1507,7 +1730,10 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
         .as_ref()
         == Some(&next_sig);
     if same_theme && cx.has_global::<Theme>() {
-        // 主题与材质均未变化：对可能新打开的主窗做幂等 DWM 补齐（已同步窗口内部 0 次 Win32 DWM 调用）
+        // 主题与材质均未变化：对新打开的窗口补齐 rem_size 与幂等 DWM（已同步窗口内部 0 次 Win32 DWM 调用）
+        if let Some(w) = window {
+            sync_window_rem_size(w);
+        }
         invoke_backdrop_sync_hook(dark, material);
         return;
     }
@@ -1633,14 +1859,16 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
 
         theme.font_family = ui_font;
         theme.mono_font_family = mono_font;
-        theme.font_size = px(crate::typography::TYPE_BODY);
-        theme.mono_font_size = px(12.0);
-        theme.radius = px(8.0);
-        theme.radius_lg = px(10.0);
+        theme.font_size = fpx(TYPE_BODY);
+        theme.mono_font_size = fpx(12.0);
+        theme.radius = spx(8.0);
+        theme.radius_lg = spx(10.0);
         theme.shadow = true;
         theme.focus_ring = false;
         theme.scrollbar_mode = ScrollbarMode::Scrolling;
     });
+
+    sync_all_windows_rem_size(window, cx);
 
     if let Ok(mut g) = theme_lock.lock() {
         *g = Some(next_sig);
@@ -1891,5 +2119,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn config_json_ui_scale_parser_handles_auto_explicit_numeric_and_malformed_inputs() {
+        assert_eq!(parse_ui_scale_pref_from_config_json(r#"{"general":{"uiScale":"125"}}"#), "125");
+        assert_eq!(parse_ui_scale_pref_from_config_json(r#"{"general":{"uiScale":"115%"}}"#), "115");
+        assert_eq!(parse_ui_scale_pref_from_config_json(r#"{"general":{"uiScale":1.1}}"#), "110");
+        assert_eq!(parse_ui_scale_pref_from_config_json(r#"{"general":{"uiScale":"auto"}}"#), "auto");
+        assert_eq!(parse_ui_scale_pref_from_config_json(r#"{"general":{}}"#), "auto");
+        assert_eq!(parse_ui_scale_pref_from_config_json("not-json"), "auto");
+
+        let auto_lbl = format_ui_scale_toast_label("auto", 1.12);
+        assert!(auto_lbl.contains("112%"));
+        let fixed_lbl = format_ui_scale_toast_label("125", 1.25);
+        assert!(fixed_lbl.contains("125%"));
     }
 }

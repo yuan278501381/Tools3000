@@ -203,14 +203,14 @@ impl LayoutHubManager {
                 }
             });
 
-        let scale = (mon.dpi as f32 / 96.0).max(1.0);
+        let scale = cfg.effective_ui_scale(mon);
         let work = mon.work_rect;
         let ideal_w = ((1060.0 * scale).round() as i32)
             .min(work.width() - (64.0 * scale) as i32)
-            .max(760);
+            .max(760.min(work.width()));
         let ideal_h = ((640.0 * scale).round() as i32)
             .min(work.height() - (64.0 * scale) as i32)
-            .max(480);
+            .max(480.min(work.height()));
         let wx = work.left + (work.width() - ideal_w) / 2;
         let wy = work.top + (work.height() - ideal_h) / 2;
         let win_rect = RectI::from_xywh(wx, wy, ideal_w, ideal_h);
@@ -937,8 +937,8 @@ impl HubSession {
             .min(self.monitors.len().saturating_sub(1))]
     }
 
-    fn scale(&self) -> f32 {
-        (self.active_monitor().dpi as f32 / 96.0).max(1.0)
+    fn scale(&self, cfg: &WindowKitConfig) -> f32 {
+        cfg.effective_ui_scale(self.active_monitor())
     }
 
     fn current_layout_for_preview<'a>(&'a self, cfg: &'a WindowKitConfig) -> ZoneLayout {
@@ -1171,6 +1171,7 @@ impl HubSession {
                 dark: cfg.is_dark_theme(),
                 accent_hex: cfg.accent_color.clone(),
                 lang: self.lang,
+                ui_scale: cfg.user_ui_scale_multiplier(self.active_monitor()),
             },
             window_rect: self.win_rect,
             reposition_window,
@@ -1213,7 +1214,7 @@ impl HubSession {
 
         let dark = cfg.is_dark_theme();
         let accent = parse_hex_color(&cfg.accent_color, [0.23, 0.51, 0.96]);
-        let s = self.scale();
+        let s = self.scale(cfg);
         let num_fmt = gfx.ui_text_format_for_lang(self.lang, 40.0 * s, true, true).ok();
         let is_focus = layout.layout_type == ZoneLayoutType::Focus;
 

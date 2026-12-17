@@ -317,6 +317,9 @@ public:
     bool consumeRescannedDuringCatchUp() noexcept {
         return m_RescannedDuringCatchUp.exchange(false, std::memory_order_acq_rel);
     }
+    uint64_t consumeLastCatchUpUsnSpanBytes() noexcept {
+        return m_LastCatchUpUsnSpanBytes.exchange(0, std::memory_order_acq_rel);
+    }
     bool isInitialScanDone() const noexcept {
         return m_InitialScanDone.load(std::memory_order_acquire);
     }
@@ -440,6 +443,7 @@ private:
     bool m_HasPhysicalDiskNumber{false};
     uint32_t m_PhysicalDiskNumber{0};
     std::atomic<bool> m_RescannedDuringCatchUp{false};
+    std::atomic<uint64_t> m_LastCatchUpUsnSpanBytes{0};
     uint32_t m_VolumeSerial{0};
     std::wstring m_VolumeLabel;
     std::atomic<uint8_t> m_ScanPhase{static_cast<uint8_t>(ScanPhase::Idle)};

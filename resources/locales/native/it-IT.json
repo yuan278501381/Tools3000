@@ -1582,5 +1582,13 @@
   "高刷||Smooth": "Fluido",
   "高精度||Medium": "Medio",
   "默认||Default": "Predefinito",
-  "鼠标自动运镜||Auto Zoom": "Zoom automatico"
+  "鼠标自动运镜||Auto Zoom": "Zoom automatico",
+  "Toolbar button hidden (middle-click grip to restore, right-click toolbar to customize)": "Pulsante nascosto (clic centrale sull’impugnatura per ripristinare, clic destro sulla barra per personalizzare)",
+  "All screenshot toolbar buttons restored": "Tutti i pulsanti della barra degli screenshot sono stati ripristinati",
+  "Hide this button": "Nascondi questo pulsante",
+  "Restore all toolbar buttons": "Ripristina tutti i pulsanti",
+  "Customize toolbar...": "Personalizza barra degli strumenti...",
+  "Clipboard is busy; copy failed (saved to history, please retry)": "Appunti occupati; copia non riuscita (salvato nella cronologia, riprova)",
+  "Clipboard is busy; copy failed, please retry": "Appunti occupati; copia non riuscita, riprova",
+  "Recording encoder initialization failed. Please switch format or retry": "Inizializzazione del codificatore di registrazione non riuscita. Cambia formato o riprova"
 }

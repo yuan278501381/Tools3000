@@ -38,6 +38,7 @@ struct RecordEncodeInitConfig {
 
 struct RecordEncodeInitResult {
     bool ok = false;
+    bool timedOutOrCrashed = false;
     std::string encoderName;
     bool hardwareEncoder = false;
     bool audioEnabled = false;

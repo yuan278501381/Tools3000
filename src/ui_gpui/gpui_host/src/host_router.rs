@@ -42,6 +42,9 @@ pub enum HostUiCommand {
         view: Option<String>,
         task_id: Option<String>,
     },
+    ShowTodoQuickAdd {
+        view: Option<String>,
+    },
     ShowTodoReminder {
         payload: Value,
     },
@@ -78,6 +81,7 @@ pub enum HostUiCommand {
         dark: Option<bool>,
         accent: Option<String>,
         surface_material: Option<String>,
+        ui_scale: Option<String>,
         lang: Option<String>,
         resolved_lang: Option<String>,
         active_custom_pack_id: Option<String>,
@@ -197,7 +201,16 @@ fn handle_envelope(env: HostEnvelope) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string());
-            push_host_command(HostUiCommand::ShowTodo { view, task_id });
+            let focus_quick_add = env
+                .payload
+                .get("focusQuickAdd")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if focus_quick_add && task_id.is_none() {
+                push_host_command(HostUiCommand::ShowTodoQuickAdd { view });
+            } else {
+                push_host_command(HostUiCommand::ShowTodo { view, task_id });
+            }
         }
         ("todo", "reminderDue") => {
             push_host_command(HostUiCommand::ShowTodoReminder {
@@ -208,9 +221,27 @@ fn handle_envelope(env: HostEnvelope) {
             push_host_command(HostUiCommand::ReloadTodo);
         }
         ("todo", "quickAdd") => {
-            push_host_command(HostUiCommand::QuickAddTodo {
-                payload: env.payload.clone(),
-            });
+            let has_inline_title = env
+                .payload
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+            if has_inline_title {
+                push_host_command(HostUiCommand::QuickAddTodo {
+                    payload: env.payload.clone(),
+                });
+            } else {
+                let view = env
+                    .payload
+                    .get("view")
+                    .or_else(|| env.payload.get("listId"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                push_host_command(HostUiCommand::ShowTodoQuickAdd { view });
+            }
         }
         ("tray", "toggle") | ("tray", "show") => {
             let anchor = TrayAnchorSpec {
@@ -256,6 +287,11 @@ fn handle_envelope(env: HostEnvelope) {
                 .get("surfaceMaterial")
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
+            let ui_scale = env
+                .payload
+                .get("uiScale")
+                .and_then(Value::as_str)
+                .map(|s| s.to_string());
             let lang = env
                 .payload
                 .get("languageTag")
@@ -277,6 +313,7 @@ fn handle_envelope(env: HostEnvelope) {
                 dark,
                 accent,
                 surface_material,
+                ui_scale,
                 lang,
                 resolved_lang,
                 active_custom_pack_id,
@@ -622,6 +659,72 @@ mod tests {
         assert!(matches!(
             rx.try_recv().expect("expected HideTranslator"),
             HostUiCommand::HideTranslator
+        ));
+    }
+
+    #[test]
+    fn todo_focus_quick_add_and_quick_add_route_dispatch_correctly() {
+        let _guard = TEST_CHAN_LOCK.lock().unwrap();
+        let rx = init_command_channel();
+        while rx.try_recv().is_ok() {}
+
+        // 1. C++ 现有热键协议 ("todo", "show", {"view":"my_day", "focusQuickAdd": true}) -> 弹出独立极速待办轻窗
+        handle_envelope(HostEnvelope {
+            id: 0,
+            kind: "cmd".into(),
+            target: "todo".into(),
+            method: "show".into(),
+            payload: json!({ "view": "my_day", "focusQuickAdd": true }),
+        });
+        match rx.try_recv().expect("expected ShowTodoQuickAdd") {
+            HostUiCommand::ShowTodoQuickAdd { view } => {
+                assert_eq!(view.as_deref(), Some("my_day"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // 2. 指定 taskId 时即使携带 focusQuickAdd 也不抢占定位，走完整待办主窗
+        handle_envelope(HostEnvelope {
+            id: 0,
+            kind: "cmd".into(),
+            target: "todo".into(),
+            method: "show".into(),
+            payload: json!({ "view": "my_day", "taskId": "task_123", "focusQuickAdd": true }),
+        });
+        match rx.try_recv().expect("expected ShowTodo") {
+            HostUiCommand::ShowTodo { view, task_id } => {
+                assert_eq!(view.as_deref(), Some("my_day"));
+                assert_eq!(task_id.as_deref(), Some("task_123"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // 3. 独立路由 ("todo", "quickAdd", {}) 无 title -> 弹出独立极速待办轻窗
+        handle_envelope(HostEnvelope {
+            id: 0,
+            kind: "cmd".into(),
+            target: "todo".into(),
+            method: "quickAdd".into(),
+            payload: json!({ "view": "tasks" }),
+        });
+        match rx.try_recv().expect("expected ShowTodoQuickAdd from quickAdd") {
+            HostUiCommand::ShowTodoQuickAdd { view } => {
+                assert_eq!(view.as_deref(), Some("tasks"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // 4. 动作流无头直写 ("todo", "quickAdd", {"title": "..."}) -> 保持向后兼容走 QuickAddTodo 静默写库
+        handle_envelope(HostEnvelope {
+            id: 0,
+            kind: "cmd".into(),
+            target: "todo".into(),
+            method: "quickAdd".into(),
+            payload: json!({ "title": "提交代码评审", "listId": "my_day" }),
+        });
+        assert!(matches!(
+            rx.try_recv().expect("expected QuickAddTodo"),
+            HostUiCommand::QuickAddTodo { .. }
         ));
     }
 }

@@ -100,7 +100,9 @@ PinFloatingBarPlacement PinFloatingBarWindow::computeDockedPlacement(
     const RECT& workArea,
     bool preferAbove) noexcept {
     PinFloatingBarPlacement out{};
-    const float s = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    const float s = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f,
+                               tools3000::core::dpi::MinUserUiScale,
+                               tools3000::core::dpi::MaxEffectiveUiScale);
     const float shadow = std::ceil(kShadowMarginDip * s);
     const float gap = std::ceil(kDockGapDip * s);
     const float edgePad = std::ceil(4.0f * s);
@@ -215,7 +217,9 @@ bool PinFloatingBarWindow::isPointInSafeHoverCorridor(
         panelScreenRect.bottom <= panelScreenRect.top) {
         return false;
     }
-    const float s = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    const float s = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f,
+                               tools3000::core::dpi::MinUserUiScale,
+                               tools3000::core::dpi::MaxEffectiveUiScale);
     const int margin = static_cast<int>(std::lround(kBridgeSafeMarginDip * s));
     const int overlapPx = static_cast<int>(std::lround(4.0f * s));
 
@@ -456,7 +460,9 @@ bool PinFloatingBarWindow::ensureWindow() {
 }
 
 bool PinFloatingBarWindow::ensureGraphicsResources(float dpiScale) {
-    const float s = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    const float s = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f,
+                               tools3000::core::dpi::MinUserUiScale,
+                               tools3000::core::dpi::MaxEffectiveUiScale);
     if (!m_d2dFactory) {
         if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf()))) {
             return false;
@@ -565,7 +571,9 @@ bool PinFloatingBarWindow::isRequestVisuallyEquivalent(const PinFloatingBarShowR
         m_preferAbove != req.preferAbove) {
         return false;
     }
-    const float reqDpi = std::clamp(req.dpiScale > 0.0f ? req.dpiScale : 1.0f, 1.0f, 4.0f);
+    const float reqDpi = std::clamp(req.dpiScale > 0.0f ? req.dpiScale : 1.0f,
+                                    tools3000::core::dpi::MinUserUiScale,
+                                    tools3000::core::dpi::MaxEffectiveUiScale);
     if (std::abs(m_dpiScale - reqDpi) > 0.005f) return false;
     if (m_pinScreenRect.left != req.pinScreenRect.left ||
         m_pinScreenRect.top != req.pinScreenRect.top ||
@@ -643,7 +651,9 @@ void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
     const uint64_t nowTick = GetTickCount64();
     m_ownerHwnd = req.ownerHwnd;
     m_pinScreenRect = req.pinScreenRect;
-    m_dpiScale = std::clamp(req.dpiScale > 0.0f ? req.dpiScale : 1.0f, 1.0f, 4.0f);
+    m_dpiScale = std::clamp(req.dpiScale > 0.0f ? req.dpiScale : 1.0f,
+                            tools3000::core::dpi::MinUserUiScale,
+                            tools3000::core::dpi::MaxEffectiveUiScale);
     m_kind = req.kind;
     m_sticky = req.sticky;
     m_preferAbove = req.preferAbove;

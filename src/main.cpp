@@ -49,6 +49,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -242,16 +243,28 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
     }
 
     auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
+    const bool captureBypassFullscreen = tools3000::core::ConfigManager::instance().get<bool>("/capture/autoBypassFullscreen", true);
+    static bool s_captureExemptSynced = false, s_lastCaptureBypass = true;
+    if (forceRefresh || !s_captureExemptSynced || s_lastCaptureBypass != captureBypassFullscreen) {
+        s_captureExemptSynced = true;
+        s_lastCaptureBypass = captureBypassFullscreen;
+        const auto& names = tools3000::core::HotkeyManager::captureFamilyHotkeyNames();
+        hotkeyMgr.setFullscreenExemptHotkeys(captureBypassFullscreen ? std::unordered_set<std::string>{} : std::unordered_set<std::string>(names.begin(), names.end()));
+    }
     const std::string fgProcName = fg ? tools3000::core::WinUtils::getProcessNameFromWindow(fg) : std::string{};
     const auto globalExcluded = hotkeyMgr.getGlobalExcludedApps();
-    const bool fgExcludedGlobally =
-        fg && !fgProcName.empty() &&
-        tools3000::core::HotkeyManager::isProcessExcluded(fgProcName, globalExcluded, {});
-
-    const bool gestureBypassEnabled =
-        tools3000::core::ConfigManager::instance().get<bool>("/gesture/autoBypassFullscreen", true);
-    const bool suspendHotkeysByFullscreen =
-        fg && tools3000::core::WinUtils::shouldSuspendHotkeysForWindow(fg);
+    const bool fgExcludedGlobally = fg && !fgProcName.empty() && tools3000::core::HotkeyManager::isProcessExcluded(fgProcName, globalExcluded, {});
+    const bool gestureBypassEnabled = tools3000::core::ConfigManager::instance().get<bool>("/gesture/autoBypassFullscreen", true);
+    const auto policyMode = tools3000::core::WinUtils::getFullscreenPolicyMode();
+    auto desiredFullscreenScope = tools3000::core::FullscreenSuspendScope::None;
+    if (fg && tools3000::core::WinUtils::shouldSuspendHotkeysForWindow(fg, policyMode)) {
+        desiredFullscreenScope = (policyMode == tools3000::core::FullscreenPolicyMode::StrictAll)
+            ? tools3000::core::FullscreenSuspendScope::StrictAll
+            : (tools3000::core::WinUtils::isWindowFullscreen(fg)
+                   ? tools3000::core::FullscreenSuspendScope::SmartFullscreen
+                   : tools3000::core::FullscreenSuspendScope::BareSingleKeysOnly);
+    }
+    const bool suspendHotkeysByFullscreen = (desiredFullscreenScope != tools3000::core::FullscreenSuspendScope::None);
     const bool suspendWindowKit =
         fg && (fgExcludedGlobally || tools3000::core::WinUtils::shouldSuspendWindowKitForWindow(fg));
     const bool suspendGestures =
@@ -261,24 +274,25 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
     tools3000::keyboard_remapper::KeyboardRemapper::instance().updateForegroundProcess(fgProcName);
     const bool prevGloballyExcluded =
         g_foregroundGloballyExcluded.exchange(fgExcludedGlobally, std::memory_order_acq_rel);
-    const bool wasFullscreenSuspended = hotkeyMgr.isFullscreenSuspended();
+    const auto prevFullscreenScope = hotkeyMgr.fullscreenSuspendScope();
+    const bool wasFullscreenSuspended = (prevFullscreenScope != tools3000::core::FullscreenSuspendScope::None);
     // 严格顺序保证 HotkeyManager 的 suspendedByFullscreen 与 suspendedByApp 双向无死锁、切出必恢复：
     // - 退出全屏挂起时先解除全屏挂起再刷新前台进程（确保 app 排除切出后立即可重挂 OS 热键）；
     // - 同时进入全屏与全局排除进程时先置全屏挂起再置 app 排除（确保两者标记同态）。
     if (!suspendHotkeysByFullscreen) {
         if (wasFullscreenSuspended) {
-            hotkeyMgr.setFullscreenSuspended(false);
+            hotkeyMgr.setFullscreenSuspendScope(tools3000::core::FullscreenSuspendScope::None);
         }
         hotkeyMgr.updateForegroundProcess(fgProcName);
     } else if (fgExcludedGlobally) {
-        if (!wasFullscreenSuspended) {
-            hotkeyMgr.setFullscreenSuspended(true);
+        if (prevFullscreenScope != desiredFullscreenScope) {
+            hotkeyMgr.setFullscreenSuspendScope(desiredFullscreenScope);
         }
         hotkeyMgr.updateForegroundProcess(fgProcName);
     } else {
         hotkeyMgr.updateForegroundProcess(fgProcName);
-        if (!wasFullscreenSuspended) {
-            hotkeyMgr.setFullscreenSuspended(true);
+        if (prevFullscreenScope != desiredFullscreenScope) {
+            hotkeyMgr.setFullscreenSuspendScope(desiredFullscreenScope);
         }
     }
     if ((suspendHotkeysByFullscreen && !wasFullscreenSuspended) ||
@@ -2052,7 +2066,10 @@ void initializeSubsystems(HWND hwnd) {
         tools3000::core::WinUtils::getExeDirectory() / L"plugins";
     pm.loadPlugins(pluginDir);
 
-    // 4. 全局快捷键注册与全屏智能免打扰策略初始化
+    // 4. 全局快捷键注册、全局 UI 缩放偏好与全屏智能免打扰策略初始化
+    tools3000::core::WinUtils::setUiScalePreference(
+        tools3000::core::ConfigManager::instance().get<std::string>(
+            "/general/uiScale", "auto"));
     tools3000::core::WinUtils::setFullscreenPolicyMode(
         tools3000::core::WinUtils::parseFullscreenPolicyMode(
             tools3000::core::ConfigManager::instance().get<std::string>(
@@ -2244,7 +2261,10 @@ void initializeSubsystems(HWND hwnd) {
                             {"globalExcludedApps", tools3000::core::HotkeyManager::instance().getGlobalExcludedApps()}
                         });
                     });
-                } else if (e.key == "/general/fullscreenMode" || e.key == "/gesture/autoBypassFullscreen") {
+                } else if (e.key == "/general/fullscreenMode" ||
+                           e.key == "/gesture/autoBypassFullscreen" ||
+                           e.key == "/capture" ||
+                           e.key == "/capture/autoBypassFullscreen") {
                     tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
                         syncForegroundFullscreenState(true);
                     });

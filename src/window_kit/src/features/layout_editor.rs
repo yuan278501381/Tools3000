@@ -1636,6 +1636,7 @@ struct EditorSession {
     return_to_hub: bool,
     dirty: bool,
     lang: WindowKitLanguage,
+    ui_scale_pref: String,
     dark_theme: bool,
     accent_rgb: [f32; 3],
     restore_settings_hwnd: Option<isize>,
@@ -1815,7 +1816,7 @@ impl LayoutEditorManager {
         let real_windows = enumerate_visible_windows_on_monitor(&mon, exclude_hwnd, &[]);
 
         // 5. 创建复用表面与全屏分层交互窗口
-        let scale = (mon.dpi as f32 / 96.0).max(1.0);
+        let scale = cfg.effective_ui_scale(&mon);
         let dark_theme = cfg.is_dark_theme();
         let accent_rgb = parse_hex_color(&cfg.accent_color, [0.23, 0.51, 0.96]);
         let surface = match EditorSurface::new(g, w, h, scale, dark_theme, accent_rgb, lang) {
@@ -1854,6 +1855,7 @@ impl LayoutEditorManager {
             return_to_hub: req.return_to_hub,
             dirty: req.is_new_custom,
             lang,
+            ui_scale_pref: cfg.ui_scale.clone(),
             dark_theme,
             accent_rgb,
             restore_settings_hwnd: req.restore_settings_hwnd,
@@ -1922,7 +1924,10 @@ impl LayoutEditorManager {
             return;
         }
         if next_mon.work_rect != sess.monitor.work_rect || next_mon.dpi != sess.monitor.dpi {
-            let next_scale = (next_mon.dpi as f32 / 96.0).max(1.0);
+            let next_scale = crate::core::ui_scale::effective_ui_scale_for_monitor(
+                &sess.ui_scale_pref,
+                &next_mon,
+            );
             if let Ok(new_surface) =
                 EditorSurface::new(g, w, h, next_scale, sess.dark_theme, sess.accent_rgb, sess.lang)
             {
@@ -2283,7 +2288,7 @@ enum ClickOutcome {
 
 impl EditorSession {
     fn scale(&self) -> f32 {
-        (self.monitor.dpi as f32 / 96.0).max(1.0)
+        crate::core::ui_scale::effective_ui_scale_for_monitor(&self.ui_scale_pref, &self.monitor)
     }
 
     fn work_w(&self) -> i32 {

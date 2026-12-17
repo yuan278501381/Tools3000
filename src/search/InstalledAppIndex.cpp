@@ -1,4 +1,5 @@
 #include "search/InstalledAppIndex.h"
+#include "search/InstalledAppPinyin.h"
 #include "search/SearchTextMatcher.h"
 
 #include "common/AtomicFile.h"
@@ -255,6 +256,9 @@ int64_t currentEpochMs() noexcept {
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+using app_pinyin::PinyinBuildComponents;
+using app_pinyin::buildPinyinComponents;
+
 void pushUniqueAlias(InstalledAppEntry& entry, std::string_view rawAlias) {
     if (entry.aliasesLower.size() >= kMaxAliasesPerApp) return;
     std::string cleaned = stripKnownAppExtensionLower(rawAlias);
@@ -364,11 +368,13 @@ struct CuratedAliasRule {
 
 /// 极精简跨语种/行业习惯简称映射：仅当目标应用真实存在于本机时附加，绝不凭空生成虚拟条目
 void appendCuratedAliasesInternal(InstalledAppEntry& entry) {
-    static constexpr std::array<CuratedAliasRule, 32> kRules = {{
+    static constexpr std::array<CuratedAliasRule, 35> kRules = {{
         {{"visual studio code", "microsoft vs code", "code"}, {"vscode", "vs code", "code"}},
         {{"microsoft edge", "msedge"}, {"edge", "msedge"}},
         {{"google chrome", "chrome"}, {"chrome"}},
         {{"windows terminal", "windowsterminal", "wt"}, {"wt", "terminal", "终端"}},
+        {{"microsoft store", "windowsstore"}, {"微软商店", "应用商店"}},
+        {{"时钟", "闹钟和时钟", "windowsalarms"}, {"clock", "alarm", "时钟", "闹钟"}},
         {{"pwsh"}, {"powershell"}},
         {{"微信", "wechat", "weixin"}, {"wechat", "weixin", "wx", "微信"}},
         {{"企业微信", "wxwork", "wecom"}, {"wecom", "wxwork", "qywx"}},
@@ -396,7 +402,8 @@ void appendCuratedAliasesInternal(InstalledAppEntry& entry) {
         {{"网易云音乐", "cloudmusic"}, {"cloudmusic", "wyy", "netease"}},
         {{"qq音乐", "qqmusic"}, {"qqmusic", "qqyy"}},
         {{"telegram"}, {"tg", "telegram"}},
-        {{"obs studio", "obs64"}, {"obs"}}
+        {{"obs studio", "obs64"}, {"obs"}},
+        {{"日历", "windowscommunicationsapps"}, {"calendar", "日历"}}
     }};
 
     auto entryHasToken = [&](std::string_view needle) -> bool {
@@ -770,6 +777,46 @@ int scoreAliasMatch(
             }
             return (std::max)(0, wbScore - 15);
         }
+        // 支持含中文别名的全拼 / 多音 / 简拼匹配（如 Microsoft Store 别名「微软商店」-> weiruanshangdian）
+        if (!text_match::isPureAscii(aliasLower)) {
+            const auto py = buildPinyinComponents(aliasLower);
+            if (py.hasHanzi) {
+                if (fullCompact.size() >= 2 && py.fullLower == fullCompact) {
+                    outExactAlias = true;
+                    return 910;
+                }
+                for (const auto& altFull : py.altFullLowers) {
+                    if (fullCompact.size() >= 2 && altFull == fullCompact) {
+                        outExactAlias = true;
+                        return 900;
+                    }
+                }
+                if (fullCompact.size() >= 2 && py.acronymLower == fullCompact) {
+                    outExactAlias = true;
+                    return 890;
+                }
+                if (!py.fullLower.empty() && py.fullLower.starts_with(fullCompact)) {
+                    return 805;
+                }
+                for (const auto& altFull : py.altFullLowers) {
+                    if (altFull.starts_with(fullCompact)) {
+                        return 795;
+                    }
+                }
+                if (fullCompact.size() >= 2 && !py.syllablesLower.empty()) {
+                    const auto pyWb = text_match::matchWordBoundaryPrefix(py.syllablesLower, fullCompact);
+                    if (pyWb.matched && pyWb.fromFirstWord && pyWb.contiguous) {
+                        return 800;
+                    }
+                }
+                if (!py.acronymLower.empty() && py.acronymLower.starts_with(fullCompact)) {
+                    return 785;
+                }
+                if (fullCompact.size() >= 3 && py.fullLower.find(fullCompact) != std::string::npos) {
+                    return 695;
+                }
+            }
+        }
     }
     if (aliasLower.starts_with(fullLower) ||
         (!fullCompact.empty() && aliasCompact.starts_with(fullCompact))) {
@@ -799,16 +846,39 @@ ScoredApp evaluateAppEntry(
     };
 
     const std::string stemCompact = compactAlphaNumLower(entry.stemLower);
+    const bool asciiQuery = !fullCompact.empty() && text_match::isPureAscii(fullCompact);
 
-    // 1. 主名称直接匹配（精确 / 首字母缩写 / 有序词边界前缀 DP / 前缀 / 子串）
+    // 1. 主名称直接匹配（排序权重严格递增：原名精确 > 全拼精确 > 简拼精确 > 原名前缀 > 全拼前缀/音节混合 > 简拼前缀 > 原名包含 > 全拼包含 > 简拼包含）
     if (entry.stemLower == fullLower || entry.nameLower == fullLower ||
         (!fullCompact.empty() && stemCompact == fullCompact)) {
         consider(980, true);
-    } else if (!entry.acronymLower.empty() && entry.acronymLower == fullLower) {
-        consider(940, true);
     }
 
-    if (!fullCompact.empty() && text_match::isPureAscii(fullCompact)) {
+    if (asciiQuery && !entry.pinyinFullLower.empty()) {
+        if (fullCompact.size() >= 2 && entry.pinyinFullLower == fullCompact) {
+            consider(955, true);
+        } else {
+            for (const auto& altFull : entry.pinyinAltFullLower) {
+                if (fullCompact.size() >= 2 && altFull == fullCompact) {
+                    consider(945, true);
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!entry.acronymLower.empty() && entry.acronymLower == fullLower) {
+        consider(940, true);
+    } else if (asciiQuery && fullCompact.size() >= 2 && !entry.pinyinAltAcronymsLower.empty()) {
+        for (const auto& altAcr : entry.pinyinAltAcronymsLower) {
+            if (altAcr == fullCompact) {
+                consider(930, true);
+                break;
+            }
+        }
+    }
+
+    if (asciiQuery && entry.pinyinFullLower.empty()) {
         const auto wb = text_match::matchWordBoundaryPrefix(entry.nameWordsLower, fullCompact);
         if (wb.matched) {
             const int wbScore = text_match::scoreWordBoundaryMatch(wb);
@@ -820,15 +890,72 @@ ScoredApp evaluateAppEntry(
 
     if (entry.stemLower.starts_with(fullLower) ||
         (!fullCompact.empty() && stemCompact.starts_with(fullCompact))) {
-        consider(850, false);
+        consider(865, false);
     }
+
+    if (asciiQuery && !entry.pinyinFullLower.empty()) {
+        if (entry.pinyinFullLower.starts_with(fullCompact)) {
+            consider(840, false);
+        } else {
+            for (const auto& altFull : entry.pinyinAltFullLower) {
+                if (altFull.starts_with(fullCompact)) {
+                    consider(830, false);
+                    break;
+                }
+            }
+        }
+
+        // 音节词边界混合匹配：支持全拼 + 首字母混合（如 "shiz" / "shizh" / "szhong" / "winanquan"）
+        // 以及中段连续整词匹配（如 "闹钟和时钟" 命中 "shizhong"）；
+        // 若每词仅消费 1 字符（纯简拼），交由下方简拼梯队 (940/810/670) 计分，严格保证 全拼前缀 (840) > 简拼前缀 (810)。
+        if (fullCompact.size() >= 2 && !entry.pinyinSyllablesLower.empty()) {
+            const auto pyWb = text_match::matchWordBoundaryPrefix(entry.pinyinSyllablesLower, fullCompact);
+            const bool hasMultiCharSyllable = (static_cast<size_t>(pyWb.matchedWords) < fullCompact.size());
+            if (pyWb.matched && hasMultiCharSyllable) {
+                if (pyWb.coversAllWords && pyWb.fullLastWord) {
+                    consider(850, false);
+                } else if (pyWb.fromFirstWord && pyWb.contiguous) {
+                    consider(835, false);
+                } else if (pyWb.contiguous && pyWb.fullLastWord && fullCompact.size() >= 3) {
+                    consider(760, false);
+                } else if (pyWb.contiguous && fullCompact.size() >= 3) {
+                    consider(730, false);
+                } else if (pyWb.fromFirstWord && pyWb.skippedWords == 1 && fullCompact.size() >= 4) {
+                    consider(700, false);
+                }
+            }
+        }
+    }
+
     if (!entry.acronymLower.empty() && entry.acronymLower.starts_with(fullLower)) {
         consider(810, false);
+    } else if (asciiQuery && !entry.pinyinAltAcronymsLower.empty()) {
+        for (const auto& altAcr : entry.pinyinAltAcronymsLower) {
+            if (altAcr.starts_with(fullCompact)) {
+                consider(800, false);
+                break;
+            }
+        }
     }
+
     if (entry.stemLower.find(fullLower) != std::string::npos ||
         (!fullCompact.empty() && stemCompact.find(fullCompact) != std::string::npos)) {
-        consider(720, false);
+        consider(735, false);
     }
+
+    if (asciiQuery && fullCompact.size() >= 3 && !entry.pinyinFullLower.empty()) {
+        if (entry.pinyinFullLower.find(fullCompact) != std::string::npos) {
+            consider(715, false);
+        } else {
+            for (const auto& altFull : entry.pinyinAltFullLower) {
+                if (altFull.find(fullCompact) != std::string::npos) {
+                    consider(705, false);
+                    break;
+                }
+            }
+        }
+    }
+
     if (fullLower.size() >= 2 &&
         !entry.acronymLower.empty() &&
         entry.acronymLower.find(fullLower) != std::string::npos) {
@@ -844,19 +971,30 @@ ScoredApp evaluateAppEntry(
         }
     }
 
-    // 3. 多词查询（如 "vs code"、"visual code"、"微信 电脑"）：每词均可命中主名或任一别名
+    // 3. 多词查询（如 "vs code"、"visual code"、"微信 电脑"、"shi zhong"、"windows anquan"）：每词均可命中主名、全拼或任一别名
     if (tokens.size() > 1) {
         bool allMatched = true;
         int tokenScore = 690;
         for (const auto& tok : tokens) {
             const std::string tokCompact = compactAlphaNumLower(tok);
+            const bool tokAscii = !tokCompact.empty() && text_match::isPureAscii(tokCompact);
             int tokBest = 0;
             if (entry.stemLower.find(tok) != std::string::npos ||
                 (!tokCompact.empty() && stemCompact.find(tokCompact) != std::string::npos)) {
                 tokBest = 45;
+            } else if (tokAscii && !entry.pinyinFullLower.empty() &&
+                       (entry.pinyinFullLower.find(tokCompact) != std::string::npos ||
+                        std::any_of(entry.pinyinAltFullLower.begin(), entry.pinyinAltFullLower.end(),
+                                    [&](const std::string& alt) {
+                                        return alt.find(tokCompact) != std::string::npos;
+                                    }))) {
+                tokBest = 42;
+            } else if (tokAscii && !entry.pinyinSyllablesLower.empty() &&
+                       text_match::matchWordBoundaryPrefix(entry.pinyinSyllablesLower, tokCompact).matched) {
+                tokBest = 40;
             } else if (!entry.acronymLower.empty() && entry.acronymLower.find(tok) != std::string::npos) {
                 tokBest = 35;
-            } else if (!tokCompact.empty() && text_match::isPureAscii(tokCompact) &&
+            } else if (tokAscii &&
                        text_match::matchWordBoundaryPrefix(entry.nameWordsLower, tokCompact).matched) {
                 tokBest = 40;
             } else {
@@ -869,6 +1007,13 @@ ScoredApp evaluateAppEntry(
                     if (!tokCompact.empty() && ac.find(tokCompact) != std::string::npos) {
                         tokBest = 30;
                         break;
+                    }
+                    if (tokAscii && !text_match::isPureAscii(alias)) {
+                        const auto aliasPy = buildPinyinComponents(alias);
+                        if (aliasPy.hasHanzi && aliasPy.fullLower.find(tokCompact) != std::string::npos) {
+                            tokBest = 32;
+                            break;
+                        }
                     }
                 }
             }
@@ -1050,7 +1195,15 @@ AppQueryParseResult InstalledAppIndex::parseAppQuery(std::string_view rawQuery) 
 }
 
 std::string InstalledAppIndex::buildInitialsAcronym(std::string_view utf8Name) {
+    const auto py = buildPinyinComponents(utf8Name);
+    if (py.hasHanzi && !py.acronymLower.empty()) {
+        return py.acronymLower;
+    }
     return text_match::buildInitialsAcronym(utf8Name);
+}
+
+std::string InstalledAppIndex::buildFullPinyin(std::string_view utf8Name) {
+    return buildPinyinComponents(utf8Name).fullLower;
 }
 
 InstalledAppEntry InstalledAppIndex::buildEntryForMatching(
@@ -1067,6 +1220,18 @@ InstalledAppEntry InstalledAppIndex::buildEntryForMatching(
     entry.stemLower = stripKnownAppExtensionLower(entry.name);
     entry.nameWordsLower = text_match::extractBoundaryWordsLower(entry.name);
     entry.acronymLower = text_match::buildInitialsAcronymFromWords(entry.nameWordsLower);
+    {
+        auto py = buildPinyinComponents(entry.name);
+        if (py.hasHanzi) {
+            if (!py.acronymLower.empty()) {
+                entry.acronymLower = std::move(py.acronymLower);
+            }
+            entry.pinyinFullLower = std::move(py.fullLower);
+            entry.pinyinSyllablesLower = std::move(py.syllablesLower);
+            entry.pinyinAltFullLower = std::move(py.altFullLowers);
+            entry.pinyinAltAcronymsLower = std::move(py.altAcronymsLower);
+        }
+    }
     entry.pathLower = normalizePathForDedup(entry.path);
     entry.targetPathLower = normalizePathForDedup(targetPath);
 

@@ -9,6 +9,7 @@
 #include "capture/ShortcutHintOverlay.h"
 
 #include "core/config/ConfigManager.h"
+#include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/WinUtils.h"
 
@@ -43,6 +44,30 @@ struct ButtonSpec {
 
 bool useChineseLabels() {
     return tools3000::core::isUiLanguageChinese();
+}
+
+/// 求解截图工具栏统一视觉 UI 缩放（= 物理 DPI * 用户缩放倍率，严格限定于 [0.85, 6.0]）。
+/// - 显式 `/general/uiScale`（85..150）直接应用；
+/// - `auto` 模式下依据当前归属物理显示器视口 `vp` 尺寸与物理 DPI 走 SSOT 高分屏策略，
+///   既让 2.5K/4K 屏自动享受 1.08x~1.12x 清晰放大，又保证无头测试与多屏异构下 100% 确定性。
+float resolveCaptureToolbarUiScale(const CaptureState& state, const D2D1_RECT_F& vp) noexcept {
+    const float physScale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const std::string pref = tools3000::core::WinUtils::getUiScalePreference();
+    bool isAuto = true;
+    float fixedScale = tools3000::core::dpi::DefaultUserUiScale;
+    float userMult = tools3000::core::dpi::DefaultUserUiScale;
+    if (tools3000::core::dpi::parseUiScalePreference(pref, isAuto, fixedScale) && !isAuto) {
+        userMult = fixedScale;
+    } else {
+        const int physW = (std::max)(1, static_cast<int>(std::lround(vp.right - vp.left)));
+        const int physH = (std::max)(1, static_cast<int>(std::lround(vp.bottom - vp.top)));
+        const UINT dpi = static_cast<UINT>(
+            std::lround(physScale * static_cast<float>(tools3000::core::dpi::DefaultDpi)));
+        userMult = tools3000::core::dpi::autoUiScaleForMonitorMetrics(physW, physH, dpi);
+    }
+    return std::clamp(physScale * userMult,
+                      tools3000::core::dpi::MinUserUiScale,
+                      tools3000::core::dpi::MaxEffectiveUiScale);
 }
 
 struct CachedToolbarCustomConfig {
@@ -1181,7 +1206,6 @@ D2D1_RECT_F resolveCaptureViewportBounds(const CaptureState& state,
 
 void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect,
                            D2D1_SIZE_F surfaceSize) {
-    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
     const auto close = [](float lhs, float rhs) {
         return std::abs(lhs - rhs) < 0.01f;
     };
@@ -1195,6 +1219,7 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
                       state.customToolbarOrigin.x, state.customToolbarOrigin.y)
         : selectionRect;
     const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, viewportRef, surfaceSize);
+    const float scale = resolveCaptureToolbarUiScale(state, vp);
 
     const bool toolbarConfigMatched = primaryToolbarMatchesCurrentConfig(state, isLongImg);
     if (!toolbarConfigMatched) {
@@ -1269,8 +1294,8 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
             ? (std::max)(minViewportX + 40.0f * scale, state.longCanvas.minimapPanelRect.left - screenMargin)
             : (vpRight - screenMargin);
 
-    // 针对极限小屏幕 / 超高 DPI 的响应式宽度自适应压缩 (Responsive Scaling Gate)
-    const float maxAvailPriW = (std::max)(40.0f * scale, availRight - minViewportX - 2.0f * paddingX);
+    // 针对极限小屏幕 / 超高 DPI / 150% UI 放大倍率下的响应式宽度自适应压缩 (Responsive Scaling Gate)
+    const float maxAvailPriW = (std::max)(1.0f, availRight - minViewportX - 2.0f * paddingX);
     float priShrink = (priContentW > maxAvailPriW && priContentW > 0.0f) ? (maxAvailPriW / priContentW) : 1.0f;
     if (priShrink < 1.0f) {
         priContentW *= priShrink;
@@ -1291,7 +1316,7 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     float secPanelW = secSpecs.empty() ? 0.0f : (secContentW + 2.0f * secPaddingX);
     float secPanelH = secSpecs.empty() ? 0.0f : (buttonHeight + 2.0f * paddingY);
 
-    const float maxAvailSecW = (std::max)(40.0f * scale, availRight - minViewportX - 2.0f * secPaddingX);
+    const float maxAvailSecW = (std::max)(1.0f, availRight - minViewportX - 2.0f * secPaddingX);
     float secShrink = (secContentW > maxAvailSecW && secContentW > 0.0f) ? (maxAvailSecW / secContentW) : 1.0f;
     if (secShrink < 1.0f) {
         secContentW *= secShrink;

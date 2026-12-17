@@ -1582,5 +1582,13 @@
   "高刷||Smooth": "Płynny",
   "高精度||Medium": "Średnia",
   "默认||Default": "Domyślne",
-  "鼠标自动运镜||Auto Zoom": "Auto zoom"
+  "鼠标自动运镜||Auto Zoom": "Auto zoom",
+  "Toolbar button hidden (middle-click grip to restore, right-click toolbar to customize)": "Ukryto przycisk paska (środkowy klik uchwytu przywraca, prawy klik na pasku dostosowuje)",
+  "All screenshot toolbar buttons restored": "Przywrócono wszystkie przyciski paska zrzutu ekranu",
+  "Hide this button": "Ukryj ten przycisk",
+  "Restore all toolbar buttons": "Przywróć wszystkie przyciski",
+  "Customize toolbar...": "Dostosuj pasek narzędzi...",
+  "Clipboard is busy; copy failed (saved to history, please retry)": "Schowek jest zajęty; kopiowanie nie powiodło się (zapisano w historii, spróbuj ponownie)",
+  "Clipboard is busy; copy failed, please retry": "Schowek jest zajęty; kopiowanie nie powiodło się, spróbuj ponownie",
+  "Recording encoder initialization failed. Please switch format or retry": "Nie udało się zainicjować kodera nagrywania. Zmień format lub spróbuj ponownie"
 }

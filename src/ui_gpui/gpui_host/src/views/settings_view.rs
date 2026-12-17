@@ -1235,8 +1235,12 @@ impl SettingsAppView {
                 && !ev.keystroke.modifiers.alt
                 && !ev.keystroke.modifiers.shift
                 && key.eq_ignore_ascii_case("v");
+            let is_ui_scale_shortcut = crate::typography::parse_ui_scale_shortcut_delta(
+                key, ctrl, ev.keystroke.modifiers.alt, ev.keystroke.modifiers.shift, ev.keystroke.modifiers.platform,
+            ).is_some();
             let is_global_shortcut = (ctrl && !ev.keystroke.modifiers.alt
                 && (key.eq_ignore_ascii_case("b") || key.eq_ignore_ascii_case("k")))
+                || is_ui_scale_shortcut
                 || key.eq_ignore_ascii_case("escape");
             let (is_recording, should_handle, feedback_form_active) = weak_self
                 .upgrade()
@@ -1289,9 +1293,13 @@ impl SettingsAppView {
         }));
 
         subs.push(cx.observe_window_bounds(window, |this, window, cx| {
-            // 窗口跨屏拖动时实时同步当前显示器 ICC 色彩空间；
+            // 窗口跨屏拖动时实时同步当前显示器 ICC 色彩空间与高分屏自适应 UI 缩放；
             // 严禁在 120Hz 拖缩放热路径同步写盘，位置持久化由失焦与关闭事件负责，保障零掉帧丝滑缩放！
-            if crate::window_shell::sync_color_profile_for_window_title("Tools3000 设置中心") {
+            let color_changed =
+                crate::window_shell::sync_color_profile_for_window_title("Tools3000 设置中心");
+            let scale_changed =
+                crate::window_shell::sync_ui_scale_for_window_title("Tools3000 设置中心");
+            if color_changed || scale_changed {
                 apply_gpui_theme(this.dark, &this.accent, Some(window), cx);
                 cx.notify();
             }
@@ -1299,7 +1307,11 @@ impl SettingsAppView {
 
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                if crate::window_shell::sync_color_profile_for_window_title("Tools3000 设置中心") {
+                let color_changed =
+                    crate::window_shell::sync_color_profile_for_window_title("Tools3000 设置中心");
+                let scale_changed =
+                    crate::window_shell::sync_ui_scale_for_window_title("Tools3000 设置中心");
+                if color_changed || scale_changed {
                     apply_gpui_theme(this.dark, &this.accent, Some(window), cx);
                     cx.notify();
                 }
@@ -1637,6 +1649,7 @@ impl SettingsAppView {
             dark: Some(dark),
             accent: Some(canonical),
             surface_material: Some(self.surface_material.as_str().to_string()),
+            ui_scale: None,
             lang: None,
             resolved_lang: None,
             active_custom_pack_id: None,
@@ -1661,6 +1674,7 @@ impl SettingsAppView {
             dark: Some(self.dark),
             accent: Some(self.accent.clone()),
             surface_material: Some(material.as_str().to_string()),
+            ui_scale: None,
             lang: None,
             resolved_lang: None,
             active_custom_pack_id: None,
@@ -2485,6 +2499,18 @@ impl SettingsAppView {
             }
             "i18n:customPacksChanged" => {
                 self.fetch_rpc_into("_custom_lang_packs", "i18n.listCustomPacks", json!({}), cx);
+            }
+            "appearance:changed" => {
+                if let Some(sc) = payload.get("uiScale").and_then(Value::as_str) {
+                    let norm = tools3000_design_tokens::ui_scale::normalize_ui_scale_pref(sc);
+                    let dom = self
+                        .domains
+                        .entry("general".into())
+                        .or_insert_with(|| json!({}));
+                    write_dotted_value(dom, "uiScale", json!(norm));
+                    crate::theme_bridge::apply_appearance_ui_scale_update(&norm, None, cx);
+                    cx.notify();
+                }
             }
             "ocr:settingsChanged" | "ocr.settingsChanged" | "ocr:statusChanged" => {
                 if self.active_page == "ocr" {
@@ -3567,6 +3593,13 @@ impl SettingsAppView {
                                 appearance_dirty = true;
                             }
                         }
+                        if let Some(sc) = v.get("uiScale").and_then(Value::as_str) {
+                            let norm = tools3000_design_tokens::ui_scale::normalize_ui_scale_pref(sc);
+                            if norm != crate::typography::current_ui_scale_pref() {
+                                crate::typography::set_ui_scale_pref(&norm);
+                                appearance_dirty = true;
+                            }
+                        }
                         if appearance_dirty {
                             apply_gpui_theme(self.dark, &self.accent, Some(window), cx);
                         }
@@ -4210,6 +4243,12 @@ impl SettingsAppView {
                 i18n::set_locale_state(lg, None, None, None, clear_ov);
                 sync_theme_font_for_current_locale(cx);
                 self.text_inputs.clear();
+            }
+        }
+        // 实时同步全局界面缩放倍率并刷新全部窗口
+        if def.id == "gen-ui-scale" {
+            if let Some(sc) = normalized.as_str() {
+                crate::theme_bridge::apply_appearance_ui_scale_update(sc, None, cx);
             }
         }
 
@@ -5052,6 +5091,20 @@ impl SettingsAppView {
             self.sidebar_user_collapsed = Some(false);
             let focus_handle = self.search_input.read(cx).focus_handle(cx);
             window.focus(&focus_handle, cx);
+            cx.notify();
+            return;
+        }
+        // 5. Ctrl+= / Ctrl+- / Ctrl+0 快捷实时调整全局界面缩放并持久化至 /general/uiScale
+        let mods = &ev.keystroke.modifiers;
+        if let Some(delta) = crate::typography::parse_ui_scale_shortcut_delta(key, mods.control, mods.alt, mods.shift, mods.platform) {
+            let next_pref = tools3000_design_tokens::ui_scale::step_ui_scale_pref(crate::typography::current_ui_scale_factor(), delta);
+            let dom = self.domains.entry("general".into()).or_insert_with(|| json!({}));
+            write_dotted_value(dom, "uiScale", json!(next_pref));
+            crate::theme_bridge::apply_appearance_ui_scale_update(&next_pref, Some(window), cx);
+            if is_ipc_connected() {
+                call_rpc_fire_and_forget("settings", "general.updateSettings", json!({ "uiScale": next_pref }));
+            }
+            self.toast_text = Some((crate::theme_bridge::format_ui_scale_toast_label(&next_pref, crate::typography::current_ui_scale_factor()), false));
             cx.notify();
         }
     }
@@ -6931,6 +6984,7 @@ impl SettingsAppView {
 
 impl Render for SettingsAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::theme_bridge::sync_window_rem_size(window);
         // 按当前激活页面与模态窗按需懒建输入控件，并自动淘汰非活跃页的输入实体与订阅
         self.ensure_inputs_for_active_context(window, cx);
         // 双保险同步搜索框 IME 值
@@ -7516,7 +7570,7 @@ impl Render for SettingsAppView {
             // 1. 极净 36px 外框一体顶栏（全面支持 RTL 逻辑镜像：品牌与快捷区随语种自动对调）
             .child(
                 TitleBar::new()
-                    .h(px(TITLEBAR_H))
+                    .h(crate::typography::spx(TITLEBAR_H))
                     .bg(pal.titlebar_bg)
                     .border_0()
                     .child(

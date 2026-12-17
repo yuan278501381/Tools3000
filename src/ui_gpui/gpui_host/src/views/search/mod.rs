@@ -121,16 +121,24 @@ pub(in self) use crate::i18n::{
     self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt,
 };
 pub(in self) use crate::ipc_errors::friendly_backend_error;
-pub(in self) use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
+pub(in self) use crate::theme_bridge::{
+    apply_appearance_ui_scale_update, apply_gpui_theme, format_ui_scale_toast_label, hex_alpha,
+    sync_window_rem_size, GpuiPalette,
+};
+pub(in self) use crate::typography::{
+    current_ui_scale_factor, fpx, parse_ui_scale_shortcut_delta, scale_dim, spx, TYPE_BODY,
+    TYPE_CAPTION, TYPE_DISPLAY, TYPE_TITLE,
+};
 pub(in self) use crate::ui_primitives::{
     clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows, kbd_cap_compact,
     kbd_combo_compact, menu_shortcut_hint, pulsing_status_pill, svg_squircle, t3k_btn_icon,
     titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
-    R_CONTROL, R_OVERLAY,
+    R_CONTROL, R_OVERLAY, TITLEBAR_H,
 };
 pub(in self) use crate::window_shell::{
     find_own_window_by_title, hide_own_window_by_title, is_foreground_exempt_from_search_blur,
-    is_own_window_visible, save_search_window_placement, toggle_own_window_maximized,
+    is_own_window_visible, save_search_window_placement, sync_ui_scale_for_window_title,
+    toggle_own_window_maximized,
 };
 
 const SEARCH_WINDOW_TITLE: &str = "Tools3000 搜索";
@@ -519,8 +527,11 @@ impl SearchAppView {
 
         // 2. 窗口拖拽/缩放实时记忆（220ms 防抖异步落盘，0 掉帧且绝不漏记任何拖拽与尺寸修改）
         subs.push(cx.observe_window_bounds(window, |this, window, cx| {
-            if crate::window_shell::sync_color_profile_for_window_title(SEARCH_WINDOW_TITLE) {
-                crate::theme_bridge::apply_gpui_theme(this.dark, &this.accent, Some(window), cx);
+            let color_changed =
+                crate::window_shell::sync_color_profile_for_window_title(SEARCH_WINDOW_TITLE);
+            let scale_changed = sync_ui_scale_for_window_title(SEARCH_WINDOW_TITLE);
+            if color_changed || scale_changed {
+                apply_gpui_theme(this.dark, &this.accent, Some(window), cx);
                 cx.notify();
             }
             if !this.window_visible || !this.placement_ready {
@@ -1339,6 +1350,12 @@ impl SearchAppView {
         cx: &mut Context<Self>,
     ) {
         match event {
+            "appearance:changed" => {
+                if let Some(sc) = payload.get("uiScale").and_then(Value::as_str) {
+                    apply_appearance_ui_scale_update(sc, Some(window), cx);
+                    cx.notify();
+                }
+            }
             "search:settingsChanged" => {
                 if let Some(ps) = payload.get("previewShortcut").and_then(Value::as_str) {
                     self.settings.preview_shortcut = ps.trim().to_string();
@@ -1402,6 +1419,7 @@ impl SearchAppView {
             dark: Some(dark),
             accent: Some(accent),
             surface_material: Some(mat.as_str().to_string()),
+            ui_scale: None,
             lang: None,
             resolved_lang: None,
             active_custom_pack_id: None,

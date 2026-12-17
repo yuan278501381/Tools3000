@@ -6,6 +6,7 @@ use super::*;
 
 impl Render for SearchAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sync_window_rem_size(window);
         let cur_locale = i18n::locale_code();
         if cur_locale != self.last_locale_code {
             self.last_locale_code = cur_locale;
@@ -71,12 +72,16 @@ impl Render for SearchAppView {
         let vp_h: f32 = window.viewport_size().height.into();
         let active_syntax_comp = self.active_syntax_completion();
         let drawer_deduction = if active_syntax_comp.is_some() {
-            36.0
+            scale_dim(38.0)
         } else {
             0.0
         };
-        self.estimated_table_h = (vp_h - 158.0 - drawer_deduction).max(160.0);
-        let inspector_deduction = if show_inspector { 312.0 + 1.0 } else { 0.0 };
+        self.estimated_table_h = (vp_h - scale_dim(166.0) - drawer_deduction).max(scale_dim(160.0));
+        let inspector_deduction = if show_inspector {
+            scale_dim(312.0) + 1.0
+        } else {
+            0.0
+        };
         // 主表格直出全宽（贴窗逻辑末端留出 14px 专属 4 态自适应滚动条槽，绝不重叠最后列文字！）
         let available_table_w = (vp_w - SCROLLBAR_GUTTER_W - inspector_deduction).max(320.0);
         let table_layout = compute_resolved_column_widths(&self.columns_config, available_table_w);
@@ -102,9 +107,9 @@ impl Render for SearchAppView {
             titlebar_clickable(
                 div()
                     .id(id)
-                    .size(px(BTN_H_COMPACT))
+                    .size(spx(BTN_H_COMPACT))
                     .flex_shrink_0()
-                    .rounded(px(R_CONTROL))
+                    .rounded(spx(R_CONTROL))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -290,27 +295,27 @@ impl Render for SearchAppView {
                 }),
             )
             .on_key_down(cx.listener(Self::handle_key_down))
-            // 1. 极简 36px 可拖动顶栏（移除冗余的「文件名|智能混合|全文内容」分段器，保持绝佳呼吸留白）
+            // 1. 极简可拖动顶栏（随全局 UI 缩放同比延展，保持绝佳呼吸留白）
             .child(
-                TitleBar::new().child(
+                TitleBar::new().h(spx(TITLEBAR_H)).child(
                     h_dir()
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .when(!rtl, |d| d.pr(px(8.0)))
-                        .when(rtl, |d| d.pl(px(8.0)))
+                        .when(!rtl, |d| d.pr(spx(8.0)))
+                        .when(rtl, |d| d.pl(spx(8.0)))
                         .child(
                             h_dir()
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .gap(px(8.0))
+                                .gap(spx(8.0))
                                 .items_center()
                                 .child(tools3000_brand_logo(17.0))
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_size(px(crate::typography::TYPE_BODY))
+                                        .text_size(fpx(TYPE_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .child(i18n::t_or(
@@ -319,18 +324,18 @@ impl Render for SearchAppView {
                                             "Tools3000 Search",
                                         )),
                                 )
-                                .child(div().size(px(6.0)).flex_shrink_0().rounded(px(99.0)).bg(status_dot_color))
+                                .child(div().size(spx(6.5)).flex_shrink_0().rounded(px(99.0)).bg(status_dot_color))
                                 .when_some(mode_badge_label, |row, ml| {
                                     row.child(
                                         titlebar_clickable(
                                             h_dir()
                                                 .id("titlebar-reset-fast-mode")
                                                 .flex_shrink_0()
-                                                .px(px(6.5))
-                                                .py(px(1.0))
-                                                .gap(px(4.0))
+                                                .px(spx(7.0))
+                                                .py(spx(1.5))
+                                                .gap(spx(4.0))
                                                 .items_center()
-                                                .rounded(px(R_CHIP))
+                                                .rounded(spx(R_CHIP))
                                                 .bg(pal.accent_soft)
                                                 .border_1()
                                                 .border_color(pal.accent_border)
@@ -353,13 +358,13 @@ impl Render for SearchAppView {
                                                 }))
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(fpx(TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.accent_text)
                                                         .child(ml),
                                                 )
                                                 .child(
-                                                    lucide_svg("x", 10.5)
+                                                    lucide_svg("x", scale_dim(11.0))
                                                         .text_color(pal.accent_text),
                                                 ),
                                         ),
@@ -369,7 +374,7 @@ impl Render for SearchAppView {
                         .child(
                             h_dir()
                                 .flex_shrink_0()
-                                .gap(px(4.5))
+                                .gap(spx(4.5))
                                 .items_center()
                                 // 固定常用搜索浮卡（支持一键固定、新建/编辑、浏览目录、排序与删除）
                                 .child(
@@ -387,7 +392,7 @@ impl Render for SearchAppView {
                                         }
                                         cx.notify();
                                     }))
-                                    .child(lucide_svg("star", 13.5).text_color(
+                                    .child(lucide_svg("star", scale_dim(14.0)).text_color(
                                         if current_pinned || self.pinned_popover_open {
                                             pal.accent_text
                                         } else {
@@ -413,7 +418,7 @@ impl Render for SearchAppView {
                                         }
                                         cx.notify();
                                     }))
-                                    .child(lucide_svg("history", 13.5).text_color(
+                                    .child(lucide_svg("history", scale_dim(14.0)).text_color(
                                         if self.history_dropdown_open {
                                             pal.text_primary
                                         } else {
@@ -437,7 +442,7 @@ impl Render for SearchAppView {
                                             }
                                             cx.notify();
                                         }))
-                                        .child(lucide_svg("sliders-horizontal", 13.5).text_color(
+                                        .child(lucide_svg("sliders-horizontal", scale_dim(14.0)).text_color(
                                             if self.prefs_drawer_open {
                                                 pal.text_primary
                                             } else {
@@ -451,9 +456,9 @@ impl Render for SearchAppView {
                                         div()
                                             .id("search-syntax-toggle")
                                             .flex_shrink_0()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(9.0))
-                                            .rounded(px(R_CONTROL))
+                                            .h(spx(BTN_H_COMPACT))
+                                            .px(spx(9.0))
+                                            .rounded(spx(R_CONTROL))
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -470,7 +475,7 @@ impl Render for SearchAppView {
                                                 pal.border_hairline
                                             })
                                             .hover(|s| s.bg(pal.wash_strong))
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(fpx(TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(if self.syntax_help_open {
                                                 pal.text_primary
@@ -508,7 +513,7 @@ impl Render for SearchAppView {
                                                 } else {
                                                     "panel-left-open"
                                                 },
-                                                13.5,
+                                                scale_dim(14.0),
                                             )
                                             .text_color(pal.text_secondary),
                                         ),
@@ -520,7 +525,7 @@ impl Render for SearchAppView {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_pinned(cx);
                                         }))
-                                        .child(lucide_svg("pin", 13.5).text_color(if self.pinned {
+                                        .child(lucide_svg("pin", scale_dim(14.0)).text_color(if self.pinned {
                                             pal.accent_text
                                         } else {
                                             pal.text_secondary
@@ -540,7 +545,7 @@ impl Render for SearchAppView {
                                         .child(
                                             lucide_svg(
                                                 if self.dark { "sun" } else { "moon" },
-                                                13.5,
+                                                scale_dim(14.0),
                                             )
                                             .text_color(pal.text_secondary),
                                         ),
@@ -548,37 +553,41 @@ impl Render for SearchAppView {
                         ),
                 ),
             )
-            // 2. 全宽无缝 Spotlight 雪白主搜索栏（彻底告别灰框套白框，1:1 对齐旧版图 2 通透呼吸感）
+            // 2. 全宽无缝 Spotlight 命令面板主搜索栏（宽敞 54px 基准高度 + 16px 大字号 × 全局 UI 缩放）
             .child(
                 h_dir()
                     .w_full()
-                    .h(px(48.0))
+                    .h(spx(54.0))
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(9.0))
-                    .px(px(18.0))
+                    .gap(spx(10.0))
+                    .px(spx(18.0))
                     .bg(canvas_bg)
                     .border_b_1()
                     .border_color(pal.border_hairline)
-                    .child(lucide_svg("search", 17.5).flex_shrink_0().text_color(pal.text_muted))
+                    .child(
+                        lucide_svg("search", scale_dim(19.0))
+                            .flex_shrink_0()
+                            .text_color(pal.text_muted),
+                    )
                     // 显式浏览器搜索引擎胶囊徽标（输入 `bi ` / `g ` / `bd ` / `gh ` 瞬时激活）
                     .when_some(self.active_web_engine(), |row, eng| {
                         let dot_col = crate::theme_bridge::calibrated_rgb(engine_brand_hex(&eng.id));
                         row.child(
                             h_dir()
-                                .h(px(26.0))
-                                .px(px(7.0))
-                                .rounded(px(R_CONTROL))
+                                .h(spx(28.0))
+                                .px(spx(8.0))
+                                .rounded(spx(R_CONTROL))
                                 .bg(pal.accent_soft)
                                 .border_1()
                                 .border_color(pal.accent_border)
-                                .gap(px(5.5))
+                                .gap(spx(5.5))
                                 .items_center()
                                 .flex_shrink_0()
-                                .child(div().size(px(6.5)).rounded(px(99.0)).bg(dot_col))
+                                .child(div().size(spx(6.5)).rounded(px(99.0)).bg(dot_col))
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(fpx(TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent_text)
                                         .child(eng.name),
@@ -586,8 +595,8 @@ impl Render for SearchAppView {
                                 .child(
                                     div()
                                         .id("chip-clear-web-eng")
-                                        .size(px(18.0))
-                                        .rounded(px(R_CHIP))
+                                        .size(spx(19.0))
+                                        .rounded(spx(R_CHIP))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -596,7 +605,10 @@ impl Render for SearchAppView {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.clear_active_web_engine(window, cx);
                                         }))
-                                        .child(lucide_svg("x", 11.0).text_color(pal.accent_text)),
+                                        .child(
+                                            lucide_svg("x", scale_dim(11.5))
+                                                .text_color(pal.accent_text),
+                                        ),
                                 ),
                         )
                     })
@@ -607,13 +619,13 @@ impl Render for SearchAppView {
                         row.child(
                             h_dir()
                                 .id("chip-folder-scope")
-                                .h(px(26.0))
-                                .px(px(7.0))
-                                .rounded(px(R_CONTROL))
+                                .h(spx(28.0))
+                                .px(spx(8.0))
+                                .rounded(spx(R_CONTROL))
                                 .bg(pal.accent_soft)
                                 .border_1()
                                 .border_color(pal.accent_border)
-                                .gap(px(5.0))
+                                .gap(spx(5.5))
                                 .items_center()
                                 .flex_shrink_0()
                                 .tooltip(move |w, cx| {
@@ -622,11 +634,14 @@ impl Render for SearchAppView {
                                     ))
                                     .build(w, cx)
                                 })
-                                .child(lucide_svg("folder", 12.5).text_color(pal.accent_text))
+                                .child(
+                                    lucide_svg("folder", scale_dim(13.0))
+                                        .text_color(pal.accent_text),
+                                )
                                 .child(
                                     div()
-                                        .max_w(px(160.0))
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .max_w(spx(176.0))
+                                        .text_size(fpx(TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent_text)
                                         .truncate()
@@ -635,8 +650,8 @@ impl Render for SearchAppView {
                                 .child(
                                     div()
                                         .id("chip-clear-folder")
-                                        .size(px(18.0))
-                                        .rounded(px(R_CHIP))
+                                        .size(spx(19.0))
+                                        .rounded(spx(R_CHIP))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -645,7 +660,10 @@ impl Render for SearchAppView {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.apply_folder_scope(None, window, cx);
                                         }))
-                                        .child(lucide_svg("x", 11.0).text_color(pal.accent_text)),
+                                        .child(
+                                            lucide_svg("x", scale_dim(11.5))
+                                                .text_color(pal.accent_text),
+                                        ),
                                 ),
                         )
                     })
@@ -665,9 +683,9 @@ impl Render for SearchAppView {
                         let is_content_chip = self.category == "content";
                         row.child(
                             h_dir()
-                                .h(px(26.0))
-                                .px(px(7.0))
-                                .rounded(px(R_CONTROL))
+                                .h(spx(28.0))
+                                .px(spx(8.0))
+                                .rounded(spx(R_CONTROL))
                                 .bg(if is_content_chip {
                                     pal.accent_soft
                                 } else {
@@ -679,17 +697,19 @@ impl Render for SearchAppView {
                                 } else {
                                     pal.border_subtle
                                 })
-                                .gap(px(5.0))
+                                .gap(spx(5.5))
                                 .items_center()
                                 .flex_shrink_0()
-                                .child(lucide_svg(spec.icon, 12.5).text_color(if is_content_chip {
-                                    pal.accent_text
-                                } else {
-                                    pal.text_secondary
-                                }))
+                                .child(lucide_svg(spec.icon, scale_dim(13.0)).text_color(
+                                    if is_content_chip {
+                                        pal.accent_text
+                                    } else {
+                                        pal.text_secondary
+                                    },
+                                ))
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(fpx(TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if is_content_chip {
                                             pal.accent_text
@@ -701,8 +721,8 @@ impl Render for SearchAppView {
                                 .child(
                                     div()
                                         .id("chip-clear-cat")
-                                        .size(px(18.0))
-                                        .rounded(px(R_CHIP))
+                                        .size(spx(19.0))
+                                        .rounded(spx(R_CHIP))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -711,7 +731,7 @@ impl Render for SearchAppView {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.set_category("all", window, cx);
                                         }))
-                                        .child(lucide_svg("x", 11.0).text_color(
+                                        .child(lucide_svg("x", scale_dim(11.5)).text_color(
                                             if is_content_chip {
                                                 pal.accent_text
                                             } else {
@@ -725,7 +745,7 @@ impl Render for SearchAppView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(crate::typography::TYPE_TITLE))
+                            .text_size(fpx(TYPE_TITLE))
                             .text_start_dir()
                             .child(
                                 Input::new(&self.query_input)
@@ -737,7 +757,7 @@ impl Render for SearchAppView {
                         row.child(
                             clear_search_capsule(
                                 "search-clear-query",
-                                if vp_w >= 540.0 { Some("清空") } else { None },
+                                if vp_w >= scale_dim(540.0) { Some("清空") } else { None },
                                 pal,
                             )
                             .flex_shrink_0()
@@ -764,8 +784,8 @@ impl Render for SearchAppView {
                         div()
                             .id("search-pick-folder-scope")
                             .flex_shrink_0()
-                            .size(px(26.0))
-                            .rounded(px(R_CONTROL))
+                            .size(spx(28.0))
+                            .rounded(spx(R_CONTROL))
                             .bg(if has_scope {
                                 pal.accent_soft
                             } else {
@@ -799,7 +819,7 @@ impl Render for SearchAppView {
                             .child(
                                 lucide_svg(
                                     if has_scope { "folder-open" } else { "folder" },
-                                    13.0,
+                                    scale_dim(13.5),
                                 )
                                 .text_color(if has_scope {
                                     pal.accent_text
@@ -823,8 +843,8 @@ impl Render for SearchAppView {
                         row.child(
                             h_dir()
                                 .flex_shrink_0()
-                                .h(px(26.0))
-                                .rounded(px(R_CONTROL))
+                                .h(spx(28.0))
+                                .rounded(spx(R_CONTROL))
                                 .bg(if self.web_quick_picker_open || self.active_web_engine_id.is_some() {
                                     pal.accent_soft
                                 } else {
@@ -842,8 +862,8 @@ impl Render for SearchAppView {
                                     h_dir()
                                         .id("search-web-direct-btn")
                                         .h_full()
-                                        .px(px(7.5))
-                                        .gap(px(4.5))
+                                        .px(spx(8.5))
+                                        .gap(spx(5.0))
                                         .items_center()
                                         .cursor_pointer()
                                         .hover(|s| s.bg(pal.wash_strong))
@@ -872,11 +892,14 @@ impl Render for SearchAppView {
                                                 cx.notify();
                                             }
                                         }))
-                                        .child(lucide_svg("globe", 12.5).text_color(pal.accent_text))
-                                        .when(vp_w >= 580.0, |b| {
+                                        .child(
+                                            lucide_svg("globe", scale_dim(13.0))
+                                                .text_color(pal.accent_text),
+                                        )
+                                        .when(vp_w >= scale_dim(580.0), |b| {
                                             b.child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(fpx(TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
                                                     .child(if has_q {
@@ -890,12 +913,12 @@ impl Render for SearchAppView {
                                             )
                                         }),
                                 )
-                                .child(div().w(px(1.0)).h(px(14.0)).bg(pal.border_hairline))
+                                .child(div().w(px(1.0)).h(spx(15.0)).bg(pal.border_hairline))
                                 .child(
                                     div()
                                         .id("search-web-picker-trigger")
                                         .h_full()
-                                        .px(px(5.0))
+                                        .px(spx(5.5))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -912,7 +935,7 @@ impl Render for SearchAppView {
                                             cx.notify();
                                         }))
                                         .child(
-                                            lucide_svg("chevron-down", 11.5)
+                                            lucide_svg("chevron-down", scale_dim(12.0))
                                                 .text_color(pal.text_muted),
                                         ),
                                 ),
@@ -925,13 +948,13 @@ impl Render for SearchAppView {
                         row.child(
                             div()
                                 .flex_shrink_0()
-                                .px(px(7.0))
-                                .py(px(2.5))
-                                .rounded(px(R_CHIP))
+                                .px(spx(8.0))
+                                .py(spx(2.5))
+                                .rounded(spx(R_CHIP))
                                 .bg(pal.control_track)
                                 .border_1()
                                 .border_color(pal.border_hairline)
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(fpx(TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .child(i18n::tr_zh("路径模式")),
@@ -953,35 +976,40 @@ impl Render for SearchAppView {
             ))
             // 4. 实时计算器 / 暖机与错误提示条（语法速查与历史搜索均已升级为顶层独立浮窗，绝不挤占或被结果区遮挡）
             .when_some(self.calc_result.clone(), |col, calc| {
-                col.child(div().px(px(14.0)).py(px(6.0)).child(self.render_calculator_banner(&calc, pal, cx)))
+                col.child(
+                    div()
+                        .px(spx(14.0))
+                        .py(spx(6.0))
+                        .child(self.render_calculator_banner(&calc, pal, cx)),
+                )
             })
             .when(self.service_initializing, |col| {
                 col.child(
                     h_dir()
-                        .mx(px(14.0))
-                        .my(px(5.0))
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(R_CARD))
+                        .mx(spx(14.0))
+                        .my(spx(5.0))
+                        .px(spx(11.0))
+                        .py(spx(7.5))
+                        .rounded(spx(R_CARD))
                         .bg(pal.surface_bg)
                         .border_1()
                         .border_color(pal.border_subtle)
                         .items_center()
                         .justify_between()
                         .flex_wrap()
-                        .gap(px(10.0))
+                        .gap(spx(10.0))
                         .child(
                             h_dir()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(8.0))
+                                .gap(spx(8.0))
                                 .items_center()
                                 .child(Spinner::new().color(pal.accent))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(fpx(TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .text_start_dir()
@@ -1007,22 +1035,25 @@ impl Render for SearchAppView {
                 |col, err| {
                     col.child(
                         h_dir()
-                            .mx(px(14.0))
-                            .my(px(5.0))
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .rounded(px(R_CARD))
+                            .mx(spx(14.0))
+                            .my(spx(5.0))
+                            .px(spx(11.0))
+                            .py(spx(7.5))
+                            .rounded(spx(R_CARD))
                             .bg(pal.surface_bg)
                             .border_1()
                             .border_color(hex_alpha(0xD97706, if pal.dark { 0x55 } else { 0x3E }))
-                            .gap(px(8.0))
+                            .gap(spx(8.0))
                             .items_center()
-                            .child(lucide_svg("circle-alert", 14.5).text_color(pal.warning))
+                            .child(
+                                lucide_svg("circle-alert", scale_dim(15.0))
+                                    .text_color(pal.warning),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_primary)
                                     .text_start_dir()
@@ -1088,27 +1119,30 @@ impl Render for SearchAppView {
                                 .size_full()
                                 .items_center()
                                 .justify_center()
-                                .px(px(24.0))
-                                .gap(px(12.0))
+                                .px(spx(24.0))
+                                .gap(spx(12.0))
                                 .child(if self.service_initializing || self.searching {
                                     Spinner::new().color(pal.accent).into_any_element()
                                 } else {
                                     div()
-                                        .size(px(38.0))
-                                        .rounded(px(R_CARD))
+                                        .size(spx(40.0))
+                                        .rounded(spx(R_CARD))
                                         .bg(pal.surface_elevated)
                                         .border_1()
                                         .border_color(pal.border_hairline)
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(lucide_svg("search", 18.0).text_color(pal.text_muted))
+                                        .child(
+                                            lucide_svg("search", scale_dim(19.0))
+                                                .text_color(pal.text_muted),
+                                        )
                                         .into_any_element()
                                 })
                                 .child(
                                     div()
                                         .text_center()
-                                        .text_size(px(crate::typography::TYPE_BODY))
+                                        .text_size(fpx(TYPE_BODY))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(empty_title),
@@ -1122,15 +1156,15 @@ impl Render for SearchAppView {
                                     let def_id = def_web_eng.as_ref().map(|e| e.id.clone());
                                     col.child(
                                         h_dir()
-                                            .gap(px(8.0))
+                                            .gap(spx(8.0))
                                             .flex_wrap()
                                             .justify_center()
                                             .when(show_web_cta, |row| {
                                                 row.child(
                                                     Button::new("empty-web-search-btn")
                                                         .primary()
-                                                        .h(px(BTN_H_STANDARD))
-                                                        .px(px(14.0))
+                                                        .h(spx(BTN_H_STANDARD))
+                                                        .px(spx(14.0))
                                                         .icon(t3k_btn_icon("globe"))
                                                         .label(i18n::tr_zh_fmt(
                                                             "用 {{engine}} 浏览器搜索 (Shift+Enter)",
@@ -1152,8 +1186,8 @@ impl Render for SearchAppView {
                                                 row.child(
                                                     Button::new("empty-switch-content")
                                                         .outline()
-                                                        .h(px(BTN_H_STANDARD))
-                                                        .px(px(14.0))
+                                                        .h(spx(BTN_H_STANDARD))
+                                                        .px(spx(14.0))
                                                         .icon(t3k_btn_icon("file-text"))
                                                         .label(i18n::tr_zh("按需穿透全文内容 (Enter)"))
                                                         .on_click(cx.listener(
@@ -1170,7 +1204,7 @@ impl Render for SearchAppView {
                                 .when(show_web_cta && !quick_web_engines.is_empty(), |col| {
                                     col.child(
                                         h_dir()
-                                            .gap(px(6.0))
+                                            .gap(spx(6.0))
                                             .flex_wrap()
                                             .justify_center()
                                             .children(quick_web_engines.into_iter().enumerate().map(
@@ -1184,11 +1218,11 @@ impl Render for SearchAppView {
                                                         .id(SharedString::from(format!(
                                                             "empty-web-chip-{i}"
                                                         )))
-                                                        .h(px(26.0))
-                                                        .px(px(9.0))
-                                                        .gap(px(5.0))
+                                                        .h(spx(28.0))
+                                                        .px(spx(10.0))
+                                                        .gap(spx(5.5))
                                                         .items_center()
-                                                        .rounded(px(R_CONTROL))
+                                                        .rounded(spx(R_CONTROL))
                                                         .bg(pal.surface_elevated)
                                                         .border_1()
                                                         .border_color(pal.border_hairline)
@@ -1209,13 +1243,13 @@ impl Render for SearchAppView {
                                                         ))
                                                         .child(
                                                             div()
-                                                                .size(px(6.0))
+                                                                .size(spx(6.5))
                                                                 .rounded(px(99.0))
                                                                 .bg(dot_c),
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(fpx(TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
                                                                 .child(eng.name),
@@ -1277,27 +1311,27 @@ impl Render for SearchAppView {
             .when_some(self.last_excluded_undo_path.clone(), |col, p| {
                 col.child(self.render_exclude_undo_banner(&p, pal, cx))
             })
-            // 7. 高信息密度可交互底部状态栏（多语言 + RTL 镜像 + 长语种弹性换行防重叠）
+            // 7. 高信息密度可交互底部状态栏（多语言 + RTL 镜像 + 长语种弹性换行防重叠 + UI 缩放同步）
             .child(
                 desktop_status_bar(pal)
                     .flex_row_dir()
                     .flex_wrap()
                     .h_auto()
-                    .min_h(px(28.0))
-                    .py(px(3.0))
-                    .gap(px(6.0))
+                    .min_h(spx(30.0))
+                    .py(spx(3.5))
+                    .gap(spx(6.5))
                     .child(
                         h_dir()
                             .flex_1()
-                            .gap(px(6.0))
+                            .gap(spx(6.5))
                             .items_center()
                             .min_w_0()
                             .overflow_hidden()
-                            .child(div().size(px(6.0)).flex_shrink_0().rounded(px(99.0)).bg(status_dot_color))
+                            .child(div().size(spx(6.5)).flex_shrink_0().rounded(px(99.0)).bg(status_dot_color))
                             .child(
                                 div()
                                     .min_w_0()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .text_start_dir()
@@ -1308,10 +1342,10 @@ impl Render for SearchAppView {
                             .child(
                                 h_dir()
                                     .id("status-rebuild-btn")
-                                    .px(px(5.5))
-                                    .py(px(1.0))
-                                    .rounded(px(R_CHIP))
-                                    .gap(px(3.5))
+                                    .px(spx(6.0))
+                                    .py(spx(1.5))
+                                    .rounded(spx(R_CHIP))
+                                    .gap(spx(4.0))
                                     .items_center()
                                     .flex_shrink_0()
                                     .cursor_pointer()
@@ -1319,17 +1353,20 @@ impl Render for SearchAppView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.rebuild_index(cx);
                                     }))
-                                    .child(lucide_svg("refresh-cw", 11.0).text_color(pal.text_muted))
+                                    .child(
+                                        lucide_svg("refresh-cw", scale_dim(11.5))
+                                            .text_color(pal.text_muted),
+                                    )
                                     .child(kbd_cap_compact("F5", pal)),
                             )
                             // Live / 已暂停 实时监控切换胶囊
                             .child(
                                 h_dir()
                                     .id("status-live-toggle")
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(R_CHIP))
-                                    .gap(px(4.0))
+                                    .px(spx(6.5))
+                                    .py(spx(1.5))
+                                    .rounded(spx(R_CHIP))
+                                    .gap(spx(4.0))
                                     .items_center()
                                     .flex_shrink_0()
                                     .cursor_pointer()
@@ -1349,7 +1386,7 @@ impl Render for SearchAppView {
                                             } else {
                                                 "pause"
                                             },
-                                            10.0,
+                                            scale_dim(10.5),
                                         )
                                         .text_color(if self.settings.live_refresh_enabled {
                                             pal.accent_text
@@ -1359,7 +1396,7 @@ impl Render for SearchAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(fpx(TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if self.settings.live_refresh_enabled {
                                                 pal.accent_text
@@ -1378,10 +1415,10 @@ impl Render for SearchAppView {
                                 row.child(
                                     h_dir()
                                         .id("status-stop-scan")
-                                        .px(px(7.0))
-                                        .py(px(1.0))
-                                        .rounded(px(R_CHIP))
-                                        .gap(px(3.5))
+                                        .px(spx(7.5))
+                                        .py(spx(1.5))
+                                        .rounded(spx(R_CHIP))
+                                        .gap(spx(4.0))
                                         .items_center()
                                         .flex_shrink_0()
                                         .cursor_pointer()
@@ -1393,10 +1430,12 @@ impl Render for SearchAppView {
                                                 Some(i18n::tr_zh_str("已中止当前检索"));
                                             cx.notify();
                                         }))
-                                        .child(lucide_svg("x", 10.5).text_color(pal.danger))
+                                        .child(
+                                            lucide_svg("x", scale_dim(11.0)).text_color(pal.danger),
+                                        )
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(fpx(TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.danger)
                                                 .child(i18n::tr_zh("停止")),
@@ -1409,12 +1448,12 @@ impl Render for SearchAppView {
                         h_dir()
                             .flex_shrink_0()
                             .flex_wrap()
-                            .gap(px(8.0))
+                            .gap(spx(9.0))
                             .items_center()
                             .child(
                                 h_dir()
                                     .id("status-act-open")
-                                    .gap(px(4.0))
+                                    .gap(spx(4.5))
                                     .items_center()
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(pal.text_primary))
@@ -1427,7 +1466,7 @@ impl Render for SearchAppView {
                             .child(
                                 h_dir()
                                     .id("status-act-folder")
-                                    .gap(px(4.0))
+                                    .gap(spx(4.5))
                                     .items_center()
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(pal.text_primary))
@@ -1440,7 +1479,7 @@ impl Render for SearchAppView {
                             .child(
                                 h_dir()
                                     .id("status-act-preview")
-                                    .gap(px(4.0))
+                                    .gap(spx(4.5))
                                     .items_center()
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(pal.text_primary))
@@ -1453,7 +1492,7 @@ impl Render for SearchAppView {
                             .child(
                                 h_dir()
                                     .id("status-act-copy")
-                                    .gap(px(4.0))
+                                    .gap(spx(4.5))
                                     .items_center()
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(pal.text_primary))
@@ -1466,7 +1505,7 @@ impl Render for SearchAppView {
                             .child(
                                 h_dir()
                                     .id("status-act-export")
-                                    .gap(px(4.0))
+                                    .gap(spx(4.5))
                                     .items_center()
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(pal.text_primary))
@@ -1479,7 +1518,7 @@ impl Render for SearchAppView {
                             .child(
                                 h_dir()
                                     .id("status-act-esc")
-                                    .gap(px(4.0))
+                                    .gap(spx(4.5))
                                     .items_center()
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(pal.text_primary))

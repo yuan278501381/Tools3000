@@ -1582,5 +1582,13 @@
   "高刷||Smooth": "Siêu mượt",
   "高精度||Medium": "Độ chính xác cao",
   "默认||Default": "Mặc định",
-  "鼠标自动运镜||Auto Zoom": "Thu phóng theo chuột"
+  "鼠标自动运镜||Auto Zoom": "Thu phóng theo chuột",
+  "Toolbar button hidden (middle-click grip to restore, right-click toolbar to customize)": "Đã ẩn nút thanh công cụ (nhấn chuột giữa vào tay cầm để khôi phục, nhấn chuột phải để tùy chỉnh)",
+  "All screenshot toolbar buttons restored": "Đã khôi phục toàn bộ nút trên thanh công cụ chụp ảnh",
+  "Hide this button": "Ẩn nút này",
+  "Restore all toolbar buttons": "Khôi phục tất cả nút thanh công cụ",
+  "Customize toolbar...": "Tùy chỉnh thanh công cụ...",
+  "Clipboard is busy; copy failed (saved to history, please retry)": "Bảng nhớ tạm đang bận; sao chép thất bại (đã lưu vào lịch sử, vui lòng thử lại)",
+  "Clipboard is busy; copy failed, please retry": "Bảng nhớ tạm đang bận; sao chép thất bại, vui lòng thử lại",
+  "Recording encoder initialization failed. Please switch format or retry": "Không thể khởi tạo bộ mã hóa quay màn hình. Vui lòng đổi định dạng hoặc thử lại"
 }
