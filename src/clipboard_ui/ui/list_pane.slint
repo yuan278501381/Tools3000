@@ -104,6 +104,7 @@ export component ClipListCard inherits Rectangle {
     callback card-drag-start(int) -> bool;
     callback card-context-menu(int, length, length);
     callback card-inline-action(int, string); // "copy" | "pinImage" | "pin" | "delete"
+    callback card-hover-changed(int, bool, length);
     callback hover-tooltip(string, length, length);
 
     property <bool> is-compact: root.list-density == "compact";
@@ -120,6 +121,13 @@ export component ClipListCard inherits Rectangle {
             || act-pin-ta.has-hover
             || act-del-ta.has-hover;
         property <bool> card-hovered: card-ta.has-hover || self.inline-btn-hovered;
+        changed card-hovered => {
+            root.card-hover-changed(
+                root.item.index,
+                self.card-hovered,
+                self.absolute-position.y + self.height / 2
+            );
+        }
         property <bool> show-inline-actions: !root.multi-select-active
             && !root.item.dragging
             && (root.item.selected || self.card-hovered);
@@ -1219,6 +1227,8 @@ export component ClipListPane inherits Rectangle {
     callback card-drag-start(int) -> bool;
     callback card-context-menu(int, length, length);
     callback card-inline-action(int, string);
+    callback card-hover-changed(int, bool, length);
+    callback list-scrolled();
     callback hover-tooltip(string, length, length);
 
     public function scroll-to-row(idx: int) {
@@ -1286,6 +1296,7 @@ export component ClipListPane inherits Rectangle {
         visible: root.items.length > 0;
         vertical-scrollbar-policy: ScrollBarPolicy.always-off;
         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        changed viewport-y => { root.list-scrolled(); }
 
         for item in root.items : ClipListCard {
             width: list-view.visible-width;
@@ -1302,6 +1313,7 @@ export component ClipListPane inherits Rectangle {
             card-drag-start(i) => { root.card-drag-start(i); }
             card-context-menu(i, gx, gy) => { root.card-context-menu(i, gx, gy); }
             card-inline-action(i, act) => { root.card-inline-action(i, act); }
+            card-hover-changed(i, hov, cy) => { root.card-hover-changed(i, hov, cy); }
             hover-tooltip(t, tx, ty) => { root.hover-tooltip(t, tx, ty); }
         }
     }
