@@ -1125,7 +1125,7 @@ impl SnapZonesManager {
         let dark = cfg.is_dark_theme();
         let accent = parse_hex_color(&cfg.accent_color, [0.23, 0.51, 0.96]);
         let hi_alpha = cfg.snap_zones.highlight_opacity.clamp(0.12, 0.78);
-        let scale = (mon.dpi as f32 / 96.0).max(1.0);
+        let scale = cfg.effective_ui_scale(mon);
         let radius = 6.0 * scale;
         let show_numbers = cfg.snap_zones.show_zone_numbers;
         let source_alpha = (fade_alpha.clamp(0.10, 1.0) * 255.0).round() as u8;

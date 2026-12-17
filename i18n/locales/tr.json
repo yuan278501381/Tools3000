@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "Önce yön çizgisi çizin",
     "gesture_suffix_hint": "Çizdikten sonra bırakmadan basarak aynı hareketi ayırın (örn. ↑ + Sol Tık)",
     "gesture_suffix_draw_first_tip": "Lütfen önce bir yön hareketi kaydedin veya seçin",
-    "gesture_suffix_same_trigger_tip": "Etkin tetikleme düğmesiyle aynı olamaz"
+    "gesture_suffix_same_trigger_tip": "Etkin tetikleme düğmesiyle aynı olamaz",
+    "todo_rem_invalid_date": "Geçersiz tarih biçimi. Lütfen YYYY-MM-DD girin",
+    "todo_rem_invalid_time": "Geçersiz saat biçimi. Lütfen HH:MM girin (ör. 22:30)",
+    "todo_qa_placeholder": "Hızlı görev ekle... Kaydetmek için Enter, iptal için Esc",
+    "todo_qa_added_more": "{{count}} görev eklendi. Yenisini eklemek için yazmaya devam edin",
+    "todo_qa_switch_list": "Hedef listeyi değiştir ({{current}}/{{total}})",
+    "todo_qa_title": "Hızlı Görev Ekle",
+    "todo_qa_keep_adding": "Seri",
+    "todo_qa_cancel_esc": "İptal (Esc)",
+    "todo_qa_due_today": "Bugün son",
+    "todo_qa_open_full": "Görevleri Aç",
+    "ui_scale_toast_auto": "Arayüz Ölçeği: Otomatik ({{pct}}%)",
+    "ui_scale_toast_fixed": "Arayüz Ölçeği: {{pct}}%",
+    "gen_ui_scale_title": "Genel Arayüz Ölçeği",
+    "gen_ui_scale_auto": "Otomatik (Akıllı HiDPI)",
+    "cap_copy_drop_file_title": "Ekran görüntüsünü resim dosyası olarak da kopyala (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "Süper Panel ve Hızlı Eylemler",

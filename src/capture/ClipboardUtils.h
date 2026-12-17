@@ -2,10 +2,14 @@
 
 #include <opencv2/opencv.hpp>
 #include <windows.h>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace tools3000::capture {
+
+/// 配置键：截图复制时是否额外附加 CF_HDROP 文件拖拽句柄（默认 false，纯图写入避免微信/浏览器/Office 误走文件附件分支）
+inline constexpr const char* kCaptureCopyAsDropFileConfigKey = "/capture/copyAsDropFile";
 
 /**
  * @brief 世界级多格式剪贴板写入引擎 (ClipboardUtils)
@@ -51,6 +55,8 @@ public:
      * @param sourceRegion 来源截取区域（若非空，将注入 Tools3000 原位贴图元数据）
      * @param padX 外壳横向内边距 (px)
      * @param padY 外壳纵向内边距 (px)
+     * @param preEncodedPng 可选的调用方预编码 PNG 字节流，避免重复编码
+     * @param includeDropFile 是否额外写入 CF_HDROP 文件句柄（默认 std::nullopt 时读取 /capture/copyAsDropFile，缺省 false）
      * @return true 写入成功, false 写入失败
      */
     static bool copyImageToClipboard(const cv::Mat& image,
@@ -59,7 +65,8 @@ public:
                                      const CaptureRegion* sourceRegion = nullptr,
                                      int padX = 0,
                                      int padY = 0,
-                                     const std::vector<uint8_t>* preEncodedPng = nullptr);
+                                     const std::vector<uint8_t>* preEncodedPng = nullptr,
+                                     std::optional<bool> includeDropFile = std::nullopt);
 
     /**
      * @brief 判断本地文件路径扩展名是否属于受支持的可贴图片格式（不区分大小写）

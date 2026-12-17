@@ -41,8 +41,11 @@ use crate::theme_bridge::{
 };
 #[allow(unused_imports)]
 pub use crate::typography::{
-    quantize_type_size, tabular_num_features, TypographyExt, LH_CAPTION, TYPE_BODY, TYPE_CAPTION,
-    TYPE_DISPLAY, TYPE_HARDWARE_SILKSCREEN, TYPE_SUBHEAD, TYPE_TITLE, WEIGHT_BODY, WEIGHT_STRONG,
+    fpx, lh_body_px, lh_caption_px, lh_display_px, lh_subhead_px, lh_title_px, quantize_type_size,
+    scale_dim, scale_font, spx, tabular_num_features, type_body_px, type_caption_px,
+    type_display_px, type_subhead_px, type_title_px, TypographyExt, LH_CAPTION, TYPE_BODY,
+    TYPE_CAPTION, TYPE_DISPLAY, TYPE_HARDWARE_SILKSCREEN, TYPE_SUBHEAD, TYPE_TITLE, WEIGHT_BODY,
+    WEIGHT_STRONG,
 };
 
 /// 精密桌面控件高度令牌（对齐 WinUI 3 Fluent 2 / macOS Sequoia / Linear 舒展按键尺度）
@@ -152,10 +155,10 @@ impl T3kButton {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, height: f32) -> Self {
         let pad_x = if height >= BTN_H_STANDARD { 13.0 } else { 11.0 };
         let inner = Button::new(id.into())
-            .with_size(Size::Size(px(BTN_SIZE_TOKEN_PX)))
-            .h(px(height))
-            .px(px(pad_x))
-            .rounded(px(BTN_RADIUS_PX))
+            .with_size(Size::Size(spx(BTN_SIZE_TOKEN_PX)))
+            .h(spx(height))
+            .px(spx(pad_x))
+            .rounded(spx(BTN_RADIUS_PX))
             .font_weight(FontWeight::MEDIUM)
             .label(label.into());
         Self {
@@ -678,7 +681,7 @@ pub fn tools3000_brand_logo(size_px: f32) -> Div {
     ];
 
     div()
-        .size(px(size_px))
+        .size(spx(size_px))
         .flex_shrink_0()
         .child(
             canvas(
@@ -722,9 +725,9 @@ pub fn tools3000_brand_logo_framed(pal: GpuiPalette, frame_px: f32, logo_px: f32
         Hsla::from(rgb(0xFFFFFF))
     };
     div()
-        .size(px(frame_px))
+        .size(spx(frame_px))
         .flex_shrink_0()
-        .rounded(px((frame_px * 0.24).clamp(8.0, 14.0)))
+        .rounded(spx((frame_px * 0.24).clamp(8.0, 14.0)))
         .bg(frame_bg)
         .border_1()
         .border_color(pal.border_subtle)
@@ -738,13 +741,13 @@ pub fn tools3000_brand_logo_framed(pal: GpuiPalette, frame_px: f32, logo_px: f32
 /// 克制单色官方 Lucide 导航图标（未选中静谧中性灰，选中精致宝石强调色）
 pub fn mono_nav_icon(lucide_name: &str, active: bool, pal: GpuiPalette, size_px: f32) -> Div {
     div()
-        .size(px(size_px + 3.0))
+        .size(spx(size_px + 3.0))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
         .child(
-            lucide_svg(lucide_name, size_px).text_color(if active {
+            lucide_svg(lucide_name, scale_dim(size_px)).text_color(if active {
                 pal.accent_text
             } else {
                 pal.text_secondary
@@ -758,8 +761,8 @@ pub fn svg_squircle(lucide_name: &str, tint_hex: u32, dark: bool, box_px: f32, i
     let border = hex_alpha(tint_hex, if dark { 0x34 } else { 0x20 });
     let fg = crate::theme_bridge::calibrated_rgb(tint_hex);
     div()
-        .size(px(box_px))
-        .rounded(px(R_CONTROL))
+        .size(spx(box_px))
+        .rounded(spx(R_CONTROL))
         .bg(bg)
         .border_1()
         .border_color(border)
@@ -767,7 +770,7 @@ pub fn svg_squircle(lucide_name: &str, tint_hex: u32, dark: bool, box_px: f32, i
         .flex()
         .items_center()
         .justify_center()
-        .child(lucide_svg(lucide_name, icon_px).text_color(fg))
+        .child(lucide_svg(lucide_name, scale_dim(icon_px)).text_color(fg))
 }
 
 /// 3D PBT 实体键帽单一事实源（SSOT）材质色彩令牌，自动适配深浅色与护眼暖纸表面材质
@@ -955,12 +958,13 @@ fn render_keycap_glyph(
     weight: FontWeight,
     color: Hsla,
 ) -> AnyElement {
+    let scaled_text = fpx(text_px.max(TYPE_CAPTION));
     match resolve_keycap_visual(raw_token) {
         KeycapVisual::Icon(icon_name) => {
             let eff_px = if icon_name == "key-win" {
-                (icon_px - 1.2).max(10.0)
+                scale_dim((icon_px - 1.2).max(10.0))
             } else {
-                icon_px
+                scale_dim(icon_px)
             };
             lucide_svg(icon_name, eff_px)
                 .text_color(color)
@@ -974,7 +978,7 @@ fn render_keycap_glyph(
             };
             div()
                 .font_family(mono_font)
-                .text_size(px(text_px))
+                .text_size(scaled_text)
                 .font_weight(weight)
                 .text_color(color)
                 .whitespace_nowrap()
@@ -983,7 +987,7 @@ fn render_keycap_glyph(
         }
         KeycapVisual::Verbatim => div()
             .font_family(mono_font)
-            .text_size(px(text_px))
+            .text_size(scaled_text)
             .font_weight(weight)
             .text_color(color)
             .whitespace_nowrap()
@@ -997,15 +1001,15 @@ fn render_keycap_glyph(
 /// 确保阿拉伯语等 RTL 环境下 `C:\Users\...`、`explorer.exe`、`Ctrl+Shift+A` 绝不倒序乱排。
 pub fn code_badge(text: impl AsRef<str>, pal: GpuiPalette) -> Div {
     div()
-        .px(px(7.0))
-        .py(px(2.0))
+        .px(spx(7.0))
+        .py(spx(2.0))
         .flex_shrink_0()
-        .rounded(px(R_CHIP))
+        .rounded(spx(R_CHIP))
         .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
         .font_family(cached_mono_font_family())
-        .text_size(px(TYPE_CAPTION))
+        .text_size(fpx(TYPE_CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(pal.text_primary)
         .whitespace_nowrap()
@@ -1018,15 +1022,15 @@ pub fn kbd_cap(text: impl Into<String>, pal: GpuiPalette) -> Div {
     let tok = pbt_keycap_tokens(pal);
     let is_icon = matches!(resolve_keycap_visual(&label), KeycapVisual::Icon(_));
     div()
-        .h(px(24.0))
-        .min_w(px(26.0))
-        .px(px(if is_icon { 6.5 } else { 7.5 }))
+        .h(spx(24.0))
+        .min_w(spx(26.0))
+        .px(spx(if is_icon { 6.5 } else { 7.5 }))
         .pb(px(1.0))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.0))
+        .rounded(spx(6.0))
         .bg(tok.face_bg)
         .border_t_1()
         .border_l_1()
@@ -1066,7 +1070,7 @@ pub fn kbd_cap(text: impl Into<String>, pal: GpuiPalette) -> Div {
         .child(render_keycap_glyph(
             &label,
             13.2,
-            11.8,
+            TYPE_CAPTION,
             cached_mono_font_family(),
             FontWeight::SEMIBOLD,
             tok.text_col,
@@ -1079,15 +1083,15 @@ pub fn kbd_cap_compact(text: impl Into<String>, pal: GpuiPalette) -> Div {
     let tok = pbt_keycap_tokens(pal);
     let is_icon = matches!(resolve_keycap_visual(&label), KeycapVisual::Icon(_));
     div()
-        .h(px(21.0))
-        .min_w(px(22.0))
-        .px(px(if is_icon { 5.0 } else { 5.5 }))
+        .h(spx(21.0))
+        .min_w(spx(22.0))
+        .px(spx(if is_icon { 5.0 } else { 5.5 }))
         .pb(px(0.5))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(5.0))
+        .rounded(spx(5.0))
         .bg(tok.face_bg)
         .border_t_1()
         .border_l_1()
@@ -1120,7 +1124,7 @@ pub fn kbd_cap_compact(text: impl Into<String>, pal: GpuiPalette) -> Div {
         .child(render_keycap_glyph(
             &label,
             12.0,
-            11.2,
+            TYPE_CAPTION,
             cached_mono_font_family(),
             FontWeight::SEMIBOLD,
             tok.text_col,
@@ -1132,19 +1136,19 @@ pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
     let parts = split_hotkey_tokens(combo);
     if parts.is_empty() {
         return div()
-            .text_size(px(crate::typography::TYPE_CAPTION))
+            .text_size(fpx(TYPE_CAPTION))
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
             .whitespace_nowrap()
             .child(i18n::t_or("hotkey.unbound", "未绑定", "Unbound"));
     }
-    let mut row = h_flex().gap(px(4.0)).items_center().flex_shrink_0();
+    let mut row = h_flex().gap(spx(4.0)).items_center().flex_shrink_0();
     for (idx, part) in parts.into_iter().enumerate() {
         if idx > 0 {
             row = row.child(
                 div()
                     .font_family(cached_mono_font_family())
-                    .text_size(px(crate::typography::TYPE_CAPTION))
+                    .text_size(fpx(TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
                     .child("+"),
@@ -1161,13 +1165,13 @@ pub fn kbd_combo_compact(combo: &str, pal: GpuiPalette) -> Div {
     if parts.is_empty() {
         return div();
     }
-    let mut row = h_flex().gap(px(3.0)).items_center().flex_shrink_0();
+    let mut row = h_flex().gap(spx(3.0)).items_center().flex_shrink_0();
     for (idx, part) in parts.into_iter().enumerate() {
         if idx > 0 {
             row = row.child(
                 div()
                     .font_family(cached_mono_font_family())
-                    .text_size(px(crate::typography::TYPE_CAPTION))
+                    .text_size(fpx(TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
                     .child("+"),
@@ -1187,16 +1191,16 @@ pub fn menu_shortcut_hint(combo: &str, pal: GpuiPalette) -> Div {
     let mono = cached_mono_font_family();
     let mut row = h_flex()
         .flex_shrink_0()
-        .when(!is_rtl(), |d| d.pl(px(10.0)))
-        .when(is_rtl(), |d| d.pr(px(10.0)))
-        .gap(px(2.5))
+        .when(!is_rtl(), |d| d.pl(spx(10.0)))
+        .when(is_rtl(), |d| d.pr(spx(10.0)))
+        .gap(spx(2.5))
         .items_center();
     for (idx, part) in parts.into_iter().enumerate() {
         if idx > 0 {
             row = row.child(
                 div()
                     .font_family(mono.clone())
-                    .text_size(px(crate::typography::TYPE_CAPTION))
+                    .text_size(fpx(TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
                     .child("+"),
@@ -1204,8 +1208,8 @@ pub fn menu_shortcut_hint(combo: &str, pal: GpuiPalette) -> Div {
         }
         row = row.child(render_keycap_glyph(
             part,
-            11.8,
-            11.8,
+            12.0,
+            TYPE_CAPTION,
             mono.clone(),
             FontWeight::MEDIUM,
             pal.text_muted,
@@ -1268,10 +1272,10 @@ pub fn hotkey_recorder_slot(
 
     div()
         .id(id)
-        .h(px(34.0))
-        .min_w(px(38.0))
-        .px(px(6.5))
-        .rounded(px(8.5))
+        .h(spx(34.0))
+        .min_w(spx(38.0))
+        .px(spx(6.5))
+        .rounded(spx(8.5))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -1289,13 +1293,13 @@ pub fn hotkey_recording_prompt(text: impl Into<SharedString>, pal: GpuiPalette) 
     let raw: SharedString = text.into();
     let localized = i18n::tr_zh(raw.as_ref());
     h_dir()
-        .px(px(4.5))
-        .gap(px(6.0))
+        .px(spx(4.5))
+        .gap(spx(6.0))
         .items_center()
-        .child(lucide_svg("keyboard", 13.5).text_color(pal.accent_text))
+        .child(lucide_svg("keyboard", scale_dim(13.5)).text_color(pal.accent_text))
         .child(
             div()
-                .text_size(px(crate::typography::TYPE_CAPTION))
+                .text_size(fpx(TYPE_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.accent_text)
                 .whitespace_nowrap()
@@ -1308,8 +1312,8 @@ pub fn hotkey_empty_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -> D
     let raw: SharedString = text.into();
     let localized = i18n::tr_zh(raw.as_ref());
     div()
-        .px(px(4.5))
-        .text_size(px(crate::typography::TYPE_CAPTION))
+        .px(spx(4.5))
+        .text_size(fpx(TYPE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(pal.text_muted)
         .whitespace_nowrap()
@@ -1359,9 +1363,9 @@ pub fn hotkey_exclusion_trigger(
     if excluded_apps.is_empty() {
         div()
             .id(id)
-            .size(px(26.0))
+            .size(spx(26.0))
             .flex_shrink_0()
-            .rounded(px(R_CONTROL))
+            .rounded(spx(R_CONTROL))
             .flex()
             .items_center()
             .justify_center()
@@ -1371,29 +1375,29 @@ pub fn hotkey_exclusion_trigger(
             .text_color(pal.text_muted)
             .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-            .child(lucide_svg("shield", 13.5).text_color(pal.text_muted))
+            .child(lucide_svg("shield", scale_dim(13.5)).text_color(pal.text_muted))
     } else {
         let hover_bg = hex_alpha(pal.accent_hex, if pal.dark { 0x36 } else { 0x22 });
         let count_str = excluded_apps.len().to_string();
         h_dir()
             .id(id)
-            .h(px(24.0))
-            .px(px(6.5))
+            .h(spx(24.0))
+            .px(spx(6.5))
             .flex_shrink_0()
-            .rounded(px(R_CHIP))
+            .rounded(spx(R_CHIP))
             .items_center()
             .justify_center()
-            .gap(px(3.5))
+            .gap(spx(3.5))
             .cursor_pointer()
             .bg(pal.accent_soft)
             .border_1()
             .border_color(pal.accent_border)
             .hover(move |s| s.bg(hover_bg))
             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-            .child(lucide_svg("shield", 12.0).text_color(pal.accent_text))
+            .child(lucide_svg("shield", scale_dim(12.0)).text_color(pal.accent_text))
             .child(
                 div()
-                    .text_size(px(TYPE_CAPTION))
+                    .text_size(fpx(TYPE_CAPTION))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pal.accent_text)
                     .tabular_nums()
@@ -1423,13 +1427,13 @@ pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -
     let parts = split_hotkey_tokens(combo);
     if parts.is_empty() {
         return div()
-            .px(px(9.0))
-            .py(px(3.0))
-            .rounded(px(6.5))
+            .px(spx(9.0))
+            .py(spx(3.0))
+            .rounded(spx(6.5))
             .bg(pal.control_track)
             .border_1()
             .border_color(pal.border_hairline)
-            .text_size(px(crate::typography::TYPE_CAPTION))
+            .text_size(fpx(TYPE_CAPTION))
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
             .whitespace_nowrap()
@@ -1437,13 +1441,13 @@ pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -
     }
 
     let tok = pbt_keycap_tokens(pal);
-    let mut inner = h_flex().gap(px(4.5)).items_center();
+    let mut inner = h_flex().gap(spx(4.5)).items_center();
     for (idx, part) in parts.into_iter().enumerate() {
         if idx > 0 {
             inner = inner.child(
                 div()
                     .font_family(mono_font.clone())
-                    .text_size(px(crate::typography::TYPE_CAPTION))
+                    .text_size(fpx(TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
                     .child("+"),
@@ -1452,7 +1456,7 @@ pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -
         inner = inner.child(render_keycap_glyph(
             part,
             13.2,
-            12.0,
+            TYPE_CAPTION,
             mono_font.clone(),
             FontWeight::SEMIBOLD,
             tok.text_col,
@@ -1460,15 +1464,15 @@ pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -
     }
 
     div()
-        .h(px(27.0))
-        .min_w(px(32.0))
-        .px(px(10.0))
+        .h(spx(27.0))
+        .min_w(spx(32.0))
+        .px(spx(10.0))
         .pb(px(1.0))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(7.0))
+        .rounded(spx(7.0))
         .bg(tok.face_bg)
         .border_t_1()
         .border_l_1()
@@ -1535,13 +1539,13 @@ pub fn physical_syntax_keycap(
         pal.accent_text
     };
     div()
-        .h(px(23.0))
-        .px(px(7.5))
+        .h(spx(23.0))
+        .px(spx(7.5))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.0))
+        .rounded(spx(6.0))
         .bg(face_bg)
         .border_t_1()
         .border_l_1()
@@ -1558,7 +1562,7 @@ pub fn physical_syntax_keycap(
         .child(
             div()
                 .font_family(mono_font)
-                .text_size(px(crate::typography::TYPE_CAPTION))
+                .text_size(fpx(TYPE_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text_col)
                 .whitespace_nowrap()
@@ -1633,16 +1637,16 @@ pub fn segmented_item(
     let el = titlebar_clickable(
         div()
             .id(id)
-            .h(px(height_px))
-            .px(px(11.0))
+            .h(spx(height_px))
+            .px(spx(11.0))
             .flex_shrink_0()
-            .rounded(px(5.0))
+            .rounded(spx(5.0))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .whitespace_nowrap()
-            .text_size(px(crate::typography::TYPE_BODY))
+            .text_size(fpx(TYPE_BODY))
             .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .text_color(if active { pal.text_primary } else { pal.text_secondary }),
     );
@@ -1663,15 +1667,15 @@ pub fn segmented_item(
 pub fn desktop_status_bar(pal: GpuiPalette) -> Div {
     h_dir()
         .w_full()
-        .h(px(STATUSBAR_H))
+        .h(spx(STATUSBAR_H))
         .flex_shrink_0()
-        .px(px(12.0))
+        .px(spx(12.0))
         .bg(pal.status_bar_bg)
         .border_t_1()
         .border_color(pal.border_hairline)
         .items_center()
         .justify_between()
-        .text_size(px(crate::typography::TYPE_CAPTION))
+        .text_size(fpx(TYPE_CAPTION))
         .text_color(pal.text_muted)
 }
 
@@ -1679,7 +1683,7 @@ pub fn desktop_status_bar(pal: GpuiPalette) -> Div {
 pub fn section_heading(title: impl Into<String>, pal: GpuiPalette) -> Div {
     div()
         .w_full()
-        .px(px(2.0))
+        .px(spx(2.0))
         .type_caption_strong()
         .text_start_dir()
         .text_color(pal.text_muted)
@@ -1689,16 +1693,16 @@ pub fn section_heading(title: impl Into<String>, pal: GpuiPalette) -> Div {
 /// 克制静谧状态胶囊（用于卡片内联状态指示，零过度饱和，支持 RTL）
 pub fn status_pill(dot_color: Hsla, text: impl Into<String>, pal: GpuiPalette) -> Div {
     h_dir()
-        .px(px(8.0))
-        .py(px(2.5))
+        .px(spx(8.0))
+        .py(spx(2.5))
         .flex_shrink_0()
         .rounded(px(99.0))
         .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
-        .gap(px(5.5))
+        .gap(spx(5.5))
         .items_center()
-        .child(div().size(px(6.0)).flex_shrink_0().rounded(px(99.0)).bg(dot_color))
+        .child(div().size(spx(6.0)).flex_shrink_0().rounded(px(99.0)).bg(dot_color))
         .child(
             div()
                 .type_caption()
@@ -1717,17 +1721,17 @@ pub fn pulsing_status_pill(
     pal: GpuiPalette,
 ) -> Div {
     h_dir()
-        .px(px(8.0))
-        .py(px(2.5))
+        .px(spx(8.0))
+        .py(spx(2.5))
         .flex_shrink_0()
         .rounded(px(99.0))
         .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
-        .gap(px(5.5))
+        .gap(spx(5.5))
         .items_center()
         .child(
-            div().size(px(6.5)).flex_shrink_0().rounded(px(99.0)).bg(dot_color).with_animation(
+            div().size(spx(6.5)).flex_shrink_0().rounded(px(99.0)).bg(dot_color).with_animation(
                 anim_id,
                 Animation::new(Duration::from_millis(1800))
                     .repeat()
@@ -1738,7 +1742,7 @@ pub fn pulsing_status_pill(
         )
         .child(
             div()
-                .text_size(px(crate::typography::TYPE_CAPTION))
+                .text_size(fpx(TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
                 .text_color(pal.text_secondary)
@@ -1794,28 +1798,29 @@ pub fn clear_search_capsule(
         } else {
             i18n::tr_zh(txt)
         };
-        base.h(px(26.0))
-            .px(px(10.0))
-            .gap(px(4.5))
-            .child(lucide_svg("x", 12.5).text_color(icon_col))
+        base.h(spx(26.0))
+            .px(spx(10.0))
+            .gap(spx(4.5))
+            .child(lucide_svg("x", scale_dim(12.5)).text_color(icon_col))
             .child(
                 div()
-                    .text_size(px(crate::typography::TYPE_CAPTION))
+                    .text_size(fpx(TYPE_CAPTION))
                     .font_weight(FontWeight::SEMIBOLD)
                     .whitespace_nowrap()
                     .text_color(icon_col)
                     .child(localized),
             )
     } else {
-        base.size(px(22.0)).child(lucide_svg("x", 12.0).text_color(icon_col))
+        base.size(spx(22.0))
+            .child(lucide_svg("x", scale_dim(12.0)).text_color(icon_col))
     }
 }
 
 /// 极净扁平信息卡底座（告别大面积彩色渐变轰炸，改为纯净纸面 + 1px 细线）
 pub fn gradient_hero_card(pal: GpuiPalette) -> Div {
     div()
-        .p(px(16.0))
-        .rounded(px(R_CARD))
+        .p(spx(16.0))
+        .rounded(spx(R_CARD))
         .bg(pal.surface_bg)
         .border_1()
         .border_color(pal.border_subtle)
@@ -1829,19 +1834,19 @@ pub fn t3k_btn_icon(name: &str) -> Icon {
 /// Calm Technology 瑞士 5.5px 语义微点胶囊（1:1 对标旧版 WebView2 `.uikit-badge`，支持 RTL）
 pub fn calm_dot_badge(text: impl Into<String>, dot_color: Hsla, pal: GpuiPalette) -> Div {
     h_dir()
-        .px(px(7.0))
-        .py(px(1.5))
-        .gap(px(5.0))
+        .px(spx(7.0))
+        .py(spx(1.5))
+        .gap(spx(5.0))
         .items_center()
         .flex_shrink_0()
-        .rounded(px(R_CHIP))
+        .rounded(spx(R_CHIP))
         .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
-        .child(div().size(px(5.5)).rounded(px(99.0)).flex_shrink_0().bg(dot_color))
+        .child(div().size(spx(5.5)).rounded(px(99.0)).flex_shrink_0().bg(dot_color))
         .child(
             div()
-                .text_size(px(crate::typography::TYPE_CAPTION))
+                .text_size(fpx(TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
                 .text_color(pal.text_secondary)
@@ -1856,10 +1861,10 @@ pub fn micro_tag(text: impl Into<String>, accent: bool, pal: GpuiPalette) -> Div
         calm_dot_badge(label, pal.accent, pal)
     } else {
         div()
-            .px(px(6.5))
-            .py(px(1.5))
+            .px(spx(6.5))
+            .py(spx(1.5))
             .flex_shrink_0()
-            .rounded(px(R_CHIP))
+            .rounded(spx(R_CHIP))
             .bg(pal.control_track)
             .border_1()
             .border_color(pal.border_hairline)
@@ -1883,33 +1888,33 @@ pub fn notice_banner(
     h_dir()
         .w_full()
         .min_w_0()
-        .px(px(12.0))
-        .py(px(9.5))
-        .rounded(px(R_CARD))
+        .px(spx(12.0))
+        .py(spx(9.5))
+        .rounded(spx(R_CARD))
         .bg(pal.surface_elevated)
         .border_1()
         .border_color(tone)
-        .gap(px(9.0))
+        .gap(spx(9.0))
         .items_start()
         .child(
             div()
-                .pt(px(1.5))
+                .pt(spx(1.5))
                 .flex_shrink_0()
-                .child(lucide_svg(icon_name, 14.5).text_color(tone)),
+                .child(lucide_svg(icon_name, scale_dim(14.5)).text_color(tone)),
         )
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .items_start_dir()
-                .gap(px(2.0))
+                .gap(spx(2.0))
                 .child(
                     div()
                         .w_full()
                         .min_w_0()
                         .whitespace_normal()
                         .text_start_dir()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(fpx(TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
                         .child(title_s),
@@ -1921,8 +1926,8 @@ pub fn notice_banner(
                             .min_w_0()
                             .whitespace_normal()
                             .text_start_dir()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
-                            .line_height(px(17.0))
+                            .text_size(fpx(TYPE_CAPTION))
+                            .line_height(lh_caption_px())
                             .text_color(pal.text_secondary)
                             .child(desc_s),
                     )
@@ -1985,14 +1990,14 @@ pub fn truncated_text_with_tooltip(
     weight: FontWeight,
     color: Hsla,
 ) -> Stateful<Div> {
-    let sz = quantize_type_size(font_size_px);
+    let sz = scale_font(quantize_type_size(font_size_px));
     let safe_weight = if weight.0 < WEIGHT_BODY.0 {
         WEIGHT_BODY
     } else {
         weight
     };
     let full = text.into();
-    let show_tip = estimate_text_display_width_px(&full, sz) > 108.0;
+    let show_tip = estimate_text_display_width_px(&full, sz) > scale_dim(108.0);
     let tip = full.clone();
     div()
         .id(id)
@@ -2019,7 +2024,7 @@ pub fn auto_tooltip_cell_text(
     weight: FontWeight,
     color: Hsla,
 ) -> Stateful<Div> {
-    let sz = quantize_type_size(font_size_px);
+    let sz = scale_font(quantize_type_size(font_size_px));
     let safe_weight = if weight.0 < WEIGHT_BODY.0 {
         WEIGHT_BODY
     } else {
@@ -2053,7 +2058,8 @@ pub fn wrap_truncated_cell_tooltip(
     inner: impl IntoElement,
 ) -> Stateful<Div> {
     let full = full_text.into();
-    let truncated = is_text_likely_truncated(&full, available_w_px, font_size_px);
+    let sz = scale_font(quantize_type_size(font_size_px));
+    let truncated = is_text_likely_truncated(&full, available_w_px, sz);
     let tip = full.clone();
     div()
         .id(id)
@@ -2266,8 +2272,8 @@ pub fn aluminum_monitor_mockup(
         .when_some(caption, |col, cap| {
             col.child(
                 div()
-                    .pt(px(6.0))
-                    .text_size(px(crate::typography::TYPE_CAPTION))
+                    .pt(spx(6.0))
+                    .text_size(fpx(TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
                     .child(cap),
@@ -2331,7 +2337,7 @@ pub fn closing_motto_banner(quote: impl Into<SharedString>, pal: GpuiPalette) ->
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(px(TYPE_SUBHEAD))
+                .text_size(fpx(TYPE_SUBHEAD))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_secondary)
                 .child(quote.into()),
@@ -2623,16 +2629,16 @@ pub fn offline_model_manifest_panel(
                 .gap(px(8.0))
                 .child(
                     h_dir()
-                        .gap(px(6.0))
+                        .gap(spx(6.0))
                         .items_center()
                         .min_w_0()
-                        .child(lucide_svg("link", 13.5).text_color(pal.accent_text))
+                        .child(lucide_svg("link", scale_dim(13.5)).text_color(pal.accent_text))
                         .child(
                             div()
                                 .min_w_0()
                                 .whitespace_normal()
                                 .text_start_dir()
-                                .text_size(px(TYPE_CAPTION))
+                                .text_size(fpx(TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .child(i18n::t_or(
@@ -2680,13 +2686,13 @@ pub fn offline_model_manifest_panel(
         .child(if pack.files.is_empty() {
             div()
                 .w_full()
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(R_CONTROL))
+                .px(spx(10.0))
+                .py(spx(8.0))
+                .rounded(spx(R_CONTROL))
                 .bg(pal.surface_bg)
                 .border_1()
                 .border_color(pal.border_hairline)
-                .text_size(px(TYPE_CAPTION))
+                .text_size(fpx(TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_normal()
                 .text_start_dir()
@@ -2736,7 +2742,7 @@ pub fn offline_model_manifest_panel(
                                         .child(code_badge(&file.file_name, pal))
                                         .child(
                                             div()
-                                                .text_size(px(TYPE_CAPTION))
+                                                .text_size(fpx(TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .tabular_nums()
                                                 .whitespace_nowrap()
@@ -2953,10 +2959,10 @@ pub fn inset_switch_row(
     h_dir()
         .id(id)
         .w_full()
-        .min_h(px(33.0))
-        .px(px(10.0))
-        .py(px(5.0))
-        .gap(px(10.0))
+        .min_h(spx(33.0))
+        .px(spx(10.0))
+        .py(spx(5.0))
+        .gap(spx(10.0))
         .items_center()
         .justify_between()
         .cursor_pointer()
@@ -2970,7 +2976,7 @@ pub fn inset_switch_row(
                 .min_w_0()
                 .truncate()
                 .text_start_dir()
-                .text_size(px(TYPE_CAPTION))
+                .text_size(fpx(TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_primary)
                 .child(label.into()),
@@ -2978,8 +2984,8 @@ pub fn inset_switch_row(
         .child(
             h_dir()
                 .flex_shrink_0()
-                .w(px(30.0))
-                .h(px(17.0))
+                .w(spx(30.0))
+                .h(spx(17.0))
                 .p(px(2.0))
                 .rounded(px(99.0))
                 .items_center()
@@ -2992,7 +2998,7 @@ pub fn inset_switch_row(
                 })
                 .child(
                     div()
-                        .size(px(13.0))
+                        .size(spx(13.0))
                         .rounded(px(99.0))
                         .bg(gpui_kit::white())
                         .shadow(pill_shadows(pal.dark)),
@@ -3015,11 +3021,11 @@ pub fn neutral_checkbox_tile(
     };
     h_dir()
         .id(id)
-        .h(px(29.0))
+        .h(spx(29.0))
         .min_w_0()
-        .px(px(8.5))
-        .gap(px(7.0))
-        .rounded(px(R_CONTROL))
+        .px(spx(8.5))
+        .gap(spx(7.0))
+        .rounded(spx(R_CONTROL))
         .items_center()
         .bg(if checked {
             pal.surface_bg
@@ -3041,9 +3047,9 @@ pub fn neutral_checkbox_tile(
         .when(locked, |el| el.opacity(0.72))
         .child(
             div()
-                .size(px(14.0))
+                .size(spx(14.0))
                 .flex_shrink_0()
-                .rounded(px(4.0))
+                .rounded(spx(4.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -3055,7 +3061,7 @@ pub fn neutral_checkbox_tile(
                 .border_1()
                 .border_color(box_border)
                 .when(checked, |b| {
-                    b.child(lucide_svg("check", 9.5).text_color(gpui_kit::white()))
+                    b.child(lucide_svg("check", scale_dim(9.5)).text_color(gpui_kit::white()))
                 }),
         )
         .child(
@@ -3064,7 +3070,7 @@ pub fn neutral_checkbox_tile(
                 .min_w_0()
                 .truncate()
                 .text_start_dir()
-                .text_size(px(TYPE_CAPTION))
+                .text_size(fpx(TYPE_CAPTION))
                 .font_weight(if checked {
                     FontWeight::MEDIUM
                 } else {
@@ -3318,14 +3324,15 @@ pub fn app_icon_badge(
     size_px: f32,
     fallback_color: Hsla,
 ) -> AnyElement {
+    let eff = scale_dim(size_px);
     if let Some(image) = icon_img {
         img(ImageSource::Image(image))
-            .size(px(size_px))
+            .size(px(eff))
             .flex_shrink_0()
             .object_fit(ObjectFit::Contain)
             .into_any_element()
     } else {
-        lucide_svg(fallback_lucide, size_px)
+        lucide_svg(fallback_lucide, eff)
             .flex_shrink_0()
             .text_color(fallback_color)
             .into_any_element()
@@ -3336,7 +3343,7 @@ pub fn app_icon_badge(
 pub fn entity_chip_remove_btn(id: impl Into<ElementId>, pal: GpuiPalette) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(18.0))
+        .size(spx(18.0))
         .flex_shrink_0()
         .rounded(px(99.0))
         .flex()
@@ -3345,7 +3352,7 @@ pub fn entity_chip_remove_btn(id: impl Into<ElementId>, pal: GpuiPalette) -> Sta
         .cursor_pointer()
         .text_color(pal.text_muted)
         .hover(move |s| s.bg(pal.wash).text_color(pal.danger))
-        .child(lucide_svg("x", 11.0))
+        .child(lucide_svg("x", scale_dim(11.0)))
 }
 
 /// 可定制图标元素的紧凑可移除实体标签胶囊底层封装
@@ -3365,22 +3372,22 @@ pub fn removable_entity_chip_custom_icon(
     };
     let text_el = div()
         .min_w_0()
-        .max_w(px(max_width_px))
+        .max_w(spx(max_width_px))
         .truncate()
-        .text_size(px(TYPE_CAPTION))
+        .text_size(fpx(TYPE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(pal.text_primary)
         .when(is_mono, |el| el.font_family(cached_mono_font_family()))
         .child(display);
 
     h_dir()
-        .h(px(28.0))
+        .h(spx(28.0))
         .max_w_full()
-        .pl(px(9.0))
-        .pr(px(5.0))
-        .gap(px(6.0))
+        .pl(spx(9.0))
+        .pr(spx(5.0))
+        .gap(spx(6.0))
         .items_center()
-        .rounded(px(R_CONTROL))
+        .rounded(spx(R_CONTROL))
         .bg(pal.surface_elevated)
         .border_1()
         .border_color(pal.border_subtle)
@@ -3398,7 +3405,7 @@ pub fn removable_entity_chip(
     pal: GpuiPalette,
     remove_btn: Stateful<Div>,
 ) -> Div {
-    let icon_el = lucide_svg(icon_name, 12.5)
+    let icon_el = lucide_svg(icon_name, scale_dim(12.5))
         .flex_shrink_0()
         .text_color(pal.text_muted)
         .into_any_element();
@@ -3446,10 +3453,10 @@ pub fn inset_nav_row(
     h_dir()
         .id(id)
         .w_full()
-        .min_h(px(46.0))
-        .px(px(14.0))
-        .py(px(9.0))
-        .gap(px(12.0))
+        .min_h(spx(46.0))
+        .px(spx(14.0))
+        .py(spx(9.0))
+        .gap(spx(12.0))
         .items_center()
         .justify_between()
         .cursor_pointer()
@@ -3461,34 +3468,34 @@ pub fn inset_nav_row(
             h_dir()
                 .flex_1()
                 .min_w_0()
-                .gap(px(10.0))
+                .gap(spx(10.0))
                 .items_center()
                 .child(
                     div()
-                        .size(px(28.0))
+                        .size(spx(28.0))
                         .flex_shrink_0()
-                        .rounded(px(7.0))
+                        .rounded(spx(7.0))
                         .bg(pal.surface_elevated)
                         .border_1()
                         .border_color(pal.border_hairline)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(lucide_svg(icon_name, 14.0).text_color(pal.text_secondary)),
+                        .child(lucide_svg(icon_name, scale_dim(14.0)).text_color(pal.text_secondary)),
                 )
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
                         .items_start_dir()
-                        .gap(px(1.5))
+                        .gap(spx(1.5))
                         .child(
                             div()
                                 .w_full()
                                 .min_w_0()
                                 .truncate()
                                 .text_start_dir()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(fpx(TYPE_BODY))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .child(title.into()),
@@ -3500,7 +3507,7 @@ pub fn inset_nav_row(
                                     .min_w_0()
                                     .truncate()
                                     .text_start_dir()
-                                    .text_size(px(TYPE_CAPTION))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(sub),
                             )
@@ -3510,18 +3517,18 @@ pub fn inset_nav_row(
         .child(
             h_dir()
                 .flex_shrink_0()
-                .gap(px(8.0))
+                .gap(spx(8.0))
                 .items_center()
                 .when_some(trailing_badge, |row, badge| {
                     row.child(
                         div()
-                            .px(px(7.5))
-                            .py(px(2.0))
-                            .rounded(px(R_CHIP))
+                            .px(spx(7.5))
+                            .py(spx(2.0))
+                            .rounded(spx(R_CHIP))
                             .bg(pal.control_track)
                             .border_1()
                             .border_color(pal.border_hairline)
-                            .text_size(px(TYPE_CAPTION))
+                            .text_size(fpx(TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .whitespace_nowrap()
                             .tabular_nums()
@@ -3529,7 +3536,7 @@ pub fn inset_nav_row(
                             .child(badge),
                     )
                 })
-                .child(lucide_svg(arrow_icon, 13.5).text_color(pal.text_muted)),
+                .child(lucide_svg(arrow_icon, scale_dim(13.5)).text_color(pal.text_muted)),
         )
 }
 

@@ -12,6 +12,7 @@
 #include "core/translate/TranslateDictionaryAndTts.h"
 #include "core/translate/TranslationService.h"
 #include "core/utils/DragCursorUtils.h"
+#include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/TraceId.h"
@@ -878,6 +879,10 @@ void QuickTranslatePopupWindow::ensureWindowCreated() {
     // 本浮窗是可交互 ID2D1HwndRenderTarget 弹窗，叠加 WS_EX_LAYERED 会导致客户区全透明成空框且鼠标点击穿透。
     SetPropW(hwnd, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
     tools3000::core::WinUtils::allowWindowCapture(hwnd);
+    m_dpiScale = std::clamp(
+        tools3000::core::WinUtils::getUiScale(hwnd),
+        tools3000::core::dpi::MinUserUiScale,
+        tools3000::core::dpi::MaxEffectiveUiScale);
     m_hwnd.store(hwnd, std::memory_order_release);
 }
 
@@ -987,20 +992,25 @@ void QuickTranslatePopupWindow::rebuildLayoutsAndResize(bool repositionAtAnchor)
         return;
     }
 
-    HMONITOR mon = MonitorFromPoint(m_anchorPt, MONITOR_DEFAULTTONEAREST);
+    HMONITOR mon = repositionAtAnchor
+        ? MonitorFromPoint(m_anchorPt, MONITOR_DEFAULTTONEAREST)
+        : MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!mon) {
+        mon = MonitorFromPoint(m_anchorPt, MONITOR_DEFAULTTONEAREST);
+    }
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     if (!mon || !GetMonitorInfoW(mon, &mi)) {
         mi.rcWork = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     }
 
-    UINT dpiX = 96;
-    UINT dpiY = 96;
-    if (mon && SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX >= 96) {
-        m_dpiScale = static_cast<float>(dpiX) / 96.0f;
-    } else {
-        m_dpiScale = tools3000::core::WinUtils::getDpiScale(hwnd);
-    }
+    const float rawScale = mon
+        ? tools3000::core::WinUtils::getUiScaleForMonitor(mon)
+        : tools3000::core::WinUtils::getUiScale(hwnd);
+    m_dpiScale = std::clamp(
+        rawScale,
+        tools3000::core::dpi::MinUserUiScale,
+        tools3000::core::dpi::MaxEffectiveUiScale);
 
     if (!m_bodyFormat) {
         rebuildTextFormats();
@@ -1237,6 +1247,7 @@ void QuickTranslatePopupWindow::presentLoadingOnUiThread(
     m_detectedSourceLang = (m_sourceLangPref != "auto") ? m_sourceLangPref : std::string();
     m_fromClipboard = fromClipboard;
     m_copiedFeedbackActive = false;
+    m_pressedButton = HitButton::None;
     m_loadingFrame = 0;
     m_scrollY = 0.0f;
     m_anchorPt = anchorPt;
@@ -1414,10 +1425,14 @@ void QuickTranslatePopupWindow::hide() {
     m_copiedFeedbackActive = false;
     m_isSavedInVocab = false;
     m_hoveredButton = HitButton::None;
+    m_pressedButton = HitButton::None;
     m_providerDetailUtf8.clear();
     m_dictPhoneticUtf8.clear();
     m_dictSummaryUtf8.clear();
     if (HWND hwnd = m_hwnd.load(std::memory_order_acquire); hwnd && IsWindow(hwnd)) {
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
+        }
         KillTimer(hwnd, kTimerLoadingAnim);
         KillTimer(hwnd, kTimerCopyReset);
         ShowWindow(hwnd, SW_HIDE);
@@ -1458,6 +1473,56 @@ QuickTranslatePopupWindow::HitButton QuickTranslatePopupWindow::hitTestButton(PO
         return HitButton::ProviderBadge;
     }
     return HitButton::None;
+}
+
+D2D1_RECT_F QuickTranslatePopupWindow::buttonRectFor(HitButton btn) const noexcept {
+    switch (btn) {
+        case HitButton::SourceLang:     return m_sourceLangRect;
+        case HitButton::SwapLang:       return m_swapLangRect;
+        case HitButton::TargetLang:     return m_targetLangRect;
+        case HitButton::Close:          return m_closeBtnRect;
+        case HitButton::Pin:            return m_pinBtnRect;
+        case HitButton::Speak:          return m_speakBtnRect;
+        case HitButton::ToggleVocab:    return m_vocabBtnRect;
+        case HitButton::OpenFullWindow: return m_expandBtnRect;
+        case HitButton::Copy:           return m_copyBtnRect;
+        case HitButton::Retry:          return m_retryBtnRect;
+        default:                        return D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+}
+
+bool QuickTranslatePopupWindow::isButtonHitWithSlop(HitButton btn, POINT clientPt, float slopDip) const noexcept {
+    if (!isActionableButton(btn)) return false;
+    const PopupState st = m_state.load(std::memory_order_acquire);
+    if (btn == HitButton::Copy && st != PopupState::Ready) return false;
+    if (btn == HitButton::Retry && st != PopupState::Ready && st != PopupState::Error) return false;
+    const HitButton strictHit = hitTestButton(clientPt);
+    if (strictHit == btn) return true;
+    if (isActionableButton(strictHit) && strictHit != btn) return false;
+    const D2D1_RECT_F rc = buttonRectFor(btn);
+    if (rc.right <= rc.left || rc.bottom <= rc.top) return false;
+    const float safeScale = (std::max)(0.5f, m_dpiScale);
+    const float x = static_cast<float>(clientPt.x) / safeScale;
+    const float y = static_cast<float>(clientPt.y) / safeScale;
+    const float slop = (std::max)(0.0f, slopDip);
+    return x >= rc.left - slop && x <= rc.right + slop &&
+           y >= rc.top - slop && y <= rc.bottom + slop;
+}
+
+void QuickTranslatePopupWindow::executeButtonAction(HitButton btn) {
+    switch (btn) {
+        case HitButton::SourceLang:     showSourceLanguageMenu(); break;
+        case HitButton::SwapLang:       swapLanguages(); break;
+        case HitButton::TargetLang:     showTargetLanguageMenu(); break;
+        case HitButton::Close:          hide(); break;
+        case HitButton::Pin:            m_pinned = !m_pinned; render(); break;
+        case HitButton::Copy:           copyTranslationToClipboard(); break;
+        case HitButton::Retry:          triggerRetry(); break;
+        case HitButton::Speak:          triggerSpeak(); break;
+        case HitButton::ToggleVocab:    toggleSaveToVocab(); break;
+        case HitButton::OpenFullWindow: openInFullTranslatorWindow(); break;
+        default: break;
+    }
 }
 
 void QuickTranslatePopupWindow::copyTranslationToClipboard() {
@@ -1730,8 +1795,13 @@ void QuickTranslatePopupWindow::render() {
         brush.Get(), 1.0f);
 
     // 2. 顶栏交互式语言三件套：[源语种 ▾] [⇄] [目标语种 ▾]
-    auto drawLangPill = [&](const D2D1_RECT_F& rc, const std::wstring& label, bool accentStyle, bool hovered) {
-        if (hovered) {
+    auto isPressedActive = [&](HitButton b) noexcept {
+        return m_pressedButton == b && m_hoveredButton == b;
+    };
+    auto drawLangPill = [&](const D2D1_RECT_F& rc, const std::wstring& label, bool accentStyle, bool hovered, bool pressed) {
+        if (pressed) {
+            brush->SetColor(palette.accentHover);
+        } else if (hovered) {
             brush->SetColor(palette.accent);
         } else if (accentStyle) {
             brush->SetColor(palette.badgeBg);
@@ -1740,10 +1810,10 @@ void QuickTranslatePopupWindow::render() {
         }
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, 6.0f, 6.0f), brush.Get());
 
-        brush->SetColor(hovered ? palette.accent : (accentStyle ? palette.badgeBorder : palette.pillBorder));
+        brush->SetColor((hovered || pressed) ? palette.accent : (accentStyle ? palette.badgeBorder : palette.pillBorder));
         m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f, 6.0f), brush.Get(), 1.0f);
 
-        const D2D1_COLOR_F fg = hovered
+        const D2D1_COLOR_F fg = (hovered || pressed)
             ? palette.accentText
             : (accentStyle ? palette.badgeText : palette.titleText);
         if (m_badgeFormat) {
@@ -1768,18 +1838,20 @@ void QuickTranslatePopupWindow::render() {
     const std::wstring dstLabelW = tools3000::core::WinUtils::utf8ToWstring(
         formatLanguagePillLabel(m_effectiveTargetLang, zh, m_targetLangPref == "auto"));
 
-    drawLangPill(m_sourceLangRect, srcLabelW, m_sourceLangPref != "auto", m_hoveredButton == HitButton::SourceLang);
+    drawLangPill(m_sourceLangRect, srcLabelW, m_sourceLangPref != "auto",
+                 m_hoveredButton == HitButton::SourceLang, isPressedActive(HitButton::SourceLang));
 
     // 2a. 中间一键互译交换按钮（矢量双向水平箭头）
     {
         const bool hovered = (m_hoveredButton == HitButton::SwapLang);
-        if (hovered) {
-            brush->SetColor(palette.btnHoverBg);
+        const bool pressed = isPressedActive(HitButton::SwapLang);
+        if (pressed || hovered) {
+            brush->SetColor(pressed ? palette.badgeBg : palette.btnHoverBg);
             m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_swapLangRect, 6.0f, 6.0f), brush.Get());
         }
         const float cx = (m_swapLangRect.left + m_swapLangRect.right) * 0.5f;
         const float cy = (m_swapLangRect.top + m_swapLangRect.bottom) * 0.5f;
-        brush->SetColor(hovered ? palette.accent : palette.mutedText);
+        brush->SetColor((hovered || pressed) ? palette.accent : palette.mutedText);
         // 上箭头向右 (->)
         m_renderTarget->DrawLine(D2D1::Point2F(cx - 5.5f, cy - 2.6f), D2D1::Point2F(cx + 5.5f, cy - 2.6f), brush.Get(), 1.4f);
         m_renderTarget->DrawLine(D2D1::Point2F(cx + 2.8f, cy - 5.0f), D2D1::Point2F(cx + 5.5f, cy - 2.6f), brush.Get(), 1.4f);
@@ -1790,7 +1862,8 @@ void QuickTranslatePopupWindow::render() {
         m_renderTarget->DrawLine(D2D1::Point2F(cx - 2.8f, cy + 5.0f), D2D1::Point2F(cx - 5.5f, cy + 2.6f), brush.Get(), 1.4f);
     }
 
-    drawLangPill(m_targetLangRect, dstLabelW, true, m_hoveredButton == HitButton::TargetLang);
+    drawLangPill(m_targetLangRect, dstLabelW, true,
+                 m_hoveredButton == HitButton::TargetLang, isPressedActive(HitButton::TargetLang));
 
     // 2b. 顶栏中部：低噪微署名引擎短名 + 来源标签（兼拖拽区，悬停提亮并展示完整来源明细）
     const std::wstring sourceTag = m_fromClipboard
@@ -1814,8 +1887,11 @@ void QuickTranslatePopupWindow::render() {
     }
 
     // 2c. 顶栏纯矢量按钮：图钉固定 + 关闭 X
-    auto drawIconButtonBg = [&](const D2D1_RECT_F& rc, bool active, bool hovered) {
-        if (active) {
+    auto drawIconButtonBg = [&](const D2D1_RECT_F& rc, bool active, bool hovered, bool pressed = false) {
+        if (pressed) {
+            brush->SetColor(palette.badgeBg);
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, 6.0f, 6.0f), brush.Get());
+        } else if (active) {
             brush->SetColor(palette.badgeBg);
             m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rc, 6.0f, 6.0f), brush.Get());
         } else if (hovered) {
@@ -1824,7 +1900,7 @@ void QuickTranslatePopupWindow::render() {
         }
     };
 
-    drawIconButtonBg(m_pinBtnRect, m_pinned, m_hoveredButton == HitButton::Pin);
+    drawIconButtonBg(m_pinBtnRect, m_pinned, m_hoveredButton == HitButton::Pin, isPressedActive(HitButton::Pin));
     {
         const float cx = (m_pinBtnRect.left + m_pinBtnRect.right) * 0.5f;
         const float cy = (m_pinBtnRect.top + m_pinBtnRect.bottom) * 0.5f;
@@ -1836,7 +1912,7 @@ void QuickTranslatePopupWindow::render() {
         m_renderTarget->DrawLine(D2D1::Point2F(cx, cy + 0.5f), D2D1::Point2F(cx, cy + 5.5f), brush.Get(), 1.6f);
     }
 
-    drawIconButtonBg(m_closeBtnRect, false, m_hoveredButton == HitButton::Close);
+    drawIconButtonBg(m_closeBtnRect, false, m_hoveredButton == HitButton::Close, isPressedActive(HitButton::Close));
     {
         const float cx = (m_closeBtnRect.left + m_closeBtnRect.right) * 0.5f;
         const float cy = (m_closeBtnRect.top + m_closeBtnRect.bottom) * 0.5f;
@@ -1953,7 +2029,7 @@ void QuickTranslatePopupWindow::render() {
         brush.Get(), 1.0f);
 
     // 5a. TTS 朗读纯矢量按钮（扬声器 + 双声波）
-    drawIconButtonBg(m_speakBtnRect, false, m_hoveredButton == HitButton::Speak);
+    drawIconButtonBg(m_speakBtnRect, false, m_hoveredButton == HitButton::Speak, isPressedActive(HitButton::Speak));
     {
         const float cx = (m_speakBtnRect.left + m_speakBtnRect.right) * 0.5f;
         const float cy = (m_speakBtnRect.top + m_speakBtnRect.bottom) * 0.5f;
@@ -2048,7 +2124,7 @@ void QuickTranslatePopupWindow::render() {
     }
 
     // 5c. 展开至独立多引擎翻译窗按钮（方框 + 右上外展箭头）
-    drawIconButtonBg(m_expandBtnRect, false, m_hoveredButton == HitButton::OpenFullWindow);
+    drawIconButtonBg(m_expandBtnRect, false, m_hoveredButton == HitButton::OpenFullWindow, isPressedActive(HitButton::OpenFullWindow));
     {
         const float cx = (m_expandBtnRect.left + m_expandBtnRect.right) * 0.5f;
         const float cy = (m_expandBtnRect.top + m_expandBtnRect.bottom) * 0.5f;
@@ -2087,7 +2163,8 @@ void QuickTranslatePopupWindow::render() {
     }
 
     if (st == PopupState::Ready || st == PopupState::Error) {
-        brush->SetColor(m_hoveredButton == HitButton::Retry ? palette.btnHoverBg : palette.btnBg);
+        brush->SetColor(isPressedActive(HitButton::Retry) ? palette.badgeBg
+            : (m_hoveredButton == HitButton::Retry ? palette.btnHoverBg : palette.btnBg));
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_retryBtnRect, 6.0f, 6.0f), brush.Get());
         if (m_btnFormat) {
             const std::wstring retryLabel = zh ? L"重试" : L"Retry";
@@ -2225,7 +2302,12 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
                 m_trackingMouseLeave = true;
             }
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            const HitButton next = hitTestButton(pt);
+            if (m_pressedButton != HitButton::None && (wParam & MK_LBUTTON) == 0) {
+                m_pressedButton = HitButton::None;
+            }
+            const HitButton next = (m_pressedButton != HitButton::None)
+                ? (isButtonHitWithSlop(m_pressedButton, pt, 4.0f) ? m_pressedButton : HitButton::None)
+                : hitTestButton(pt);
             if (next != m_hoveredButton) {
                 m_hoveredButton = next;
                 render();
@@ -2285,45 +2367,11 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
         case WM_LBUTTONDOWN: {
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             const HitButton btn = hitTestButton(pt);
-            if (btn == HitButton::SourceLang) {
-                showSourceLanguageMenu();
-                return 0;
-            }
-            if (btn == HitButton::SwapLang) {
-                swapLanguages();
-                return 0;
-            }
-            if (btn == HitButton::TargetLang) {
-                showTargetLanguageMenu();
-                return 0;
-            }
-            if (btn == HitButton::Close) {
-                hide();
-                return 0;
-            }
-            if (btn == HitButton::Pin) {
-                m_pinned = !m_pinned;
+            if (isActionableButton(btn)) {
+                m_pressedButton = btn;
+                m_hoveredButton = btn;
+                SetCapture(hwnd);
                 render();
-                return 0;
-            }
-            if (btn == HitButton::Copy) {
-                copyTranslationToClipboard();
-                return 0;
-            }
-            if (btn == HitButton::Retry) {
-                triggerRetry();
-                return 0;
-            }
-            if (btn == HitButton::Speak) {
-                triggerSpeak();
-                return 0;
-            }
-            if (btn == HitButton::ToggleVocab) {
-                toggleSaveToVocab();
-                return 0;
-            }
-            if (btn == HitButton::OpenFullWindow) {
-                openInFullTranslatorWindow();
                 return 0;
             }
             const float xDip = static_cast<float>(pt.x) / (std::max)(0.5f, m_dpiScale);
@@ -2338,11 +2386,50 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
             }
             return 0;
         }
-        case WM_DPICHANGED: {
-            const UINT newDpi = HIWORD(wParam);
-            if (newDpi >= 96) {
-                m_dpiScale = static_cast<float>(newDpi) / 96.0f;
+        case WM_LBUTTONUP: {
+            const HitButton pressed = m_pressedButton;
+            m_pressedButton = HitButton::None;
+            if (GetCapture() == hwnd) {
+                ReleaseCapture();
             }
+            if (pressed != HitButton::None) {
+                const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                m_hoveredButton = hitTestButton(pt);
+                if (isButtonHitWithSlop(pressed, pt, 4.0f)) {
+                    executeButtonAction(pressed);
+                } else {
+                    render();
+                }
+            }
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE: {
+            const bool hadPressed = (m_pressedButton != HitButton::None);
+            m_pressedButton = HitButton::None;
+            if (msg == WM_CANCELMODE && GetCapture() == hwnd) {
+                ReleaseCapture();
+            }
+            if (hadPressed) {
+                render();
+            }
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            HMONITOR targetMon = nullptr;
+            if (const auto* suggested = reinterpret_cast<const RECT*>(lParam)) {
+                targetMon = MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST);
+            }
+            if (!targetMon) {
+                targetMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            }
+            const float rawScale = targetMon
+                ? tools3000::core::WinUtils::getUiScaleForMonitor(targetMon)
+                : tools3000::core::WinUtils::getUiScale(hwnd);
+            m_dpiScale = std::clamp(
+                rawScale,
+                tools3000::core::dpi::MinUserUiScale,
+                tools3000::core::dpi::MaxEffectiveUiScale);
             rebuildTextFormats();
             rebuildLayoutsAndResize(false);
             render();

@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike, Weekday};
+use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Weekday};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
@@ -20,9 +20,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, img, px, Context, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _,
+    Styled as _, StyledImage as _, Window,
 };
-use tools3000_todo_engine::{DueUrgency, RecurrenceRule, TodoAttachment, TodoTask, LIST_TASKS};
+use tools3000_todo_engine::{
+    parse_reminder_local_dt, DueUrgency, RecurrenceRule, TodoAttachment, TodoTask, LIST_TASKS,
+};
 
 use crate::assets_icons::lucide_svg;
 use crate::i18n::{self, h_dir, ltr_isolate, RtlStyledExt};
@@ -30,13 +32,345 @@ use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{flat_divider, BTN_H_STANDARD, R_CARD, R_CONTROL};
 
 use super::{
-    describe_due_date_i18n, format_file_size, format_recurrence_summary_i18n,
-    format_reminder_display_i18n, localized_weekday_short, ActivePopover, TodoAppView,
+    format_file_size, localized_weekday_short, localized_weekday_single, ActivePopover,
+    TodoAppView,
 };
 
 /// 将 chrono `Weekday` 映射为本地化星期简写文案
 pub(super) fn weekday_zh_short(w: Weekday) -> SharedString {
     localized_weekday_short(w)
+}
+
+/// 多语言人性化提醒时间展示与到点/逾期状态（自动支持 16 语种与 RTL BiDi 隔离）
+pub(super) fn format_reminder_display_i18n(
+    raw: &str,
+    now: chrono::DateTime<Local>,
+) -> Option<(String, bool)> {
+    let dt = parse_reminder_local_dt(raw)?;
+    let today = now.date_naive();
+    let target_day = dt.date_naive();
+    let hm = dt.format("%H:%M").to_string();
+    let day_label = if target_day == today {
+        i18n::tr_zh_fmt_str("今天 {{time}}", &[("time", &hm)])
+    } else if target_day == today + Duration::days(1) {
+        i18n::tr_zh_fmt_str("明天 {{time}}", &[("time", &hm)])
+    } else if target_day == today - Duration::days(1) {
+        i18n::tr_zh_fmt_str("昨天 {{time}}", &[("time", &hm)])
+    } else if target_day.year() == today.year() {
+        let m = target_day.month().to_string();
+        let d = target_day.day().to_string();
+        i18n::tr_zh_fmt_str(
+            "{{month}}月{{day}}日 {{time}}",
+            &[("month", &m), ("day", &d), ("time", &hm)],
+        )
+    } else {
+        ltr_isolate(&format!("{} {hm}", target_day.format("%Y-%m-%d"))).to_string()
+    };
+    Some((day_label, dt <= now))
+}
+
+/// 多语言截止日期描述与紧急度判定（自动支持 16 语种与 RTL BiDi 隔离）
+pub(super) fn describe_due_date_i18n(
+    due_date: &str,
+    today: NaiveDate,
+    completed: bool,
+) -> (String, DueUrgency) {
+    let trimmed = due_date.trim();
+    if trimmed.is_empty() {
+        return (String::new(), DueUrgency::None);
+    }
+    let Some(due) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").ok() else {
+        return (
+            ltr_isolate(trimmed).to_string(),
+            if completed {
+                DueUrgency::Archived
+            } else {
+                DueUrgency::Upcoming
+            },
+        );
+    };
+    if completed {
+        let label = if due.year() == today.year() {
+            let m = due.month().to_string();
+            let d = due.day().to_string();
+            i18n::tr_zh_fmt_str("{{month}}月{{day}}日", &[("month", &m), ("day", &d)])
+        } else {
+            ltr_isolate(&due.format("%Y-%m-%d").to_string()).to_string()
+        };
+        return (label, DueUrgency::Archived);
+    }
+    let delta = (due - today).num_days();
+    if delta < 0 {
+        let label = if delta == -1 {
+            i18n::tr_zh_str("昨天逾期")
+        } else {
+            let days = (-delta).to_string();
+            let date = due.format("%m/%d").to_string();
+            i18n::tr_zh_fmt_str(
+                "逾期 {{days}} 天 · {{date}}",
+                &[("days", &days), ("date", &date)],
+            )
+        };
+        (label, DueUrgency::Overdue)
+    } else if delta == 0 {
+        (i18n::tr_zh_str("今天"), DueUrgency::Today)
+    } else if delta == 1 {
+        (i18n::tr_zh_str("明天"), DueUrgency::Tomorrow)
+    } else if delta <= 6 {
+        let wd = localized_weekday_short(due.weekday());
+        let date = due.format("%m/%d").to_string();
+        (
+            i18n::tr_zh_fmt_str(
+                "{{weekday}} ({{date}})",
+                &[("weekday", wd.as_ref()), ("date", &date)],
+            ),
+            DueUrgency::Upcoming,
+        )
+    } else if due.year() == today.year() {
+        let m = due.month().to_string();
+        let d = due.day().to_string();
+        (
+            i18n::tr_zh_fmt_str("{{month}}月{{day}}日", &[("month", &m), ("day", &d)]),
+            DueUrgency::Upcoming,
+        )
+    } else {
+        (ltr_isolate(trimmed).to_string(), DueUrgency::Upcoming)
+    }
+}
+
+/// 多语言重复规则摘要
+pub(super) fn format_recurrence_summary_i18n(
+    rule: RecurrenceRule,
+    interval: u32,
+    weekdays: &[u8],
+) -> String {
+    let n = interval.max(1);
+    let n_str = n.to_string();
+    match rule {
+        RecurrenceRule::None => i18n::tr_zh_str("不重复"),
+        RecurrenceRule::Daily => {
+            if n == 1 {
+                i18n::tr_zh_str("每天")
+            } else {
+                i18n::tr_zh_fmt_str("每 {{count}} 天", &[("count", &n_str)])
+            }
+        }
+        RecurrenceRule::Weekdays => i18n::tr_zh_str("工作日"),
+        RecurrenceRule::Weekly => {
+            let mut sorted: Vec<u8> = weekdays
+                .iter()
+                .copied()
+                .filter(|&d| (1..=7).contains(&d))
+                .collect();
+            sorted.sort_unstable();
+            sorted.dedup();
+            let day_labels: Vec<String> = sorted
+                .into_iter()
+                .map(|d| localized_weekday_single(d).to_string())
+                .collect();
+            if day_labels.is_empty() {
+                if n == 1 {
+                    i18n::tr_zh_str("每周")
+                } else {
+                    i18n::tr_zh_fmt_str("每 {{count}} 周", &[("count", &n_str)])
+                }
+            } else {
+                let joined = day_labels.join("、");
+                if n == 1 {
+                    i18n::tr_zh_fmt_str("每周（周{{days}}）", &[("days", &joined)])
+                } else {
+                    i18n::tr_zh_fmt_str(
+                        "每 {{count}} 周（周{{days}}）",
+                        &[("count", &n_str), ("days", &joined)],
+                    )
+                }
+            }
+        }
+        RecurrenceRule::Monthly => {
+            if n == 1 {
+                i18n::tr_zh_str("每月")
+            } else {
+                i18n::tr_zh_fmt_str("每 {{count}} 月", &[("count", &n_str)])
+            }
+        }
+        RecurrenceRule::Yearly => {
+            if n == 1 {
+                i18n::tr_zh_str("每年")
+            } else {
+                i18n::tr_zh_fmt_str("每 {{count}} 年", &[("count", &n_str)])
+            }
+        }
+    }
+}
+
+/// `Esc` 逐级退出状态机纯裁决结果（单一事实源，便于防回退单元测试覆盖 #284 + #280）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TodoEscapeAction {
+    ClosePopoverAndReleaseFocus,
+    CancelRenameListAndReleaseFocus,
+    CancelRenameGroupAndReleaseFocus,
+    ReleaseInputFocusOnly,
+    CloseSidebarDrawer,
+    CloseImportPanel,
+    CloseDetailPane,
+    None,
+}
+
+/// 纯函数：判定 To Do 主窗按下 `Esc` 时的精确分级动作。
+/// 核心铁律：任意文本输入框获焦时，第一下 `Esc` 仅退出输入态 (`ReleaseInputFocusOnly`)，
+/// 绝不越级关闭详情抽屉或侧栏；退出输入态后按第二下 `Esc` 才收起详情面板。
+#[allow(clippy::fn_params_excessive_bools)]
+pub(super) fn resolve_todo_escape_action(
+    has_active_popover: bool,
+    renaming_list: bool,
+    renaming_group: bool,
+    any_text_input_focused: bool,
+    sidebar_drawer_open: bool,
+    import_panel_open: bool,
+    has_selected_task: bool,
+) -> TodoEscapeAction {
+    if has_active_popover {
+        TodoEscapeAction::ClosePopoverAndReleaseFocus
+    } else if renaming_list {
+        TodoEscapeAction::CancelRenameListAndReleaseFocus
+    } else if renaming_group {
+        TodoEscapeAction::CancelRenameGroupAndReleaseFocus
+    } else if any_text_input_focused {
+        TodoEscapeAction::ReleaseInputFocusOnly
+    } else if sidebar_drawer_open {
+        TodoEscapeAction::CloseSidebarDrawer
+    } else if import_panel_open {
+        TodoEscapeAction::CloseImportPanel
+    } else if has_selected_task {
+        TodoEscapeAction::CloseDetailPane
+    } else {
+        TodoEscapeAction::None
+    }
+}
+
+/// 将全角数字与常见全角标点规范为半角 ASCII，方便中文输入法直接键入日期与时刻
+fn normalize_fullwidth_datetime_chars(input: &str) -> String {
+    input
+        .trim()
+        .chars()
+        .map(|ch| match ch {
+            '０'..='９' => char::from_u32((ch as u32) - ('０' as u32) + ('0' as u32)).unwrap_or(ch),
+            '：' => ':',
+            '－' | '—' | '–' => '-',
+            '／' => '/',
+            '．' | '。' => '.',
+            _ => ch,
+        })
+        .collect()
+}
+
+/// 计算无现有提醒时的默认下一次提醒时刻：自然顺延 1 小时，彻底解除 21:00 硬上限，
+/// 21:00~23:59 加班时段顺延至 22:xx/23:xx，跨午夜自动进位至次日 00:xx。
+pub(super) fn default_next_reminder_dt(now: chrono::DateTime<Local>) -> (NaiveDate, u32, u32) {
+    let next = now + Duration::hours(1);
+    (next.date_naive(), next.hour(), next.minute())
+}
+
+/// 智能容错解析用户手动输入的时刻字符串：
+/// - 标准 `HH:MM` / `H:MM` / `HH:M`（如 `22:30`、`23:55`、`00:15`、`9:05`）；
+/// - 全角冒号 `22：30` 或点号 `22.30`；
+/// - 4 位 `HHMM`（如 `2230`、`0015`）或 3 位 `HMM`（如 `930`）紧凑简写；
+/// - 严格校验 `0 <= hour <= 23` 且 `0 <= minute <= 59`，非法输入一律返回 `None`。
+pub(super) fn parse_custom_time_hhmm(input: &str) -> Option<(u32, u32)> {
+    let norm = normalize_fullwidth_datetime_chars(input);
+    if norm.is_empty() {
+        return None;
+    }
+    if norm.contains(':') || norm.contains('.') {
+        let sep = if norm.contains(':') { ':' } else { '.' };
+        let mut parts = norm.split(sep);
+        let h_str = parts.next()?.trim();
+        let m_str = parts.next()?.trim();
+        if parts.next().is_some() {
+            return None;
+        }
+        if h_str.is_empty()
+            || h_str.len() > 2
+            || m_str.is_empty()
+            || m_str.len() > 2
+            || !h_str.bytes().all(|b| b.is_ascii_digit())
+            || !m_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let hour: u32 = h_str.parse().ok()?;
+        let minute: u32 = m_str.parse().ok()?;
+        return (hour <= 23 && minute <= 59).then_some((hour, minute));
+    }
+    if !norm.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match norm.len() {
+        4 => {
+            let hour: u32 = norm[0..2].parse().ok()?;
+            let minute: u32 = norm[2..4].parse().ok()?;
+            (hour <= 23 && minute <= 59).then_some((hour, minute))
+        }
+        3 => {
+            let hour: u32 = norm[0..1].parse().ok()?;
+            let minute: u32 = norm[1..3].parse().ok()?;
+            (hour <= 23 && minute <= 59).then_some((hour, minute))
+        }
+        _ => None,
+    }
+}
+
+/// 智能容错解析用户手动输入的日期字符串：
+/// - 支持 `YYYY-MM-DD` / `YYYY/MM/DD` / `YYYY.MM.DD` / `YYYY-M-D` 与 8 位 `YYYYMMDD`；
+/// - 通过 `NaiveDate::from_ymd_opt` 严格校验真实公历合法性（自动拦截 2 月 30 日等非法日期）。
+pub(super) fn parse_custom_date_ymd(input: &str) -> Option<NaiveDate> {
+    let norm = normalize_fullwidth_datetime_chars(input);
+    if norm.is_empty() {
+        return None;
+    }
+    if norm.len() == 8 && norm.bytes().all(|b| b.is_ascii_digit()) {
+        let y: i32 = norm[0..4].parse().ok()?;
+        let m: u32 = norm[4..6].parse().ok()?;
+        let d: u32 = norm[6..8].parse().ok()?;
+        if !(1970..=2199).contains(&y) {
+            return None;
+        }
+        return NaiveDate::from_ymd_opt(y, m, d);
+    }
+    let sep = if norm.contains('-') {
+        '-'
+    } else if norm.contains('/') {
+        '/'
+    } else if norm.contains('.') {
+        '.'
+    } else {
+        return None;
+    };
+    let mut parts = norm.split(sep);
+    let y_str = parts.next()?.trim();
+    let m_str = parts.next()?.trim();
+    let d_str = parts.next()?.trim();
+    if parts.next().is_some() {
+        return None;
+    }
+    if y_str.len() != 4
+        || m_str.is_empty()
+        || m_str.len() > 2
+        || d_str.is_empty()
+        || d_str.len() > 2
+        || !y_str.bytes().all(|b| b.is_ascii_digit())
+        || !m_str.bytes().all(|b| b.is_ascii_digit())
+        || !d_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let y: i32 = y_str.parse().ok()?;
+    let m: u32 = m_str.parse().ok()?;
+    let d: u32 = d_str.parse().ok()?;
+    if !(1970..=2199).contains(&y) {
+        return None;
+    }
+    NaiveDate::from_ymd_opt(y, m, d)
 }
 
 /// 格式化 Unix 毫秒时间戳为本地「YYYY年M月D日 周X HH:MM」（日期 + 星期几 + 精确到分）
@@ -86,6 +420,81 @@ pub(super) fn format_task_timestamp_full_zh(unix_ms: i64) -> Option<String> {
 }
 
 impl TodoAppView {
+    /// 打开提醒编辑器前初始化自定义日期/时刻草稿并同步写入键盘编辑框（无现有提醒默认推后 1 小时，零 21:00 限制）
+    pub(super) fn prepare_reminder_editor(
+        &mut self,
+        current_reminder_at: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(dt) = parse_reminder_local_dt(current_reminder_at) {
+            self.rem_custom_date = dt.date_naive();
+            self.rem_custom_hour = dt.hour();
+            self.rem_custom_minute = dt.minute();
+        } else {
+            let (d, h, m) = default_next_reminder_dt(Local::now());
+            self.rem_custom_date = d;
+            self.rem_custom_hour = h;
+            self.rem_custom_minute = m;
+        }
+        self.sync_reminder_inputs_from_draft(window, cx);
+    }
+
+    /// 将当前提醒日期/时刻草稿同步回显到键盘编辑输入框（步进按钮/快捷胶囊点击后调用）
+    pub(super) fn sync_reminder_inputs_from_draft(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rem_input_error = None;
+        let date_str = self.rem_custom_date.format("%Y-%m-%d").to_string();
+        let time_str = format!("{:02}:{:02}", self.rem_custom_hour, self.rem_custom_minute);
+        self.rem_date_input
+            .update(cx, |s, cx| s.set_value(date_str, window, cx));
+        self.rem_time_input
+            .update(cx, |s, cx| s.set_value(time_str, window, cx));
+    }
+
+    /// 校验键盘输入的自定义日期/时刻并落盘保存提醒（回车或点击「保存提醒」统一走此单一事实源）
+    pub(super) fn apply_custom_reminder_from_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw_date = self.rem_date_input.read(cx).value().to_string();
+        let raw_time = self.rem_time_input.read(cx).value().to_string();
+        let Some(date) = parse_custom_date_ymd(&raw_date) else {
+            self.rem_input_error = Some(i18n::tr_zh_str("日期格式无效，请输入 YYYY-MM-DD"));
+            self.rem_date_input.update(cx, |s, cx| s.focus(window, cx));
+            cx.notify();
+            return;
+        };
+        let Some((hour, minute)) = parse_custom_time_hhmm(&raw_time) else {
+            self.rem_input_error = Some(i18n::tr_zh_str("时间格式无效，请输入 HH:MM（如 22:30）"));
+            self.rem_time_input.update(cx, |s, cx| s.focus(window, cx));
+            cx.notify();
+            return;
+        };
+        self.rem_custom_date = date;
+        self.rem_custom_hour = hour;
+        self.rem_custom_minute = minute;
+        self.rem_input_error = None;
+        let formatted = format!("{} {:02}:{:02}", date.format("%Y-%m-%d"), hour, minute);
+        if let Some(tid) = self.selected_task_id.clone() {
+            match self.store.set_task_reminder(&tid, &formatted) {
+                Ok(_) => {
+                    self.status_notice = Some(i18n::tr_zh_fmt_str(
+                        "已设定提醒：{{time}}",
+                        &[("time", formatted.as_str())],
+                    ));
+                }
+                Err(e) => self.report_store_error(&e),
+            }
+        }
+        self.active_popover = ActivePopover::None;
+        self.release_input_focus(window, cx);
+    }
+
     pub(super) fn render_detail_pane(
         &self,
         task: &TodoTask,
@@ -226,10 +635,10 @@ impl TodoAppView {
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(pal.wash_strong))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.selected_task_id = None;
                                 this.active_popover = ActivePopover::None;
-                                cx.notify();
+                                this.release_input_focus(window, cx);
                             }))
                             .child(lucide_svg("x", 14.0).text_color(pal.text_secondary)),
                     ),
@@ -623,8 +1032,8 @@ impl TodoAppView {
                                         gpui_kit::transparent_black()
                                     })
                                     .hover(|s| s.bg(pal.wash))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.prepare_reminder_editor(&cur_reminder);
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.prepare_reminder_editor(&cur_reminder, window, cx);
                                         this.toggle_popover(ActivePopover::Reminder, cx);
                                     }))
                                     .child(
@@ -1262,12 +1671,12 @@ impl TodoAppView {
                             .tooltip(|w, cx| {
                                 Tooltip::new(i18n::tr_zh("删除此任务 (Delete)")).build(w, cx)
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 let _ = this.store.delete_task(&tid_del);
                                 this.selected_task_id = None;
                                 this.active_popover = ActivePopover::None;
                                 this.status_notice = Some(i18n::tr_zh_str("已删除任务"));
-                                cx.notify();
+                                this.release_input_focus(window, cx);
                             }))
                             .child(lucide_svg("trash-2", 14.5).text_color(pal.text_secondary)),
                     )
@@ -1473,5 +1882,137 @@ mod tests {
             assert_eq!(short, "2025年6月20日 周五 14:35");
             assert_eq!(full, "2025年6月20日 周五 14:35:12");
         }
+    }
+
+    #[test]
+    fn default_next_reminder_dt_allows_late_night_and_rolls_over_midnight() {
+        // 晚间 21:30 -> 22:30（彻底解除旧版 21:00 硬上限）
+        let t1 = Local.with_ymd_and_hms(2026, 12, 17, 21, 30, 0).single().unwrap();
+        assert_eq!(
+            default_next_reminder_dt(t1),
+            (NaiveDate::from_ymd_opt(2026, 12, 17).unwrap(), 22, 30)
+        );
+
+        // 加班 22:15 -> 23:15
+        let t2 = Local.with_ymd_and_hms(2026, 12, 17, 22, 15, 0).single().unwrap();
+        assert_eq!(
+            default_next_reminder_dt(t2),
+            (NaiveDate::from_ymd_opt(2026, 12, 17).unwrap(), 23, 15)
+        );
+
+        // 深夜 23:20 -> 次日 00:20（跨午夜自动进位）
+        let t3 = Local.with_ymd_and_hms(2026, 12, 17, 23, 20, 0).single().unwrap();
+        assert_eq!(
+            default_next_reminder_dt(t3),
+            (NaiveDate::from_ymd_opt(2026, 12, 18).unwrap(), 0, 20)
+        );
+
+        // 跨年 2026-12-31 23:45 -> 2027-01-01 00:45
+        let t4 = Local.with_ymd_and_hms(2026, 12, 31, 23, 45, 0).single().unwrap();
+        assert_eq!(
+            default_next_reminder_dt(t4),
+            (NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), 0, 45)
+        );
+    }
+
+    #[test]
+    fn parse_custom_time_hhmm_parses_standard_late_night_compact_and_rejects_invalid() {
+        assert_eq!(parse_custom_time_hhmm("21:30"), Some((21, 30)));
+        assert_eq!(parse_custom_time_hhmm("22:30"), Some((22, 30)));
+        assert_eq!(parse_custom_time_hhmm("23:45"), Some((23, 45)));
+        assert_eq!(parse_custom_time_hhmm("23:55"), Some((23, 55)));
+        assert_eq!(parse_custom_time_hhmm("00:15"), Some((0, 15)));
+        assert_eq!(parse_custom_time_hhmm("9:05"), Some((9, 5)));
+        assert_eq!(parse_custom_time_hhmm(" 22：30 "), Some((22, 30)));
+        assert_eq!(parse_custom_time_hhmm("２３：４５"), Some((23, 45)));
+        assert_eq!(parse_custom_time_hhmm("22.30"), Some((22, 30)));
+        assert_eq!(parse_custom_time_hhmm("2230"), Some((22, 30)));
+        assert_eq!(parse_custom_time_hhmm("0015"), Some((0, 15)));
+        assert_eq!(parse_custom_time_hhmm("2359"), Some((23, 59)));
+        assert_eq!(parse_custom_time_hhmm("930"), Some((9, 30)));
+
+        // 非法边界全部拒收
+        assert_eq!(parse_custom_time_hhmm(""), None);
+        assert_eq!(parse_custom_time_hhmm("   "), None);
+        assert_eq!(parse_custom_time_hhmm("24:00"), None);
+        assert_eq!(parse_custom_time_hhmm("25:10"), None);
+        assert_eq!(parse_custom_time_hhmm("12:60"), None);
+        assert_eq!(parse_custom_time_hhmm("2360"), None);
+        assert_eq!(parse_custom_time_hhmm("2400"), None);
+        assert_eq!(parse_custom_time_hhmm("-1:30"), None);
+        assert_eq!(parse_custom_time_hhmm("ab:cd"), None);
+        assert_eq!(parse_custom_time_hhmm("12:30:00"), None);
+        assert_eq!(parse_custom_time_hhmm("22"), None);
+        assert_eq!(parse_custom_time_hhmm("12345"), None);
+    }
+
+    #[test]
+    fn parse_custom_date_ymd_parses_flexible_formats_and_rejects_invalid_dates() {
+        assert_eq!(
+            parse_custom_date_ymd("2026-12-18"),
+            NaiveDate::from_ymd_opt(2026, 12, 18)
+        );
+        assert_eq!(
+            parse_custom_date_ymd("2026/12/8"),
+            NaiveDate::from_ymd_opt(2026, 12, 8)
+        );
+        assert_eq!(
+            parse_custom_date_ymd("2026.01.05"),
+            NaiveDate::from_ymd_opt(2026, 1, 5)
+        );
+        assert_eq!(
+            parse_custom_date_ymd("20261231"),
+            NaiveDate::from_ymd_opt(2026, 12, 31)
+        );
+        assert_eq!(
+            parse_custom_date_ymd("２０２６－１２－１８"),
+            NaiveDate::from_ymd_opt(2026, 12, 18)
+        );
+        // 非法公历日期拒收
+        assert_eq!(parse_custom_date_ymd("2026-02-30"), None);
+        assert_eq!(parse_custom_date_ymd("2026-13-01"), None);
+        assert_eq!(parse_custom_date_ymd(""), None);
+        assert_eq!(parse_custom_date_ymd("tomorrow"), None);
+    }
+
+    #[test]
+    fn todo_escape_state_machine_releases_input_focus_before_closing_detail_pane() {
+        // 1. 输入框获焦 + 详情面板已打开 -> 第一下 Esc 仅退出输入态，绝不直接关闭详情
+        assert_eq!(
+            resolve_todo_escape_action(false, false, false, true, false, false, true),
+            TodoEscapeAction::ReleaseInputFocusOnly
+        );
+        // 2. 释放焦点后再次按 Esc -> 收起详情面板
+        assert_eq!(
+            resolve_todo_escape_action(false, false, false, false, false, false, true),
+            TodoEscapeAction::CloseDetailPane
+        );
+        // 3. 弹出层（如提醒时间编辑）优先级高于普通输入框释放
+        assert_eq!(
+            resolve_todo_escape_action(true, false, false, true, false, false, true),
+            TodoEscapeAction::ClosePopoverAndReleaseFocus
+        );
+        // 4. 正在重命名清单/分组时优先取消重命名并释放焦点
+        assert_eq!(
+            resolve_todo_escape_action(false, true, false, true, false, false, true),
+            TodoEscapeAction::CancelRenameListAndReleaseFocus
+        );
+        assert_eq!(
+            resolve_todo_escape_action(false, false, true, true, false, false, false),
+            TodoEscapeAction::CancelRenameGroupAndReleaseFocus
+        );
+        // 5. 抽屉与导入面板先于详情面板收起；全空时返回 None
+        assert_eq!(
+            resolve_todo_escape_action(false, false, false, false, true, true, true),
+            TodoEscapeAction::CloseSidebarDrawer
+        );
+        assert_eq!(
+            resolve_todo_escape_action(false, false, false, false, false, true, true),
+            TodoEscapeAction::CloseImportPanel
+        );
+        assert_eq!(
+            resolve_todo_escape_action(false, false, false, false, false, false, false),
+            TodoEscapeAction::None
+        );
     }
 }

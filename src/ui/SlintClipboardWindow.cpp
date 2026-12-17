@@ -44,6 +44,28 @@ constexpr uint32_t kSlintQueryLimit = 5000;
 constexpr uint32_t kSlintFirstPaintLimit = 48;
 constexpr int kMaxZOrderOcclusionScan = 256;
 
+int scaleDipByUiMultiplier(int baseDip, float mult) noexcept {
+    return (std::max)(1, static_cast<int>(std::lround(baseDip * mult)));
+}
+
+ClipboardPopupPolicy::PlacementInput buildScaledPlacementInput(
+    const tools3000::clipboard::ClipboardSettings& cfg, float uiScale) {
+    ClipboardPopupPolicy::PlacementInput pin{};
+    pin.mode = cfg.windowPositionMode;
+    pin.widthDip = scaleDipByUiMultiplier(
+        ClipboardPopupPolicy::effectiveWidthDipForMode(
+            cfg.showPreviewPane, cfg.minimalMode, cfg.singlePaneWidthDip, cfg.splitPaneWidthDip),
+        uiScale);
+    pin.heightDip = scaleDipByUiMultiplier(cfg.windowHeightDip, uiScale);
+    pin.hasAnchor = cfg.hasFixedAnchor;
+    pin.anchorX = cfg.fixedX;
+    pin.anchorY = cfg.fixedY;
+    pin.anchorRelX = cfg.fixedRelX;
+    pin.anchorRelY = cfg.fixedRelY;
+    pin.anchorMonitorDevice = cfg.fixedMonitorDevice;
+    return pin;
+}
+
 void persistModeWidthDip(tools3000::clipboard::ClipboardSettings& s, int dipW) noexcept {
     s.windowWidthDip = dipW;
     if (ClipboardPopupPolicy::isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode)) {
@@ -610,6 +632,10 @@ void SlintClipboardWindow::pushAppearanceNow() {
         tools3000::core::ConfigManager::instance().get<std::string>("/general/fontFamily", "auto");
     const std::string langTag = tools3000::core::UiI18n::getEffectiveLanguageTag();
     const bool isRtl = tools3000::core::UiI18n::isEffectiveLanguageRtl();
+    const HWND selfHwnd = m_hwnd.load(std::memory_order_acquire);
+    HMONITOR mon = (selfHwnd && IsWindow(selfHwnd)) ? MonitorFromWindow(selfHwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
+    if (!mon) mon = tools3000::core::dpi::activeMonitor();
+    const float uiScale = tools3000::core::WinUtils::getUserUiScaleMultiplierForMonitor(mon);
 
     json customOverrides = json::object();
     const std::string packId = tools3000::core::UiI18n::getActiveCustomPackId();
@@ -649,6 +675,7 @@ void SlintClipboardWindow::pushAppearanceNow() {
         {"fontFamily", fontFamily},
         {"languageTag", langTag},
         {"isRtl", isRtl},
+        {"uiScale", uiScale},
         {"customOverrides", customOverrides},
     };
     const std::string dumped = payload.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -1344,20 +1371,10 @@ void SlintClipboardWindow::completeShowOnMainThread() {
     m_focusActivated.store(false, std::memory_order_release);
     m_visible.store(true, std::memory_order_release);
 
-    const auto cfg = tools3000::clipboard::ClipboardManager::instance().getSettings();
-    ClipboardPopupPolicy::PlacementInput pin{};
-    pin.mode = cfg.windowPositionMode;
-    pin.widthDip = ClipboardPopupPolicy::effectiveWidthDipForMode(
-        cfg.showPreviewPane, cfg.minimalMode, cfg.singlePaneWidthDip, cfg.splitPaneWidthDip);
-    pin.heightDip = cfg.windowHeightDip;
-    pin.hasAnchor = cfg.hasFixedAnchor;
-    pin.anchorX = cfg.fixedX;
-    pin.anchorY = cfg.fixedY;
-    pin.anchorRelX = cfg.fixedRelX;
-    pin.anchorRelY = cfg.fixedRelY;
-    pin.anchorMonitorDevice = cfg.fixedMonitorDevice;
-
     const HMONITOR activeMon = tools3000::core::dpi::activeMonitor();
+    const float uiScale = tools3000::core::WinUtils::getUserUiScaleMultiplierForMonitor(activeMon);
+    const auto cfg = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    const auto pin = buildScaledPlacementInput(cfg, uiScale);
     const auto resolved = ClipboardPopupPolicy::resolveTargetPlacement(
         pin, enumerateClipboardMonitors(), queryMonitorDeviceName(activeMon));
 
@@ -1387,8 +1404,10 @@ void SlintClipboardWindow::completeShowOnMainThread() {
         {"lockBounds", lockBounds},
         {"splitRatio", splitRatio},
         {"showEpoch", showEpoch},
+        {"uiScale", uiScale},
     };
-    // 首帧前同步推入配置/分组/队列与首屏 48 条数据（<0.15ms），全量 5000 条与应用图标后台低优补齐
+    // 首帧前同步推入外观/配置/分组/队列与首屏 48 条数据（<0.15ms），全量 5000 条与应用图标后台低优补齐
+    pushAppearanceNow();
     pushSettingsNow();
     pushGroupsNow();
     pushQueueStateNow();
@@ -1591,11 +1610,9 @@ bool SlintClipboardWindow::captureCurrentBoundsAsFixed() {
     mi.cbSize = sizeof(mi);
     if (!mon || !GetMonitorInfoW(mon, &mi)) return false;
     const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(mon);
-    const float scale = tools3000::core::dpi::scaleForDpi(dpi);
-    const int dipW = std::clamp(
-        static_cast<int>(std::lround(physW / scale)), ClipboardPopupPolicy::MIN_WINDOW_WIDTH_DIP, 2400);
-    const int dipH = std::clamp(
-        static_cast<int>(std::lround(physH / scale)), ClipboardPopupPolicy::MIN_WINDOW_HEIGHT_DIP, 1600);
+    const float scale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
+    const int dipW = std::clamp(static_cast<int>(std::lround(physW / scale)), ClipboardPopupPolicy::MIN_WINDOW_WIDTH_DIP, 2400);
+    const int dipH = std::clamp(static_cast<int>(std::lround(physH / scale)), ClipboardPopupPolicy::MIN_WINDOW_HEIGHT_DIP, 1600);
     const double workW = (std::max)(1.0, static_cast<double>(mi.rcWork.right - mi.rcWork.left - physW));
     const double workH = (std::max)(1.0, static_cast<double>(mi.rcWork.bottom - mi.rcWork.top - physH));
 
@@ -1611,17 +1628,8 @@ bool SlintClipboardWindow::captureCurrentBoundsAsFixed() {
     s.fixedMonitorDevice = tools3000::core::WinUtils::wstringToUtf8(mi.szDevice);
     const bool ok = tools3000::clipboard::ClipboardManager::instance().updateSettings(s);
     pushWindowStateNow();
-    LOG_INFO(
-        "SlintClipboardWindow: captured fixed bounds x={}, y={}, {}x{} DIP ({}x{} px @ {} dpi) on {} (wasMaximized={})",
-        s.fixedX,
-        s.fixedY,
-        s.windowWidthDip,
-        s.windowHeightDip,
-        physW,
-        physH,
-        dpi,
-        s.fixedMonitorDevice,
-        wasMaximized);
+    LOG_INFO("SlintClipboardWindow: captured fixed bounds x={}, y={}, {}x{} DIP ({}x{} px @ {} dpi) on {} (wasMaximized={})",
+             s.fixedX, s.fixedY, s.windowWidthDip, s.windowHeightDip, physW, physH, dpi, s.fixedMonitorDevice, wasMaximized);
     return ok;
 }
 
@@ -1663,35 +1671,19 @@ void SlintClipboardWindow::applyPlacementSettingsNow() {
         pushWindowStateNow();
         return;
     }
-    const auto cfg = tools3000::clipboard::ClipboardManager::instance().getSettings();
-    ClipboardPopupPolicy::PlacementInput pin{};
-    pin.mode = cfg.windowPositionMode;
-    pin.widthDip = ClipboardPopupPolicy::effectiveWidthDipForMode(
-        cfg.showPreviewPane, cfg.minimalMode, cfg.singlePaneWidthDip, cfg.splitPaneWidthDip);
-    pin.heightDip = cfg.windowHeightDip;
-    pin.hasAnchor = cfg.hasFixedAnchor;
-    pin.anchorX = cfg.fixedX;
-    pin.anchorY = cfg.fixedY;
-    pin.anchorRelX = cfg.fixedRelX;
-    pin.anchorRelY = cfg.fixedRelY;
-    pin.anchorMonitorDevice = cfg.fixedMonitorDevice;
-
     const HMONITOR activeMon = tools3000::core::dpi::activeMonitor();
+    const float uiScale = tools3000::core::WinUtils::getUserUiScaleMultiplierForMonitor(activeMon);
+    const auto cfg = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    const auto pin = buildScaledPlacementInput(cfg, uiScale);
     const auto resolved = ClipboardPopupPolicy::resolveTargetPlacement(
         pin, enumerateClipboardMonitors(), queryMonitorDeviceName(activeMon));
     m_api.applyBounds(
         resolved.rect.left, resolved.rect.top, resolved.rect.right, resolved.rect.bottom, m_maximized ? 1 : 0);
     pushWindowStateNow();
-    LOG_INFO(
-        "SlintClipboardWindow: applied placement now (mode={}, targetRect=({},{},{}x{}), dpi={}, monitor={}, maximized={})",
-        cfg.windowPositionMode,
-        resolved.rect.left,
-        resolved.rect.top,
-        resolved.rect.right - resolved.rect.left,
-        resolved.rect.bottom - resolved.rect.top,
-        resolved.targetDpi,
-        resolved.targetMonitorDevice,
-        m_maximized);
+    LOG_INFO("SlintClipboardWindow: applied placement now (mode={}, targetRect=({},{},{}x{}), dpi={}, monitor={}, maximized={})",
+             cfg.windowPositionMode, resolved.rect.left, resolved.rect.top,
+             resolved.rect.right - resolved.rect.left, resolved.rect.bottom - resolved.rect.top,
+             resolved.targetDpi, resolved.targetMonitorDevice, m_maximized);
 }
 
 void SlintClipboardWindow::armPasteKeepOpenGrace() noexcept {
@@ -1955,8 +1947,9 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
             const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
             HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
             if (!mon) mon = tools3000::core::dpi::activeMonitor();
-            const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : msg.value("dpi", 96u);
-            const float scale = tools3000::core::dpi::scaleForDpi(dpi);
+            const float scale = mon
+                ? tools3000::core::WinUtils::getUiScaleForMonitor(mon)
+                : tools3000::core::dpi::scaleForDpi(msg.value("dpi", 96u));
             if (right - left >= 300 && bottom - top >= 240) {
                 auto s = mgr.getSettings();
                 const int dipW = std::clamp(
@@ -2090,10 +2083,14 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
             return;
         }
         RECT nextRc{};
-        const int targetDipW = ClipboardPopupPolicy::effectiveWidthDipForMode(
-            s.showPreviewPane, s.minimalMode, s.singlePaneWidthDip, s.splitPaneWidthDip);
+        const HWND hwndNow = m_hwnd.load(std::memory_order_acquire);
+        const float uiScale = tools3000::core::WinUtils::getUserUiScaleMultiplier(hwndNow);
+        const int targetDipW = scaleDipByUiMultiplier(
+            ClipboardPopupPolicy::effectiveWidthDipForMode(
+                s.showPreviewPane, s.minimalMode, s.singlePaneWidthDip, s.splitPaneWidthDip),
+            uiScale);
         if (ClipboardHoverPreviewWindow::computeAdaptiveModeResizeRectForHwnd(
-                m_hwnd.load(std::memory_order_acquire), targetDipW, nextRc)) {
+                hwndNow, targetDipW, nextRc)) {
             m_api.applyBounds(nextRc.left, nextRc.top, nextRc.right, nextRc.bottom, 0);
         }
     };

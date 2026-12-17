@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "Hãy vẽ nét hướng trước",
     "gesture_suffix_hint": "Giữ nguyên sau khi vẽ rồi bấm để phân nhánh cùng nét (vd: ↑ + Chuột trái)",
     "gesture_suffix_draw_first_tip": "Vui lòng ghi hoặc chọn một nét hướng trước",
-    "gesture_suffix_same_trigger_tip": "Không thể trùng với nút kích hoạt chính hiện tại"
+    "gesture_suffix_same_trigger_tip": "Không thể trùng với nút kích hoạt chính hiện tại",
+    "todo_rem_invalid_date": "Định dạng ngày không hợp lệ. Vui lòng nhập YYYY-MM-DD",
+    "todo_rem_invalid_time": "Định dạng giờ không hợp lệ. Vui lòng nhập HH:MM (vd: 22:30)",
+    "todo_qa_placeholder": "Thêm nhanh công việc... Enter để lưu, Esc để hủy",
+    "todo_qa_added_more": "Đã thêm {{count}} mục. Tiếp tục nhập để thêm mục khác",
+    "todo_qa_switch_list": "Chuyển danh sách đích ({{current}}/{{total}})",
+    "todo_qa_title": "Thêm nhanh việc cần làm",
+    "todo_qa_keep_adding": "Liên tiếp",
+    "todo_qa_cancel_esc": "Hủy (Esc)",
+    "todo_qa_due_today": "Hạn hôm nay",
+    "todo_qa_open_full": "Mở danh sách việc",
+    "ui_scale_toast_auto": "Tỷ lệ giao diện: Tự động ({{pct}}%)",
+    "ui_scale_toast_fixed": "Tỷ lệ giao diện: {{pct}}%",
+    "gen_ui_scale_title": "Tỷ lệ giao diện toàn cục",
+    "gen_ui_scale_auto": "Tự động (HiDPI thông minh)",
+    "cap_copy_drop_file_title": "Đồng thời sao chép ảnh chụp dưới dạng tệp ảnh (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "Siêu Bảng điều khiển & Thao tác nhanh",

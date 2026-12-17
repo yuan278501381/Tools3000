@@ -165,7 +165,9 @@ PinMenuCommand PinContextMenu::showTranslateTargetMenu(HWND ownerHwnd,
 }
 
 bool PinContextMenu::ensureGraphicsResources(float dpiScale, bool isChinese) {
-    const float safeScale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    const float safeScale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f,
+                                       tools3000::core::dpi::MinUserUiScale,
+                                       tools3000::core::dpi::MaxEffectiveUiScale);
 
     if (!m_d2dFactory) {
         if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf()))) {
@@ -462,7 +464,9 @@ void PinContextMenu::drawPlaneContents(ID2D1RenderTarget* rt,
                                        bool isDark,
                                        float dpiScale) {
     if (!rt) return;
-    const float s = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    const float s = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f,
+                               tools3000::core::dpi::MinUserUiScale,
+                               tools3000::core::dpi::MaxEffectiveUiScale);
     const auto pal = FloatingGlassBar::resolveThemePalette(isDark);
 
     // 1. 微晶玻璃浮岛底板（含按 DPI 等比缩放的多层柔和阴影 + 1px 顶部微晶高光边，杜绝 175%+ 高分屏圆角 alpha=0 穿透）
@@ -834,7 +838,9 @@ cv::Mat PinContextMenu::renderPreviewBitmap(const PinContextMenuData& menuData,
                                             int hoveredHeaderBtn,
                                             int hoveredItemIdx,
                                             bool forceDarkTheme) {
-    const float safeScale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    const float safeScale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f,
+                                       tools3000::core::dpi::MinUserUiScale,
+                                       tools3000::core::dpi::MaxEffectiveUiScale);
     if (!ensureGraphicsResources(safeScale, true)) return {};
 
     const PinContextMenuData* prevRoot = m_activeRootData;
@@ -1373,7 +1379,9 @@ PinMenuCommand PinContextMenu::runModalMenu(HWND ownerHwnd,
 
     HMONITOR hMon = MonitorFromPoint(anchorScreenPt, MONITOR_DEFAULTTONEAREST);
     m_workArea = tools3000::core::dpi::workArea(hMon);
-    m_dpiScale = std::clamp(tools3000::core::dpi::scaleForMonitor(hMon), 1.0f, 4.0f);
+    m_dpiScale = std::clamp(tools3000::core::WinUtils::getUiScaleForMonitor(hMon),
+                            tools3000::core::dpi::MinUserUiScale,
+                            tools3000::core::dpi::MaxEffectiveUiScale);
     m_activeRootData = &rootData;
     m_activeSnapshot = snapshot;
     m_currentOpacity = rootData.initialOpacity;

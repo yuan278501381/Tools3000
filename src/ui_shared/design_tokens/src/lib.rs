@@ -92,6 +92,246 @@ pub mod typography {
     pub const PRIMARY_MONO_FAMILY: &str = "Cascadia Code";
 }
 
+/// 全栈统一高分屏 UI 缩放策略（SSOT，与 C++ `core/utils/DpiUtils.h` 字节级等价）：
+/// - 驱动 GPUI 全 8 窗、Slint 剪贴板、WindowKit 浮层与 C++ Direct2D 工具栏统一联动；
+/// - `"auto"` 针对 2.5K/3K/4K 高分屏自动施加 1.08x~1.12x 舒适增益，1080p 保持 1.00x；
+/// - 显式百分比 `"90"`..`"150"`（通用兼容 85..150）实时生效并强制保持字号 >= 12px 底线。
+pub mod ui_scale {
+    pub const DEFAULT_PREF: &str = "auto";
+    pub const MIN_USER_SCALE: f32 = 0.85;
+    pub const MAX_USER_SCALE: f32 = 1.50;
+    pub const DEFAULT_USER_SCALE: f32 = 1.0;
+
+    pub const AUTO_HIDPI_MIN_LONG_EDGE_PX: i32 = 2500;
+    pub const AUTO_HIDPI_MIN_SHORT_EDGE_PX: i32 = 1400;
+    pub const AUTO_HIDPI_MIN_DPI_SCALE: f32 = 1.49; // 150%+
+    pub const AUTO_HIDPI_MAX_DPI_SCALE: f32 = 1.99; // < 200%（4K@200% 逻辑宽 1920，严防 224% 过度放大）
+    pub const AUTO_HIDPI_LAPTOP_FACTOR: f32 = 1.08;
+
+    pub const AUTO_LOGICAL_4K_RAW_LONG_DIP: f32 = 3400.0;
+    pub const AUTO_LOGICAL_4K_RAW_SHORT_DIP: f32 = 1800.0;
+    pub const AUTO_LOGICAL_4K_RAW_FACTOR: f32 = 1.18;
+
+    pub const AUTO_LOGICAL_HIGH_LONG_DIP: f32 = 2400.0;
+    pub const AUTO_LOGICAL_HIGH_SHORT_DIP: f32 = 1350.0;
+    pub const AUTO_LOGICAL_HIGH_FACTOR: f32 = 1.12;
+
+    pub const AUTO_LOGICAL_MID_LONG_DIP: f32 = 2000.0;
+    pub const AUTO_LOGICAL_MID_SHORT_DIP: f32 = 1120.0;
+    pub const AUTO_LOGICAL_MID_FACTOR: f32 = 1.08;
+
+    pub const MIN_SYSTEM_TEXT_SCALE_PCT: u32 = 100;
+    pub const MAX_SYSTEM_TEXT_SCALE_PCT: u32 = 225;
+    pub const MAX_AUTO_TEXT_SCALE_BOOST: f32 = 1.30;
+
+    /// 预设档位（供快捷键阶梯步进 `Ctrl+=` / `Ctrl+-` 与设置页下拉框共用）
+    pub const STEP_PRESETS_PCT: &[i32] = &[90, 100, 110, 115, 125, 135, 150];
+
+    #[inline]
+    pub fn clamp_user_scale(scale: f32) -> f32 {
+        if !scale.is_finite() {
+            return DEFAULT_USER_SCALE;
+        }
+        scale.clamp(MIN_USER_SCALE, MAX_USER_SCALE)
+    }
+
+    /// 只读查询 Windows 系统辅助功能「文本大小 (TextScaleFactor)」百分比（100..=225，默认 100）
+    pub fn query_system_text_scale_percent() -> u32 {
+        #[cfg(windows)]
+        {
+            const HKEY_CURRENT_USER_RAW: isize = -2147483647_isize; // 0x80000001
+            const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+            #[link(name = "advapi32")]
+            extern "system" {
+                fn RegGetValueW(
+                    hkey: isize,
+                    sub_key: *const u16,
+                    value: *const u16,
+                    flags: u32,
+                    pdw_type: *mut u32,
+                    pv_data: *mut core::ffi::c_void,
+                    pcb_data: *mut u32,
+                ) -> i32;
+            }
+            let sub_key: Vec<u16> = "Software\\Microsoft\\Accessibility\0"
+                .encode_utf16()
+                .collect();
+            let val_name: Vec<u16> = "TextScaleFactor\0".encode_utf16().collect();
+            let mut val: u32 = MIN_SYSTEM_TEXT_SCALE_PCT;
+            let mut cb: u32 = core::mem::size_of::<u32>() as u32;
+            let st = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER_RAW,
+                    sub_key.as_ptr(),
+                    val_name.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    core::ptr::null_mut(),
+                    (&mut val as *mut u32).cast(),
+                    &mut cb,
+                )
+            };
+            if st == 0 && (MIN_SYSTEM_TEXT_SCALE_PCT..=MAX_SYSTEM_TEXT_SCALE_PCT).contains(&val) {
+                return val;
+            }
+        }
+        MIN_SYSTEM_TEXT_SCALE_PCT
+    }
+
+    /// 世界级高分屏 + Windows 缩放 + 系统文本大小自适应策略（与 C++ `DpiUtils.h` 字节级等价）
+    #[inline]
+    pub fn auto_scale_for_monitor_with_text_scale(
+        phys_w: i32,
+        phys_h: i32,
+        dpi_scale: f32,
+        system_text_scale_pct: u32,
+    ) -> f32 {
+        let safe_dpi = if dpi_scale.is_finite() {
+            dpi_scale.clamp(1.0, 5.0)
+        } else {
+            1.0
+        };
+        let long_edge = phys_w.max(phys_h);
+        let short_edge = phys_w.min(phys_h);
+        let logical_long = long_edge as f32 / safe_dpi;
+        let logical_short = short_edge as f32 / safe_dpi;
+
+        let display_scale =
+            if logical_long >= AUTO_LOGICAL_4K_RAW_LONG_DIP
+                && logical_short >= AUTO_LOGICAL_4K_RAW_SHORT_DIP
+            {
+                AUTO_LOGICAL_4K_RAW_FACTOR
+            } else if logical_long >= AUTO_LOGICAL_HIGH_LONG_DIP
+                && logical_short >= AUTO_LOGICAL_HIGH_SHORT_DIP
+            {
+                AUTO_LOGICAL_HIGH_FACTOR
+            } else if logical_long >= AUTO_LOGICAL_MID_LONG_DIP
+                && logical_short >= AUTO_LOGICAL_MID_SHORT_DIP
+            {
+                AUTO_LOGICAL_MID_FACTOR
+            } else if long_edge >= AUTO_HIDPI_MIN_LONG_EDGE_PX
+                && short_edge >= AUTO_HIDPI_MIN_SHORT_EDGE_PX
+                && safe_dpi >= AUTO_HIDPI_MIN_DPI_SCALE
+                && safe_dpi < AUTO_HIDPI_MAX_DPI_SCALE
+            {
+                AUTO_HIDPI_LAPTOP_FACTOR
+            } else {
+                DEFAULT_USER_SCALE
+            };
+
+        let safe_text_pct =
+            system_text_scale_pct.clamp(MIN_SYSTEM_TEXT_SCALE_PCT, MAX_SYSTEM_TEXT_SCALE_PCT);
+        let text_boost =
+            (safe_text_pct as f32 / 100.0).clamp(DEFAULT_USER_SCALE, MAX_AUTO_TEXT_SCALE_BOOST);
+        clamp_user_scale(display_scale.max(text_boost))
+    }
+
+    #[inline]
+    pub fn auto_scale_for_monitor(phys_w: i32, phys_h: i32, dpi_scale: f32) -> f32 {
+        auto_scale_for_monitor_with_text_scale(
+            phys_w,
+            phys_h,
+            dpi_scale,
+            MIN_SYSTEM_TEXT_SCALE_PCT,
+        )
+    }
+
+    /// 解析 `/general/uiScale` 配置项：`None` 表示 `"auto"`，`Some(factor)` 表示用户固定倍率
+    pub fn parse_ui_scale_pref(raw: &str) -> Result<Option<f32>, ()> {
+        let trimmed = raw.trim().trim_end_matches('%').trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("auto")
+            || trimmed.eq_ignore_ascii_case("system")
+            || trimmed.eq_ignore_ascii_case("default")
+        {
+            return Ok(None);
+        }
+        let val: f32 = trimmed.parse().map_err(|_| ())?;
+        if !val.is_finite() || val <= 0.0 {
+            return Err(());
+        }
+        let ratio = if val > 3.0 { val / 100.0 } else { val };
+        if ratio < MIN_USER_SCALE - 0.001 || ratio > MAX_USER_SCALE + 0.001 {
+            return Err(());
+        }
+        Ok(Some(clamp_user_scale(ratio)))
+    }
+
+    pub fn normalize_ui_scale_pref(raw: &str) -> String {
+        match parse_ui_scale_pref(raw) {
+            Ok(Some(factor)) => {
+                let pct = (factor * 100.0).round().clamp(85.0, 150.0) as i32;
+                pct.to_string()
+            }
+            _ => DEFAULT_PREF.to_string(),
+        }
+    }
+
+    #[inline]
+    pub fn resolve_user_scale_with_text_scale(
+        pref: &str,
+        phys_w: i32,
+        phys_h: i32,
+        dpi_scale: f32,
+        system_text_scale_pct: u32,
+    ) -> f32 {
+        match parse_ui_scale_pref(pref) {
+            Ok(Some(fixed)) => fixed,
+            _ => auto_scale_for_monitor_with_text_scale(
+                phys_w,
+                phys_h,
+                dpi_scale,
+                system_text_scale_pct,
+            ),
+        }
+    }
+
+    #[inline]
+    pub fn resolve_user_scale(pref: &str, phys_w: i32, phys_h: i32, dpi_scale: f32) -> f32 {
+        resolve_user_scale_with_text_scale(
+            pref,
+            phys_w,
+            phys_h,
+            dpi_scale,
+            MIN_SYSTEM_TEXT_SCALE_PCT,
+        )
+    }
+
+    /// 步进切换下一档位（`delta > 0` 放大，`delta < 0` 缩小）
+    pub fn step_ui_scale_pref(current_resolved: f32, delta: i32) -> String {
+        let cur_pct = (current_resolved * 100.0).round() as i32;
+        if delta > 0 {
+            for &p in STEP_PRESETS_PCT {
+                if p > cur_pct + 2 {
+                    return p.to_string();
+                }
+            }
+            STEP_PRESETS_PCT[STEP_PRESETS_PCT.len() - 1].to_string()
+        } else if delta < 0 {
+            for &p in STEP_PRESETS_PCT.iter().rev() {
+                if p < cur_pct - 2 {
+                    return p.to_string();
+                }
+            }
+            STEP_PRESETS_PCT[0].to_string()
+        } else {
+            DEFAULT_PREF.to_string()
+        }
+    }
+
+    /// 整数像素对齐缩放（保障 DirectWrite 字形锐利且不产生小数像素 Atlas 碎片）
+    #[inline]
+    pub fn scale_font_px(base_px: f32, factor: f32) -> f32 {
+        (base_px * clamp_user_scale(factor))
+            .round()
+            .max(super::typography::MIN_FONT_SIZE_PX)
+    }
+
+    #[inline]
+    pub fn scale_dim_px(base_px: f32, factor: f32) -> f32 {
+        (base_px * clamp_user_scale(factor)).round().max(1.0)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccentPalette {
     pub id: &'static str,
@@ -492,5 +732,49 @@ mod tests {
         assert_eq!(MotionTokens::from_flags(false, false).fast_ms, 0);
         assert_eq!(MotionTokens::from_flags(true, true).normal_ms, 0);
         assert_eq!(MotionTokens::from_flags(true, false).fast_ms, 110);
+    }
+
+    #[test]
+    fn ui_scale_policy_auto_boosts_hidpi_and_respects_explicit_presets() {
+        assert_eq!(ui_scale::normalize_ui_scale_pref("auto"), "auto");
+        assert_eq!(ui_scale::normalize_ui_scale_pref("125%"), "125");
+        assert_eq!(ui_scale::normalize_ui_scale_pref("1.15"), "115");
+        assert_eq!(ui_scale::normalize_ui_scale_pref("999"), "auto");
+        // 2560x1600 @ 150% 高分屏笔记本（#289）自动获得 1.08x 舒适放大
+        assert!((ui_scale::resolve_user_scale("auto", 2560, 1600, 1.5) - 1.08).abs() < 0.001);
+        // 2560x1440 @ 100%（逻辑 2560x1440 与 4K@150% 同构 -> 1.12x）；@ 125%（逻辑 2048x1152 -> 1.08x）
+        assert!((ui_scale::resolve_user_scale("auto", 2560, 1440, 1.0) - 1.12).abs() < 0.001);
+        assert!((ui_scale::resolve_user_scale("auto", 2560, 1440, 1.25) - 1.08).abs() < 0.001);
+        // 4K @ 100% -> 1.18x，4K @ 150% -> 1.12x，4K @ 200%（逻辑 1920x1080）严防过度放大保持 1.00x
+        assert!((ui_scale::resolve_user_scale("auto", 3840, 2160, 1.0) - 1.18).abs() < 0.001);
+        assert!((ui_scale::resolve_user_scale("auto", 3840, 2160, 1.5) - 1.12).abs() < 0.001);
+        assert!((ui_scale::resolve_user_scale("auto", 3840, 2160, 2.0) - 1.00).abs() < 0.001);
+        // 1920x1080 @ 100% / 125% / 150% 均保持 1.00x
+        assert!((ui_scale::resolve_user_scale("auto", 1920, 1080, 1.0) - 1.0).abs() < 0.001);
+        assert!((ui_scale::resolve_user_scale("auto", 1920, 1080, 1.25) - 1.0).abs() < 0.001);
+        // Windows 辅助功能「文本大小」在 auto 模式下温和融合并封顶 1.30x；显式手动档位不受叠加
+        assert!(
+            (ui_scale::resolve_user_scale_with_text_scale("auto", 1920, 1080, 1.0, 120) - 1.20)
+                .abs()
+                < 0.001
+        );
+        assert!(
+            (ui_scale::resolve_user_scale_with_text_scale("auto", 1920, 1080, 1.0, 180) - 1.30)
+                .abs()
+                < 0.001
+        );
+        assert!(
+            (ui_scale::resolve_user_scale_with_text_scale("100", 1920, 1080, 1.0, 150) - 1.00)
+                .abs()
+                < 0.001
+        );
+        // 用户显式设置 125% 时严格尊重
+        assert!((ui_scale::resolve_user_scale("125", 1920, 1080, 1.0) - 1.25).abs() < 0.001);
+        // 字号缩放严格不低于 12px 底线且整数像素对齐
+        assert_eq!(ui_scale::scale_font_px(12.0, 0.9), 12.0);
+        assert_eq!(ui_scale::scale_font_px(13.0, 1.15), 15.0);
+        assert_eq!(ui_scale::step_ui_scale_pref(1.0, 1), "110");
+        assert_eq!(ui_scale::step_ui_scale_pref(1.12, 1), "115");
+        assert_eq!(ui_scale::step_ui_scale_pref(1.0, -1), "90");
     }
 }

@@ -1582,5 +1582,13 @@
   "高刷||Smooth": "سلس (معدل تحديث عالٍ)",
   "高精度||Medium": "دقة عالية",
   "默认||Default": "افتراضي",
-  "鼠标自动运镜||Auto Zoom": "تكبير تلقائي يتبع المؤشر"
+  "鼠标自动运镜||Auto Zoom": "تكبير تلقائي يتبع المؤشر",
+  "Toolbar button hidden (middle-click grip to restore, right-click toolbar to customize)": "تم إخفاء زر شريط الأدوات (انقر بالزر الأوسط على المقبض للاستعادة، أو بالزر الأيمن للتخصيص)",
+  "All screenshot toolbar buttons restored": "تمت استعادة جميع أزرار شريط أدوات لقطة الشاشة",
+  "Hide this button": "إخفاء هذا الزر",
+  "Restore all toolbar buttons": "استعادة جميع أزرار شريط الأدوات",
+  "Customize toolbar...": "تخصيص شريط الأدوات...",
+  "Clipboard is busy; copy failed (saved to history, please retry)": "الحافظة مشغولة؛ فشل النسخ (تم الحفظ في السجل، يرجى المحاولة مجدداً)",
+  "Clipboard is busy; copy failed, please retry": "الحافظة مشغولة؛ فشل النسخ، يرجى المحاولة مجدداً",
+  "Recording encoder initialization failed. Please switch format or retry": "فشل تهيئة مشفّر التسجيل. يرجى تغيير الصيغة أو المحاولة مجدداً"
 }

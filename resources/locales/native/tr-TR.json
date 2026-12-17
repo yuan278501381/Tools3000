@@ -1582,5 +1582,13 @@
   "高刷||Smooth": "Akıcı",
   "高精度||Medium": "Orta",
   "默认||Default": "Varsayılan",
-  "鼠标自动运镜||Auto Zoom": "Otomatik Yakınlaştırma"
+  "鼠标自动运镜||Auto Zoom": "Otomatik Yakınlaştırma",
+  "Toolbar button hidden (middle-click grip to restore, right-click toolbar to customize)": "Araç çubuğu düğmesi gizlendi (geri yüklemek için tutamaca orta tıklayın, özelleştirmek için sağ tıklayın)",
+  "All screenshot toolbar buttons restored": "Tüm ekran görüntüsü araç çubuğu düğmeleri geri yüklendi",
+  "Hide this button": "Bu düğmeyi gizle",
+  "Restore all toolbar buttons": "Tüm araç çubuğu düğmelerini geri yükle",
+  "Customize toolbar...": "Araç çubuğunu özelleştir...",
+  "Clipboard is busy; copy failed (saved to history, please retry)": "Pano meşgul; kopyalama başarısız (geçmişe kaydedildi, lütfen tekrar deneyin)",
+  "Clipboard is busy; copy failed, please retry": "Pano meşgul; kopyalama başarısız, lütfen tekrar deneyin",
+  "Recording encoder initialization failed. Please switch format or retry": "Kayıt kodlayıcısı başlatılamadı. Lütfen biçimi değiştirin veya tekrar deneyin"
 }

@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -30,6 +31,14 @@ namespace {
 
 constexpr const wchar_t* kLocksmithWindowClass = L"Tools3000_FileLocksmithWindow";
 constexpr UINT WM_LOCKSMITH_SCAN_DONE = WM_APP + 61;
+
+int scaleUiMetric(int logicalPx, float scale) noexcept {
+    const float safe = std::clamp(
+        scale,
+        tools3000::core::dpi::MinUserUiScale,
+        tools3000::core::dpi::MaxEffectiveUiScale);
+    return (std::max)(1, static_cast<int>(std::lround(static_cast<float>(logicalPx) * safe)));
+}
 
 struct HitButton {
     D2D1_RECT_F rect{};
@@ -102,7 +111,10 @@ public:
         const HMONITOR monitor = tools3000::core::dpi::activeMonitor();
         const RECT work = tools3000::core::dpi::workArea(monitor);
         const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(monitor);
-        m_scale = tools3000::core::dpi::scaleForDpi(dpi);
+        m_scale = std::clamp(
+            tools3000::core::WinUtils::getUiScaleForMonitor(monitor),
+            tools3000::core::dpi::MinUserUiScale,
+            tools3000::core::dpi::MaxEffectiveUiScale);
 
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
@@ -117,8 +129,8 @@ public:
             LR_DEFAULTCOLOR | LR_SHARED));
         RegisterClassExW(&wc);
 
-        const int w = tools3000::core::dpi::scaleMetric(680, m_scale);
-        const int h = tools3000::core::dpi::scaleMetric(500, m_scale);
+        const int w = scaleUiMetric(680, m_scale);
+        const int h = scaleUiMetric(500, m_scale);
         const int x = work.left + (work.right - work.left - w) / 2;
         const int y = work.top + (work.bottom - work.top - h) / 2;
 
@@ -136,7 +148,7 @@ public:
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         tools3000::core::WinUtils::applyUniversalRoundedCorners(
-            m_hwnd, w, h, tools3000::core::dpi::scaleMetric(12, m_scale));
+            m_hwnd, w, h, scaleUiMetric(12, m_scale));
 
         ShowWindow(m_hwnd, SW_SHOW);
         // 跨进程安全 Z-Order 托举：确保从独立 GPUI 设置窗或右键菜单唤起时始终浮于最前方
@@ -253,8 +265,15 @@ private:
             const bool hovered = !disabled &&
                 m_mouseDip.x >= rect.left && m_mouseDip.x <= rect.right &&
                 m_mouseDip.y >= rect.top && m_mouseDip.y <= rect.bottom;
+            const bool pressed = !disabled && m_pressedButtonIdx >= 0 &&
+                m_pressedButton.kind == kind && m_pressedButton.pid == pid &&
+                m_pressedButton.path == path;
             D2D1_COLOR_F bgCol = fill;
-            if (hovered) {
+            if (pressed && hovered) {
+                bgCol.r *= 0.86f;
+                bgCol.g *= 0.86f;
+                bgCol.b *= 0.86f;
+            } else if (hovered) {
                 bgCol.a = (std::min)(1.0f, bgCol.a + 0.14f);
             }
             if (disabled) {
@@ -262,7 +281,7 @@ private:
             }
             m_brush->SetColor(bgCol);
             m_rt->FillRoundedRectangle(D2D1::RoundedRect(rect, 6.0f, 6.0f), m_brush.Get());
-            m_brush->SetColor(c.border);
+            m_brush->SetColor(pressed && hovered ? c.accent : c.border);
             m_rt->DrawRoundedRectangle(D2D1::RoundedRect(rect, 6.0f, 6.0f), m_brush.Get(), 1.0f);
             drawText(label, m_bodyFormat.Get(), rect, textCol, DWRITE_TEXT_ALIGNMENT_CENTER);
             m_buttons.push_back({rect, kind, pid, std::move(path), disabled});
@@ -398,50 +417,117 @@ private:
         }
     }
 
-    void handleClick(float xDip, float yDip) {
-        for (const auto& btn : m_buttons) {
+    static bool isSameButton(const HitButton& a, const HitButton& b) noexcept {
+        return a.kind == b.kind && a.pid == b.pid && a.path == b.path;
+    }
+
+    int hitTestButton(float xDip, float yDip) const noexcept {
+        for (size_t i = 0; i < m_buttons.size(); ++i) {
+            const auto& btn = m_buttons[i];
             if (btn.disabled) continue;
             if (xDip >= btn.rect.left && xDip <= btn.rect.right &&
                 yDip >= btn.rect.top && yDip <= btn.rect.bottom) {
-                if (btn.kind == 1) {
-                    PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
-                } else if (btn.kind == 2) {
-                    startScanAsync();
-                } else if (btn.kind == 3) {
-                    if (tools3000::core::FileLocksmithEngine::launchUnlockWindowProcess(m_targetPath, true)) {
-                        PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
-                    }
-                } else if (btn.kind == 4) {
-                    std::string err;
-                    if (tools3000::core::FileLocksmithEngine::terminateProcessSafely(btn.pid, err)) {
-                        m_statusBanner = tools3000::core::trW(L"[OK] 进程已终止，正在重新验证...", L"[OK] Process terminated, rescanning...");
-                        startScanAsync();
-                    } else {
-                        m_statusBanner = (err == "access_denied")
-                            ? tools3000::core::trW(L"[WARN] 权限不足，请点击「以管理员重新扫描」", L"[WARN] Access denied. Please rescan as Administrator.")
-                            : tools3000::core::trW(L"[WARN] 无法终止目标进程", L"[WARN] Unable to terminate target process.");
-                        InvalidateRect(m_hwnd, nullptr, FALSE);
-                    }
-                } else if (btn.kind == 5) {
-                    std::string err;
-                    if (tools3000::core::FileLocksmithEngine::restartExplorerSafely(err)) {
-                        m_statusBanner = tools3000::core::trW(L"[OK] 资源管理器已安全重启", L"[OK] File Explorer restarted safely.");
-                        startScanAsync();
-                    } else {
-                        m_statusBanner = tools3000::core::trW(L"[WARN] 重启资源管理器失败", L"[WARN] Failed to restart File Explorer.");
-                        InvalidateRect(m_hwnd, nullptr, FALSE);
-                    }
-                } else if (btn.kind == 6 && !btn.path.empty()) {
-                    tools3000::core::WinUtils::openFolderAndSelectItem(btn.path);
-                }
-                return;
+                return static_cast<int>(i);
             }
+        }
+        return -1;
+    }
+
+    bool isPressedButtonReleasedInside(const HitButton& pressed, float xDip, float yDip) const noexcept {
+        const int strictIdx = hitTestButton(xDip, yDip);
+        if (strictIdx >= 0) {
+            return isSameButton(m_buttons[static_cast<size_t>(strictIdx)], pressed);
+        }
+        const HitButton* liveBtn = nullptr;
+        for (const auto& btn : m_buttons) {
+            if (!btn.disabled && isSameButton(btn, pressed)) {
+                liveBtn = &btn;
+                break;
+            }
+        }
+        if (!liveBtn) return false;
+        constexpr float kSlopDip = 4.0f;
+        const auto& rc = liveBtn->rect;
+        return rc.right > rc.left && rc.bottom > rc.top &&
+               xDip >= rc.left - kSlopDip && xDip <= rc.right + kSlopDip &&
+               yDip >= rc.top - kSlopDip && yDip <= rc.bottom + kSlopDip;
+    }
+
+    void executeButtonAction(const HitButton& btn) {
+        if (btn.kind == 1) {
+            PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+        } else if (btn.kind == 2) {
+            startScanAsync();
+        } else if (btn.kind == 3) {
+            if (tools3000::core::FileLocksmithEngine::launchUnlockWindowProcess(m_targetPath, true)) {
+                PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+            }
+        } else if (btn.kind == 4) {
+            std::string err;
+            if (tools3000::core::FileLocksmithEngine::terminateProcessSafely(btn.pid, err)) {
+                m_statusBanner = tools3000::core::trW(L"[OK] 进程已终止，正在重新验证...", L"[OK] Process terminated, rescanning...");
+                startScanAsync();
+            } else {
+                m_statusBanner = (err == "access_denied")
+                    ? tools3000::core::trW(L"[WARN] 权限不足，请点击「以管理员重新扫描」", L"[WARN] Access denied. Please rescan as Administrator.")
+                    : tools3000::core::trW(L"[WARN] 无法终止目标进程", L"[WARN] Unable to terminate target process.");
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+        } else if (btn.kind == 5) {
+            std::string err;
+            if (tools3000::core::FileLocksmithEngine::restartExplorerSafely(err)) {
+                m_statusBanner = tools3000::core::trW(L"[OK] 资源管理器已安全重启", L"[OK] File Explorer restarted safely.");
+                startScanAsync();
+            } else {
+                m_statusBanner = tools3000::core::trW(L"[WARN] 重启资源管理器失败", L"[WARN] Failed to restart File Explorer.");
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+        } else if (btn.kind == 6 && !btn.path.empty()) {
+            tools3000::core::WinUtils::openFolderAndSelectItem(btn.path);
+        }
+    }
+
+    void handleMouseDown(float xDip, float yDip) {
+        const int idx = hitTestButton(xDip, yDip);
+        if (idx >= 0) {
+            m_pressedButtonIdx = idx;
+            m_pressedButton = m_buttons[static_cast<size_t>(idx)];
+            if (m_hwnd) {
+                SetCapture(m_hwnd);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+            return;
         }
         // 点击顶栏空白处拖动窗口
         if (yDip >= 0.0f && yDip <= 64.0f) {
             ReleaseCapture();
             SendMessageW(m_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
         }
+    }
+
+    void handleMouseUp(float xDip, float yDip) {
+        // 必须先快照并复位按压态，再调用 ReleaseCapture()，防止同步 WM_CAPTURECHANGED 清空状态
+        const int pressedIdx = m_pressedButtonIdx;
+        const HitButton pressedBtn = m_pressedButton;
+        m_pressedButtonIdx = -1;
+        m_pressedButton = {};
+        if (m_hwnd && GetCapture() == m_hwnd) {
+            ReleaseCapture();
+        }
+        if (pressedIdx >= 0 && pressedBtn.kind != 0) {
+            if (isPressedButtonReleasedInside(pressedBtn, xDip, yDip)) {
+                executeButtonAction(pressedBtn);
+            } else if (m_hwnd) {
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+        }
+    }
+
+    void cancelPressedButton() noexcept {
+        if (m_pressedButtonIdx < 0) return;
+        m_pressedButtonIdx = -1;
+        m_pressedButton = {};
+        if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
@@ -477,15 +563,22 @@ private:
                     const int h = HIWORD(lParam);
                     if (w > 0 && h > 0) {
                         tools3000::core::WinUtils::applyUniversalRoundedCorners(
-                            hwnd, w, h, tools3000::core::dpi::scaleMetric(12, self->m_scale));
+                            hwnd, w, h, scaleUiMetric(12, self->m_scale));
                     }
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
                 case WM_DPICHANGED: {
-                    const unsigned newDpi = HIWORD(wParam);
-                    if (newDpi > 0) self->m_scale = tools3000::core::dpi::scaleForDpi(newDpi);
-                    if (const auto* rc = reinterpret_cast<const RECT*>(lParam)) {
+                    const auto* rc = reinterpret_cast<const RECT*>(lParam);
+                    const HMONITOR targetMon = rc ? MonitorFromRect(rc, MONITOR_DEFAULTTONEAREST) : nullptr;
+                    const float nextScale = targetMon
+                        ? tools3000::core::WinUtils::getUiScaleForMonitor(targetMon)
+                        : tools3000::core::WinUtils::getUiScale(hwnd);
+                    self->m_scale = std::clamp(
+                        nextScale,
+                        tools3000::core::dpi::MinUserUiScale,
+                        tools3000::core::dpi::MaxEffectiveUiScale);
+                    if (rc) {
                         SetWindowPos(hwnd, nullptr, rc->left, rc->top,
                                      rc->right - rc->left, rc->bottom - rc->top,
                                      SWP_NOZORDER | SWP_NOACTIVATE);
@@ -494,16 +587,37 @@ private:
                     return 0;
                 }
                 case WM_MOUSEMOVE: {
+                    const float safeScale = (self->m_scale > 0.0f) ? self->m_scale : 1.0f;
                     self->m_mouseDip = D2D1::Point2F(
-                        static_cast<float>(GET_X_LPARAM(lParam)) / self->m_scale,
-                        static_cast<float>(GET_Y_LPARAM(lParam)) / self->m_scale);
+                        static_cast<float>(GET_X_LPARAM(lParam)) / safeScale,
+                        static_cast<float>(GET_Y_LPARAM(lParam)) / safeScale);
+                    if (self->m_pressedButtonIdx >= 0 && (wParam & MK_LBUTTON) == 0) {
+                        self->m_pressedButtonIdx = -1;
+                        self->m_pressedButton = {};
+                    }
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
                 case WM_LBUTTONDOWN: {
-                    const float x = static_cast<float>(GET_X_LPARAM(lParam)) / self->m_scale;
-                    const float y = static_cast<float>(GET_Y_LPARAM(lParam)) / self->m_scale;
-                    self->handleClick(x, y);
+                    const float safeScale = (self->m_scale > 0.0f) ? self->m_scale : 1.0f;
+                    const float x = static_cast<float>(GET_X_LPARAM(lParam)) / safeScale;
+                    const float y = static_cast<float>(GET_Y_LPARAM(lParam)) / safeScale;
+                    self->handleMouseDown(x, y);
+                    return 0;
+                }
+                case WM_LBUTTONUP: {
+                    const float safeScale = (self->m_scale > 0.0f) ? self->m_scale : 1.0f;
+                    const float x = static_cast<float>(GET_X_LPARAM(lParam)) / safeScale;
+                    const float y = static_cast<float>(GET_Y_LPARAM(lParam)) / safeScale;
+                    self->handleMouseUp(x, y);
+                    return 0;
+                }
+                case WM_CANCELMODE:
+                case WM_CAPTURECHANGED: {
+                    self->cancelPressedButton();
+                    if (uMsg == WM_CANCELMODE && GetCapture() == hwnd) {
+                        ReleaseCapture();
+                    }
                     return 0;
                 }
                 case WM_MOUSEWHEEL: {
@@ -556,6 +670,8 @@ private:
     tools3000::core::FileLockScanResult m_scanResult;
     std::wstring m_statusBanner;
     std::vector<HitButton> m_buttons;
+    int m_pressedButtonIdx = -1;
+    HitButton m_pressedButton{};
     std::atomic<bool> m_scanning{false};
     std::atomic<bool> m_closing{false};
     std::thread m_scanThread;
@@ -576,6 +692,8 @@ int runFileLocksmithWindow(HINSTANCE hInstance, const std::wstring& targetPath) 
         }
     } const comGuard;
     tools3000::core::ConfigManager::instance().initialize(tools3000::core::WinUtils::getConfigDirectory());
+    tools3000::core::WinUtils::setUiScalePreference(
+        tools3000::core::ConfigManager::instance().get<std::string>("/general/uiScale", "auto"));
     tools3000::core::UiI18n::setConfiguredLanguage(
         tools3000::core::ConfigManager::instance().get<std::string>("/general/language", "auto"));
     int code = 0;

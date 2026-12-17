@@ -1956,6 +1956,7 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
         m_IsFallbackDirectoryWalk) {
         return false;
     }
+    m_LastCatchUpUsnSpanBytes.store(0, std::memory_order_release);
     flushPendingUsnChanges();
     ScopedScanPhaseGuard phaseGuard(m_ScanPhase, ScanPhase::Syncing);
 
@@ -1996,13 +1997,12 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
         return true;
     }
 
-    // 介质感知的增量 USN 回放阈值：
-    // - SSD：> 4 MB 直接顺序扫 MFT 更快（~6s 扫 250 万文件）；
-    // - HDD（rotationalHdd=true）：阈值放宽至 128 MB，避免升级重启或日常积压几十 MB USN
-    //   即误触发 80s 全盘 MFT 重扫 + 28s 全量写快照将机械盘打满 2 分钟以上。
+    // 介质感知的增量 USN 回放阈值（单一事实源来自 ServiceStoragePolicy）：
+    // - SSD：放宽至 256 MiB，确保跨版本覆盖升级与日常停服重开 100% 走极速增量 USN 回放；
+    // - HDD（rotationalHdd=true）：放宽至 512 MiB，避免升级重启或积压 USN
+    //   即误触发 80s 全盘 MFT 重扫 + 全量写快照将机械盘打满。
     const uint64_t maxIncrementalUsnSpanBytes =
         tools3000::service::ServiceStoragePolicy::maxIncrementalUsnSpanBytes(m_IsRotationalDisk);
-    constexpr uint64_t kPersistCursorDeltaBytes = 1ULL * 1024ULL * 1024ULL;
     const uint64_t usnSpanBytes = (nextUsn > startUsn)
         ? static_cast<uint64_t>(nextUsn - startUsn)
         : 0ULL;
@@ -2016,9 +2016,6 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
         EnumerateFiles();
         m_RescannedDuringCatchUp.store(true, std::memory_order_release);
         return true;
-    }
-    if (usnSpanBytes >= kPersistCursorDeltaBytes) {
-        m_RescannedDuringCatchUp.store(true, std::memory_order_release);
     }
 
     READ_USN_JOURNAL_DATA_V0 rujd = {0};
@@ -2251,5 +2248,6 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
     }
 
     setParserSnapshotJournalId(this, currentJournalId);
+    m_LastCatchUpUsnSpanBytes.store(usnSpanBytes, std::memory_order_release);
     return true;
 }

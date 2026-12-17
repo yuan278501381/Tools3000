@@ -109,6 +109,21 @@ const char* imageExtension(ImageFormat format) {
 
 void startRecordingForRegion(const CaptureRegion& region, const RecordSetupOptions& setup);
 
+void syncCaptureFullscreenHotkeysExempt() {
+    const bool exempt = !tools3000::core::ConfigManager::instance().get<bool>("/capture/autoBypassFullscreen", true);
+    auto& hotkeys = tools3000::core::HotkeyManager::instance();
+    for (const auto& name : tools3000::core::HotkeyManager::captureFamilyHotkeyNames()) hotkeys.setHotkeyFullscreenExempt(name, exempt);
+}
+
+bool isModifierChordFullscreenAllowedForHotkey(const char* hotkeyName) {
+    if (!hotkeyName || !*hotkeyName) return false;
+    if (tools3000::core::WinUtils::getFullscreenPolicyMode() != tools3000::core::FullscreenPolicyMode::Smart) return false;
+    const auto def = tools3000::core::HotkeyManager::instance().getHotkeyDef(hotkeyName);
+    if (!def || def->isEmpty() || def->isDoubleTap() || def->modifiers == tools3000::core::ModKey::None) return false;
+    HWND fg = GetForegroundWindow();
+    return !(fg && tools3000::core::WinUtils::isWindowGloballyExcluded(fg));
+}
+
 CaptureOptions configuredCaptureOptions() {
     auto& config = tools3000::core::ConfigManager::instance();
     CaptureOptions options;
@@ -127,6 +142,12 @@ CaptureOptions configuredCaptureOptions() {
     options.savePath.clear();
     CaptureOverlay::instance().setRecordCallback(startRecordingForRegion);
     return options;
+}
+
+CaptureOptions configuredCaptureOptionsForHotkey(const char* hotkeyName) {
+    auto opts = configuredCaptureOptions();
+    if (opts.autoBypassFullscreen && isModifierChordFullscreenAllowedForHotkey(hotkeyName)) opts.autoBypassFullscreen = false;
+    return opts;
 }
 
 RecordFormat recordFormatFromConfig(const std::string& value) {
@@ -164,39 +185,23 @@ bool isAutomatedTestSession() {
 }
 
 void ensureCaptureBeautyDefaultsV2(tools3000::core::ConfigManager& config) {
-    if (config.get<int>("/capture/beautyShellDefaultsVersion", 0) >= 2) {
-        return;
-    }
+    if (config.get<int>("/capture/beautyShellDefaultsVersion", 0) >= 2) return;
     const std::string curTheme = config.get<std::string>("/capture/beautyShellTheme", "");
-    if (curTheme.empty() || curTheme == "aurora_purple" || curTheme == "studio_slate") {
-        config.set<std::string>("/capture/beautyShellTheme", "sunrise_coral");
-    }
+    if (curTheme.empty() || curTheme == "aurora_purple" || curTheme == "studio_slate") config.set<std::string>("/capture/beautyShellTheme", "sunrise_coral");
     config.set<int>("/capture/beautyShellDefaultsVersion", 2);
 }
 
 void ensureStudioStageDefaultsV3(tools3000::core::ConfigManager& config) {
     const int schemaVer = config.get<int>("/recording/studioStageSchemaVersion", 0);
-    if (schemaVer >= 3) {
-        return;
-    }
+    if (schemaVer >= 3) return;
     if (schemaVer < 2) {
-        if (config.get<double>("/recording/studioInsetBorder", 0.0) <= 0.01) {
-            config.set<double>("/recording/studioInsetBorder", 7.0);
-        }
-        if (config.get<double>("/recording/studioPaddingRatio", 0.070) <= 0.072) {
-            config.set<double>("/recording/studioPaddingRatio", 0.092);
-        }
-        if (config.get<double>("/recording/studioShadow", 0.65) <= 0.66) {
-            config.set<double>("/recording/studioShadow", 0.72);
-        }
-        if (std::abs(config.get<double>("/recording/studioCornerRadius", 16.0) - 16.0) < 0.01) {
-            config.set<double>("/recording/studioCornerRadius", 18.0);
-        }
+        if (config.get<double>("/recording/studioInsetBorder", 0.0) <= 0.01) config.set<double>("/recording/studioInsetBorder", 7.0);
+        if (config.get<double>("/recording/studioPaddingRatio", 0.070) <= 0.072) config.set<double>("/recording/studioPaddingRatio", 0.092);
+        if (config.get<double>("/recording/studioShadow", 0.65) <= 0.66) config.set<double>("/recording/studioShadow", 0.72);
+        if (std::abs(config.get<double>("/recording/studioCornerRadius", 16.0) - 16.0) < 0.01) config.set<double>("/recording/studioCornerRadius", 18.0);
     }
     const std::string curTheme = config.get<std::string>("/recording/studioTheme", "");
-    if (curTheme.empty() || curTheme == "aurora_purple" || curTheme == "studio_slate" || curTheme == "blossom_silk") {
-        config.set<std::string>("/recording/studioTheme", "mesh_champagne_gold");
-    }
+    if (curTheme.empty() || curTheme == "aurora_purple" || curTheme == "studio_slate" || curTheme == "blossom_silk") config.set<std::string>("/recording/studioTheme", "mesh_champagne_gold");
     config.set<int>("/recording/studioStageSchemaVersion", 3);
 }
 
@@ -601,30 +606,38 @@ void startRecordingForRegion(const CaptureRegion& rawRegion, const RecordSetupOp
     } else {
         tools3000::core::MessageBridge::instance().invokeHandler("keycast.setDockingRegion", {{"active", false}});
         const auto reason = ScreenRecorder::instance().stats().stopReason;
-        const bool isZh = tools3000::core::isUiLanguageChinese();
-        const wchar_t* message = (reason == "output_directory_unavailable" ||
-                                  reason == "output_directory_not_writable")
-            ? (tools3000::core::trWCstrFor(isZh, L"无法写入录屏保存目录", L"Cannot write to recording output directory"))
-            : reason == "insufficient_disk_space"
-                ? (tools3000::core::trWCstrFor(isZh, L"剩余空间不足，无法开始录屏", L"Insufficient disk space to start recording"))
-                : reason == "disk_space_query_failed"
-                    ? (tools3000::core::trWCstrFor(isZh, L"无法检查保存目录的剩余空间", L"Failed to check available disk space"))
-                    : (tools3000::core::trWCstrFor(isZh, L"无法开始录屏，请查看日志", L"Failed to start recording, check logs"));
-        tools3000::core::EventBus::instance().publish(
-            tools3000::core::ShowToastEvent{message});
+        if (reason != "encoder_initialization_failed") {
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            const wchar_t* message = (reason == "output_directory_unavailable" || reason == "output_directory_not_writable")
+                ? tools3000::core::trWCstrFor(isZh, L"无法写入录屏保存目录", L"Cannot write to recording output directory")
+                : (reason == "insufficient_disk_space"
+                    ? tools3000::core::trWCstrFor(isZh, L"剩余空间不足，无法开始录屏", L"Insufficient disk space to start recording")
+                    : (reason == "disk_space_query_failed"
+                        ? tools3000::core::trWCstrFor(isZh, L"无法检查保存目录的剩余空间", L"Failed to check available disk space")
+                        : tools3000::core::trWCstrFor(isZh, L"无法开始录屏，请查看日志", L"Failed to start recording, check logs")));
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{message});
+        }
     }
 }
 
-void toggleRecording() {
+void toggleRecording(bool allowSmartModifierBypass = false) {
     auto& recorder = ScreenRecorder::instance();
     if (recorder.isStopping()) {
         return;
     }
     if (recorder.state() == RecordState::Idle) {
-        const auto opts = configuredCaptureOptions();
+        auto opts = configuredCaptureOptions();
+        if (allowSmartModifierBypass) {
+            opts.autoBypassFullscreen = false;
+        }
         if (opts.autoBypassFullscreen) {
             HWND fg = GetForegroundWindow();
             if (fg && tools3000::core::WinUtils::shouldBypassCaptureForWindow(fg)) {
+                return;
+            }
+        } else {
+            HWND fg = GetForegroundWindow();
+            if (fg && tools3000::core::WinUtils::isWindowGloballyExcluded(fg)) {
                 return;
             }
         }
@@ -1231,11 +1244,20 @@ static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& re
 }
 
 
-static void triggerOcrCapture(std::optional<OcrCapturePresentation> presentationOverride = std::nullopt) {
+static void triggerOcrCapture(std::optional<OcrCapturePresentation> presentationOverride = std::nullopt,
+                              bool allowSmartModifierBypass = false) {
     auto opts = configuredCaptureOptions();
+    if (allowSmartModifierBypass) {
+        opts.autoBypassFullscreen = false;
+    }
     if (opts.autoBypassFullscreen) {
         HWND fg = GetForegroundWindow();
         if (fg && tools3000::core::WinUtils::shouldBypassCaptureForWindow(fg)) {
+            return;
+        }
+    } else {
+        HWND fg = GetForegroundWindow();
+        if (fg && tools3000::core::WinUtils::isWindowGloballyExcluded(fg)) {
             return;
         }
     }
@@ -1456,6 +1478,11 @@ public:
                 CaptureHistory::instance().setPersistEnabled(persistHist);
                 CaptureHistory::instance().loadFromDiskIfNeeded();
             }
+            if (key == "*" || key == "/capture" || key == "/capture/autoBypassFullscreen") {
+                runOnUiThread([]() {
+                    syncCaptureFullscreenHotkeysExempt();
+                });
+            }
             if (key == "*" || key == "/general/theme" || key == "/general/accentColor") {
                 runOnUiThread(refreshCaptureAndOcrThemesOnUi);
             }
@@ -1666,36 +1693,38 @@ public:
         auto& hotkeys = tools3000::core::HotkeyManager::instance();
         hotkeys.registerHotkey("Screenshot", configuredHotkey("Screenshot", {tools3000::core::ModKey::None, VK_F1}), []() {
             g_ocrPending.store(false);
-            tools3000::capture::ScreenCapture::instance().startCapture(configuredCaptureOptions());
+            tools3000::capture::ScreenCapture::instance().startCapture(configuredCaptureOptionsForHotkey("Screenshot"));
         });
         hotkeys.registerHotkey("Repeat Last Capture", configuredHotkey("Repeat Last Capture", {tools3000::core::ModKey::Shift, VK_F1}), []() {
             g_ocrPending.store(false);
-            auto opts = configuredCaptureOptions();
+            auto opts = configuredCaptureOptionsForHotkey("Repeat Last Capture");
             opts.autoApplyLastRegion = true;
             tools3000::capture::ScreenCapture::instance().startCapture(opts);
         });
         hotkeys.registerHotkey("Delayed Capture", configuredHotkey("Delayed Capture", {}), []() {
             g_ocrPending.store(false);
-            const auto opts = configuredCaptureOptions();
+            const auto opts = configuredCaptureOptionsForHotkey("Delayed Capture");
             tools3000::core::MainThreadDispatcher::instance().post([opts]() {
                 tools3000::capture::ScreenCapture::instance().startDelayedCapture(opts, opts.captureDelaySeconds);
             });
         });
         hotkeys.registerHotkey("Quick Fullscreen Capture", configuredHotkey("Quick Fullscreen Capture", {}), []() {
             g_ocrPending.store(false);
-            tools3000::core::MainThreadDispatcher::instance().post([]() {
-                (void)tools3000::capture::ScreenCapture::instance().captureFullScreen(configuredCaptureOptions());
+            const auto opts = configuredCaptureOptionsForHotkey("Quick Fullscreen Capture");
+            tools3000::core::MainThreadDispatcher::instance().post([opts]() {
+                (void)tools3000::capture::ScreenCapture::instance().captureFullScreen(opts);
             });
         });
         hotkeys.registerHotkey("Quick Window Capture", configuredHotkey("Quick Window Capture", {}), []() {
             g_ocrPending.store(false);
             const HWND fg = GetForegroundWindow();
-            tools3000::core::MainThreadDispatcher::instance().post([fg]() {
-                (void)tools3000::capture::ScreenCapture::instance().captureWindow(fg, configuredCaptureOptions());
+            const auto opts = configuredCaptureOptionsForHotkey("Quick Window Capture");
+            tools3000::core::MainThreadDispatcher::instance().post([fg, opts]() {
+                (void)tools3000::capture::ScreenCapture::instance().captureWindow(fg, opts);
             });
         });
         hotkeys.registerHotkey("Record", configuredHotkey("Record", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Shift, 'R'}), []() {
-            toggleRecording();
+            toggleRecording(isModifierChordFullscreenAllowedForHotkey("Record"));
         });
         hotkeys.registerHotkey("Quick Fullscreen Record", configuredHotkey("Quick Fullscreen Record", {}), []() {
             toggleQuickFullscreenRecording();
@@ -1709,7 +1738,7 @@ public:
         });
         hotkeys.setHotkeyScope("Record Snapshot", "recording");
         hotkeys.registerHotkey("OCR", configuredHotkey("OCR", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Shift, 'O'}), []() {
-            triggerOcrCapture();
+            triggerOcrCapture(std::nullopt, isModifierChordFullscreenAllowedForHotkey("OCR"));
         });
         hotkeys.registerHotkey("Pin Toggle", configuredHotkey("Pin Toggle", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, 'X'}), []() {
             tools3000::capture::PinWindow::toggleClickThroughUnderCursor();
@@ -1742,6 +1771,8 @@ public:
         // 注册完全部录屏域热键后统一按当前录制状态卸下/武装，彻底消除平时常驻全局占用
         armRecordPauseHotkey(ScreenRecorder::instance().state());
         configureRecorderStateCallback();
+        // 同步 /capture/autoBypassFullscreen 至热键引擎全屏豁免表，彻底消除假开关
+        syncCaptureFullscreenHotkeysExempt();
 
         mb.registerHandler("capture.getSettings", [](const nlohmann::json&) -> nlohmann::json {
             auto& config = tools3000::core::ConfigManager::instance();
@@ -1753,6 +1784,7 @@ public:
                 {"quality", config.get<int>("/capture/quality", 90)},
                 {"saveToFile", config.get<bool>("/capture/saveToFile", true)},
                 {"copyToClipboard", config.get<bool>("/capture/copyToClipboard", true)},
+                {"copyAsDropFile", config.get<bool>(tools3000::capture::kCaptureCopyAsDropFileConfigKey, false)},
                 {"includeCursor", config.get<bool>("/capture/includeCursor", false)},
                 {"saveDirectory", config.get<std::string>(
                     "/capture/saveDirectory", config.get<std::string>("/capture/savePath", ""))},
@@ -1985,7 +2017,7 @@ public:
             // 布尔开关集合：音效开关键名取自原生单一事实源，避免与 UI 列表漂移
             static const std::unordered_set<std::string> boolKeys = [] {
                 std::unordered_set<std::string> keys = {
-                    "saveToFile", "copyToClipboard", "includeCursor", "showCrosshair", "autoDetectWindow",
+                    "saveToFile", "copyToClipboard", "copyAsDropFile", "includeCursor", "showCrosshair", "autoDetectWindow",
                     "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
                     "watermarkEnabled", "showSizePosition", "showSizeUnit",
                     "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
@@ -2163,6 +2195,11 @@ public:
                 if (normalizedParams.contains("persistHistory")) {
                     CaptureHistory::instance().setPersistEnabled(normalizedParams.at("persistHistory").get<bool>());
                     CaptureHistory::instance().loadFromDiskIfNeeded();
+                }
+                if (normalizedParams.contains("autoBypassFullscreen")) {
+                    runOnUiThread([]() {
+                        syncCaptureFullscreenHotkeysExempt();
+                    });
                 }
             }
             if (saved && shortcutsTouched) {

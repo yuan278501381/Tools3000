@@ -3089,9 +3089,9 @@ TEST(ScreenRecordingIndicatorAndCountdownTest, CountdownOverlayRendersOpaquePixe
     EXPECT_NEAR(cdCenterY, 550, 3);
 
     const HMONITOR mon = MonitorFromWindow(cdHwnd, MONITOR_DEFAULTTONEAREST);
-    const float expectedScale = tools3000::core::dpi::scaleForMonitor(mon);
-    const int expectedW = tools3000::core::dpi::scaleMetric(360, expectedScale);
-    const int expectedH = tools3000::core::dpi::scaleMetric(260, expectedScale);
+    const float expectedScale = tools3000::core::WinUtils::getUiScaleForMonitor(mon);
+    const int expectedW = static_cast<int>(std::lround(360.0f * expectedScale));
+    const int expectedH = static_cast<int>(std::lround(260.0f * expectedScale));
     EXPECT_NEAR(cdRc.right - cdRc.left, expectedW, 2);
     EXPECT_NEAR(cdRc.bottom - cdRc.top, expectedH, 2);
 
@@ -5639,10 +5639,11 @@ TEST(ClipboardUtilsTest, MultiFormatMatrixAndDesktopDrop) {
     cv::Mat testImage(96, 128, CV_8UC4, cv::Scalar(120, 80, 200, 180));
     cv::rectangle(testImage, cv::Rect(10, 10, 50, 40), cv::Scalar(255, 255, 0, 255), -1);
 
-    // 2. 调用全矩阵写入 (preferredFilePath 为空，触发自动创建高可用临时落盘副本)
+    // 2. 显式开启 CF_HDROP 文件拖拽模式调用全矩阵写入 (preferredFilePath 为空，触发自动创建临时落盘副本)
     bool copyOk = false;
     for (int retry = 0; retry < 50; ++retry) {
-        if (tools3000::capture::ClipboardUtils::copyImageToClipboard(testImage)) {
+        if (tools3000::capture::ClipboardUtils::copyImageToClipboard(
+                testImage, L"", nullptr, nullptr, 0, 0, nullptr, /*includeDropFile=*/true)) {
             copyOk = true;
             break;
         }
@@ -5757,7 +5758,8 @@ TEST(ClipboardUtilsTest, PreferredFilePathCustomHDROP) {
 
     bool copyOk = false;
     for (int retry = 0; retry < 50; ++retry) {
-        if (tools3000::capture::ClipboardUtils::copyImageToClipboard(testImage, customFile.wstring())) {
+        if (tools3000::capture::ClipboardUtils::copyImageToClipboard(
+                testImage, customFile.wstring(), nullptr, nullptr, 0, 0, nullptr, /*includeDropFile=*/true)) {
             copyOk = true;
             break;
         }
@@ -5793,7 +5795,8 @@ TEST(ClipboardUtilsTest, TrimWorkingSetZeroDamageClipboardIntegrity) {
     for (int cycle = 0; cycle < 5; ++cycle) {
         copyOk = false;
         for (int retry = 0; retry < 15; ++retry) {
-            if (tools3000::capture::ClipboardUtils::copyImageToClipboard(testImage)) {
+            if (tools3000::capture::ClipboardUtils::copyImageToClipboard(
+                    testImage, L"", nullptr, nullptr, 0, 0, nullptr, /*includeDropFile=*/true)) {
                 copyOk = true;
                 break;
             }
@@ -7213,7 +7216,8 @@ TEST(ClipboardUtilsTest, TimestampedHdropFileNamePatternAndContent) {
     wchar_t retrievedPath[MAX_PATH] = {};
     UINT pathChars = 0;
     for (int attempt = 0; attempt < 5; ++attempt) {
-        ASSERT_TRUE(tools3000::capture::ClipboardUtils::copyImageToClipboard(testImage));
+        ASSERT_TRUE(tools3000::capture::ClipboardUtils::copyImageToClipboard(
+            testImage, L"", nullptr, nullptr, 0, 0, nullptr, /*includeDropFile=*/true));
         ASSERT_TRUE(openClipboardWithRetry());
         HDROP hDrop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
         if (hDrop != nullptr) {
@@ -19252,7 +19256,7 @@ TEST(CaptureClipboardFastDeliveryTest, PreEncodedPngReuseAndNonFlushAtomicWriteA
 
     const auto t0 = std::chrono::steady_clock::now();
     ASSERT_TRUE(ClipboardUtils::copyImageToClipboard(
-        sampleImg, L"", nullptr, nullptr, 0, 0, &preEncodedPng));
+        sampleImg, L"", nullptr, nullptr, 0, 0, &preEncodedPng, /*includeDropFile=*/true));
     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t0).count();
     EXPECT_LT(elapsedMs, 1500) << "Pre-encoded fast clipboard delivery should complete without disk flush stall";
@@ -26631,4 +26635,386 @@ TEST(PinWindowTopmostToggleTest, ToggleAlwaysOnTopSwitchesBandAndMenuShortcut) {
     for (HWND chrome : topChromes) {
         EXPECT_NE(GetWindowLongPtrW(chrome, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
     }
+}
+
+TEST(ClipboardUtilsTest, DefaultPureImageNoDropFileAndOptInDropFile) {
+    using namespace tools3000::capture;
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool hadKey = cfg.has(kCaptureCopyAsDropFileConfigKey);
+    const bool prevVal = cfg.get<bool>(kCaptureCopyAsDropFileConfigKey, false);
+    struct ConfigRestoreGuard {
+        bool had = false;
+        bool val = false;
+        ~ConfigRestoreGuard() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            if (had) c.set(kCaptureCopyAsDropFileConfigKey, val);
+            else c.remove(kCaptureCopyAsDropFileConfigKey);
+        }
+    } cfgGuard{hadKey, prevVal};
+
+    auto openClip = []() -> bool {
+        for (int retry = 0; retry < 30; ++retry) {
+            if (OpenClipboard(nullptr)) return true;
+            Sleep(10);
+        }
+        return false;
+    };
+
+    cv::Mat sample(48, 64, CV_8UC4, cv::Scalar(40, 120, 210, 255));
+    const UINT formatPng = RegisterClipboardFormatW(L"PNG");
+    ASSERT_NE(formatPng, 0u);
+
+    // 1. 默认配置下（/capture/copyAsDropFile 缺省 false）：纯图写入 PNG/CF_DIB/CF_DIBV5/CF_BITMAP，绝不写 CF_HDROP
+    cfg.remove(kCaptureCopyAsDropFileConfigKey);
+    ASSERT_TRUE(ClipboardUtils::copyImageToClipboard(sample));
+    ASSERT_TRUE(openClip());
+    EXPECT_TRUE(IsClipboardFormatAvailable(formatPng));
+    EXPECT_TRUE(IsClipboardFormatAvailable(CF_DIB));
+    EXPECT_TRUE(IsClipboardFormatAvailable(CF_DIBV5));
+    EXPECT_TRUE(IsClipboardFormatAvailable(CF_BITMAP));
+    EXPECT_FALSE(IsClipboardFormatAvailable(CF_HDROP));
+    CloseClipboard();
+
+    // 2. 显式传入 includeDropFile = true 时写入 CF_HDROP
+    ASSERT_TRUE(ClipboardUtils::copyImageToClipboard(
+        sample, L"", nullptr, nullptr, 0, 0, nullptr, /*includeDropFile=*/true));
+    ASSERT_TRUE(openClip());
+    EXPECT_TRUE(IsClipboardFormatAvailable(formatPng));
+    EXPECT_TRUE(IsClipboardFormatAvailable(CF_HDROP));
+    CloseClipboard();
+
+    // 3. 开启配置 /capture/copyAsDropFile = true 后，默认调用写入 CF_HDROP；显式 false 覆写可禁用
+    ASSERT_TRUE(cfg.set(kCaptureCopyAsDropFileConfigKey, true));
+    ASSERT_TRUE(ClipboardUtils::copyImageToClipboard(sample));
+    ASSERT_TRUE(openClip());
+    EXPECT_TRUE(IsClipboardFormatAvailable(CF_HDROP));
+    CloseClipboard();
+
+    ASSERT_TRUE(ClipboardUtils::copyImageToClipboard(
+        sample, L"", nullptr, nullptr, 0, 0, nullptr, /*includeDropFile=*/false));
+    ASSERT_TRUE(openClip());
+    EXPECT_TRUE(IsClipboardFormatAvailable(formatPng));
+    EXPECT_FALSE(IsClipboardFormatAvailable(CF_HDROP));
+    CloseClipboard();
+}
+
+TEST(PinWindowLazyOcrTest, AltHoverAndClickDoNotTriggerOcrWhenLiveTextDisabled) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool hadLiveKey = cfg.has("/ocr/liveTextOnPin");
+    const bool prevLiveVal = cfg.get<bool>("/ocr/liveTextOnPin", true);
+    struct LiveTextConfigGuard {
+        bool had = false;
+        bool val = true;
+        ~LiveTextConfigGuard() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            if (had) c.set("/ocr/liveTextOnPin", val);
+            else c.remove("/ocr/liveTextOnPin");
+        }
+    } liveCfgGuard{hadLiveKey, prevLiveVal};
+    ASSERT_TRUE(cfg.set("/ocr/liveTextOnPin", false));
+
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    struct PluginCleanupGuard {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        ~PluginCleanupGuard() {
+            while (HWND existing = FindWindowW(L"Tools3000_PinWindow", nullptr)) {
+                SendMessageW(existing, WM_KEYDOWN, VK_ESCAPE, 0);
+                if (IsWindow(existing)) DestroyWindow(existing);
+            }
+            if (plugin) plugin->shutdown();
+            if (mod) FreeLibrary(mod);
+        }
+    } cleanupGuard{hMod, capturePlugin};
+
+    while (HWND existing = FindWindowW(L"Tools3000_PinWindow", nullptr)) {
+        SendMessageW(existing, WM_KEYDOWN, VK_ESCAPE, 0);
+        if (IsWindow(existing)) DestroyWindow(existing);
+    }
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    auto invokeRpc = [&](int id, const char* method, const nlohmann::json& params) -> nlohmann::json {
+        nlohmann::json req = {{"id", id}, {"method", method}, {"params", params}};
+        const std::string raw = bridge.handleMessage(req.dump());
+        const auto parsed = nlohmann::json::parse(raw, nullptr, false);
+        return parsed.is_object() && parsed.contains("result") ? parsed["result"] : parsed;
+    };
+
+    cv::Mat sampleImg(64, 96, CV_8UC3, cv::Scalar(245, 246, 248));
+    const auto tempPng = std::filesystem::temp_directory_path() /
+                         (L"tools3000_pin_alt_no_ocr_" + std::to_wstring(GetCurrentProcessId()) + L".png");
+    std::vector<uchar> pngBuf;
+    ASSERT_TRUE(cv::imencode(".png", sampleImg, pngBuf));
+    {
+        std::ofstream ofs(tempPng, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(pngBuf.data()), static_cast<std::streamsize>(pngBuf.size()));
+    }
+    struct TempFileGuard {
+        std::filesystem::path p;
+        ~TempFileGuard() {
+            std::error_code ec;
+            std::filesystem::remove(p, ec);
+        }
+    } tempGuard{tempPng};
+
+    const auto pinned = invokeRpc(2901, "capture.pinImageFile", {
+        {"path", tools3000::core::WinUtils::wstringToUtf8(tempPng.wstring())}
+    });
+    ASSERT_TRUE(pinned.value("success", false));
+
+    HWND pinHwnd = FindWindowW(L"Tools3000_PinWindow", nullptr);
+    ASSERT_NE(pinHwnd, nullptr);
+
+    // 模拟同线程按住 Alt 键路过悬停并点击贴图：关闭 liveTextOnPin 后严禁隐式拉起 OCR
+    BYTE origKeys[256] = {};
+    ASSERT_TRUE(GetKeyboardState(origKeys));
+    struct KeyStateRestoreGuard {
+        BYTE saved[256];
+        explicit KeyStateRestoreGuard(const BYTE (&src)[256]) {
+            std::memcpy(saved, src, sizeof(saved));
+        }
+        ~KeyStateRestoreGuard() {
+            SetKeyboardState(saved);
+        }
+    } keyGuard(origKeys);
+
+    BYTE altKeys[256] = {};
+    std::memcpy(altKeys, origKeys, sizeof(altKeys));
+    altKeys[VK_MENU] |= 0x80;
+    altKeys[VK_LMENU] |= 0x80;
+    ASSERT_TRUE(SetKeyboardState(altKeys));
+
+    SendMessageW(pinHwnd, WM_MOUSEMOVE, 0, MAKELPARAM(32, 32));
+    SendMessageW(pinHwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(pinHwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+    SendMessageW(pinHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(32, 32));
+    SendMessageW(pinHwnd, WM_LBUTTONUP, 0, MAKELPARAM(32, 32));
+
+    const auto stateAfterAlt = invokeRpc(2902, "capture.inspectPinOcrState", nlohmann::json::object());
+    ASSERT_TRUE(stateAfterAlt.value("success", false));
+    EXPECT_EQ(stateAfterAlt.value("ocrRunCount", 99u), 0u);
+    EXPECT_FALSE(stateAfterAlt.value("ocrReady", true));
+    EXPECT_FALSE(stateAfterAlt.value("ocrInFlight", true));
+    EXPECT_FALSE(stateAfterAlt.value("textSelectionMode", true));
+
+    // 用户显式进入选字模式后，仍应正常按需触发 OCR
+    const auto stateOnExplicit = invokeRpc(2903, "capture.inspectPinOcrState", {
+        {"toggleSelectionMode", true},
+        {"triggerEnsureOcr", true}
+    });
+    ASSERT_TRUE(stateOnExplicit.value("success", false));
+    EXPECT_TRUE(stateOnExplicit.value("textSelectionMode", false));
+    EXPECT_EQ(stateOnExplicit.value("ocrRunCount", 0u), 1u);
+
+    capturePlugin->shutdown();
+    cleanupGuard.plugin = nullptr;
+    EXPECT_TRUE(FreeLibrary(hMod));
+    cleanupGuard.mod = nullptr;
+}
+
+TEST(ScreenRecorderTest, SoftwareFallbackSkipsHardwareAndMfEncoders) {
+    using namespace tools3000::capture;
+
+    auto containsName = [](const std::vector<std::string>& list, const std::string& target) {
+        return std::find(list.begin(), list.end(), target) != list.end();
+    };
+    auto hasAnyHwOrMf = [](const std::vector<std::string>& list) {
+        for (const auto& name : list) {
+            if (name.find("_nvenc") != std::string::npos ||
+                name.find("_qsv") != std::string::npos ||
+                name.find("_amf") != std::string::npos ||
+                name.find("_mf") != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const auto h264Normal = ScreenRecorder::selectEncoderCandidateNames(RecordFormat::MP4_H264, false);
+    EXPECT_TRUE(containsName(h264Normal, "libx264"));
+    EXPECT_TRUE(containsName(h264Normal, "h264_mf"));
+
+    const auto h264Sw = ScreenRecorder::selectEncoderCandidateNames(RecordFormat::MP4_H264, true);
+    EXPECT_FALSE(hasAnyHwOrMf(h264Sw));
+    EXPECT_TRUE(containsName(h264Sw, "libx264"));
+    EXPECT_TRUE(containsName(h264Sw, "libopenh264"));
+    EXPECT_TRUE(containsName(h264Sw, "mpeg4"));
+
+    const auto h265Sw = ScreenRecorder::selectEncoderCandidateNames(RecordFormat::MP4_H265, true);
+    EXPECT_FALSE(hasAnyHwOrMf(h265Sw));
+    EXPECT_FALSE(h265Sw.empty());
+    EXPECT_TRUE(containsName(h265Sw, "libx265") || containsName(h265Sw, "libx264"));
+    EXPECT_TRUE(containsName(h265Sw, "libx264"));
+    EXPECT_TRUE(containsName(h265Sw, "mpeg4"));
+
+    const auto vp9Sw = ScreenRecorder::selectEncoderCandidateNames(RecordFormat::WebM_VP9, true);
+    EXPECT_FALSE(hasAnyHwOrMf(vp9Sw));
+    EXPECT_TRUE(containsName(vp9Sw, "libvpx-vp9"));
+}
+
+TEST(CaptureToolbarConfigTest, ResolveCustomToolIdMappingCoversAllCustomizableSlots) {
+    using namespace tools3000::capture;
+
+    auto makePrimaryBtn = [](ToolbarCommand cmd, MarkupTool tool = MarkupTool::Rectangle, bool hasDropdown = false) {
+        ToolbarButton b{};
+        b.command = cmd;
+        b.tool = tool;
+        b.hasDropdown = hasDropdown;
+        b.isSecondary = false;
+        return b;
+    };
+
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Rectangle, true)), "shape");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Spotlight, true)), "shape");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Rectangle, false)), "");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Pen)), "pen");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Highlight)), "pen");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Arrow)), "arrow");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Text)), "text");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Number)), "number");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Magnifier)), "magnifier");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Mosaic)), "mosaic");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Blur)), "mosaic");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Inpaint)), "inpaint");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::SelectTool, MarkupTool::Eraser)), "eraser");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::Undo)), "undo");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::Redo)), "redo");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::ExtractText)), "ocr");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::Translate)), "translate");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::ScanQrCode)), "qrcode");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::PinWindow)), "pin");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::ScrollCapture)), "scroll");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::StartRecord)), "record");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::ToggleBeautyShell)), "beauty");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::Copy)), "copy");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::QuickSave)), "save");
+
+    // 永久锁定项与二级栏按钮绝不允许被映射为可隐藏定制槽位
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::Cancel)), "");
+    EXPECT_EQ(resolveCaptureToolbarCustomId(makePrimaryBtn(ToolbarCommand::Confirm)), "");
+    ToolbarButton secondaryBtn = makePrimaryBtn(ToolbarCommand::Copy);
+    secondaryBtn.isSecondary = true;
+    EXPECT_EQ(resolveCaptureToolbarCustomId(secondaryBtn), "");
+}
+
+TEST(CaptureToolbarPressStateTest, PressRecordsWithoutTriggerAndReleaseInsideTriggersEvenAfterSyncCaptureChanged) {
+    using namespace tools3000::capture;
+
+    ToolbarButton cancelBtn{};
+    cancelBtn.command = ToolbarCommand::Cancel;
+    cancelBtn.rect = D2D1::RectF(100.0f, 200.0f, 132.0f, 232.0f);
+
+    CaptureToolbarPressState state{};
+    EXPECT_FALSE(state.active);
+
+    // 1. WM_LBUTTONDOWN 仅记录按压，绝不立即触发关闭
+    state.beginPress(cancelBtn, /*idx=*/-1, /*submenu=*/false, /*shapeDropdown=*/false);
+    EXPECT_TRUE(state.active);
+    EXPECT_EQ(state.button.command, ToolbarCommand::Cancel);
+
+    // 2. WM_LBUTTONUP 严格先 takeAndReset() 再 ReleaseCapture()：模拟同步 WM_CAPTURECHANGED 不会清空局部快照
+    const auto snap = state.takeAndReset();
+    EXPECT_FALSE(state.active);
+    EXPECT_FALSE(state.cancel()); // 模拟 ReleaseCapture() 同步触发 WM_CAPTURECHANGED
+    EXPECT_TRUE(snap.active);
+
+    // 3. 原位松手触发；1.5x DPI 下 4px * 1.5 = 6px 容差内空白区松手仍触发，超出 6px 不触发
+    EXPECT_TRUE(CaptureToolbarPressState::shouldTriggerOnRelease(snap, POINT{116, 216}, 1.5f, &cancelBtn));
+    EXPECT_TRUE(CaptureToolbarPressState::shouldTriggerOnRelease(snap, POINT{138, 216}, 1.5f, nullptr));
+    EXPECT_FALSE(CaptureToolbarPressState::shouldTriggerOnRelease(snap, POINT{139, 216}, 1.5f, nullptr));
+}
+
+TEST(CaptureToolbarPressStateTest, DragOutOrOntoAdjacentButtonDoesNotTrigger) {
+    using namespace tools3000::capture;
+
+    ToolbarButton cancelBtn{};
+    cancelBtn.command = ToolbarCommand::Cancel;
+    cancelBtn.rect = D2D1::RectF(100.0f, 200.0f, 132.0f, 232.0f);
+
+    ToolbarButton confirmBtn{};
+    confirmBtn.command = ToolbarCommand::Confirm;
+    confirmBtn.rect = D2D1::RectF(134.0f, 200.0f, 166.0f, 232.0f);
+
+    CaptureToolbarPressState state{};
+    state.beginPress(cancelBtn);
+    const auto snap = state.takeAndReset();
+
+    // 拖出按钮较远距离松手 -> 取消不触发
+    EXPECT_FALSE(CaptureToolbarPressState::shouldTriggerOnRelease(snap, POINT{260, 216}, 1.0f, nullptr));
+
+    // 即使在 4px 容差内，但明确滑到了相邻 Confirm 按钮上松手 -> 严禁误触发 Cancel
+    EXPECT_FALSE(CaptureToolbarPressState::shouldTriggerOnRelease(snap, POINT{135, 216}, 1.0f, &confirmBtn));
+}
+
+TEST(CaptureToolbarPressStateTest, CaptureChangedOrCancelModeAbortsPendingPress) {
+    using namespace tools3000::capture;
+
+    ToolbarButton cancelBtn{};
+    cancelBtn.command = ToolbarCommand::Cancel;
+    cancelBtn.rect = D2D1::RectF(100.0f, 200.0f, 132.0f, 232.0f);
+
+    CaptureToolbarPressState state{};
+    state.beginPress(cancelBtn);
+    ASSERT_TRUE(state.active);
+
+    // 模拟焦点切换 / 系统弹窗触发 WM_CAPTURECHANGED / WM_CANCELMODE
+    EXPECT_TRUE(state.cancel());
+    EXPECT_FALSE(state.active);
+
+    // 后续即便在按钮内部补来 WM_LBUTTONUP 也不得触发
+    const auto snap = state.takeAndReset();
+    EXPECT_FALSE(snap.active);
+    EXPECT_FALSE(CaptureToolbarPressState::shouldTriggerOnRelease(snap, POINT{116, 216}, 1.0f, &cancelBtn));
+}
+
+TEST(CaptureToolbarPressStateTest, SubmenuMetadataTextEditExitAndSlopBounds) {
+    using namespace tools3000::capture;
+
+    ToolbarButton submenuBtn{};
+    submenuBtn.command = ToolbarCommand::SelectLineStyle;
+    submenuBtn.lineStyleParam = LineStyle::Dashed;
+    submenuBtn.rect = D2D1::RectF(20.0f, 40.0f, 60.0f, 64.0f);
+
+    CaptureToolbarPressState state{};
+    state.beginPress(submenuBtn, /*idx=*/2, /*submenu=*/true, /*shapeDropdown=*/false);
+    const auto snap = state.takeAndReset();
+    EXPECT_TRUE(snap.isSubmenu);
+    EXPECT_EQ(snap.buttonIndex, 2);
+    EXPECT_FALSE(snap.openShapeModeDropdown);
+    EXPECT_TRUE(CaptureToolbarPressState::shouldTriggerOnRelease(snap, POINT{40, 52}, 1.0f, &submenuBtn));
+
+    // 文字编辑态属性调整命令不退出文字编辑，退出/确认/切换工具命令需先退出文字编辑
+    EXPECT_FALSE(CaptureToolbarPressState::requiresTextEditExit(ToolbarCommand::SelectColor));
+    EXPECT_FALSE(CaptureToolbarPressState::requiresTextEditExit(ToolbarCommand::ToggleTextFontDropdown));
+    EXPECT_FALSE(CaptureToolbarPressState::requiresTextEditExit(ToolbarCommand::ToggleTextStyleDropdown));
+    EXPECT_FALSE(CaptureToolbarPressState::requiresTextEditExit(ToolbarCommand::SelectTextColorTarget));
+    EXPECT_TRUE(CaptureToolbarPressState::requiresTextEditExit(ToolbarCommand::Cancel));
+    EXPECT_TRUE(CaptureToolbarPressState::requiresTextEditExit(ToolbarCommand::Confirm));
+    EXPECT_TRUE(CaptureToolbarPressState::requiresTextEditExit(ToolbarCommand::SelectTool));
+
+    // 空矩形与负容差边界防护
+    EXPECT_FALSE(isPointInRectWithSlop(10.0f, 10.0f, D2D1::RectF(10.0f, 10.0f, 10.0f, 20.0f), 4.0f));
+    EXPECT_TRUE(isPointInRectWithSlop(10.0f, 10.0f, D2D1::RectF(10.0f, 10.0f, 30.0f, 30.0f), -5.0f));
+    EXPECT_FALSE(isPointInRectWithSlop(9.5f, 10.0f, D2D1::RectF(10.0f, 10.0f, 30.0f, 30.0f), -5.0f));
 }

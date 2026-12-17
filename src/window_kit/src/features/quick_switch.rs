@@ -1493,8 +1493,14 @@ impl QuickSwitchManager {
             .map(|m| m.work_rect)
             .unwrap_or(RectI::new(0, 0, 1920, 1040));
         let dpi = active_mon.as_ref().map(|m| m.dpi).unwrap_or(96).max(96);
+        let user_scale = active_mon
+            .as_ref()
+            .map(|m| cfg.user_ui_scale_multiplier(m))
+            .unwrap_or(1.0);
         self.card_dpi = dpi;
-        let icon_px = compute_icon_target_px_for_dpi(dpi);
+        let icon_px = compute_icon_target_px_for_dpi(
+            ((dpi as f32 * user_scale).round() as u32).max(96),
+        );
         let dark_theme = cfg.is_dark_theme();
 
         // 一次性按当前显示器 DPI 与界面深浅主题提取高清 RGBA8 真彩色图标至会话缓存
@@ -1526,7 +1532,10 @@ impl QuickSwitchManager {
             }
         }
 
-        let scale = dpi as f32 / 96.0;
+        let scale = active_mon
+            .as_ref()
+            .map(|m| cfg.effective_ui_scale(m))
+            .unwrap_or_else(|| (dpi as f32 / 96.0).max(1.0));
 
         // 5/8 × 5/8 黄金比例视野（1:1 对标 AltTabio），记住拖缩后跨屏安全恢复
         let default_w = ((work.width() as f32) * (5.0 / 8.0)).round() as i32;
@@ -1684,12 +1693,19 @@ impl QuickSwitchManager {
                 (0, true, None)
             };
 
+        let ui_scale = self
+            .active_mon_snapshot
+            .as_ref()
+            .map(|m| cfg.user_ui_scale_multiplier(m))
+            .unwrap_or(1.0);
+
         let _ = show_or_update_quick_switch(QuickSwitchViewState {
             session_gen: self.session_gen,
             theme: SlintThemeSpec {
                 dark: cfg.is_dark_theme(),
                 accent_hex: cfg.accent_color.clone(),
                 lang,
+                ui_scale,
             },
             window_rect: self.window_rect,
             items: rows,
@@ -1731,7 +1747,7 @@ impl QuickSwitchManager {
         else {
             return;
         };
-        let scale = (mon.dpi as f32 / 96.0).max(1.0);
+        let scale = cfg.effective_ui_scale(&mon);
         cfg.quick_switch.custom_width_dip = Some((rect.width() as f32 / scale).round());
         cfg.quick_switch.custom_height_dip = Some((rect.height() as f32 / scale).round());
         cfg.quick_switch.custom_monitor_id = mon.id.clone();
