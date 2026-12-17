@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "Zuerst eine Richtung zeichnen",
     "gesture_suffix_hint": "Nach dem Ziehen gedrückt halten und auslösen, um gleiche Gesten zu verzweigen (z. B. ↑ + Linksklick)",
     "gesture_suffix_draw_first_tip": "Bitte zuerst eine Richtungsgeste aufzeichnen oder wählen",
-    "gesture_suffix_same_trigger_tip": "Darf nicht mit der aktiven Auslösetaste übereinstimmen"
+    "gesture_suffix_same_trigger_tip": "Darf nicht mit der aktiven Auslösetaste übereinstimmen",
+    "todo_rem_invalid_date": "Ungültiges Datumsformat. Bitte YYYY-MM-DD eingeben",
+    "todo_rem_invalid_time": "Ungültiges Zeitformat. Bitte HH:MM eingeben (z. B. 22:30)",
+    "todo_qa_placeholder": "Schnelle Aufgabe... Enter zum Speichern, Esc zum Abbrechen",
+    "todo_qa_added_more": "{{count}} hinzugefügt. Tippe weiter für die nächste Aufgabe",
+    "todo_qa_switch_list": "Zielliste wechseln ({{current}}/{{total}})",
+    "todo_qa_title": "Schnelleingabe",
+    "todo_qa_keep_adding": "Weiter",
+    "todo_qa_cancel_esc": "Abbrechen (Esc)",
+    "todo_qa_due_today": "Heute fällig",
+    "todo_qa_open_full": "To Do öffnen",
+    "ui_scale_toast_auto": "UI-Skalierung: Automatisch ({{pct}}%)",
+    "ui_scale_toast_fixed": "UI-Skalierung: {{pct}}%",
+    "gen_ui_scale_title": "Globale UI-Skalierung",
+    "gen_ui_scale_auto": "Automatisch (HiDPI Smart)",
+    "cap_copy_drop_file_title": "Screenshot zusätzlich als Bilddatei kopieren (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "Super-Panel & Schnellaktionen",

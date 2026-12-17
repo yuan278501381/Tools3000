@@ -10,14 +10,20 @@ namespace tools3000::service {
 /// 介质感知的搜索服务磁盘 I/O 与物理内存修剪单一事实源策略：
 /// - EASYDB03 零拷贝 mmap：只读文件映射页由内核文件缓存托管，OS 回收页帧直接丢弃，
 ///   对机械盘 pagefile.sys 写入恒为 0 字节；
-/// - SSD：32 MiB 增量 USN 阈值（日常半天到一天写盘量），彻底避免重启后首次搜索误触发全盘 MFT 重扫；
-/// - HDD（rotationalHdd=true）：大幅提升增量 USN 回放上限（128 MiB）避免动辄 80s 全盘 MFT 重扫；
+/// - SSD：256 MiB 增量 USN 阈值（覆盖跨版本升级与多日积压），100% 优先走极速增量 USN 回放，
+///   彻底避免升级重启后误触发全盘 MFT 重扫；
+/// - HDD（rotationalHdd=true）：大幅提升增量 USN 回放上限（512 MiB）避免动辄 80s 全盘 MFT 重扫；
 ///   自动闲置策略（isManualTrim == false）严禁强清工作集——即便全卷已零拷贝 mmap，
 ///   强清工作集也会将 200~300MB 只读索引页踢出物理工作集，导致下次搜索在机械盘上触发数万次硬缺页
 ///   （7~25s 卡顿与磁盘满载，Issue #59）；仅在用户显式点击「立即清理内存」(isManualTrim == true) 时放行。
 struct ServiceStoragePolicy {
-    static constexpr uint64_t kSsdMaxIncrementalUsnSpanBytes = 32ULL * 1024ULL * 1024ULL;
-    static constexpr uint64_t kHddMaxIncrementalUsnSpanBytes = 128ULL * 1024ULL * 1024ULL;
+    static constexpr uint64_t kSsdMaxIncrementalUsnSpanBytes = 256ULL * 1024ULL * 1024ULL;
+    static constexpr uint64_t kHddMaxIncrementalUsnSpanBytes = 512ULL * 1024ULL * 1024ULL;
+
+    // 启动增量 USN 追平后立即后台压实快照的跨度高水位（64 MiB）：
+    // 常规小幅增量（如升级重启期间 1~50 MiB）保留在内存 Delta 层，等正常关机或周期检查点顺带落盘，
+    // 彻底消除每次升级重启后 1 秒即全量重写整份 70~300MB Tools3000.db 的写放大风暴。
+    static constexpr uint64_t kStartupCatchUpCompactUsnSpanBytes = 64ULL * 1024ULL * 1024ULL;
 
     static constexpr size_t kSsdMaxSyncCatchUpStatRefresh = 256u;
     static constexpr size_t kHddMaxSyncCatchUpStatRefresh = 64u;
@@ -87,6 +93,21 @@ struct ServiceStoragePolicy {
         size_t totalDeltaRecords,
         bool anyUnmappedPopulatedVolume) noexcept {
         return anyUnmappedPopulatedVolume || totalDeltaRecords >= kAutoDeltaCompactRecordThreshold;
+    }
+
+    /// 启动快照挂载 + USN 追平后是否立即在后台异步重写压实 Tools3000.db：
+    /// - 真正执行了全盘 MFT 重扫（anyFullRescan）-> 必须落盘；
+    /// - 单次增量追平 USN 跨度极大（>= 64 MiB）-> 及时推进磁盘游标防后续越界；
+    /// - Delta 记录达到高水位或存在未映射卷（shouldCompactDeltaSnapshot）-> 压实归零私有堆；
+    /// - 常规小幅增量追平 -> 留驻轻量内存 Delta 层，延后至正常关机或周期检查点顺带落盘，实现升级零写放大。
+    static constexpr bool shouldCompactAfterStartupCatchUp(
+        bool anyFullRescan,
+        uint64_t maxCatchUpUsnSpanBytes,
+        size_t totalDeltaRecords,
+        bool anyUnmappedPopulatedVolume) noexcept {
+        return anyFullRescan ||
+               maxCatchUpUsnSpanBytes >= kStartupCatchUpCompactUsnSpanBytes ||
+               shouldCompactDeltaSnapshot(totalDeltaRecords, anyUnmappedPopulatedVolume);
     }
 
     /// 卷扫描线程是否进入后台 I/O 模式：仅含机械盘的扫描组降级，纯 SSD 组全速构建（SSD 零影响红线）

@@ -401,7 +401,7 @@ export component ClipboardPopupWindow inherits Window {
                 // 1. 精简紧凑顶栏（48px：顶部 8px 拖窗手柄带 + 标题 + 实时搜索框 + 预览/简洁开关 + 清空与窗口控制）
                 // ═════════════════════════════════════════════════════════════════════
                 Rectangle {
-                    height: 48px;
+                    height: ThemeTokens.header-height;
                     background: ThemeTokens.bg-elevated;
 
                     header-drag := WindowDragStrip {
@@ -462,12 +462,12 @@ export component ClipboardPopupWindow inherits Window {
                             VectorIcon {
                                 y: (parent.height - self.height) / 2;
                                 icon-source: LucideIcons.clipboard-list;
-                                icon-size: 17px;
+                                icon-size: round(17.0 * ThemeTokens.ui-scale) * 1px;
                                 icon-color: ThemeTokens.text-primary;
                             }
                             if root.width >= 480px : Text {
                                 text: I18nStrings.popup-title;
-                                font-size: 13.5px;
+                                font-size: ThemeTokens.font-title;
                                 font-weight: 650;
                                 color: ThemeTokens.text-primary;
                                 vertical-alignment: center;
@@ -478,23 +478,23 @@ export component ClipboardPopupWindow inherits Window {
                         FocusRingFrame {
                             horizontal-stretch: 1;
                             min-width: 96px;
-                            max-width: 440px;
-                            height: 36px;
+                            max-width: round(440.0 * ThemeTokens.ui-scale) * 1px;
+                            height: ThemeTokens.search-height;
                             y: (parent.height - self.height) / 2;
                             focused: search-input.has-focus;
-                            inner-radius: 9px;
+                            inner-radius: round(9.0 * ThemeTokens.ui-scale) * 1px;
                             ring-pad: 3px;
 
                             HorizontalLayout {
-                                padding-left: 11px;
-                                padding-right: 8px;
-                                spacing: 7px;
+                                padding-left: round(11.0 * ThemeTokens.ui-scale) * 1px;
+                                padding-right: round(8.0 * ThemeTokens.ui-scale) * 1px;
+                                spacing: round(7.0 * ThemeTokens.ui-scale) * 1px;
                                 alignment: stretch;
 
                                 VectorIcon {
                                     y: (parent.height - self.height) / 2;
                                     icon-source: LucideIcons.search;
-                                    icon-size: 15px;
+                                    icon-size: round(15.0 * ThemeTokens.ui-scale) * 1px;
                                     icon-color: search-input.has-focus ? ThemeTokens.accent : ThemeTokens.text-muted;
                                 }
 
@@ -507,7 +507,7 @@ export component ClipboardPopupWindow inherits Window {
                                         width: 100%;
                                         height: 100%;
                                         text: I18nStrings.search-placeholder;
-                                        font-size: 13px;
+                                        font-size: ThemeTokens.font-body;
                                         font-weight: 500;
                                         color: ThemeTokens.text-muted;
                                         vertical-alignment: center;
@@ -519,7 +519,7 @@ export component ClipboardPopupWindow inherits Window {
                                         width: 100%;
                                         height: 100%;
                                         text <=> root.search-query;
-                                        font-size: 13px;
+                                        font-size: ThemeTokens.font-body;
                                         font-weight: 500;
                                         color: ThemeTokens.text-primary;
                                         selection-background-color: ThemeTokens.accent-pill-bg;
@@ -547,16 +547,16 @@ export component ClipboardPopupWindow inherits Window {
                                 }
 
                                 if root.search-query != "" : Rectangle {
-                                    width: 22px;
-                                    height: 22px;
+                                    width: round(22.0 * ThemeTokens.ui-scale) * 1px;
+                                    height: round(22.0 * ThemeTokens.ui-scale) * 1px;
                                     y: (parent.height - self.height) / 2;
                                     border-radius: 6px;
                                     background: clr-ta.has-hover ? ThemeTokens.pill-hover : transparent;
                                     VectorIcon {
-                                        x: 4px;
-                                        y: 4px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
                                         icon-source: LucideIcons.close;
-                                        icon-size: 14px;
+                                        icon-size: round(14.0 * ThemeTokens.ui-scale) * 1px;
                                         icon-color: ThemeTokens.text-secondary;
                                     }
                                     clr-ta := TouchArea {
@@ -591,9 +591,9 @@ export component ClipboardPopupWindow inherits Window {
                             alignment: center;
 
                             if !root.clear-history-confirm && (!root.minimal-mode || root.width >= 460px) : Rectangle {
-                                height: 28px;
+                                height: ThemeTokens.pill-height;
                                 y: (parent.height - self.height) / 2;
-                                border-radius: 8px;
+                                border-radius: round(8.0 * ThemeTokens.ui-scale) * 1px;
                                 opacity: root.has-clearable-items ? 1.0 : 0.42;
                                 background: root.has-clearable-items && clr-hist-ta.has-hover
                                     ? ThemeTokens.danger-soft-bg
@@ -604,22 +604,22 @@ export component ClipboardPopupWindow inherits Window {
                                     : ThemeTokens.border-subtle;
 
                                 HorizontalLayout {
-                                    padding-left: root.width >= 640px ? 8px : 7px;
-                                    padding-right: root.width >= 640px ? 9px : 7px;
+                                    padding-left: round((root.width >= 640px ? 8.0 : 7.0) * ThemeTokens.ui-scale) * 1px;
+                                    padding-right: round((root.width >= 640px ? 9.0 : 7.0) * ThemeTokens.ui-scale) * 1px;
                                     spacing: 4px;
                                     alignment: center;
 
                                     VectorIcon {
                                         y: (parent.height - self.height) / 2;
                                         icon-source: LucideIcons.trash;
-                                        icon-size: 13px;
+                                        icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
                                         icon-color: root.has-clearable-items && clr-hist-ta.has-hover
                                             ? ThemeTokens.danger
                                             : ThemeTokens.text-secondary;
                                     }
                                     if root.width >= 640px : Text {
                                         text: I18nStrings.clear-history-short;
-                                        font-size: 12px;
+                                        font-size: ThemeTokens.font-caption;
                                         font-weight: 550;
                                         color: root.has-clearable-items && clr-hist-ta.has-hover
                                             ? ThemeTokens.danger
@@ -647,26 +647,26 @@ export component ClipboardPopupWindow inherits Window {
                                 }
                             }
                             if root.clear-history-confirm : Rectangle {
-                                height: 28px;
+                                height: ThemeTokens.pill-height;
                                 y: (parent.height - self.height) / 2;
-                                border-radius: 8px;
+                                border-radius: round(8.0 * ThemeTokens.ui-scale) * 1px;
                                 background: clr-hist-ok-ta.has-hover ? ThemeTokens.danger.darker(0.08) : ThemeTokens.danger;
 
                                 HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 9px;
+                                    padding-left: round(8.0 * ThemeTokens.ui-scale) * 1px;
+                                    padding-right: round(9.0 * ThemeTokens.ui-scale) * 1px;
                                     spacing: 4px;
                                     alignment: center;
 
                                     VectorIcon {
                                         y: (parent.height - self.height) / 2;
                                         icon-source: LucideIcons.trash;
-                                        icon-size: 13px;
+                                        icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
                                         icon-color: ThemeTokens.text-on-accent;
                                     }
                                     Text {
                                         text: I18nStrings.confirm-clear-history-btn;
-                                        font-size: 12px;
+                                        font-size: ThemeTokens.font-caption;
                                         font-weight: 650;
                                         color: ThemeTokens.text-on-accent;
                                         vertical-alignment: center;
@@ -763,7 +763,7 @@ export component ClipboardPopupWindow inherits Window {
                 // 2. 分类过滤栏（简洁模式下自动隐藏；无自定义分组时在右侧附带紧凑 + 分组按钮）
                 // ═════════════════════════════════════════════════════════════════════
                 if !root.minimal-mode : Rectangle {
-                    height: 40px;
+                    height: ThemeTokens.filter-bar-height;
                     background: ThemeTokens.bg-elevated;
 
                     WindowDragStrip {
@@ -883,8 +883,8 @@ export component ClipboardPopupWindow inherits Window {
 
                             // 列表密度三档快速切换胶囊按钮（舒适卡片 -> 标准双行 -> 紧凑单行，0ms 即时切换）
                             Rectangle {
-                                width: 28px;
-                                height: 28px;
+                                width: ThemeTokens.pill-height;
+                                height: ThemeTokens.pill-height;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 999px;
                                 background: root.list-density != "comfortable"
@@ -903,7 +903,7 @@ export component ClipboardPopupWindow inherits Window {
                                         : root.list-density == "standard"
                                             ? LucideIcons.rows-3
                                             : LucideIcons.rows-2;
-                                    icon-size: 14px;
+                                    icon-size: round(14.0 * ThemeTokens.ui-scale) * 1px;
                                     icon-color: root.list-density != "comfortable"
                                         ? ThemeTokens.accent
                                         : ThemeTokens.text-secondary;
@@ -932,8 +932,8 @@ export component ClipboardPopupWindow inherits Window {
 
                             // 无自定义分组时，分组栏默认折叠不占高度，在工具栏提供紧凑「新建分组」快捷入口
                             if root.groups.length == 0 && !root.creating-group : Rectangle {
-                                width: 28px;
-                                height: 28px;
+                                width: ThemeTokens.pill-height;
+                                height: ThemeTokens.pill-height;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 999px;
                                 background: quick-ng-ta.has-hover ? ThemeTokens.pill-hover : ThemeTokens.pill-bg;
@@ -944,7 +944,7 @@ export component ClipboardPopupWindow inherits Window {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
                                     icon-source: LucideIcons.folder-plus;
-                                    icon-size: 14px;
+                                    icon-size: round(14.0 * ThemeTokens.ui-scale) * 1px;
                                     icon-color: quick-ng-ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-secondary;
                                 }
 
@@ -966,7 +966,7 @@ export component ClipboardPopupWindow inherits Window {
 
                             Text {
                                 text: I18nStrings.total-count-text;
-                                font-size: 12.5px;
+                                font-size: ThemeTokens.font-small;
                                 font-weight: 600;
                                 color: ThemeTokens.text-secondary;
                                 vertical-alignment: center;
@@ -982,12 +982,12 @@ export component ClipboardPopupWindow inherits Window {
                 if root.show-group-bar : group-bar := Rectangle {
                     property <bool> compact-bar: root.minimal-mode;
                     property <bool> editing-group-inline: root.creating-group || root.renaming-group-id != "";
-                    property <length> chip-h: self.compact-bar ? 22px : 28px;
-                    property <length> chip-radius: self.compact-bar ? 6px : 8px;
-                    property <length> chip-icon-size: self.compact-bar ? 12px : 13px;
-                    property <length> chip-font-size: self.compact-bar ? 12px : 12.5px;
+                    property <length> chip-h: round((self.compact-bar ? 22.0 : 28.0) * ThemeTokens.ui-scale) * 1px;
+                    property <length> chip-radius: round((self.compact-bar ? 6.0 : 8.0) * ThemeTokens.ui-scale) * 1px;
+                    property <length> chip-icon-size: round((self.compact-bar ? 12.0 : 13.0) * ThemeTokens.ui-scale) * 1px;
+                    property <length> chip-font-size: self.compact-bar ? ThemeTokens.font-caption : ThemeTokens.font-small;
 
-                    height: self.compact-bar ? (self.editing-group-inline ? 34px : 28px) : 38px;
+                    height: round((self.compact-bar ? (self.editing-group-inline ? 34.0 : 28.0) : 38.0) * ThemeTokens.ui-scale) * 1px;
                     background: ThemeTokens.bg-elevated;
 
                     WindowDragStrip {
@@ -1101,8 +1101,8 @@ export component ClipboardPopupWindow inherits Window {
                                     alignment: center;
 
                                     FocusRingFrame {
-                                        height: group-bar.compact-bar ? 30px : 36px;
-                                        width: group-bar.compact-bar ? 116px : 128px;
+                                        height: round((group-bar.compact-bar ? 30.0 : 36.0) * ThemeTokens.ui-scale) * 1px;
+                                        width: round((group-bar.compact-bar ? 116.0 : 128.0) * ThemeTokens.ui-scale) * 1px;
                                         y: (parent.height - self.height) / 2;
                                         focused: rename-group-input.has-focus;
                                         inner-radius: group-bar.chip-radius;
@@ -1191,7 +1191,7 @@ export component ClipboardPopupWindow inherits Window {
                                         Text {
                                             text: grp.count;
                                             font-family: ThemeTokens.mono-font-family;
-                                            font-size: 11.8px;
+                                            font-size: ThemeTokens.font-caption;
                                             font-weight: 600;
                                             color: ThemeTokens.text-muted;
                                             vertical-alignment: center;
@@ -1287,7 +1287,7 @@ export component ClipboardPopupWindow inherits Window {
                                     }
                                     if !group-bar.compact-bar : Text {
                                         text: I18nStrings.new-group-btn;
-                                        font-size: 12.5px;
+                                        font-size: ThemeTokens.font-small;
                                         font-weight: 600;
                                         color: ThemeTokens.text-secondary;
                                         vertical-alignment: center;
@@ -1320,8 +1320,8 @@ export component ClipboardPopupWindow inherits Window {
                                 alignment: center;
 
                                 FocusRingFrame {
-                                    height: group-bar.compact-bar ? 30px : 36px;
-                                    width: group-bar.compact-bar ? 128px : 140px;
+                                    height: round((group-bar.compact-bar ? 30.0 : 36.0) * ThemeTokens.ui-scale) * 1px;
+                                    width: round((group-bar.compact-bar ? 128.0 : 140.0) * ThemeTokens.ui-scale) * 1px;
                                     y: (parent.height - self.height) / 2;
                                     focused: new-group-input.has-focus;
                                     inner-radius: group-bar.chip-radius;
@@ -1338,7 +1338,7 @@ export component ClipboardPopupWindow inherits Window {
                                                 width: 100%;
                                                 height: 100%;
                                                 text: I18nStrings.new-group-placeholder;
-                                                font-size: 12px;
+                                                font-size: ThemeTokens.font-caption;
                                                 font-weight: 500;
                                                 color: ThemeTokens.text-muted;
                                                 vertical-alignment: center;
@@ -1412,18 +1412,18 @@ export component ClipboardPopupWindow inherits Window {
                             alignment: start;
 
                             Rectangle {
-                                height: 22px;
+                                height: ThemeTokens.badge-height;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 6px;
                                 background: root.queue-recording ? ThemeTokens.danger : ThemeTokens.accent;
                                 HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
+                                    padding-left: round(8.0 * ThemeTokens.ui-scale) * 1px;
+                                    padding-right: round(8.0 * ThemeTokens.ui-scale) * 1px;
                                     alignment: center;
                                     Text {
                                         text: root.queue-status-badge;
                                         font-family: ThemeTokens.mono-font-family;
-                                        font-size: 12px;
+                                        font-size: ThemeTokens.font-caption;
                                         font-weight: 700;
                                         color: ThemeTokens.text-on-accent;
                                         vertical-alignment: center;
@@ -1434,7 +1434,7 @@ export component ClipboardPopupWindow inherits Window {
                             Text {
                                 horizontal-stretch: 1;
                                 text: root.queue-mode-hint;
-                                font-size: 12px;
+                                font-size: ThemeTokens.font-caption;
                                 font-weight: 500;
                                 color: ThemeTokens.text-secondary;
                                 vertical-alignment: center;
@@ -1443,7 +1443,7 @@ export component ClipboardPopupWindow inherits Window {
                         }
 
                         Flickable {
-                            height: 26px;
+                            height: ThemeTokens.action-btn-compact-height;
                             interactive: true;
                             mouse-drag-pan-enabled: false;
                             content-width: max(self.width, queue-actions-row.preferred-width);
@@ -1454,40 +1454,40 @@ export component ClipboardPopupWindow inherits Window {
                                 alignment: start;
 
                                 ActionButton {
-                                    btn-height: 26px;
+                                    btn-height: ThemeTokens.action-btn-compact-height;
                                     label: I18nStrings.queue-paste-next-btn;
                                     icon-source: LucideIcons.play;
                                     primary: true;
                                     clicked => { root.queue-paste-next(); }
                                 }
                                 ActionButton {
-                                    btn-height: 26px;
+                                    btn-height: ThemeTokens.action-btn-compact-height;
                                     label: root.queue-auto-filling ? I18nStrings.queue-stop-autofill-btn : I18nStrings.queue-autofill-btn;
                                     icon-source: root.queue-auto-filling ? LucideIcons.square-stop : LucideIcons.arrow-right-to-line;
                                     danger: root.queue-auto-filling;
                                     clicked => { root.queue-toggle-autofill(); }
                                 }
                                 ActionButton {
-                                    btn-height: 26px;
+                                    btn-height: ThemeTokens.action-btn-compact-height;
                                     label: I18nStrings.queue-step-back-btn;
                                     icon-source: LucideIcons.skip-back;
                                     clicked => { root.queue-step-back(); }
                                 }
                                 ActionButton {
-                                    btn-height: 26px;
+                                    btn-height: ThemeTokens.action-btn-compact-height;
                                     label: I18nStrings.queue-skip-btn;
                                     icon-source: LucideIcons.skip-forward;
                                     clicked => { root.queue-skip-next(); }
                                 }
                                 ActionButton {
-                                    btn-height: 26px;
+                                    btn-height: ThemeTokens.action-btn-compact-height;
                                     label: I18nStrings.queue-loop-btn;
                                     icon-source: LucideIcons.repeat;
                                     active: root.queue-loop-mode;
                                     clicked => { root.queue-toggle-loop(); }
                                 }
                                 ActionButton {
-                                    btn-height: 26px;
+                                    btn-height: ThemeTokens.action-btn-compact-height;
                                     label: I18nStrings.queue-clear-btn;
                                     icon-source: LucideIcons.trash;
                                     danger: true;
@@ -1497,7 +1497,7 @@ export component ClipboardPopupWindow inherits Window {
                         }
 
                         if root.queue-items.length > 0 : Flickable {
-                            height: 28px;
+                            height: ThemeTokens.pill-height;
                             mouse-drag-pan-enabled: false;
                             content-width: max(self.width, q-chips.preferred-width);
 
@@ -1507,7 +1507,7 @@ export component ClipboardPopupWindow inherits Window {
                                 alignment: start;
 
                                 for qi in root.queue-items : Rectangle {
-                                    height: 26px;
+                                    height: ThemeTokens.action-btn-compact-height;
                                     y: 1px;
                                     border-radius: 7px;
                                     opacity: qi.is-done ? 0.52 : 1.0;
@@ -1529,14 +1529,14 @@ export component ClipboardPopupWindow inherits Window {
                                                 Text {
                                                     text: (qi.index + 1);
                                                     font-family: ThemeTokens.mono-font-family;
-                                                    font-size: 11.8px;
+                                                    font-size: ThemeTokens.font-caption;
                                                     font-weight: 700;
                                                     color: qi.is-current ? ThemeTokens.accent : ThemeTokens.text-muted;
                                                     vertical-alignment: center;
                                                 }
                                                 Text {
                                                     text: qi.label;
-                                                    font-size: 12px;
+                                                    font-size: ThemeTokens.font-caption;
                                                     font-weight: 500;
                                                     color: ThemeTokens.text-primary;
                                                     vertical-alignment: center;
@@ -1634,31 +1634,31 @@ export component ClipboardPopupWindow inherits Window {
                         spacing: 5px;
 
                         HorizontalLayout {
-                            height: 26px;
+                            height: ThemeTokens.action-btn-compact-height;
                             spacing: 6px;
                             alignment: start;
 
                             Text {
                                 text: root.selected-count-label;
-                                font-size: 12.5px;
+                                font-size: ThemeTokens.font-small;
                                 font-weight: 650;
                                 color: ThemeTokens.accent;
                                 vertical-alignment: center;
                             }
                             ActionButton {
-                                btn-height: 26px;
+                                btn-height: ThemeTokens.action-btn-compact-height;
                                 label: I18nStrings.select-all;
                                 clicked => { root.batch-select-all(); }
                             }
                             ActionButton {
-                                btn-height: 26px;
+                                btn-height: ThemeTokens.action-btn-compact-height;
                                 label: I18nStrings.clear-selection;
                                 clicked => { root.batch-clear-selection(); }
                             }
                         }
 
                         Flickable {
-                            height: 26px;
+                            height: ThemeTokens.action-btn-compact-height;
                             interactive: true;
                             mouse-drag-pan-enabled: false;
                             content-width: max(self.width, batch-actions-row.preferred-width);
@@ -1669,13 +1669,13 @@ export component ClipboardPopupWindow inherits Window {
                                 alignment: start;
 
                                 ActionButton {
-                                    btn-height: 26px;
+                                    btn-height: ThemeTokens.action-btn-compact-height;
                                     label: I18nStrings.batch-paste-queue;
                                     icon-source: LucideIcons.list-ordered;
                                     clicked => { root.batch-enqueue-queue(); }
                                 }
                                 if root.selected-textable-count >= 1 : ActionButton {
-                                    btn-height: 26px;
+                                    btn-height: ThemeTokens.action-btn-compact-height;
                                     label: root.merge-sep-index == 0
                                         ? I18nStrings.sep-newline
                                         : root.merge-sep-index == 1
@@ -1684,20 +1684,20 @@ export component ClipboardPopupWindow inherits Window {
                                     clicked => { root.batch-cycle-separator(); }
                                 }
                                 if root.selected-textable-count >= 1 : ActionButton {
-                                    btn-height: 26px;
+                                    btn-height: ThemeTokens.action-btn-compact-height;
                                     label: I18nStrings.batch-merge-paste;
                                     icon-source: LucideIcons.corner-down-left;
                                     primary: true;
                                     clicked => { root.batch-merge-paste(); }
                                 }
                                 if root.groups.length > 0 : ActionButton {
-                                    btn-height: 26px;
+                                    btn-height: ThemeTokens.action-btn-compact-height;
                                     label: I18nStrings.batch-move-to-group;
                                     icon-source: LucideIcons.folder;
                                     clicked => { root.group-picker-mode = 2; }
                                 }
                                 ActionButton {
-                                    btn-height: 26px;
+                                    btn-height: ThemeTokens.action-btn-compact-height;
                                     label: root.batch-delete-label;
                                     icon-source: LucideIcons.trash;
                                     danger: true;
@@ -1845,7 +1845,7 @@ export component ClipboardPopupWindow inherits Window {
                 // 7. 底栏快捷键提示 + 关机重启持久保留（简洁模式下隐藏；>=660px 清爽单行，<660px 窄屏优雅折行）
                 // ═════════════════════════════════════════════════════════════════════
                 if !root.minimal-mode : Rectangle {
-                    height: root.width < 660px ? 54px : 36px;
+                    height: round((root.width < 660px ? 54.0 : 36.0) * ThemeTokens.ui-scale) * 1px;
                     background: ThemeTokens.bg-elevated;
 
                     WindowDragStrip {
@@ -1910,7 +1910,7 @@ export component ClipboardPopupWindow inherits Window {
                         Text {
                             horizontal-stretch: 0;
                             text: I18nStrings.persisted-badge;
-                            font-size: 12px;
+                            font-size: ThemeTokens.font-caption;
                             font-weight: 500;
                             color: ThemeTokens.text-muted;
                             vertical-alignment: center;
@@ -1925,7 +1925,7 @@ export component ClipboardPopupWindow inherits Window {
                         spacing: 3px;
 
                         Flickable {
-                            height: 22px;
+                            height: ThemeTokens.badge-height;
                             mouse-drag-pan-enabled: false;
                             content-width: max(self.width, hints-row-compact.preferred-width);
 
@@ -1955,9 +1955,9 @@ export component ClipboardPopupWindow inherits Window {
                         }
 
                         Text {
-                            height: 18px;
+                            height: round(18.0 * ThemeTokens.ui-scale) * 1px;
                             text: I18nStrings.persisted-badge;
-                            font-size: 12px;
+                            font-size: ThemeTokens.font-caption;
                             font-weight: 500;
                             color: ThemeTokens.text-muted;
                             vertical-alignment: center;
@@ -1987,8 +1987,8 @@ export component ClipboardPopupWindow inherits Window {
                 Rectangle {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    width: 240px;
-                    height: min(300px, (root.groups.length + 2) * 34px + 16px);
+                    width: round(240.0 * ThemeTokens.ui-scale) * 1px;
+                    height: min(round(300.0 * ThemeTokens.ui-scale) * 1px, (root.groups.length + 2) * round(34.0 * ThemeTokens.ui-scale) * 1px + 16px);
                     border-radius: 11px;
                     background: ThemeTokens.menu-bg;
                     border-width: 1px;
@@ -2002,15 +2002,15 @@ export component ClipboardPopupWindow inherits Window {
 
                         Text {
                             text: I18nStrings.context-move-to-group;
-                            font-size: 12.5px;
+                            font-size: ThemeTokens.font-small;
                             font-weight: 650;
                             color: ThemeTokens.text-secondary;
-                            height: 24px;
+                            height: round(24.0 * ThemeTokens.ui-scale) * 1px;
                             vertical-alignment: center;
                         }
 
                         Rectangle {
-                            height: 30px;
+                            height: round(30.0 * ThemeTokens.ui-scale) * 1px;
                             border-radius: 7px;
                             background: ngp-ta.has-hover ? ThemeTokens.pill-hover : transparent;
                             HorizontalLayout {
@@ -2021,12 +2021,12 @@ export component ClipboardPopupWindow inherits Window {
                                 VectorIcon {
                                     y: (parent.height - self.height) / 2;
                                     icon-source: LucideIcons.close;
-                                    icon-size: 13px;
+                                    icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
                                     icon-color: ThemeTokens.text-muted;
                                 }
                                 Text {
                                     text: I18nStrings.group-none;
-                                    font-size: 12.5px;
+                                    font-size: ThemeTokens.font-small;
                                     font-weight: 500;
                                     color: ThemeTokens.text-primary;
                                     vertical-alignment: center;
@@ -2049,7 +2049,7 @@ export component ClipboardPopupWindow inherits Window {
                             gp-col := VerticalLayout {
                                 spacing: 2px;
                                 for g in root.groups : Rectangle {
-                                    height: 30px;
+                                    height: round(30.0 * ThemeTokens.ui-scale) * 1px;
                                     border-radius: 7px;
                                     background: gp-ta.has-hover ? ThemeTokens.accent-soft-bg : transparent;
                                     HorizontalLayout {
@@ -2062,12 +2062,12 @@ export component ClipboardPopupWindow inherits Window {
                                             VectorIcon {
                                                 y: (parent.height - self.height) / 2;
                                                 icon-source: LucideIcons.folder;
-                                                icon-size: 13px;
+                                                icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
                                                 icon-color: ThemeTokens.accent;
                                             }
                                             Text {
                                                 text: g.name;
-                                                font-size: 12.5px;
+                                                font-size: ThemeTokens.font-small;
                                                 font-weight: 600;
                                                 color: ThemeTokens.text-primary;
                                                 vertical-alignment: center;
@@ -2077,7 +2077,7 @@ export component ClipboardPopupWindow inherits Window {
                                         Text {
                                             text: g.count;
                                             font-family: ThemeTokens.mono-font-family;
-                                            font-size: 11.8px;
+                                            font-size: ThemeTokens.font-caption;
                                             color: ThemeTokens.text-muted;
                                             vertical-alignment: center;
                                         }
@@ -2134,7 +2134,7 @@ export component ClipboardPopupWindow inherits Window {
                 }
 
                 Rectangle {
-                    width: 188px;
+                    width: round(188.0 * ThemeTokens.ui-scale) * 1px;
                     x: clamp(root.ctx-menu-x, 8px, max(8px, parent.width - self.width - 8px));
                     y: clamp(root.ctx-menu-y, 8px, max(8px, parent.height - self.height - 8px));
                     height: ctx-col.preferred-height + 12px;
@@ -2165,7 +2165,7 @@ export component ClipboardPopupWindow inherits Window {
                             { id: "group", label: I18nStrings.context-move-to-group, icon: LucideIcons.folder, danger: false, show: root.groups.length > 0 },
                             { id: "delete", label: I18nStrings.action-delete, icon: LucideIcons.trash, danger: true, show: true },
                         ] : Rectangle {
-                            height: entry.show ? 30px : 0px;
+                            height: entry.show ? round(30.0 * ThemeTokens.ui-scale) * 1px : 0px;
                             visible: entry.show;
                             border-radius: 7px;
                             background: c-ta.has-hover
@@ -2173,19 +2173,19 @@ export component ClipboardPopupWindow inherits Window {
                                 : transparent;
 
                             HorizontalLayout {
-                                padding-left: 9px;
-                                padding-right: 9px;
-                                spacing: 8px;
+                                padding-left: round(9.0 * ThemeTokens.ui-scale) * 1px;
+                                padding-right: round(9.0 * ThemeTokens.ui-scale) * 1px;
+                                spacing: round(8.0 * ThemeTokens.ui-scale) * 1px;
                                 alignment: start;
                                 VectorIcon {
                                     y: (parent.height - self.height) / 2;
                                     icon-source: entry.icon;
-                                    icon-size: 13px;
+                                    icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
                                     icon-color: entry.danger ? ThemeTokens.danger : ThemeTokens.text-secondary;
                                 }
                                 Text {
                                     text: entry.label;
-                                    font-size: 12.5px;
+                                    font-size: ThemeTokens.font-small;
                                     font-weight: 600;
                                     color: entry.danger ? ThemeTokens.danger : ThemeTokens.text-primary;
                                     vertical-alignment: center;
@@ -2213,11 +2213,11 @@ export component ClipboardPopupWindow inherits Window {
             // 10. 瞬态反馈 Toast 微晶胶囊（如色值复制/归组完成提示）
             // ═════════════════════════════════════════════════════════════════════════
             if root.toast-text != "" : Rectangle {
-                height: 30px;
+                height: round(30.0 * ThemeTokens.ui-scale) * 1px;
                 width: toast-row.preferred-width + 22px;
                 x: (parent.width - self.width) / 2;
-                y: parent.height - 74px;
-                border-radius: 15px;
+                y: parent.height - round(74.0 * ThemeTokens.ui-scale) * 1px;
+                border-radius: self.height / 2;
                 background: ThemeTokens.menu-bg;
                 border-width: 1px;
                 border-color: ThemeTokens.accent-border;
@@ -2225,19 +2225,19 @@ export component ClipboardPopupWindow inherits Window {
                 drop-shadow-color: ThemeTokens.menu-shadow;
 
                 toast-row := HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
+                    padding-left: round(11.0 * ThemeTokens.ui-scale) * 1px;
+                    padding-right: round(11.0 * ThemeTokens.ui-scale) * 1px;
                     spacing: 6px;
                     alignment: center;
                     VectorIcon {
                         y: (parent.height - self.height) / 2;
                         icon-source: LucideIcons.check;
-                        icon-size: 13px;
+                        icon-size: round(13.0 * ThemeTokens.ui-scale) * 1px;
                         icon-color: ThemeTokens.accent;
                     }
                     Text {
                         text: root.toast-text;
-                        font-size: 12.5px;
+                        font-size: ThemeTokens.font-small;
                         font-weight: 600;
                         color: ThemeTokens.text-primary;
                         vertical-alignment: center;
@@ -2249,7 +2249,7 @@ export component ClipboardPopupWindow inherits Window {
             // 10.5 悬浮微晶 Tooltip 胶囊（16 语种按钮提示，自动限位防出窗）
             // ═════════════════════════════════════════════════════════════════════════
             if root.tooltip-text != "" : Rectangle {
-                height: 26px;
+                height: ThemeTokens.action-btn-compact-height;
                 width: tip-lbl.preferred-width + 18px;
                 x: clamp(root.tooltip-x - self.width / 2, 10px, max(10px, parent.width - self.width - 10px));
                 y: clamp(root.tooltip-y, 8px, max(8px, parent.height - self.height - 8px));
@@ -2264,7 +2264,7 @@ export component ClipboardPopupWindow inherits Window {
                     width: 100%;
                     height: 100%;
                     text: root.tooltip-text;
-                    font-size: 12px;
+                    font-size: ThemeTokens.font-caption;
                     font-weight: 600;
                     color: ThemeTokens.text-primary;
                     horizontal-alignment: center;

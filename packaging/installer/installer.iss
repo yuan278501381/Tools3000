@@ -1418,9 +1418,10 @@ begin
                 SentStop := True;
                 Log('StopSearchServiceNativeForDir: Sent SERVICE_CONTROL_STOP via Win32 SCM API.');
               end;
-              // 给予搜索服务优雅落盘与退场窗口（实测 ~30ms），避免立即强杀或无谓拉起 taskkill.exe
+              // 给予搜索服务最长 10s 优雅刷盘落盘与退场窗口（常规约 ~30ms 即刻跳出），
+              // 防止升级覆盖期间半路强杀导致 Tools3000.db 残留旧 USN 游标而触发全盘重扫
               WaitStart := GetTickCount();
-              while ((GetTickCount() - WaitStart) < 1500) do
+              while ((GetTickCount() - WaitStart) < 10000) do
               begin
                 if not QueryServiceStatus(hSvc, Status) then
                   Break;
@@ -1475,8 +1476,9 @@ begin
             if Status.dwCurrentState <> SERVICE_STATE_STOPPED then
             begin
               ControlService(hSvc, SERVICE_CONTROL_STOP, Status);
+              // 给予最长 10s 优雅停服落盘窗口（一旦 SERVICE_STATE_STOPPED 立刻跳出，避免强杀）
               WaitStart := GetTickCount();
-              while ((GetTickCount() - WaitStart) < 1500) do
+              while ((GetTickCount() - WaitStart) < 10000) do
               begin
                 if not QueryServiceStatus(hSvc, Status) then
                   Break;

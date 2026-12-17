@@ -35,6 +35,7 @@ use crate::theme_bridge::{
     sync_theme_font_for_current_locale, GpuiPalette, SurfaceMaterial, ACCENT_PRESETS,
     MATERIAL_PRESETS,
 };
+use crate::typography::{current_ui_scale_factor, fpx, scale_dim, spx, TYPE_BODY, TYPE_CAPTION};
 use crate::ui_primitives::{
     floating_shadows, material_preview_swatch_sized, pill_shadows, segmented_item, segmented_track,
     titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT, R_CARD, R_CONTROL, TITLEBAR_H,
@@ -267,9 +268,9 @@ impl SettingsAppView {
         let toggle_btn = titlebar_clickable(
             div()
                 .id("top-toggle-sidebar")
-                .size(px(BTN_H_COMPACT))
+                .size(spx(BTN_H_COMPACT))
                 .flex_shrink_0()
-                .rounded(px(R_CONTROL))
+                .rounded(spx(R_CONTROL))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -282,7 +283,7 @@ impl SettingsAppView {
             this.sidebar_user_collapsed = Some(!collapsed);
             cx.notify();
         }))
-        .child(lucide_svg(toggle_icon, 14.5).text_color(pal.text_secondary));
+        .child(lucide_svg(toggle_icon, scale_dim(14.5)).text_color(pal.text_secondary));
 
         let elevated = self.elevated;
         let priv_tip = if elevated {
@@ -307,24 +308,24 @@ impl SettingsAppView {
         // Calm Technology 瑞士微盾胶囊：中性微灰底 + 炭黑文字 + 仅盾牌图标带语义色，告别顶栏刺眼大蓝框
         let priv_badge = h_dir()
             .id("titlebar-priv-badge")
-            .px(px(6.5))
-            .py(px(1.5))
+            .px(spx(6.5))
+            .py(spx(1.5))
             .rounded(px(99.0))
-            .gap(px(4.0))
+            .gap(spx(4.0))
             .items_center()
             .flex_shrink_0()
             .bg(pal.control_track)
             .border_1()
             .border_color(pal.border_hairline)
             .tooltip(move |w, cx| Tooltip::new(priv_tip.clone()).build(w, cx))
-            .child(lucide_svg("shield", 11.0).text_color(if elevated {
+            .child(lucide_svg("shield", scale_dim(11.0)).text_color(if elevated {
                 pal.accent_text
             } else {
                 pal.text_muted
             }))
             .child(
                 div()
-                    .text_size(px(crate::typography::TYPE_CAPTION))
+                    .text_size(fpx(TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .whitespace_nowrap()
                     .text_color(if elevated {
@@ -336,14 +337,14 @@ impl SettingsAppView {
             );
 
         let brand_cluster = h_dir()
-            .gap(px(7.5))
+            .gap(spx(7.5))
             .items_center()
             .flex_shrink_0()
             // 无框大气官方红 T 矢量 Logo（与托盘、搜索、待办顶栏完全统一）+ 权限胶囊紧跟标题
             .child(tools3000_brand_logo(19.0))
             .child(
                 div()
-                    .text_size(px(crate::typography::TYPE_BODY))
+                    .text_size(fpx(TYPE_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .whitespace_nowrap()
                     .text_color(pal.text_primary)
@@ -356,15 +357,15 @@ impl SettingsAppView {
             h_dir()
                 .items_center()
                 .flex_shrink_0()
-                .gap(px(10.0))
+                .gap(spx(10.0))
                 .child(brand_cluster)
                 .child(toggle_btn)
         } else {
             // 展开态（方案 B）：最小宽度对齐下方侧栏边界线，并在长语种权限词下自然弹性扩展避免重叠
             h_dir()
-                .min_w(px(214.0))
+                .min_w(spx(214.0))
                 .flex_shrink_0()
-                .gap(px(8.0))
+                .gap(spx(8.0))
                 .items_center()
                 .justify_between()
                 .child(brand_cluster)
@@ -486,11 +487,11 @@ impl SettingsAppView {
                 titlebar_clickable(
                     h_dir()
                         .id("top-lang-trigger")
-                        .h(px(BTN_H_COMPACT))
-                        .px(px(9.0))
+                        .h(spx(BTN_H_COMPACT))
+                        .px(spx(9.0))
                         .flex_shrink_0()
-                        .rounded(px(R_CONTROL))
-                        .gap(px(5.5))
+                        .rounded(spx(R_CONTROL))
+                        .gap(spx(5.5))
                         .items_center()
                         .cursor_pointer()
                         .border_1()
@@ -525,7 +526,7 @@ impl SettingsAppView {
                     cx.notify();
                 }))
                 .child(
-                    lucide_svg("globe", 13.0).text_color(if lang_open {
+                    lucide_svg("globe", scale_dim(13.0)).text_color(if lang_open {
                         pal.accent_text
                     } else {
                         pal.text_muted
@@ -533,7 +534,7 @@ impl SettingsAppView {
                 )
                 .child(
                     div()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(fpx(TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .whitespace_nowrap()
                         .child(lang_pill_label),
@@ -541,15 +542,18 @@ impl SettingsAppView {
                 .when(lang_has_custom_dot, |el| {
                     el.child(
                         div()
-                            .size(px(6.0))
+                            .size(spx(6.0))
                             .flex_shrink_0()
                             .rounded(px(99.0))
                             .bg(pal.accent),
                     )
                 })
                 .child(
-                    lucide_svg(if lang_open { "chevron-up" } else { "chevron-down" }, 11.5)
-                        .text_color(if lang_open { pal.accent_text } else { pal.text_muted }),
+                    lucide_svg(
+                        if lang_open { "chevron-up" } else { "chevron-down" },
+                        scale_dim(11.5),
+                    )
+                    .text_color(if lang_open { pal.accent_text } else { pal.text_muted }),
                 ),
             )
             // 3. 外观与材质微晶触发胶囊（图标 + 强调色宝石预览圆点 + 模式标签 + 下拉旋转箭头）
@@ -557,11 +561,11 @@ impl SettingsAppView {
                 titlebar_clickable(
                     h_dir()
                         .id("top-theme-trigger")
-                        .h(px(BTN_H_COMPACT))
-                        .px(px(9.0))
+                        .h(spx(BTN_H_COMPACT))
+                        .px(spx(9.0))
                         .flex_shrink_0()
-                        .rounded(px(R_CONTROL))
-                        .gap(px(5.5))
+                        .rounded(spx(R_CONTROL))
+                        .gap(spx(5.5))
                         .items_center()
                         .cursor_pointer()
                         .border_1()
@@ -593,7 +597,7 @@ impl SettingsAppView {
                     cx.notify();
                 }))
                 .child(
-                    lucide_svg(theme_icon, 13.0).text_color(if theme_open {
+                    lucide_svg(theme_icon, scale_dim(13.0)).text_color(if theme_open {
                         pal.accent_text
                     } else {
                         pal.text_muted
@@ -602,7 +606,7 @@ impl SettingsAppView {
                 // 强调色宝石预览小圆点（1:1 对标 WebView2 TitleBar.tsx:488 + Per-Monitor ICC 校准）
                 .child(
                     div()
-                        .size(px(8.0))
+                        .size(spx(8.0))
                         .flex_shrink_0()
                         .rounded(px(99.0))
                         .bg(accent_dot_color)
@@ -615,14 +619,17 @@ impl SettingsAppView {
                 )
                 .child(
                     div()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(fpx(TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .whitespace_nowrap()
                         .child(theme_pill_label),
                 )
                 .child(
-                    lucide_svg(if theme_open { "chevron-up" } else { "chevron-down" }, 11.5)
-                        .text_color(if theme_open { pal.accent_text } else { pal.text_muted }),
+                    lucide_svg(
+                        if theme_open { "chevron-up" } else { "chevron-down" },
+                        scale_dim(11.5),
+                    )
+                    .text_color(if theme_open { pal.accent_text } else { pal.text_muted }),
                 ),
             )
     }
@@ -771,16 +778,20 @@ impl SettingsAppView {
         }
 
         let rtl = is_rtl();
-        let card_w = (viewport_w - 28.0).clamp(300.0, 404.0);
+        let ui_scale = current_ui_scale_factor();
+        let card_w = (viewport_w - 28.0).clamp(300.0, (404.0 * ui_scale).round());
         // 按 LTR/RTL 逻辑侧对齐语言触发胶囊，并自动夹紧防左/右越界
-        let edge_offset =
-            compute_topbar_popover_right_offset(viewport_w, card_w, if rtl { 118.0 } else { 224.0 });
+        let edge_offset = compute_topbar_popover_right_offset(
+            viewport_w,
+            card_w,
+            if rtl { scale_dim(118.0) } else { scale_dim(224.0) },
+        );
         let tile_hover = tok.tile_hover;
         let badge_bg = tok.badge_bg;
 
-        let mut lang_rows = v_flex().w_full().gap(px(3.0));
+        let mut lang_rows = v_flex().w_full().gap(spx(3.0));
         for pair in SUPPORTED_LANGUAGES.chunks(2) {
-            let mut row = h_dir().w_full().gap(px(4.0));
+            let mut row = h_dir().w_full().gap(spx(4.0));
             for opt in pair {
                 let selected = !is_auto && cur_pref.eq_ignore_ascii_case(opt.code);
                 let has_override = official_overrides.contains_key(opt.code);
@@ -792,12 +803,12 @@ impl SettingsAppView {
                         .id(SharedString::from(format!("lang-opt-{}", opt.code)))
                         .flex_1()
                         .min_w_0()
-                        .h(px(32.0))
-                        .px(px(8.0))
-                        .rounded(px(R_CONTROL))
+                        .h(spx(32.0))
+                        .px(spx(8.0))
+                        .rounded(spx(R_CONTROL))
                         .items_center()
                         .justify_between()
-                        .gap(px(6.0))
+                        .gap(spx(6.0))
                         .cursor_pointer()
                         .when(selected, |el| {
                             el.bg(pal.accent_soft)
@@ -818,18 +829,18 @@ impl SettingsAppView {
                                 .flex_1()
                                 .min_w_0()
                                 .items_center()
-                                .gap(px(7.5))
+                                .gap(spx(7.5))
                                 .child(
                                     div()
-                                        .w(px(26.0))
-                                        .h(px(18.0))
+                                        .w(spx(26.0))
+                                        .h(spx(18.0))
                                         .flex_shrink_0()
-                                        .rounded(px(4.0))
+                                        .rounded(spx(4.0))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .bg(if selected { pal.accent } else { badge_bg })
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(fpx(TYPE_CAPTION))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(if selected {
                                             Hsla::from(rgb(0xFFFFFF))
@@ -844,7 +855,7 @@ impl SettingsAppView {
                                         .min_w_0()
                                         .truncate()
                                         .text_start_dir()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(fpx(TYPE_CAPTION))
                                         .font_weight(if selected {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -862,15 +873,15 @@ impl SettingsAppView {
                             h_dir()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(4.0))
+                                .gap(spx(4.0))
                                 .when(has_override, |el| {
                                     el.child(
                                         div()
-                                            .px(px(5.0))
+                                            .px(spx(5.0))
                                             .py(px(1.0))
                                             .rounded(px(99.0))
                                             .bg(pal.accent_soft)
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(fpx(TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .whitespace_nowrap()
                                             .text_color(pal.accent_text)
@@ -878,7 +889,7 @@ impl SettingsAppView {
                                     )
                                 })
                                 .when(selected, |el| {
-                                    el.child(lucide_svg("check", 13.0).text_color(pal.accent_text))
+                                    el.child(lucide_svg("check", scale_dim(13.0)).text_color(pal.accent_text))
                                 }),
                         ),
                 );
@@ -886,23 +897,23 @@ impl SettingsAppView {
             lang_rows = lang_rows.child(row);
         }
 
-        let max_card_h = (viewport_h - TITLEBAR_H - 18.0).max(240.0);
+        let max_card_h = (viewport_h - scale_dim(TITLEBAR_H) - 18.0).max(240.0);
         let scroll_max_h = (max_card_h - 2.0).max(200.0);
         let auto_lang_label = i18n::t_or("general.languageAuto", "跟随系统语言", "Follow System");
         let mut inner = v_flex()
             .w_full()
             .max_h(px(scroll_max_h))
             .overflow_y_scrollbar()
-            .p(px(8.0))
-            .gap(px(6.0))
+            .p(spx(8.0))
+            .gap(spx(6.0))
             // 顶部通栏：跟随系统语言
             .child(
                 h_dir()
                     .id("lang-opt-auto")
                     .w_full()
-                    .h(px(33.0))
-                    .px(px(10.0))
-                    .rounded(px(R_CONTROL))
+                    .h(spx(33.0))
+                    .px(spx(10.0))
+                    .rounded(spx(R_CONTROL))
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
@@ -928,9 +939,9 @@ impl SettingsAppView {
                     .child(
                         h_dir()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(spx(8.0))
                             .child(
-                                lucide_svg("monitor", 14.0).text_color(if is_auto {
+                                lucide_svg("monitor", scale_dim(14.0)).text_color(if is_auto {
                                     pal.accent_text
                                 } else {
                                     pal.text_muted
@@ -938,7 +949,7 @@ impl SettingsAppView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_BODY))
+                                    .text_size(fpx(TYPE_BODY))
                                     .font_weight(if is_auto {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -953,7 +964,7 @@ impl SettingsAppView {
                             ),
                     )
                     .when(is_auto, |el| {
-                        el.child(lucide_svg("check", 13.5).text_color(pal.accent_text))
+                        el.child(lucide_svg("check", scale_dim(13.5)).text_color(pal.accent_text))
                     }),
             )
             .child(div().w_full().h(px(1.0)).bg(tok.divider))
@@ -974,12 +985,12 @@ impl SettingsAppView {
                             .id(SharedString::from(format!("lang-ext-{pid}")))
                             .flex_1()
                             .min_w_0()
-                            .h(px(32.0))
-                            .px(px(8.0))
-                            .rounded(px(R_CONTROL))
+                            .h(spx(32.0))
+                            .px(spx(8.0))
+                            .rounded(spx(R_CONTROL))
                             .items_center()
                             .justify_between()
-                            .gap(px(6.0))
+                            .gap(spx(6.0))
                             .cursor_pointer()
                             .when(selected, |el| {
                                 el.bg(pal.accent_soft)
@@ -1005,18 +1016,18 @@ impl SettingsAppView {
                                     .flex_1()
                                     .min_w_0()
                                     .items_center()
-                                    .gap(px(7.5))
+                                    .gap(spx(7.5))
                                     .child(
                                         div()
-                                            .w(px(26.0))
-                                            .h(px(18.0))
+                                            .w(spx(26.0))
+                                            .h(spx(18.0))
                                             .flex_shrink_0()
-                                            .rounded(px(4.0))
+                                            .rounded(spx(4.0))
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .bg(if selected { pal.accent } else { pal.accent_soft })
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(fpx(TYPE_CAPTION))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(if selected {
                                                 Hsla::from(rgb(0xFFFFFF))
@@ -1031,7 +1042,7 @@ impl SettingsAppView {
                                             .min_w_0()
                                             .truncate()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(fpx(TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if selected {
                                                 pal.accent_text
@@ -1045,14 +1056,14 @@ impl SettingsAppView {
                                 h_dir()
                                     .flex_shrink_0()
                                     .items_center()
-                                    .gap(px(4.0))
+                                    .gap(spx(4.0))
                                     .child(
                                         div()
-                                            .px(px(5.0))
+                                            .px(spx(5.0))
                                             .py(px(1.0))
                                             .rounded(px(99.0))
                                             .bg(tok.badge_bg)
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(fpx(TYPE_CAPTION))
                                             .whitespace_nowrap()
                                             .text_color(pal.text_muted)
                                             .child(if *is_pack_rtl {
@@ -1062,7 +1073,7 @@ impl SettingsAppView {
                                             }),
                                     )
                                     .when(selected, |el| {
-                                        el.child(lucide_svg("check", 13.0).text_color(pal.accent_text))
+                                        el.child(lucide_svg("check", scale_dim(13.0)).text_color(pal.accent_text))
                                     }),
                             ),
                     );
@@ -1077,9 +1088,9 @@ impl SettingsAppView {
                 .child(
                     div()
                         .w_full()
-                        .px(px(6.0))
+                        .px(spx(6.0))
                         .text_start_dir()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(fpx(TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_muted)
                         .child(i18n::t_or("", "自定义语言包", "Custom Language Packs")),
@@ -1091,12 +1102,12 @@ impl SettingsAppView {
         div()
             .id("topbar-lang-popover-card")
             .absolute()
-            .top(px(TITLEBAR_H + 5.0))
+            .top(spx(TITLEBAR_H + 5.0))
             .when(!rtl, |d| d.right(px(edge_offset)))
             .when(rtl, |d| d.left(px(edge_offset)))
             .w(px(card_w))
             .max_h(px(max_card_h))
-            .rounded(px(12.0))
+            .rounded(spx(12.0))
             .bg(tok.bg)
             .border_1()
             .border_color(tok.border)
@@ -1118,10 +1129,14 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let rtl = is_rtl();
-        let card_w = (viewport_w - 28.0).clamp(310.0, 364.0);
+        let ui_scale = current_ui_scale_factor();
+        let card_w = (viewport_w - 28.0).clamp(310.0, (364.0 * ui_scale).round());
         // 按 LTR/RTL 逻辑侧对齐「外观与材质」触发胶囊，自动防左/右越界
-        let edge_offset =
-            compute_topbar_popover_right_offset(viewport_w, card_w, if rtl { 18.0 } else { 114.0 });
+        let edge_offset = compute_topbar_popover_right_offset(
+            viewport_w,
+            card_w,
+            if rtl { scale_dim(18.0) } else { scale_dim(114.0) },
+        );
         let cap = probe_backdrop_capabilities();
         let canonical_accent = normalize_accent_id(&self.accent);
         let tile_bg = tok.tile_bg;
@@ -1153,12 +1168,12 @@ impl SettingsAppView {
                     .id(SharedString::from(format!("pop-theme-mode-{mode_id}")))
                     .flex_1()
                     .min_w_0()
-                    .h(px(30.0))
-                    .px(px(6.0))
-                    .rounded(px(6.5))
+                    .h(spx(30.0))
+                    .px(spx(6.0))
+                    .rounded(spx(6.5))
                     .items_center()
                     .justify_center()
-                    .gap(px(5.0))
+                    .gap(spx(5.0))
                     .cursor_pointer()
                     .when(active, |el| {
                         el.bg(active_bg)
@@ -1190,7 +1205,7 @@ impl SettingsAppView {
                         }
                     }))
                     .child(
-                        lucide_svg(icon_name, 13.0).text_color(if active {
+                        lucide_svg(icon_name, scale_dim(13.0)).text_color(if active {
                             pal.accent_text
                         } else {
                             pal.text_muted
@@ -1200,7 +1215,7 @@ impl SettingsAppView {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(fpx(TYPE_CAPTION))
                             .font_weight(if active {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -1264,20 +1279,20 @@ impl SettingsAppView {
                         );
                     }
                 }))
-                .child(material_preview_swatch_sized(spec, pal.dark, 18.0, 4.5, pal))
+                .child(material_preview_swatch_sized(spec, pal.dark, scale_dim(18.0), 4.5, pal))
                 .child(
                     h_dir()
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(3.0))
+                        .gap(spx(3.0))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .text_start_dir()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(fpx(TYPE_CAPTION))
                                 .font_weight(if active {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -1291,7 +1306,7 @@ impl SettingsAppView {
                                 .child(spec.localized_label()),
                         )
                         .when(active, |el| {
-                            el.child(lucide_svg("check", 11.5).text_color(pal.accent_text))
+                            el.child(lucide_svg("check", scale_dim(11.5)).text_color(pal.accent_text))
                         }),
                 )
         };
@@ -1329,10 +1344,10 @@ impl SettingsAppView {
                         .id(SharedString::from(format!("pop-accent-{}", spec.id)))
                         .flex_1()
                         .min_w_0()
-                        .h(px(33.0))
-                        .px(px(10.0))
-                        .gap(px(8.0))
-                        .rounded(px(R_CONTROL))
+                        .h(spx(33.0))
+                        .px(spx(10.0))
+                        .gap(spx(8.0))
+                        .rounded(spx(R_CONTROL))
                         .items_center()
                         .cursor_pointer()
                         .when(selected, |el| {
@@ -1360,7 +1375,7 @@ impl SettingsAppView {
                         }))
                         .child(
                             div()
-                                .size(px(15.0))
+                                .size(spx(15.0))
                                 .flex_shrink_0()
                                 .rounded(px(99.0))
                                 .bg(dot_color)
@@ -1369,7 +1384,10 @@ impl SettingsAppView {
                                 .items_center()
                                 .justify_center()
                                 .when(selected, |el| {
-                                    el.child(lucide_svg("check", 10.5).text_color(Hsla::from(rgb(0xFFFFFF))))
+                                    el.child(
+                                        lucide_svg("check", scale_dim(10.5))
+                                            .text_color(Hsla::from(rgb(0xFFFFFF))),
+                                    )
                                 }),
                         )
                         .child(
@@ -1378,7 +1396,7 @@ impl SettingsAppView {
                                 .min_w_0()
                                 .truncate()
                                 .text_start_dir()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(fpx(TYPE_CAPTION))
                                 .font_weight(if selected {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -1402,18 +1420,18 @@ impl SettingsAppView {
             i18n::t_or("", "自动柔和回退", "Soft Fallback")
         };
 
-        let max_card_h = (viewport_h - TITLEBAR_H - 18.0).max(240.0);
+        let max_card_h = (viewport_h - scale_dim(TITLEBAR_H) - 18.0).max(240.0);
         let scroll_max_h = (max_card_h - 2.0).max(200.0);
         // 外层绝对定位外壳与内层 overflow_y_scrollbar 严格物理分层，并按 LTR/RTL 逻辑侧停靠
         div()
             .id("topbar-theme-popover-card")
             .absolute()
-            .top(px(TITLEBAR_H + 5.0))
+            .top(spx(TITLEBAR_H + 5.0))
             .when(!rtl, |d| d.right(px(edge_offset)))
             .when(rtl, |d| d.left(px(edge_offset)))
             .w(px(card_w))
             .max_h(px(max_card_h))
-            .rounded(px(12.0))
+            .rounded(spx(12.0))
             .bg(tok.bg)
             .border_1()
             .border_color(tok.border)
@@ -1426,26 +1444,26 @@ impl SettingsAppView {
                     .w_full()
                     .max_h(px(scroll_max_h))
                     .overflow_y_scrollbar()
-                    .p(px(14.0))
-                    .gap(px(11.0))
+                    .p(spx(14.0))
+                    .gap(spx(11.0))
                     // 浮卡标题栏
             .child(
                 h_dir()
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(spx(8.0))
                     .child(
                         h_dir()
                             .min_w_0()
                             .items_center()
-                            .gap(px(6.5))
-                            .child(lucide_svg("palette", 14.5).text_color(pal.accent_text))
+                            .gap(spx(6.5))
+                            .child(lucide_svg("palette", scale_dim(14.5)).text_color(pal.accent_text))
                             .child(
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(crate::typography::TYPE_BODY))
+                                    .text_size(fpx(TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(i18n::t_or("", "外观与材质", "Appearance & Material")),
@@ -1453,14 +1471,14 @@ impl SettingsAppView {
                     )
                     .child(
                         div()
-                            .px(px(7.0))
-                            .py(px(2.0))
+                            .px(spx(7.0))
+                            .py(spx(2.0))
                             .flex_shrink_0()
                             .rounded(px(99.0))
                             .bg(tok.well_bg)
                             .border_1()
                             .border_color(tok.divider)
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(fpx(TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .whitespace_nowrap()
                             .text_color(pal.text_muted)
@@ -1474,23 +1492,23 @@ impl SettingsAppView {
             .child(
                 v_flex()
                     .w_full()
-                    .gap(px(7.0))
+                    .gap(spx(7.0))
                     .child(
                         h_dir()
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .gap(px(6.0))
+                            .gap(spx(6.0))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or("", "表面材质", "Surface Material")),
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .whitespace_nowrap()
                                     .text_color(pal.accent_text)
@@ -1504,12 +1522,12 @@ impl SettingsAppView {
             .child(
                 v_flex()
                     .w_full()
-                    .gap(px(7.0))
+                    .gap(spx(7.0))
                     .child(
                         div()
                             .w_full()
                             .text_start_dir()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(fpx(TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted)
                             .child(i18n::t_or("general.accentColor", "主题强调色", "Accent Color")),

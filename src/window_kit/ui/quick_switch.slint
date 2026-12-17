@@ -64,11 +64,11 @@ export component QuickSwitchWindow inherits Window {
     callback list-ratio-changed(float);
     callback preview-slot-changed(float, float, float, float);
 
-    property <length> row-h: root.compact-list ? 40px : 48px;
-    property <length> row-stride: root.row-h + 5px;
+    property <length> row-h: (root.compact-list ? 40px : 48px) * ThemeTokens.ui-scale;
+    property <length> row-stride: root.row-h + 5px * ThemeTokens.ui-scale;
     property <length> selected-row-top: max(0, root.selected-index) * root.row-stride;
     property <length> selected-row-bottom: root.selected-row-top + root.row-h;
-    property <length> computed-list-w: clamp(root.width * root.list-width-ratio, 230px, max(230px, root.width - 280px));
+    property <length> computed-list-w: clamp(root.width * root.list-width-ratio, 230px * ThemeTokens.ui-scale, max(230px * ThemeTokens.ui-scale, root.width - 280px * ThemeTokens.ui-scale));
     property <length> preview-x: root.computed-list-w + 1px;
     property <length> preview-w: max(120px, root.width - root.preview-x);
 
@@ -151,12 +151,12 @@ export component QuickSwitchWindow inherits Window {
 
                 // 仅同应用模式 (Alt+`) 显示一行克制标识，常规全局 Alt+Tab 保持 100% 零顶栏杂讯
                 if root.same-app-mode && root.scope-title != "" : HorizontalLayout {
-                    height: 24px;
+                    height: 24px * ThemeTokens.ui-scale;
                     spacing: 6px;
                     alignment: start;
 
                     Rectangle {
-                        height: 22px;
+                        height: 22px * ThemeTokens.ui-scale;
                         border-radius: 6px;
                         background: ThemeTokens.accent-soft-bg;
 
@@ -168,13 +168,13 @@ export component QuickSwitchWindow inherits Window {
 
                             VectorIcon {
                                 path-data: LucidePaths.layers;
-                                icon-size: 13px;
+                                icon-size: 13px * ThemeTokens.ui-scale;
                                 icon-color: ThemeTokens.accent;
                                 y: (parent.height - self.height) / 2;
                             }
                             Text {
                                 text: root.scope-title;
-                                font-size: 12px;
+                                font-size: ThemeTokens.font-caption;
                                 font-weight: 600;
                                 color: ThemeTokens.accent;
                                 vertical-alignment: center;
@@ -207,7 +207,7 @@ export component QuickSwitchWindow inherits Window {
                         Text {
                             text: root.empty-label;
                             color: ThemeTokens.text-muted;
-                            font-size: 14px;
+                            font-size: ThemeTokens.font-body;
                             font-weight: 500;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -216,7 +216,7 @@ export component QuickSwitchWindow inherits Window {
 
                     for item[idx] in root.items : Rectangle {
                         x: 0px;
-                        y: idx * (root.row-h + 5px);
+                        y: idx * root.row-stride;
                         width: parent.width;
                         height: root.row-h;
                         border-radius: 8px;
@@ -248,8 +248,8 @@ export component QuickSwitchWindow inherits Window {
 
                             // 1-9 微晶圆角编号键帽（清晰直观，按下 1-9 或 Alt+1-9 毫秒直达）
                             if root.show-numbers && item.number-label != "" : Rectangle {
-                                width: 20px;
-                                height: 20px;
+                                width: 22px * ThemeTokens.ui-scale;
+                                height: 22px * ThemeTokens.ui-scale;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 5px;
                                 background: idx == root.selected-index
@@ -265,7 +265,7 @@ export component QuickSwitchWindow inherits Window {
                                     color: idx == root.selected-index
                                         ? ThemeTokens.accent
                                         : ThemeTokens.text-secondary;
-                                    font-size: 11.5px;
+                                    font-size: ThemeTokens.font-caption;
                                     font-weight: 700;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
@@ -274,8 +274,8 @@ export component QuickSwitchWindow inherits Window {
 
                             // 真实 28px 彩色应用图标
                             Rectangle {
-                                width: root.compact-list ? 24px : 28px;
-                                height: root.compact-list ? 24px : 28px;
+                                width: (root.compact-list ? 24px : 28px) * ThemeTokens.ui-scale;
+                                height: (root.compact-list ? 24px : 28px) * ThemeTokens.ui-scale;
                                 y: (parent.height - self.height) / 2;
                                 background: item.has-icon ? transparent : ThemeTokens.qs-badge-bg;
                                 border-radius: 6px;
@@ -297,7 +297,7 @@ export component QuickSwitchWindow inherits Window {
                                 Text {
                                     text: item.title;
                                     color: ThemeTokens.text-primary;
-                                    font-size: root.compact-list ? 13.5px : 15px;
+                                    font-size: root.compact-list ? max(12px, 13.5px * ThemeTokens.ui-scale) : ThemeTokens.font-row-title;
                                     font-weight: idx == root.selected-index ? 600 : 500;
                                     horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                     overflow: elide;
@@ -307,7 +307,7 @@ export component QuickSwitchWindow inherits Window {
                                 if root.show-app-names && item.app-name != "" : Text {
                                     text: item.app-name;
                                     color: ThemeTokens.text-secondary;
-                                    font-size: 12px;
+                                    font-size: ThemeTokens.font-caption;
                                     font-weight: 500;
                                     horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                     overflow: elide;
@@ -316,7 +316,7 @@ export component QuickSwitchWindow inherits Window {
 
                             // 极简状态徽章（仅最小化/托盘/置顶时显示）
                             if item.state-badge != "" : Rectangle {
-                                height: 20px;
+                                height: 22px * ThemeTokens.ui-scale;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 5px;
                                 background: ThemeTokens.qs-badge-bg;
@@ -327,7 +327,7 @@ export component QuickSwitchWindow inherits Window {
                                     Text {
                                         text: item.state-badge;
                                         color: ThemeTokens.text-secondary;
-                                        font-size: 12px;
+                                        font-size: ThemeTokens.font-caption;
                                         font-weight: 500;
                                         vertical-alignment: center;
                                     }
@@ -336,8 +336,8 @@ export component QuickSwitchWindow inherits Window {
 
                             // 悬停时淡入极简关闭 × 按钮（1:1 AltTabio 交互，常驻元素避免条件自引用）
                             Rectangle {
-                                width: 26px;
-                                height: 26px;
+                                width: 26px * ThemeTokens.ui-scale;
+                                height: 26px * ThemeTokens.ui-scale;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 6px;
                                 opacity: (row-ta.has-hover || close-ta.has-hover) ? 1.0 : 0.0;
@@ -349,7 +349,7 @@ export component QuickSwitchWindow inherits Window {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
                                     path-data: LucidePaths.close;
-                                    icon-size: 14px;
+                                    icon-size: 14px * ThemeTokens.ui-scale;
                                     icon-color: ThemeTokens.text-secondary;
                                 }
 
@@ -367,7 +367,7 @@ export component QuickSwitchWindow inherits Window {
 
                 // 底部常驻极简搜索胶囊（常态柔和隐融，支持直接打字/中文拼音即输即滤与点击锁定）
                 Rectangle {
-                    height: 36px;
+                    height: 36px * ThemeTokens.ui-scale;
                     border-radius: 8px;
                     background: (root.search-locked || root.filter-text != "" || search-input.has-focus)
                         ? ThemeTokens.qs-search-bg
@@ -399,7 +399,7 @@ export component QuickSwitchWindow inherits Window {
                         VectorIcon {
                             y: (parent.height - self.height) / 2;
                             path-data: LucidePaths.search;
-                            icon-size: 14px;
+                            icon-size: 14px * ThemeTokens.ui-scale;
                             icon-color: (root.search-locked || root.filter-text != "")
                                 ? ThemeTokens.accent
                                 : ThemeTokens.text-muted;
@@ -416,7 +416,7 @@ export component QuickSwitchWindow inherits Window {
                                 height: parent.height;
                                 text: root.search-placeholder;
                                 color: ThemeTokens.text-muted;
-                                font-size: 13px;
+                                font-size: ThemeTokens.font-small;
                                 font-weight: 500;
                                 horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                 vertical-alignment: center;
@@ -429,7 +429,7 @@ export component QuickSwitchWindow inherits Window {
                                 height: parent.height;
                                 text <=> root.filter-text;
                                 color: ThemeTokens.text-primary;
-                                font-size: 13.5px;
+                                font-size: max(12px, 13.5px * ThemeTokens.ui-scale);
                                 font-weight: 500;
                                 horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                 vertical-alignment: center;
@@ -528,8 +528,8 @@ export component QuickSwitchWindow inherits Window {
                         }
 
                         if root.filter-text == "" && root.show-numbers : Rectangle {
-                            width: 30px;
-                            height: 20px;
+                            width: 34px * ThemeTokens.ui-scale;
+                            height: 22px * ThemeTokens.ui-scale;
                             y: (parent.height - self.height) / 2;
                             border-radius: 5px;
                             background: ThemeTokens.qs-keycap-bg;
@@ -539,7 +539,7 @@ export component QuickSwitchWindow inherits Window {
                             Text {
                                 text: "1-9";
                                 color: ThemeTokens.text-muted;
-                                font-size: 10.5px;
+                                font-size: ThemeTokens.font-caption;
                                 font-weight: 600;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -650,7 +650,7 @@ export component QuickSwitchWindow inherits Window {
                 Text {
                     text: root.selected-title;
                     color: ThemeTokens.text-primary;
-                    font-size: 16px;
+                    font-size: ThemeTokens.font-title;
                     font-weight: 600;
                     horizontal-alignment: center;
                     overflow: elide;
@@ -659,7 +659,7 @@ export component QuickSwitchWindow inherits Window {
                 Text {
                     text: root.preview-unavailable-hint;
                     color: ThemeTokens.text-secondary;
-                    font-size: 13px;
+                    font-size: ThemeTokens.font-small;
                     font-weight: 500;
                     horizontal-alignment: center;
                     wrap: word-wrap;

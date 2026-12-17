@@ -13,6 +13,7 @@
 #include "capture/FloatingGlassBar.h"
 #include "capture/CornerRadiusHelper.h"
 #include "core/logger/Logger.h"
+#include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/WinUtils.h"
 #include "core/config/ConfigManager.h"
@@ -42,6 +43,19 @@ namespace tools3000::capture {
 
 using namespace renderer_detail;
 
+namespace {
+inline float resolveToolbarUiRenderScale(const CaptureState& state) noexcept {
+    if (state.toolbarLayoutScale > 0.1f) {
+        return std::clamp(state.toolbarLayoutScale,
+                          tools3000::core::dpi::MinUserUiScale,
+                          tools3000::core::dpi::MaxEffectiveUiScale);
+    }
+    return std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f,
+                      tools3000::core::dpi::MinUserUiScale,
+                      tools3000::core::dpi::MaxEffectiveUiScale);
+}
+} // namespace
+
 void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState& state) {
     // 拖拽缩放或平移选区框期间（非长图模式），优雅暂隐主/副工具栏与侧边栏，
     // 避免选区在临界边沿滑动时工具栏高频翻跳晃眼；松手瞬间即在最终选区稳态呈现。
@@ -52,7 +66,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
     rebuildCaptureToolbar(state, selectionRect, m_renderTarget->GetSize());
     if (state.toolbarButtons.empty()) return;
 
-    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const float scale = resolveToolbarUiRenderScale(state);
     const bool isActiveDragInteraction =
         state.isMarking || state.isAdjustingSelection || state.isAdjustingCornerRadius || state.isManipulating;
     bool ghostFadeToolbar = false;
@@ -1129,7 +1143,7 @@ static D2D1_RECT_F resolveSecondaryPopupRect(const CaptureState& state,
 void CaptureRenderer::drawSubmenu(CaptureState& state) {
     if (state.openSubmenu == SubmenuType::None || !m_renderTarget) return;
 
-    float scale = (state.dpiScale > 0.1f) ? state.dpiScale : 1.0f;
+    const float scale = resolveToolbarUiRenderScale(state);
     const auto pal = FloatingGlassBar::resolveThemePalette();
     
     // 线条样式下拉菜单 (实线、长虚线、点虚线、点划线)
@@ -1408,7 +1422,7 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
 void CaptureRenderer::drawSliderPopup(CaptureState& state) {
     if (state.sliderPopup.type == SliderPopupType::None || !m_renderTarget) return;
 
-    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const float scale = resolveToolbarUiRenderScale(state);
 
     std::wstring title = (state.sliderPopup.type == SliderPopupType::SelectionCornerRadius)
         ? (state.beautyShell.enabled
@@ -1939,7 +1953,7 @@ void CaptureRenderer::drawBeautyShellPreview(const D2D1_RECT_F& rect, CaptureSta
 void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
     if (state.dropdownMenu.type == DropdownType::None || state.dropdownMenu.items.empty() || !m_renderTarget) return;
 
-    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const float scale = resolveToolbarUiRenderScale(state);
     const auto pal = FloatingGlassBar::resolveThemePalette();
     const bool isDark = pal.isDark;
     const bool isCascadingCheckMenu = (state.dropdownMenu.type == DropdownType::RecordMoreSettings ||
@@ -2323,7 +2337,7 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
 void CaptureRenderer::drawStylePopover(CaptureState& state) {
     if (state.stylePopover.type == StylePopoverType::None || !m_renderTarget) return;
 
-    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const float scale = resolveToolbarUiRenderScale(state);
     layoutStylePopover(state, m_renderTarget->GetSize(), scale);
     const auto& pop = state.stylePopover;
     if (pop.popupRect.right <= pop.popupRect.left || pop.popupRect.bottom <= pop.popupRect.top) return;

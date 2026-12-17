@@ -37,6 +37,7 @@ pub struct ShowPayload {
     pub lock_bounds: bool,
     pub split_ratio: f32,
     pub show_epoch: u64,
+    pub ui_scale: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -47,6 +48,7 @@ pub struct AppearancePayload {
     pub font_family: String,  // "auto" | "system" | "yahei" | "noto-sans-sc"
     pub language_tag: String,
     pub is_rtl: Option<bool>,
+    pub ui_scale: Option<f32>,
     pub custom_overrides: HashMap<String, String>,
 }
 

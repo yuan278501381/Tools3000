@@ -40,6 +40,10 @@ struct InstalledAppEntry {
     std::string nameLower;
     std::string stemLower;
     std::string acronymLower;                // 英文词首字母 + 汉字拼音首字母
+    std::string pinyinFullLower;             // 含汉字应用完整无空格全拼（如 "时钟"->"shizhong"、"画图 3D"->"huatu3d"）
+    std::vector<std::string> pinyinSyllablesLower; // 含汉字应用有序词元/音节表（支持全拼+首字母混合匹配如 "shiz"/"szhong"）
+    std::vector<std::string> pinyinAltFullLower;   // 多音字备选完整全拼（如 "音乐"->"yinle"、"银行"->"yinhang"）
+    std::vector<std::string> pinyinAltAcronymsLower; // 多音字备选简拼（首字母不同时保留，如 "银行"->"yh"）
     std::string pathLower;
     std::string targetPathLower;             // 解析后的目标可执行文件规范路径（用于跨源去重归并）
     std::vector<std::string> nameWordsLower; // 主名称词边界词元列表（用于有序词边界前缀匹配）
@@ -62,8 +66,11 @@ public:
     /// 解析显式 `app:` 前缀查询（大小写不敏感）
     static AppQueryParseResult parseAppQuery(std::string_view rawQuery);
 
-    /// 为 UTF-8 名称生成零外部依赖的轻量化拼音/英文词首字母索引（支持 GB2312 汉字与英文词首）
+    /// 为 UTF-8 名称生成零外部依赖的轻量化拼音/英文词首字母索引（支持 GB2312 汉字、二级字与英文词首）
     static std::string buildInitialsAcronym(std::string_view utf8Name);
+
+    /// 为 UTF-8 名称生成零外部依赖的完整无空格小写全拼（保留英文/数字折叠，如 "时钟"->"shizhong"）
+    static std::string buildFullPinyin(std::string_view utf8Name);
 
     /// 构造标准应用索引项并自动派生词边界分词与高置信习惯别名（纯函数，便于离线单测）
     static InstalledAppEntry buildEntryForMatching(

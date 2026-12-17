@@ -26,6 +26,14 @@ constexpr D2D1_COLOR_F scaleColorAlpha(const D2D1_COLOR_F& c, float alphaScale) 
     return D2D1_COLOR_F{ c.r, c.g, c.b, std::clamp(c.a * alphaScale, 0.0f, 1.0f) };
 }
 
+inline int scaleToastUiPx(int logicalPx, float scale) noexcept {
+    const float clamped = std::clamp(
+        scale,
+        tools3000::core::dpi::MinUserUiScale,
+        tools3000::core::dpi::MaxEffectiveUiScale);
+    return (std::max)(1, static_cast<int>(std::lround(static_cast<float>(logicalPx) * clamped)));
+}
+
 D2D1_COLOR_F colorFromSysColor(int sysIndex, float alpha) noexcept {
     const DWORD rgb = GetSysColor(sysIndex);
     return D2D1_COLOR_F{
@@ -366,8 +374,8 @@ bool ToastOverlay::ensureSurface(int width, int height) {
 }
 
 SIZE ToastOverlay::measureWindowSizeForText(const std::wstring& wText, int workAreaWidth) {
-    const int marginPx = tools3000::core::dpi::scaleMetric(static_cast<int>(ToastStyle::OuterMargin), m_dpiScale);
-    const int screenEdgeGuard = tools3000::core::dpi::scaleMetric(16, m_dpiScale);
+    const int marginPx = scaleToastUiPx(static_cast<int>(ToastStyle::OuterMargin), m_dpiScale);
+    const int screenEdgeGuard = scaleToastUiPx(16, m_dpiScale);
     const int safeMaxWinW = (workAreaWidth > 0)
         ? (std::max)(marginPx * 2 + 64, workAreaWidth - screenEdgeGuard)
         : 4096;
@@ -375,15 +383,15 @@ SIZE ToastOverlay::measureWindowSizeForText(const std::wstring& wText, int workA
 
     if (wText.empty() || !createResources() || !m_dwriteFactory || !m_textFormat) {
         const int fallbackW = (std::min)(
-            tools3000::core::dpi::scaleMetric(ToastStyle::BaseWidth, m_dpiScale),
+            scaleToastUiPx(ToastStyle::BaseWidth, m_dpiScale),
             safeMaxWinW);
-        const int fallbackH = tools3000::core::dpi::scaleMetric(ToastStyle::BaseHeight, m_dpiScale);
+        const int fallbackH = scaleToastUiPx(ToastStyle::BaseHeight, m_dpiScale);
         m_capsuleWidth = (std::max)(1, (std::min)(fallbackW - marginPx * 2, safeMaxCapW));
         m_capsuleHeight = (std::max)(1, fallbackH - marginPx * 2);
         return SIZE{m_capsuleWidth + marginPx * 2, fallbackH};
     }
 
-    const int horizPadPx = tools3000::core::dpi::scaleMetric(
+    const int horizPadPx = scaleToastUiPx(
         static_cast<int>(ToastStyle::HorizontalPadding * 2.0f), m_dpiScale);
     const float maxTextW = (std::min)(
         ToastStyle::maxTextLayoutWidth(m_dpiScale, workAreaWidth),
@@ -397,9 +405,9 @@ SIZE ToastOverlay::measureWindowSizeForText(const std::wstring& wText, int workA
             2000.0f * m_dpiScale,
             &layout)) || !layout) {
         const int fallbackW = (std::min)(
-            tools3000::core::dpi::scaleMetric(ToastStyle::BaseWidth, m_dpiScale),
+            scaleToastUiPx(ToastStyle::BaseWidth, m_dpiScale),
             safeMaxWinW);
-        const int fallbackH = tools3000::core::dpi::scaleMetric(ToastStyle::BaseHeight, m_dpiScale);
+        const int fallbackH = scaleToastUiPx(ToastStyle::BaseHeight, m_dpiScale);
         m_capsuleWidth = (std::max)(1, (std::min)(fallbackW - marginPx * 2, safeMaxCapW));
         m_capsuleHeight = (std::max)(1, fallbackH - marginPx * 2);
         return SIZE{m_capsuleWidth + marginPx * 2, fallbackH};
@@ -420,7 +428,7 @@ void ToastOverlay::updatePlacement() {
     if (!m_hwnd || m_updatingPlacement) return;
     m_updatingPlacement = true;
     const HMONITOR monitor = tools3000::core::dpi::activeMonitor();
-    const float newScale = tools3000::core::dpi::scaleForMonitor(monitor);
+    const float newScale = tools3000::core::WinUtils::getUiScaleForMonitor(monitor);
     if (std::abs(newScale - m_dpiScale) >= 0.01f) {
         m_dpiScale = newScale;
         discardResources();
@@ -437,7 +445,7 @@ void ToastOverlay::updatePlacement() {
     const RECT work = tools3000::core::dpi::workArea(monitor);
     const int workWidth = work.right - work.left;
     const SIZE winSize = measureWindowSizeForText(wText, workWidth);
-    const int screenEdgeGuard = tools3000::core::dpi::scaleMetric(16, m_dpiScale);
+    const int screenEdgeGuard = scaleToastUiPx(16, m_dpiScale);
     const int width = (workWidth > screenEdgeGuard)
         ? (std::min)(static_cast<int>(winSize.cx), workWidth - screenEdgeGuard)
         : winSize.cx;
@@ -448,7 +456,7 @@ void ToastOverlay::updatePlacement() {
         static_cast<int>((std::max)(work.left, work.right - width)));
     const int y = ToastStyle::originYForWorkArea(
         work.top, work.bottom, height,
-        tools3000::core::dpi::scaleMetric(ToastStyle::BaseBottomMargin, m_dpiScale));
+        scaleToastUiPx(ToastStyle::BaseBottomMargin, m_dpiScale));
     SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, width, height,
                  SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     m_updatingPlacement = false;

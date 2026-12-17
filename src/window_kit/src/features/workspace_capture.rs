@@ -74,6 +74,7 @@ pub struct StartCaptureRequest {
 struct CaptureSession {
     frame_hwnds: Vec<HWND>, // 每屏 4 条正红 4px 细边窗
     monitors: Vec<MonitorInfo>,
+    target_mon: MonitorInfo,
     card_rect: RectI,
     lang: WindowKitLanguage,
     workspace_id: Option<String>,
@@ -158,10 +159,10 @@ impl WorkspaceCaptureManager {
         }
         .unwrap_or_else(|| monitors[0].clone());
 
-        let scale = (target_mon.dpi as f32 / 96.0).max(1.0);
-        let card_w = (456.0 * scale).round() as i32;
-        let card_h = (184.0 * scale).round() as i32;
+        let scale = cfg.effective_ui_scale(&target_mon);
         let work = target_mon.work_rect;
+        let card_w = ((456.0 * scale).round() as i32).min((work.width() - 24).max(320));
+        let card_h = ((184.0 * scale).round() as i32).min((work.height() - 24).max(160));
         let card_rect = RectI::from_xywh(
             work.left + (work.width() - card_w) / 2,
             work.top + (work.height() - card_h) / 2,
@@ -180,6 +181,7 @@ impl WorkspaceCaptureManager {
         let sess = CaptureSession {
             frame_hwnds,
             monitors,
+            target_mon,
             card_rect,
             lang,
             workspace_id: req.workspace_id,
@@ -359,6 +361,7 @@ fn push_capture_card_to_slint(sess: &CaptureSession, cfg: &WindowKitConfig, busy
             dark: cfg.is_dark_theme(),
             accent_hex: cfg.accent_color.clone(),
             lang: sess.lang,
+            ui_scale: cfg.user_ui_scale_multiplier(&sess.target_mon),
         },
         window_rect: sess.card_rect,
         detected_windows: sess.detected_window_count,

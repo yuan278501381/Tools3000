@@ -42,6 +42,14 @@ inline ModKey operator|(ModKey a, ModKey b) {
     return static_cast<ModKey>(static_cast<UINT>(a) | static_cast<UINT>(b));
 }
 
+/// 全屏/游戏场景下的全局热键挂起粒度（分级放行，对标 Snipaste / ShareX / Discord）
+enum class FullscreenSuspendScope : int {
+    None = 0,               ///< 未挂起，全部全局热键正常激活
+    BareSingleKeysOnly = 1, ///< 带边框窗口化游戏 (Smart 模式)：仅挂起非豁免裸单键 (如 F1/F3) 与双击修饰键，保留全部带修饰键组合键
+    SmartFullscreen = 2,    ///< 真全屏/无边框全屏游戏 (Smart 模式)：保留带修饰键的截图/录屏/贴图族热键与全部豁免热键；挂起裸单键与非截图类普通全局热键
+    StrictAll = 3,          ///< 严格全屏挂起 (StrictAll 模式)：挂起全部非豁免全局热键（用户显式豁免热键仍放行）
+};
+
 /// 快捷键定义
 struct TOOLS3000CORE_API HotkeyDef {
     ModKey modifiers = ModKey::None;
@@ -171,9 +179,28 @@ public:
     void setPaused(bool paused);
     bool isPaused() const;
 
-    /// 全屏游戏智能静默：进入游戏时物理卸下 RegisterHotKey 与钩子热键（如将 F1 归还给 Dota 2），切出游戏后自动恢复
+    /// 全屏游戏智能静默：按粒度物理卸下需挂起的 RegisterHotKey 与钩子热键（如将 F1 归还给 Dota 2），保留分级放行与显式豁免热键
     void setFullscreenSuspended(bool suspended);
     bool isFullscreenSuspended() const;
+    void setFullscreenSuspendScope(FullscreenSuspendScope scope);
+    FullscreenSuspendScope fullscreenSuspendScope() const noexcept;
+
+    /// 全屏免打扰豁免热键表管理（例如关闭 /capture/autoBypassFullscreen 时实时豁免全部截图/录屏/贴图热键）
+    void setFullscreenExemptHotkeys(std::unordered_set<std::string> names);
+    void setHotkeyFullscreenExempt(const std::string& name, bool exempt);
+    bool isHotkeyFullscreenExempt(const std::string& name) const;
+    std::unordered_set<std::string> getFullscreenExemptHotkeys() const;
+
+    /// 截图/录屏/贴图族热键名单单一事实源
+    static const std::vector<std::string>& captureFamilyHotkeyNames();
+    static bool isCaptureFamilyHotkeyName(std::string_view name) noexcept;
+
+    /// 纯策略判定：指定热键在当前全屏挂起粒度与豁免标记下是否应当物理挂起（支持离线单测）
+    static bool shouldSuspendEntryForFullscreen(
+        std::string_view name,
+        const HotkeyDef& def,
+        FullscreenSuspendScope scope,
+        bool isExempt) noexcept;
 
     /// 远控桌面智能让位：远控客户端获焦时物理卸下本地全局热键（如将 F1/Alt+Space 归还给远端主机），失焦后自动恢复
     void setRemoteSuspended(bool suspended);
@@ -227,7 +254,9 @@ private:
         bool preferHook,
         bool& outUseHook);
     bool shouldSuspendForAppLocked(const std::string& name) const;
+    bool shouldSuspendForFullscreenLocked(const std::string& name, const HotkeyDef& def) const noexcept;
     bool shouldSuspendForCaptureModalLocked(const HotkeyEntry& entry) const noexcept;
+    void syncFullscreenSuspensionLocked();
     void syncAppExclusionsLocked();
     bool applyHotkeyFeatureEnabledLocked(const std::string& name, bool enabled);
     std::string checkExternalDoubleTapConflictLocked(const HotkeyDef& def) const;
@@ -238,6 +267,7 @@ private:
     std::unordered_map<std::string, HotkeyEntry> m_hotkeys;  // name → entry
     std::unordered_map<int, std::string> m_idToName;         // id → name (反向查找)
     std::unordered_set<std::string> m_disabledFeatureHotkeys; // 主功能关闭态热键集合（先声明后注册亦生效）
+    std::unordered_set<std::string> m_fullscreenExemptHotkeys; // 全屏免打扰显式豁免热键集合（先声明后注册亦生效）
     std::vector<std::string> m_globalExcludedApps;
     std::unordered_map<std::string, std::vector<std::string>> m_perHotkeyExcludedApps;
     std::string m_activeForegroundProcessLower;
@@ -248,6 +278,7 @@ private:
     std::atomic<int> m_nextId{1};
     std::atomic<bool> m_paused{false};
     std::atomic<bool> m_fullscreenSuspended{false};
+    std::atomic<int> m_fullscreenSuspendScope{static_cast<int>(FullscreenSuspendScope::None)};
     std::atomic<bool> m_remoteSuspended{false};
     std::atomic<bool> m_captureModalSuspended{false};
 };

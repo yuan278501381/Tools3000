@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "Desenhe um traço primeiro",
     "gesture_suffix_hint": "Pressione sem soltar após o traço para diferenciar gestos iguais (ex.: ↑ + Botão esquerdo)",
     "gesture_suffix_draw_first_tip": "Grave ou selecione um traço de direção primeiro",
-    "gesture_suffix_same_trigger_tip": "Não pode ser igual ao botão de disparo atual"
+    "gesture_suffix_same_trigger_tip": "Não pode ser igual ao botão de disparo atual",
+    "todo_rem_invalid_date": "Formato de data inválido. Insira YYYY-MM-DD",
+    "todo_rem_invalid_time": "Formato de hora inválido. Insira HH:MM (ex.: 22:30)",
+    "todo_qa_placeholder": "Adicionar tarefa rápida... Enter para salvar, Esc para cancelar",
+    "todo_qa_added_more": "{{count}} adicionada(s). Continue digitando para adicionar mais",
+    "todo_qa_switch_list": "Alternar lista de destino ({{current}}/{{total}})",
+    "todo_qa_title": "Adição rápida",
+    "todo_qa_keep_adding": "Contínuo",
+    "todo_qa_cancel_esc": "Cancelar (Esc)",
+    "todo_qa_due_today": "Vence hoje",
+    "todo_qa_open_full": "Abrir tarefas",
+    "ui_scale_toast_auto": "Escala da interface: Automática ({{pct}}%)",
+    "ui_scale_toast_fixed": "Escala da interface: {{pct}}%",
+    "gen_ui_scale_title": "Escala global da interface",
+    "gen_ui_scale_auto": "Automático (HiDPI inteligente)",
+    "cap_copy_drop_file_title": "Copiar captura também como arquivo de imagem (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "Super Painel e ações rápidas",

@@ -13,6 +13,7 @@
 
 pub mod detail_pane;
 pub mod popovers;
+pub mod quick_add;
 pub mod reminder_popup;
 pub mod theme;
 
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{Datelike, Local, NaiveDate, Timelike, Weekday};
+use chrono::{Datelike, Local, NaiveDate, Weekday};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -29,10 +30,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{v_flex, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rgba, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, Focusable as _,
-    FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Subscription, UnderlineStyle, Window,
+    div, px, rgba, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Subscription, UnderlineStyle, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
@@ -42,9 +43,15 @@ use tools3000_todo_engine::import_export::{
 };
 use tools3000_todo_engine::{
     export_list_to_plain_text, export_list_to_printable_html, export_to_markdown,
-    normalize_line_breaks, now_unix_ms, parse_reminder_local_dt, today_iso_date, DueUrgency,
-    QuickAddParams, RecurrenceRule, TodoList, TodoSortBy, TodoStore, TodoTask, LIST_ALL,
-    LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    normalize_line_breaks, now_unix_ms, today_iso_date, DueUrgency, QuickAddParams,
+    RecurrenceRule, TodoList, TodoSortBy, TodoStore, TodoTask, LIST_ALL, LIST_ASSIGNED,
+    LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+};
+
+use self::detail_pane::{
+    default_next_reminder_dt, describe_due_date_i18n, format_recurrence_summary_i18n,
+    format_reminder_display_i18n, parse_custom_date_ymd, parse_custom_time_hhmm,
+    resolve_todo_escape_action, TodoEscapeAction,
 };
 
 use crate::assets_icons::lucide_svg;
@@ -151,168 +158,6 @@ pub(super) fn localized_sort_label(sort: TodoSortBy) -> SharedString {
         TodoSortBy::MyDay => i18n::tr_zh("已添加到「我的一天」"),
         TodoSortBy::Alphabetical => i18n::tr_zh("按字母顺序"),
         TodoSortBy::CreatedAt => i18n::tr_zh("创建日期"),
-    }
-}
-
-/// 多语言人性化提醒时间展示与到点/逾期状态（自动支持 16 语种与 RTL BiDi 隔离）
-pub(super) fn format_reminder_display_i18n(
-    raw: &str,
-    now: chrono::DateTime<Local>,
-) -> Option<(String, bool)> {
-    let dt = parse_reminder_local_dt(raw)?;
-    let today = now.date_naive();
-    let target_day = dt.date_naive();
-    let hm = dt.format("%H:%M").to_string();
-    let day_label = if target_day == today {
-        i18n::tr_zh_fmt_str("今天 {{time}}", &[("time", &hm)])
-    } else if target_day == today + chrono::Duration::days(1) {
-        i18n::tr_zh_fmt_str("明天 {{time}}", &[("time", &hm)])
-    } else if target_day == today - chrono::Duration::days(1) {
-        i18n::tr_zh_fmt_str("昨天 {{time}}", &[("time", &hm)])
-    } else if target_day.year() == today.year() {
-        let m = target_day.month().to_string();
-        let d = target_day.day().to_string();
-        i18n::tr_zh_fmt_str(
-            "{{month}}月{{day}}日 {{time}}",
-            &[("month", &m), ("day", &d), ("time", &hm)],
-        )
-    } else {
-        ltr_isolate(&format!("{} {hm}", target_day.format("%Y-%m-%d"))).to_string()
-    };
-    Some((day_label, dt <= now))
-}
-
-/// 多语言截止日期描述与紧急度判定（自动支持 16 语种与 RTL BiDi 隔离）
-pub(super) fn describe_due_date_i18n(
-    due_date: &str,
-    today: NaiveDate,
-    completed: bool,
-) -> (String, DueUrgency) {
-    let trimmed = due_date.trim();
-    if trimmed.is_empty() {
-        return (String::new(), DueUrgency::None);
-    }
-    let Some(due) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").ok() else {
-        return (
-            ltr_isolate(trimmed).to_string(),
-            if completed {
-                DueUrgency::Archived
-            } else {
-                DueUrgency::Upcoming
-            },
-        );
-    };
-    if completed {
-        let label = if due.year() == today.year() {
-            let m = due.month().to_string();
-            let d = due.day().to_string();
-            i18n::tr_zh_fmt_str("{{month}}月{{day}}日", &[("month", &m), ("day", &d)])
-        } else {
-            ltr_isolate(&due.format("%Y-%m-%d").to_string()).to_string()
-        };
-        return (label, DueUrgency::Archived);
-    }
-    let delta = (due - today).num_days();
-    if delta < 0 {
-        let label = if delta == -1 {
-            i18n::tr_zh_str("昨天逾期")
-        } else {
-            let days = (-delta).to_string();
-            let date = due.format("%m/%d").to_string();
-            i18n::tr_zh_fmt_str(
-                "逾期 {{days}} 天 · {{date}}",
-                &[("days", &days), ("date", &date)],
-            )
-        };
-        (label, DueUrgency::Overdue)
-    } else if delta == 0 {
-        (i18n::tr_zh_str("今天"), DueUrgency::Today)
-    } else if delta == 1 {
-        (i18n::tr_zh_str("明天"), DueUrgency::Tomorrow)
-    } else if delta <= 6 {
-        let wd = localized_weekday_short(due.weekday());
-        let date = due.format("%m/%d").to_string();
-        (
-            i18n::tr_zh_fmt_str(
-                "{{weekday}} ({{date}})",
-                &[("weekday", wd.as_ref()), ("date", &date)],
-            ),
-            DueUrgency::Upcoming,
-        )
-    } else if due.year() == today.year() {
-        let m = due.month().to_string();
-        let d = due.day().to_string();
-        (
-            i18n::tr_zh_fmt_str("{{month}}月{{day}}日", &[("month", &m), ("day", &d)]),
-            DueUrgency::Upcoming,
-        )
-    } else {
-        (ltr_isolate(trimmed).to_string(), DueUrgency::Upcoming)
-    }
-}
-
-/// 多语言重复规则摘要
-pub(super) fn format_recurrence_summary_i18n(
-    rule: RecurrenceRule,
-    interval: u32,
-    weekdays: &[u8],
-) -> String {
-    let n = interval.max(1);
-    let n_str = n.to_string();
-    match rule {
-        RecurrenceRule::None => i18n::tr_zh_str("不重复"),
-        RecurrenceRule::Daily => {
-            if n == 1 {
-                i18n::tr_zh_str("每天")
-            } else {
-                i18n::tr_zh_fmt_str("每 {{count}} 天", &[("count", &n_str)])
-            }
-        }
-        RecurrenceRule::Weekdays => i18n::tr_zh_str("工作日"),
-        RecurrenceRule::Weekly => {
-            let mut sorted: Vec<u8> = weekdays
-                .iter()
-                .copied()
-                .filter(|&d| (1..=7).contains(&d))
-                .collect();
-            sorted.sort_unstable();
-            sorted.dedup();
-            let day_labels: Vec<String> = sorted
-                .into_iter()
-                .map(|d| localized_weekday_single(d).to_string())
-                .collect();
-            if day_labels.is_empty() {
-                if n == 1 {
-                    i18n::tr_zh_str("每周")
-                } else {
-                    i18n::tr_zh_fmt_str("每 {{count}} 周", &[("count", &n_str)])
-                }
-            } else {
-                let joined = day_labels.join("、");
-                if n == 1 {
-                    i18n::tr_zh_fmt_str("每周（周{{days}}）", &[("days", &joined)])
-                } else {
-                    i18n::tr_zh_fmt_str(
-                        "每 {{count}} 周（周{{days}}）",
-                        &[("count", &n_str), ("days", &joined)],
-                    )
-                }
-            }
-        }
-        RecurrenceRule::Monthly => {
-            if n == 1 {
-                i18n::tr_zh_str("每月")
-            } else {
-                i18n::tr_zh_fmt_str("每 {{count}} 月", &[("count", &n_str)])
-            }
-        }
-        RecurrenceRule::Yearly => {
-            if n == 1 {
-                i18n::tr_zh_str("每年")
-            } else {
-                i18n::tr_zh_fmt_str("每 {{count}} 年", &[("count", &n_str)])
-            }
-        }
     }
 }
 
@@ -466,10 +311,11 @@ pub struct TodoAppView {
     /// 仅供命令行预览截屏的临时主题覆盖（绝不写回用户真实数据库）
     pub(super) preview_theme_override: Option<String>,
 
-    // 提醒自定义草稿状态
+    // 提醒自定义草稿状态与校验错误
     pub(super) rem_custom_date: NaiveDate,
     pub(super) rem_custom_hour: u32,
     pub(super) rem_custom_minute: u32,
+    pub(super) rem_input_error: Option<String>,
 
     // 重复自定义草稿状态
     pub(super) rec_custom_rule: RecurrenceRule,
@@ -487,6 +333,9 @@ pub struct TodoAppView {
     // 统一异步 RPC 回调结果队列
     async_outcomes: Arc<Mutex<Vec<AsyncTodoOutcome>>>,
 
+    // 根焦点锚点（#284 根治：点击任务/导航/空白区或按 Esc 时立即释放输入框粘滞焦点回根容器）
+    pub(super) root_focus: FocusHandle,
+
     // 受控输入状态
     pub(super) search_input: Entity<InputState>,
     pub(super) new_task_input: Entity<TextareaState>,
@@ -498,8 +347,16 @@ pub struct TodoAppView {
     pub(super) rename_list_input: Entity<InputState>,
     pub(super) rename_group_input: Entity<InputState>,
     pub(super) move_list_search_input: Entity<InputState>,
+    pub(super) rem_date_input: Entity<InputState>,
+    pub(super) rem_time_input: Entity<InputState>,
     pub(super) detail_sync_dirty: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for TodoAppView {
+    fn focus_handle(&self, _cx: &gpui_kit::App) -> FocusHandle {
+        self.root_focus.clone()
+    }
 }
 
 impl TodoAppView {
@@ -556,8 +413,24 @@ impl TodoAppView {
         let rename_group_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr_zh("输入分组名称，回车保存..."))
         });
+        let now = Local::now();
+        let (init_rem_date, init_rem_hour, init_rem_minute) = default_next_reminder_dt(now);
+        let init_rem_date_str = init_rem_date.format("%Y-%m-%d").to_string();
+        let init_rem_time_str = format!("{init_rem_hour:02}:{init_rem_minute:02}");
+        let root_focus = cx.focus_handle();
+
         let move_list_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr_zh("搜索目标清单..."))
+        });
+        let rem_date_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("YYYY-MM-DD");
+            st.set_value(init_rem_date_str, window, cx);
+            st
+        });
+        let rem_time_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("HH:MM");
+            st.set_value(init_rem_time_str, window, cx);
+            st
         });
 
         let mut subs = Vec::new();
@@ -684,7 +557,7 @@ impl TodoAppView {
         subs.push(cx.subscribe_in(
             &assignee_input,
             window,
-            |this, state, ev: &InputEvent, _, cx| {
+            |this, state, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     let name = state.read(cx).value().trim().to_string();
                     if let Some(tid) = this.selected_task_id.clone() {
@@ -703,35 +576,78 @@ impl TodoAppView {
                         }
                     }
                     this.active_popover = ActivePopover::None;
-                    cx.notify();
+                    this.release_input_focus(window, cx);
                 }
             },
         ));
         subs.push(cx.subscribe_in(
             &rename_list_input,
             window,
-            |this, state, ev: &InputEvent, _, cx| {
+            |this, state, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let name = state.read(cx).value().trim().to_string();
                     this.commit_rename_list(&name, cx);
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        this.release_input_focus(window, cx);
+                    }
                 }
             },
         ));
         subs.push(cx.subscribe_in(
             &rename_group_input,
             window,
-            |this, state, ev: &InputEvent, _, cx| {
+            |this, state, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let name = state.read(cx).value().trim().to_string();
                     this.commit_rename_group(&name, cx);
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        this.release_input_focus(window, cx);
+                    }
                 }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &rem_date_input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let raw = state.read(cx).value().to_string();
+                    if let Some(d) = parse_custom_date_ymd(&raw) {
+                        this.rem_custom_date = d;
+                        this.rem_input_error = None;
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.apply_custom_reminder_from_inputs(window, cx);
+                }
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &rem_time_input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let raw = state.read(cx).value().to_string();
+                    if let Some((h, m)) = parse_custom_time_hhmm(&raw) {
+                        this.rem_custom_hour = h;
+                        this.rem_custom_minute = m;
+                        this.rem_input_error = None;
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.apply_custom_reminder_from_inputs(window, cx);
+                }
+                _ => {}
             },
         ));
 
         // 窗口级按键拦截：
         // - 快速添加栏纯 Enter 提交，Shift+Enter 放行给 Textarea 插入真实换行；
         // - Alt+Up 切换「保持在顶部」画中画模式；
-        // - Esc 逐级关闭浮层/取消重命名/收起详情；
+        // - Esc 逐级关闭浮层 / 取消重命名 / 首次仅退出输入焦点 / 再次收起抽屉与详情；
         // - 非输入态：Ctrl+T 切换我的一天 / F2 重命名清单 / Delete 删除选中任务 / Ctrl+V 粘贴附件。
         let todo_win_handle = window.window_handle();
         let weak_self = cx.entity().downgrade();
@@ -765,32 +681,53 @@ impl TodoAppView {
                     view.toggle_compact_topmost(cx);
                     handled = true;
                 } else if key == "escape" && !mods.control && !mods.alt {
-                    if !matches!(view.active_popover, ActivePopover::None) {
-                        view.active_popover = ActivePopover::None;
-                        view.more_menu_delete_confirm = false;
-                        view.ctx_menu_group_expanded = false;
-                        cx.notify();
-                        handled = true;
-                    } else if view.renaming_list_id.is_some() {
-                        view.renaming_list_id = None;
-                        cx.notify();
-                        handled = true;
-                    } else if view.renaming_group_id.is_some() {
-                        view.renaming_group_id = None;
-                        cx.notify();
-                        handled = true;
-                    } else if view.sidebar_drawer_open {
-                        view.sidebar_drawer_open = false;
-                        cx.notify();
-                        handled = true;
-                    } else if view.import_panel_open {
-                        view.import_panel_open = false;
-                        cx.notify();
-                        handled = true;
-                    } else if view.selected_task_id.is_some() {
-                        view.selected_task_id = None;
-                        cx.notify();
-                        handled = true;
+                    match resolve_todo_escape_action(
+                        !matches!(view.active_popover, ActivePopover::None),
+                        view.renaming_list_id.is_some(),
+                        view.renaming_group_id.is_some(),
+                        view.is_any_text_input_focused(window, cx),
+                        view.sidebar_drawer_open,
+                        view.import_panel_open,
+                        view.selected_task_id.is_some(),
+                    ) {
+                        TodoEscapeAction::ClosePopoverAndReleaseFocus => {
+                            view.active_popover = ActivePopover::None;
+                            view.more_menu_delete_confirm = false;
+                            view.ctx_menu_group_expanded = false;
+                            view.rem_input_error = None;
+                            view.release_input_focus(window, cx);
+                            handled = true;
+                        }
+                        TodoEscapeAction::CancelRenameListAndReleaseFocus => {
+                            view.renaming_list_id = None;
+                            view.release_input_focus(window, cx);
+                            handled = true;
+                        }
+                        TodoEscapeAction::CancelRenameGroupAndReleaseFocus => {
+                            view.renaming_group_id = None;
+                            view.release_input_focus(window, cx);
+                            handled = true;
+                        }
+                        TodoEscapeAction::ReleaseInputFocusOnly => {
+                            view.release_input_focus(window, cx);
+                            handled = true;
+                        }
+                        TodoEscapeAction::CloseSidebarDrawer => {
+                            view.sidebar_drawer_open = false;
+                            cx.notify();
+                            handled = true;
+                        }
+                        TodoEscapeAction::CloseImportPanel => {
+                            view.import_panel_open = false;
+                            cx.notify();
+                            handled = true;
+                        }
+                        TodoEscapeAction::CloseDetailPane => {
+                            view.selected_task_id = None;
+                            cx.notify();
+                            handled = true;
+                        }
+                        TodoEscapeAction::None => {}
                     }
                 } else if !view.is_any_text_input_focused(window, cx) {
                     if mods.control && !mods.alt && !mods.shift && key.eq_ignore_ascii_case("v") {
@@ -814,12 +751,20 @@ impl TodoAppView {
                             cx.notify();
                             handled = true;
                         }
-                    } else if !mods.control && !mods.alt && !mods.shift && key == "f2" {
+                    } else if !mods.control
+                        && !mods.alt
+                        && !mods.shift
+                        && key.eq_ignore_ascii_case("f2")
+                    {
                         if view.is_active_view_custom_list() {
                             view.begin_rename_active_list(window, cx);
                             handled = true;
                         }
-                    } else if !mods.control && !mods.alt && !mods.shift && key == "delete" {
+                    } else if !mods.control
+                        && !mods.alt
+                        && !mods.shift
+                        && key.eq_ignore_ascii_case("delete")
+                    {
                         if let Some(tid) = view.selected_task_id.clone() {
                             match view.store.delete_task(&tid) {
                                 Ok(_) => {
@@ -897,7 +842,6 @@ impl TodoAppView {
             .detach();
         }
 
-        let now = Local::now();
         let mut resolved_view = Self::normalize_view_id(initial_view.as_deref());
         let mut selected_task_id = initial_task_id
             .filter(|id| !id.trim().is_empty() && store.get_task(id).is_some());
@@ -920,7 +864,7 @@ impl TodoAppView {
         }
         let detail_sync_dirty = selected_task_id.is_some();
 
-        Self {
+        let mut view = Self {
             store,
             dark,
             accent,
@@ -943,9 +887,10 @@ impl TodoAppView {
             completed_visible_limit: COMPLETED_PAGE_STEP,
             move_list_filter: String::new(),
             preview_theme_override: None,
-            rem_custom_date: now.date_naive(),
-            rem_custom_hour: (now.hour() + 1).min(23),
-            rem_custom_minute: 0,
+            rem_custom_date: init_rem_date,
+            rem_custom_hour: init_rem_hour,
+            rem_custom_minute: init_rem_minute,
+            rem_input_error: None,
             rec_custom_rule: RecurrenceRule::Weekly,
             rec_custom_interval: 1,
             rec_custom_weekdays: Vec::new(),
@@ -956,6 +901,7 @@ impl TodoAppView {
             import_error: None,
             import_warnings_expanded: false,
             async_outcomes: Arc::new(Mutex::new(Vec::new())),
+            root_focus,
             search_input,
             new_task_input,
             new_list_input,
@@ -966,9 +912,18 @@ impl TodoAppView {
             rename_list_input,
             rename_group_input,
             move_list_search_input,
+            rem_date_input,
+            rem_time_input,
             detail_sync_dirty,
             _subscriptions: subs,
+        };
+        // #280-1：主窗打开默认自动聚焦添加任务框（若显式定位到某条任务，则保留任务根焦点）
+        if view.selected_task_id.is_none() {
+            view.focus_quick_add(window, cx);
+        } else {
+            view.release_input_focus(window, cx);
         }
+        view
     }
 
     fn refresh_input_placeholders(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1032,6 +987,22 @@ impl TodoAppView {
         }
     }
 
+    /// 将焦点自动定位到主窗「添加任务」输入框（若位于「已完成」归档视图则落回根焦点）
+    pub fn focus_quick_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_view == LIST_COMPLETED {
+            self.release_input_focus(window, cx);
+            return;
+        }
+        self.new_task_input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    /// 安全将键盘焦点从任意文本输入框释放回根容器，使 Delete / Ctrl+T / Ctrl+V / F2 立即可用
+    pub fn release_input_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
+
     fn is_any_text_input_focused(&self, window: &Window, cx: &Context<Self>) -> bool {
         self.search_input.focus_handle(cx).is_focused(window)
             || self.new_task_input.focus_handle(cx).is_focused(window)
@@ -1043,6 +1014,8 @@ impl TodoAppView {
             || self.rename_list_input.focus_handle(cx).is_focused(window)
             || self.rename_group_input.focus_handle(cx).is_focused(window)
             || self.move_list_search_input.focus_handle(cx).is_focused(window)
+            || self.rem_date_input.focus_handle(cx).is_focused(window)
+            || self.rem_time_input.focus_handle(cx).is_focused(window)
     }
 
     pub fn set_appearance(
@@ -1064,6 +1037,7 @@ impl TodoAppView {
             dark: Some(dark),
             accent: Some(accent),
             surface_material: Some(mat.as_str().to_string()),
+            ui_scale: None,
             lang: None,
             resolved_lang: None,
             active_custom_pack_id: None,
@@ -1135,6 +1109,7 @@ impl TodoAppView {
         &mut self,
         view_name: Option<String>,
         task_id: Option<String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.reload_store(cx);
@@ -1146,14 +1121,20 @@ impl TodoAppView {
                 self.status_notice = None;
             }
         }
+        let mut targeted_task = false;
         if let Some(tid) = task_id {
             let trimmed = tid.trim();
             if !trimmed.is_empty() && self.store.get_task(trimmed).is_some() {
                 self.selected_task_id = Some(trimmed.to_string());
                 self.detail_sync_dirty = true;
+                targeted_task = true;
             }
         }
-        cx.notify();
+        if targeted_task {
+            self.release_input_focus(window, cx);
+        } else {
+            self.focus_quick_add(window, cx);
+        }
     }
 
     pub fn toggle_compact_topmost(&mut self, cx: &mut Context<Self>) {
@@ -1282,20 +1263,8 @@ impl TodoAppView {
             self.active_popover = next;
         }
         self.more_menu_delete_confirm = false;
+        self.rem_input_error = None;
         cx.notify();
-    }
-
-    pub(super) fn prepare_reminder_editor(&mut self, current_reminder_at: &str) {
-        if let Some(dt) = parse_reminder_local_dt(current_reminder_at) {
-            self.rem_custom_date = dt.date_naive();
-            self.rem_custom_hour = dt.hour();
-            self.rem_custom_minute = dt.minute();
-        } else {
-            let now = Local::now();
-            self.rem_custom_date = now.date_naive();
-            self.rem_custom_hour = (now.hour() + 2).min(21);
-            self.rem_custom_minute = 0;
-        }
     }
 
     pub(super) fn begin_rename_active_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1959,8 +1928,13 @@ impl TodoAppView {
     }
 
     fn select_task(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // 先释放旧输入框焦点，确保原详情框在旧任务 ID 上安全完成 Blur 落盘而不污染新任务
+        if self.is_any_text_input_focused(window, cx) {
+            window.focus(&self.root_focus, cx);
+        }
         self.selected_task_id = Some(id.to_string());
         self.active_popover = ActivePopover::None;
+        self.rem_input_error = None;
         if let Some(task) = self.store.get_task(id).cloned() {
             let title = normalize_line_breaks(&task.title);
             let note = normalize_line_breaks(&task.note);
@@ -1969,7 +1943,8 @@ impl TodoAppView {
             self.detail_note_input
                 .update(cx, |s, cx| s.set_value(note, window, cx));
         }
-        cx.notify();
+        // #284 根治：点击选中任务行后将焦点归还根容器，使 Delete / Ctrl+T / Ctrl+V / F2 立即可用
+        self.release_input_focus(window, cx);
     }
 
     pub(super) fn current_view_meta(&self) -> (String, &'static str) {
@@ -2594,7 +2569,7 @@ impl TodoAppView {
                     cx.notify();
                 }),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.active_view = lid_open.clone();
                 this.completed_visible_limit = COMPLETED_PAGE_STEP;
                 this.active_popover = ActivePopover::None;
@@ -2604,7 +2579,7 @@ impl TodoAppView {
                     this.sidebar_drawer_open = false;
                     this.selected_task_id = None;
                 }
-                cx.notify();
+                this.release_input_focus(window, cx);
             }))
             .when(active, |row| {
                 row.child(
@@ -2784,6 +2759,14 @@ impl TodoAppView {
                     .flex_1()
                     .min_h_0()
                     .gap(px(2.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            if this.is_any_text_input_focused(window, cx) {
+                                this.release_input_focus(window, cx);
+                            }
+                        }),
+                    )
                     .children(smart_items.into_iter().map(|(id, label, icon_name, count)| {
                         let active =
                             self.active_view == id && self.search_query.trim().is_empty();
@@ -2808,7 +2791,7 @@ impl TodoAppView {
                                 el.bg(gpui_kit::transparent_black())
                                     .hover(|s| s.bg(pal.wash))
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.active_view = id_str.clone();
                                 this.completed_visible_limit = COMPLETED_PAGE_STEP;
                                 this.active_popover = ActivePopover::None;
@@ -2819,7 +2802,7 @@ impl TodoAppView {
                                     this.sidebar_drawer_open = false;
                                     this.selected_task_id = None;
                                 }
-                                cx.notify();
+                                this.release_input_focus(window, cx);
                             }))
                             .when(active, |row| {
                                 row.child(
@@ -2941,14 +2924,14 @@ impl TodoAppView {
                                             cx.notify();
                                         }),
                                     )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         if this.renaming_group_id.as_deref()
                                             != Some(gid_toggle.as_str())
                                         {
                                             if let Err(e) = this.store.toggle_group_collapsed(&gid_toggle) {
                                                 this.report_store_error(&e);
                                             }
-                                            cx.notify();
+                                            this.release_input_focus(window, cx);
                                         }
                                     }))
                                     .child(
@@ -3424,7 +3407,7 @@ impl TodoAppView {
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             let ax: f32 = ev.position.x.into();
                             let ay: f32 = ev.position.y.into();
@@ -3433,7 +3416,7 @@ impl TodoAppView {
                                 anchor: (ax, ay),
                                 move_sub_open: false,
                             };
-                            cx.notify();
+                            this.release_input_focus(window, cx);
                         }),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -3479,12 +3462,12 @@ impl TodoAppView {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 if let Err(e) = this.store.toggle_completed(&tid_toggle) {
                                     this.report_store_error(&e);
                                 }
-                                cx.notify();
+                                this.release_input_focus(window, cx);
                             }))
                             .when(task.completed, |d| {
                                 d.child(lucide_svg("check", 11.0).text_color(pal.on_accent))
@@ -3710,12 +3693,12 @@ impl TodoAppView {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 if let Err(e) = this.store.toggle_important(&tid_star) {
                                     this.report_store_error(&e);
                                 }
-                                cx.notify();
+                                this.release_input_focus(window, cx);
                             }))
                             .child(lucide_svg("star", 14.0).text_color(if task.important {
                                 pal.warning
@@ -4236,12 +4219,20 @@ impl Render for TodoAppView {
                     .when(self.import_panel_open, |col| {
                         col.child(self.render_import_panel(pal, cx))
                     })
-                    // 任务列表滚动区（上方即聚焦任务内容，添加任务条固定停靠于画布底部，对标并超越 Microsoft To Do）
+                    // 任务列表滚动区（点击列表空白区域自动释放输入框焦点回根容器，保障快捷键立即可用）
                     .child(
                         v_flex()
                             .flex_1()
                             .min_h_0()
                             .w_full()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    if this.is_any_text_input_focused(window, cx) {
+                                        this.release_input_focus(window, cx);
+                                    }
+                                }),
+                            )
                             .when(card_rows, |c| {
                                 c.pt(px(2.0))
                                     .pb(px(if show_bottom_add_bar { 8.0 } else { 14.0 }))
@@ -4623,6 +4614,7 @@ impl Render for TodoAppView {
         div()
             .relative()
             .size_full()
+            .track_focus(&self.root_focus)
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {

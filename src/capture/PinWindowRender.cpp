@@ -531,8 +531,8 @@ void PinWindow::render() {
         clearTextReplaceToolbarRects();
         if (m_ocrReady) {
             std::lock_guard<std::mutex> lock(m_ocrMutex);
-            const float dpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
-            m_dpiScale = dpiScale;
+            m_dpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
+            const float dpiScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : m_dpiScale;
             const tools3000::core::AccentColorRGB themeRgb = FloatingGlassBar::effectiveAccentRGB();
 
             ComPtr<ID2D1SolidColorBrush> hoverFillBrush, hoverStrokeBrush, subtleHoverBrush;
@@ -1870,7 +1870,7 @@ void PinWindow::render() {
              size.width >= 110.0f * curDpiScale && size.height >= 64.0f * curDpiScale);
         if ((ocrWaiting || translateWaiting || showPctBadge || showHoverTranslateBar || showTransientTranslatedPill) &&
             size.width >= 44.0f && size.height >= 24.0f) {
-            const float hudScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : (m_dpiScale > 0.0f ? m_dpiScale : 1.0f);
+            const float hudScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd) : (m_dpiScale > 0.0f ? m_dpiScale : 1.0f);
             if (ensureTextResources(hudScale) && m_uiCenterTextFormat) {
                 const auto hudPal = FloatingGlassBar::resolveHudPalette();
                 ComPtr<ID2D1SolidColorBrush> hudTxtBr;
@@ -2131,7 +2131,7 @@ void PinWindow::render() {
 
         // ── 局部二次裁剪交互遮罩层（未选区半透明暗化 + 亮白 1.5px 边框 + 实时像素尺寸胶囊） ──
         if (m_cropMode && size.width >= 20.0f && size.height >= 20.0f) {
-            const float cropScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd)
+            const float cropScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd)
                                            : (m_dpiScale > 0.0f ? m_dpiScale : 1.0f);
             const bool isZh = tools3000::core::isUiLanguageChinese();
             const float cL = std::clamp(static_cast<float>((std::min)(m_cropClientRect.left, m_cropClientRect.right)), 0.0f, size.width);
@@ -2229,7 +2229,7 @@ void PinWindow::render() {
         // ── 动图 GIF 播放/暂停左上角 0.8s 微晶状态徽标 ────────────────────────────────
         if (!m_gifPauseBadgeText.empty() && nowHudTick < m_gifPauseBadgeUntilTick &&
             size.width >= 60.0f && size.height >= 30.0f) {
-            const float bScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd)
+            const float bScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd)
                                         : (m_dpiScale > 0.0f ? m_dpiScale : 1.0f);
             if (ensureTextResources(bScale) && m_uiLeadTextFormat) {
                 const auto hudPal = FloatingGlassBar::resolveHudPalette();
@@ -2265,7 +2265,7 @@ void PinWindow::render() {
         // ── 贴图内直接取色 1.6s 淡出微晶色块 Toast（顶部居中：14px 实心圆角色块 + 等宽色值 + 已复制徽标） ──
         if (!m_colorToastText.empty() && nowHudTick < m_colorToastUntilTick &&
             size.width >= 80.0f && size.height >= 36.0f) {
-            const float tScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd)
+            const float tScale = m_hwnd ? tools3000::core::WinUtils::getUiScale(m_hwnd)
                                         : (m_dpiScale > 0.0f ? m_dpiScale : 1.0f);
             const uint64_t remainingMs = m_colorToastUntilTick - nowHudTick;
             const float rawFade = (remainingMs >= 400ULL) ? 1.0f : (static_cast<float>(remainingMs) / 400.0f);
@@ -2400,7 +2400,7 @@ void PinWindow::render() {
     if (externalBarReq.kind != PinFloatingBarKind::Hidden && hasVisibleWinRc) {
         externalBarReq.ownerHwnd = m_hwnd;
         externalBarReq.pinScreenRect = currentWinRc;
-        externalBarReq.dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
+        externalBarReq.dpiScale = tools3000::core::WinUtils::getUiScale(m_hwnd);
         std::weak_ptr<PinWindow> weakSelf;
         try {
             weakSelf = weak_from_this();

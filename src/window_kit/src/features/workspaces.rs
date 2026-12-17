@@ -1548,7 +1548,7 @@ impl WorkspaceProgressOverlay {
             return;
         };
         let lang = cfg.resolved_language();
-        let s = (primary.dpi as f32 / 96.0).max(1.0);
+        let s = cfg.effective_ui_scale(primary);
         let ratio = if total == 0 {
             1.0
         } else {
@@ -1566,9 +1566,9 @@ impl WorkspaceProgressOverlay {
         } else {
             380.0
         };
-        let w = (base_w_dip * s).round() as i32;
-        let h = (86.0 * s).round() as i32;
         let margin = (18.0 * s).round() as i32;
+        let w = ((base_w_dip * s).round() as i32).min((primary.work_rect.width() - margin * 2).max(260));
+        let h = ((86.0 * s).round() as i32).min((primary.work_rect.height() - margin * 2).max(64));
         let x = primary.work_rect.right - w - margin;
         let y = primary.work_rect.bottom - h - margin;
         crate::ui_slint::show_or_update_workspace_progress(
@@ -1577,6 +1577,7 @@ impl WorkspaceProgressOverlay {
                     dark: cfg.is_dark_theme(),
                     accent_hex: cfg.accent_color.clone(),
                     lang,
+                    ui_scale: cfg.user_ui_scale_multiplier(primary),
                 },
                 window_rect: RectI::from_xywh(x, y, w, h),
                 workspace_name: workspace_name.to_string(),

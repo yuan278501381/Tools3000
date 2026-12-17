@@ -571,7 +571,10 @@ bool KeyboardHook::isPaused() const {
 }
 
 void KeyboardHook::setFullscreenSuspended(bool suspended) {
-    m_fullscreenSuspended.store(suspended, std::memory_order_relaxed);
+    const bool prev = m_fullscreenSuspended.exchange(suspended, std::memory_order_acq_rel);
+    if (prev == suspended) {
+        return;
+    }
     if (suspended) {
         m_physicalModBits.store(0, std::memory_order_release);
         m_softReleasedModMask.store(0, std::memory_order_release);
@@ -582,6 +585,7 @@ void KeyboardHook::setFullscreenSuspended(bool suspended) {
         {
             std::lock_guard hookLock(m_hookHotkeyMutex);
             m_pressedHookVks.clear();
+            m_pressedHookVkTickMs.clear();
         }
         {
             std::lock_guard ctxLock(m_contextConsumeMutex);
@@ -674,14 +678,35 @@ bool KeyboardHook::injectTestKeyEvent(DWORD vkCode, UINT scanCode, bool isKeyUp,
     return true;
 }
 
-bool KeyboardHook::registerHookHotkey(int id, const HotkeyDef& def, const std::string& name, HotkeyCallback cb, bool highPriority) {
+void KeyboardHook::rebuildHookHotkeyIndicesLocked() noexcept {
+    m_registeredHookVks.clear();
+    uint8_t nextDoubleMask = 0;
+    uint8_t nextFsDoubleMask = 0;
+    bool hasFsAllowedNonDouble = false;
+    for (const auto& [_, entry] : m_hookHotkeys) {
+        if (entry.def.isDoubleTap()) {
+            const uint8_t bit = doubleTapMaskFromModKey(entry.def.modifiers);
+            nextDoubleMask |= bit;
+            if (entry.allowDuringFullscreen) {
+                nextFsDoubleMask |= bit;
+            }
+        } else if (entry.def.virtualKey != 0) {
+            m_registeredHookVks.insert(entry.def.virtualKey);
+            if (entry.allowDuringFullscreen) {
+                hasFsAllowedNonDouble = true;
+            }
+        }
+    }
+    m_doubleTapMask.store(nextDoubleMask, std::memory_order_release);
+    m_fullscreenAllowedDoubleTapMask.store(nextFsDoubleMask, std::memory_order_release);
+    m_hasHookHotkeys.store(!m_hookHotkeys.empty(), std::memory_order_release);
+    m_hasFullscreenAllowedHookHotkeys.store(hasFsAllowedNonDouble, std::memory_order_release);
+}
+
+bool KeyboardHook::registerHookHotkey(int id, const HotkeyDef& def, const std::string& name, HotkeyCallback cb, bool highPriority, bool allowDuringFullscreen) {
     std::lock_guard lock(m_hookHotkeyMutex);
-    m_hookHotkeys[id] = HookHotkeyEntry{id, def, name, std::move(cb), highPriority};
-    if (def.isDoubleTap()) {
-        const uint8_t bit = doubleTapMaskFromModKey(def.modifiers);
-        m_doubleTapMask.fetch_or(bit, std::memory_order_release);
-    } else if (def.virtualKey != 0) {
-        m_registeredHookVks.insert(def.virtualKey);
+    m_hookHotkeys[id] = HookHotkeyEntry{id, def, name, std::move(cb), highPriority, allowDuringFullscreen};
+    if (!def.isDoubleTap() && def.virtualKey != 0) {
         // 防模态退场连击回弹：若重新挂载热键瞬间物理按键仍处于按住态（如截图内刚用同名 F3/F1 触发交付尚未松手），
         // 预先标记为已按下，吞噬本次残留 auto-repeat，直到用户物理松手后的下一次全新按压才触发全局热键。
         if ((GetAsyncKeyState(static_cast<int>(def.virtualKey)) & 0x8000) != 0) {
@@ -689,26 +714,26 @@ bool KeyboardHook::registerHookHotkey(int id, const HotkeyDef& def, const std::s
             m_pressedHookVkTickMs[def.virtualKey] = GetTickCount64();
         }
     }
-    m_hasHookHotkeys.store(true, std::memory_order_release);
+    rebuildHookHotkeyIndicesLocked();
     return true;
+}
+
+void KeyboardHook::setHookHotkeyAllowDuringFullscreen(int id, bool allow) {
+    std::lock_guard lock(m_hookHotkeyMutex);
+    const auto it = m_hookHotkeys.find(id);
+    if (it == m_hookHotkeys.end() || it->second.allowDuringFullscreen == allow) {
+        return;
+    }
+    it->second.allowDuringFullscreen = allow;
+    rebuildHookHotkeyIndicesLocked();
 }
 
 void KeyboardHook::unregisterHookHotkey(int id) {
     std::lock_guard lock(m_hookHotkeyMutex);
     m_hookHotkeys.erase(id);
-    m_registeredHookVks.clear();
-    uint8_t nextDoubleMask = 0;
-    for (const auto& [_, entry] : m_hookHotkeys) {
-        if (entry.def.isDoubleTap()) {
-            nextDoubleMask |= doubleTapMaskFromModKey(entry.def.modifiers);
-        } else if (entry.def.virtualKey != 0) {
-            m_registeredHookVks.insert(entry.def.virtualKey);
-        }
-    }
-    m_doubleTapMask.store(nextDoubleMask, std::memory_order_release);
     m_pressedHookVks.clear();
     m_pressedHookVkTickMs.clear();
-    m_hasHookHotkeys.store(!m_hookHotkeys.empty(), std::memory_order_release);
+    rebuildHookHotkeyIndicesLocked();
 }
 
 void KeyboardHook::clearHookHotkeys() {
@@ -718,8 +743,10 @@ void KeyboardHook::clearHookHotkeys() {
     m_pressedHookVks.clear();
     m_pressedHookVkTickMs.clear();
     m_doubleTapMask.store(0, std::memory_order_release);
+    m_fullscreenAllowedDoubleTapMask.store(0, std::memory_order_release);
     m_doubleTapResetPending.store(true, std::memory_order_release);
     m_hasHookHotkeys.store(false, std::memory_order_release);
+    m_hasFullscreenAllowedHookHotkeys.store(false, std::memory_order_release);
 }
 
 void KeyboardHook::clearCallbacks() {
@@ -1517,9 +1544,13 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                             }
                         }
                     }
+                }
 
-                    // --- 零锁纳秒级通用修饰键双击状态机 (Double+Ctrl / Double+Alt / Double+Shift) ---
-                    const uint8_t doubleTapMask = self.m_doubleTapMask.load(std::memory_order_acquire);
+                // --- 零锁纳秒级通用修饰键双击状态机 & 底层钩子热键引擎（全屏时对已分级放行/豁免热键照常放行） ---
+                if (!remoteSuspended) {
+                    const uint8_t doubleTapMask = fullscreenSuspended
+                        ? self.m_fullscreenAllowedDoubleTapMask.load(std::memory_order_acquire)
+                        : self.m_doubleTapMask.load(std::memory_order_acquire);
                     if (doubleTapMask != 0) {
                         if (self.m_doubleTapResetPending.exchange(false, std::memory_order_acq_rel)) {
                             self.m_doubleTapDetector.reset();
@@ -1564,6 +1595,9 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                             {
                                 std::lock_guard lock(self.m_hookHotkeyMutex);
                                 for (const auto& [id, entry] : self.m_hookHotkeys) {
+                                    if (fullscreenSuspended && !entry.allowDuringFullscreen) {
+                                        continue;
+                                    }
                                     if (entry.def.isDoubleTap() && entry.def.modifiers == matchedMod) {
                                         cbToFire = entry.callback;
                                         matchedName = entry.name;
@@ -1592,7 +1626,10 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     }
 
                     // --- 工业级双引擎底层键盘钩子兜底按键状态机 ---
-                    if (self.m_hasHookHotkeys.load(std::memory_order_relaxed)) {
+                    const bool checkHookHotkeysNow =
+                        self.m_hasHookHotkeys.load(std::memory_order_relaxed) &&
+                        (!fullscreenSuspended || self.m_hasFullscreenAllowedHookHotkeys.load(std::memory_order_acquire));
+                    if (checkHookHotkeysNow) {
                         const DWORD vk = data->vkCode;
                         bool isCandidate = false;
                         bool alreadyPressed = false;
@@ -1699,6 +1736,9 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                     // 瞬态高优上下文钩子热键（如长截图运行期热键）严格优先于同键普通全局钩子热键
                                     const HookHotkeyEntry* bestMatch = nullptr;
                                     for (const auto& [id, entry] : self.m_hookHotkeys) {
+                                        if (fullscreenSuspended && !entry.allowDuringFullscreen) {
+                                            continue;
+                                        }
                                         if (!entry.def.isDoubleTap() && entry.def.virtualKey == vk && entry.def.modifiers == currentMods) {
                                             if (entry.highPriority) {
                                                 bestMatch = &entry;
@@ -1799,7 +1839,9 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                             }
                         }
                     }
+                }
 
+                if (!localHotkeysSuspended) {
                     // 优先执行自定义按键拦截器（例如 QuickLook 空格预览）— 0 锁原子读
                     if (auto* interceptor = self.m_keyInterceptorPtr.load(std::memory_order_acquire);
                         interceptor && *interceptor && (*interceptor)(data->vkCode, wParam)) {

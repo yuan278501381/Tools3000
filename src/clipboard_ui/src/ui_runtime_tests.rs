@@ -28,6 +28,26 @@ fn list_density_normalization_cycling_and_page_steps() {
 }
 
 #[test]
+fn ui_scale_clamping_and_protocol_deserialization_enforce_ssot_bounds() {
+    assert!((clamp_ui_scale(1.0) - 1.0).abs() < 1e-6);
+    assert!((clamp_ui_scale(1.12) - 1.12).abs() < 1e-6);
+    assert!((clamp_ui_scale(0.50) - 0.85).abs() < 1e-6);
+    assert!((clamp_ui_scale(2.50) - 1.50).abs() < 1e-6);
+    assert!((clamp_ui_scale(0.0) - 1.0).abs() < 1e-6);
+    assert!((clamp_ui_scale(-1.0) - 1.0).abs() < 1e-6);
+    assert!((clamp_ui_scale(f32::NAN) - 1.0).abs() < 1e-6);
+    assert!((clamp_ui_scale(f32::INFINITY) - 1.0).abs() < 1e-6);
+
+    let show: ShowPayload = serde_json::from_str(r#"{"dpi":144,"uiScale":1.12}"#).expect("show");
+    assert_eq!(show.ui_scale, Some(1.12));
+    let show_default: ShowPayload = serde_json::from_str(r#"{"dpi":96}"#).expect("show default");
+    assert_eq!(show_default.ui_scale, None);
+
+    let app: AppearancePayload = serde_json::from_str(r#"{"dark":true,"uiScale":1.25}"#).expect("app");
+    assert_eq!(app.ui_scale, Some(1.25));
+}
+
+#[test]
 fn single_line_preview_collapses_newlines_and_redundant_whitespace() {
     assert_eq!(
         collapse_preview_single_line("  first line\r\n\tsecond   line\nthird  "),

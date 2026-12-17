@@ -1582,5 +1582,13 @@
   "高刷||Smooth": "고주사율",
   "高精度||Medium": "고정밀",
   "默认||Default": "기본값",
-  "鼠标自动运镜||Auto Zoom": "마우스 자동 줌"
+  "鼠标自动运镜||Auto Zoom": "마우스 자동 줌",
+  "Toolbar button hidden (middle-click grip to restore, right-click toolbar to customize)": "도구 모음 버튼을 숨겼습니다(손잡이 가운데 클릭으로 복원, 도구 모음 우클릭으로 사용자 지정)",
+  "All screenshot toolbar buttons restored": "모든 스크린샷 도구 모음 버튼을 복원했습니다",
+  "Hide this button": "이 버튼 숨기기",
+  "Restore all toolbar buttons": "모든 도구 모음 버튼 복원",
+  "Customize toolbar...": "도구 모음 사용자 지정...",
+  "Clipboard is busy; copy failed (saved to history, please retry)": "클립보드가 사용 중이어서 복사에 실패했습니다(기록에 저장됨, 다시 시도하세요)",
+  "Clipboard is busy; copy failed, please retry": "클립보드가 사용 중이어서 복사에 실패했습니다. 다시 시도하세요",
+  "Recording encoder initialization failed. Please switch format or retry": "녹화 인코더 초기화에 실패했습니다. 형식을 변경하거나 다시 시도하세요"
 }

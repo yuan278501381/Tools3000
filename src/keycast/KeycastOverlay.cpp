@@ -961,7 +961,7 @@ bool KeycastOverlay::updatePlacement() {
     if (!monitor) {
         monitor = tools3000::core::dpi::activeMonitor();
     }
-    const float newScale = tools3000::core::dpi::scaleForMonitor(monitor);
+    const float newScale = tools3000::core::WinUtils::getUiScaleForMonitor(monitor);
     const RECT work = tools3000::core::dpi::workArea(monitor);
     const RECT bounds = docked ? dockedBounds : work;
 
@@ -981,11 +981,13 @@ bool KeycastOverlay::updatePlacement() {
                                                (std::min)(targetH * 0.48f, dyn.rowStep * 2.5f + 20.0f * newScale)));
     } else {
         newWidth = static_cast<int>((std::min)(targetW * 0.70f, (std::max)(1200.0f * newScale, targetW * 0.50f + 64.0f * newScale)));
-        newHeight = static_cast<int>(dyn.rowStep * 3.6f + 32.0f * newScale);
+        newHeight = static_cast<int>((std::min)(targetH * 0.85f, dyn.rowStep * 3.6f + 32.0f * newScale));
     }
+    newWidth = std::clamp(newWidth, 1, static_cast<int>(targetW));
+    newHeight = std::clamp(newHeight, 1, static_cast<int>(targetH));
 
-    const int marginX = tools3000::core::dpi::scaleMetric(docked ? 8 : 32, newScale);
-    const int marginY = tools3000::core::dpi::scaleMetric(docked ? 12 : 42, newScale);
+    const int marginX = (std::max)(1, static_cast<int>(std::lround((docked ? 8.0f : 32.0f) * newScale)));
+    const int marginY = (std::max)(1, static_cast<int>(std::lround((docked ? 12.0f : 42.0f) * newScale)));
 
     int x = bounds.left + marginX;
     int y = bounds.top + marginY;

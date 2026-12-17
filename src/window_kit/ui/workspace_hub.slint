@@ -91,8 +91,8 @@ export component WorkspaceHubWindow inherits Window {
     callback toggle-pin-requested();
     callback toggle-maximize-requested();
 
-    property <length> row-h: 58px;
-    property <length> row-stride: 64px;
+    property <length> row-h: 58px * ThemeTokens.ui-scale;
+    property <length> row-stride: 64px * ThemeTokens.ui-scale;
     property <length> selected-row-top: max(0, root.selected-index) * root.row-stride;
     property <length> selected-row-bottom: root.selected-row-top + root.row-h;
 
@@ -152,7 +152,7 @@ export component WorkspaceHubWindow inherits Window {
 
             // ── 0. 标准 Windows 窗口标题栏（拖拽移窗 / 双击最大化 / 置顶 / 最大化还原 / 关闭） ──
             Rectangle {
-                height: 36px;
+                height: 36px * ThemeTokens.ui-scale;
                 background: ThemeTokens.header-bg;
 
                 // 顶栏空白区域拖拽移窗（4px 防抖阈值，杜绝吞掉双击最大化）+ 双击切换最大化/还原
@@ -207,18 +207,18 @@ export component WorkspaceHubWindow inherits Window {
                         VectorIcon {
                             y: (parent.height - self.height) / 2;
                             path-data: LucidePaths.layers;
-                            icon-size: 15px;
+                            icon-size: 15px * ThemeTokens.ui-scale;
                             icon-color: ThemeTokens.accent;
                         }
                         Text {
                             text: root.txt-title;
                             color: ThemeTokens.text-primary;
-                            font-size: 13px;
+                            font-size: ThemeTokens.font-small;
                             font-weight: 600;
                             vertical-alignment: center;
                         }
                         if root.is-pinned : Rectangle {
-                            height: 20px;
+                            height: 20px * ThemeTokens.ui-scale;
                             y: (parent.height - self.height) / 2;
                             border-radius: 5px;
                             background: ThemeTokens.accent-pill-bg;
@@ -234,13 +234,13 @@ export component WorkspaceHubWindow inherits Window {
                                 VectorIcon {
                                     y: (parent.height - self.height) / 2;
                                     path-data: LucidePaths.pin;
-                                    icon-size: 11px;
+                                    icon-size: 11px * ThemeTokens.ui-scale;
                                     icon-color: ThemeTokens.accent;
                                 }
                                 Text {
                                     text: root.txt-pinned-badge;
                                     color: ThemeTokens.accent;
-                                    font-size: 12px;
+                                    font-size: ThemeTokens.font-caption;
                                     font-weight: 600;
                                     vertical-alignment: center;
                                 }
@@ -330,7 +330,7 @@ export component WorkspaceHubWindow inherits Window {
 
             // ── 0.5 文件对话框上下文感知横幅（仅在前景为打开/保存文件对话框时展示） ──
             if root.is-dialog-context : Rectangle {
-                height: 36px;
+                height: 36px * ThemeTokens.ui-scale;
                 background: ThemeTokens.accent-soft-bg;
 
                 Rectangle {
@@ -348,14 +348,14 @@ export component WorkspaceHubWindow inherits Window {
 
                     VectorIcon {
                         path-data: LucidePaths.arrow-right-circle;
-                        icon-size: 15px;
+                        icon-size: 15px * ThemeTokens.ui-scale;
                         icon-color: ThemeTokens.accent;
                         y: (parent.height - self.height) / 2;
                     }
                     Text {
                         text: root.dialog-banner-text;
                         color: ThemeTokens.accent;
-                        font-size: 12.5px;
+                        font-size: max(12px, 12.5px * ThemeTokens.ui-scale);
                         font-weight: 600;
                         horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                         vertical-alignment: center;
@@ -367,7 +367,7 @@ export component WorkspaceHubWindow inherits Window {
 
             // ── 1. 顶部搜索与全局操作栏 ─────────────────────────────────────
             Rectangle {
-                height: 60px;
+                height: 60px * ThemeTokens.ui-scale;
                 background: ThemeTokens.header-bg;
 
                 Rectangle {
@@ -380,15 +380,15 @@ export component WorkspaceHubWindow inherits Window {
                 HorizontalLayout {
                     padding-left: 16px;
                     padding-right: 14px;
-                    padding-top: 10px;
-                    padding-bottom: 10px;
+                    padding-top: 10px * ThemeTokens.ui-scale;
+                    padding-bottom: 10px * ThemeTokens.ui-scale;
                     spacing: 10px;
                     alignment: stretch;
 
                     // 搜索输入微晶胶囊
                     Rectangle {
                         horizontal-stretch: 1;
-                        height: 40px;
+                        height: 40px * ThemeTokens.ui-scale;
                         border-radius: 8px;
                         background: ThemeTokens.qs-search-bg;
                         border-width: 1px;
@@ -402,7 +402,7 @@ export component WorkspaceHubWindow inherits Window {
 
                             VectorIcon {
                                 path-data: LucidePaths.search;
-                                icon-size: 15px;
+                                icon-size: 15px * ThemeTokens.ui-scale;
                                 icon-color: search-input.has-focus ? ThemeTokens.accent : ThemeTokens.text-muted;
                                 y: (parent.height - self.height) / 2;
                             }
@@ -418,7 +418,7 @@ export component WorkspaceHubWindow inherits Window {
                                     height: parent.height;
                                     text: root.txt-search-placeholder;
                                     color: ThemeTokens.text-muted;
-                                    font-size: 13.5px;
+                                    font-size: max(12px, 13.5px * ThemeTokens.ui-scale);
                                     font-weight: 500;
                                     horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                     vertical-alignment: center;
@@ -433,7 +433,7 @@ export component WorkspaceHubWindow inherits Window {
                                     color: ThemeTokens.text-primary;
                                     selection-background-color: ThemeTokens.accent;
                                     selection-foreground-color: ThemeTokens.text-on-accent;
-                                    font-size: 13.5px;
+                                    font-size: max(12px, 13.5px * ThemeTokens.ui-scale);
                                     font-weight: 500;
                                     horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                     vertical-alignment: center;
@@ -526,7 +526,7 @@ export component WorkspaceHubWindow inherits Window {
 
                     // 捕获桌面按钮
                     Rectangle {
-                        height: 36px;
+                        height: 36px * ThemeTokens.ui-scale;
                         y: (parent.height - self.height) / 2;
                         border-radius: 8px;
                         background: cap-ta.has-hover ? ThemeTokens.btn-secondary-hover : ThemeTokens.btn-secondary-bg;
@@ -541,14 +541,14 @@ export component WorkspaceHubWindow inherits Window {
 
                             VectorIcon {
                                 path-data: LucidePaths.camera;
-                                icon-size: 14px;
+                                icon-size: 14px * ThemeTokens.ui-scale;
                                 icon-color: ThemeTokens.text-primary;
                                 y: (parent.height - self.height) / 2;
                             }
                             Text {
                                 text: root.txt-capture;
                                 color: ThemeTokens.text-primary;
-                                font-size: 12.5px;
+                                font-size: max(12px, 12.5px * ThemeTokens.ui-scale);
                                 font-weight: 600;
                                 vertical-alignment: center;
                             }
@@ -561,7 +561,7 @@ export component WorkspaceHubWindow inherits Window {
 
                     // 管理工作区按钮
                     Rectangle {
-                        height: 36px;
+                        height: 36px * ThemeTokens.ui-scale;
                         y: (parent.height - self.height) / 2;
                         border-radius: 8px;
                         background: mng-ta.has-hover ? ThemeTokens.btn-secondary-hover : ThemeTokens.btn-secondary-bg;
@@ -576,14 +576,14 @@ export component WorkspaceHubWindow inherits Window {
 
                             VectorIcon {
                                 path-data: LucidePaths.sliders;
-                                icon-size: 14px;
+                                icon-size: 14px * ThemeTokens.ui-scale;
                                 icon-color: ThemeTokens.text-primary;
                                 y: (parent.height - self.height) / 2;
                             }
                             Text {
                                 text: root.txt-manage;
                                 color: ThemeTokens.text-primary;
-                                font-size: 12.5px;
+                                font-size: max(12px, 12.5px * ThemeTokens.ui-scale);
                                 font-weight: 600;
                                 vertical-alignment: center;
                             }
@@ -598,7 +598,7 @@ export component WorkspaceHubWindow inherits Window {
 
             // ── 2. 工作区分组标签条 + 一键启动整个工作区主按钮 ───────────────
             if root.has-any-workspaces : Rectangle {
-                height: 46px;
+                height: 46px * ThemeTokens.ui-scale;
                 background: ThemeTokens.qs-bg;
 
                 Rectangle {
@@ -626,7 +626,7 @@ export component WorkspaceHubWindow inherits Window {
                             alignment: start;
 
                             for tab in root.tabs : Rectangle {
-                                height: 30px;
+                                height: 30px * ThemeTokens.ui-scale;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 7px;
                                 background: tab.selected
@@ -646,14 +646,14 @@ export component WorkspaceHubWindow inherits Window {
                                     Text {
                                         text: tab.label;
                                         color: tab.selected ? ThemeTokens.accent : ThemeTokens.text-primary;
-                                        font-size: 12.5px;
+                                        font-size: max(12px, 12.5px * ThemeTokens.ui-scale);
                                         font-weight: tab.selected ? 600 : 500;
                                         vertical-alignment: center;
                                     }
                                     Text {
                                         text: tab.count;
                                         color: tab.selected ? ThemeTokens.accent : ThemeTokens.text-muted;
-                                        font-size: 12px;
+                                        font-size: ThemeTokens.font-caption;
                                         font-weight: 600;
                                         vertical-alignment: center;
                                     }
@@ -669,7 +669,7 @@ export component WorkspaceHubWindow inherits Window {
 
                     // 当选中具体工作区（或当前高亮条目归属具体工作区）时，展示一键「启动整个工作区」主操作按钮
                     if root.active-workspace-id != "" : Rectangle {
-                        height: 32px;
+                        height: 32px * ThemeTokens.ui-scale;
                         y: (parent.height - self.height) / 2;
                         border-radius: 7px;
                         background: launch-all-ta.has-hover ? ThemeTokens.accent-hover : ThemeTokens.accent;
@@ -682,7 +682,7 @@ export component WorkspaceHubWindow inherits Window {
 
                             VectorIcon {
                                 path-data: LucidePaths.play;
-                                icon-size: 13px;
+                                icon-size: 13px * ThemeTokens.ui-scale;
                                 icon-color: ThemeTokens.text-on-accent;
                                 filled: true;
                                 y: (parent.height - self.height) / 2;
@@ -690,7 +690,7 @@ export component WorkspaceHubWindow inherits Window {
                             Text {
                                 text: root.txt-launch-all;
                                 color: ThemeTokens.text-on-accent;
-                                font-size: 12.5px;
+                                font-size: max(12px, 12.5px * ThemeTokens.ui-scale);
                                 font-weight: 600;
                                 vertical-alignment: center;
                             }
@@ -889,8 +889,8 @@ export component WorkspaceHubWindow inherits Window {
 
                             // 1-9 微晶编号键帽
                             if item.number-label != "" : Rectangle {
-                                width: 22px;
-                                height: 22px;
+                                width: 22px * ThemeTokens.ui-scale;
+                                height: 22px * ThemeTokens.ui-scale;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 6px;
                                 background: idx == root.selected-index
@@ -906,7 +906,7 @@ export component WorkspaceHubWindow inherits Window {
                                     color: idx == root.selected-index
                                         ? ThemeTokens.accent
                                         : ThemeTokens.text-secondary;
-                                    font-size: 12px;
+                                    font-size: ThemeTokens.font-caption;
                                     font-weight: 700;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
@@ -915,17 +915,17 @@ export component WorkspaceHubWindow inherits Window {
 
                             // 32px 真实高清图标槽（文件夹自带柔和琥珀/矢量兜底）
                             Rectangle {
-                                width: 32px;
-                                height: 32px;
+                                width: 32px * ThemeTokens.ui-scale;
+                                height: 32px * ThemeTokens.ui-scale;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 7px;
                                 background: item.has-icon ? transparent : ThemeTokens.qs-badge-bg;
 
                                 if item.has-icon : Image {
-                                    width: 28px;
-                                    height: 28px;
-                                    x: 2px;
-                                    y: 2px;
+                                    width: 28px * ThemeTokens.ui-scale;
+                                    height: 28px * ThemeTokens.ui-scale;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
                                     source: item.icon;
                                     image-fit: contain;
                                 }
@@ -933,7 +933,7 @@ export component WorkspaceHubWindow inherits Window {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
                                     path-data: item.is-folder ? LucidePaths.folder : LucidePaths.layers;
-                                    icon-size: 18px;
+                                    icon-size: 18px * ThemeTokens.ui-scale;
                                     icon-color: item.is-folder ? ThemeTokens.accent : ThemeTokens.text-secondary;
                                 }
                             }
@@ -951,7 +951,7 @@ export component WorkspaceHubWindow inherits Window {
                                     Text {
                                         text: item.title;
                                         color: ThemeTokens.text-primary;
-                                        font-size: 14px;
+                                        font-size: ThemeTokens.font-body;
                                         font-weight: idx == root.selected-index ? 600 : 500;
                                         horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                         overflow: elide;
@@ -969,7 +969,7 @@ export component WorkspaceHubWindow inherits Window {
 
                                     // 类型/工作区微晶胶囊
                                     if item.kind-badge != "" : Rectangle {
-                                        height: 20px;
+                                        height: 20px * ThemeTokens.ui-scale;
                                         y: (parent.height - self.height) / 2;
                                         border-radius: 5px;
                                         background: item.is-folder
@@ -984,7 +984,7 @@ export component WorkspaceHubWindow inherits Window {
                                                 color: item.is-folder
                                                     ? ThemeTokens.accent
                                                     : ThemeTokens.text-secondary;
-                                                font-size: 12px;
+                                                font-size: ThemeTokens.font-caption;
                                                 font-weight: 500;
                                                 vertical-alignment: center;
                                             }
@@ -995,7 +995,7 @@ export component WorkspaceHubWindow inherits Window {
                                 if item.subtitle != "" : Text {
                                     text: item.subtitle;
                                     color: ThemeTokens.text-secondary;
-                                    font-size: 12px;
+                                    font-size: ThemeTokens.font-caption;
                                     font-weight: 500;
                                     horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                     overflow: elide;
@@ -1012,7 +1012,7 @@ export component WorkspaceHubWindow inherits Window {
 
                                 // 独立「打开 / 跳转」主胶囊
                                 Rectangle {
-                                    height: 28px;
+                                    height: 28px * ThemeTokens.ui-scale;
                                     y: (parent.height - self.height) / 2;
                                     border-radius: 6px;
                                     background: open-btn-ta.has-hover
@@ -1029,7 +1029,7 @@ export component WorkspaceHubWindow inherits Window {
                                             path-data: (root.is-dialog-context && item.has-directory)
                                                 ? LucidePaths.arrow-right-circle
                                                 : LucidePaths.external-link;
-                                            icon-size: 12.5px;
+                                            icon-size: 12.5px * ThemeTokens.ui-scale;
                                             icon-color: (idx == root.selected-index || open-btn-ta.has-hover)
                                                 ? ThemeTokens.text-on-accent
                                                 : ThemeTokens.text-primary;
@@ -1042,7 +1042,7 @@ export component WorkspaceHubWindow inherits Window {
                                             color: (idx == root.selected-index || open-btn-ta.has-hover)
                                                 ? ThemeTokens.text-on-accent
                                                 : ThemeTokens.text-primary;
-                                            font-size: 12px;
+                                            font-size: ThemeTokens.font-caption;
                                             font-weight: 600;
                                             vertical-alignment: center;
                                         }
@@ -1057,8 +1057,8 @@ export component WorkspaceHubWindow inherits Window {
                                 // 终端打开按钮（常驻节点，无物理目录时 0 宽隐藏，避免条件块隔离 term-btn-ta 引用）
                                 Rectangle {
                                     visible: item.has-directory;
-                                    width: item.has-directory ? 28px : 0px;
-                                    height: 28px;
+                                    width: item.has-directory ? 28px * ThemeTokens.ui-scale : 0px;
+                                    height: 28px * ThemeTokens.ui-scale;
                                     y: (parent.height - self.height) / 2;
                                     border-radius: 6px;
                                     background: term-btn-ta.has-hover ? ThemeTokens.btn-secondary-hover : ThemeTokens.qs-keycap-bg;
@@ -1070,7 +1070,7 @@ export component WorkspaceHubWindow inherits Window {
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
                                         path-data: LucidePaths.terminal;
-                                        icon-size: 13.5px;
+                                        icon-size: 13.5px * ThemeTokens.ui-scale;
                                         icon-color: ThemeTokens.text-primary;
                                     }
 
@@ -1083,8 +1083,8 @@ export component WorkspaceHubWindow inherits Window {
 
                                 // 复制路径按钮
                                 Rectangle {
-                                    width: 28px;
-                                    height: 28px;
+                                    width: 28px * ThemeTokens.ui-scale;
+                                    height: 28px * ThemeTokens.ui-scale;
                                     y: (parent.height - self.height) / 2;
                                     border-radius: 6px;
                                     background: copy-btn-ta.has-hover ? ThemeTokens.btn-secondary-hover : ThemeTokens.qs-keycap-bg;
@@ -1095,7 +1095,7 @@ export component WorkspaceHubWindow inherits Window {
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
                                         path-data: LucidePaths.copy;
-                                        icon-size: 13.5px;
+                                        icon-size: 13.5px * ThemeTokens.ui-scale;
                                         icon-color: ThemeTokens.text-primary;
                                     }
 
@@ -1112,7 +1112,7 @@ export component WorkspaceHubWindow inherits Window {
 
             // ── 4. 底部快捷键速查与连续启动即时回执栏 ─────────────────────
             Rectangle {
-                height: 34px;
+                height: 34px * ThemeTokens.ui-scale;
                 background: ThemeTokens.header-bg;
 
                 Rectangle {
@@ -1131,7 +1131,7 @@ export component WorkspaceHubWindow inherits Window {
                     Text {
                         text: root.txt-footer-hint;
                         color: ThemeTokens.text-secondary;
-                        font-size: 12px;
+                        font-size: ThemeTokens.font-caption;
                         font-weight: 500;
                         horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                         vertical-alignment: center;
@@ -1140,7 +1140,7 @@ export component WorkspaceHubWindow inherits Window {
                     }
 
                     if root.status-toast != "" : Rectangle {
-                        height: 22px;
+                        height: 22px * ThemeTokens.ui-scale;
                         y: (parent.height - self.height) / 2;
                         border-radius: 6px;
                         background: ThemeTokens.accent-soft-bg;
@@ -1156,13 +1156,13 @@ export component WorkspaceHubWindow inherits Window {
                             VectorIcon {
                                 y: (parent.height - self.height) / 2;
                                 path-data: LucidePaths.check-circle;
-                                icon-size: 12.5px;
+                                icon-size: 12.5px * ThemeTokens.ui-scale;
                                 icon-color: ThemeTokens.accent;
                             }
                             Text {
                                 text: root.status-toast;
                                 color: ThemeTokens.accent;
-                                font-size: 12px;
+                                font-size: ThemeTokens.font-caption;
                                 font-weight: 600;
                                 vertical-alignment: center;
                                 overflow: elide;

@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/utils/WinUtils.h"
+#include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtilsInternal.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/HotkeyManager.h"
@@ -393,9 +394,67 @@ RECT WinUtils::getVirtualScreenPhysicalBounds() {
     return accum.bounds;
 }
 
+namespace {
+std::atomic<int> s_uiScaleModePct{-1}; // -1 = auto, 85..150 = explicit percentage
+}
+
 float WinUtils::getDpiScale(HWND hwnd) {
     UINT dpi = hwnd ? GetDpiForWindow(hwnd) : GetDpiForSystem();
     return dpi / 96.0f;
+}
+
+void WinUtils::setUiScalePreference(const std::string& pref) {
+    bool isAuto = true;
+    float fixedScale = dpi::DefaultUserUiScale;
+    if (!dpi::parseUiScalePreference(pref, isAuto, fixedScale) || isAuto) {
+        s_uiScaleModePct.store(-1, std::memory_order_release);
+        return;
+    }
+    const int pct = std::clamp(static_cast<int>(std::lround(fixedScale * 100.0f)), 85, 150);
+    s_uiScaleModePct.store(pct, std::memory_order_release);
+}
+
+std::string WinUtils::getUiScalePreference() {
+    const int pct = s_uiScaleModePct.load(std::memory_order_acquire);
+    if (pct < 0) return "auto";
+    return std::to_string(std::clamp(pct, 85, 150));
+}
+
+float WinUtils::getUserUiScaleMultiplierForMonitor(HMONITOR monitor) {
+    const int pct = s_uiScaleModePct.load(std::memory_order_acquire);
+    if (pct >= 85 && pct <= 150) {
+        return static_cast<float>(pct) / 100.0f;
+    }
+    HMONITOR effectiveMon = monitor ? monitor : dpi::activeMonitor();
+    const UINT monDpi = dpi::effectiveDpiForMonitor(effectiveMon);
+    int physW = 1920;
+    int physH = 1080;
+    dpi::queryMonitorPhysicalSize(effectiveMon, physW, physH);
+    const UINT textScalePct = dpi::querySystemTextScalePercent();
+    return dpi::autoUiScaleForMonitorMetrics(physW, physH, monDpi, textScalePct);
+}
+
+float WinUtils::getUserUiScaleMultiplier(HWND hwnd) {
+    HMONITOR mon = (hwnd && IsWindow(hwnd))
+        ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        : dpi::activeMonitor();
+    return getUserUiScaleMultiplierForMonitor(mon);
+}
+
+float WinUtils::getUiScaleForMonitor(HMONITOR monitor) {
+    const float physScale = dpi::scaleForMonitor(monitor);
+    const float userScale = getUserUiScaleMultiplierForMonitor(monitor);
+    return std::clamp(physScale * userScale, dpi::MinUserUiScale, dpi::MaxEffectiveUiScale);
+}
+
+float WinUtils::getUiScale(HWND hwnd) {
+    const float physScale = dpi::scaleForWindow(hwnd);
+    const float userScale = getUserUiScaleMultiplier(hwnd);
+    return std::clamp(physScale * userScale, dpi::MinUserUiScale, dpi::MaxEffectiveUiScale);
+}
+
+float WinUtils::getUiScaleAtPoint(POINT screenPt) {
+    return getUiScaleForMonitor(dpi::monitorAtPoint(screenPt));
 }
 
 bool WinUtils::allowWindowCapture(HWND hwnd) {
@@ -1442,7 +1501,12 @@ bool WinUtils::shouldSuspendGesturesForWindow(HWND hwnd, FullscreenPolicyMode mo
 
 bool WinUtils::shouldBypassCaptureForWindow(HWND hwnd, FullscreenPolicyMode mode) {
     if (isWindowGloballyExcluded(hwnd)) return true;
-    if (mode == FullscreenPolicyMode::Off) return false;
+    if (mode == FullscreenPolicyMode::Off || mode == FullscreenPolicyMode::GestureOnly) return false;
+    // 截图/录屏的「全屏免打扰」仅针对真正的全屏/无边框全屏窗口；
+    // 带边框窗口化游戏 (isWindowFullscreen == false) 绝不应阻断截图、录屏或 OCR。
+    if (!hwnd || !IsWindow(hwnd) || !isWindowFullscreen(hwnd)) {
+        return false;
+    }
     return shouldBypassCaptureForScene(classifyWindowScene(hwnd), mode);
 }
 

@@ -1582,5 +1582,13 @@
   "高刷||Smooth": "Высокий FPS",
   "高精度||Medium": "Высокая точность",
   "默认||Default": "По умолчанию",
-  "鼠标自动运镜||Auto Zoom": "Автозум мыши"
+  "鼠标自动运镜||Auto Zoom": "Автозум мыши",
+  "Toolbar button hidden (middle-click grip to restore, right-click toolbar to customize)": "Кнопка панели скрыта (средний клик по рукоятке — восстановить, правый клик по панели — настроить)",
+  "All screenshot toolbar buttons restored": "Все кнопки панели скриншота восстановлены",
+  "Hide this button": "Скрыть эту кнопку",
+  "Restore all toolbar buttons": "Восстановить все кнопки панели",
+  "Customize toolbar...": "Настроить панель инструментов...",
+  "Clipboard is busy; copy failed (saved to history, please retry)": "Буфер обмена занят, копирование не удалось (сохранено в истории, повторите попытку)",
+  "Clipboard is busy; copy failed, please retry": "Буфер обмена занят, копирование не удалось. Повторите попытку",
+  "Recording encoder initialization failed. Please switch format or retry": "Не удалось инициализировать кодировщик записи. Смените формат или повторите попытку"
 }

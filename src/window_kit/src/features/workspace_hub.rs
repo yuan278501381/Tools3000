@@ -130,6 +130,7 @@ pub struct WorkspaceHubManager {
     is_file_dialog: bool,
     target_process_name: String,
     window_rect: RectI,
+    active_monitor: Option<crate::core::win_utils::MonitorInfo>,
     custom_size_dip: Option<(f32, f32)>,
     pinned: bool,
     maximized: bool,
@@ -154,6 +155,7 @@ impl WorkspaceHubManager {
             is_file_dialog: false,
             target_process_name: String::new(),
             window_rect: RectI::from_xywh(160, 120, 800, 600),
+            active_monitor: None,
             custom_size_dip: None,
             pinned: false,
             maximized: false,
@@ -215,7 +217,9 @@ impl WorkspaceHubManager {
         self.reclaimed_for_current_launch = false;
         self.status_toast.clear();
 
-        self.window_rect = compute_hub_centered_rect(self.custom_size_dip);
+        let (rect, mon) = compute_hub_centered_rect(cfg, self.custom_size_dip);
+        self.window_rect = rect;
+        self.active_monitor = mon;
         self.rebuild_catalog(cfg);
         self.recompute_visible_indices();
 
@@ -267,7 +271,9 @@ impl WorkspaceHubManager {
         if !self.open {
             return;
         }
-        self.window_rect = compute_hub_centered_rect(self.custom_size_dip);
+        let (rect, mon) = compute_hub_centered_rect(cfg, self.custom_size_dip);
+        self.window_rect = rect;
+        self.active_monitor = mon;
         self.push_view_state(cfg, false, true);
     }
 
@@ -867,11 +873,18 @@ impl WorkspaceHubManager {
             String::new()
         };
 
+        let ui_scale = self
+            .active_monitor
+            .as_ref()
+            .map(|m| cfg.user_ui_scale_multiplier(m))
+            .unwrap_or(1.0);
+
         let _ = show_or_update_workspace_hub(WorkspaceHubViewState {
             theme: SlintThemeSpec {
                 dark: cfg.is_dark_theme(),
                 accent_hex: cfg.accent_color.clone(),
                 lang: self.lang,
+                ui_scale,
             },
             window_rect: self.window_rect,
             has_any_workspaces: !cfg.workspaces.items.is_empty(),
@@ -893,7 +906,10 @@ impl WorkspaceHubManager {
     }
 }
 
-fn compute_hub_centered_rect(custom_size_dip: Option<(f32, f32)>) -> RectI {
+fn compute_hub_centered_rect(
+    cfg: &WindowKitConfig,
+    custom_size_dip: Option<(f32, f32)>,
+) -> (RectI, Option<crate::core::win_utils::MonitorInfo>) {
     let (base_w_dip, base_h_dip) = custom_size_dip.unwrap_or((DEFAULT_HUB_WIDTH_DIP, DEFAULT_HUB_HEIGHT_DIP));
     let monitors = enumerate_monitors();
     let mut pt = POINT::default();
@@ -902,20 +918,23 @@ fn compute_hub_centered_rect(custom_size_dip: Option<(f32, f32)>) -> RectI {
         .or_else(|| monitors.iter().find(|m| m.is_primary).cloned())
         .or_else(|| monitors.first().cloned());
     let Some(m) = mon else {
-        return RectI::from_xywh(160, 120, base_w_dip.round() as i32, base_h_dip.round() as i32);
+        return (
+            RectI::from_xywh(160, 120, base_w_dip.round() as i32, base_h_dip.round() as i32),
+            None,
+        );
     };
-    let s = (m.dpi as f32 / 96.0).max(1.0);
+    let s = cfg.effective_ui_scale(&m);
     let desired_w = (base_w_dip.clamp(560.0, 2200.0) * s).round() as i32;
     let desired_h = (base_h_dip.clamp(400.0, 1500.0) * s).round() as i32;
-    let min_w = (560.0 * s).round() as i32;
-    let min_h = (400.0 * s).round() as i32;
+    let min_w = ((560.0 * s).round() as i32).min(m.work_rect.width().max(320));
+    let min_h = ((400.0 * s).round() as i32).min(m.work_rect.height().max(240));
     let max_w = (m.work_rect.width() - (32.0 * s).round() as i32).max(min_w);
     let max_h = (m.work_rect.height() - (32.0 * s).round() as i32).max(min_h);
     let w = desired_w.clamp(min_w, max_w);
     let h = desired_h.clamp(min_h, max_h);
     let x = m.work_rect.left + (m.work_rect.width() - w) / 2;
     let y = m.work_rect.top + ((m.work_rect.height() - h) * 40 / 100);
-    RectI::from_xywh(x, y, w, h)
+    (RectI::from_xywh(x, y, w, h), Some(m))
 }
 
 /// 原子写文件并通过自定义窗口消息通知 Tools3000 宿主对目标文件对话框执行原地目录跳转

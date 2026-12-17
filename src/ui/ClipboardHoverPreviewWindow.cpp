@@ -327,7 +327,12 @@ bool commitLayeredD2dSurface(
     return ok;
 }
 
-void resolveMonitorAndScale(HWND anchorHwnd, RECT& outPopupRect, RECT& outWorkArea, float& outScale) {
+void resolveMonitorAndScale(
+    HWND anchorHwnd,
+    RECT& outPopupRect,
+    RECT& outWorkArea,
+    float& outUiScale,
+    float* outPhysicalDpiScale = nullptr) {
     GetWindowRect(anchorHwnd, &outPopupRect);
     HMONITOR mon = MonitorFromRect(&outPopupRect, MONITOR_DEFAULTTONEAREST);
     if (!mon) mon = tools3000::core::dpi::activeMonitor();
@@ -339,7 +344,12 @@ void resolveMonitorAndScale(HWND anchorHwnd, RECT& outPopupRect, RECT& outWorkAr
         outWorkArea = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     }
     const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : 96u;
-    outScale = tools3000::core::dpi::scaleForDpi(dpi);
+    if (outPhysicalDpiScale) {
+        *outPhysicalDpiScale = tools3000::core::dpi::scaleForDpi(dpi);
+    }
+    outUiScale = mon
+        ? tools3000::core::WinUtils::getUiScaleForMonitor(mon)
+        : tools3000::core::WinUtils::getUiScale(anchorHwnd);
 }
 
 ComPtr<IDWriteTextFormat> createPreviewTextFormat(
@@ -450,16 +460,18 @@ void ClipboardHoverPreviewWindow::showForItem(
 
         RECT popupRc{};
         RECT workArea{};
-        float scale = 1.0f;
-        resolveMonitorAndScale(anchorPopupHwnd, popupRc, workArea, scale);
+        float uiScale = 1.0f;
+        float physicalScale = 1.0f;
+        resolveMonitorAndScale(anchorPopupHwnd, popupRc, workArea, uiScale, &physicalScale);
 
         const int workW = (std::max)(320, static_cast<int>(workArea.right - workArea.left));
         const int workH = (std::max)(240, static_cast<int>(workArea.bottom - workArea.top));
+        // 图像本身严格按物理 DPI / 工作区比例高清展示，绝不糊图拉伸
         const int maxBoxW = (std::min)(
-            static_cast<int>(std::lround(ClipboardHoverPreviewPolicy::MAX_IMAGE_BOX_W_DIP * scale)),
+            static_cast<int>(std::lround(ClipboardHoverPreviewPolicy::MAX_IMAGE_BOX_W_DIP * physicalScale)),
             static_cast<int>(std::lround(workW * 0.46)));
         const int maxBoxH = (std::min)(
-            static_cast<int>(std::lround(ClipboardHoverPreviewPolicy::MAX_IMAGE_BOX_H_DIP * scale)),
+            static_cast<int>(std::lround(ClipboardHoverPreviewPolicy::MAX_IMAGE_BOX_H_DIP * physicalScale)),
             static_cast<int>(std::lround(workH * 0.70)));
 
         std::thread([this, reqSeq, anchorPopupHwnd, anchorCardCenterYScreenPx, blobPath, maxBoxW, maxBoxH]() {
@@ -758,12 +770,18 @@ void ClipboardHoverPreviewWindow::renderTextPayloadOnMainThread(
     const int padY = static_cast<int>(std::lround(12.0f * scale));
     const int footerH = static_cast<int>(std::lround(26.0f * scale));
 
-    const int baseCardW = static_cast<int>(std::lround(
-        (isFileList ? ClipboardHoverPreviewPolicy::FILES_PREVIEW_W_DIP
-                    : ClipboardHoverPreviewPolicy::TEXT_PREVIEW_W_DIP) * scale));
-    const int maxCardH = static_cast<int>(std::lround(
-        (isFileList ? ClipboardHoverPreviewPolicy::FILES_PREVIEW_MAX_H_DIP
-                    : ClipboardHoverPreviewPolicy::TEXT_PREVIEW_MAX_H_DIP) * scale));
+    const int workW = (std::max)(320, static_cast<int>(workArea.right - workArea.left));
+    const int workH = (std::max)(240, static_cast<int>(workArea.bottom - workArea.top));
+    const int baseCardW = (std::min)(
+        static_cast<int>(std::lround(
+            (isFileList ? ClipboardHoverPreviewPolicy::FILES_PREVIEW_W_DIP
+                        : ClipboardHoverPreviewPolicy::TEXT_PREVIEW_W_DIP) * scale)),
+        static_cast<int>(std::lround(workW * 0.60)));
+    const int maxCardH = (std::min)(
+        static_cast<int>(std::lround(
+            (isFileList ? ClipboardHoverPreviewPolicy::FILES_PREVIEW_MAX_H_DIP
+                        : ClipboardHoverPreviewPolicy::TEXT_PREVIEW_MAX_H_DIP) * scale)),
+        static_cast<int>(std::lround(workH * 0.78)));
 
     auto bodyFmt = createPreviewTextFormat(
         m_dwriteFactory, (isFileList ? 12.5f : 13.0f) * scale, DWRITE_FONT_WEIGHT_MEDIUM, false);

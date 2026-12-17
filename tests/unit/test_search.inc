@@ -6680,9 +6680,10 @@ TEST(SearchContentV2Test, SmallPlainTextZeroMapReadFilePathFindsMatches) {
 TEST(SearchServiceStoragePolicyTest, MediaAwareHddVsSsdThresholdsAndTrimGuard) {
     using tools3000::service::ServiceStoragePolicy;
 
-    // 1. USN 增量回放上限：SSD 放宽至 32 MiB（#198 重启后首次搜索不再误触发全盘 MFT 重扫），HDD 放宽至 128 MiB
-    EXPECT_EQ(ServiceStoragePolicy::maxIncrementalUsnSpanBytes(false), 32ULL * 1024ULL * 1024ULL);
-    EXPECT_EQ(ServiceStoragePolicy::maxIncrementalUsnSpanBytes(true), 128ULL * 1024ULL * 1024ULL);
+    // 1. USN 增量回放上限：SSD 放宽至 256 MiB、HDD 放宽至 512 MiB，确保升级重启 100% 走极速增量 USN 回放
+    EXPECT_EQ(ServiceStoragePolicy::maxIncrementalUsnSpanBytes(false), 256ULL * 1024ULL * 1024ULL);
+    EXPECT_EQ(ServiceStoragePolicy::maxIncrementalUsnSpanBytes(true), 512ULL * 1024ULL * 1024ULL);
+    EXPECT_EQ(ServiceStoragePolicy::kStartupCatchUpCompactUsnSpanBytes, 64ULL * 1024ULL * 1024ULL);
 
     // 2. 启动期同步 OpenFileById 元数据刷新上限：HDD 收紧至 64 避免随机寻道风暴
     EXPECT_EQ(ServiceStoragePolicy::maxSyncCatchUpStatRefresh(false), 256u);
@@ -6733,6 +6734,22 @@ TEST(SearchServiceStoragePolicyTest, MediaAwareHddVsSsdThresholdsAndTrimGuard) {
     EXPECT_TRUE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(
         ServiceStoragePolicy::kAutoDeltaCompactRecordThreshold, false));
     EXPECT_TRUE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(0u, true));
+
+    // 8. 升级重启零写放大守卫：常规小幅增量 USN 追平（如 1 MiB / 48 MiB、Delta 未达高水位且全卷已 mmap）
+    //    绝不触发启动即重写整份 Tools3000.db；仅真正全盘重扫 / 超 64 MiB 大跨度 / Delta 高水位 / 未映射卷才立即压实。
+    EXPECT_FALSE(ServiceStoragePolicy::shouldCompactAfterStartupCatchUp(
+        /*anyFullRescan=*/false, 1ULL * 1024ULL * 1024ULL, 200u, false));
+    EXPECT_FALSE(ServiceStoragePolicy::shouldCompactAfterStartupCatchUp(
+        /*anyFullRescan=*/false, 64ULL * 1024ULL * 1024ULL - 1ULL,
+        ServiceStoragePolicy::kAutoDeltaCompactRecordThreshold - 1u, false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldCompactAfterStartupCatchUp(
+        /*anyFullRescan=*/true, 0ULL, 0u, false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldCompactAfterStartupCatchUp(
+        /*anyFullRescan=*/false, 64ULL * 1024ULL * 1024ULL, 0u, false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldCompactAfterStartupCatchUp(
+        /*anyFullRescan=*/false, 1024ULL, ServiceStoragePolicy::kAutoDeltaCompactRecordThreshold, false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldCompactAfterStartupCatchUp(
+        /*anyFullRescan=*/false, 0ULL, 0u, true));
 }
 
 TEST(SearchPluginAsyncRegistrationContractTest, GetIndexGenerationMarkedAsyncAndBatchIconsHasBudgetGuard) {
@@ -9066,6 +9083,97 @@ TEST(SearchExpressionTest, CoalescerProbeBudgetUncZeroDiskProbeAndPreParsedMftSe
         ASSERT_EQ(hitsPre.size(), 1u);
         EXPECT_EQ(hitsPre[0].slotIdx, hitsStr[0].slotIdx);
     }
+}
+
+TEST(InstalledAppIndexTest, MatchesUwpAppsByFullPinyinPolyphoneAndMixedSyllables) {
+    using namespace tools3000::search;
+
+    // 1. 纯函数全拼与简拼生成校验（含边界校准字：相/历/理/云/播/哔/浏）
+    const std::pair<const char*, const char*> kFullCases[] = {
+        {"时钟", "shizhong"},
+        {"计算器", "jisuanqi"},
+        {"日历", "rili"},
+        {"相机", "xiangji"},
+        {"媒体播放器", "meitibofangqi"},
+        {"微软商店", "weiruanshangdian"},
+        {"Windows 安全中心", "windowsanquanzhongxin"},
+        {"哔哩哔哩", "bilibili"},
+    };
+    for (const auto& [name, expectedFull] : kFullCases) {
+        EXPECT_EQ(InstalledAppIndex::buildFullPinyin(name), expectedFull) << name;
+    }
+    EXPECT_EQ(InstalledAppIndex::buildInitialsAcronym("时钟"), "sz");
+    EXPECT_EQ(InstalledAppIndex::buildInitialsAcronym("浏览器"), "llq");
+
+    // 2. 构造真实 Windows UWP（apps_folder）与桌面应用集合，复现 GitHub #281 场景
+    const std::vector<InstalledAppEntry> entries = {
+        InstalledAppIndex::buildEntryForMatching(
+            "时钟", "shell:AppsFolder\\Microsoft.WindowsAlarms_8wekyb3d8bbwe!App", "apps_folder", "", {"Microsoft.WindowsAlarms"}),
+        InstalledAppIndex::buildEntryForMatching(
+            "闹钟和时钟", "shell:AppsFolder\\Microsoft.WindowsAlarmsLegacy_8wekyb3d8bbwe!App", "apps_folder"),
+        InstalledAppIndex::buildEntryForMatching(
+            "计算器", "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "apps_folder"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Microsoft Store", "shell:AppsFolder\\Microsoft.WindowsStore_8wekyb3d8bbwe!App", "apps_folder", "", {"Microsoft.WindowsStore"}),
+        InstalledAppIndex::buildEntryForMatching(
+            "Windows 安全中心", "shell:AppsFolder\\Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI", "apps_folder"),
+        InstalledAppIndex::buildEntryForMatching(
+            "网易云音乐", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\网易云音乐.lnk", "start_menu"),
+        InstalledAppIndex::buildEntryForMatching(
+            "招商银行专业版", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\招商银行专业版.lnk", "start_menu"),
+        InstalledAppIndex::buildEntryForMatching(
+            "日历", "shell:AppsFolder\\microsoft.windowscommunicationsapps_8wekyb3d8bbwe!App", "apps_folder"),
+        InstalledAppIndex::buildEntryForMatching(
+            "相机", "shell:AppsFolder\\Microsoft.WindowsCamera_8wekyb3d8bbwe!App", "apps_folder"),
+    };
+
+    // 3. 「时钟」全拼/前缀/简拼/混合音节/分空格全拼/原名，以及其他 UWP/多音字/中英混合全部精准首位命中
+    const std::pair<const char*, const char*> kTopHitCases[] = {
+        {"shizhong", "时钟"},
+        {"shi", "时钟"},
+        {"sz", "时钟"},
+        {"shiz", "时钟"},
+        {"szhong", "时钟"},
+        {"shi zhong", "时钟"},
+        {"时钟", "时钟"},
+        {"jisuanqi", "计算器"},
+        {"weiruanshangdian", "Microsoft Store"},
+        {"windowsanquan", "Windows 安全中心"},
+        {"winanquan", "Windows 安全中心"},
+        {"rili", "日历"},
+        {"xiangji", "相机"},
+        {"wangyiyunyinyue", "网易云音乐"},
+        {"wangyiyunyinle", "网易云音乐"},
+        {"zhaoshangyinhang", "招商银行专业版"},
+    };
+    for (const auto& [q, expectedName] : kTopHitCases) {
+        const auto hits = InstalledAppIndex::searchEntriesToJson(entries, q, 10, false);
+        ASSERT_FALSE(hits.empty()) << "expected hit for query: " << q;
+        EXPECT_EQ(hits[0].value("name", ""), expectedName) << "query: " << q;
+    }
+
+    // 4. 排序权重层级校验：原名精确 > 原名前缀 > 全拼前缀 > 简拼前缀 > 原名/全拼包含
+    const std::vector<InstalledAppEntry> rankEntries = {
+        InstalledAppIndex::buildEntryForMatching("shi", "shell:AppsFolder\\Test.Exact!App", "apps_folder"),
+        InstalledAppIndex::buildEntryForMatching("shizhong_tool", "shell:AppsFolder\\Test.NamePrefix!App", "apps_folder"),
+        InstalledAppIndex::buildEntryForMatching("时钟", "shell:AppsFolder\\Test.PinyinPrefix!App", "apps_folder"),
+        InstalledAppIndex::buildEntryForMatching("老时钟", "shell:AppsFolder\\Test.PinyinContains!App", "apps_folder"),
+    };
+    const auto shiHits = InstalledAppIndex::searchEntriesToJson(rankEntries, "shi", 10, false);
+    ASSERT_EQ(shiHits.size(), 4u);
+    EXPECT_EQ(shiHits[0].value("name", ""), "shi");
+    EXPECT_EQ(shiHits[1].value("name", ""), "shizhong_tool");
+    EXPECT_EQ(shiHits[2].value("name", ""), "时钟");
+    EXPECT_EQ(shiHits[3].value("name", ""), "老时钟");
+
+    const std::vector<InstalledAppEntry> prefixCompare = {
+        InstalledAppIndex::buildEntryForMatching("时钟助手", "shell:AppsFolder\\Test.PyPfx!App", "apps_folder"),
+        InstalledAppIndex::buildEntryForMatching("四海云盘", "shell:AppsFolder\\Test.AcrPfx!App", "apps_folder"),
+    };
+    const auto shHits = InstalledAppIndex::searchEntriesToJson(prefixCompare, "sh", 5, false);
+    ASSERT_EQ(shHits.size(), 2u);
+    EXPECT_EQ(shHits[0].value("name", ""), "时钟助手");
+    EXPECT_EQ(shHits[1].value("name", ""), "四海云盘");
 }
 
 

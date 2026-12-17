@@ -4126,39 +4126,37 @@ void IPCServerThread() {
     };
 
     if (snapshotLoaded) {
-        recordPersistedUsns(rawParsers);
         g_LastSnapshotSavedTick.store(GetTickCount64(), std::memory_order_release);
         const ParserMemoryBreakdown loadStats = collectParserMemoryBreakdown(initialParsers);
-        spdlog::info(
-            "Loaded database snapshot from Tools3000.db in {} ms (mapped={} MB, privateIndex={} MB, deltaRecs={}, allMapped={}, needsV3Upgrade={})",
-            loadElapsedMs,
-            loadStats.totalMappedBaselineBytes / (1024ULL * 1024ULL),
-            loadStats.totalPrivateIndexBytes / (1024ULL * 1024ULL),
-            loadStats.totalDeltaRecords,
-            loadStats.allPopulatedVolumesMapped ? "true" : "false",
-            needsV3Upgrade ? "true" : "false");
         std::vector<std::shared_ptr<MftParser>> missingParsers;
+        std::vector<MftParser*> unchangedPersistedParsers;
+        unchangedPersistedParsers.reserve(initialParsers.size());
         bool anyCatchUpRescanned = false;
+        uint64_t maxCatchUpUsnSpanBytes = 0;
         for (const auto& pShared : initialParsers) {
             if (!pShared) continue;
-            if (pShared->consumeRescannedDuringCatchUp()) {
-                anyCatchUpRescanned = true;
-            }
-            if (pShared->getFileCount() == 0 && !pShared->isInitialScanDone()) {
-                missingParsers.push_back(pShared);
-            } else {
-                pShared->StartListening();
-            }
+            const bool rescanned = pShared->consumeRescannedDuringCatchUp();
+            const uint64_t catchUpSpanBytes = pShared->consumeLastCatchUpUsnSpanBytes();
+            anyCatchUpRescanned = anyCatchUpRescanned || rescanned;
+            maxCatchUpUsnSpanBytes = (std::max)(maxCatchUpUsnSpanBytes, catchUpSpanBytes);
+            if (!rescanned && catchUpSpanBytes == 0 && pShared->getDeltaRecordCount() == 0) unchangedPersistedParsers.push_back(pShared.get());
+            if (pShared->getFileCount() == 0 && !pShared->isInitialScanDone()) missingParsers.push_back(pShared);
+            else pShared->StartListening();
         }
-        if (!missingParsers.empty()) {
-            launchGroupedInitialScans(missingParsers, "volume was unpopulated in snapshot");
-        }
-        if (!missingParsers.empty() || anyCatchUpRescanned || needsV3Upgrade) {
-            scheduleSnapshot(
-                initialParsers,
-                anyCatchUpRescanned
-                    ? "USN catchup rescan"
-                    : (needsV3Upgrade ? "Upgrade EASYDB02->EASYDB03 mmap" : "Updated complete"));
+        // 仅将零增量卷登记为游标已同步，保留小幅增量卷待正常关机或周期检查点顺带落盘。
+        if (!unchangedPersistedParsers.empty()) recordPersistedUsns(unchangedPersistedParsers);
+        const bool shouldCompactAfterCatchUp = tools3000::service::ServiceStoragePolicy::shouldCompactAfterStartupCatchUp(
+            anyCatchUpRescanned, maxCatchUpUsnSpanBytes, loadStats.totalDeltaRecords, loadStats.anyUnmappedPopulatedVolume);
+        spdlog::info(
+            "Loaded database snapshot from Tools3000.db in {} ms (mapped={} MB, privateIndex={} MB, deltaRecs={}, catchUpSpan={} MB, rescanned={}, compactNow={}, allMapped={}, needsV3Upgrade={})",
+            loadElapsedMs, loadStats.totalMappedBaselineBytes / (1024ULL * 1024ULL), loadStats.totalPrivateIndexBytes / (1024ULL * 1024ULL),
+            loadStats.totalDeltaRecords, maxCatchUpUsnSpanBytes / (1024ULL * 1024ULL), anyCatchUpRescanned ? "true" : "false",
+            shouldCompactAfterCatchUp ? "true" : "false", loadStats.allPopulatedVolumesMapped ? "true" : "false", needsV3Upgrade ? "true" : "false");
+        if (!missingParsers.empty()) launchGroupedInitialScans(missingParsers, "volume was unpopulated in snapshot");
+        if (!missingParsers.empty() || shouldCompactAfterCatchUp || needsV3Upgrade) {
+            const char* snapshotReason = anyCatchUpRescanned ? "USN catchup rescan"
+                : (needsV3Upgrade ? "Upgrade EASYDB02->EASYDB03 mmap" : (!missingParsers.empty() ? "Updated complete" : "USN catchup delta compact"));
+            scheduleSnapshot(initialParsers, snapshotReason);
         } else {
             HeapCompact(GetProcessHeap(), 0);
         }

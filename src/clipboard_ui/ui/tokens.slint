@@ -12,6 +12,27 @@ export global ThemeTokens {
     in-out property <string> font-family: "Microsoft YaHei UI";
     in-out property <string> mono-font-family: "Cascadia Mono";
     in-out property <bool> is-rtl: false;
+    in-out property <float> ui-scale: 1.0;
+
+    // 统一派生字号令牌（严格守住 >= 12px 清晰度底线，随 ui-scale 同比精准缩放）
+    out property <length> font-caption: max(12px, 12px * root.ui-scale);
+    out property <length> font-small: max(12px, 12.5px * root.ui-scale);
+    out property <length> font-editor: max(12px, 12.8px * root.ui-scale);
+    out property <length> font-body: max(12px, 13px * root.ui-scale);
+    out property <length> font-title: max(12px, 13.5px * root.ui-scale);
+
+    // 统一派生行高与控件尺寸令牌（虚拟列表行高与命中映射共享 SSOT，零坐标偏移）
+    out property <length> header-height: round(48.0 * root.ui-scale) * 1px;
+    out property <length> search-height: round(36.0 * root.ui-scale) * 1px;
+    out property <length> filter-bar-height: round(40.0 * root.ui-scale) * 1px;
+    out property <length> pill-height: round(28.0 * root.ui-scale) * 1px;
+    out property <length> win-btn-size: round(30.0 * root.ui-scale) * 1px;
+    out property <length> action-btn-height: round(32.0 * root.ui-scale) * 1px;
+    out property <length> action-btn-compact-height: round(26.0 * root.ui-scale) * 1px;
+    out property <length> badge-height: round(22.0 * root.ui-scale) * 1px;
+    out property <length> card-height-compact: round(34.0 * root.ui-scale) * 1px;
+    out property <length> card-height-standard: round(68.0 * root.ui-scale) * 1px;
+    out property <length> card-height-comfortable: round(116.0 * root.ui-scale) * 1px;
 
     public function sync-palette(is-dark: bool) {
         root.dark = is-dark;

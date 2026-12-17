@@ -121,7 +121,26 @@ public:
     std::uint32_t countdownPresentedFrames() const noexcept { return m_countdownPresentedFrames.load(); }
 
 private:
+    enum class IndicatorButton : std::uint8_t {
+        None = 0,
+        PinGif,
+        OpenFolder,
+        CopyFile,
+        Close,
+        Pause,
+        Stop,
+        SendToBack,
+        Snapshot,
+        SystemAudio,
+        Microphone
+    };
+
     RecordingIndicator() = default;
+
+    IndicatorButton hitTestButton(POINT logicalPt) const noexcept;
+    RECT buttonRect(IndicatorButton btn) const noexcept;
+    bool isButtonHitWithSlop(IndicatorButton btn, POINT logicalPt, int slopLogical = 4) const noexcept;
+    void executeButtonAction(IndicatorButton btn);
 
     bool createWindow(HINSTANCE hInstance);
     bool createRenderResources();
@@ -164,6 +183,7 @@ private:
     bool m_windowInBackground = false;
     bool m_isDragging = false;
     POINT m_dragOffset{};
+    IndicatorButton m_pressedButton = IndicatorButton::None;
     DWORD m_blinkTick = 0;    // 红点闪烁计时
     float m_dpiScale = 1.0f;
 

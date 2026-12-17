@@ -89,27 +89,38 @@ void addEncoderCandidate(std::vector<const AVCodec*>& codecs, const AVCodec* cod
     codecs.push_back(codec);
 }
 
-std::vector<const AVCodec*> encoderCandidates(RecordFormat format) {
+bool isHardwareEncoder(const char* name) {
+    if (!name) return false;
+    return std::strstr(name, "_nvenc") || std::strstr(name, "_qsv") ||
+           std::strstr(name, "_amf") || std::strstr(name, "_mf");
+}
+
+std::vector<const AVCodec*> encoderCandidates(RecordFormat format, bool softwareFallbackOnly = false) {
     std::vector<const AVCodec*> codecs;
     AVCodecID codecId = AV_CODEC_ID_H264;
+    auto pushFiltered = [&](const AVCodec* codec) {
+        if (!codec) return;
+        if (softwareFallbackOnly && isHardwareEncoder(codec->name)) return;
+        addEncoderCandidate(codecs, codec);
+    };
     switch (format) {
         case RecordFormat::MP4_H264:
             codecId = AV_CODEC_ID_H264;
             for (const char* name : {"h264_nvenc", "h264_qsv", "h264_amf", "h264_mf",
                                      "libx264", "libopenh264", "mpeg4"}) {
-                addEncoderCandidate(codecs, avcodec_find_encoder_by_name(name));
+                pushFiltered(avcodec_find_encoder_by_name(name));
             }
             break;
         case RecordFormat::MP4_H265:
             codecId = AV_CODEC_ID_HEVC;
             for (const char* name : {"hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf",
-                                     "libx265", "mpeg4"}) {
-                addEncoderCandidate(codecs, avcodec_find_encoder_by_name(name));
+                                     "libx265", "libx264", "mpeg4"}) {
+                pushFiltered(avcodec_find_encoder_by_name(name));
             }
             break;
         case RecordFormat::WebM_VP9:
             codecId = AV_CODEC_ID_VP9;
-            addEncoderCandidate(codecs, avcodec_find_encoder_by_name("libvpx-vp9"));
+            pushFiltered(avcodec_find_encoder_by_name("libvpx-vp9"));
             break;
         case RecordFormat::GIF:
             codecId = AV_CODEC_ID_GIF;
@@ -118,15 +129,18 @@ std::vector<const AVCodec*> encoderCandidates(RecordFormat format) {
     // 对 H.264/H.265 只使用明确知道输入约束的编码器。FFmpeg 的 generic lookup
     // 在某些构建中会返回仅接收 GPU frame 的 d3d12va encoder，软件帧必然失败。
     if (format != RecordFormat::MP4_H264 && format != RecordFormat::MP4_H265) {
-        addEncoderCandidate(codecs, avcodec_find_encoder(codecId));
+        pushFiltered(avcodec_find_encoder(codecId));
     }
     return codecs;
 }
 
-bool isHardwareEncoder(const char* name) {
-    if (!name) return false;
-    return std::strstr(name, "_nvenc") || std::strstr(name, "_qsv") ||
-           std::strstr(name, "_amf") || std::strstr(name, "_mf");
+void publishEncoderInitFailureToast() {
+    const bool isZh = tools3000::core::isUiLanguageChinese();
+    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+        tools3000::core::trWCstrFor(
+            isZh,
+            L"录屏编码器初始化失败，请切换录制格式或重试",
+            L"Recording encoder initialization failed. Please switch format or retry")});
 }
 
 const char* formatId(RecordFormat format) {
@@ -978,10 +992,15 @@ bool ScreenRecorder::startRecording(const RecordOptions& options) {
     const bool countingDown = m_options.countdownSeconds > 0;
     if (!countingDown) {
         if (!prepareAudioAndEncoderForSession()) {
+            {
+                std::lock_guard lock(m_statsMutex);
+                m_stats.stopReason = "encoder_initialization_failed";
+            }
             RecordingEnvironmentGuard::instance().restoreAll();
             m_audioCapture.stop();
             cleanupEncoder();
             commitOutputFile(false);
+            publishEncoderInitFailureToast();
             return false;
         }
     }
@@ -1329,6 +1348,12 @@ void ScreenRecorder::recordingLoop() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
 
+            // 倒计时循环结束后立即归零，避免等待编码器收尾期间 UI 停在「1」看似卡死
+            {
+                std::lock_guard lock(m_statsMutex);
+                m_stats.countdownRemaining = 0;
+            }
+
             const bool encoderOk = asyncInit.get();
             if (!encoderOk) {
                 {
@@ -1336,8 +1361,14 @@ void ScreenRecorder::recordingLoop() {
                     m_stats.countdownRemaining = 0;
                     m_stats.stopReason = "encoder_initialization_failed";
                 }
+                RecordingEnvironmentGuard::instance().restoreAll();
+                m_audioCapture.stop();
+                cleanupEncoder();
+                commitOutputFile(false);
+                m_finalizePending = false;
                 m_state = RecordState::Idle;
                 notifyState(RecordState::Idle);
+                publishEncoderInitFailureToast();
             } else if (m_state == RecordState::Countdown) {
                 {
                     std::lock_guard lock(m_statsMutex);
@@ -1618,6 +1649,18 @@ RecordingCapabilities ScreenRecorder::capabilities() {
         }
     }
     return result;
+}
+
+std::vector<std::string> ScreenRecorder::selectEncoderCandidateNames(
+    RecordFormat format,
+    bool softwareFallbackOnly) {
+    std::vector<std::string> names;
+    for (const auto* codec : encoderCandidates(format, softwareFallbackOnly)) {
+        if (codec && codec->name) {
+            names.emplace_back(codec->name);
+        }
+    }
+    return names;
 }
 
 void ScreenRecorder::setStateCallback(RecordStateCallback callback) {
@@ -2013,9 +2056,9 @@ bool ScreenRecorder::updateOutputStorageStatus() {
 // FFmpeg 编码器
 // ─────────────────────────────────────────────────────────────────────────────
 
-bool ScreenRecorder::initializeEncoder(const RecordOptions& options) {
+bool ScreenRecorder::initializeEncoder(const RecordOptions& options, bool softwareFallbackOnly) {
     const std::filesystem::path workerOverride = currentRecordWorkerOverride();
-    if (RecordEncodeWorkerClient::isAvailableForFormat(options.format, workerOverride)) {
+    if (!softwareFallbackOnly && RecordEncodeWorkerClient::isAvailableForFormat(options.format, workerOverride)) {
         auto remote = std::make_unique<RecordEncodeWorkerClient>();
         RecordEncodeInitConfig initCfg{};
         initCfg.format = options.format;
@@ -2058,7 +2101,10 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options) {
             }
             return true;
         }
-        LOG_WARN("RecordEncodeWorker: isolated encoder launch failed (reason={}), falling back to in-process encoder",
+        // 关键防二次撞墙死锁策略：短命编码子进程已尝试硬件/MFT 并因超时或驱动挂起失败，
+        // 进程内回退必须跳过所有硬件/MFT 候选，直奔稳定软编 (libx264 / libopenh264 / mpeg4)！
+        softwareFallbackOnly = true;
+        LOG_WARN("RecordEncodeWorker: isolated encoder launch failed (reason={}), falling back to in-process software encoder only",
                  initRes.error.empty() ? "unknown" : initRes.error);
     }
 
@@ -2079,7 +2125,7 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options) {
             break;
     }
 
-    const auto candidates = encoderCandidates(options.format);
+    const auto candidates = encoderCandidates(options.format, softwareFallbackOnly);
     if (candidates.empty()) {
         LOG_ERROR("未找到编码器: format={}", formatExtension(options.format));
         return false;
@@ -2099,7 +2145,7 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options) {
     // 逐个尝试，并依据编码器实际能力选择像素格式，避免固定 YUV420P 导致 EINVAL。
     std::vector<const AVCodec*> effectiveCandidates = candidates;
     const int64_t totalAreaPx = static_cast<int64_t>(options.width) * static_cast<int64_t>(options.height);
-    if (options.format == RecordFormat::MP4_H264 && totalAreaPx > (1920LL * 1200LL)) {
+    if (!softwareFallbackOnly && options.format == RecordFormat::MP4_H264 && totalAreaPx > (1920LL * 1200LL)) {
         // 2K/4K 高分屏下若硬件 H.264 MFT 受 Level 限制，优先尝试同为原生 MP4 硬件秒播的 HEVC MFT，避免落入慢速 CPU 软编
         if (const AVCodec* hevcMf = avcodec_find_encoder_by_name("hevc_mf")) {
             auto posIt = std::find_if(effectiveCandidates.begin(), effectiveCandidates.end(), [](const AVCodec* c) {
@@ -2119,11 +2165,20 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options) {
     const AVCodec* codec = nullptr;
     AVCodecContext* codecCtx = nullptr;
     for (const auto* candidate : effectiveCandidates) {
-        const bool mediaFoundation = std::strstr(candidate->name, "_mf") != nullptr;
-        const int mfPasses = mediaFoundation ? 2 : 1; // pass 0: hw_encoding=1 显卡硬件直通; pass 1: 软件 MFT 兜底
+            const bool mediaFoundation = std::strstr(candidate->name, "_mf") != nullptr;
+            const int mfPasses = mediaFoundation ? 2 : 1; // pass 0: hw_encoding=1 显卡硬件直通; pass 1: 软件 MFT 兜底
+            const auto candidateStart = std::chrono::steady_clock::now();
+            const auto candidateElapsedMs = [&]() noexcept {
+                return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - candidateStart).count();
+            };
+            bool mfTimedOut = false;
 
-        for (int mfPass = 0; mfPass < mfPasses; ++mfPass) {
-            AVCodecContext* attempt = avcodec_alloc_context3(candidate);
+            for (int mfPass = 0; mfPass < mfPasses; ++mfPass) {
+                if (mediaFoundation && candidateElapsedMs() >= 2500) {
+                    LOG_WARN("ScreenRecorder: MFT candidate {} exceeded 2500ms budget before pass {}, skipping", candidate->name, mfPass);
+                    break;
+                }
+                AVCodecContext* attempt = avcodec_alloc_context3(candidate);
             if (!attempt) continue;
             attempt->width = options.width;
             attempt->height = options.height;
@@ -2192,30 +2247,33 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options) {
                                 if (pf->data[0]) std::memset(pf->data[0], 16, static_cast<size_t>(pf->linesize[0]) * pf->height);
                                 if (pf->data[1]) std::memset(pf->data[1], 128, static_cast<size_t>(pf->linesize[1]) * (pf->height / 2));
                                 if (pf->data[2]) std::memset(pf->data[2], 128, static_cast<size_t>(pf->linesize[2]) * (pf->height / 2));
-                                for (int k = 0; k < 6 && attempt->extradata_size <= 0; ++k) {
+                                for (int k = 0; k < 4 && attempt->extradata_size <= 0; ++k) {
+                                    if (const auto probeElapsedMs = candidateElapsedMs(); probeElapsedMs > 2500) {
+                                        mfTimedOut = true;
+                                        LOG_WARN("ScreenRecorder: in-process MFT probe timed out ({}ms) for {}, abandoning candidate", probeElapsedMs, candidate->name);
+                                        break;
+                                    }
                                     pf->pts = k;
                                     pf->pict_type = (k == 0) ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
-                                    avcodec_send_frame(probeCtx, pf);
+                                    const int sendRet = avcodec_send_frame(probeCtx, pf);
+                                    if (sendRet < 0 && sendRet != AVERROR(EAGAIN)) break;
                                     while (avcodec_receive_packet(probeCtx, pp) >= 0) {
                                         size_t sdBytes = 0;
                                         const uint8_t* sd = av_packet_get_side_data(pp, AV_PKT_DATA_NEW_EXTRADATA, &sdBytes);
-                                        if (probeCtx->extradata && probeCtx->extradata_size > 0) {
-                                            const int sz = probeCtx->extradata_size;
-                                            attempt->extradata = static_cast<uint8_t*>(av_mallocz(static_cast<size_t>(sz) + AV_INPUT_BUFFER_PADDING_SIZE));
+                                        const uint8_t* srcData = (probeCtx->extradata && probeCtx->extradata_size > 0) ? probeCtx->extradata : sd;
+                                        const size_t srcLen = (probeCtx->extradata && probeCtx->extradata_size > 0) ? static_cast<size_t>(probeCtx->extradata_size) : sdBytes;
+                                        if (srcData && srcLen > 0) {
+                                            attempt->extradata = static_cast<uint8_t*>(av_mallocz(srcLen + AV_INPUT_BUFFER_PADDING_SIZE));
                                             if (attempt->extradata) {
-                                                std::memcpy(attempt->extradata, probeCtx->extradata, static_cast<size_t>(sz));
-                                                attempt->extradata_size = sz;
-                                            }
-                                        } else if (sd && sdBytes > 0) {
-                                            attempt->extradata = static_cast<uint8_t*>(av_mallocz(sdBytes + AV_INPUT_BUFFER_PADDING_SIZE));
-                                            if (attempt->extradata) {
-                                                std::memcpy(attempt->extradata, sd, sdBytes);
-                                                attempt->extradata_size = static_cast<int>(sdBytes);
+                                                std::memcpy(attempt->extradata, srcData, srcLen);
+                                                attempt->extradata_size = static_cast<int>(srcLen);
                                             }
                                         }
                                         av_packet_unref(pp);
                                         if (attempt->extradata_size > 0) break;
+                                        if (candidateElapsedMs() > 2500) { mfTimedOut = true; break; }
                                     }
+                                    if (mfTimedOut) break;
                                 }
                             }
                         }
@@ -2233,11 +2291,12 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options) {
                 codecCtx = attempt;
                 break;
             }
-            if (mfPass == mfPasses - 1) {
+            if (mfPass == mfPasses - 1 || mfTimedOut) {
                 LOG_WARN("编码器不可用: codec={}, pixelFormat={}, error={} ({})",
                          candidate->name, static_cast<int>(attempt->pix_fmt), ret, ffmpegError(ret));
             }
             avcodec_free_context(&attempt);
+            if (mfTimedOut) break;
         }
         if (codec && codecCtx) break;
     }

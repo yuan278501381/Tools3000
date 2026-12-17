@@ -7,7 +7,8 @@
 //   2. 最长触发词优先匹配（Longest Match First），支持 Immediate 与 Delimiter 双模式。
 //   3. 面向 8 国语言生态原生支持全角/半角智能等价（含中日韩同键位标点映射）、
 //      拉丁扩展/西里尔字母大小写折叠与多语种词首边界防误触，以及边界键保留策略。
-//   4. 单遍扫描 14 类动态宏与相对日期偏移（{{date+Nd}} / {{date-Nd}}），
+//   4. 单遍扫描全量动态宏、原子日期片段（{{year}}/{{month}}/{{day}}/{{quarter}}/{{week}} 等）、
+//      相对日期偏移与内置格式函数（{{date:FORMAT}} / {{date±Nd:FORMAT}} / {{upper:clipboard}} / {{lower:clipboard}}），
 //      彻底免疫剪贴板内容递归宏展开漏洞，精准计算 UTF-16 退格与 {{cursor}} 左移步数。
 // -----------------------------------------------------------------------------
 
@@ -131,6 +132,44 @@ inline wchar_t foldCaseUnicodeWide(wchar_t ch) noexcept {
         return static_cast<wchar_t>(0x0451u);
     }
     return ch;
+}
+
+/// 覆盖拉丁/西欧重音拉丁补充/俄语西里尔字母的无区域依赖大写折叠
+inline wchar_t foldUpperUnicodeWide(wchar_t ch) noexcept {
+    const uint16_t u = static_cast<uint16_t>(ch);
+    if (u >= L'a' && u <= L'z') {
+        return static_cast<wchar_t>(u - L'a' + L'A');
+    }
+    // 拉丁补充小写重音字母 (à..ö, ø..þ -> À..Ö, Ø..Þ)
+    if ((u >= 0x00E0u && u <= 0x00F6u) || (u >= 0x00F8u && u <= 0x00FEu)) {
+        return static_cast<wchar_t>(u - 0x0020u);
+    }
+    // 俄语西里尔小写字母 (а..я -> А..Я, ё -> Ё)
+    if (u >= 0x0430u && u <= 0x044Fu) {
+        return static_cast<wchar_t>(u - 0x0020u);
+    }
+    if (u == 0x0451u) {
+        return static_cast<wchar_t>(0x0401u);
+    }
+    return ch;
+}
+
+inline std::wstring toUpperUnicodeWide(std::wstring_view input) {
+    std::wstring out;
+    out.reserve(input.size());
+    for (wchar_t ch : input) {
+        out.push_back(foldUpperUnicodeWide(ch));
+    }
+    return out;
+}
+
+inline std::wstring toLowerUnicodeWide(std::wstring_view input) {
+    std::wstring out;
+    out.reserve(input.size());
+    for (wchar_t ch : input) {
+        out.push_back(foldCaseUnicodeWide(ch));
+    }
+    return out;
 }
 
 inline wchar_t toLowerAsciiWide(wchar_t ch) noexcept {
@@ -373,6 +412,24 @@ constexpr int computeWeekday(int y, int m, int d) noexcept {
     return static_cast<int>(w < 0 ? w + 7 : w);
 }
 
+constexpr int computeQuarter(int month) noexcept {
+    const int clamped = (month < 1) ? 1 : ((month > 12) ? 12 : month);
+    return ((clamped - 1) / 3) + 1;
+}
+
+/// 纯数学 ISO 8601 周数计算（周一为周首，含当年首个周四的周为 W01，恒定返回 1..53）
+constexpr int computeIsoWeekNumber(int y, int m, int d) noexcept {
+    const int w = computeWeekday(y, m, d);
+    const int isoDow = (w == 0) ? 7 : w;
+    const int64_t thursdayDays = daysFromCivil(y, m, d) + static_cast<int64_t>(4 - isoDow);
+    int isoYear = y;
+    int isoMonth = 1;
+    int isoDay = 1;
+    civilFromDays(thursdayDays, isoYear, isoMonth, isoDay);
+    const int64_t jan1Days = daysFromCivil(isoYear, 1, 1);
+    return static_cast<int>((thursdayDays - jan1Days) / 7) + 1;
+}
+
 inline LocalDateTime shiftDateByDays(const LocalDateTime& base, int deltaDays) noexcept {
     LocalDateTime shifted = base;
     const int64_t targetDays = daysFromCivil(base.year, base.month, base.day) + deltaDays;
@@ -423,6 +480,79 @@ inline std::wstring formatDateTime(const LocalDateTime& dt) {
         dt.hour,
         dt.minute);
     return std::wstring(buf);
+}
+
+inline std::wstring formatIntPadded(int value, const wchar_t* fmt) {
+    wchar_t buf[32]{};
+    std::swprintf(buf, std::size(buf), fmt, value);
+    return std::wstring(buf);
+}
+
+inline int yearTwoDigits(int year) noexcept {
+    return ((year % 100) + 100) % 100;
+}
+
+inline std::wstring formatQuarter(const LocalDateTime& dt) {
+    return formatIntPadded(computeQuarter(dt.month), L"Q%d");
+}
+
+inline std::wstring formatIsoWeek(const LocalDateTime& dt) {
+    return formatIntPadded(computeIsoWeekNumber(dt.year, dt.month, dt.day), L"W%02d");
+}
+
+/// 单遍日期格式化引擎：支持 YYYY/YY/MM/M/DD/D/HH/H/mm/m/ss/s/Q，零二次展开、零外部依赖
+inline std::wstring formatDateByPattern(const LocalDateTime& dt, std::wstring_view pattern) {
+    std::wstring out;
+    out.reserve(pattern.size() + 16);
+    const size_t len = pattern.size();
+    size_t i = 0;
+    while (i < len) {
+        const std::wstring_view rest = pattern.substr(i);
+        if (rest.starts_with(L"YYYY")) {
+            out += formatIntPadded(dt.year, L"%04d");
+            i += 4;
+        } else if (rest.starts_with(L"YY")) {
+            out += formatIntPadded(yearTwoDigits(dt.year), L"%02d");
+            i += 2;
+        } else if (rest.starts_with(L"MM")) {
+            out += formatIntPadded(dt.month, L"%02d");
+            i += 2;
+        } else if (rest.front() == L'M') {
+            out += formatIntPadded(dt.month, L"%d");
+            ++i;
+        } else if (rest.starts_with(L"DD")) {
+            out += formatIntPadded(dt.day, L"%02d");
+            i += 2;
+        } else if (rest.front() == L'D') {
+            out += formatIntPadded(dt.day, L"%d");
+            ++i;
+        } else if (rest.starts_with(L"HH")) {
+            out += formatIntPadded(dt.hour, L"%02d");
+            i += 2;
+        } else if (rest.front() == L'H') {
+            out += formatIntPadded(dt.hour, L"%d");
+            ++i;
+        } else if (rest.starts_with(L"mm")) {
+            out += formatIntPadded(dt.minute, L"%02d");
+            i += 2;
+        } else if (rest.front() == L'm') {
+            out += formatIntPadded(dt.minute, L"%d");
+            ++i;
+        } else if (rest.starts_with(L"ss")) {
+            out += formatIntPadded(dt.second, L"%02d");
+            i += 2;
+        } else if (rest.front() == L's') {
+            out += formatIntPadded(dt.second, L"%d");
+            ++i;
+        } else if (rest.front() == L'Q') {
+            out += formatIntPadded(computeQuarter(dt.month), L"%d");
+            ++i;
+        } else {
+            out.push_back(pattern[i]);
+            ++i;
+        }
+    }
+    return out;
 }
 
 /// 8 国语言本地化星期名映射 (0=周日 .. 6=周六)
@@ -503,6 +633,37 @@ inline bool tryParseDateOffsetToken(std::wstring_view token, int& outDeltaDays) 
     }
     outDeltaDays = (sign == L'-') ? -val : val;
     return true;
+}
+
+/// 解析 {{date:FORMAT}}、{{date+Nd:FORMAT}} 或 {{date-Nd:FORMAT}} 内置日期格式化函数（总长 <= 64 防畸形 DoS）
+inline bool tryParseDateFormatToken(
+    std::wstring_view token,
+    int& outDeltaDays,
+    std::wstring_view& outPattern) noexcept {
+    outDeltaDays = 0;
+    outPattern = {};
+    if (token.empty() || token.size() > 64u) return false;
+    const size_t colonPos = token.find(L':');
+    if (colonPos == std::wstring_view::npos || colonPos == 0 || colonPos + 1 >= token.size()) {
+        return false;
+    }
+    const std::wstring_view head = token.substr(0, colonPos);
+    const std::wstring_view pattern = token.substr(colonPos + 1);
+    for (wchar_t ch : pattern) {
+        if (ch == L'\r' || ch == L'\n' || ch == L'{' || ch == L'}') {
+            return false;
+        }
+    }
+    if (head == L"date") {
+        outDeltaDays = 0;
+        outPattern = pattern;
+        return true;
+    }
+    if (tryParseDateOffsetToken(head, outDeltaDays)) {
+        outPattern = pattern;
+        return true;
+    }
+    return false;
 }
 
 inline std::wstring fallbackDeterministicUuidV4(uint64_t seed) {
@@ -637,7 +798,7 @@ public:
         return dt;
     }
 
-    /// 完整上下文动态宏单遍展开器（支持 14 类动态变量与 {{date+Nd}} / {{date-Nd}} 相对偏移）
+    /// 完整上下文动态宏单遍展开器（支持原子日期片段、相对偏移、自定义日期格式与剪贴板文本变换函数）
     static ExpandedOutput expandTemplateWithContext(
         std::wstring_view replacement,
         const TemplateExpansionContext& ctx) {
@@ -651,13 +812,14 @@ public:
                 : detail::daysFromCivil(ctx.now.year, ctx.now.month, ctx.now.day) * 86400ll +
                       ctx.now.hour * 3600 + ctx.now.minute * 60 + ctx.now.second);
 
+        constexpr size_t kMaxMacroTokenLength = 64u;
         size_t i = 0;
         const size_t n = replacement.size();
 
         while (i < n) {
             if (replacement[i] == L'{' && i + 1 < n && replacement[i + 1] == L'{') {
                 const size_t closePos = replacement.find(L"}}", i + 2);
-                if (closePos != std::wstring_view::npos && (closePos - (i + 2)) <= 28u) {
+                if (closePos != std::wstring_view::npos && (closePos - (i + 2)) <= kMaxMacroTokenLength) {
                     const std::wstring_view token = replacement.substr(i + 2, closePos - (i + 2));
                     if (token == L"date") {
                         result.text += detail::formatDate(ctx.now);
@@ -694,6 +856,61 @@ public:
                         i = closePos + 2;
                         continue;
                     }
+                    if (token == L"year") {
+                        result.text += detail::formatIntPadded(ctx.now.year, L"%04d");
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"year2") {
+                        result.text += detail::formatIntPadded(detail::yearTwoDigits(ctx.now.year), L"%02d");
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"month") {
+                        result.text += detail::formatIntPadded(ctx.now.month, L"%02d");
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"month_num") {
+                        result.text += detail::formatIntPadded(ctx.now.month, L"%d");
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"day") {
+                        result.text += detail::formatIntPadded(ctx.now.day, L"%02d");
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"day_num") {
+                        result.text += detail::formatIntPadded(ctx.now.day, L"%d");
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"hour") {
+                        result.text += detail::formatIntPadded(ctx.now.hour, L"%02d");
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"minute") {
+                        result.text += detail::formatIntPadded(ctx.now.minute, L"%02d");
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"second") {
+                        result.text += detail::formatIntPadded(ctx.now.second, L"%02d");
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"quarter") {
+                        result.text += detail::formatQuarter(ctx.now);
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"week") {
+                        result.text += detail::formatIsoWeek(ctx.now);
+                        i = closePos + 2;
+                        continue;
+                    }
                     if (token == L"clipboard") {
                         result.text += detail::truncateSafeUtf16(ctx.clipboardText, ctx.maxClipboardChars);
                         i = closePos + 2;
@@ -702,6 +919,32 @@ public:
                     if (token == L"clipboard_trim") {
                         const auto trimmed = detail::trimWhitespaceWide(ctx.clipboardText);
                         result.text += detail::truncateSafeUtf16(trimmed, ctx.maxClipboardChars);
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"upper:clipboard") {
+                        const auto safe = detail::truncateSafeUtf16(ctx.clipboardText, ctx.maxClipboardChars);
+                        result.text += detail::toUpperUnicodeWide(safe);
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"lower:clipboard") {
+                        const auto safe = detail::truncateSafeUtf16(ctx.clipboardText, ctx.maxClipboardChars);
+                        result.text += detail::toLowerUnicodeWide(safe);
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"upper:clipboard_trim") {
+                        const auto trimmed = detail::trimWhitespaceWide(ctx.clipboardText);
+                        const auto safe = detail::truncateSafeUtf16(trimmed, ctx.maxClipboardChars);
+                        result.text += detail::toUpperUnicodeWide(safe);
+                        i = closePos + 2;
+                        continue;
+                    }
+                    if (token == L"lower:clipboard_trim") {
+                        const auto trimmed = detail::trimWhitespaceWide(ctx.clipboardText);
+                        const auto safe = detail::truncateSafeUtf16(trimmed, ctx.maxClipboardChars);
+                        result.text += detail::toLowerUnicodeWide(safe);
                         i = closePos + 2;
                         continue;
                     }
@@ -739,6 +982,14 @@ public:
                         continue;
                     }
                     int deltaDays = 0;
+                    std::wstring_view customPattern{};
+                    if (detail::tryParseDateFormatToken(token, deltaDays, customPattern)) {
+                        const LocalDateTime targetDt =
+                            (deltaDays == 0) ? ctx.now : detail::shiftDateByDays(ctx.now, deltaDays);
+                        result.text += detail::formatDateByPattern(targetDt, customPattern);
+                        i = closePos + 2;
+                        continue;
+                    }
                     if (detail::tryParseDateOffsetToken(token, deltaDays)) {
                         result.text += detail::formatDate(detail::shiftDateByDays(ctx.now, deltaDays));
                         i = closePos + 2;
@@ -795,10 +1046,14 @@ public:
         }
     }
 
-    /// 判断模板中是否引用了 {{clipboard}} 或 {{clipboard_trim}} 宏
+    /// 判断模板中是否引用了剪贴板类宏或内置函数（{{clipboard}} / {{clipboard_trim}} / {{upper:clipboard}} / {{lower:clipboard}} 等）
     static bool templateUsesClipboard(std::wstring_view replacement) noexcept {
         return replacement.find(L"{{clipboard}}") != std::wstring_view::npos ||
-               replacement.find(L"{{clipboard_trim}}") != std::wstring_view::npos;
+               replacement.find(L"{{clipboard_trim}}") != std::wstring_view::npos ||
+               replacement.find(L"{{upper:clipboard}}") != std::wstring_view::npos ||
+               replacement.find(L"{{lower:clipboard}}") != std::wstring_view::npos ||
+               replacement.find(L"{{upper:clipboard_trim}}") != std::wstring_view::npos ||
+               replacement.find(L"{{lower:clipboard_trim}}") != std::wstring_view::npos;
     }
 
     /// 判断展开后的纯文本是否适合零剪贴板触碰的极速 Unicode 直接注入

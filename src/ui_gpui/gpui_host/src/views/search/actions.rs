@@ -11,6 +11,31 @@ impl SearchAppView {
         }
     }
 
+    pub(super) fn adjust_ui_scale_shortcut(
+        &mut self,
+        delta: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next_pref = tools3000_design_tokens::ui_scale::step_ui_scale_pref(
+            current_ui_scale_factor(),
+            delta,
+        );
+        apply_appearance_ui_scale_update(&next_pref, Some(window), cx);
+        if is_ipc_connected() {
+            call_rpc_fire_and_forget(
+                "settings",
+                "general.updateSettings",
+                json!({ "uiScale": next_pref }),
+            );
+        }
+        self.action_notice = Some(format_ui_scale_toast_label(
+            &next_pref,
+            current_ui_scale_factor(),
+        ));
+        cx.notify();
+    }
+
     // ── 窗口隐藏/置顶/占位符/导航辅助 ────────────────────────────────────────
 
     pub(super) fn dismiss_search_window(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1797,6 +1822,12 @@ impl SearchAppView {
             || self.pinned_editor_modal.is_some()
         {
             return false;
+        }
+
+        // Ctrl+= / Ctrl+- / Ctrl+0 全局界面缩放实时调整与落盘
+        if let Some(delta) = parse_ui_scale_shortcut_delta(key, ctrl, alt, shift, platform) {
+            self.adjust_ui_scale_shortcut(delta, window, cx);
+            return true;
         }
 
         // F11 切换工作区铺满最大化 / 还原并记住窗口状态

@@ -22,6 +22,9 @@ use crate::core::constants::WM_WK_INTERNAL_SLINT_EVENT;
 use crate::core::geometry::RectI;
 use crate::core::i18n::{UiKey, WindowKitLanguage};
 use crate::core::topology::{apply_cross_os_popup_chrome, should_use_win11_hardware_corners};
+use crate::core::ui_scale::{
+    clamp_user_ui_scale, MAX_EFFECTIVE_UI_SCALE, MIN_USER_UI_SCALE,
+};
 use crate::{wk_info, wk_warn};
 use generated::{
     LayoutCardItem, LayoutHubWindow, MonitorCardItem, QuickSwitchRowItem, QuickSwitchWindow,
@@ -75,6 +78,7 @@ pub struct SlintThemeSpec {
     pub dark: bool,
     pub accent_hex: String,
     pub lang: WindowKitLanguage,
+    pub ui_scale: f32,
 }
 
 impl SlintThemeSpec {
@@ -1585,6 +1589,7 @@ where
     tokens.set_accent(theme.to_slint_accent());
     tokens.set_font_family(SharedString::from(theme.lang.preferred_font_family()));
     tokens.set_is_rtl(theme.lang.is_rtl());
+    tokens.set_ui_scale(clamp_user_ui_scale(theme.ui_scale));
 }
 
 fn rgba_to_slint_image(rgba: &Option<(u32, u32, Vec<u8>)>) -> (Image, bool) {
@@ -2788,7 +2793,9 @@ thread_local! {
 
 fn report_ws_hub_bounds(win: &WorkspaceHubWindow, dark: bool) {
     let mut info: Option<(RectI, f32, bool)> = None;
-    let scale = win.window().scale_factor().max(1.0);
+    let user_scale = clamp_user_ui_scale(win.global::<ThemeTokens>().get_ui_scale());
+    let scale = (win.window().scale_factor().max(1.0) * user_scale)
+        .clamp(MIN_USER_UI_SCALE, MAX_EFFECTIVE_UI_SCALE);
     win.window().with_winit_window(|ww| {
         let maximized = ww.is_maximized();
         let sz = ww.inner_size();

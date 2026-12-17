@@ -133,6 +133,11 @@ public:
     /// 兼容旧契约：按序轮换快捷目标语种（"" 自动 -> "zh-CN" -> "en" -> "ja" -> ""）
     static std::string nextQuickTargetLanguage(std::string_view currentOverride) noexcept;
 
+    /// 判断命中标识是否为可交互点击按钮（排除空白与仅悬浮提示的引擎署名区）
+    static constexpr bool isActionableButton(HitButton btn) noexcept {
+        return btn != HitButton::None && btn != HitButton::ProviderBadge;
+    }
+
 private:
     QuickTranslatePopupWindow() = default;
     ~QuickTranslatePopupWindow();
@@ -184,6 +189,9 @@ private:
     void render();
     float measureBadgeTextWidth(const std::wstring& text) const;
     HitButton hitTestButton(POINT clientPt) const noexcept;
+    D2D1_RECT_F buttonRectFor(HitButton btn) const noexcept;
+    bool isButtonHitWithSlop(HitButton btn, POINT clientPt, float slopDip = 4.0f) const noexcept;
+    void executeButtonAction(HitButton btn);
     void copyTranslationToClipboard();
     void triggerRetry();
     void triggerSpeak();
@@ -236,6 +244,7 @@ private:
     float m_scrollY = 0.0f;
     float m_maxScrollY = 0.0f;
     HitButton m_hoveredButton = HitButton::None;
+    HitButton m_pressedButton = HitButton::None;
     bool m_trackingMouseLeave = false;
     bool m_draggingWindowMove = false;
 

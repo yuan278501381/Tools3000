@@ -11,6 +11,16 @@ export global ThemeTokens {
     in-out property <color> accent: #3b82f6;
     in-out property <string> font-family: "Segoe UI";
     in-out property <bool> is-rtl: false;
+    in-out property <float> ui-scale: 1.0;
+
+    // 统一缩放字号令牌（严格守住 >= 12px 可读性底线）
+    out property <length> font-caption: max(12px, 12px * root.ui-scale);
+    out property <length> font-small: max(12px, 13px * root.ui-scale);
+    out property <length> font-body: max(12px, 14px * root.ui-scale);
+    out property <length> font-row-title: max(12px, 15px * root.ui-scale);
+    out property <length> font-title: max(13px, 16px * root.ui-scale);
+    out property <length> font-heading: max(14px, 17px * root.ui-scale);
+    out property <length> font-display: max(16px, 20px * root.ui-scale);
 
     public function sync-palette(is-dark: bool) {
         root.dark = is-dark;

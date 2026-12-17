@@ -23,8 +23,10 @@ extern "C" {
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <objbase.h>
 #include <optional>
 #include <vector>
 
@@ -34,9 +36,68 @@ namespace {
 
 constexpr uint32_t kRecProtoMagic   = 0x54335245u; // "T3RE"
 constexpr uint32_t kRecProtoVersion = 1u;
-constexpr DWORD kRecInitTimeoutMs   = 20000;
+constexpr DWORD kRecInitTimeoutMs   = 6000;
 constexpr DWORD kRecFrameTimeoutMs  = 30000;
 constexpr DWORD kRecFinalTimeoutMs  = 30000;
+constexpr int64_t kMfProbeTimeoutMs = 2500;
+constexpr int64_t kTotalHwProbeBudgetMs = 4500;
+constexpr int kMfProbeMaxFrames = 4;
+
+/// 短命录屏编码子进程 RAII COM (MTA) + Media Foundation 初始化守卫
+/// 防止 Win11 硬件/软件 MFT 线程在未初始化 COM/MF 时挂起死锁；所有失败均为非致命降级
+class ScopedWorkerComAndMf {
+public:
+    ScopedWorkerComAndMf() noexcept {
+        const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (hrCom == S_OK || hrCom == S_FALSE) {
+            m_comOwned = true;
+        }
+        m_mfplatMod = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!m_mfplatMod) {
+            m_mfplatMod = LoadLibraryW(L"mfplat.dll");
+        }
+        if (m_mfplatMod) {
+            using PfnMfStartup = HRESULT(WINAPI*)(ULONG, DWORD);
+            using PfnMfShutdown = HRESULT(WINAPI*)();
+            const auto pStartup = reinterpret_cast<PfnMfStartup>(GetProcAddress(m_mfplatMod, "MFStartup"));
+            m_pShutdown = reinterpret_cast<PfnMfShutdown>(GetProcAddress(m_mfplatMod, "MFShutdown"));
+            if (pStartup && m_pShutdown) {
+                constexpr ULONG kMfVersionWin7Plus = 0x00020070u; // MF_VERSION
+                constexpr DWORD kMfStartupFull = 0u;
+                constexpr DWORD kMfStartupLite = 1u;
+                HRESULT hrMf = pStartup(kMfVersionWin7Plus, kMfStartupFull);
+                if (FAILED(hrMf)) {
+                    hrMf = pStartup(kMfVersionWin7Plus, kMfStartupLite);
+                }
+                if (SUCCEEDED(hrMf)) {
+                    m_mfOwned = true;
+                }
+            }
+        }
+    }
+
+    ~ScopedWorkerComAndMf() noexcept {
+        if (m_mfOwned && m_pShutdown) {
+            (void)m_pShutdown();
+        }
+        if (m_mfplatMod) {
+            FreeLibrary(m_mfplatMod);
+        }
+        if (m_comOwned) {
+            CoUninitialize();
+        }
+    }
+
+    ScopedWorkerComAndMf(const ScopedWorkerComAndMf&) = delete;
+    ScopedWorkerComAndMf& operator=(const ScopedWorkerComAndMf&) = delete;
+
+private:
+    using PfnMfShutdown = HRESULT(WINAPI*)();
+    bool m_comOwned = false;
+    bool m_mfOwned = false;
+    HMODULE m_mfplatMod = nullptr;
+    PfnMfShutdown m_pShutdown = nullptr;
+};
 
 enum class RecCommand : uint32_t {
     Init       = 1u,
@@ -200,10 +261,31 @@ public:
 
         const AVCodec* chosen = nullptr;
         AVCodecContext* ctx = nullptr;
+        const auto initStart = std::chrono::steady_clock::now();
         for (const auto* candidate : candidates) {
+            const bool hwCandidate = isHwEncoderName(candidate->name);
+            const auto totalElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - initStart).count();
+            if (hwCandidate && totalElapsedMs >= kTotalHwProbeBudgetMs) {
+                LOG_WARN("RecordEncodeWorker: hardware probe budget exceeded ({}ms), skipping {} and falling back to software",
+                         totalElapsedMs, candidate->name);
+                continue;
+            }
+
             const bool mediaFoundation = std::strstr(candidate->name, "_mf") != nullptr;
             const int mfPasses = mediaFoundation ? 2 : 1;
+            const auto candidateStart = std::chrono::steady_clock::now();
+            bool mfTimedOut = false;
             for (int mfPass = 0; mfPass < mfPasses; ++mfPass) {
+                if (mediaFoundation) {
+                    const auto mfElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - candidateStart).count();
+                    if (mfElapsedMs >= kMfProbeTimeoutMs) {
+                        LOG_WARN("RecordEncodeWorker: MFT candidate {} exceeded {}ms budget before pass {}, skipping",
+                                 candidate->name, kMfProbeTimeoutMs, mfPass);
+                        break;
+                    }
+                }
                 AVCodecContext* attempt = avcodec_alloc_context3(candidate);
                 if (!attempt) continue;
                 attempt->width = cfg.width;
@@ -264,10 +346,21 @@ public:
                                     if (pf->data[0]) std::memset(pf->data[0], 16, static_cast<size_t>(pf->linesize[0]) * pf->height);
                                     if (pf->data[1]) std::memset(pf->data[1], 128, static_cast<size_t>(pf->linesize[1]) * (pf->height / 2));
                                     if (pf->data[2]) std::memset(pf->data[2], 128, static_cast<size_t>(pf->linesize[2]) * (pf->height / 2));
-                                    for (int k = 0; k < 6 && attempt->extradata_size <= 0; ++k) {
+                                    for (int k = 0; k < kMfProbeMaxFrames && attempt->extradata_size <= 0; ++k) {
+                                        const auto probeElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now() - candidateStart).count();
+                                        if (probeElapsedMs > kMfProbeTimeoutMs) {
+                                            mfTimedOut = true;
+                                            LOG_WARN("RecordEncodeWorker: MFT extradata probe timed out ({}ms > {}ms) for {}, abandoning candidate",
+                                                     probeElapsedMs, kMfProbeTimeoutMs, candidate->name);
+                                            break;
+                                        }
                                         pf->pts = k;
                                         pf->pict_type = (k == 0) ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
-                                        avcodec_send_frame(probeCtx, pf);
+                                        const int sendRet = avcodec_send_frame(probeCtx, pf);
+                                        if (sendRet < 0 && sendRet != AVERROR(EAGAIN)) {
+                                            break;
+                                        }
                                         while (avcodec_receive_packet(probeCtx, pp) >= 0) {
                                             size_t sdBytes = 0;
                                             const uint8_t* sd = av_packet_get_side_data(pp, AV_PKT_DATA_NEW_EXTRADATA, &sdBytes);
@@ -287,7 +380,14 @@ public:
                                             }
                                             av_packet_unref(pp);
                                             if (attempt->extradata_size > 0) break;
+                                            const auto rxElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                std::chrono::steady_clock::now() - candidateStart).count();
+                                            if (rxElapsedMs > kMfProbeTimeoutMs) {
+                                                mfTimedOut = true;
+                                                break;
+                                            }
                                         }
+                                        if (mfTimedOut) break;
                                     }
                                 }
                             }
@@ -307,6 +407,9 @@ public:
                     break;
                 }
                 avcodec_free_context(&attempt);
+                if (mfTimedOut) {
+                    break;
+                }
             }
             if (chosen && ctx) break;
         }
@@ -672,15 +775,23 @@ bool RecordEncodeWorkerClient::start(
     RecInitReplyWire reply{};
     std::string encName;
     std::string audioEncName;
-    if (!worker::readPod(pipeServer.get(), reply, /*overlapped=*/true, kRecInitTimeoutMs) ||
-        !worker::readString(pipeServer.get(), encName, /*overlapped=*/true, kRecInitTimeoutMs) ||
-        !worker::readString(pipeServer.get(), audioEncName, /*overlapped=*/true, kRecInitTimeoutMs) ||
-        reply.ok == 0) {
+    const bool readOk =
+        worker::readPod(pipeServer.get(), reply, /*overlapped=*/true, kRecInitTimeoutMs) &&
+        worker::readString(pipeServer.get(), encName, /*overlapped=*/true, kRecInitTimeoutMs) &&
+        worker::readString(pipeServer.get(), audioEncName, /*overlapped=*/true, kRecInitTimeoutMs);
+    if (!readOk || reply.ok == 0) {
+        const DWORD readErr = GetLastError();
         DWORD childExit = STILL_ACTIVE;
         GetExitCodeProcess(childProc.get(), &childExit);
-        outResult.error = (reply.ok == 0)
-            ? ("worker_init_rejected(childExit=" + std::to_string(childExit) + ")")
-            : ("init_read_timeout_or_eof(childExit=" + std::to_string(childExit) + ")");
+        if (!readOk) {
+            outResult.timedOutOrCrashed = true;
+            const bool timedOut =
+                (readErr == ERROR_TIMEOUT || readErr == WAIT_TIMEOUT || childExit == STILL_ACTIVE);
+            outResult.error = (timedOut ? "init_timeout(childExit=" : "init_eof(childExit=")
+                + std::to_string(childExit) + ",err=" + std::to_string(readErr) + ")";
+        } else {
+            outResult.error = "worker_init_rejected(childExit=" + std::to_string(childExit) + ")";
+        }
         TerminateProcess(childProc.get(), 1);
         return false;
     }
@@ -860,6 +971,9 @@ void RecordEncodeWorkerClient::abortAndClose() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 int runRecordEncodeWorkerProcess(int argc, const wchar_t* const* argv) {
+    // 子进程入口初始化多线程 COM 与 Media Foundation，防止 Win11 MFT 在未初始化线程挂起
+    ScopedWorkerComAndMf comMfGuard;
+
     const std::wstring pipeName = worker::findCliOptionValue(argc, argv, worker::Constants::kFlagPipeName);
     const std::wstring parentPidStr = worker::findCliOptionValue(argc, argv, worker::Constants::kFlagParentPid);
     const DWORD parentPid = parentPidStr.empty() ? 0u : static_cast<DWORD>(std::wcstoul(parentPidStr.c_str(), nullptr, 10));

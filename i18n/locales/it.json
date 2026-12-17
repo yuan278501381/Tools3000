@@ -10075,7 +10075,22 @@
     "gesture_suffix_draw_first_short": "Traccia prima una direzione",
     "gesture_suffix_hint": "Premi senza rilasciare dopo il tratto per distinguere lo stesso gesto (es. ↑ + Clic sinistro)",
     "gesture_suffix_draw_first_tip": "Registra o seleziona prima un tratto direzionale",
-    "gesture_suffix_same_trigger_tip": "Non può coincidere con il pulsante di attivazione corrente"
+    "gesture_suffix_same_trigger_tip": "Non può coincidere con il pulsante di attivazione corrente",
+    "todo_rem_invalid_date": "Formato data non valido. Inserisci YYYY-MM-DD",
+    "todo_rem_invalid_time": "Formato ora non valido. Inserisci HH:MM (es. 22:30)",
+    "todo_qa_placeholder": "Aggiungi attività rapida... Invio per salvare, Esc per annullare",
+    "todo_qa_added_more": "Aggiunte {{count}}. Continua a scrivere per aggiungerne un’altra",
+    "todo_qa_switch_list": "Cambia elenco di destinazione ({{current}}/{{total}})",
+    "todo_qa_title": "Aggiunta rapida",
+    "todo_qa_keep_adding": "Continua",
+    "todo_qa_cancel_esc": "Annulla (Esc)",
+    "todo_qa_due_today": "Scade oggi",
+    "todo_qa_open_full": "Apri attività",
+    "ui_scale_toast_auto": "Scala interfaccia: Automatica ({{pct}}%)",
+    "ui_scale_toast_fixed": "Scala interfaccia: {{pct}}%",
+    "gen_ui_scale_title": "Scala globale dell’interfaccia",
+    "gen_ui_scale_auto": "Automatica (HiDPI intelligente)",
+    "cap_copy_drop_file_title": "Copia lo screenshot anche come file immagine (CF_HDROP)"
   },
   "workflows": {
     "hero_title": "Super Pannello e azioni rapide",
