@@ -633,6 +633,14 @@ bool KeyboardHook::isAnyCaptureOverlayVisible() const noexcept {
            m_scrollCaptureOverlayVisible.load(std::memory_order_acquire);
 }
 
+void KeyboardHook::setScreenAnnotatorDrawing(bool drawing) noexcept {
+    m_screenAnnotatorDrawing.store(drawing, std::memory_order_release);
+}
+
+bool KeyboardHook::isScreenAnnotatorDrawing() const noexcept {
+    return m_screenAnnotatorDrawing.load(std::memory_order_acquire);
+}
+
 bool KeyboardHook::injectTestKeyEvent(DWORD vkCode, UINT scanCode, bool isKeyUp, DWORD flags) {
     static const bool s_allowInjectedKeyboard =
         (GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", nullptr, 0) > 0);

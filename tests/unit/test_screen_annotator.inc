@@ -426,3 +426,42 @@ TEST(ScreenAnnotatorTest, OverlaySingletonStateJsonContractWithoutShowingWindows
     EXPECT_TRUE(state.contains("enablePenPressure"));
     EXPECT_TRUE(state.contains("showToolbar"));
 }
+
+TEST(ScreenAnnotatorTest, PassthroughExStyleToolbarHoleAndDoubleEscapePolicy) {
+    constexpr uint64_t kBaseHwStyle = 0x00200088ULL;  // WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+
+    // 1. 硬件合成管线切入穿透态必须同时置位 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+    const uint64_t hwPassthrough = computeCanvasExStyleForPassthrough(kBaseHwStyle, /*passthrough=*/true, /*usingHardwareCanvas=*/true);
+    EXPECT_NE(hwPassthrough & kAnnotatorExLayeredBit, 0ULL);
+    EXPECT_NE(hwPassthrough & kAnnotatorExTransparentBit, 0ULL);
+    EXPECT_NE(hwPassthrough & kAnnotatorExNoActivateBit, 0ULL);
+
+    // 2. 硬件合成管线切回绘画态必须同步清除 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+    const uint64_t hwDrawing = computeCanvasExStyleForPassthrough(hwPassthrough, /*passthrough=*/false, /*usingHardwareCanvas=*/true);
+    EXPECT_EQ(hwDrawing & kAnnotatorExLayeredBit, 0ULL);
+    EXPECT_EQ(hwDrawing & kAnnotatorExTransparentBit, 0ULL);
+    EXPECT_EQ(hwDrawing & kAnnotatorExNoActivateBit, 0ULL);
+
+    // 3. Layered DIB 回退管线在绘画态必须永久保留 WS_EX_LAYERED，仅清除穿透与无激活位
+    const uint64_t fallbackPassthrough = computeCanvasExStyleForPassthrough(
+        kAnnotatorExLayeredBit | 0x88ULL, /*passthrough=*/true, /*usingHardwareCanvas=*/false);
+    const uint64_t fallbackDrawing = computeCanvasExStyleForPassthrough(
+        fallbackPassthrough, /*passthrough=*/false, /*usingHardwareCanvas=*/false);
+    EXPECT_NE(fallbackDrawing & kAnnotatorExLayeredBit, 0ULL);
+    EXPECT_EQ(fallbackDrawing & kAnnotatorExTransparentBit, 0ULL);
+    EXPECT_EQ(fallbackDrawing & kAnnotatorExNoActivateBit, 0ULL);
+
+    // 4. 画布 WM_NCHITTEST 工具栏物理镂空判定（左闭右开）
+    EXPECT_TRUE(shouldTreatCanvasPointAsToolbarHole(true, 1000, 20, 2200, 140, 1500, 80));
+    EXPECT_TRUE(shouldTreatCanvasPointAsToolbarHole(true, 1000, 20, 2200, 140, 1000, 20));
+    EXPECT_FALSE(shouldTreatCanvasPointAsToolbarHole(true, 1000, 20, 2200, 140, 2200, 80));
+    EXPECT_FALSE(shouldTreatCanvasPointAsToolbarHole(true, 1000, 20, 2200, 140, 999, 80));
+    EXPECT_FALSE(shouldTreatCanvasPointAsToolbarHole(false, 1000, 20, 2200, 140, 1500, 80));
+
+    // 5. 穿透态快速双击 Esc 强制退出时间窗判定
+    EXPECT_FALSE(shouldExitPassthroughOnDoubleEscape(0, 1000));
+    EXPECT_TRUE(shouldExitPassthroughOnDoubleEscape(1000, 1250));
+    EXPECT_TRUE(shouldExitPassthroughOnDoubleEscape(1000, 1000 + kAnnotatorDoubleEscapeWindowMs));
+    EXPECT_FALSE(shouldExitPassthroughOnDoubleEscape(1000, 1000 + kAnnotatorDoubleEscapeWindowMs + 1));
+    EXPECT_FALSE(shouldExitPassthroughOnDoubleEscape(2000, 1500));
+}

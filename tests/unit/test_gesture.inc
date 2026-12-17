@@ -3445,6 +3445,8 @@ TEST(GestureAuditRegressionTest, A1_ExemptInteractiveOverlayClassesAndPointBypas
     EXPECT_FALSE(isGestureExemptInteractiveClassName(L"Tools3000_RadialMenuOverlay"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_DialogRibbon"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_DialogRibbonOverlay"));
+    EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_ScreenAnnotatorCanvas"));
+    EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_ScreenAnnotatorToolbar"));
 
     EXPECT_FALSE(isGestureExemptInteractiveClassName(L"Tools3000_StudioPreviewWindow"));
     EXPECT_FALSE(isGestureExemptInteractiveClassName(L"Chrome_WidgetWin_1"));

@@ -710,20 +710,27 @@ inline bool isGestureExemptInteractiveClassName(std::wstring_view cls) noexcept 
            cls == L"Tools3000_OcrResultWindow" ||
            cls == L"Tools3000_QuickTranslatePopup" ||
            cls == L"Tools3000_DialogRibbon" ||
-           cls == L"Tools3000_DialogRibbonOverlay";
+           cls == L"Tools3000_DialogRibbonOverlay" ||
+           cls == L"Tools3000_ScreenAnnotatorCanvas" ||
+           cls == L"Tools3000_ScreenAnnotatorToolbar";
 }
 
-/// 检查是否存在全局模态交互浮层处于可见状态（如全屏截图、长截图穿透框）
+/// 检查是否存在全局模态交互浮层处于可见状态（如全屏截图、长截图穿透框、非穿透态屏幕画板）
 inline bool isGestureGlobalModalOverlayVisible() noexcept {
-    auto visibleByClass = [](const wchar_t* clsName) noexcept -> bool {
+    auto visibleByClass = [](const wchar_t* clsName, bool requireInteractive) noexcept -> bool {
         HWND hwnd = nullptr;
         while ((hwnd = FindWindowExW(nullptr, hwnd, clsName, nullptr)) != nullptr) {
-            if (IsWindowVisible(hwnd)) return true;
+            if (!IsWindowVisible(hwnd)) continue;
+            if (requireInteractive && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0) {
+                continue;
+            }
+            return true;
         }
         return false;
     };
-    return visibleByClass(L"Tools3000_CaptureOverlay") ||
-           visibleByClass(L"Tools3000_ScrollCaptureOverlay");
+    return visibleByClass(L"Tools3000_CaptureOverlay", false) ||
+           visibleByClass(L"Tools3000_ScrollCaptureOverlay", false) ||
+           visibleByClass(L"Tools3000_ScreenAnnotatorCanvas", true);
 }
 
 /// 钩子按下瞬间光标命中的目标窗口分类结果（单次 WindowFromPoint 扫描即可同时判定）

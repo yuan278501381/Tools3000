@@ -828,6 +828,14 @@ impl SettingsAppView {
             .and_then(|v| v.get("showToolbar"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        // 单一事实源：实时从全局热键列表读取 Toggle Screen Annotator 当前绑定，杜绝硬编码写死 Ctrl+Alt+D
+        let annotator_shortcut: String = self
+            .hotkeys_list
+            .iter()
+            .find(|item| item.get("name").and_then(Value::as_str) == Some("Toggle Screen Annotator"))
+            .and_then(|item| item.get("shortcut").and_then(Value::as_str))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "Ctrl+Alt+D".to_string());
 
         elevated_card(pal)
             .p(px(16.0))
@@ -1314,7 +1322,12 @@ impl SettingsAppView {
                                 h_dir()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .child(kbd_combo_compact("Ctrl+Alt+D", pal))
+                                    .child(if annotator_shortcut.is_empty() {
+                                        kbd_cap(i18n::t_or_str("hotkey.unbound", "未绑定", "Unbound"), pal)
+                                            .into_any_element()
+                                    } else {
+                                        kbd_combo_compact(&annotator_shortcut, pal).into_any_element()
+                                    })
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
