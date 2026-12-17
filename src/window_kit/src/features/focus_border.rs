@@ -26,7 +26,9 @@ use std::sync::Once;
 use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -34,20 +36,136 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindow, GetWindowLongPtrW, IsIconic, IsWindow, IsWindowVisible, IsZoomed, LoadCursorW,
     RegisterClassExW, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, GW_HWNDPREV,
     HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA,
-    SWP_NOACTIVATE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RenderedVisualKey {
     w: i32,
     h: i32,
+    inset_left_bits: u32,
+    inset_top_bits: u32,
+    inset_right_bits: u32,
+    inset_bottom_bits: u32,
     bw_bits: u32,
     radius_bits: u32,
     alpha_bits: u32,
     accent_bits: [u32; 3],
     is_zoomed: bool,
     scale_bits: u32,
+}
+
+/// 焦点边框几何布局求解结果（四边独立防屏边/任务栏裁切 + 骑跨描边抗底边阴影吞噬）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FocusBorderLayout {
+    pub overlay_x: i32,
+    pub overlay_y: i32,
+    pub overlay_w: i32,
+    pub overlay_h: i32,
+    pub stroke_left: f32,
+    pub stroke_top: f32,
+    pub stroke_right: f32,
+    pub stroke_bottom: f32,
+}
+
+/// 纯几何焦点边框布局求解器：
+/// - 正常窗口：外扩 pad 用于承载柔和外发光，但主描边中心线精确骑跨目标窗口可视边界（半内半外），
+///   避免纯外挂细线被微信/Win11 深色底部阴影吞暗发灰；
+/// - 贴靠显示器/工作区边缘（或最大化）：自动收紧贴边一侧的外扩 pad 并将该侧描边向内贴齐，
+///   确保四条边 100% 完整可见，绝不被屏幕边缘或任务栏截断，也绝不溢出相邻副屏。
+pub fn compute_focus_border_layout(
+    target_rect: RectI,
+    monitor_bounds: Option<RectI>,
+    bw: f32,
+    scale: f32,
+    is_zoomed: bool,
+) -> FocusBorderLayout {
+    let half_bw = (bw * 0.5).max(0.5);
+    let desired_pad = if is_zoomed {
+        0
+    } else {
+        bw.ceil() as i32 + (3.0 * scale).round() as i32
+    };
+
+    let (pad_l, pad_t, pad_r, pad_b) = if let Some(mb) = monitor_bounds {
+        if is_zoomed {
+            (0, 0, 0, 0)
+        } else {
+            (
+                desired_pad.min((target_rect.left - mb.left).max(0)),
+                desired_pad.min((target_rect.top - mb.top).max(0)),
+                desired_pad.min((mb.right - target_rect.right).max(0)),
+                desired_pad.min((mb.bottom - target_rect.bottom).max(0)),
+            )
+        }
+    } else {
+        (desired_pad, desired_pad, desired_pad, desired_pad)
+    };
+
+    let overlay_x = target_rect.left - pad_l;
+    let overlay_y = target_rect.top - pad_t;
+    let overlay_w = (target_rect.width() + pad_l + pad_r).max(2);
+    let overlay_h = (target_rect.height() + pad_t + pad_b).max(2);
+
+    // 骑跨窗口可视边界：正常有外扩余量时描边中心紧贴可视边界（微外偏 0.25*bw，既抗阴影又不压内容）；
+    // 若该侧因贴屏边/任务栏导致余量不足 half_bw，则该侧自动内缩至 half_bw 完整保留线条！
+    let edge_inset = |edge_pad: i32| -> f32 {
+        if is_zoomed {
+            half_bw
+        } else {
+            let straddle = edge_pad as f32 - bw * 0.25;
+            straddle.max(half_bw)
+        }
+    };
+
+    let sl = edge_inset(pad_l);
+    let st = edge_inset(pad_t);
+    let sr = (overlay_w as f32 - edge_inset(pad_r)).max(sl + 1.0);
+    let sb = (overlay_h as f32 - edge_inset(pad_b)).max(st + 1.0);
+
+    FocusBorderLayout {
+        overlay_x,
+        overlay_y,
+        overlay_w,
+        overlay_h,
+        stroke_left: sl,
+        stroke_top: st,
+        stroke_right: sr,
+        stroke_bottom: sb,
+    }
+}
+
+pub(crate) fn query_monitor_work_bounds(rect: RectI) -> Option<RectI> {
+    let r = RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+    unsafe {
+        let hmon = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_invalid() {
+            return None;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let wr = RectI::new(
+                mi.rcWork.left,
+                mi.rcWork.top,
+                mi.rcWork.right,
+                mi.rcWork.bottom,
+            );
+            if wr.is_valid() {
+                return Some(wr);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -353,20 +471,26 @@ impl FocusBorderManager {
         } else {
             cfg.focus_border.corner_radius.clamp(0, 24) as f32 * scale
         };
-        let pad = if is_zoomed {
-            0
-        } else {
-            bw.ceil() as i32 + (3.0 * scale).round() as i32
-        };
-        let bx = rect.left - pad;
-        let by = rect.top - pad;
-        let w = rect.width() + pad * 2;
-        let h = rect.height() + pad * 2;
+        let layout = compute_focus_border_layout(
+            rect,
+            query_monitor_work_bounds(rect),
+            bw,
+            scale,
+            is_zoomed,
+        );
+        let bx = layout.overlay_x;
+        let by = layout.overlay_y;
+        let w = layout.overlay_w;
+        let h = layout.overlay_h;
         let alpha = cfg.focus_border.opacity.clamp(0.15, 1.0);
 
         let visual_key = RenderedVisualKey {
             w,
             h,
+            inset_left_bits: layout.stroke_left.to_bits(),
+            inset_top_bits: layout.stroke_top.to_bits(),
+            inset_right_bits: layout.stroke_right.to_bits(),
+            inset_bottom_bits: layout.stroke_bottom.to_bits(),
             bw_bits: bw.to_bits(),
             radius_bits: radius.to_bits(),
             alpha_bits: alpha.to_bits(),
@@ -375,7 +499,9 @@ impl FocusBorderManager {
             scale_bits: scale.to_bits(),
         };
 
-        // 零开销早退：同一目标、位置尺寸与置顶态均完全一致时直接返回（0 D2D / 0 图形工厂重建）
+        // 零开销早退前必须校验 Z-Order 健康度：
+        // 若用户点击微信/资源管理器等触发 Win32 重排导致边框窗掉到目标窗（甚至相邻旁窗）后面，
+        // 绝不早退，立刻走下方零重绘路径单次 SetWindowPos 将边框重新紧锚到目标正上方！
         if self.visible
             && self.last_target == target_id
             && self.last_rect == rect
@@ -383,7 +509,48 @@ impl FocusBorderManager {
             && self.last_target_topmost == target_topmost
             && self.last_visual_key == Some(visual_key)
         {
-            return false;
+            if let Some(bh) = self.overlay_hwnd {
+                if is_border_strictly_above_target(fg, bh, target_topmost) {
+                    return false;
+                }
+                let z_anchor = resolve_border_z_anchor(fg, bh, target_topmost);
+                unsafe {
+                    if !target_topmost && ((GetWindowLongPtrW(bh, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) != 0 {
+                        let _ = SetWindowPos(
+                            bh,
+                            HWND_NOTOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                        );
+                    }
+                    if target_topmost
+                        && ((GetWindowLongPtrW(bh, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) == 0
+                    {
+                        let _ = SetWindowPos(
+                            bh,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                        );
+                    }
+                    let _ = SetWindowPos(
+                        bh,
+                        z_anchor,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
+                return false;
+            }
         }
 
         if self.overlay_hwnd.is_none() {
@@ -400,9 +567,12 @@ impl FocusBorderManager {
         let need_redraw = self.last_visual_key != Some(visual_key);
 
         if !need_redraw {
-            // 240Hz 零重绘硬件瞬移（如键盘切分屏/跨屏/切同尺寸窗）：0 DIB 分配、0 Direct2D 调用！
+            // 240Hz 零重绘硬件瞬移（如键盘切分屏/跨屏/切同尺寸窗）：单次原子显示+紧锚，绝不再补 ShowWindow 破坏 Z 序！
             unsafe {
-                if !target_topmost && self.last_target_topmost {
+                if !target_topmost
+                    && (self.last_target_topmost
+                        || ((GetWindowLongPtrW(bh, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) != 0)
+                {
                     let _ = SetWindowPos(
                         bh,
                         HWND_NOTOPMOST,
@@ -410,13 +580,32 @@ impl FocusBorderManager {
                         by,
                         0,
                         0,
-                        SWP_NOSIZE | SWP_NOACTIVATE,
+                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                     );
                 }
-                let _ = SetWindowPos(bh, z_anchor, bx, by, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-                if !self.visible {
-                    let _ = ShowWindow(bh, SW_SHOWNOACTIVATE);
+                if target_topmost
+                    && ((GetWindowLongPtrW(bh, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) == 0
+                {
+                    let _ = SetWindowPos(
+                        bh,
+                        HWND_TOPMOST,
+                        bx,
+                        by,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
                 }
+                let show_flag = if !self.visible { SWP_SHOWWINDOW } else { Default::default() };
+                let _ = SetWindowPos(
+                    bh,
+                    z_anchor,
+                    bx,
+                    by,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | show_flag,
+                );
             }
             self.last_target = target_id;
             self.last_rect = rect;
@@ -436,16 +625,16 @@ impl FocusBorderManager {
         };
 
         let render_ok = render_layered_window_d2d_alpha(g, bh, bx, by, w, h, 255, |rt| unsafe {
-            let inset = if is_zoomed {
-                bw * 0.5
-            } else {
-                pad as f32 - bw * 0.5
-            };
-            let r = rect_f(inset, inset, w as f32 - inset, h as f32 - inset);
+            let r = rect_f(
+                layout.stroke_left,
+                layout.stroke_top,
+                layout.stroke_right,
+                layout.stroke_bottom,
+            );
             let rr = rounded_rect(r, radius);
             if !is_zoomed {
-                if let Ok(glow) = rt.CreateSolidColorBrush(&rgb_a(accent, alpha * 0.22), None) {
-                    rt.DrawRoundedRectangle(&rr, &glow, bw + 2.2 * scale, None);
+                if let Ok(glow) = rt.CreateSolidColorBrush(&rgb_a(accent, alpha * 0.28), None) {
+                    rt.DrawRoundedRectangle(&rr, &glow, bw + 2.4 * scale, None);
                 }
             }
             if let Ok(brush) = rt.CreateSolidColorBrush(&rgb_a(accent, alpha), None) {
@@ -462,13 +651,43 @@ impl FocusBorderManager {
         }
 
         unsafe {
-            if !target_topmost && self.last_target_topmost {
-                let _ = SetWindowPos(bh, HWND_NOTOPMOST, bx, by, w, h, SWP_NOACTIVATE);
+            if !target_topmost
+                && (self.last_target_topmost
+                    || ((GetWindowLongPtrW(bh, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) != 0)
+            {
+                let _ = SetWindowPos(
+                    bh,
+                    HWND_NOTOPMOST,
+                    bx,
+                    by,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
             }
-            let _ = SetWindowPos(bh, z_anchor, bx, by, w, h, SWP_NOACTIVATE);
-            if !self.visible {
-                let _ = ShowWindow(bh, SW_SHOWNOACTIVATE);
+            if target_topmost
+                && ((GetWindowLongPtrW(bh, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) == 0
+            {
+                let _ = SetWindowPos(
+                    bh,
+                    HWND_TOPMOST,
+                    bx,
+                    by,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
             }
+            let show_flag = if !self.visible { SWP_SHOWWINDOW } else { Default::default() };
+            let _ = SetWindowPos(
+                bh,
+                z_anchor,
+                bx,
+                by,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | show_flag,
+            );
         }
         self.last_target = target_id;
         self.last_rect = rect;
@@ -517,24 +736,21 @@ impl FocusBorderManager {
         } else {
             corner_radius.clamp(0, 24) as f32 * scale
         };
-        let pad = if is_zoomed {
-            0
-        } else {
-            bw.ceil() as i32 + (4.0 * scale).round() as i32
-        };
-        let bx = rect.left - pad;
-        let by = rect.top - pad;
-        let w = rect.width() + pad * 2;
-        let h = rect.height() + pad * 2;
+        let monitor_bounds = query_monitor_work_bounds(rect);
+        let layout = compute_focus_border_layout(rect, monitor_bounds, bw, scale, is_zoomed);
+        let bx = layout.overlay_x;
+        let by = layout.overlay_y;
+        let w = layout.overlay_w;
+        let h = layout.overlay_h;
         let alpha = opacity.clamp(0.25, 1.0);
 
         let res = render_layered_window_d2d_alpha(g, bh, bx, by, w, h, 255, |rt| unsafe {
-            let inset = if is_zoomed {
-                bw * 0.5
-            } else {
-                pad as f32 - bw * 0.5
-            };
-            let r = rect_f(inset, inset, w as f32 - inset, h as f32 - inset);
+            let r = rect_f(
+                layout.stroke_left,
+                layout.stroke_top,
+                layout.stroke_right,
+                layout.stroke_bottom,
+            );
             let rr = rounded_rect(r, radius);
             if !is_zoomed {
                 if let Ok(glow) = rt.CreateSolidColorBrush(&rgb_a(accent, alpha * 0.30), None) {
@@ -549,8 +765,15 @@ impl FocusBorderManager {
             return false;
         }
         unsafe {
-            let _ = SetWindowPos(bh, HWND_TOPMOST, bx, by, w, h, SWP_NOACTIVATE);
-            let _ = ShowWindow(bh, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                bh,
+                HWND_TOPMOST,
+                bx,
+                by,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+            );
         }
         self.drag_hide = None;
         self.visible = true;
@@ -614,32 +837,77 @@ impl Drop for FocusBorderManager {
     }
 }
 
-/// 求解边框最精准的 Z-Order 插入锚点：
-/// - 置顶目标窗口 -> HWND_TOPMOST；
-/// - 普通前台窗口 -> 寻找其正上方最近一个非自身边框且非置顶的兄弟窗口，确保边框紧贴目标上方且绝不压住开始菜单/右键菜单/IME。
-fn resolve_border_z_anchor(fg: HWND, border_hwnd: HWND, target_topmost: bool) -> HWND {
-    if target_topmost {
-        return HWND_TOPMOST;
+/// 验证焦点/置顶边框窗是否真实处于目标窗口正上方（且同属正确置顶带、未掉到目标窗或旁窗后面）
+pub(crate) fn is_border_strictly_above_target(
+    fg: HWND,
+    border_hwnd: HWND,
+    target_topmost: bool,
+) -> bool {
+    unsafe {
+        if !IsWindow(border_hwnd).as_bool() || !IsWindowVisible(border_hwnd).as_bool() {
+            return false;
+        }
+        let bh_topmost = ((GetWindowLongPtrW(border_hwnd, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0) != 0;
+        if bh_topmost != target_topmost {
+            return false;
+        }
+        // 从 fg 沿 GW_HWNDPREV 向上回溯：若未遇实体普通遮挡窗即找到 border_hwnd，说明边框严丝合缝位于 fg 正上方
+        let mut cur = GetWindow(fg, GW_HWNDPREV).unwrap_or_default();
+        let mut steps = 0;
+        while !cur.0.is_null() && steps < 64 {
+            steps += 1;
+            if cur == border_hwnd {
+                return true;
+            }
+            if IsWindowVisible(cur).as_bool() && !is_window_cloaked(cur) {
+                let ex = GetWindowLongPtrW(cur, GWL_EXSTYLE) as u32;
+                let cur_topmost = (ex & WS_EX_TOPMOST.0) != 0;
+                if cur_topmost == target_topmost
+                    && !is_layered_zero_alpha(cur, ex)
+                    && (ex & WS_EX_TRANSPARENT.0) == 0
+                {
+                    // 中间夹进了另一个同层实体窗口，说明边框已落后失锚
+                    return false;
+                }
+            }
+            cur = GetWindow(cur, GW_HWNDPREV).unwrap_or_default();
+        }
+        false
     }
+}
+
+/// 求解边框最精准的 Z-Order 插入锚点：
+/// - 在目标窗口所属层级带（置顶带或普通带）内沿 GW_HWNDPREV 跳过不可见/透明穿透/0 透明度/Cloaked 幽灵工具窗，
+///   寻找其正上方最近一个同层实体窗并紧贴插入其下方（即严丝合缝位于目标窗口正上方）；
+/// - 若目标窗口本身已是所属带最顶层，则返回 HWND_TOPMOST（置顶带）或 HWND_TOP（普通带）。
+pub(crate) fn resolve_border_z_anchor(fg: HWND, border_hwnd: HWND, target_topmost: bool) -> HWND {
     unsafe {
         let mut cur = GetWindow(fg, GW_HWNDPREV).unwrap_or_default();
         let mut steps = 0;
-        while !cur.0.is_null() && steps < 12 {
+        while !cur.0.is_null() && steps < 64 {
             steps += 1;
             if cur == border_hwnd {
                 cur = GetWindow(cur, GW_HWNDPREV).unwrap_or_default();
                 continue;
             }
-            if IsWindowVisible(cur).as_bool() {
+            if IsWindowVisible(cur).as_bool() && !is_window_cloaked(cur) {
                 let ex = GetWindowLongPtrW(cur, GWL_EXSTYLE) as u32;
-                if (ex & WS_EX_TOPMOST.0) == 0 {
+                let cur_topmost = (ex & WS_EX_TOPMOST.0) != 0;
+                if cur_topmost == target_topmost
+                    && (ex & WS_EX_TRANSPARENT.0) == 0
+                    && !is_layered_zero_alpha(cur, ex)
+                {
                     return cur;
                 }
             }
             cur = GetWindow(cur, GW_HWNDPREV).unwrap_or_default();
         }
     }
-    HWND_TOP
+    if target_topmost {
+        HWND_TOPMOST
+    } else {
+        HWND_TOP
+    }
 }
 
 fn ensure_focus_border_class() {
@@ -713,5 +981,38 @@ mod tests {
         assert!(should_resume_after_drag(false, false, 24));
         assert!(!should_resume_after_drag(true, false, 80));
         assert!(should_resume_after_drag(true, false, 140));
+    }
+
+    #[test]
+    fn focus_border_layout_straddles_visual_edges_and_clamps_monitor_boundaries() {
+        let mon = RectI::new(0, 0, 1920, 1040);
+
+        // 1. 屏幕内部常规窗口：四边均匀外扩容纳柔光晕，描边骑跨窗口边界清晰可见
+        let mid = RectI::from_xywh(200, 160, 800, 600);
+        let lay_mid = compute_focus_border_layout(mid, Some(mon), 2.0, 1.0, false);
+        assert_eq!(lay_mid.overlay_x, 195);
+        assert_eq!(lay_mid.overlay_y, 155);
+        assert_eq!(lay_mid.overlay_w, 810);
+        assert_eq!(lay_mid.overlay_h, 610);
+        assert!((lay_mid.stroke_left - 4.5).abs() < 0.01);
+        assert!((lay_mid.stroke_right - (810.0 - 4.5)).abs() < 0.01);
+
+        // 2. 右下贴边窗口（紧贴屏右缘与任务栏顶缘）：贴边两侧自动零外扩并内缩至 half_bw，四边绝不被截断
+        let edge = RectI::new(1120, 440, 1920, 1040);
+        let lay_edge = compute_focus_border_layout(edge, Some(mon), 2.0, 1.0, false);
+        assert_eq!(lay_edge.overlay_x, 1115);
+        assert_eq!(lay_edge.overlay_y, 435);
+        assert_eq!(lay_edge.overlay_x + lay_edge.overlay_w, 1920);
+        assert_eq!(lay_edge.overlay_y + lay_edge.overlay_h, 1040);
+        assert!(lay_edge.stroke_right <= lay_edge.overlay_w as f32 - 1.0 + 0.01);
+        assert!(lay_edge.stroke_bottom <= lay_edge.overlay_h as f32 - 1.0 + 0.01);
+
+        // 3. 最大化窗口：严格贴合内缘且零溢出副屏
+        let lay_max = compute_focus_border_layout(mon, Some(mon), 3.0, 1.5, true);
+        assert_eq!(lay_max.overlay_x, 0);
+        assert_eq!(lay_max.overlay_y, 0);
+        assert_eq!(lay_max.overlay_w, 1920);
+        assert_eq!(lay_max.overlay_h, 1040);
+        assert!((lay_max.stroke_left - 1.5).abs() < 0.01);
     }
 }
