@@ -3921,3 +3921,97 @@ TEST(MouseHookOverlayWheelTest, IndependentFromGesturePauseAndFullscreenSuspend)
     EXPECT_FALSE(hook.injectRawEventForTesting(HC_ACTION, WM_MOUSEWHEEL, vWheel));
     EXPECT_EQ(wheelCalls, 2);
 }
+
+#include "ui/ClipboardHoverPreviewWindow.h"
+
+TEST(ClipboardAdaptivePaneAndViewerContractTest, SingleAndSplitWidthsResizeSafelyAndRespectViewerToggle) {
+    using namespace tools3000::ui;
+
+    // 1. 单/双栏形态判定与独立宽度解析 (#159)
+    EXPECT_FALSE(ClipboardPopupPolicy::isEffectiveSinglePaneMode(true, false));
+    EXPECT_TRUE(ClipboardPopupPolicy::isEffectiveSinglePaneMode(false, false));
+    EXPECT_TRUE(ClipboardPopupPolicy::isEffectiveSinglePaneMode(true, true));
+
+    EXPECT_EQ(ClipboardPopupPolicy::effectiveWidthDipForMode(true, false, 420, 780), 780);
+    EXPECT_EQ(ClipboardPopupPolicy::effectiveWidthDipForMode(false, false, 420, 780), 420);
+    EXPECT_EQ(ClipboardPopupPolicy::effectiveWidthDipForMode(true, true, 420, 780), 420);
+    // 边界钳制
+    EXPECT_EQ(ClipboardPopupPolicy::effectiveWidthDipForMode(false, false, 120, 780), 380);
+    EXPECT_EQ(ClipboardPopupPolicy::effectiveWidthDipForMode(true, false, 420, 320), 560);
+
+    // 2. 切换单/双栏平滑伸缩窗口：默认固定左边缘，右缘超界自动优雅向左回退 (#159)
+    const RECT work1080p{0, 0, 1920, 1040};
+    const RECT curMid{200, 180, 960, 740}; // 760x560 @ 96 DPI
+    const RECT shrunk = ClipboardPopupPolicy::computeModeResizeRect(curMid, work1080p, 96u, 420);
+    EXPECT_EQ(shrunk.left, 200);
+    EXPECT_EQ(shrunk.top, 180);
+    EXPECT_EQ(shrunk.right - shrunk.left, 420);
+    EXPECT_EQ(shrunk.bottom - shrunk.top, 560);
+
+    // 靠右边缘的单栏展开双栏时，向左回退贴齐工作区右缘，永不掉出屏幕
+    const RECT curNearRight{1480, 180, 1900, 740}; // 420px wide near right edge
+    const RECT expanded = ClipboardPopupPolicy::computeModeResizeRect(curNearRight, work1080p, 96u, 760);
+    EXPECT_EQ(expanded.right, 1920);
+    EXPECT_EQ(expanded.left, 1160);
+    EXPECT_EQ(expanded.top, 180);
+
+    // 3. 严格尊重内置 Picasa 看图器启用开关 (#160)
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldUseBuiltinPicasaViewer(false, true));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldUseBuiltinPicasaViewer(true, false));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldUseBuiltinPicasaViewer(true, true));
+
+    // 4. 悬停放大预览模式门控 (#160)
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldShowHoverPreview("off", false, true));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldShowHoverPreview("single_only", true, false));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldShowHoverPreview("single_only", false, false));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldShowHoverPreview("single_only", true, true));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldShowHoverPreview("always", true, false));
+}
+
+TEST(ClipboardHoverPreviewPolicyTest, TriModalImageLayoutAndOffPopupDockingPreventClipping) {
+    using namespace tools3000::ui;
+
+    // 1. 小图 (240x160 <= 700x540)：必须 1:1 原尺寸居中，绝不暴力拉伸模糊
+    const auto smallLayout = ClipboardHoverPreviewPolicy::solveImageLayout(240, 160, 700, 540);
+    EXPECT_EQ(smallLayout.kind, HoverImageLayoutKind::SmallNative);
+    EXPECT_EQ(smallLayout.dstW, 240);
+    EXPECT_EQ(smallLayout.dstH, 160);
+    EXPECT_EQ(smallLayout.zoomPercent, 100);
+
+    // 2. 常规 4K 大图 (3840x2160)：等比 contain 缩放并报告精准缩放比
+    const auto bigLayout = ClipboardHoverPreviewPolicy::solveImageLayout(3840, 2160, 700, 540);
+    EXPECT_EQ(bigLayout.kind, HoverImageLayoutKind::StandardContain);
+    EXPECT_EQ(bigLayout.dstW, 700);
+    EXPECT_NEAR(bigLayout.dstH, 394, 1);
+    EXPECT_NEAR(bigLayout.zoomPercent, 18, 1);
+
+    // 3. 超长竖图 (1080x6400, aspect=5.92 > 2.2)：必须 Fit-Width Top-Crop 首屏清晰裁切，避免缩成细牙签
+    const auto longLayout = ClipboardHoverPreviewPolicy::solveImageLayout(1080, 6400, 700, 540);
+    EXPECT_EQ(longLayout.kind, HoverImageLayoutKind::LongVerticalTopCrop);
+    EXPECT_EQ(longLayout.dstW, 700);
+    EXPECT_EQ(longLayout.dstH, 540);
+    EXPECT_EQ(longLayout.srcCropW, 1080);
+    EXPECT_LT(longLayout.srcCropH, 1000); // 仅取顶部可读首屏而非全图 6400px
+
+    // 4. 窗外智能停靠：右侧宽裕时优先停靠右侧；右侧不足时自动翻左侧，始终留在工作区内
+    const RECT work{0, 0, 1920, 1040};
+    const RECT popupLeft{100, 200, 520, 760};
+    const RECT dockRight = ClipboardHoverPreviewPolicy::computeDockRect(popupLeft, work, 380, 500, 420, 10, 8);
+    EXPECT_GE(dockRight.left, popupLeft.right + 10);
+    EXPECT_LE(dockRight.right, work.right - 8);
+    EXPECT_GE(dockRight.top, work.top + 8);
+    EXPECT_LE(dockRight.bottom, work.bottom - 8);
+
+    const RECT popupRight{1450, 200, 1870, 760};
+    const RECT dockLeft = ClipboardHoverPreviewPolicy::computeDockRect(popupRight, work, 380, 500, 420, 10, 8);
+    EXPECT_LE(dockLeft.right, popupRight.left - 10);
+    EXPECT_GE(dockLeft.left, work.left + 8);
+
+    // 5. 条目资格判定（图片/文件/长文本触发，短文本与纯色不打扰）
+    EXPECT_TRUE(ClipboardHoverPreviewPolicy::shouldTriggerHoverPreviewForItem("image", "", 0, 800, 600));
+    EXPECT_TRUE(ClipboardHoverPreviewPolicy::shouldTriggerHoverPreviewForItem("files", "", 3, 0, 0));
+    EXPECT_FALSE(ClipboardHoverPreviewPolicy::shouldTriggerHoverPreviewForItem("text", "hello world", 0, 0, 0));
+    EXPECT_TRUE(ClipboardHoverPreviewPolicy::shouldTriggerHoverPreviewForItem("text", "line1\nline2\nline3", 0, 0, 0));
+    EXPECT_TRUE(ClipboardHoverPreviewPolicy::shouldTriggerHoverPreviewForItem("text", std::string(160, 'A'), 0, 0, 0));
+    EXPECT_FALSE(ClipboardHoverPreviewPolicy::shouldTriggerHoverPreviewForItem("color", "#8B5CF6", 0, 0, 0));
+}

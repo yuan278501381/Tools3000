@@ -32,8 +32,86 @@ namespace tools3000::ui {
 struct ClipboardPopupPolicy {
     static constexpr int MIN_WINDOW_WIDTH_DIP = 380;
     static constexpr int MIN_WINDOW_HEIGHT_DIP = 360;
+    static constexpr int DEFAULT_SINGLE_PANE_WIDTH_DIP = 420;
+    static constexpr int MAX_SINGLE_PANE_WIDTH_DIP = 1200;
+    static constexpr int MIN_SPLIT_PANE_WIDTH_DIP = 560;
+    static constexpr int DEFAULT_SPLIT_PANE_WIDTH_DIP = 760;
     static constexpr uint64_t NATIVE_DRAG_HIDE_GRACE_MS = 1200;
     static constexpr uint64_t PASTE_KEEP_OPEN_GRACE_MS = 1200;
+
+    /// 判断当前配置是否处于单栏（无右侧详情栏）形态（#159）
+    static constexpr bool isEffectiveSinglePaneMode(bool showPreviewPane, bool minimalMode) noexcept {
+        return !showPreviewPane || minimalMode;
+    }
+
+    /// 按单/双栏形态解析生效逻辑宽度 (DIP)（#159）
+    static constexpr int effectiveWidthDipForMode(
+        bool showPreviewPane,
+        bool minimalMode,
+        int singlePaneWidthDip,
+        int splitPaneWidthDip) noexcept {
+        if (isEffectiveSinglePaneMode(showPreviewPane, minimalMode)) {
+            return std::clamp(singlePaneWidthDip, MIN_WINDOW_WIDTH_DIP, MAX_SINGLE_PANE_WIDTH_DIP);
+        }
+        return std::clamp(splitPaneWidthDip, MIN_SPLIT_PANE_WIDTH_DIP, 2400);
+    }
+
+    /// 切换单栏/双栏时的窗口宽度平滑伸缩求解器（#159）：
+    /// - 保持顶边 Y 与物理高度不变；
+    /// - 优先固定左边缘向右伸展/收缩；若展开后右缘超出当前显示器工作区，则优雅向左回退贴齐右缘绝不掉出屏幕。
+    static inline RECT computeModeResizeRect(
+        const RECT& currentRect,
+        const RECT& monitorWorkArea,
+        unsigned dpi,
+        int targetWidthDip) noexcept {
+        const unsigned safeDpi = (dpi >= 72u) ? dpi : 96u;
+        const float scale = tools3000::core::dpi::scaleForDpi(safeDpi);
+        const int minW = tools3000::core::dpi::scaleMetric(MIN_WINDOW_WIDTH_DIP, scale);
+        const int workW = (std::max)(minW, static_cast<int>(monitorWorkArea.right - monitorWorkArea.left));
+        const int desiredDipW = std::clamp(targetWidthDip, MIN_WINDOW_WIDTH_DIP, 2400);
+        const int nextW = std::clamp(tools3000::core::dpi::scaleMetric(desiredDipW, scale), minW, workW);
+        const int curH = (std::max)(
+            tools3000::core::dpi::scaleMetric(MIN_WINDOW_HEIGHT_DIP, scale),
+            static_cast<int>(currentRect.bottom - currentRect.top));
+
+        int nextLeft = currentRect.left;
+        if (nextLeft + nextW > monitorWorkArea.right) {
+            nextLeft = monitorWorkArea.right - nextW;
+        }
+        if (nextLeft < monitorWorkArea.left) {
+            nextLeft = monitorWorkArea.left;
+        }
+        int nextTop = currentRect.top;
+        if (nextTop + curH > monitorWorkArea.bottom) {
+            nextTop = monitorWorkArea.bottom - curH;
+        }
+        if (nextTop < monitorWorkArea.top) {
+            nextTop = monitorWorkArea.top;
+        }
+        return RECT{nextLeft, nextTop, nextLeft + nextW, nextTop + curH};
+    }
+
+    /// 判定在当前模式下是否应启用卡片悬停窗外放大预览 (#160)
+    static inline bool shouldShowHoverPreview(
+        std::string_view hoverPreviewMode,
+        bool showPreviewPane,
+        bool minimalMode) noexcept {
+        if (hoverPreviewMode == "off") {
+            return false;
+        }
+        if (hoverPreviewMode == "always") {
+            return true;
+        }
+        return isEffectiveSinglePaneMode(showPreviewPane, minimalMode);
+    }
+
+    /// 判定双击/打开剪贴板图片时是否应启动内置 Picasa 看图器 (#160)：
+    /// 必须同时满足用户启用了 picasa_viewer 插件且可执行文件存在；未启用时严格交由系统默认看图器打开。
+    static constexpr bool shouldUseBuiltinPicasaViewer(
+        bool picasaPluginEnabled,
+        bool viewerExeExists) noexcept {
+        return picasaPluginEnabled && viewerExeExists;
+    }
 
     /// 纯数学多屏定位描述与求解输入（支持 100% 无 HWND 确定性多屏混合 DPI 单元测试）
     struct MonitorLayoutTarget {
