@@ -673,7 +673,7 @@ impl SettingsAppView {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.accent_text)
                             .child(ltr_isolate(&right_label)),
@@ -1132,7 +1132,7 @@ impl SettingsAppView {
                                                             .flex_wrap()
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                     .font_weight(FontWeight::SEMIBOLD)
                                                                     .child(i18n::tr_zh_str("DeepOCR PP-OCRv6 轻量主力模型 (Mobile)")),
                                                             )
@@ -1157,7 +1157,7 @@ impl SettingsAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::tr_zh_str("体积约 30 MB · 内置 50 种语言（中英日及拉丁语系），毫秒级高精度离线识字")),
@@ -1313,7 +1313,7 @@ impl SettingsAppView {
                                                             .flex_wrap()
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                     .font_weight(FontWeight::SEMIBOLD)
                                                                     .child(i18n::tr_zh_str("DeepOCR PP-OCRv6 服务端精修模型 (Server)")),
                                                             )
@@ -1332,7 +1332,7 @@ impl SettingsAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::tr_zh_str("体积约 73 MB · 面向复杂多栏排版、密集表格与低清截图的高精度增强包")),
@@ -1506,7 +1506,7 @@ impl SettingsAppView {
                                                             .flex_wrap()
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                     .font_weight(FontWeight::SEMIBOLD)
                                                                     .child(i18n::tr_zh_str("AI 局部背景修补模型 (MI-GAN v2)")),
                                                             )
@@ -1533,7 +1533,7 @@ impl SettingsAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::tr_zh_str("体积约 27 MB · 用于复杂照片/海报背景的原位译图与贴图改字无痕背景补全")),
@@ -1712,7 +1712,7 @@ impl SettingsAppView {
                                             .child(lucide_svg("shield", 13.0).text_color(pal.text_muted))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("合规声明：仅限正当文档排版、截图翻译与演示隐私脱敏用途，严禁用于伪造账单/聊天记录/公文或非法去除版权水印。")),
                                             ),
@@ -1744,7 +1744,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_str("额外小语种识别包（韩 / 俄 / 阿 / 泰）")),
                                             )
@@ -1771,7 +1771,7 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("默认核心包已覆盖中英日与常见欧文；按需单选安装下列扩展包即可解锁小语种离线高精度识别")),
                                     ),
@@ -1923,7 +1923,7 @@ impl SettingsAppView {
                                                                 .flex_wrap()
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(crate::typography::TYPE_BODY))
+                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                         .font_weight(
                                                                             FontWeight::SEMIBOLD,
                                                                         )
@@ -1936,7 +1936,7 @@ impl SettingsAppView {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh(meta.desc)),
                                                         ),
@@ -2095,7 +2095,7 @@ impl SettingsAppView {
                                         .gap(px(6.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::tr_zh_str("选择要查看离线直链的小语种包：")),

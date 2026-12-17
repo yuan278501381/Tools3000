@@ -156,7 +156,7 @@ impl SettingsAppView {
                                             .child(
                                                 div()
                                                     .text_start_dir()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_fmt_str("常用收藏目录 ({{count}})", &[("count", &format!("{}", favs.len()))])),
                                             )
@@ -166,7 +166,7 @@ impl SettingsAppView {
                                         div()
                                             .w_full()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("直接将本地文件夹（或文件自动取其父目录）拖进此卡片即可瞬间收藏，在打开/保存对话框一键直达")),
@@ -336,7 +336,7 @@ impl SettingsAppView {
                                             .child(
                                                 div()
                                                     .text_start_dir()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_fmt_str("应用专属路径记忆 ({{mem_count}})", &[("mem_count", &format!("{}", mem_count))])),
                                             )
@@ -352,7 +352,7 @@ impl SettingsAppView {
                                         div()
                                             .w_full()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("全量展示所有已学习应用的上次目录；点击「固定工作区」后，该软件每次弹出文件框都将优先锁定在此目录")),
@@ -504,7 +504,7 @@ impl SettingsAppView {
                                                                 )
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                         .font_weight(FontWeight::MEDIUM)
                                                                         .text_color(pal.text_muted)
                                                                         .child(ts_label),
@@ -603,7 +603,7 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_fmt_str("对话框助手进程黑名单 ({{count}})", &[("count", &format!("{}", blist.len()))])),
                                     )
@@ -611,7 +611,7 @@ impl SettingsAppView {
                                         div()
                                             .w_full()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("列入黑名单的软件弹出文件对话框时完全保持原生行为；支持分号/逗号批量录入或直接准星抓取窗口")),
@@ -786,7 +786,7 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .child(if bl_presets_open {
@@ -818,7 +818,7 @@ impl SettingsAppView {
                                                 );
                                                 h_dir()
                                                     .id(SharedString::from(format!("dlg-bl-preset-{pi}")))
-                                                    .h(px(BTN_H_COMPACT))
+                                                    .h(crate::typography::spx(BTN_H_COMPACT))
                                                     .max_w_full()
                                                     .overflow_hidden()
                                                     .px(px(9.0))
@@ -858,7 +858,7 @@ impl SettingsAppView {
                                                         div()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(if already {
                                                                 FontWeight::SEMIBOLD
                                                             } else {

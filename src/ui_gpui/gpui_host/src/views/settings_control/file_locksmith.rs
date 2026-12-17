@@ -81,7 +81,7 @@ impl SettingsAppView {
                                 div()
                                     .min_w_0()
                                     .text_start_dir()
-                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(i18n::tr_zh_str("文件占用即时诊断台")),
@@ -149,7 +149,7 @@ impl SettingsAppView {
                                         div()
                                             .w_full()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child(i18n::t_or(
@@ -162,7 +162,7 @@ impl SettingsAppView {
                                         div()
                                             .w_full()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str(

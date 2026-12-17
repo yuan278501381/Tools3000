@@ -179,7 +179,7 @@ impl SettingsAppView {
                                     .min_w_0()
                                     .whitespace_normal()
                                     .text_start_dir()
-                                    .text_size(px(crate::typography::TYPE_TITLE))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_TITLE))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(title),
@@ -191,8 +191,8 @@ impl SettingsAppView {
                             .min_w_0()
                             .whitespace_normal()
                             .text_start_dir()
-                            .text_size(px(crate::typography::TYPE_BODY))
-                            .line_height(px(20.0))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                            .line_height(crate::typography::spx(20.0))
                             .text_color(pal.text_secondary)
                             .child(message),
                     )

@@ -1862,7 +1862,7 @@ impl TranslatorAppView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(TYPE_BODY))
+                                    .text_size(crate::typography::fpx(TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(i18n::t_or("", "翻译工作台", "Translator")),
@@ -1906,7 +1906,7 @@ impl TranslatorAppView {
                                                     .when(!active, |el| {
                                                         el.hover(|s| s.bg(pal.wash))
                                                     })
-                                                    .text_size(px(TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
                                                     .font_weight(if active {
                                                         FontWeight::SEMIBOLD
                                                     } else {
@@ -1983,7 +1983,7 @@ impl TranslatorAppView {
                                     ))
                                     .child(
                                         div()
-                                            .text_size(px(TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(TYPE_CAPTION))
                                             .font_weight(if watch_on {
                                                 FontWeight::SEMIBOLD
                                             } else {
@@ -2084,7 +2084,7 @@ impl TranslatorAppView {
                                                 } else {
                                                     pal.control_track
                                                 })
-                                                .text_size(px(TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .tabular_nums()
                                                 .text_color(if drawer_on {
@@ -2169,7 +2169,7 @@ impl TranslatorAppView {
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(TYPE_BODY))
+                                            .text_size(crate::typography::fpx(TYPE_BODY))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_primary)
                                             .child(src_label),
@@ -2239,7 +2239,7 @@ impl TranslatorAppView {
                                     .min_w_0()
                                     .flex_1()
                                     .truncate()
-                                    .text_size(px(TYPE_BODY))
+                                    .text_size(crate::typography::fpx(TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(tgt_label),
@@ -2262,7 +2262,7 @@ impl TranslatorAppView {
                     .gap(px(5.0))
                     .child(
                         div()
-                            .text_size(px(TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child(i18n::t_or("", "并行引擎：", "Engines:")),
@@ -2298,7 +2298,7 @@ impl TranslatorAppView {
                             })
                             .child(
                                 div()
-                                    .text_size(px(TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
                                     .font_weight(if checked {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -2315,7 +2315,7 @@ impl TranslatorAppView {
                     .child(
                         div()
                             .px(px(5.0))
-                            .text_size(px(TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .tabular_nums()
                             .text_color(pal.text_muted)
@@ -2422,7 +2422,7 @@ impl TranslatorAppView {
                                                     .min_w_0()
                                                     .flex_1()
                                                     .truncate()
-                                                    .text_size(px(TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(TYPE_BODY))
                                                     .font_weight(if selected {
                                                         FontWeight::SEMIBOLD
                                                     } else {
@@ -2486,7 +2486,7 @@ impl TranslatorAppView {
                                     .py(px(2.0))
                                     .rounded(px(R_CHIP))
                                     .bg(pal.control_track)
-                                    .text_size(px(TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .tabular_nums()
                                     .text_color(pal.text_muted)
@@ -2574,7 +2574,7 @@ impl TranslatorAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .child(i18n::t_or("", "粘贴", "Paste")),
@@ -2621,7 +2621,7 @@ impl TranslatorAppView {
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(ltr_isolate("Ctrl+Enter")),
@@ -2629,8 +2629,8 @@ impl TranslatorAppView {
                             .child(
                                 Button::new("tr-run-now")
                                     .primary()
-                                    .h(px(BTN_H_COMPACT + 2.0))
-                                    .px(px(12.0))
+                                    .h(crate::typography::spx(BTN_H_COMPACT + 2.0))
+                                    .px(crate::typography::spx(12.0))
                                     .rounded(px(R_CONTROL))
                                     .icon(t3k_btn_icon("sparkles"))
                                     .label(if self.translating {
@@ -2689,7 +2689,7 @@ impl TranslatorAppView {
                             .child(
                                 div()
                                     .font_family(mono.clone())
-                                    .text_size(px(TYPE_DISPLAY))
+                                    .text_size(crate::typography::fpx(TYPE_DISPLAY))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(pal.text_primary)
                                     .child(ltr_isolate(&dict.word)),
@@ -2701,7 +2701,7 @@ impl TranslatorAppView {
                                         .py(px(1.5))
                                         .rounded(px(R_CHIP))
                                         .bg(pal.control_track)
-                                        .text_size(px(TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
                                         .child(dict.source.clone()),
@@ -2741,7 +2741,7 @@ impl TranslatorAppView {
                             }))
                             .child(
                                 div()
-                                    .text_size(px(TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if saved { gold } else { pal.text_secondary })
                                     .child(if saved {
@@ -2787,7 +2787,7 @@ impl TranslatorAppView {
                                     }))
                                     .child(
                                         div()
-                                            .text_size(px(TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.accent_text)
                                             .child(i18n::t_or("", "美", "US")),
@@ -2795,7 +2795,7 @@ impl TranslatorAppView {
                                     .child(
                                         div()
                                             .font_family(mono.clone())
-                                            .text_size(px(TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .child(ltr_isolate(&dict.phonetic_us)),
@@ -2836,7 +2836,7 @@ impl TranslatorAppView {
                                     }))
                                     .child(
                                         div()
-                                            .text_size(px(TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.accent_text)
                                             .child(i18n::t_or("", "英", "UK")),
@@ -2844,7 +2844,7 @@ impl TranslatorAppView {
                                     .child(
                                         div()
                                             .font_family(mono.clone())
-                                            .text_size(px(TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .child(ltr_isolate(&dict.phonetic_uk)),
@@ -2884,7 +2884,7 @@ impl TranslatorAppView {
                                                 .rounded(px(R_CHIP))
                                                 .bg(pal.accent_soft)
                                                 .font_family(mono.clone())
-                                                .text_size(px(TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.accent_text)
                                                 .child(ltr_isolate(&m.pos)),
@@ -2900,8 +2900,8 @@ impl TranslatorAppView {
                                                     .w_full()
                                                     .whitespace_normal()
                                                     .text_start_dir()
-                                                    .text_size(px(TYPE_BODY))
-                                                    .line_height(px(20.0))
+                                                    .text_size(crate::typography::fpx(TYPE_BODY))
+                                                    .line_height(crate::typography::spx(20.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
                                                     .child(def.clone())
@@ -2922,8 +2922,8 @@ impl TranslatorAppView {
                                                 .w_full()
                                                 .whitespace_normal()
                                                 .italic()
-                                                .text_size(px(TYPE_CAPTION))
-                                                .line_height(px(LH_CAPTION + 1.0))
+                                                .text_size(crate::typography::fpx(TYPE_CAPTION))
+                                                .line_height(crate::typography::spx(LH_CAPTION + 1.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(ex.clone())
@@ -2948,7 +2948,7 @@ impl TranslatorAppView {
                                 .bg(pal.surface_elevated)
                                 .border_1()
                                 .border_color(pal.border_hairline)
-                                .text_size(px(TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_secondary)
                                 .child(f.clone())
@@ -3043,7 +3043,7 @@ impl TranslatorAppView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(TYPE_BODY))
+                                    .text_size(crate::typography::fpx(TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(disp_name),
@@ -3055,7 +3055,7 @@ impl TranslatorAppView {
                                         .py(px(1.5))
                                         .rounded(px(99.0))
                                         .bg(pal.control_track)
-                                        .text_size(px(TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .tabular_nums()
                                         .text_color(pal.text_muted)
@@ -3184,8 +3184,8 @@ impl TranslatorAppView {
                     .w_full()
                     .whitespace_normal()
                     .text_start_dir()
-                    .text_size(px(TYPE_SUBHEAD))
-                    .line_height(px(22.0))
+                    .text_size(crate::typography::fpx(TYPE_SUBHEAD))
+                    .line_height(crate::typography::spx(22.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_primary)
                     .child(item.text.clone())
@@ -3208,8 +3208,8 @@ impl TranslatorAppView {
                             .min_w(px(180.0))
                             .whitespace_normal()
                             .text_start_dir()
-                            .text_size(px(TYPE_CAPTION))
-                            .line_height(px(LH_CAPTION + 1.0))
+                            .text_size(crate::typography::fpx(TYPE_CAPTION))
+                            .line_height(crate::typography::spx(LH_CAPTION + 1.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.danger)
                             .child(err_msg),
@@ -3222,8 +3222,8 @@ impl TranslatorAppView {
                                 r.child(
                                     Button::new(SharedString::from(format!("tr-cfg-key-{idx}")))
                                         .outline()
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(9.0))
+                                        .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                        .px(crate::typography::spx(9.0))
                                         .rounded(px(R_CONTROL))
                                         .icon(t3k_btn_icon("settings"))
                                         .label(i18n::t_or("", "去配置 Key", "Configure Key"))
@@ -3235,8 +3235,8 @@ impl TranslatorAppView {
                             .child(
                                 Button::new(SharedString::from(format!("tr-retry-{idx}")))
                                     .ghost()
-                                    .h(px(BTN_H_COMPACT))
-                                    .px(px(8.0))
+                                    .h(crate::typography::spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .px(crate::typography::spx(8.0))
                                     .rounded(px(R_CONTROL))
                                     .icon(t3k_btn_icon("refresh-cw"))
                                     .label(i18n::t_or("", "重试", "Retry"))
@@ -3271,7 +3271,7 @@ impl TranslatorAppView {
                                     .child(Spinner::new().color(pal.accent))
                                     .child(
                                         div()
-                                            .text_size(px(TYPE_BODY))
+                                            .text_size(crate::typography::fpx(TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child(disp),
@@ -3279,7 +3279,7 @@ impl TranslatorAppView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or("", "请求中...", "Translating...")),
@@ -3348,7 +3348,7 @@ impl TranslatorAppView {
                         )
                         .child(
                             div()
-                                .text_size(px(TYPE_SUBHEAD))
+                                .text_size(crate::typography::fpx(TYPE_SUBHEAD))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .child(i18n::t_or(
@@ -3361,8 +3361,8 @@ impl TranslatorAppView {
                             div()
                                 .max_w(px(360.0))
                                 .whitespace_normal()
-                                .text_size(px(TYPE_CAPTION))
-                                .line_height(px(LH_CAPTION + 2.0))
+                                .text_size(crate::typography::fpx(TYPE_CAPTION))
+                                .line_height(crate::typography::spx(LH_CAPTION + 2.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_muted)
                                 .child(i18n::t_or(
@@ -3449,7 +3449,7 @@ impl TranslatorAppView {
                                 div()
                                     .py(px(24.0))
                                     .px(px(10.0))
-                                    .text_size(px(TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or(
@@ -3503,7 +3503,7 @@ impl TranslatorAppView {
                                         div()
                                             .w_full()
                                             .truncate()
-                                            .text_size(px(TYPE_BODY))
+                                            .text_size(crate::typography::fpx(TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child(h.source_text.clone()),
@@ -3512,7 +3512,7 @@ impl TranslatorAppView {
                                         div()
                                             .w_full()
                                             .truncate()
-                                            .text_size(px(TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .child(h.translated_text.clone()),
@@ -3524,7 +3524,7 @@ impl TranslatorAppView {
                                             .justify_between()
                                             .child(
                                                 div()
-                                                    .text_size(px(TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(engine_display_name(
@@ -3534,7 +3534,7 @@ impl TranslatorAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .tabular_nums()
                                                     .text_color(pal.text_muted)
@@ -3550,7 +3550,7 @@ impl TranslatorAppView {
                                 div()
                                     .py(px(24.0))
                                     .px(px(10.0))
-                                    .text_size(px(TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or(
@@ -3595,7 +3595,7 @@ impl TranslatorAppView {
                                                     .min_w_0()
                                                     .flex_1()
                                                     .truncate()
-                                                    .text_size(px(TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(v.word.clone()),
@@ -3639,7 +3639,7 @@ impl TranslatorAppView {
                                         card.child(
                                             div()
                                                 .font_family(mono.clone())
-                                                .text_size(px(TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.accent_text)
                                                 .child(ltr_isolate(&v.phonetic)),
@@ -3649,8 +3649,8 @@ impl TranslatorAppView {
                                         div()
                                             .w_full()
                                             .whitespace_normal()
-                                            .text_size(px(TYPE_CAPTION))
-                                            .line_height(px(LH_CAPTION))
+                                            .text_size(crate::typography::fpx(TYPE_CAPTION))
+                                            .line_height(crate::typography::spx(LH_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .child(v.translation.clone()),
@@ -3665,7 +3665,7 @@ impl TranslatorAppView {
                 Button::new("tr-drawer-clear-hist")
                     .outline()
                     .w_full()
-                    .h(px(BTN_H_STANDARD))
+                    .h(crate::typography::spx(BTN_H_STANDARD)).text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                     .rounded(px(R_CONTROL))
                     .icon(t3k_btn_icon("trash-2"))
                     .label(i18n::t_or("", "清空历史", "Clear History"))
@@ -3682,7 +3682,7 @@ impl TranslatorAppView {
                         Button::new("tr-vocab-exp-csv")
                             .outline()
                             .flex_1()
-                            .h(px(BTN_H_STANDARD))
+                            .h(crate::typography::spx(BTN_H_STANDARD))
                             .rounded(px(R_CONTROL))
                             .icon(t3k_btn_icon("download"))
                             .label(i18n::t_or("", "导出 CSV", "CSV"))
@@ -3695,7 +3695,7 @@ impl TranslatorAppView {
                         Button::new("tr-vocab-exp-anki")
                             .primary()
                             .flex_1()
-                            .h(px(BTN_H_STANDARD))
+                            .h(crate::typography::spx(BTN_H_STANDARD))
                             .rounded(px(R_CONTROL))
                             .icon(t3k_btn_icon("download"))
                             .label(i18n::t_or("", "导出 Anki", "Anki"))
@@ -3743,7 +3743,7 @@ impl TranslatorAppView {
                             div()
                                 .min_w_0()
                                 .whitespace_normal()
-                                .text_size(px(TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .child(msg.clone()),
@@ -3755,6 +3755,7 @@ impl TranslatorAppView {
 
 impl Render for TranslatorAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::theme_bridge::sync_window_rem_size(window);
         let _ = self.drain_async_messages(cx);
         let cur_locale = i18n::locale_code();
         if cur_locale != self.last_locale_code {

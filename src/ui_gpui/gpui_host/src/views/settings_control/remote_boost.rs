@@ -217,7 +217,7 @@ impl SettingsAppView {
                                             .flex_wrap()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_str("远程桌面会话实时护航状态")),
                                             )
@@ -331,7 +331,7 @@ impl SettingsAppView {
                                     .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child(i18n::tr_zh_str("远控直通透传系统热键清单 (7 项)")),
@@ -369,7 +369,7 @@ impl SettingsAppView {
                                             .child(kbd_combo(hk, pal))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child(i18n::tr_zh_str(desc)),
@@ -398,7 +398,7 @@ impl SettingsAppView {
                                     .gap(px(2.0))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("远控目标快速采集与内置支持清单")),
                                     )
@@ -543,7 +543,7 @@ impl SettingsAppView {
                                         .gap(px(6.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::tr_zh_fmt_str("内置远控客户端进程 ({{count}})", &[("count", &format!("{}", builtin_procs.len()))])),
@@ -618,7 +618,7 @@ impl SettingsAppView {
                                         .gap(px(6.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::tr_zh_fmt_str("内置远控窗口类名 ({{count}})", &[("count", &format!("{}", builtin_classes.len()))])),
@@ -714,7 +714,7 @@ impl SettingsAppView {
                                             .flex_wrap()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_fmt_str("自定义远控客户端进程 ({{count}})", &[("count", &format!("{}", custom_procs.len()))])),
                                             )
@@ -904,7 +904,7 @@ impl SettingsAppView {
                                             .flex_wrap()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_fmt_str("自定义远控窗口类名 ({{count}})", &[("count", &format!("{}", custom_classes.len()))])),
                                             )

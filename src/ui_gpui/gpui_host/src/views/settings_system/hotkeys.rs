@@ -233,8 +233,8 @@ impl SettingsAppView {
                         let next_f = fid.to_string();
                         h_dir()
                             .id(SharedString::from(format!("hk-health-{fid}")))
-                            .h(px(BTN_H_COMPACT))
-                            .px(px(10.0))
+                            .h(crate::typography::spx(BTN_H_COMPACT))
+                            .px(crate::typography::spx(10.0))
                             .rounded(px(R_CHIP))
                             .gap(px(6.0))
                             .items_center()
@@ -253,7 +253,7 @@ impl SettingsAppView {
                             .child(div().size(px(6.5)).rounded(px(99.0)).bg(dot_col))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(if active {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -318,7 +318,7 @@ impl SettingsAppView {
                             .child(lucide_svg(dom_icon, 13.5).text_color(pal.text_muted))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
                                     .child(format!("{} ({})", i18n::t_or_str("", dom_spec.title_zh, dom_spec.title_en), rows.len())),
@@ -485,7 +485,7 @@ impl SettingsAppView {
                         .items_center()
                         .child(
                             div()
-                                .text_size(px(crate::typography::TYPE_BODY))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                 .text_color(pal.text_muted)
                                 .child(i18n::tr_zh_str("当前筛选条件下暂无匹配的全局快捷键")),
                         ),
@@ -525,7 +525,7 @@ impl SettingsAppView {
                                 .child(lucide_svg("shield", 14.5).text_color(pal.text_secondary))
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_BODY))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(i18n::tr_zh_str("全局免打扰排除应用名单")),
                                 )
@@ -977,7 +977,7 @@ impl SettingsAppView {
                         .child(lucide_svg("keyboard", 13.5).text_color(pal.text_muted))
                         .child(
                             div()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_muted)
                                 .child(heading_text),
@@ -989,7 +989,7 @@ impl SettingsAppView {
                         .items_center()
                         .child(
                             div()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(i18n::tr_zh_str("当前筛选域或关键词下暂无匹配的功能内上下文快捷键")),
                         )

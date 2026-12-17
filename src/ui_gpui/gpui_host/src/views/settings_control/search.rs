@@ -65,7 +65,7 @@ impl SettingsAppView {
                                             .min_w(px(220.0))
                                             .text_start_dir()
                                             .whitespace_normal()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::t_or(
@@ -282,13 +282,13 @@ impl SettingsAppView {
                                             .gap(px(2.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_str("全盘 NTFS MFT 索引服务监控")),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::t_or(
                                                         "",
@@ -508,7 +508,7 @@ impl SettingsAppView {
                                                 .min_w_0()
                                                 .truncate()
                                                 .text_start_dir()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(lbl),
@@ -519,7 +519,7 @@ impl SettingsAppView {
                                                 .min_w_0()
                                                 .truncate()
                                                 .text_start_dir()
-                                                .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                 .font_weight(FontWeight::BOLD)
                                                 .tabular_nums()
                                                 .text_color(if accent { pal.accent_text } else { pal.text_primary })
@@ -532,7 +532,7 @@ impl SettingsAppView {
                                                     .min_w_0()
                                                     .truncate()
                                                     .text_start_dir()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(s),
@@ -601,13 +601,13 @@ impl SettingsAppView {
                                             .gap(px(1.5))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_fmt_str("索引驱动器范围 ({{count}} / {{count_2}} 已勾选)", &[("count", &format!("{}", enabled_drive_set.len())), ("count_2", &format!("{}", self.search_drives.len()))])),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("左侧勾选控制搜索查询范围；右侧按钮可一键排除底层索引并释放坏道盘/冷盘句柄")),
@@ -669,7 +669,7 @@ impl SettingsAppView {
                                     .py(px(12.0))
                                     .border_t_1()
                                     .border_color(pal.divider)
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh_str("暂未探测到本机磁盘驱动器列表，点击上方「刷新状态」重试"))
                                     .into_any_element()
@@ -819,7 +819,7 @@ impl SettingsAppView {
                                                                     .child(micro_tag(fs, fs.eq_ignore_ascii_case("NTFS"), pal))
                                                                     .when(is_index_excluded, |r| r.child(micro_tag(i18n::tr_zh_str("已排除索引"), false, pal)))
                                                                     .when_some(scan_status_text, |r, txt| {
-                                                                        r.child(div().text_size(px(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).tabular_nums().text_color(pal.accent_text).child(txt))
+                                                                        r.child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).tabular_nums().text_color(pal.accent_text).child(txt))
                                                                     }),
                                                             )
                                                             .child(
@@ -850,14 +850,14 @@ impl SettingsAppView {
                                                             .gap(px(1.5))
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                     .font_weight(FontWeight::SEMIBOLD)
                                                                     .text_color(pal.text_primary)
                                                                     .child(i18n::tr_zh_fmt_str("剩余 {{size}}", &[("size", &format!("{}", format_bytes_human(free_b)))])),
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(pal.text_muted)
                                                                     .child(i18n::tr_zh_fmt_str("总容量 {{size}}", &[("size", &format!("{}", format_bytes_human(total_b)))])),
@@ -920,7 +920,7 @@ impl SettingsAppView {
                                             .items_center()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_str("排除索引目录与隐私屏蔽")),
                                             )
@@ -980,7 +980,7 @@ impl SettingsAppView {
                                                         div()
                                                             .w_full()
                                                             .text_start_dir()
-                                                            .text_size(px(crate::typography::TYPE_BODY))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
                                                             .child(i18n::tr_zh_str("排除隐藏文件")),
@@ -989,7 +989,7 @@ impl SettingsAppView {
                                                         div()
                                                             .w_full()
                                                             .text_start_dir()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::t_or(
@@ -1040,7 +1040,7 @@ impl SettingsAppView {
                                                         div()
                                                             .w_full()
                                                             .text_start_dir()
-                                                            .text_size(px(crate::typography::TYPE_BODY))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
                                                             .child(i18n::t_or(
@@ -1053,7 +1053,7 @@ impl SettingsAppView {
                                                         div()
                                                             .w_full()
                                                             .text_start_dir()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::t_or(
@@ -1172,7 +1172,7 @@ impl SettingsAppView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh_str("提示：支持粘贴带引号路径及分号 `;` / 换行批量多路径，自动统一为标准反斜杠格式并大小写去重。")),
                             )
@@ -1192,13 +1192,13 @@ impl SettingsAppView {
                                             .gap(px(2.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_str("隐私护盾已就绪 · 暂未添加自定义排除目录")),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::t_or(
                                                         "",
@@ -1315,7 +1315,7 @@ impl SettingsAppView {
                                                     .child(
                                                         div()
                                                             .text_start_dir()
-                                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .child(i18n::tr_zh_str("全文检索 (content:) 支持格式管理")),
                                                     )
@@ -1332,7 +1332,7 @@ impl SettingsAppView {
                                                 div()
                                                     .w_full()
                                                     .text_start_dir()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("点击大类开关或单个扩展名芯片即可精细控制正文穿透扫描范围，支持增删自定义扩展名")),
@@ -1460,7 +1460,7 @@ impl SettingsAppView {
                                                                     .min_w_0()
                                                                     .truncate()
                                                                     .text_start_dir()
-                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                     .font_weight(FontWeight::SEMIBOLD)
                                                                     .child(cname_disp),
                                                             )
@@ -1573,7 +1573,7 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_fmt_str("自定义文本扩展名 ({{count}})", &[("count", &format!("{}", custom_formats.len()))])),
                                     )
@@ -1848,7 +1848,7 @@ impl SettingsAppView {
                                             .gap(px(2.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_str("AI 编程助手 MCP 接入与 CLI 命令行工具")),
                                             )
@@ -1924,7 +1924,7 @@ impl SettingsAppView {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("在终端中运行以下命令，即可将 Tools3000 全盘搜索注册为 Claude Code 的原生 MCP Server：")),
@@ -1955,7 +1955,7 @@ impl SettingsAppView {
                                             .border_1()
                                             .border_color(pal.border_hairline)
                                             .font_family(cached_mono_font_family())
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_primary)
                                             .whitespace_normal()
@@ -1988,7 +1988,7 @@ impl SettingsAppView {
                                                         div()
                                                             .flex_1()
                                                             .min_w_0()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_secondary)
                                                             .child(desc.clone()),
@@ -2017,7 +2017,7 @@ impl SettingsAppView {
                                                     .w_full()
                                                     .min_w_0()
                                                     .font_family(cached_mono_font_family())
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
                                                     .whitespace_normal()
@@ -2041,7 +2041,7 @@ impl SettingsAppView {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("粘贴到 Cursor / Claude Desktop / Antigravity 的 MCP 配置文件中（标准 args: [\"mcp\"]）：")),
@@ -2076,7 +2076,7 @@ impl SettingsAppView {
                                                     .w_full()
                                                     .min_w_0()
                                                     .font_family(cached_mono_font_family())
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
                                                     .whitespace_normal()
@@ -2100,7 +2100,7 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("CLI / MCP 访问白名单与额外排除策略")),
                                     )
@@ -2108,7 +2108,7 @@ impl SettingsAppView {
                                         div()
                                             .w_full()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("细粒度收紧 AI 助手与命令行工具可检索的目录边界")),
@@ -2136,7 +2136,7 @@ impl SettingsAppView {
                                                     .child(
                                                         div()
                                                             .text_start_dir()
-                                                            .text_size(px(crate::typography::TYPE_BODY))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
                                                             .child(i18n::tr_zh_str("允许访问根目录白名单")),
@@ -2369,7 +2369,7 @@ impl SettingsAppView {
                                                     .child(
                                                         div()
                                                             .text_start_dir()
-                                                            .text_size(px(crate::typography::TYPE_BODY))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
                                                             .child(i18n::tr_zh_str("额外禁止访问路径")),
@@ -2596,13 +2596,13 @@ impl SettingsAppView {
                                             .gap(px(2.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_str("Everything 1.4 IPC 兼容桥状态")),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("让 Total Commander、Listary 等支持 Everything IPC 的工具透明接入 Tools3000 索引")),
                                             ),
@@ -2706,13 +2706,13 @@ impl SettingsAppView {
                                         .gap(px(1.5))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(title),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .child(subtitle),
                                         ),
@@ -2756,7 +2756,7 @@ impl SettingsAppView {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .text_end_dir()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .child(desc.clone()),
