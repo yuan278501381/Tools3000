@@ -198,6 +198,10 @@ public:
     void setScrollCaptureOverlayVisible(bool visible) noexcept;
     bool isAnyCaptureOverlayVisible() const noexcept;
 
+    /// 屏幕实时画图绘画态原子标记：绘画期间供鼠标水波纹/流光/双击 Ctrl 聚光灯 1ns 零锁自动静默（穿透态复位放行）
+    void setScreenAnnotatorDrawing(bool drawing) noexcept;
+    bool isScreenAnnotatorDrawing() const noexcept;
+
     /// 受控自动化测试按键注入入口（严格仅在 TOOLS3000_ALLOW_INJECTED_KEYBOARD=1 时生效，供无活动输入桌面的后台 CI 会话驱动完整回显管线）
     bool injectTestKeyEvent(DWORD vkCode, UINT scanCode, bool isKeyUp, DWORD flags = LLKHF_INJECTED);
 
@@ -247,6 +251,7 @@ private:
     std::atomic<bool> m_recordingMode{false};
     std::atomic<bool> m_captureOverlayVisible{false};
     std::atomic<bool> m_scrollCaptureOverlayVisible{false};
+    std::atomic<bool> m_screenAnnotatorDrawing{false};
     std::atomic<bool> m_realLCtrlDown{false};
     std::atomic<bool> m_realRCtrlDown{false};
     std::atomic<bool> m_syntheticAltGrCtrlDown{false};

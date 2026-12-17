@@ -111,7 +111,7 @@ private:
     void deactivateAndReleaseResources(bool resetDocument);
 
     // ── 画布窗口与硬件渲染管线 (D3D11 + D2D1 + DXGI Composition / Layered 回退) ──
-    HWND createPopupWindow(DWORD exStyle, const wchar_t* className, int x, int y, int w, int h);
+    HWND createPopupWindow(DWORD exStyle, const wchar_t* className, int x, int y, int w, int h, HWND ownerHwnd = nullptr);
     bool ensureWindowsCreated();
     bool ensureCanvasSurface();
     bool initHardwareCanvasPipeline(int width, int height);
@@ -120,6 +120,8 @@ private:
     bool initFallbackLayeredCanvas(int width, int height);
     void releaseCanvasGraphicsResources();
     void syncCanvasViewportToVirtualDesktop();
+    void ensureToolbarOnTopOfCanvas() noexcept;
+    void requestCanvasRender(bool immediate);
     void renderCanvas();
     void renderCanvasContent(ID2D1RenderTarget* rt, ID2D1Factory* factory, float width, float height);
     void renderSingleStroke(ID2D1RenderTarget* rt,
@@ -170,12 +172,16 @@ private:
     static constexpr const wchar_t* kCanvasWindowClass = L"Tools3000_ScreenAnnotatorCanvas";
     static constexpr const wchar_t* kToolbarWindowClass = L"Tools3000_ScreenAnnotatorToolbar";
     static constexpr const wchar_t* kHelperOwnerClass = L"Tools3000_ScreenAnnotatorHelperOwner";
+    static constexpr UINT_PTR kCanvasRenderTimerId = 0x5433;
+    static constexpr uint64_t kMinCanvasFrameIntervalMs = 8;  // ~120Hz 合帧上限，消除 1000Hz 鼠标在 4K 屏的重绘洪峰
 
     // ── 线程与窗口句柄状态 ──────────────────────────────────────────────────────
     HINSTANCE m_hInstance = nullptr;
     DWORD m_uiThreadId = 0;
     bool m_initialized = false;
     bool m_classesRegistered = false;
+    uint64_t m_lastCanvasRenderTickMs = 0;
+    bool m_canvasRenderPending = false;
 
     HWND m_helperOwnerHwnd = nullptr;
     HWND m_canvasHwnd = nullptr;

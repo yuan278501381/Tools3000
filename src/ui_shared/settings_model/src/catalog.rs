@@ -109,7 +109,7 @@ pub const HOTKEY_CATALOG: &[HotkeyCatalogEntry] = &[
     HotkeyCatalogEntry { raw_name: "WindowKit: Opacity Reset", label_zh: "恢复窗口 100% 不透明", label_en: "Reset Window Opacity", domain: HotkeyDomainId::WindowManager, rank: 73, supports_app_exclusion: false },
     // Input & Gesture
     HotkeyCatalogEntry { raw_name: "Toggle Spotlight", label_zh: "聚光灯 / 平滑放大触发键", label_en: "Toggle Spotlight / Zoom", domain: HotkeyDomainId::Input, rank: 80, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Toggle Screen Annotator", label_zh: "屏幕实时画图 / 标注", label_en: "Toggle Screen Drawing", domain: HotkeyDomainId::Input, rank: 81, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Toggle Screen Annotator", label_zh: "屏幕实时画图 / 标注", label_en: "Toggle Screen Drawing", domain: HotkeyDomainId::Input, rank: 81, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Toggle Keycast", label_zh: "快速开关按键回显", label_en: "Toggle Keycast HUD", domain: HotkeyDomainId::Input, rank: 82, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Pause Gestures", label_zh: "暂停 / 恢复鼠标手势", label_en: "Pause / Resume Gestures", domain: HotkeyDomainId::Input, rank: 83, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Toggle Gestures", label_zh: "暂停 / 恢复鼠标手势", label_en: "Toggle Mouse Gestures", domain: HotkeyDomainId::Input, rank: 84, supports_app_exclusion: false },
@@ -1009,6 +1009,13 @@ mod tests {
         assert!(filter_builtin_commands("daiban", None).iter().any(|c| c.index == 56));
         assert!(filter_builtin_commands("huatu", None).iter().any(|c| c.index == 57));
         assert_eq!(resolve_hotkey_display_name("Toggle Screen Annotator", true), "屏幕实时画图 / 标注");
+        assert_eq!(resolve_hotkey_display_name("Toggle Screen Annotator", false), "Toggle Screen Drawing");
+        assert_eq!(classify_hotkey_domain_and_rank("Toggle Screen Annotator").0, HotkeyDomainId::Input);
+        assert!(hotkey_supports_app_exclusion("Toggle Screen Annotator"));
+        assert!(HOTKEY_CATALOG
+            .iter()
+            .find(|e| e.raw_name == "Toggle Screen Annotator")
+            .is_some_and(|e| e.supports_app_exclusion));
     }
 
     #[test]

@@ -6,7 +6,10 @@
 #include "ui/KeyboardPipeline.h"
 
 #include "core/config/ConfigManager.h"
+#include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/KeyboardHook.h"
+#include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/mouse/MouseViewportManager.h"
@@ -407,7 +410,10 @@ void ScreenAnnotatorOverlay::enterDrawingOnUiThread() {
     m_isErasingDrag = false;
     m_activePointerId = 0;
     m_hoveredEraseStrokeId.reset();
+    m_lastCanvasRenderTickMs = 0;
+    m_canvasRenderPending = false;
     m_mode.store(static_cast<uint8_t>(AnnotatorMode::Drawing), std::memory_order_release);
+    tools3000::core::KeyboardHook::instance().setScreenAnnotatorDrawing(true);
 
     applyCanvasPassthroughStyle(/*passthrough=*/false);
     ShowWindow(m_canvasHwnd, SW_SHOW);
@@ -424,12 +430,12 @@ void ScreenAnnotatorOverlay::enterDrawingOnUiThread() {
             static_cast<float>(curPt.y - m_canvasRect.y), 0.5f};
     }
 
-    renderCanvas();
+    requestCanvasRender(/*immediate=*/true);
     if (cfg.showToolbar && m_toolbarHwnd && IsWindow(m_toolbarHwnd)) {
         updateToolbarPlacement(/*resetToDefaultIfUnset=*/wasInactive);
         renderToolbar();
         ShowWindow(m_toolbarHwnd, SW_SHOWNOACTIVATE);
-        SetWindowPos(m_toolbarHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ensureToolbarOnTopOfCanvas();
     }
 
     if (wasInactive) {
@@ -450,9 +456,10 @@ void ScreenAnnotatorOverlay::togglePassthroughOnUiThread() {
     m_hasCursorPos = false;
     m_hoveredEraseStrokeId.reset();
     m_mode.store(static_cast<uint8_t>(AnnotatorMode::Passthrough), std::memory_order_release);
+    tools3000::core::KeyboardHook::instance().setScreenAnnotatorDrawing(false);
 
     applyCanvasPassthroughStyle(/*passthrough=*/true);
-    renderCanvas();
+    requestCanvasRender(/*immediate=*/true);
 
     if (m_prevForegroundHwnd && IsWindow(m_prevForegroundHwnd) && IsWindowVisible(m_prevForegroundHwnd)) {
         SetForegroundWindow(m_prevForegroundHwnd);
@@ -460,8 +467,13 @@ void ScreenAnnotatorOverlay::togglePassthroughOnUiThread() {
     if (getSettings().showToolbar && m_toolbarHwnd && IsWindow(m_toolbarHwnd)) {
         renderToolbar();
         ShowWindow(m_toolbarHwnd, SW_SHOWNOACTIVATE);
-        SetWindowPos(m_toolbarHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ensureToolbarOnTopOfCanvas();
     }
+
+    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+        tools3000::core::UiI18n::trW(
+            L"鼠标穿透中 · 点顶部工具栏继续画图，点 × 或双击 Esc 退出",
+            L"Click-through active · Click toolbar to draw, × or double-Esc to exit")});
 
     broadcastStateChanged();
     LOG_INFO_L("屏幕实时画图已切换至鼠标穿透态（标注置顶可见、底层窗口可正常点击）",
@@ -487,15 +499,24 @@ void ScreenAnnotatorOverlay::clearAllOnUiThread() {
 
 void ScreenAnnotatorOverlay::applyCanvasPassthroughStyle(bool passthrough) {
     if (!m_canvasHwnd || !IsWindow(m_canvasHwnd)) return;
-    LONG_PTR ex = GetWindowLongPtrW(m_canvasHwnd, GWL_EXSTYLE);
-    ex = passthrough ? (ex | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
-                     : (ex & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE));
-    SetWindowLongPtrW(m_canvasHwnd, GWL_EXSTYLE, ex);
+    const uint64_t curEx = static_cast<uint64_t>(GetWindowLongPtrW(m_canvasHwnd, GWL_EXSTYLE));
+    const uint64_t nextEx = computeCanvasExStyleForPassthrough(curEx, passthrough, m_usingHardwareCanvas);
+    SetWindowLongPtrW(m_canvasHwnd, GWL_EXSTYLE, static_cast<LONG_PTR>(nextEx));
     SetWindowPos(m_canvasHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    ensureToolbarOnTopOfCanvas();
+}
+
+void ScreenAnnotatorOverlay::ensureToolbarOnTopOfCanvas() noexcept {
+    if (m_toolbarHwnd && IsWindow(m_toolbarHwnd) && IsWindowVisible(m_toolbarHwnd)) {
+        SetWindowPos(m_toolbarHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
 }
 
 void ScreenAnnotatorOverlay::deactivateAndReleaseResources(bool resetDocument) {
     if (GetCapture() == m_canvasHwnd || GetCapture() == m_toolbarHwnd) ReleaseCapture();
+    if (m_canvasHwnd && IsWindow(m_canvasHwnd)) KillTimer(m_canvasHwnd, kCanvasRenderTimerId);
+    m_canvasRenderPending = false;
+    m_lastCanvasRenderTickMs = 0;
     m_isDrawingStroke = false;
     m_isErasingDrag = false;
     m_tempPenTailEraser = false;
@@ -506,6 +527,7 @@ void ScreenAnnotatorOverlay::deactivateAndReleaseResources(bool resetDocument) {
     m_hoveredToolbarItem = ToolbarItemKind::None;
     m_pressedToolbarItem = ToolbarItemKind::None;
 
+    tools3000::core::KeyboardHook::instance().setScreenAnnotatorDrawing(false);
     const bool wasActive = (m_mode.exchange(static_cast<uint8_t>(AnnotatorMode::Inactive),
                                             std::memory_order_acq_rel) != static_cast<uint8_t>(AnnotatorMode::Inactive));
     if (resetDocument) { std::lock_guard lock(m_stateMutex); m_document.resetAll(); }
@@ -531,9 +553,11 @@ void ScreenAnnotatorOverlay::deactivateAndReleaseResources(bool resetDocument) {
 // 双窗创建与 Direct3D11 / Direct2D1 / DirectComposition 渲染管线
 // ─────────────────────────────────────────────────────────────────────────────
 
-HWND ScreenAnnotatorOverlay::createPopupWindow(DWORD exStyle, const wchar_t* className, int x, int y, int w, int h) {
+HWND ScreenAnnotatorOverlay::createPopupWindow(DWORD exStyle, const wchar_t* className,
+                                               int x, int y, int w, int h, HWND ownerHwnd) {
+    HWND owner = ownerHwnd ? ownerHwnd : m_helperOwnerHwnd;
     HWND hwnd = CreateWindowExW(exStyle, className, L"", WS_POPUP, x, y, w, h,
-                                m_helperOwnerHwnd, nullptr, m_hInstance, this);
+                                owner, nullptr, m_hInstance, this);
     if (hwnd) {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
         configureOverlayWindowChrome(hwnd);
@@ -547,20 +571,24 @@ bool ScreenAnnotatorOverlay::ensureWindowsCreated() {
     }
     if (!m_canvasHwnd || !IsWindow(m_canvasHwnd)) {
         m_canvasHwnd = createPopupWindow(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                                         kCanvasWindowClass, 0, 0, 1, 1);
+                                         kCanvasWindowClass, 0, 0, 1, 1, m_helperOwnerHwnd);
         if (!m_canvasHwnd) {
             m_canvasHwnd = createPopupWindow(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                                             kCanvasWindowClass, 0, 0, 1, 1);
+                                             kCanvasWindowClass, 0, 0, 1, 1, m_helperOwnerHwnd);
         }
         if (!m_canvasHwnd) return false;
         // 彻底禁用全屏画板 IME 组合上下文，杜绝中文输入法状态下 R/B/Y/G/O/W 与 1~7 快捷键被吞成 VK_PROCESSKEY
         ImmAssociateContext(m_canvasHwnd, nullptr);
     }
     if (!m_toolbarHwnd || !IsWindow(m_toolbarHwnd)) {
+        // 工具栏以画布窗口为 Win32 Owner：内核级硬性保证 Owned 窗永远位于画布 Z-Order 之上，
+        // 无论用户在画布上画多少笔、激活画布多少次，画布都 0% 可能反杀盖住工具栏！
         m_toolbarHwnd = createPopupWindow(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                          kToolbarWindowClass, 0, 0, 1, 1);
+                                          kToolbarWindowClass, 0, 0, 1, 1, m_canvasHwnd);
         if (!m_toolbarHwnd) return false;
         ImmAssociateContext(m_toolbarHwnd, nullptr);
+    } else if (GetWindow(m_toolbarHwnd, GW_OWNER) != m_canvasHwnd) {
+        SetWindowLongPtrW(m_toolbarHwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(m_canvasHwnd));
     }
     return true;
 }
@@ -699,8 +727,12 @@ bool ScreenAnnotatorOverlay::initFallbackLayeredCanvas(int width, int height) {
     if ((GetWindowLongPtrW(m_canvasHwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0) {
         DestroyWindow(m_canvasHwnd);
         m_canvasHwnd = createPopupWindow(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                                         kCanvasWindowClass, m_canvasRect.x, m_canvasRect.y, width, height);
+                                         kCanvasWindowClass, m_canvasRect.x, m_canvasRect.y, width, height, m_helperOwnerHwnd);
         if (!m_canvasHwnd) return false;
+        ImmAssociateContext(m_canvasHwnd, nullptr);
+        if (m_toolbarHwnd && IsWindow(m_toolbarHwnd)) {
+            SetWindowLongPtrW(m_toolbarHwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(m_canvasHwnd));
+        }
     }
     if (!m_d2dFactory1) {
         const D2D1_FACTORY_OPTIONS opts{};
@@ -948,6 +980,24 @@ void ScreenAnnotatorOverlay::renderCanvasContent(ID2D1RenderTarget* rt, ID2D1Fac
         renderSingleStroke(rt, factory, m_canvasBrush.Get(), m_activeStroke, false);
     }
     renderDrawingCursor(rt, m_canvasBrush.Get());
+}
+
+void ScreenAnnotatorOverlay::requestCanvasRender(bool immediate) {
+    if (!isActive() || !m_canvasHwnd || !IsWindow(m_canvasHwnd)) return;
+    const uint64_t now = GetTickCount64();
+    if (immediate || m_lastCanvasRenderTickMs == 0 || (now - m_lastCanvasRenderTickMs) >= kMinCanvasFrameIntervalMs) {
+        if (m_canvasRenderPending) {
+            KillTimer(m_canvasHwnd, kCanvasRenderTimerId);
+            m_canvasRenderPending = false;
+        }
+        m_lastCanvasRenderTickMs = now;
+        renderCanvas();
+        return;
+    }
+    if (!m_canvasRenderPending) {
+        m_canvasRenderPending = true;
+        SetTimer(m_canvasHwnd, kCanvasRenderTimerId, static_cast<UINT>(kMinCanvasFrameIntervalMs), nullptr);
+    }
 }
 
 void ScreenAnnotatorOverlay::renderCanvas() {
@@ -1451,7 +1501,7 @@ void ScreenAnnotatorOverlay::updateInputStroke(float canvasX, float canvasY, flo
     if (m_isErasingDrag) {
         eraseAtSegment(m_lastErasePt, curPt);
         m_lastErasePt = curPt;
-        renderCanvas();
+        requestCanvasRender(/*immediate=*/false);
         return;
     }
     if (!m_isDrawingStroke) { updateHoverCursor(canvasX, canvasY); return; }
@@ -1459,11 +1509,11 @@ void ScreenAnnotatorOverlay::updateInputStroke(float canvasX, float canvasY, flo
     if (m_activeStroke.tool == AnnotatorTool::Pen || m_activeStroke.tool == AnnotatorTool::Highlighter) {
         if (shouldAppendFreehandPoint(m_activeStroke.points, curPt)) {
             m_activeStroke.points.push_back(curPt);
-            renderCanvas();
+            requestCanvasRender(/*immediate=*/false);
         }
     } else if (m_activeStroke.points.size() >= 2) {
         m_activeStroke.points[1] = constrainShapeEndpoint(m_activeStroke.tool, m_dragStartPt, curPt, isShiftDownNow());
-        renderCanvas();
+        requestCanvasRender(/*immediate=*/false);
     }
 }
 
@@ -1500,7 +1550,7 @@ void ScreenAnnotatorOverlay::updateHoverCursor(float canvasX, float canvasY) {
     } else {
         m_hoveredEraseStrokeId.reset();
     }
-    renderCanvas();
+    requestCanvasRender(/*immediate=*/false);
 }
 
 void ScreenAnnotatorOverlay::handleCanvasKeyDown(WPARAM vk) {
@@ -1546,6 +1596,7 @@ void ScreenAnnotatorOverlay::handleCanvasWheel(int wheelDelta, bool ctrlHeld) {
 }
 
 void ScreenAnnotatorOverlay::handleToolbarItemClick(ToolbarItemKind item) {
+    LOG_DEBUG("[ScreenAnnotator] Toolbar action clicked: item={}", static_cast<int>(item));
     const int iv = static_cast<int>(item);
     if (iv >= static_cast<int>(ToolbarItemKind::ToolPen) && iv <= static_cast<int>(ToolbarItemKind::ToolEraser)) {
         selectTool(static_cast<AnnotatorTool>(iv - static_cast<int>(ToolbarItemKind::ToolPen)));
@@ -1609,6 +1660,27 @@ LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM 
     switch (msg) {
         case WM_ERASEBKGND:
             return 1;
+        case WM_NCHITTEST: {
+            if (isPassthrough()) return HTTRANSPARENT;
+            if (m_toolbarHwnd && IsWindow(m_toolbarHwnd) && IsWindowVisible(m_toolbarHwnd)) {
+                RECT trc{};
+                if (GetWindowRect(m_toolbarHwnd, &trc) &&
+                    shouldTreatCanvasPointAsToolbarHole(true, trc.left, trc.top, trc.right, trc.bottom,
+                                                        GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))) {
+                    return HTTRANSPARENT;
+                }
+            }
+            return HTCLIENT;
+        }
+        case WM_TIMER:
+            if (wParam == kCanvasRenderTimerId) {
+                KillTimer(hwnd, kCanvasRenderTimerId);
+                m_canvasRenderPending = false;
+                m_lastCanvasRenderTickMs = GetTickCount64();
+                renderCanvas();
+                return 0;
+            }
+            break;
         case WM_SETCURSOR:
             if (mode() == AnnotatorMode::Drawing) { SetCursor(LoadCursorW(nullptr, IDC_CROSS)); return TRUE; }
             break;
@@ -1652,9 +1724,17 @@ LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM 
             }
             break;
         }
-        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDOWN: {
+            // 防御性双重检查：若鼠标屏幕坐标位于可见浮动工具栏内，绝不截胡落笔
+            if (m_toolbarHwnd && IsWindow(m_toolbarHwnd) && IsWindowVisible(m_toolbarHwnd)) {
+                POINT scrPt{};
+                RECT trc{};
+                if (GetCursorPos(&scrPt) && GetWindowRect(m_toolbarHwnd, &trc) &&
+                    shouldTreatCanvasPointAsToolbarHole(true, trc.left, trc.top, trc.right, trc.bottom, scrPt.x, scrPt.y)) {
+                    return 0;
+                }
+            }
             if (GetFocus() != hwnd) {
-                SetForegroundWindow(hwnd);
                 SetFocus(hwnd);
             }
             if (m_activePointerId == 0 && !isSynthesizedPointerMouseEvent()) {
@@ -1662,6 +1742,7 @@ LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM 
                                  static_cast<float>(GET_Y_LPARAM(lParam)), 0.5f, false, false);
             }
             return 0;
+        }
         case WM_MOUSEMOVE:
             if (m_activePointerId == 0 && !isSynthesizedPointerMouseEvent()) {
                 updateInputStroke(static_cast<float>(GET_X_LPARAM(lParam)),
@@ -1672,8 +1753,8 @@ LRESULT ScreenAnnotatorOverlay::handleCanvasMessage(HWND hwnd, UINT msg, WPARAM 
             if (m_activePointerId == 0 && !isSynthesizedPointerMouseEvent()) endInputStroke(true);
             return 0;
         case WM_RBUTTONUP:
+            // 绘制中途右键仅撤销当前未落定的这一笔；非绘制态不再静默切穿透（切穿透由 Tab / 工具栏显式触发）
             if (m_isDrawingStroke) endInputStroke(false);
-            else if (mode() == AnnotatorMode::Drawing) togglePassthroughOnUiThread();
             return 0;
         case WM_CAPTURECHANGED:
             if (m_isDrawingStroke || m_isErasingDrag) endInputStroke(true);
@@ -1788,6 +1869,9 @@ LRESULT ScreenAnnotatorOverlay::handleToolbarMessage(HWND hwnd, UINT msg, WPARAM
             else renderToolbar();
             return 0;
         }
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONUP:
+            return 0;
         case WM_MOUSELEAVE:
             m_toolbarTrackingMouse = false;
             if (m_hoveredToolbarItem != ToolbarItemKind::None) { m_hoveredToolbarItem = ToolbarItemKind::None; renderToolbar(); }

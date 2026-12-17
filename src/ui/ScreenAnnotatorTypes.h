@@ -1052,6 +1052,57 @@ inline AnnotatorIntRect computeDefaultToolbarPosition(int workLeft,
     return AnnotatorIntRect{x, y, toolbarWidth, toolbarHeight};
 }
 
+// ── 窗口穿透样式位、工具栏镂空命中测试与穿透态逃生策略（纯算法 SSOT） ──────────
+
+inline constexpr uint64_t kAnnotatorExLayeredBit = 0x00080000ULL;      // WS_EX_LAYERED
+inline constexpr uint64_t kAnnotatorExTransparentBit = 0x00000020ULL;  // WS_EX_TRANSPARENT
+inline constexpr uint64_t kAnnotatorExNoActivateBit = 0x08000000ULL;   // WS_EX_NOACTIVATE
+
+/// 计算画布切换绘画态 / 鼠标穿透态时的精确 Win32 GWL_EXSTYLE 位图：
+/// - 穿透态必须同时置位 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE（Windows 内核跨进程穿透铁律）；
+/// - 绘画态清除 WS_EX_TRANSPARENT | WS_EX_NOACTIVATE；硬件合成管线同时清除 WS_EX_LAYERED，
+///   Layered DIB 回退管线则必须永久保留 WS_EX_LAYERED 以维持 UpdateLayeredWindow 正常绘制。
+inline constexpr uint64_t computeCanvasExStyleForPassthrough(uint64_t currentExStyle,
+                                                             bool passthrough,
+                                                             bool usingHardwareCanvas) noexcept {
+    if (passthrough) {
+        return currentExStyle | kAnnotatorExLayeredBit | kAnnotatorExTransparentBit | kAnnotatorExNoActivateBit;
+    }
+    uint64_t clearMask = kAnnotatorExTransparentBit | kAnnotatorExNoActivateBit;
+    if (usingHardwareCanvas) {
+        clearMask |= kAnnotatorExLayeredBit;
+    }
+    uint64_t next = currentExStyle & ~clearMask;
+    if (!usingHardwareCanvas) {
+        next |= kAnnotatorExLayeredBit;
+    }
+    return next;
+}
+
+/// 判定画布屏幕坐标是否落在可见浮动工具栏矩形内（WM_NCHITTEST 返回 HTTRANSPARENT 物理镂空，防任何遮挡吞点击）
+inline constexpr bool shouldTreatCanvasPointAsToolbarHole(bool toolbarVisible,
+                                                          int toolbarLeft,
+                                                          int toolbarTop,
+                                                          int toolbarRight,
+                                                          int toolbarBottom,
+                                                          int screenX,
+                                                          int screenY) noexcept {
+    if (!toolbarVisible || toolbarRight <= toolbarLeft || toolbarBottom <= toolbarTop) {
+        return false;
+    }
+    return screenX >= toolbarLeft && screenX < toolbarRight &&
+           screenY >= toolbarTop && screenY < toolbarBottom;
+}
+
+/// 穿透态快速双击 Esc 强制退出时间窗判定（单按 Esc 100% 透传底层应用，450ms 内连按 2 下直接清屏退出）
+inline constexpr uint64_t kAnnotatorDoubleEscapeWindowMs = 450;
+
+inline constexpr bool shouldExitPassthroughOnDoubleEscape(uint64_t prevEscTickMs,
+                                                          uint64_t nowTickMs,
+                                                          uint64_t windowMs = kAnnotatorDoubleEscapeWindowMs) noexcept {
+    return prevEscTickMs != 0 && nowTickMs >= prevEscTickMs && (nowTickMs - prevEscTickMs) <= windowMs;
+}
+
 }  // namespace tools3000::ui
 
 #endif  // TOOLS3000_UI_SCREENANNOTATORTYPES_H

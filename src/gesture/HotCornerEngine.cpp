@@ -101,9 +101,19 @@ bool HotCornerEngine::isInteractionBlockingHotCorner() noexcept {
     const bool rightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
     const bool gestureTracking =
         MouseHook::instance().isTracking() || MouseHook::instance().isTriggerButtonDown();
+    auto isInteractiveAnnotatorCanvasVisible = []() noexcept -> bool {
+        HWND hwnd = nullptr;
+        while ((hwnd = FindWindowExW(nullptr, hwnd, L"Tools3000_ScreenAnnotatorCanvas", nullptr)) != nullptr) {
+            if (IsWindowVisible(hwnd) && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
     const bool overlayActive =
         isVisibleWindowByClass(L"Tools3000_CaptureOverlay") ||
-        isVisibleWindowByClass(L"Tools3000_ScrollCaptureOverlay");
+        isVisibleWindowByClass(L"Tools3000_ScrollCaptureOverlay") ||
+        isInteractiveAnnotatorCanvasVisible();
     return shouldSuppressTrigger(leftDown, rightDown, gestureTracking, overlayActive);
 }
 

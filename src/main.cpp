@@ -5099,6 +5099,33 @@ void initializeSubsystems(HWND hwnd) {
             if (ctrlDown || altDown || shiftDown || winDown) {
                 return false;
             }
+            // 屏幕实时画图无死锁逃生通道：
+            // - 绘画态：若前台即画布则放行给画布自身处理（取消当前笔或退出）；若意外失焦直接兜底强制退出；
+            // - 穿透态：单按 Esc 100% 放行给底层应用，450ms 内快速双击 Esc 立即清空并强制退出画板。
+            auto& annot = tools3000::ui::ScreenAnnotatorOverlay::instance();
+            if (annot.isActive()) {
+                static std::atomic<uint64_t> s_lastAnnotPassthroughEscTickMs{0};
+                if (!annot.isPassthrough()) {
+                    s_lastAnnotPassthroughEscTickMs.store(0, std::memory_order_relaxed);
+                    const HWND canvasHwnd = annot.canvasHwndForTesting();
+                    if (canvasHwnd && GetForegroundWindow() == canvasHwnd) {
+                        return false;
+                    }
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                        tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();
+                    });
+                    return true;
+                }
+                const uint64_t nowMs = GetTickCount64();
+                const uint64_t prevMs = s_lastAnnotPassthroughEscTickMs.exchange(nowMs, std::memory_order_acq_rel);
+                if (tools3000::ui::shouldExitPassthroughOnDoubleEscape(prevMs, nowMs)) {
+                    s_lastAnnotPassthroughEscTickMs.store(0, std::memory_order_relaxed);
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                        tools3000::ui::ScreenAnnotatorOverlay::instance().exitAndClear();
+                    });
+                    return true;
+                }
+            }
             auto& clipWnd = tools3000::ui::activeClipboardPopupHost();
             if (clipWnd.isVisible() && !clipWnd.isForegroundActive()) {
                 tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
