@@ -20,7 +20,7 @@ const CLIP_MAX_TOTAL_MB_PRESETS: &[(i32, &str)] = &[
 ];
 
 /// 判断快照文件名是否为加密格式（兼容 .enc.t3kpack / .enc.t3kbak / 历史 .enc）
-fn is_encrypted_snapshot_filename(name: &str) -> bool {
+pub(super) fn is_encrypted_snapshot_filename(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     lower.ends_with(".enc.t3kpack")
         || lower.ends_with(".enc.t3kbak")
@@ -29,7 +29,7 @@ fn is_encrypted_snapshot_filename(name: &str) -> bool {
 }
 
 /// 解析快照格式版本徽章（纯 ASCII 协议标识）
-fn snapshot_format_badge(name: &str) -> Option<&'static str> {
+pub(super) fn snapshot_format_badge(name: &str) -> Option<&'static str> {
     let lower = name.trim().to_ascii_lowercase();
     if lower.ends_with(".t3kpack") {
         Some("v2 .t3kpack")
@@ -41,7 +41,7 @@ fn snapshot_format_badge(name: &str) -> Option<&'static str> {
 }
 
 /// 从完整路径提取文件名（兼容 Windows 反斜杠与 POSIX 正斜杠）
-fn extract_file_basename(path: &str) -> &str {
+pub(super) fn extract_file_basename(path: &str) -> &str {
     path.rsplit(['\\', '/'])
         .next()
         .filter(|s| !s.is_empty())
@@ -50,18 +50,20 @@ fn extract_file_basename(path: &str) -> &str {
 
 /// 统一备份作用域值对象（纯数据结构，用于与后端 ConfigBackupTypes::BackupScope 双向编解码及单元测试）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BackupScopeDraft {
-    include_settings: bool,
-    include_gesture_scripts: bool,
-    include_todo: bool,
-    include_clipboard: bool,
-    clipboard_text: bool,
-    clipboard_color: bool,
-    clipboard_image: bool,
-    clipboard_file: bool,
-    clipboard_max_image_kb: i32,
-    clipboard_max_total_image_mb: i32,
-    clipboard_max_items: i32,
+pub(super) struct BackupScopeDraft {
+    pub(super) include_settings: bool,
+    pub(super) include_gesture_scripts: bool,
+    pub(super) include_todo: bool,
+    pub(super) include_clipboard: bool,
+    pub(super) include_api_secrets: bool,
+    pub(super) preserve_machine_local_paths: bool,
+    pub(super) clipboard_text: bool,
+    pub(super) clipboard_color: bool,
+    pub(super) clipboard_image: bool,
+    pub(super) clipboard_file: bool,
+    pub(super) clipboard_max_image_kb: i32,
+    pub(super) clipboard_max_total_image_mb: i32,
+    pub(super) clipboard_max_items: i32,
 }
 
 impl Default for BackupScopeDraft {
@@ -71,6 +73,8 @@ impl Default for BackupScopeDraft {
             include_gesture_scripts: true,
             include_todo: true,
             include_clipboard: false,
+            include_api_secrets: false,
+            preserve_machine_local_paths: true,
             clipboard_text: true,
             clipboard_color: true,
             clipboard_image: false,
@@ -83,12 +87,14 @@ impl Default for BackupScopeDraft {
 }
 
 impl BackupScopeDraft {
-    fn to_json(self) -> Value {
+    pub(super) fn to_json(self) -> Value {
         json!({
             "includeSettings": self.include_settings,
             "includeGestureScripts": self.include_gesture_scripts,
             "includeTodo": self.include_todo,
             "includeClipboard": self.include_clipboard,
+            "includeApiSecrets": self.include_api_secrets,
+            "preserveMachineLocalPaths": self.preserve_machine_local_paths,
             "clipboardText": self.clipboard_text,
             "clipboardColor": self.clipboard_color,
             "clipboardImage": self.clipboard_image,
@@ -99,7 +105,7 @@ impl BackupScopeDraft {
         })
     }
 
-    fn apply_from_settings(&mut self, settings: &Value) {
+    pub(super) fn apply_from_settings(&mut self, settings: &Value) {
         let Some(sc) = settings.get("scope").and_then(Value::as_object) else {
             return;
         };
@@ -114,6 +120,12 @@ impl BackupScopeDraft {
         }
         if let Some(v) = sc.get("includeClipboard").and_then(Value::as_bool) {
             self.include_clipboard = v;
+        }
+        if let Some(v) = sc.get("includeApiSecrets").and_then(Value::as_bool) {
+            self.include_api_secrets = v;
+        }
+        if let Some(v) = sc.get("preserveMachineLocalPaths").and_then(Value::as_bool) {
+            self.preserve_machine_local_paths = v;
         }
         if let Some(v) = sc.get("clipboardText").and_then(Value::as_bool) {
             self.clipboard_text = v;
@@ -146,6 +158,8 @@ impl SettingsAppView {
             include_gesture_scripts: self.backup_scope_gesture_scripts,
             include_todo: self.backup_scope_todo,
             include_clipboard: self.backup_scope_clipboard,
+            include_api_secrets: self.backup_scope_api_secrets,
+            preserve_machine_local_paths: self.backup_scope_preserve_local_paths,
             clipboard_text: self.backup_scope_clip_text,
             clipboard_color: self.backup_scope_clip_color,
             clipboard_image: self.backup_scope_clip_image,
@@ -169,6 +183,8 @@ impl SettingsAppView {
         self.backup_scope_gesture_scripts = draft.include_gesture_scripts;
         self.backup_scope_todo = draft.include_todo;
         self.backup_scope_clipboard = draft.include_clipboard;
+        self.backup_scope_api_secrets = draft.include_api_secrets;
+        self.backup_scope_preserve_local_paths = draft.preserve_machine_local_paths;
         self.backup_scope_clip_text = draft.clipboard_text;
         self.backup_scope_clip_color = draft.clipboard_color;
         self.backup_scope_clip_image = draft.clipboard_image;
@@ -185,7 +201,7 @@ impl SettingsAppView {
             || self.backup_scope_clip_file
     }
 
-    fn has_any_backup_scope_selected(&self) -> bool {
+    pub(super) fn has_any_backup_scope_selected(&self) -> bool {
         self.backup_scope_settings
             || self.backup_scope_gesture_scripts
             || self.backup_scope_todo
@@ -355,6 +371,9 @@ impl SettingsAppView {
                         .unwrap_or_else(|| i18n::tr_zh_str("导入还原本地备份包失败"));
                     self.toast_text = Some((err, true));
                 }
+            }
+            "_backup_now_done" | "_backup_sync_done" => {
+                self.handle_backup_sync_action(tag, val, cx);
             }
             _ => {}
         }
@@ -1030,6 +1049,8 @@ impl SettingsAppView {
                         },
                     ),
             )
+            // 多设备一键手动同步工作栏（Issue #94）
+            .child(self.render_manual_sync_bar(pal, cx))
             // 操作按钮条（「立即备份」自动先保存含最新 scope 的草稿再触发备份）
             .child(
                 h_dir()
@@ -1037,7 +1058,7 @@ impl SettingsAppView {
                     .flex_wrap()
                     .child(
                         std_button("bak-save-btn", i18n::tr_zh_str("保存备份配置"), BTN_H_STANDARD)
-                            .primary()
+                            .outline()
                             .icon(t3k_btn_icon("check"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let payload = this.build_backup_payload(cx);
@@ -1048,7 +1069,7 @@ impl SettingsAppView {
                                     "general",
                                     cx,
                                 );
-                                this.fetch_rpc_into("__backup_meta", "backup.getSettings", json!({}), cx);
+                                this.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
                             })),
                     )
                     .child(
@@ -1671,6 +1692,7 @@ impl SettingsAppView {
                         ),
                 )
             })
+            .child(self.render_sync_compat_and_secrets_row(pal, cx))
     }
 
     /// 区块 B：本地单文件 .t3kpack 导入导出快捷条 + 就地核验与选择性还原内联卡片
@@ -2380,92 +2402,5 @@ impl SettingsAppView {
             "encryptionPassphrase": self.lazy_input_value(S::BackupPassphrase, cx),
             "scope": self.build_backup_scope_json(),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snapshot_filename_helpers_recognize_v2_v1_and_encrypted_packs() {
-        assert!(is_encrypted_snapshot_filename("tools3000-backup-20261216.enc.t3kpack"));
-        assert!(is_encrypted_snapshot_filename("tools3000-backup-20261216.enc.t3kbak"));
-        assert!(is_encrypted_snapshot_filename("legacy.t3kbak.enc"));
-        assert!(!is_encrypted_snapshot_filename("tools3000-backup-20261216.t3kpack"));
-        assert!(!is_encrypted_snapshot_filename("tools3000-backup-20261216.t3kbak"));
-
-        assert_eq!(
-            snapshot_format_badge("tools3000-backup-20261216.t3kpack"),
-            Some("v2 .t3kpack")
-        );
-        assert_eq!(
-            snapshot_format_badge("tools3000-backup-20261216.enc.t3kpack"),
-            Some("v2 .t3kpack")
-        );
-        assert_eq!(
-            snapshot_format_badge("tools3000-backup-20261216.t3kbak"),
-            Some("v1 .t3kbak")
-        );
-        assert_eq!(
-            snapshot_format_badge("tools3000-backup-20261216.enc.t3kbak"),
-            Some("v1 .t3kbak")
-        );
-        assert_eq!(snapshot_format_badge("config.json"), None);
-    }
-
-    #[test]
-    fn extract_file_basename_handles_windows_and_posix_paths() {
-        assert_eq!(
-            extract_file_basename(r"C:\Users\Alice\Desktop\my-backup.enc.t3kpack"),
-            "my-backup.enc.t3kpack"
-        );
-        assert_eq!(
-            extract_file_basename("/tmp/backups/pack.t3kpack"),
-            "pack.t3kpack"
-        );
-        assert_eq!(extract_file_basename("plain.json"), "plain.json");
-    }
-
-    #[test]
-    fn backup_scope_draft_roundtrip_and_clamps_guardrails() {
-        let mut draft = BackupScopeDraft::default();
-        assert_eq!(
-            draft.to_json(),
-            json!({
-                "includeSettings": true,
-                "includeGestureScripts": true,
-                "includeTodo": true,
-                "includeClipboard": false,
-                "clipboardText": true,
-                "clipboardColor": true,
-                "clipboardImage": false,
-                "clipboardFile": false,
-                "clipboardMaxImageKb": 2048,
-                "clipboardMaxTotalImageMb": 16,
-                "clipboardMaxItems": 500,
-            })
-        );
-
-        draft.apply_from_settings(&json!({
-            "scope": {
-                "includeSettings": false,
-                "includeClipboard": true,
-                "clipboardImage": true,
-                "clipboardFile": true,
-                "clipboardMaxImageKb": 999999,
-                "clipboardMaxTotalImageMb": 0,
-                "clipboardMaxItems": 99999
-            }
-        }));
-        assert!(!draft.include_settings);
-        assert!(draft.include_gesture_scripts);
-        assert!(draft.include_todo);
-        assert!(draft.include_clipboard);
-        assert!(draft.clipboard_image);
-        assert!(draft.clipboard_file);
-        assert_eq!(draft.clipboard_max_image_kb, 16384);
-        assert_eq!(draft.clipboard_max_total_image_mb, 1);
-        assert_eq!(draft.clipboard_max_items, 5000);
     }
 }

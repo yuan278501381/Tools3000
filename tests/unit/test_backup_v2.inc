@@ -5,6 +5,7 @@
 
 #include "clipboard/ClipboardRustFfi.h"
 #include "core/backup/BackupCrypto.h"
+#include "core/backup/BackupMergeCompat.h"
 #include "core/backup/BackupTransport.h"
 #include "core/backup/ConfigBackupService.h"
 
@@ -851,4 +852,230 @@ TEST(BackupPackV2Test, WorkflowsSuperPanelTextExpanderAndTranslateHistoryRoundtr
     svc.notifyPostConfigSync("backup_restore");
     EXPECT_EQ(observedSource, "backup_restore");
     svc.setPostConfigSyncCallback(prevCb);
+}
+
+TEST(BackupPackV2Test, ForwardSchemaCompatAndControlledDeepMergePreserveNewFieldsAndLocalPaths) {
+    using namespace tools3000::core::backup;
+
+    const auto root = makeBackupV2TempDir(L"compat_merge");
+    ScopedTempDirCleanup cleanup{root};
+    const auto dataDir = root / L"data";
+    const auto cfgFile = dataDir / L"config" / L"config.json";
+    std::error_code ec;
+    std::filesystem::create_directories(cfgFile.parent_path(), ec);
+
+    // 1. 未来新版包（schemaVersion=3, minReaderVersion=2 + 未知顶层块）必须向前兼容安全读取
+    const nlohmann::json futurePayload = {
+        {"config", {
+            {"general", {{"theme", "dark"}}},
+            {"clipboard", {{"singlePaneWidthDip", 480}, {"splitPaneWidthDip", 860}}},
+            {"capture", {{"savePath", "Z:\\OtherPC\\Captures"}}},
+            {"search", {{"webEngines", nlohmann::json::array({{{"id", "kagi"}, {"url", "https://kagi.com/?q=%s"}}})}}},
+        }},
+        {"futureModuleV3", {{"experimentalFlag", true}}},
+    };
+    const nlohmann::json futureDoc = {
+        {"format", kBackupFormatV2},
+        {"schemaVersion", 3},
+        {"minReaderVersion", 2},
+        {"configSchemaVersion", 2},
+        {"encrypted", false},
+        {"appVersion", "2.1.0"},
+        {"exportedAt", "2027-03-01T12:00:00Z"},
+        {"machineName", "FuturePC"},
+        {"sha256", BackupCrypto::sha256Hex(futurePayload.dump())},
+        {"payload", futurePayload},
+    };
+    ExtractedBackupPackage futurePkg{};
+    std::string err;
+    ASSERT_TRUE(ConfigBackupService::verifyAndExtractPackage(
+        futureDoc.dump(), "", futurePkg, err)) << err;
+    EXPECT_EQ(futurePkg.summary.schemaVersion, 3);
+    EXPECT_EQ(futurePkg.summary.minReaderVersion, 2);
+    EXPECT_TRUE(futurePkg.summary.hasSettings);
+
+    // 2. 不兼容破坏版（minReaderVersion=99）必须返回明确错误码 backup_requires_newer_app
+    nlohmann::json breakingDoc = futureDoc;
+    breakingDoc["schemaVersion"] = 99;
+    breakingDoc["minReaderVersion"] = 99;
+    ExtractedBackupPackage rejectedPkg{};
+    EXPECT_FALSE(ConfigBackupService::verifyAndExtractPackage(
+        breakingDoc.dump(), "", rejectedPkg, err));
+    EXPECT_EQ(err, "backup_requires_newer_app");
+
+    // 3. 本机已存在新版独有字段 + 本机专属保存路径；导入旧包时必须保留新键与本机路径，同时同步默认窗口尺寸与搜索引擎数组
+    const nlohmann::json localCfg = {
+        {"general", {{"theme", "light"}, {"brandNewFeatureV2", true}}},
+        {"capture", {{"savePath", "D:\\MyLocalCaptures"}, {"quality", 95}}},
+        {"clipboard", {{"singlePaneWidthDip", 420}, {"hoverPreviewMode", "always"}}},
+        {"search", {{"webEngines", nlohmann::json::array({{{"id", "old_bing"}}})}}},
+    };
+    { std::ofstream(cfgFile, std::ios::binary) << localCfg.dump(2); }
+    const auto futureFile = root / L"future_v3_compat.t3kpack";
+    { std::ofstream(futureFile, std::ios::binary) << futureDoc.dump(2); }
+
+    BackupScope scope{};
+    scope.includeSettings = true;
+    scope.preserveMachineLocalPaths = true;
+    const nlohmann::json localBackupSub = {{"provider", "folder"}, {"folderPath", "D:\\Sync"}};
+    const auto imp = ConfigBackupService::importLocalPackage(
+        futureFile, scope, "", cfgFile, dataDir, localBackupSub);
+    ASSERT_TRUE(imp.success) << imp.errorCode;
+
+    const auto merged = nlohmann::json::parse(readTextFileAll(cfgFile));
+    EXPECT_EQ(merged["general"]["theme"].get<std::string>(), "dark");
+    EXPECT_TRUE(merged["general"]["brandNewFeatureV2"].get<bool>());
+    EXPECT_EQ(merged["capture"]["savePath"].get<std::string>(), "D:\\MyLocalCaptures");
+    EXPECT_EQ(merged["capture"]["quality"].get<int>(), 95);
+    EXPECT_EQ(merged["clipboard"]["singlePaneWidthDip"].get<int>(), 480);
+    EXPECT_EQ(merged["clipboard"]["splitPaneWidthDip"].get<int>(), 860);
+    EXPECT_EQ(merged["clipboard"]["hoverPreviewMode"].get<std::string>(), "always");
+    ASSERT_EQ(merged["search"]["webEngines"].size(), 1u);
+    EXPECT_EQ(merged["search"]["webEngines"][0]["id"].get<std::string>(), "kagi");
+    EXPECT_EQ(merged["backup"]["folderPath"].get<std::string>(), "D:\\Sync");
+}
+
+TEST(BackupPackV2Test, ApiSecretsRequireE2eeAndReencryptPortablyWithoutDamagingLocalKeys) {
+    using namespace tools3000::core::backup;
+
+    const auto root = makeBackupV2TempDir(L"api_secrets");
+    ScopedTempDirCleanup cleanup{root};
+    const auto dataDir = root / L"data";
+    const auto cfgFile = dataDir / L"config" / L"config.json";
+    std::error_code ec;
+    std::filesystem::create_directories(cfgFile.parent_path(), ec);
+
+    std::string encOpenai;
+    std::string encVlm;
+    ASSERT_TRUE(BackupMergeCompat::protectAppSecretDpapi("sk-openai-portable-test-999", encOpenai));
+    ASSERT_TRUE(BackupMergeCompat::protectAppSecretDpapi("sk-vlm-ocr-portable-777", encVlm));
+    ASSERT_EQ(encOpenai.rfind("dpapi:", 0), 0u);
+
+    const nlohmann::json sourceCfg = {
+        {"general", {{"theme", "dark"}}},
+        {"translate", {{"openaiApiKey", encOpenai}, {"openaiModel", "gpt-5-mini"}}},
+        {"ocr", {{"customVlmApiKeyEnc", encVlm}, {"customVlmModel", "qwen-vl"}}},
+    };
+
+    // 1. 明文导出即使勾选 includeApiSecrets，也绝不外泄明文密钥或源机 DPAPI 密文
+    BackupScope scope{};
+    scope.includeSettings = true;
+    scope.includeGestureScripts = false;
+    scope.includeTodo = false;
+    scope.includeApiSecrets = true;
+
+    const auto plainPack = root / L"plain_no_secrets.t3kpack";
+    const auto plainExp = ConfigBackupService::exportLocalPackage(
+        plainPack, scope, false, "", sourceCfg, dataDir);
+    ASSERT_TRUE(plainExp.success) << plainExp.errorCode;
+    const std::string plainText = readTextFileAll(plainPack);
+    EXPECT_EQ(plainText.find("sk-openai-portable-test-999"), std::string::npos);
+    EXPECT_EQ(plainText.find("sk-vlm-ocr-portable-777"), std::string::npos);
+    EXPECT_EQ(plainText.find("dpapi:"), std::string::npos);
+
+    // 恢复明文包不得破坏目标机本地已有密钥
+    std::string localExistingKey;
+    ASSERT_TRUE(BackupMergeCompat::protectAppSecretDpapi("sk-target-local-existing", localExistingKey));
+    const nlohmann::json targetLocalCfg = {
+        {"general", {{"theme", "light"}}},
+        {"translate", {{"openaiApiKey", localExistingKey}}},
+    };
+    { std::ofstream(cfgFile, std::ios::binary) << targetLocalCfg.dump(2); }
+    const auto plainImp = ConfigBackupService::importLocalPackage(
+        plainPack, scope, "", cfgFile, dataDir, nlohmann::json::object());
+    ASSERT_TRUE(plainImp.success) << plainImp.errorCode;
+    EXPECT_EQ(plainImp.restoredApiSecrets, 0);
+    const auto afterPlain = nlohmann::json::parse(readTextFileAll(cfgFile));
+    std::string plainLocalAfter;
+    ASSERT_TRUE(BackupMergeCompat::unprotectAppSecretDpapi(
+        afterPlain["translate"]["openaiApiKey"].get<std::string>(), plainLocalAfter));
+    EXPECT_EQ(plainLocalAfter, "sk-target-local-existing");
+
+    // 2. 端到端 AES-256-GCM 加密导出时提取可移植密钥，并在目标机通过 DPAPI 重新封装落盘
+    const auto encPack = root / L"enc_with_secrets.enc.t3kpack";
+    const auto encExp = ConfigBackupService::exportLocalPackage(
+        encPack, scope, true, "E2EE-Sync-Key#2026", sourceCfg, dataDir);
+    ASSERT_TRUE(encExp.success) << encExp.errorCode;
+    EXPECT_EQ(encExp.summary.apiSecretCount, 2);
+    const std::string encWire = readTextFileAll(encPack);
+    EXPECT_EQ(encWire.find("sk-openai-portable-test-999"), std::string::npos);
+
+    const auto encImp = ConfigBackupService::importLocalPackage(
+        encPack, scope, "E2EE-Sync-Key#2026", cfgFile, dataDir, nlohmann::json::object());
+    ASSERT_TRUE(encImp.success) << encImp.errorCode;
+    EXPECT_EQ(encImp.restoredApiSecrets, 2);
+
+    const auto afterEnc = nlohmann::json::parse(readTextFileAll(cfgFile));
+    std::string decryptedOpenai;
+    std::string decryptedVlm;
+    ASSERT_TRUE(BackupMergeCompat::unprotectAppSecretDpapi(
+        afterEnc["translate"]["openaiApiKey"].get<std::string>(), decryptedOpenai));
+    ASSERT_TRUE(BackupMergeCompat::unprotectAppSecretDpapi(
+        afterEnc["ocr"]["customVlmApiKeyEnc"].get<std::string>(), decryptedVlm));
+    EXPECT_EQ(decryptedOpenai, "sk-openai-portable-test-999");
+    EXPECT_EQ(decryptedVlm, "sk-vlm-ocr-portable-777");
+}
+
+TEST(BackupPackV2Test, ManualSyncStatusDetectsNoRemoteInSyncPullPushAndConflict) {
+    using namespace tools3000::core::backup;
+
+    const auto root = makeBackupV2TempDir(L"manual_sync_state");
+    ScopedTempDirCleanup cleanup{root};
+    const auto syncDir = root / L"sync_folder";
+    const auto dataDir = root / L"data";
+    std::error_code ec;
+    std::filesystem::create_directories(syncDir, ec);
+    std::filesystem::create_directories(dataDir, ec);
+
+    ResolvedBackupConfig resolved{};
+    resolved.settings.enabled = true;
+    resolved.settings.provider = BackupProviderType::Folder;
+    resolved.settings.folderPath = WinUtils::wstringToUtf8(syncDir.wstring());
+    resolved.settings.scope.includeSettings = true;
+    resolved.settings.scope.includeGestureScripts = false;
+    resolved.settings.scope.includeTodo = false;
+
+    const nlohmann::json cfgA = {
+        {"general", {{"theme", "dark"}}},
+        {"gestures", {{"enabled", true}}},
+    };
+
+    // 1. 空云端 -> no_remote
+    const auto stEmpty = ConfigBackupService::checkSyncStatusWithConfig(resolved, cfgA);
+    ASSERT_TRUE(stEmpty.success) << stEmpty.errorCode;
+    EXPECT_EQ(stEmpty.syncState, "no_remote");
+
+    // 2. 推送后与本机一致 -> in_sync
+    const auto pushA = ConfigBackupService::backupWithConfig(resolved, cfgA, dataDir);
+    ASSERT_TRUE(pushA.success) << pushA.errorCode;
+    resolved.settings.lastSyncedSnapshotId = pushA.snapshotName;
+    resolved.settings.lastSyncedConfigSha256 = BackupMergeCompat::computeNormalizedConfigFingerprint(cfgA);
+    const auto stSynced = ConfigBackupService::checkSyncStatusWithConfig(resolved, cfgA);
+    ASSERT_TRUE(stSynced.success) << stSynced.errorCode;
+    EXPECT_EQ(stSynced.syncState, "in_sync");
+
+    // 3. 全新电脑 B（无历史同步记录，本机为默认浅色配置）-> 必须判 pull_recommended 防止覆盖云端！
+    ResolvedBackupConfig freshMachineB = resolved;
+    freshMachineB.settings.lastSyncedSnapshotId.clear();
+    freshMachineB.settings.lastSyncedConfigSha256.clear();
+    const nlohmann::json defaultCfgB = {{"general", {{"theme", "light"}}}};
+    const auto stFreshB = ConfigBackupService::checkSyncStatusWithConfig(freshMachineB, defaultCfgB);
+    ASSERT_TRUE(stFreshB.success) << stFreshB.errorCode;
+    EXPECT_EQ(stFreshB.syncState, "pull_recommended");
+
+    // 4. 电脑 A 修改了手势设置、云端未变 -> push_recommended
+    const nlohmann::json cfgAModified = {
+        {"general", {{"theme", "dark"}}},
+        {"gestures", {{"enabled", false}}},
+    };
+    const auto stPush = ConfigBackupService::checkSyncStatusWithConfig(resolved, cfgAModified);
+    ASSERT_TRUE(stPush.success) << stPush.errorCode;
+    EXPECT_EQ(stPush.syncState, "push_recommended");
+
+    // 5. 云端已出现新快照（模拟电脑 B 推送）且本机也改了配置 -> conflict
+    ResolvedBackupConfig staleA = resolved;
+    staleA.settings.lastSyncedSnapshotId = "tools3000-backup-20260101-000000.t3kpack";
+    const auto stConflict = ConfigBackupService::checkSyncStatusWithConfig(staleA, cfgAModified);
+    ASSERT_TRUE(stConflict.success) << stConflict.errorCode;
+    EXPECT_EQ(stConflict.syncState, "conflict");
 }
