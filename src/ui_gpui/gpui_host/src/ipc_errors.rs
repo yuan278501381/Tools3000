@@ -84,6 +84,34 @@ pub fn friendly_backend_error(raw: &str) -> String {
             "Please select a valid local sync folder for backup.",
         );
     }
+    if lower.contains("backup_requires_newer_app") {
+        return i18n::t_or_str(
+            "",
+            "该快照由更高版本的 Tools3000 创建，请先升级软件后再还原",
+            "This backup snapshot was created by a newer version of Tools3000. Please update the app first.",
+        );
+    }
+    if lower.contains("no_remote_snapshots") {
+        return i18n::t_or_str(
+            "",
+            "云端尚无可用快照，请先推送本机配置至云端",
+            "No remote snapshot is available yet. Push your local settings first.",
+        );
+    }
+    if lower.contains("sync_conflict") {
+        return i18n::t_or_str(
+            "",
+            "检测到本机与云端同时有新改动，请在同步栏手动选择覆盖方向",
+            "Both local and cloud settings changed. Choose a sync direction in the sync panel.",
+        );
+    }
+    if lower.contains("empty_passphrase") {
+        return i18n::t_or_str(
+            "",
+            "已启用端到端加密，请先填写加密口令",
+            "End-to-end encryption is enabled. Please enter an encryption passphrase first.",
+        );
+    }
     if lower.contains("duplicate_trigger") {
         return i18n::t_or_str(
             "",

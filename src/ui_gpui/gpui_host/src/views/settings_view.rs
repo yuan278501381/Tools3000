@@ -1080,6 +1080,8 @@ pub struct SettingsAppView {
     pub(super) backup_scope_gesture_scripts: bool,
     pub(super) backup_scope_todo: bool,
     pub(super) backup_scope_clipboard: bool,
+    pub(super) backup_scope_api_secrets: bool,
+    pub(super) backup_scope_preserve_local_paths: bool,
     pub(super) backup_scope_clip_text: bool,
     pub(super) backup_scope_clip_color: bool,
     pub(super) backup_scope_clip_image: bool,
@@ -1092,6 +1094,8 @@ pub struct SettingsAppView {
     pub(super) backup_local_requires_passphrase: bool,
     pub(super) backup_local_export_encrypt: bool,
     pub(super) backup_local_busy: bool,
+    pub(super) backup_sync_busy: bool,
+    pub(super) backup_sync_status: Option<Value>,
 
     // ── 动作流工作台 ──
     pub(super) workflows_catalog: Vec<Value>,
@@ -1503,6 +1507,8 @@ impl SettingsAppView {
             backup_scope_gesture_scripts: true,
             backup_scope_todo: true,
             backup_scope_clipboard: false,
+            backup_scope_api_secrets: false,
+            backup_scope_preserve_local_paths: true,
             backup_scope_clip_text: true,
             backup_scope_clip_color: true,
             backup_scope_clip_image: false,
@@ -1515,6 +1521,8 @@ impl SettingsAppView {
             backup_local_requires_passphrase: false,
             backup_local_export_encrypt: false,
             backup_local_busy: false,
+            backup_sync_busy: false,
+            backup_sync_status: None,
             workflows_catalog: Vec::new(),
             wf_create_open: false,
             wf_new_input: "selected_text",
@@ -3377,6 +3385,13 @@ impl SettingsAppView {
                         self.backup_snapshots = arr.clone();
                     }
                 }
+                sync_tag @ ("__bak_save_then_run"
+                | "__bak_save_then_sync_auto"
+                | "__bak_save_then_sync_push"
+                | "__bak_save_then_sync_pull"
+                | "_backup_sync_status") => {
+                    let _ = self.handle_backup_sync_rpc_result(sync_tag, &v, cx);
+                }
                 "_workflows" => {
                     if let Some(arr) = v.get("items").and_then(Value::as_array) {
                         self.workflows_catalog = arr.clone();
@@ -3664,7 +3679,11 @@ impl SettingsAppView {
                 }
             } else if matches!(
                 tag.as_str(),
-                "_backup_export_local" | "_backup_inspect_local" | "_backup_import_local"
+                "_backup_export_local"
+                    | "_backup_inspect_local"
+                    | "_backup_import_local"
+                    | "_backup_now_done"
+                    | "_backup_sync_done"
             ) {
                 self.handle_backup_async_action(&tag, &val, window, cx);
             } else if tag == "_backup_browse_folder" {
