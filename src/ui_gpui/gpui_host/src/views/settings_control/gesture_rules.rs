@@ -294,7 +294,9 @@ impl SettingsAppView {
                 }
                 let action = m.get("action").unwrap_or(&Value::Null);
                 let (aname, abdg, adet) = format_gesture_action_summary(action, &self.domains);
-                let adesc = action.get("description").and_then(Value::as_str).unwrap_or("");
+                let adesc = localize_gesture_preset_text(
+                    action.get("description").and_then(Value::as_str).unwrap_or(""),
+                );
                 let (pfx, track) = format_gesture_code_pretty(code);
                 code.to_ascii_lowercase().contains(&search_q)
                     || pfx.to_ascii_lowercase().contains(&search_q)
@@ -2640,12 +2642,12 @@ impl SettingsAppView {
                                 let action_val = m.get("action").cloned().unwrap_or_else(|| json!({}));
                                 let atype = action_val.get("type").and_then(Value::as_i64).unwrap_or(-1);
                                 let (aname, abdg, adet) = format_gesture_action_summary(&action_val, &self.domains);
-                                let adesc = action_val
-                                    .get("description")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .trim()
-                                    .to_string();
+                                let adesc = localize_gesture_preset_text(
+                                    action_val
+                                        .get("description")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or(""),
+                                );
                                 let (pfx, pretty_track) = format_gesture_code_pretty(&code);
                                 let track_badge = compact_gesture_badge(&pfx, &pretty_track);
                                 let row_is_rocker = is_rocker_gesture_code(&code);

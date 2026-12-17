@@ -2982,9 +2982,14 @@ impl TodoAppView {
                                                     )
                                                     .into_any_element()
                                             } else {
+                                                let display_group_name = if group.name == "未命名的组" {
+                                                    i18n::tr_zh_str("未命名的组")
+                                                } else {
+                                                    group.name.clone()
+                                                };
                                                 truncated_text_with_tooltip(
                                                     SharedString::from(format!("grp-lbl-{gid}")),
-                                                    group.name.clone(),
+                                                    display_group_name,
                                                     crate::typography::TYPE_BODY,
                                                     FontWeight::SEMIBOLD,
                                                     pal.text_primary,

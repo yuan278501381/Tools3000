@@ -7,6 +7,7 @@
 
 #include "clipboard/ClipboardManager.h"
 #include "core/config/ConfigManager.h"
+#include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -122,7 +123,7 @@ std::vector<std::wstring> parseFilePathsFromText(const std::string& rawUtf8) {
     return out;
 }
 
-std::wstring formatFileListPreviewBody(const std::vector<std::wstring>& paths, bool isZh) {
+std::wstring formatFileListPreviewBody(const std::vector<std::wstring>& paths) {
     std::wstring body;
     const int limit = (std::min)(static_cast<int>(paths.size()), kMaxPreviewFileRows);
     for (int i = 0; i < limit; ++i) {
@@ -140,11 +141,12 @@ std::wstring formatFileListPreviewBody(const std::vector<std::wstring>& paths, b
         }
     }
     if (static_cast<int>(paths.size()) > limit) {
-        const int remain = static_cast<int>(paths.size()) - limit;
+        const std::wstring remainStr = std::to_wstring(static_cast<int>(paths.size()) - limit);
         body += L"\n";
-        body += isZh
-            ? (L"... 另有 " + std::to_wstring(remain) + L" 个文件")
-            : (L"... +" + std::to_wstring(remain) + L" more files");
+        body += tools3000::core::UiI18n::trFmtW(
+            L"... 另有 {0} 个文件",
+            L"... +{0} more files",
+            {remainStr});
     }
     return body;
 }
@@ -437,7 +439,6 @@ void ClipboardHoverPreviewWindow::showForItem(
     const std::string textUtf8 = item.value("text", "");
     const int imageW = item.value("imageWidth", 0);
     const int imageH = item.value("imageHeight", 0);
-    const bool isZh = tools3000::core::NativeThemePalette::isUiLanguageChinese();
 
     if (kind == "image") {
         const auto blobPath = mgr.resolveImageBlobPath(itemId);
@@ -461,7 +462,7 @@ void ClipboardHoverPreviewWindow::showForItem(
             static_cast<int>(std::lround(ClipboardHoverPreviewPolicy::MAX_IMAGE_BOX_H_DIP * scale)),
             static_cast<int>(std::lround(workH * 0.70)));
 
-        std::thread([this, reqSeq, anchorPopupHwnd, anchorCardCenterYScreenPx, blobPath, maxBoxW, maxBoxH, isZh]() {
+        std::thread([this, reqSeq, anchorPopupHwnd, anchorCardCenterYScreenPx, blobPath, maxBoxW, maxBoxH]() {
             if (reqSeq != m_requestSeq.load(std::memory_order_acquire)) {
                 return;
             }
@@ -474,7 +475,7 @@ void ClipboardHoverPreviewWindow::showForItem(
             }
             std::wstring footer = std::to_wstring(decoded.origW) + L" x " + std::to_wstring(decoded.origH);
             if (decoded.layout.kind == HoverImageLayoutKind::LongVerticalTopCrop) {
-                footer += isZh ? L"  |  长图首屏预览" : L"  |  Long Image Top View";
+                footer += L"  |  " + tools3000::core::UiI18n::trW(L"长图首屏预览", L"Long Image Top View");
             } else if (decoded.layout.kind == HoverImageLayoutKind::SmallNative) {
                 footer += L"  |  100%";
             } else {
@@ -505,10 +506,12 @@ void ClipboardHoverPreviewWindow::showForItem(
             hide();
             return;
         }
-        const std::wstring body = formatFileListPreviewBody(paths, isZh);
-        const std::wstring footer = isZh
-            ? (std::to_wstring(paths.size()) + L" 个文件")
-            : (std::to_wstring(paths.size()) + L" files");
+        const std::wstring body = formatFileListPreviewBody(paths);
+        const std::wstring countStr = std::to_wstring(paths.size());
+        const std::wstring footer = tools3000::core::UiI18n::trFmtW(
+            L"{0} 个文件",
+            L"{0} files",
+            {countStr});
         renderTextPayloadOnMainThread(reqSeq, anchorPopupHwnd, anchorCardCenterYScreenPx, body, footer, true);
         return;
     }
@@ -521,9 +524,12 @@ void ClipboardHoverPreviewWindow::showForItem(
         int totalLines = 1;
         size_t charCount = 0;
         const std::wstring body = buildPreviewTextSnippet(textUtf8, totalLines, charCount);
-        const std::wstring footer = isZh
-            ? (std::to_wstring(charCount) + L" 字  |  " + std::to_wstring(totalLines) + L" 行")
-            : (std::to_wstring(charCount) + L" chars  |  " + std::to_wstring(totalLines) + L" lines");
+        const std::wstring charStr = std::to_wstring(charCount);
+        const std::wstring lineStr = std::to_wstring(totalLines);
+        const std::wstring footer = tools3000::core::UiI18n::trFmtW(
+            L"{0} 字  |  {1} 行",
+            L"{0} chars  |  {1} lines",
+            {charStr, lineStr});
         renderTextPayloadOnMainThread(reqSeq, anchorPopupHwnd, anchorCardCenterYScreenPx, body, footer, false);
         return;
     }
