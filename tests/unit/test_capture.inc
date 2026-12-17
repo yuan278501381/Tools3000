@@ -25465,23 +25465,37 @@ TEST(ShortcutHintOverlayTest, CompactDefaultToggleExpandedAndGhostFadeContract) 
     const auto compactRecord = hint.getVisibleItemsForContext(ShortcutHintContext::RecordSelecting, false);
     EXPECT_EQ(compactRecord.size(), 4u);
 
-    // 2. 纯逻辑近场/重叠淡隐判定：光标侵入 24px 缓冲或避让区重叠均降至 kGhostLayeredAlpha (42)
+    // 2. 纯逻辑近场/局部碰撞淡隐与全屏豁免判定：
+    //    - 全屏截图选区 / 全屏录屏区覆盖四角：必须保持 255 满清晰曜石黑，绝不误触发半隐身发灰；
+    //    - 鼠标光标侵入 24px 缓冲带或局部操作控件残余撞车：淡隐至 kGhostLayeredAlpha (30)。
+    const RECT workRc{0, 0, 1920, 1040};
     const RECT hudRc{24, 960, 480, 1012};
-    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {}, POINT{800, 400}, true, 1.0f),
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {}, POINT{800, 400}, true, 1.0f),
               ShortcutHintOverlay::kOpaqueLayeredAlpha);
-    // 光标在 24px 缓冲带内
-    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {}, POINT{200, 940}, true, 1.0f),
+    // 光标在 24px 缓冲带内 -> 平滑透视淡隐
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {}, POINT{200, 940}, true, 1.0f),
               ShortcutHintOverlay::kGhostLayeredAlpha);
-    // 光标移出 24px 缓冲带外 (960 - 25 = 935)
-    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {}, POINT{200, 935}, true, 1.0f),
+    // 光标移出 24px 缓冲带外 (960 - 25 = 935) -> 满清晰
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {}, POINT{200, 935}, true, 1.0f),
               ShortcutHintOverlay::kOpaqueLayeredAlpha);
-    // 全屏选区覆盖全部避让角导致仍与 HUD 重叠 -> 轻幽灵态
+    // 全屏选区 / 全屏录屏区覆盖全部四角且光标远离 HUD -> 必须保持满清晰 (255)
     const RECT fullScreenAvoid{0, 0, 1920, 1040};
-    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {fullScreenAvoid}, POINT{900, 200}, true, 1.0f),
+    EXPECT_TRUE(ShortcutHintOverlay::isGlobalCoverageObstacle(
+        fullScreenAvoid, workRc, hudRc.right - hudRc.left, hudRc.bottom - hudRc.top, 1.0f));
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {fullScreenAvoid}, POINT{900, 200}, true, 1.0f),
+              ShortcutHintOverlay::kOpaqueLayeredAlpha);
+    // 全屏选区下鼠标主动靠近 HUD 附近时，依然灵敏透视淡隐
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {fullScreenAvoid}, POINT{200, 950}, true, 1.0f),
+              ShortcutHintOverlay::kGhostLayeredAlpha);
+    // 局部操作控件（如放大镜/工具栏）残余重叠 -> 透视淡隐
+    const RECT localOverlapAvoid{100, 950, 320, 1020};
+    EXPECT_FALSE(ShortcutHintOverlay::isGlobalCoverageObstacle(
+        localOverlapAvoid, workRc, hudRc.right - hudRc.left, hudRc.bottom - hudRc.top, 1.0f));
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {localOverlapAvoid}, POINT{900, 200}, true, 1.0f),
               ShortcutHintOverlay::kGhostLayeredAlpha);
     // 局部不重叠选区 -> 保持正常清晰度
     const RECT nonOverlapAvoid{600, 100, 1200, 600};
-    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, {nonOverlapAvoid}, POINT{900, 200}, true, 1.0f),
+    EXPECT_EQ(ShortcutHintOverlay::computeTargetAlpha(hudRc, workRc, {nonOverlapAvoid}, POINT{900, 200}, true, 1.0f),
               ShortcutHintOverlay::kOpaqueLayeredAlpha);
 
     // 3. 实机窗口验证：默认极简胶囊面积远小于展开完整速查表，toggleExpanded() 双向切换且 hide() 自动复位
@@ -25519,22 +25533,17 @@ TEST(ShortcutHintOverlayTest, CompactDefaultToggleExpandedAndGhostFadeContract) 
     const RECT collapsedBounds = hint.getBounds();
     EXPECT_EQ(collapsedBounds.bottom - collapsedBounds.top, compactH);
 
-    // 4. 实机窗口选区全屏覆盖重叠加淡隐平滑动画验证
+    // 4. 实机窗口防回退验证：截全屏 / 全屏录屏选区覆盖 mi.rcWork 时 HUD 必须保持满清晰 255，不发灰半隐身
     hint.updateAvoidance({mi.rcWork});
-    EXPECT_EQ(hint.targetLayeredAlpha(), ShortcutHintOverlay::kGhostLayeredAlpha);
-    for (int step = 0; step < 60 && hint.isAnimating(); ++step) {
-        hint.stepAnimationForTest(0.016f);
-    }
-    EXPECT_FALSE(hint.isAnimating());
-    EXPECT_EQ(hint.currentLayeredAlpha(), ShortcutHintOverlay::kGhostLayeredAlpha);
-
-    // 移除全屏选区重叠后平滑恢复满清晰度
-    hint.updateAvoidance({});
     EXPECT_EQ(hint.targetLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
     for (int step = 0; step < 60 && hint.isAnimating(); ++step) {
         hint.stepAnimationForTest(0.016f);
     }
-    EXPECT_FALSE(hint.isAnimating());
+    EXPECT_EQ(hint.currentLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
+
+    // 移除全屏选区重叠后仍保持满清晰度
+    hint.updateAvoidance({});
+    EXPECT_EQ(hint.targetLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
     EXPECT_EQ(hint.currentLayeredAlpha(), ShortcutHintOverlay::kOpaqueLayeredAlpha);
 
     // 展开后 hide() 必须自动复位为默认极简态

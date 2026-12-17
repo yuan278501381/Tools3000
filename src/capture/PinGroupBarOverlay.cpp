@@ -91,6 +91,10 @@ void PinGroupBarOverlay::shutdown() {
     }
     m_dcTarget.Reset();
     m_textFormat.Reset();
+    // 必须在插件卸载/进程退出前显式释放 D2D/DWrite 工厂，严禁拖到 DLL_PROCESS_DETACH (Loader Lock) 析构引发死锁
+    m_dwriteFactory.Reset();
+    m_d2dFactory.Reset();
+    m_cachedFontScale = 0.0f;
     m_chips.clear();
     m_createdGroups.fill(false);
     m_lastGroupClickTick = 0;
