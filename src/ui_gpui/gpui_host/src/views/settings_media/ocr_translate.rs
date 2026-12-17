@@ -306,7 +306,7 @@ impl SettingsAppView {
         let glossary_area = self.get_or_create_textarea_bilingual(
             "tr-glossary-area",
             "每行一条术语映射（原词 = 译词），例如：\nWorkspace = 工作区\nSnapZones = 磁吸分屏",
-            "One mapping per line (Source = Target), e.g.:\nWorkspace = 工作区\nSnapZones = 磁吸分屏",
+            "One mapping per line (Source = Target), e.g.:\nWorkspace = Project Space\nSnapZones = Snap Layout",
             3,
             8,
             window,
@@ -2072,11 +2072,10 @@ impl SettingsAppView {
                                     ),
                             )
                             .when(glossary_line_count > 0, |r| {
-                                let badge = if i18n::locale_code() == "zh" {
-                                    format!("已配置 {glossary_line_count} 条术语")
-                                } else {
-                                    format!("{glossary_line_count} glossary terms")
-                                };
+                                let badge = i18n::tr_zh_fmt_str(
+                                    "已配置 {{count}} 条术语",
+                                    &[("count", &glossary_line_count.to_string())],
+                                );
                                 r.child(status_pill(pal.accent, badge, pal))
                             }),
                     )
@@ -2241,7 +2240,7 @@ impl SettingsAppView {
                                                     .child(i18n::t_or(
                                                         "",
                                                         "每行一条映射，格式为「术语 = 译文」（以 # 开头视为注释），例如：Workspace = 工作区",
-                                                        "One entry per line using 'Term = Translation' (lines starting with # are comments), e.g. Workspace = 工作区",
+                                                        "One entry per line using 'Term = Translation' (lines starting with # are comments), e.g. Workspace = Project Space",
                                                     )),
                                             ),
                                     )

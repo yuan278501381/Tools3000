@@ -982,16 +982,84 @@ std::string gestureActionDefaultDescription(ActionType type) {
     return {};
 }
 
+namespace {
+
+/// 内置预置手势名称双语映射表（用于跨语种实时本地化存储在 config.json 中的预设名称，绝不改写用户自定义名）
+std::string localizeKnownPresetGestureName(const std::string& rawName) {
+    struct PresetNamePair {
+        const char* zh;
+        const char* en;
+    };
+    static constexpr std::array<PresetNamePair, 35> kPresetNames = {{
+        {"后退", "Back"},
+        {"前进", "Forward"},
+        {"上一个虚拟桌面", "Previous Virtual Desktop"},
+        {"下一个虚拟桌面", "Next Virtual Desktop"},
+        {"调高系统音量", "Volume Up"},
+        {"调低系统音量", "Volume Down"},
+        {"复制", "Copy"},
+        {"粘贴", "Paste"},
+        {"关闭标签页", "Close Tab"},
+        {"关闭当前标签页", "Close Tab"},
+        {"恢复关闭的标签页", "Restore Closed Tab"},
+        {"上一个标签页", "Previous Tab"},
+        {"下一个标签页", "Next Tab"},
+        {"上一曲", "Previous Track"},
+        {"下一曲", "Next Track"},
+        {"播放/暂停", "Play / Pause"},
+        {"系统静音切换", "Toggle System Mute"},
+        {"回到顶部", "Scroll to Top"},
+        {"滚动到底部", "Scroll to Bottom"},
+        {"最大化/还原", "Maximize / Restore"},
+        {"最小化", "Minimize"},
+        {"关闭窗口", "Close Window"},
+        {"刷新", "Refresh"},
+        {"新建标签页", "New Tab"},
+        {"显示桌面", "Show Desktop"},
+        {"任务视图", "Task View"},
+        {"屏幕截图", "Take Screenshot"},
+        {"划词翻译", "Quick Translate"},
+        {"剪切", "Cut"},
+        {"全选", "Select All"},
+        {"撤销", "Undo"},
+        {"强制刷新", "Hard Refresh"},
+        {"任务管理器", "Task Manager"},
+        {"调高屏幕亮度", "Brightness Up"},
+        {"调低屏幕亮度", "Brightness Down"},
+    }};
+    static constexpr std::array<PresetNamePair, 6> kPresetNamesExtra = {{
+        {"调高当前应用音量", "Active App Volume Up"},
+        {"调低当前应用音量", "Active App Volume Down"},
+        {"静音当前应用", "Mute Active App"},
+        {"刷新桌面", "Refresh Desktop"},
+        {"打开此电脑", "Open File Explorer"},
+        {"全局秒搜", "Instant Search"},
+    }};
+    for (const auto& item : kPresetNames) {
+        if (rawName == item.zh || rawName == item.en) {
+            return tools3000::core::UiI18n::trUtf8(item.zh, item.en);
+        }
+    }
+    for (const auto& item : kPresetNamesExtra) {
+        if (rawName == item.zh || rawName == item.en) {
+            return tools3000::core::UiI18n::trUtf8(item.zh, item.en);
+        }
+    }
+    return rawName;
+}
+
+}  // namespace
+
 std::string gestureActionDisplayName(const GestureAction& action) {
     if (hasNonWhitespaceText(action.name)) {
-        return action.name;
+        return localizeKnownPresetGestureName(action.name);
     }
     return gestureActionDefaultName(action.type);
 }
 
 std::string gestureActionHudPreviewLabel(const GestureAction& action) {
     if (hasNonWhitespaceText(action.name)) {
-        return action.name;
+        return localizeKnownPresetGestureName(action.name);
     }
     if (action.type == ActionType::None) {
         return localizeGestureActionText("已禁用", "已停用", "Disabled");
