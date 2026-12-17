@@ -2215,8 +2215,34 @@ impl SettingsAppView {
                                                     return;
                                                 }
                                                 let raw_name = name_in_save.read(cx).value().trim().to_string();
-                                                let desc = desc_in_save.read(cx).value().trim().to_string();
+                                                let raw_desc = desc_in_save.read(cx).value().trim().to_string();
                                                 let atype = this.gesture_edit_action_type;
+                                                let cur_bcmd_str = bcmd_in_save.read(cx).value().trim().to_string();
+                                                let desc = if is_edit {
+                                                    let orig_type = this
+                                                        .ui_strings
+                                                        .get("gst_edit_orig_type")
+                                                        .and_then(|s| s.parse::<i64>().ok());
+                                                    let orig_bcmd = this
+                                                        .ui_strings
+                                                        .get("gst_edit_orig_bcmd")
+                                                        .map(String::as_str)
+                                                        .unwrap_or("");
+                                                    let orig_desc = this
+                                                        .ui_strings
+                                                        .get("gst_edit_orig_desc")
+                                                        .map(String::as_str)
+                                                        .unwrap_or("");
+                                                    let action_changed = orig_type.is_some_and(|ot| ot != atype)
+                                                        || (atype == 2 && !orig_bcmd.is_empty() && orig_bcmd != cur_bcmd_str);
+                                                    if action_changed && raw_desc == orig_desc {
+                                                        String::new()
+                                                    } else {
+                                                        raw_desc
+                                                    }
+                                                } else {
+                                                    raw_desc
+                                                };
                                                 let action_obj = match atype {
                                                     0 => {
                                                         let ks = ks_in_save.read(cx).value().trim().to_string();
@@ -2798,10 +2824,23 @@ impl SettingsAppView {
             .and_then(Value::as_i64)
             .map(|n| n.to_string())
             .unwrap_or_else(|| "10".to_string());
+        let orig_desc = str_field("description");
+        self.ui_strings
+            .insert("gst_edit_orig_type".into(), self.gesture_edit_action_type.to_string());
+        self.ui_strings.insert(
+            "gst_edit_orig_bcmd".into(),
+            if self.gesture_edit_action_type == 2 {
+                bcmd_str.clone()
+            } else {
+                String::new()
+            },
+        );
+        self.ui_strings
+            .insert("gst_edit_orig_desc".into(), orig_desc.clone());
         let pairs: [(&str, String); 14] = [
             ("gst-edit-code", code_edit),
             ("gst-edit-name", str_field("name")),
-            ("gst-edit-desc", str_field("description")),
+            ("gst-edit-desc", orig_desc),
             ("gst-edit-keystroke", str_field("keyStroke")),
             ("gst-edit-builtin-cmd", bcmd_str),
             ("gst-edit-builtin-param", str_field("builtinParam")),
