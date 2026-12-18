@@ -3663,7 +3663,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 57);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 58);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3692,13 +3692,14 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ExecuteWorkflow), 55);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::OpenTodo), 56);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ToggleScreenAnnotator), 57);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ConvertChineseScript), 58);
 
-    for (int idx = 0; idx <= 57; ++idx) {
+    for (int idx = 0; idx <= 58; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(58));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(59));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 
@@ -4097,7 +4098,8 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(55));
     EXPECT_TRUE(isValidBuiltinCommandIndex(56));
     EXPECT_TRUE(isValidBuiltinCommandIndex(57));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(58));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(58));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(59));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
