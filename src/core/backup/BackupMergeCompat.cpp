@@ -94,8 +94,19 @@ bool isLikelyDpapiToken(std::string_view val) noexcept {
     return val.rfind(kAppSecretDpapiPrefix, 0) == 0 || val.rfind(kDpapiPrefix, 0) == 0;
 }
 
+/// 识别通用一次性版本升级迁移哨兵（布尔型且以 "Migrated" 结尾，如 /gesture/goldenPresetsV170Migrated、
+/// /search/explicitContentOnlyV1Migrated、/spotlight/holdDurationV2Migrated 等）
+bool isOneTimeMigrationSentinelKey(std::string_view key, const nlohmann::json& value) noexcept {
+    static constexpr std::string_view kSuffix = "Migrated";
+    return value.is_boolean() &&
+           key.size() > kSuffix.size() &&
+           key.compare(key.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0;
+}
+
 /// 递归受控深度合并对象子树：
 ///   - Object + Object：保留 target 独有的新功能键，递归合并重叠子树；
+///   - 迁移哨兵归属隔离：若 incoming 覆写了模块子树却未显式携带本机已有的布尔型 *Migrated 哨兵，
+///     说明该快照来自尚未执行该次迁移的更早版本，必须显式复位为 false 防止「旧数据 + 新哨兵=true」撕裂；
 ///   - 数组 / 基本类型：以 incoming 覆盖（保障规则集合/快捷键映射/搜索引擎等删除与修改精确同步）；
 ///   - 对受管 API 密钥字段与（可选）本机专属绝对路径字段按保护策略跳过盲目覆盖。
 void deepMergeConfigObject(
@@ -108,6 +119,19 @@ void deepMergeConfigObject(
     if (!target.is_object() || !incoming.is_object() || depth > 12) {
         return;
     }
+
+    // 显式写入 false（而非仅 erase），确保随后经由 ConfigManager::fromJsonString (mergePatch)
+    // 加载进内存时能彻底覆盖内存中残留的 true，驱动新版引擎自动无损重跑一次向前迁移。
+    if (depth >= 1) {
+        for (auto it = target.begin(); it != target.end(); ++it) {
+            if (isOneTimeMigrationSentinelKey(it.key(), it.value()) &&
+                it.value().get<bool>() &&
+                !incoming.contains(it.key())) {
+                it.value() = false;
+            }
+        }
+    }
+
     for (auto it = incoming.begin(); it != incoming.end(); ++it) {
         const std::string& key = it.key();
         const nlohmann::json& val = it.value();

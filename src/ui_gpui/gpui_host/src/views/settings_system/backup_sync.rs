@@ -238,6 +238,7 @@ impl SettingsAppView {
                     self.toast_text = Some((msg, false));
                     if direction == "pull" {
                         self.fetch_domain_for_page("general", cx);
+                        self.fetch_domain_for_page("gesture", cx);
                     }
                     self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
                     let payload = self.build_backup_payload(cx);
@@ -399,6 +400,21 @@ impl SettingsAppView {
             .and_then(|v| v.get("remoteLatestModifiedAt"))
             .and_then(Value::as_str)
             .unwrap_or("");
+        let remote_version = self
+            .backup_sync_status
+            .as_ref()
+            .and_then(|v| v.get("remoteLatestAppVersion"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let remote_time_with_ver = if !remote_time.is_empty() && !remote_version.is_empty() {
+            format!("{} · v{}", remote_time, remote_version.trim_start_matches('v'))
+        } else if !remote_time.is_empty() {
+            remote_time.to_string()
+        } else if !remote_version.is_empty() {
+            format!("v{}", remote_version.trim_start_matches('v'))
+        } else {
+            String::new()
+        };
 
         v_flex()
             .w_full()
@@ -491,10 +507,10 @@ impl SettingsAppView {
                     ),
             )
             .when(is_conflict, |col| {
-                let detail = if !remote_machine.is_empty() && !remote_time.is_empty() {
+                let detail = if !remote_machine.is_empty() && !remote_time_with_ver.is_empty() {
                     i18n::tr_zh_fmt_str(
                         "云端最新快照来自设备「{{machine}}」（{{time}}），同时本机也有未上传的新改动。请选择本次同步方向：",
-                        &[("machine", remote_machine), ("time", remote_time)],
+                        &[("machine", remote_machine), ("time", remote_time_with_ver.as_str())],
                     )
                 } else {
                     i18n::tr_zh_str("检测到本机与云端同时存在新的修改。为避免误覆盖，请手动选择本次同步方向：")

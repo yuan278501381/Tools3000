@@ -754,6 +754,54 @@ public:
         m_themeSubscription = bus.subscribe<tools3000::core::ThemeChangedEvent>([](const tools3000::core::ThemeChangedEvent&) {
             tools3000::gesture::GestureTrailOverlay::instance().reloadThemeColors();
         });
+        m_configSyncSubscription = bus.subscribe<tools3000::core::ConfigChangedEvent>([](const tools3000::core::ConfigChangedEvent& ev) {
+            if (ev.key != "/") {
+                return;
+            }
+            auto& ge = tools3000::gesture::GestureEngine::instance();
+            ge.loadFromConfig();
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            cfg.flush();
+            tools3000::core::MouseHook::instance().setInjectedMousePolicy(
+                tools3000::core::MouseHook::parseInjectedMousePolicy(
+                    cfg.get<std::string>("/gesture/injectedMousePolicy", "auto")));
+            auto& hce = tools3000::gesture::HotCornerEngine::instance();
+            hce.setCornerConfig(tools3000::gesture::HotCorner::TopLeft, HotCornerConfig{
+                cfg.get<std::string>("/gesture/hotCorners/topLeft", ""),
+                cfg.get<std::string>("/gesture/hotCorners/topLeftParam", "")
+            });
+            hce.setCornerConfig(tools3000::gesture::HotCorner::TopRight, HotCornerConfig{
+                cfg.get<std::string>("/gesture/hotCorners/topRight", "capture"),
+                cfg.get<std::string>("/gesture/hotCorners/topRightParam", "")
+            });
+            hce.setCornerConfig(tools3000::gesture::HotCorner::BottomLeft, HotCornerConfig{
+                cfg.get<std::string>("/gesture/hotCorners/bottomLeft", ""),
+                cfg.get<std::string>("/gesture/hotCorners/bottomLeftParam", "")
+            });
+            hce.setCornerConfig(tools3000::gesture::HotCorner::BottomRight, HotCornerConfig{
+                cfg.get<std::string>("/gesture/hotCorners/bottomRight", "search"),
+                cfg.get<std::string>("/gesture/hotCorners/bottomRightParam", "")
+            });
+            hce.setEnabled(cfg.get<bool>("/gesture/hotCorners/enabled", false));
+            hce.setAutoBypassFullscreen(cfg.get<bool>("/gesture/hotCorners/autoBypassFullscreen", true));
+            hce.setTriggerDelay(std::clamp(cfg.get<int>("/gesture/hotCorners/triggerDelay", 300), 100, 2000));
+            if (hce.isEnabled()) {
+                hce.start();
+            } else {
+                hce.stop();
+            }
+            tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Pause Gestures", ge.isEnabled());
+            if (ge.isEnabled()) {
+                if (!ge.isRunning()) {
+                    (void)ge.start();
+                }
+            } else if (ge.isRunning()) {
+                ge.stop();
+            }
+            tools3000::core::EventBus::instance().publish(
+                tools3000::core::GesturePauseChangedEvent{!ge.isEnabled() || ge.isPaused()});
+            LOG_INFO("GesturePlugin: reloaded gesture profiles and migrations after config sync (source={})", ev.newValue);
+        });
         
         mb.registerHandler("gesture.togglePause", [](const nlohmann::json&) -> nlohmann::json {
             auto& engine = tools3000::gesture::GestureEngine::instance();
@@ -1630,6 +1678,8 @@ public:
         m_powerSubscription = 0;
         tools3000::core::EventBus::instance().unsubscribeAndWait(m_themeSubscription);
         m_themeSubscription = 0;
+        tools3000::core::EventBus::instance().unsubscribeAndWait(m_configSyncSubscription);
+        m_configSyncSubscription = 0;
 
         auto& gestureEngine = tools3000::gesture::GestureEngine::instance();
         gestureEngine.saveToConfig();
@@ -1650,6 +1700,7 @@ private:
     tools3000::core::SubscriptionId m_sessionSubscription = 0;
     tools3000::core::SubscriptionId m_powerSubscription = 0;
     tools3000::core::SubscriptionId m_themeSubscription = 0;
+    tools3000::core::SubscriptionId m_configSyncSubscription = 0;
 };
 
 } // namespace tools3000::gesture
