@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "tools3000_cli"
-version = "1.7.3"
+version = "1.7.4"
