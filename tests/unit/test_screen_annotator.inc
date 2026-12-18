@@ -408,7 +408,8 @@ TEST(ScreenAnnotatorTest, SettingsNormalizationJsonPatchAndBuiltinCommandSlot) {
     // 校验 BuiltinCommand::ToggleScreenAnnotator 槽位与合法边界
     EXPECT_EQ(static_cast<int>(tools3000::core::BuiltinCommand::ToggleScreenAnnotator), 57);
     EXPECT_TRUE(tools3000::core::isValidBuiltinCommandIndex(57));
-    EXPECT_FALSE(tools3000::core::isValidBuiltinCommandIndex(58));
+    EXPECT_TRUE(tools3000::core::isValidBuiltinCommandIndex(static_cast<int>(tools3000::core::kMaxBuiltinCommand)));
+    EXPECT_FALSE(tools3000::core::isValidBuiltinCommandIndex(static_cast<int>(tools3000::core::kMaxBuiltinCommand) + 1));
 }
 
 TEST(ScreenAnnotatorTest, OverlaySingletonStateJsonContractWithoutShowingWindows) {
