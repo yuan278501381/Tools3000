@@ -306,13 +306,13 @@ public:
 
         ScrollControlBarLayoutSnapshot snap{};
         snap.barWidth = totalBarW;
-        snap.barHeight = static_cast<int>(std::lround(54.0f * s));
+        snap.barHeight = static_cast<int>(std::lround(46.0f * s));
         snap.dividerX = dividerX;
         snap.compactLevel = compactLevel;
 
         float curX = dividerX + 10.0f * s;
-        const float btnTop = 8.0f * s;
-        const float btnBot = static_cast<float>(snap.barHeight) - 8.0f * s;
+        const float btnTop = 6.0f * s;
+        const float btnBot = static_cast<float>(snap.barHeight) - 6.0f * s;
         for (std::size_t i = 0; i < specs.size(); ++i) {
             snap.buttonRects[i] = D2D1::RectF(curX, btnTop, curX + specs[i].totalW, btnBot);
             snap.keycaps[i] = specs[i].keycap;

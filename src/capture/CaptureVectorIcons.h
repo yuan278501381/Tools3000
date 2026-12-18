@@ -55,6 +55,7 @@ enum class CaptureIconId {
     ActionQuickSave,
     ActionCancel,
     ActionConfirm,
+    ActionCustomizeToolbar,
     ActionInvert,
     ActionGrayscale,
     ActionResetScale,

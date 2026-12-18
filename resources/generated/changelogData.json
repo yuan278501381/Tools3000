@@ -7,14 +7,14 @@
       "version": "1.7.7",
       "tag": "v1.7.7",
       "kind": "patch",
-      "publishedAt": "2026-12-19T00:15:41+08:00",
+      "publishedAt": "2026-12-19T01:57:39+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.7**（以已正式发布的 **v1.7.6** 为对比基线）。本次更新重点带来内置 OpenCC 词库的 0ms 离线简繁互转全场景体系、OCR 识别与工作台全链路深度升级、非浏览器多标签软件关闭标签页手势修复，以及云端备份防擦盘与水合加固：",
         "counts": {
           "feature": 1,
-          "improvement": 2,
-          "fix": 1,
-          "total": 4
+          "improvement": 3,
+          "fix": 2,
+          "total": 6
         },
         "sections": [
           {
@@ -73,6 +73,31 @@
               "**统一云备份表单单一事实源与防空擦写双门禁**：修复设置页在模式切换、折叠展开或切页重建输入框后 S3 / WebDAV / 同步盘连接字段回填为空的问题；前后端同步增加防空擦写保护，避免点击「立即手动同步」或「立即备份」时将已保存的对象存储连接信息覆盖清空。",
               "**重启自动静默拉取云端快照 & 退出自动备份智能防重避冲突**：开启云同步且凭据完整时，打开云备份设置自动静默刷新云端快照列表；退出自动备份前先核验内容指纹与各勾选模块修改时间（无改动直接跳过不产生冗余副本），若检测到云端已有其他设备推送的新快照则自动跳过推送以防覆盖冲突。"
             ]
+          },
+          {
+            "title": "截图工具栏新增现场自定义与布局优化",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 207,
+              "label": "视觉细节持续打磨中，#207"
+            },
+            "items": [
+              "**一级图形拆分与现场自定义开关/排序**：矩形、椭圆、直线、聚光灯提级为独立一级按钮，默认采用精炼标准布局并将低频工具收纳至紧凑双列 **「更多工具」** 菜单（展开时自动让位属性栏避免叠压）；**「自定义工具栏」** 浮卡升级为三列轻量勾选 + 拖动排序 + 顶部分段预设（全显 / 标准 / 精简），修复面板内悬停光标路由，并支持在主栏按住 `Alt` 直接拖拽调整顺序。",
+              "**色盘与不透明度浮卡改版**：文字/边框/填充色盘升级为圆形色样、对比度自适应对勾、标题栏实时 `#RRGGBB` 色值预览与一体化不透明度分段轨道，适配浅色与深色模式。",
+              "**原生截图与 GPUI 共享每屏色彩管理**：统一双端深浅色与 6 套主题色预设，接入每显示器 ICC 校色与 Windows HDR / 自动色彩管理避让（仅作用于 UI 渲染，绝不篡改截图原图、取色与导出色值）。",
+              "**坦诚说明**：本版本优先交付了「一级常用图形直达」与「截图工具栏现场自定义显示/排序」核心交互；截图工具栏整体 UI 视觉与部分细节仍存在待打磨空间，将在后续版本持续优化升级，欢迎在 Issues 中反馈具体槽点。"
+            ]
+          },
+          {
+            "title": "修复 QuickLook v1 兼容管道协议解析，彻底解决第三方文件管理器路径尾部带 `|` 导致预览失败",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 173,
+              "label": "#173，感谢 @LiangDongXing-cn 提交 #346"
+            },
+            "items": [
+              "严格按 QuickLook v1 标准三段协议 `<message>|<path>|<options>` 拆分管道报文，仅提取第二字段作为文件路径并在路径规范化阶段防御性截断非法字符 `|`（同时向下兼容无第三字段旧写法），彻底修复 RustyFiles 及其他 QuickLook 兼容文件管理器触发空格预览时提示「文件不存在」的问题。"
+            ]
           }
         ]
       },
@@ -80,9 +105,9 @@
         "summary": "Welcome to **Tools3000 v1.7.7** (compared against **v1.7.6**). This release introduces a built-in zero-latency offline OpenCC Simplified/Traditional Chinese converter with IM-safe clipboard protection, delivers an end-to-end OCR recognition & workbench overhaul, fixes mouse-gesture tab closing in non-browser tabbed apps, and hardens cloud backup settings hydration & anti-wipe safety:",
         "counts": {
           "feature": 0,
-          "improvement": 4,
+          "improvement": 6,
           "fix": 0,
-          "total": 4
+          "total": 6
         },
         "sections": [
           {
@@ -136,6 +161,31 @@
             "items": [
               "**Unified Backup Form Hydration & Anti-Wipe Protection**: Fixed lazy input hydration across view-mode switches and page navigation so saved S3 / WebDAV / sync-folder fields never reset to blank, and added dual frontend + backend guards preventing manual sync/backup actions from ever overwriting saved connection fields with empty strings.",
               "**Auto-Load Snapshots & Smart Exit Guard**: Automatically fetches the remote snapshot list once when valid cloud sync credentials are configured, and upgrades Auto Backup on Exit to skip redundant uploads when local content fingerprints and scoped data are unchanged—or safely skip pushing when a newer remote snapshot exists to prevent accidental cross-device overwrite conflicts."
+            ]
+          },
+          {
+            "title": "**In-Place Screenshot Toolbar Customization & Layout Refresh (Visual Polish Ongoing)**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 207,
+              "label": "#207"
+            },
+            "items": [
+              "**Top-Level Shape Tools & On-Toolbar Customization**: Promoted Rectangle, Ellipse, Line, and Spotlight to top-level tools with a streamlined Standard default layout and a compact two-column **More Tools** menu (automatically yielding the attribute bar while open). Rebuilt the **Customize Toolbar** panel with lightweight checkmarks, drag-to-reorder, `Full / Standard / Minimal` presets, and accurate pointer/hand/drag cursor routing, plus `Alt+Drag` direct reordering on the main bar.",
+              "**Updated Color Swatch & Opacity Popover**: Updated color popovers with circular swatches, contrast-aware checkmarks, live `#RRGGBB` hex readouts, and an integrated segmented opacity track in both Light and Dark themes.",
+              "**Shared Per-Display UI Color Management**: Unified theme accent presets and per-display ICC / HDR / Windows ACM-aware UI color transforms between GPUI and the native Direct2D capture toolbar while leaving raw captured pixels, color picking, and exports untouched.",
+              "**Known Note**: This release focuses first on delivering top-level shape access and in-place toolbar customization; a few visual styling and layout details on the screenshot toolbar still need refinement and will continue to be polished in upcoming releases."
+            ]
+          },
+          {
+            "title": "**Fixed QuickLook v1 Compat Pipe Field Parsing for Third-Party File Managers**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 173,
+              "label": "#173 · thanks to @LiangDongXing-cn for #346"
+            },
+            "items": [
+              "Parsed QuickLook v1 named-pipe messages strictly as `<message>|<path>|<options>` (taking only the path field and defensively truncating any trailing `|` or options such as `/top,/pin` while staying compatible with legacy two-field messages), fixing \"file not found\" failures when previewing from RustyFiles and other QuickLook-compatible file managers."
             ]
           }
         ]

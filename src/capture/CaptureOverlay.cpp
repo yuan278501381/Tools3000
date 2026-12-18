@@ -280,6 +280,7 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.hasCustomToolbarPos = false;
     m_state.hasLockedToolbarAnchor = false;
     m_state.isDraggingToolbar = false;
+    m_state.toolbarCustomizer.resetAll();
     m_state.sizeHudRect = {0, 0, 0, 0};
     m_state.sizeHudAspectBadgeRect = {0, 0, 0, 0};
     m_state.lastSizeHudEdge = -1;
@@ -344,6 +345,7 @@ void CaptureOverlay::resetTransientOverlayState() {
 
 void CaptureOverlay::refreshMonitorCanvasRects() {
     m_state.monitorCanvasRects.clear();
+    m_state.monitorUiScales.clear();
     int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
     int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -368,7 +370,9 @@ void CaptureOverlay::refreshMonitorCanvasRects() {
         float vw = 0.0f;
         float vh = 0.0f;
         std::vector<D2D1_RECT_F>* out = nullptr;
-    } ctx{vx, vy, static_cast<float>(vw), static_cast<float>(vh), &m_state.monitorCanvasRects};
+        std::vector<float>* scales;
+    } ctx{vx, vy, static_cast<float>(vw), static_cast<float>(vh),
+          &m_state.monitorCanvasRects, &m_state.monitorUiScales};
 
     EnumDisplayMonitors(
         nullptr, nullptr,
@@ -384,6 +388,7 @@ void CaptureOverlay::refreshMonitorCanvasRects() {
                 const float b = (std::min)(c->vh, static_cast<float>(mi.rcMonitor.bottom - c->vy));
                 if (r - l >= 64.0f && b - t >= 64.0f) {
                     c->out->push_back(D2D1::RectF(l, t, r, b));
+                    c->scales->push_back(core::WinUtils::getUiScaleForMonitor(hMon));
                 }
             }
             return TRUE;
@@ -2145,12 +2150,18 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
                 }
                 tools3000::core::accessibility::disconnectOverlayUiaProvider(hwnd);
             }
-            if (msg == WM_DISPLAYCHANGE) {
+            if (msg == kCapturePaletteReady) {
+                self->m_renderer.invalidate();
+                return 0;
+            }
+            if (msg == WM_THEMECHANGED) self->m_renderer.invalidateDisplayPalette();
+            if (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE || msg == WM_DPICHANGED) {
+                self->m_renderer.invalidateDisplayPalette();
+                self->m_state.toolbarCustomizer.resetAll();
                 self->refreshMonitorCanvasRects();
                 self->m_state.hasLockedToolbarAnchor = false;
                 self->m_state.toolbarLayoutValid = false;
-                self->m_renderer.invalidate();
-                return 0;
+                if (msg == WM_DISPLAYCHANGE) return 0;
             }
             if (msg == WM_PAINT) {
                 if (self->m_state.state.load() != OverlayState::Idle) {
