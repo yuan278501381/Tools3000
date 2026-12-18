@@ -25,6 +25,7 @@ public:
     struct ThemePalette {
         bool isDark = false;
         D2D1_COLOR_F accent{};
+        D2D1_COLOR_F onAccent{};
         D2D1_COLOR_F accentSoftBg{};
         D2D1_COLOR_F accentSubtle{};
         D2D1_COLOR_F accentHoverBg{};
@@ -69,9 +70,14 @@ public:
 
     /// 解析当前全套动态微晶调色板（雪瓷白 / 黑曜石玻璃 + 用户强调色）
     static ThemePalette resolveThemePalette() noexcept;
+    // Only scoped UI draws may override the sRGB palette. Image pixels never use it.
+    static const ThemePalette* exchangeDisplayPalette(const ThemePalette* palette) noexcept;
     static ThemePalette resolveThemePalette(bool isDark) noexcept;
 
-    /// 截图与录屏全域 HUD 恒定暗房黑曜石调色板（不跟随全局浅色设置，保持视觉心流，响应用户品牌强调色）
+    // Direct2D overlays use a tinted surface; never blur the captured image itself.
+    static D2D1_COLOR_F surfaceTint(bool dark, std::string_view material) noexcept;
+    static D2D1_COLOR_F contrastingInk(D2D1_COLOR_F background) noexcept;
+    /// Legacy dark HUD used by pinned images.
     static ThemePalette resolveHudPalette() noexcept;
 
     /// 绘制通用微晶玻璃浮岛底板

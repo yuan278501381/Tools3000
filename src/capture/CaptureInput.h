@@ -54,6 +54,7 @@ private:
     void cancelToolbarButtonPress();
     bool applyToolbarInPlaceToggle(bool restoreAll, std::string_view hideCustomId = {});
     void handleToolbarMiddleClick(POINT mpt);
+    bool handleToolbarPanelClick(POINT point, bool release);
     void handleToolbarRightClick(HWND hwnd, POINT rpt);
     void pickCustomColor();
     

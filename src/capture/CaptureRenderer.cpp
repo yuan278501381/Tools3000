@@ -190,6 +190,7 @@ D2D1_SIZE_F CaptureRenderer::measureText(const std::wstring& text, IDWriteTextFo
 
 bool CaptureRenderer::initialize(HWND hwnd, CaptureState& state) {
     releaseWindowResources();
+    m_displayPalette.invalidate();
     m_hwnd = hwnd;
     if (createRenderResources(state)) return true;
     releaseWindowResources();
@@ -205,7 +206,7 @@ void CaptureRenderer::shutdown() {
 void CaptureRenderer::applyThemeColors() {
     if (!m_renderTarget) return;
 
-    const auto pal = FloatingGlassBar::resolveHudPalette();
+    const auto pal = FloatingGlassBar::resolveThemePalette();
     if (m_themeColorsInitialized &&
         m_cachedHudDark == pal.isDark &&
         m_infoBgBrush && m_infoTextBrush &&
@@ -1147,7 +1148,7 @@ void CaptureRenderer::drawCornerRadiusHandleVisual(
 }
 
 void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state) {
-    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const float scale = resolveCaptureToolbarUiScale(state, resolveCaptureViewportBounds(state, rect, m_renderTarget->GetSize()));
     const bool zh = isCaptureUiChinese();
     const auto overlayState = state.state.load();
     const bool hasLockedSelection =
@@ -1478,7 +1479,8 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
     auto pillRounded = D2D1::RoundedRect(pillRect, pillRadius, pillRadius);
 
     // 1. 统一复用动态明暗主题微晶浮岛底板（雪瓷白 / 黑曜石微晶玻璃 + 动态强调色）
-    const auto pal = FloatingGlassBar::resolveHudPalette();
+    CapturePaletteScope paletteScope(m_displayPalette.forRect(m_hwnd, pillRect));
+    const auto pal = FloatingGlassBar::resolveThemePalette();
     const bool activeState = isHovered || state.isSizeMenuOpen || isInlineEditing;
     FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), pillRect, pillRadius, pal.isDark);
 
@@ -1683,7 +1685,7 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
 void CaptureRenderer::drawSizeMenu(const D2D1_RECT_F& hudRect, CaptureState& state) {
     if (!state.isSizeMenuOpen || !m_renderTarget) return;
 
-    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const float scale = resolveCaptureToolbarUiScale(state, resolveCaptureViewportBounds(state, hudRect, m_renderTarget->GetSize()));
     const auto sz = m_renderTarget->GetSize();
     const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, hudRect, sz);
     const auto lay = computeSizeMenuLayout(hudRect, sz, scale, &vp);

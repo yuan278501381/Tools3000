@@ -175,6 +175,8 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/CaptureBackend.cpp
     src/capture/WgcWindowCaptureBackend.cpp
     src/capture/CaptureToolbarLayout.cpp
+    src/capture/CaptureToolbarCustomizer.cpp
+    src/capture/CaptureDisplayPalette.cpp
     src/capture/CaptureDropdownMenu.cpp
     src/capture/CaptureStylePopover.cpp
     src/capture/CaptureColorDialog.cpp
@@ -300,6 +302,21 @@ if("${CMAKE_GENERATOR_PLATFORM}" STREQUAL "ARM64" OR "${VCPKG_TARGET_TRIPLET}" M
 else()
     set(RUSTC_TARGET_TRIPLE "x86_64-pc-windows-msvc")
 endif()
+# The GPUI host compiles display.rs directly. Native UI uses the same transform
+# via a static batch adapter, without an IPC dependency on the host process.
+set(RUST_DISPLAY_LIB "${CMAKE_BINARY_DIR}/lib/tools3000_display_rs.lib")
+add_custom_command(
+    OUTPUT "${RUST_DISPLAY_LIB}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/lib"
+    COMMAND "${RUSTC_EXECUTABLE}" --edition 2021 --crate-name tools3000_display_rs
+            -C metadata=tools3000_display_rs --crate-type staticlib --target "${RUSTC_TARGET_TRIPLE}"
+            -C opt-level=3 -C panic=abort "${CMAKE_SOURCE_DIR}/src/color/native.rs" -o "${RUST_DISPLAY_LIB}"
+    DEPENDS src/color/native.rs src/color/display.rs src/color/accents.rs
+    VERBATIM
+)
+add_custom_target(tools3000_display_rs_target DEPENDS "${RUST_DISPLAY_LIB}")
+add_dependencies(capture_objects tools3000_display_rs_target)
+
 set(RUST_CONTENT_LIB "${CMAKE_BINARY_DIR}/lib/tools3000_content_rs.lib")
 set(RUST_CONTENT_SRC "${CMAKE_SOURCE_DIR}/src/service/rust_content/src/lib.rs")
 add_custom_command(
@@ -495,7 +512,7 @@ tools3000_add_version_resource(Plugin_Capture "Tools3000 Capture Plugin" "Plugin
 tools3000_add_plugin_manifest(Plugin_Capture)
 target_compile_definitions(Plugin_Capture PRIVATE PLUGIN_EXPORTS)
 target_include_directories(Plugin_Capture PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(Plugin_Capture PRIVATE Tools3000Core
+target_link_libraries(Plugin_Capture PRIVATE Tools3000Core "${RUST_DISPLAY_LIB}" ${TOOLS3000_RUST_STD_WIN_LIBS}
     opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
     ZXing::ZXing
     ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY} ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY}
@@ -911,6 +928,7 @@ if(BUILD_TESTING)
         CMAKE_DEPS Plugin_Capture Tools3000
         INCLUDE_DIRS ${FFMPEG_INCLUDE_DIR} ${WEBP_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS}
         LINK_LIBS
+            "${RUST_DISPLAY_LIB}"
             ZLIB::ZLIB user32 shell32 gdi32 msimg32 dwmapi dcomp windowscodecs d3d11 dxgi
             ole32 oleaut32 wbemuuid shcore advapi32 mfplat mfreadwrite mfuuid shlwapi
             d2d1 dwrite winmm winhttp windowsapp dbghelp version
@@ -935,6 +953,7 @@ if(BUILD_TESTING)
         CMAKE_DEPS Plugin_Capture Tools3000
         INCLUDE_DIRS ${FFMPEG_INCLUDE_DIR} ${WEBP_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS}
         LINK_LIBS
+            "${RUST_DISPLAY_LIB}"
             ZLIB::ZLIB user32 shell32 gdi32 msimg32 dwmapi dcomp windowscodecs d3d11 dxgi
             ole32 oleaut32 shcore advapi32 mfplat mfreadwrite mfuuid shlwapi
             d2d1 dwrite winmm winhttp windowsapp version ${TOOLS3000_RUST_STD_WIN_LIBS}

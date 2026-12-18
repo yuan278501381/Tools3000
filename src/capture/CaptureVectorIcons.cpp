@@ -623,6 +623,13 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
+        // ── 19.0b 自定义工具栏 (精密三联横向微调滑块 / Sliders-Horizontal) ────────
+        case CaptureIconId::ActionCustomizeToolbar: {
+            for (float x : {5.0f, 12.0f, 19.0f})
+                rt->FillEllipse(D2D1::Ellipse(p(x, 12.0f), 1.65f * s, 1.65f * s), brush);
+            break;
+        }
+
         // ── 19.0 录屏摄影机 ────────────────────────────────────────────────────────
         case CaptureIconId::ActionRecordVideo: {
             auto body = D2D1::RectF(p(3.0f, 6.6f).x, p(3.0f, 6.6f).y, p(14.8f, 17.4f).x, p(14.8f, 17.4f).y);
