@@ -688,7 +688,7 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
         } else if (showResultWindow) {
             tools3000::ocr::OcrResultWindow::instance().showResult(
                 tools3000::core::trUtf8CstrFor(isZh, "正在识别...", "Recognizing..."),
-                &anchorRc);
+                &anchorRc, {}, {}, tools3000::ocr::OcrTextSource::Loading);
         } else if (!usePin) {
             tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                 tools3000::core::trWCstrFor(isZh, L"正在识别...", L"Recognizing...")});
@@ -716,30 +716,28 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
             tools3000::core::TraceId::setCurrent(traceId);
             const bool zh = useChineseCaptureToast();
             std::string displayText;
+            auto source = tools3000::ocr::OcrTextSource::Notice;
             bool recognizedNonEmpty = false;
             bool copiedToClipboard = false;
             bool recognitionFailed = false;
             tools3000::ocr::OcrPageExtraction page;
             try {
                 page = tools3000::ocr::OcrEngine::instance().extractPage(img);
-                std::string fullText;
-                for (const auto& r : page.lines) fullText += r.text + "\r\n";
-                if (fullText.empty() && !page.qrCodes.empty()) {
-                    for (const auto& q : page.qrCodes) fullText += q.text + "\r\n";
-                }
-                if (!fullText.empty()) {
+                auto result = tools3000::ocr::collectOcrPageText(
+                    page.lines, page.qrCodes, /*trailingCrlf=*/true);
+                if (!result.text.empty()) {
                     recognizedNonEmpty = true;
                     const auto& ocrCfg = tools3000::core::ConfigManager::instance();
                     const bool shouldCopy = shouldCopyOcrResultToClipboard(
                         presentation,
                         ocrCfg.get<bool>("/ocr/copyResult", true));
                     if (m_ocrGeneration.load(std::memory_order_acquire) == myGen && shouldCopy) {
-                        tools3000::core::WinUtils::copyToClipboard(
-                            formatOcrTextForClipboard(fullText, ocrCfg));
-                        copiedToClipboard = true;
+                        copiedToClipboard = tools3000::ocr::copyOcrTextToClipboard(
+                            result.text, result.source, &page.lines);
                     }
                     LOG_INFO("OCR 提取完成, 行数={}", page.lines.size());
-                    displayText = std::move(fullText);
+                    displayText = std::move(result.text);
+                    source = result.source;
                 } else {
                     LOG_WARN("OCR 未提取到文字");
                     displayText = tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized");
@@ -774,10 +772,10 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
             if (useWorkbench) {
                 tools3000::core::MainThreadDispatcher::instance().post(
                     [img = std::move(img), page = std::move(page),
-                     text = std::move(displayText), anchorRc,
+                     text = std::move(displayText), source, anchorRc,
                      ocrBadge = std::move(ocrBadge), ocrDetail = std::move(ocrDetail)]() mutable {
                         auto payload = buildOcrWorkbenchPayload(
-                            img, std::move(page), std::move(text),
+                            img, std::move(page), {std::move(text), source},
                             std::move(ocrBadge), std::move(ocrDetail));
                         tools3000::ocr::OcrResultWindow::instance().showWorkbenchResult(payload, &anchorRc);
                     });
@@ -788,7 +786,7 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                      lines = std::move(page.lines), qrs = std::move(page.qrCodes),
                      sources = std::move(page.engineSources), elapsedMs = page.elapsedMs,
                      ocrBadge = std::move(ocrBadge), ocrDetail = std::move(ocrDetail),
-                     shouldShowPanel, text = displayText]() mutable {
+                     shouldShowPanel, text = displayText, source]() mutable {
                         RECT currentAnchor = anchorRc;
                         if (auto pin = weakLivePin.lock()) {
                             if (hasLiveContent) {
@@ -803,7 +801,7 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                         }
                         if (shouldShowPanel) {
                             tools3000::ocr::OcrResultWindow::instance().showResult(
-                                text, hasLiveContent ? &currentAnchor : nullptr, ocrBadge, ocrDetail);
+                                text, hasLiveContent ? &currentAnchor : nullptr, ocrBadge, ocrDetail, source);
                         }
                     });
             } else {

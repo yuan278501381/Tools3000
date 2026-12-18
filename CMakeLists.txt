@@ -412,9 +412,10 @@ target_link_libraries(ui_objects PUBLIC "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMA
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version ${TOOLS3000_RUST_STD_WIN_LIBS}
 )
 
-# 7. ocr_objects (8 个源文件 — 供 Plugin_Capture 与 Capture/OCR 单测零重复编译共享)
+# 7. ocr_objects (9 个源文件 — 供 Plugin_Capture 与 Capture/OCR 单测零重复编译共享)
 set(OCR_OBJECT_SOURCES
     src/ocr/OcrEngine.cpp
+    src/ocr/OcrParagraphMergePolicy.cpp
     src/ocr/DeepOcrEngine.cpp
     src/ocr/DeepOcrEngineModel.cpp
     src/ocr/DeepOcrEnginePostprocess.cpp
@@ -978,6 +979,7 @@ if(BUILD_TESTING)
         tests/visual/native_overlay_preview.cpp
         src/keycast/KeycastOverlay.cpp
         src/ocr/OcrTableReconstructor.cpp
+        src/ocr/OcrParagraphMergePolicy.cpp
         src/ocr/OcrResultWindow.cpp
         src/ocr/OcrResultWindowWorkbench.cpp
         src/ui/ToastOverlay.cpp
@@ -1005,6 +1007,7 @@ if(BUILD_TESTING)
     add_executable(Tools3000OcrBench EXCLUDE_FROM_ALL
         tests/benchmark/ocr_engine_bench.cpp
         src/ocr/OcrEngine.cpp
+        src/ocr/OcrParagraphMergePolicy.cpp
         src/ocr/DeepOcrEngine.cpp
         src/ocr/DeepOcrEngineModel.cpp
         src/ocr/DeepOcrEnginePostprocess.cpp

@@ -785,24 +785,10 @@ void TransientResultOverlay::startOcrAndOptionalTranslate(bool runTranslateAfter
                         self->m_noticeUntilTick = GetTickCount64() + 2200ULL;
                         if (self->m_hwnd) SetTimer(self->m_hwnd, kTimerIdNotice, 2250, nullptr);
                     } else if (tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true)) {
-                        std::string all;
-                        for (const auto& l : self->m_ocrLines) {
-                            if (!all.empty()) all += "\r\n";
-                            all += l.text;
-                        }
-                        if (all.empty()) {
-                            for (const auto& q : self->m_ocrQrCodes) {
-                                if (!all.empty()) all += "\r\n";
-                                all += q.text;
-                            }
-                        }
-                        if (!all.empty()) {
-                            const std::string formatted = formatOcrTextForClipboard(
-                                all, tools3000::core::ConfigManager::instance());
-                            if (!formatted.empty()) {
-                                tools3000::core::WinUtils::copyToClipboard(formatted);
-                            }
-                        }
+                        const auto result = tools3000::ocr::collectOcrPageText(
+                            self->m_ocrLines, self->m_ocrQrCodes);
+                        tools3000::ocr::copyOcrTextToClipboard(
+                            result.text, result.source, &self->m_ocrLines);
                     }
                 }
                 self->render();
@@ -945,30 +931,22 @@ std::string TransientResultOverlay::selectedLinesTextUtf8() const {
 
 bool TransientResultOverlay::copyActiveText() {
     const bool zh = isZhUi();
-    std::string payload;
+    tools3000::ocr::OcrPageText payload;
     const bool copyingTranslation = isShowingTranslation() && !m_translatedText.empty();
     if (copyingTranslation) {
-        payload = m_translatedText;
+        payload.text = m_translatedText;
+        payload.source = tools3000::ocr::OcrTextSource::Translation;
     } else if (!m_selectedLines.empty()) {
-        payload = selectedLinesTextUtf8();
+        payload.text = selectedLinesTextUtf8();
+        payload.source = tools3000::ocr::OcrTextSource::Selection;
     } else {
-        for (const auto& l : m_ocrLines) {
-            if (!payload.empty()) payload += "\r\n";
-            payload += l.text;
-        }
-        if (payload.empty()) {
-            for (const auto& q : m_ocrQrCodes) {
-                if (!payload.empty()) payload += "\r\n";
-                payload += q.text;
-            }
-        }
+        payload = tools3000::ocr::collectOcrPageText(m_ocrLines, m_ocrQrCodes);
     }
-    if (payload.empty()) return false;
-    if (!copyingTranslation) {
-        payload = formatOcrTextForClipboard(payload, tools3000::core::ConfigManager::instance());
-        if (payload.empty()) return false;
-    }
-    const bool ok = tools3000::core::WinUtils::copyToClipboard(payload);
+    if (payload.text.empty()) return false;
+    const bool ok = tools3000::ocr::copyOcrTextToClipboard(
+        payload.text,
+        payload.source,
+        payload.source == tools3000::ocr::OcrTextSource::Body ? &m_ocrLines : nullptr);
     m_noticeText = ok
         ? (isShowingTranslation()
             ? (zh ? L"已复制译文" : L"Translated text copied")

@@ -164,6 +164,34 @@ std::string joinAlignedSelectedPieces(
     return out;
 }
 
+// 复用贴图的版面排序与行内 Tab，精准标注 Body / QrCode 来源，绝不误合并局部选字、二维码或便签。
+static tools3000::ocr::OcrPageText collectPinOcrText(
+    const std::vector<PinOcrBlock>& blocks, const std::vector<PinQrCodeItem>& qrCodes) {
+    using tools3000::ocr::OcrTextSource;
+    std::vector<tools3000::ocr::OcrResult> pieces;
+    pieces.reserve(blocks.size());
+    for (const auto& block : blocks) {
+        if (block.text.empty()) continue;
+        auto& r = pieces.emplace_back();
+        r.text = block.text;
+        r.confidence = 1.0f;
+        r.box = block.origBox;
+        r.layoutRegionId = block.layoutRegionId;
+        r.alignedRowId = block.alignedRowId;
+    }
+    auto text = joinAlignedSelectedPieces(pieces, "\r\n");
+    if (tools3000::ocr::isOcrBody(text, OcrTextSource::Body)) {
+        return {std::move(text), OcrTextSource::Body};
+    }
+    text.clear();
+    for (const auto& qr : qrCodes) {
+        if (!text.empty()) text += "\r\n";
+        text += qr.text;
+    }
+    if (text.empty()) return {};
+    return {std::move(text), OcrTextSource::QrCode};
+}
+
 std::string assembleSelectedSpansText(const std::vector<PinOcrBlock>& blocks,
                                       const std::vector<size_t>& selectedBlockIndices,
                                       const std::vector<PinBlockCharSpan>& selectedCharSpans) {
@@ -435,30 +463,6 @@ void PinWindow::ensureOcrExecutedAsync(bool silentPreload) {
         self->setOcrStageText({});
         self->syncBusySpinnerTimer();
 
-        auto buildAllTextUtf8 = [&]() -> std::string {
-            std::vector<tools3000::ocr::OcrResult> allBlocks;
-            allBlocks.reserve(self->m_ocrBlocks.size());
-            for (const auto& blk : self->m_ocrBlocks) {
-                if (!blk.text.empty()) {
-                    tools3000::ocr::OcrResult r;
-                    r.text = blk.text;
-                    r.confidence = 1.0f;
-                    r.box = blk.origBox;
-                    r.layoutRegionId = blk.layoutRegionId;
-                    r.alignedRowId = blk.alignedRowId;
-                    allBlocks.push_back(std::move(r));
-                }
-            }
-            std::string txt = joinAlignedSelectedPieces(allBlocks, "\r\n");
-            if (txt.empty() && !self->m_qrCodes.empty()) {
-                for (size_t qi = 0; qi < self->m_qrCodes.size(); ++qi) {
-                    if (qi > 0) txt += "\r\n";
-                    txt += self->m_qrCodes[qi].text;
-                }
-            }
-            return txt;
-        };
-
         if (self->m_pendingSelectAllOcr.exchange(false)) {
             if (!self->m_ocrBlocks.empty()) {
                 self->m_textSelectionMode = true;
@@ -484,14 +488,11 @@ void PinWindow::ensureOcrExecutedAsync(bool silentPreload) {
         const bool wantCopyAll = self->m_pendingCopyAllOcr.exchange(false);
         const bool wantOpenPanel = self->m_pendingOpenPanelOcr.exchange(false);
         if (wantCopyAll || wantOpenPanel) {
-            const std::string fullText = buildAllTextUtf8();
+            const auto [fullText, source] = collectPinOcrText(self->m_ocrBlocks, self->m_qrCodes);
             const bool isZh = tools3000::core::isUiLanguageChinese();
             if (wantCopyAll) {
                 if (!fullText.empty()) {
-                    const std::string formattedText =
-                        formatOcrTextForClipboard(fullText, tools3000::core::ConfigManager::instance());
-                    const std::wstring wtext = tools3000::core::WinUtils::utf8ToWstring(formattedText);
-                    tools3000::core::WinUtils::copyToClipboard(wtext);
+                    tools3000::ocr::copyOcrTextToClipboard(fullText, source);
                     tools3000::core::EventBus::instance().publish(
                         tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"已提取文本并复制到剪贴板", L"Text extracted and copied to clipboard")});
                 } else {
@@ -506,7 +507,7 @@ void PinWindow::ensureOcrExecutedAsync(bool silentPreload) {
                     ? (tools3000::core::trUtf8CstrFor(isZh, "未识别到文字", "No text recognized"))
                     : fullText;
                 tools3000::ocr::OcrResultWindow::instance().showResult(
-                    display, hasRc ? &pinRc : nullptr, self->m_ocrEngineShort, self->m_ocrEngineDetail);
+                    display, hasRc ? &pinRc : nullptr, self->m_ocrEngineShort, self->m_ocrEngineDetail, source);
             }
         }
         if (self->m_hwnd && IsWindow(self->m_hwnd)) {
@@ -938,13 +939,13 @@ void PinWindow::openOcrComparisonPanel() {
         const bool isZh = tools3000::core::isUiLanguageChinese();
         tools3000::ocr::OcrResultWindow::instance().showResult(
             tools3000::core::trUtf8CstrFor(isZh, "正在识别...", "Recognizing..."),
-            hasRc ? &pinRc : nullptr);
+            hasRc ? &pinRc : nullptr, {}, {}, tools3000::ocr::OcrTextSource::Loading);
         m_pendingOpenPanelOcr.store(true, std::memory_order_release);
         ensureOcrExecutedAsync(false);
         return;
     }
 
-    std::string panelText;
+    tools3000::ocr::OcrPageText panel;
     std::wstring ocrShort;
     std::wstring ocrDetail;
     {
@@ -952,28 +953,14 @@ void PinWindow::openOcrComparisonPanel() {
         ocrShort = m_ocrEngineShort;
         ocrDetail = m_ocrEngineDetail;
         if (!m_selectedBlockIndices.empty()) {
-            panelText = assembleSelectedSpansText(m_ocrBlocks, m_selectedBlockIndices, m_selectedCharSpans);
+            panel.text = assembleSelectedSpansText(m_ocrBlocks, m_selectedBlockIndices, m_selectedCharSpans);
+            panel.source = tools3000::ocr::OcrTextSource::Selection;
         }
-        if (panelText.empty() && !m_ocrBlocks.empty()) {
-            std::vector<tools3000::ocr::OcrResult> allBlocks;
-            allBlocks.reserve(m_ocrBlocks.size());
-            for (const auto& blk : m_ocrBlocks) {
-                if (!blk.text.empty()) {
-                    tools3000::ocr::OcrResult r;
-                    r.text = blk.text;
-                    r.confidence = 1.0f;
-                    r.box = blk.origBox;
-                    r.layoutRegionId = blk.layoutRegionId;
-                    r.alignedRowId = blk.alignedRowId;
-                    allBlocks.push_back(std::move(r));
-                }
-            }
-            panelText = joinAlignedSelectedPieces(allBlocks, "\r\n");
-        }
+        if (panel.text.empty()) panel = collectPinOcrText(m_ocrBlocks, m_qrCodes);
     }
-    if (!panelText.empty()) {
+    if (!panel.text.empty()) {
         tools3000::ocr::OcrResultWindow::instance().showResult(
-            panelText, hasRc ? &pinRc : nullptr, ocrShort, ocrDetail);
+            panel.text, hasRc ? &pinRc : nullptr, ocrShort, ocrDetail, panel.source);
     }
 }
 
@@ -1004,32 +991,14 @@ void PinWindow::copyAllText() {
         return;
     }
 
-    std::string combined;
-    bool hasReadyBlocks = false;
+    tools3000::ocr::OcrPageText result;
     {
         std::lock_guard<std::mutex> lock(m_ocrMutex);
-        if (m_ocrReady && !m_ocrBlocks.empty()) {
-            hasReadyBlocks = true;
-            std::vector<tools3000::ocr::OcrResult> allBlocks;
-            allBlocks.reserve(m_ocrBlocks.size());
-            for (const auto& blk : m_ocrBlocks) {
-                if (!blk.text.empty()) {
-                    tools3000::ocr::OcrResult r;
-                    r.text = blk.text;
-                    r.confidence = 1.0f;
-                    r.box = blk.origBox;
-                    r.layoutRegionId = blk.layoutRegionId;
-                    r.alignedRowId = blk.alignedRowId;
-                    allBlocks.push_back(std::move(r));
-                }
-            }
-            combined = joinAlignedSelectedPieces(allBlocks, "\r\n");
-        }
+        if (m_ocrReady) result = collectPinOcrText(m_ocrBlocks, m_qrCodes);
     }
 
-    if (hasReadyBlocks && !combined.empty()) {
-        std::wstring wtext = tools3000::core::WinUtils::utf8ToWstring(combined);
-        tools3000::core::WinUtils::copyToClipboard(wtext);
+    if (!result.text.empty()) {
+        tools3000::ocr::copyOcrTextToClipboard(result.text, result.source);
         bool isZh = tools3000::core::isUiLanguageChinese();
         tools3000::core::EventBus::instance().publish(
             tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"已复制贴图全部文字", L"Copied all text from pin")});
@@ -1062,34 +1031,14 @@ void PinWindow::extractText() {
 
     // 若贴图后台实景 OCR 已经就绪，0ms 直接复用内存版面块复制全文，彻底消灭重复深度学习推理
     if (m_ocrReady.load(std::memory_order_acquire)) {
-        std::string combined;
+        tools3000::ocr::OcrPageText result;
         {
             std::lock_guard<std::mutex> lock(m_ocrMutex);
-            std::vector<tools3000::ocr::OcrResult> allBlocks;
-            allBlocks.reserve(m_ocrBlocks.size());
-            for (const auto& blk : m_ocrBlocks) {
-                if (!blk.text.empty()) {
-                    tools3000::ocr::OcrResult r;
-                    r.text = blk.text;
-                    r.confidence = 1.0f;
-                    r.box = blk.origBox;
-                    r.layoutRegionId = blk.layoutRegionId;
-                    r.alignedRowId = blk.alignedRowId;
-                    allBlocks.push_back(std::move(r));
-                }
-            }
-            combined = joinAlignedSelectedPieces(allBlocks, "\r\n");
-            if (combined.empty() && !m_qrCodes.empty()) {
-                for (size_t qi = 0; qi < m_qrCodes.size(); ++qi) {
-                    if (qi > 0) combined += "\r\n";
-                    combined += m_qrCodes[qi].text;
-                }
-            }
+            result = collectPinOcrText(m_ocrBlocks, m_qrCodes);
         }
         const bool isZh = tools3000::core::isUiLanguageChinese();
-        if (!combined.empty()) {
-            const std::wstring wtext = tools3000::core::WinUtils::utf8ToWstring(combined);
-            tools3000::core::WinUtils::copyToClipboard(wtext);
+        if (!result.text.empty()) {
+            tools3000::ocr::copyOcrTextToClipboard(result.text, result.source);
             tools3000::core::EventBus::instance().publish(
                 tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"已提取文本并复制到剪贴板", L"Text extracted and copied to clipboard")});
         } else {
