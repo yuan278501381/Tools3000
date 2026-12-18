@@ -34,6 +34,9 @@ Welcome to **Tools3000 v1.7.7** (compared against **v1.7.6**). This release intr
    - **Modernized Color Swatch & Opacity Popover**: Redesigned color popovers with circular swatches, perceptual-contrast checkmarks, live `#RRGGBB` hex readouts, and an integrated segmented opacity track in both Light and Dark themes.
    - **Shared Per-Display UI Color Management**: Unified theme accent presets and per-display ICC / HDR / Windows ACM-aware UI color transforms between GPUI and the native Direct2D capture toolbar while leaving raw captured pixels, color picking, and exports untouched.
 
+6. **Fixed QuickLook v1 Compat Pipe Field Parsing for Third-Party File Managers** (`#173`, thanks to `@LiangDongXing-cn` for `#346`)
+   - Parsed QuickLook v1 named-pipe messages strictly as `<message>|<path>|<options>` (taking only the path field and defensively truncating any trailing `|` or options such as `/top,/pin` while staying compatible with legacy two-field messages), fixing "file not found" failures when previewing from RustyFiles and other QuickLook-compatible file managers.
+
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.7-Setup.exe` / `Tools3000-v1.7.7-win-x64-portable.zip`, or run `scoop update tools3000`.
 
 ---
@@ -71,6 +74,9 @@ Welcome to **Tools3000 v1.7.7** (compared against **v1.7.6**). This release intr
 - **现场直觉定制与清爽层级**：矩形、椭圆、直线、聚光灯全部提级为独立一级按钮，默认采用精炼标准布局并将低频工具收纳至紧凑双列 **「更多工具」** 菜单（展开时自动让位属性栏，彻底消除透底叠压）；**「自定义工具栏」** 浮卡全面去噪，升级为三列轻量勾选 + 拖动排序 + 顶部分段预设（全显 / 标准 / 精简），修复面板内悬停光标路由（点击区手形、空白区箭头、拖动排序才显拖拽光标），并支持在主栏按住 `Alt` 直接拖拽排序。
 - **现代色盘与一体化不透明度轨道**：文字/边框/填充色盘升级为圆形色样、感知明度高对比对勾、标题栏实时 `#RRGGBB` 色值预览与一体化不透明度分段滑块，完整适配浅色与深色模式。
 - **原生截图与 GPUI 共享每屏色彩管理**：统一双端深浅色与 6 套主题色预设，接入每显示器 ICC 校色与 Windows HDR / 自动色彩管理避让（仅作用于 UI 渲染，绝不篡改截图原图、取色与导出色值）。
+
+### 6. 修复 QuickLook v1 兼容管道协议解析，彻底解决第三方文件管理器路径尾部带 `|` 导致预览失败（`#173`，感谢 `@LiangDongXing-cn` 提交 `#346`）
+- 严格按 QuickLook v1 标准三段协议 `<message>|<path>|<options>` 拆分管道报文，仅提取第二字段作为文件路径并在路径规范化阶段防御性截断非法字符 `|`（同时向下兼容无第三字段旧写法），彻底修复 RustyFiles 及其他 QuickLook 兼容文件管理器触发空格预览时提示「文件不存在」的问题。
 
 ---
 
