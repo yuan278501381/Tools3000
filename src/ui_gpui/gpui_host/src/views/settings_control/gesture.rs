@@ -59,14 +59,14 @@ impl SettingsAppView {
                                         .gap(px(1.5))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .child(i18n::tr_zh_fmt_str("内置专业 CAD / EDA / 3D 右键避让名单 ({{pro_cnt}} 款)", &[("pro_cnt", &format!("{}", pro_cnt))])),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::tr_zh_str("开启下方「CAD / 3D 专业软件自动让位右键」后，以下软件的原生右键旋转与建模菜单将零延迟直通")),
                                         ),
@@ -116,7 +116,7 @@ impl SettingsAppView {
                                             ))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child(label_str),
@@ -283,13 +283,13 @@ impl SettingsAppView {
                                         .gap(px(2.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(i18n::tr_zh_str("实时手势轨迹视觉预览画布")),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::tr_zh_str("下方调整配色模式、线条粗细、外描边或动作提示开关时，预览舞台即时联动反馈")),
                                         ),
@@ -362,7 +362,7 @@ impl SettingsAppView {
                                         // 角落标签
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(hex_alpha(fg_hex, 0x99))
                                                 .child(caption),
@@ -449,7 +449,7 @@ impl SettingsAppView {
                                                     .absolute()
                                                     .left(px(16.0))
                                                     .bottom(px(14.0))
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(hex_alpha(fg_hex, 0x88))
                                                     .child(i18n::tr_zh_str("轨迹绘制已隐藏（静默隐形手势模式）")),
                                             )
@@ -468,14 +468,14 @@ impl SettingsAppView {
                                                 .items_center()
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::BOLD)
                                                         .text_color(eff_stroke)
                                                         .child(ltr_isolate("↓ →")),
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(rgb(0xF8FAFC))
                                                         .child(i18n::tr_zh_str("关闭当前标签页")),
@@ -532,7 +532,7 @@ impl SettingsAppView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_primary)
                                                         .child(i18n::t_or_str(
@@ -544,7 +544,7 @@ impl SettingsAppView {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::t_or_str(
@@ -619,7 +619,7 @@ impl SettingsAppView {
                                     .items_center()
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::t_or_str("", "试画规则集：", "Test Profile:")),
@@ -827,7 +827,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(sb_muted_fg)
                                                     .child(i18n::t_or_str(
@@ -838,7 +838,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(sb_muted_fg)
                                                     .child(i18n::t_or_str(
@@ -864,14 +864,14 @@ impl SettingsAppView {
                                         .items_center()
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(sb_stroke_col)
                                                 .child(ltr_isolate(&pretty_live)),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(0xE2E8F0))
                                                 .child(ltr_isolate(&sb_live_code)),
@@ -962,14 +962,14 @@ impl SettingsAppView {
                                                                     .py(px(2.0))
                                                                     .rounded(px(6.0))
                                                                     .bg(pal.accent_soft)
-                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                     .font_weight(FontWeight::BOLD)
                                                                     .text_color(pal.accent_text)
                                                                     .child(ltr_isolate(&pretty_arrows)),
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                     .font_weight(FontWeight::SEMIBOLD)
                                                                     .text_color(pal.text_primary)
                                                                     .child(if res.matched {
@@ -1022,13 +1022,13 @@ impl SettingsAppView {
                                 .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(i18n::tr_zh_str("9 方向基础手势与组合折线速查指南")),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child(i18n::tr_zh_str("按住触发键（默认右键）自然划出以下基础方向或折线组合，松开即毫秒触发；支持 8 方向与最多 8 段折线")),
                                 ),
@@ -1090,14 +1090,14 @@ impl SettingsAppView {
                                                 .gap(px(2.0))
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_BODY))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_primary)
                                                         .child(title.clone()),
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .text_color(pal.text_muted)
                                                         .child(hint.clone()),
                                                 ),

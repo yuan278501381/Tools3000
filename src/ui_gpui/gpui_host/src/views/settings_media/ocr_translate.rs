@@ -488,7 +488,7 @@ impl SettingsAppView {
                                             .gap(px(2.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::t_or(
@@ -499,7 +499,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child(i18n::tr_zh_str("下方翻译通道与互译语种同时作用于「全局划词翻译」、「无弹窗原位替换」与「截屏原位译图」。")),
@@ -566,7 +566,7 @@ impl SettingsAppView {
                                     .child(lucide_svg("globe", 15.0).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("翻译通道与凭据工作台")),
                                     ),
@@ -779,7 +779,7 @@ impl SettingsAppView {
                                                         ))
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(if active {
                                                                     pal.accent_text
@@ -800,7 +800,7 @@ impl SettingsAppView {
                                             div()
                                                 .w_full()
                                                 .min_w_0()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .child(desc),
                                         )
@@ -820,7 +820,7 @@ impl SettingsAppView {
                                 .gap(px(9.0))
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_BODY))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(i18n::tr_zh_str("选择免费 AI 模型档位（Bilibili Index-Translate）")),
                                 )
@@ -906,7 +906,7 @@ impl SettingsAppView {
                                                             .justify_between()
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                     .font_weight(
                                                                         FontWeight::SEMIBOLD,
                                                                     )
@@ -926,7 +926,7 @@ impl SettingsAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::tr_zh(*desc)),
                                                     )
@@ -935,7 +935,7 @@ impl SettingsAppView {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child(i18n::tr_zh_str("公共免 Key 服务如遇高峰拥堵将自动回退至免费双源引擎，无需手动干预。")),
                                 ),
@@ -959,13 +959,13 @@ impl SettingsAppView {
                                         .gap(px(2.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(i18n::tr_zh_str("优先尝试引擎（失败自动秒切备用源）")),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::tr_zh_str("当前通道：免费聚合（自动兜底），免配置并支持 Edge / Google 双源容灾切换")),
@@ -1064,7 +1064,7 @@ impl SettingsAppView {
                                         .items_center()
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::tr_zh_str("一键预设：")),
@@ -1224,7 +1224,7 @@ impl SettingsAppView {
                                                         .gap(px(4.0))
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
                                                                 .child(i18n::t_or(
@@ -1247,7 +1247,7 @@ impl SettingsAppView {
                                                         .gap(px(4.0))
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
                                                                 .child(i18n::t_or(
@@ -1271,7 +1271,7 @@ impl SettingsAppView {
                                                 .items_center()
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
                                                         .child(i18n::t_or(
@@ -1323,7 +1323,7 @@ impl SettingsAppView {
                                                         .flex_wrap()
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
                                                                 .child(i18n::t_or(
@@ -1343,7 +1343,7 @@ impl SettingsAppView {
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                             .font_weight(FontWeight::MEDIUM)
                                                                             .text_color(pal.success)
                                                                             .child(i18n::tr_zh_str("已安全存储")),
@@ -1427,7 +1427,7 @@ impl SettingsAppView {
                                                         .gap(px(4.0))
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
                                                                 .child(i18n::tr_zh_str("接口地址 (API Base URL)")),
@@ -1446,7 +1446,7 @@ impl SettingsAppView {
                                                         .gap(px(4.0))
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
                                                                 .child(i18n::tr_zh_str("模型名称")),
@@ -1471,7 +1471,7 @@ impl SettingsAppView {
                                                         .flex_wrap()
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
                                                                 .child(i18n::tr_zh_str("API Key（本机加密存储）")),
@@ -1487,7 +1487,7 @@ impl SettingsAppView {
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                             .font_weight(FontWeight::MEDIUM)
                                                                             .text_color(pal.success)
                                                                             .child(i18n::tr_zh_str("已安全存储")),
@@ -1569,7 +1569,7 @@ impl SettingsAppView {
                                                         .flex_wrap()
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
                                                                 .child(i18n::tr_zh_str("DeepL 授权密钥（本机加密存储）")),
@@ -1585,7 +1585,7 @@ impl SettingsAppView {
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                             .font_weight(FontWeight::MEDIUM)
                                                                             .text_color(pal.success)
                                                                             .child(i18n::tr_zh_str("已安全存储")),
@@ -1656,7 +1656,7 @@ impl SettingsAppView {
                                                 .gap(px(4.0))
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_secondary)
                                                         .child(i18n::tr_zh_str("DeepL 接口地址（可选，留空自动识别免费版 / 专业版）")),
@@ -2021,18 +2021,18 @@ impl SettingsAppView {
                                         )
                                         .child(if ok && !sample.is_empty() {
                                             div()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
                                                 .child(format!("Hello, Tools3000! -> {sample}"))
                                         } else if ok {
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::tr_zh_str("接口握手成功，通道可用。"))
                                         } else {
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.danger)
                                                 .child(err_msg)
                                         }),
@@ -2061,7 +2061,7 @@ impl SettingsAppView {
                                     .child(lucide_svg("sparkles", 15.0).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child(i18n::t_or(
@@ -2085,7 +2085,7 @@ impl SettingsAppView {
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .child(i18n::t_or(
@@ -2149,7 +2149,7 @@ impl SettingsAppView {
                                         .gap(px(8.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .child(i18n::t_or(
@@ -2223,7 +2223,7 @@ impl SettingsAppView {
                                             .gap(px(1.5))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::t_or(
@@ -2234,7 +2234,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::t_or(

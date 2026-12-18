@@ -2362,7 +2362,8 @@ void CaptureInput::updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isA
     }
 
     auto& hm = m_state->hoverMenu;
-    const float scale = std::clamp(m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f, 1.0f, 5.0f);
+    const float rawScale = (m_state->toolbarLayoutScale > 0.1f) ? m_state->toolbarLayoutScale : m_state->dpiScale;
+    const float scale = std::clamp(rawScale > 0.0f ? rawScale : 1.0f, 0.85f, 6.0f);
 
     // 1. 探测当前悬停的工具栏按钮（若按钮为多项二级菜单触发器，支持 95ms 防误扫展开或 0ms 跨菜单瞬切）
     ToolbarButton* hoveredBtn = hitTestToolbar(pt);
@@ -2455,7 +2456,8 @@ void CaptureInput::handleHoverMenuTimer(HWND hwnd) {
 
     auto& hm = m_state->hoverMenu;
     const POINT pt = m_state->currentCursor;
-    const float scale = std::clamp(m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f, 1.0f, 5.0f);
+    const float rawScale = (m_state->toolbarLayoutScale > 0.1f) ? m_state->toolbarLayoutScale : m_state->dpiScale;
+    const float scale = std::clamp(rawScale > 0.0f ? rawScale : 1.0f, 0.85f, 6.0f);
 
     if (hm.pendingOpen) {
         hm.pendingOpen = false;

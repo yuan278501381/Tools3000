@@ -1448,8 +1448,11 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
 
             bool changed = false;
             if (self->m_pressedButton != IndicatorButton::None && (wParam & MK_LBUTTON) == 0) {
-                self->m_pressedButton = IndicatorButton::None;
-                changed = true;
+                MSG pendingUp{};
+                if (!PeekMessageW(&pendingUp, hwnd, WM_LBUTTONUP, WM_LBUTTONUP, PM_NOREMOVE)) {
+                    self->m_pressedButton = IndicatorButton::None;
+                    changed = true;
+                }
             }
             if (self->m_saving) {
                 if (changed) self->render();

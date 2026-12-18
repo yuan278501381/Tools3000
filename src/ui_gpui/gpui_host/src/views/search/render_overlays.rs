@@ -645,7 +645,7 @@ impl SearchAppView {
                                         row.child(
                                             Button::new("hist-drop-clear")
                                                 .ghost()
-                                                .h(spx(BTN_H_COMPACT))
+                                                .h(spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .px(spx(8.0))
                                                 .icon(t3k_btn_icon("trash-2"))
                                                 .label(i18n::t("common.clear"))
@@ -1805,7 +1805,7 @@ impl SearchAppView {
                             .child(
                                 Button::new("rename-cancel")
                                     .outline()
-                                    .h(spx(BTN_H_STANDARD))
+                                    .h(spx(BTN_H_STANDARD)).text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                     .px(spx(14.0))
                                     .label(i18n::t("common.cancel"))
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1817,7 +1817,7 @@ impl SearchAppView {
                             .child(
                                 Button::new("rename-confirm")
                                     .primary()
-                                    .h(spx(BTN_H_STANDARD))
+                                    .h(spx(BTN_H_STANDARD)).text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                     .px(spx(16.0))
                                     .icon(t3k_btn_icon("check"))
                                     .label(i18n::tr_zh("确认重命名"))
@@ -2290,7 +2290,7 @@ impl SearchAppView {
                                         Button::new("insp-pin-image")
                                             .outline()
                                             .w_full()
-                                            .h(spx(BTN_H_COMPACT))
+                                            .h(spx(BTN_H_COMPACT)).text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .px(spx(10.0))
                                             .icon(t3k_btn_icon("pin"))
                                             .label(i18n::tr_zh("一键贴图到桌面"))

@@ -273,7 +273,7 @@ impl SettingsAppView {
                             .child(lucide_svg("camera", 15.0).text_color(pal.accent_text))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_BODY))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(i18n::tr_zh_str("区域截图快览")),
@@ -400,7 +400,7 @@ impl SettingsAppView {
                                     .gap(px(1.0))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child(i18n::t_or(
@@ -411,7 +411,7 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::t_or(
@@ -588,8 +588,8 @@ impl SettingsAppView {
                             );
                             h_dir()
                                 .id(SharedString::from(format!("cap-tmpl-tok-{ti}")))
-                                .h(px(BTN_H_COMPACT))
-                                .px(px(8.0))
+                                .h(crate::typography::spx(BTN_H_COMPACT))
+                                .px(crate::typography::spx(8.0))
                                 .rounded(px(R_CHIP))
                                 .gap(px(5.0))
                                 .items_center()
@@ -615,14 +615,14 @@ impl SettingsAppView {
                                 .child(
                                     div()
                                         .font_family(mono)
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent_text)
                                         .child(ltr_isolate(tok)),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
                                         .child(chip_desc),
@@ -654,7 +654,7 @@ impl SettingsAppView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or("", "预览：", "Preview:")),
@@ -668,7 +668,7 @@ impl SettingsAppView {
                                     .overflow_hidden()
                                     .truncate()
                                     .font_family(mono_font)
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .tabular_nums()
                                     .text_color(pal.text_primary)
@@ -685,7 +685,7 @@ impl SettingsAppView {
                             .flex_shrink_0()
                             .rounded(px(R_CHIP))
                             .bg(pal.accent_soft)
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.accent_text)
                             .child(ltr_isolate(&cur_fmt.to_ascii_uppercase())),
@@ -870,14 +870,14 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_str("固定选区与历史选区工作台")),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_fmt_str("共 {{total_regions}} 个选区 · 已置顶 {{pinned_regions}} 个 · 截图时按 {{region_history_key}} 键可一键轮换复用", &[("total_regions", &format!("{}", total_regions)), ("pinned_regions", &format!("{}", pinned_regions)), ("region_history_key", &format!("{}", region_history_key))])),
@@ -972,7 +972,7 @@ impl SettingsAppView {
                                         .gap(px(8.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(if is_edit {
                                                     i18n::tr_zh_str("编辑固定选区像素坐标")
@@ -986,7 +986,7 @@ impl SettingsAppView {
                                                 .items_center()
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .text_color(pal.text_secondary)
                                                         .child(i18n::tr_zh_str("置顶固定")),
                                                 )
@@ -1013,7 +1013,7 @@ impl SettingsAppView {
                                         .items_center()
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::tr_zh_str("自动居中预设：")),
                                         )
@@ -1071,7 +1071,7 @@ impl SettingsAppView {
                                                         .gap(px(3.0))
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh_str("左上 X (px)")),
                                                         )
@@ -1084,7 +1084,7 @@ impl SettingsAppView {
                                                         .gap(px(3.0))
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh_str("左上 Y (px)")),
                                                         )
@@ -1097,7 +1097,7 @@ impl SettingsAppView {
                                                         .gap(px(3.0))
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh_str("宽度 W (>=4)")),
                                                         )
@@ -1110,7 +1110,7 @@ impl SettingsAppView {
                                                         .gap(px(3.0))
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh_str("高度 H (>=4)")),
                                                         )
@@ -1229,7 +1229,7 @@ impl SettingsAppView {
                     // 全量选区列表（零截断）
                     .child(if regions_snapshot.is_empty() {
                         div()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
                             .child(i18n::tr_zh_str("暂无已记忆选区；点击右上角「新增固定选区」手动创建，或完成区域截图后自动记录"))
                             .into_any_element()
@@ -1330,7 +1330,7 @@ impl SettingsAppView {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.accent_text)
                                                                 .child(i18n::tr_zh_str("已置顶")),
@@ -1512,7 +1512,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_fmt_str("贴图分组与调色盘工作台 ({{count}}/{{max_group_id}})", &[("count", &format!("{}", catalog_entries.len())), ("max_group_id", &format!("{}", max_group_id))])),
                                             ),
@@ -1524,21 +1524,21 @@ impl SettingsAppView {
                                             .items_center()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_fmt_str("当前屏幕贴图 {{total_pins}} 张（未分组 {{ungrouped}}）·", &[("total_pins", &format!("{}", total_pins)), ("ungrouped", &format!("{}", ungrouped))])),
                                             )
                                             .child(kbd_cap("Ctrl+1~9", pal))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("分配分组 ·")),
                                             )
                                             .child(kbd_cap("Alt+1~9", pal))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::tr_zh_str("筛选分组")),
                                             ),
@@ -1667,7 +1667,7 @@ impl SettingsAppView {
                                         .justify_between()
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.accent_text)
                                                 .child(i18n::tr_zh_fmt_str("正在编辑分组 #{{gid}}（自定义名称与任意 HEX 色值）", &[("gid", &format!("{}", gid))])),
@@ -1925,7 +1925,7 @@ impl SettingsAppView {
                                                                 .px(px(5.0))
                                                                 .rounded(px(99.0))
                                                                 .bg(pal.surface_bg)
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(pal.text_primary)
                                                                 .child(i18n::tr_zh_fmt_str("{{cnt}} 张", &[("cnt", &format!("{}", cnt))])),

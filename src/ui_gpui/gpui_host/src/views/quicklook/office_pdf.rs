@@ -81,7 +81,7 @@ where
                             .on_click(move |_, _, cx| cb(i, cx))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                     .text_color(if active { pal.accent_text } else { pal.text_secondary })
                                     .child(sh.name.clone()),
@@ -91,7 +91,7 @@ where
                         r.child(
                             div()
                                 .px(px(6.0))
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(i18n::tr_zh_fmt(
                                     "共 {{count}} 个工作表",
@@ -168,7 +168,7 @@ where
                                         .border_r_1()
                                         .border_color(pal.border_hairline)
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_muted)
                                         .child("#"),
@@ -188,7 +188,7 @@ where
                                         .items_center()
                                         .border_r_1()
                                         .border_color(pal.border_hairline)
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -220,7 +220,7 @@ where
                                         .border_r_1()
                                         .border_color(pal.border_hairline)
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child(format!("{}", orig_ri + 1)),
                                 )
@@ -245,7 +245,7 @@ where
                                                 cb(copy_v.clone(), cx);
                                             }
                                         })
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -258,7 +258,7 @@ where
                                     .w_full()
                                     .text_start_dir()
                                     .p(px(12.0))
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh_fmt(
                                         "当前已渲染前 260 行（匹配 {{count}} 行），按 Enter 使用 Excel/WPS 打开完整表格",
@@ -276,7 +276,7 @@ where
                 .justify_center()
                 .px(px(16.0))
                 .text_center()
-                .text_size(px(crate::typography::TYPE_BODY))
+                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                 .text_color(pal.text_muted)
                 .child(i18n::tr_zh("工作簿暂无可预览的单元格数据"))
                 .into_any_element()
@@ -345,7 +345,7 @@ where
                                 .child(
                                     div()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if active { pal.accent_text } else { pal.text_muted })
                                         .child(ltr_isolate(&format!("#{:02}", sl.slide_number))),
@@ -358,7 +358,7 @@ where
                             div()
                                 .w_full()
                                 .text_start_dir()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .truncate()
@@ -401,7 +401,7 @@ where
                                             .pb(px(10.0))
                                             .border_b_1()
                                             .border_color(pal.border_hairline)
-                                            .text_size(px(crate::typography::TYPE_DISPLAY))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_DISPLAY))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(pal.text_primary)
                                             .child(slide.title.clone()),
@@ -425,8 +425,8 @@ where
                                                 .flex_1()
                                                 .min_w_0()
                                                 .text_start_dir()
-                                                .text_size(px(crate::typography::TYPE_BODY))
-                                                .line_height(px(22.0))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                                .line_height(crate::typography::spx(22.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
                                                 .child(b.clone()),
@@ -456,7 +456,7 @@ where
                                                         .text_start_dir()
                                                         .px(px(8.0))
                                                         .py(px(6.0))
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(if ri == 0 {
                                                             FontWeight::SEMIBOLD
                                                         } else {
@@ -501,7 +501,7 @@ where
                                         div()
                                             .w_full()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh("演讲者备注")),
@@ -510,8 +510,8 @@ where
                                         div()
                                             .w_full()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .line_height(px(20.0))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .line_height(crate::typography::spx(20.0))
                                             .text_color(pal.text_primary)
                                             .child(slide.notes.clone()),
                                     ),
@@ -524,7 +524,7 @@ where
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(crate::typography::TYPE_BODY))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                         .text_color(pal.text_muted)
                         .child(i18n::tr_zh("该演示文稿为空"))
                         .into_any_element()
@@ -584,7 +584,7 @@ where
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_primary)
                                                 .whitespace_nowrap()
                                                 .child(i18n::tr_zh("上一页")),
@@ -594,7 +594,7 @@ where
                                     div()
                                         .px(px(8.0))
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_secondary)
                                         .whitespace_nowrap()
@@ -620,7 +620,7 @@ where
                                         })
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_primary)
                                                 .whitespace_nowrap()
                                                 .child(i18n::tr_zh("下一页")),
@@ -658,7 +658,7 @@ where
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if show_notes { pal.accent_text } else { pal.text_secondary })
                                             .whitespace_nowrap()
@@ -708,7 +708,7 @@ where
             .child(
                 div()
                     .text_center()
-                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.text_primary)
                     .child(i18n::tr_zh("此 PDF 文档已启用密码加密保护")),
@@ -716,7 +716,7 @@ where
             .child(
                 div()
                     .text_center()
-                    .text_size(px(crate::typography::TYPE_BODY))
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                     .text_color(pal.text_secondary)
                     .child(i18n::tr_zh("请使用系统默认 PDF 阅读器输入密码查看")),
             )
@@ -734,7 +734,7 @@ where
                     .child(lucide_svg("external-link", 13.5).flex_shrink_0().text_color(gpui_kit::white()))
                     .child(
                         div()
-                            .text_size(px(crate::typography::TYPE_BODY))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(gpui_kit::white())
                             .whitespace_nowrap()
@@ -792,7 +792,7 @@ where
                                 .on_click(move |_, _, cx| first_cb(0, cx))
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
                                         .whitespace_nowrap()
                                         .child(i18n::tr_zh("首页")),
@@ -823,7 +823,7 @@ where
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_primary)
                                         .whitespace_nowrap()
                                         .child(i18n::tr_zh("上一页")),
@@ -833,7 +833,7 @@ where
                             div()
                                 .px(px(10.0))
                                 .font_family(cached_mono_font_family())
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.accent_text)
                                 .whitespace_nowrap()
@@ -865,7 +865,7 @@ where
                                 })
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_primary)
                                         .whitespace_nowrap()
                                         .child(i18n::tr_zh("下一页")),
@@ -891,7 +891,7 @@ where
                                 .on_click(move |_, _, cx| last_cb(safe_total.saturating_sub(1), cx))
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
                                         .whitespace_nowrap()
                                         .child(i18n::tr_zh("末页")),
@@ -904,7 +904,7 @@ where
                         .min_w_0()
                         .text_end_dir()
                         .truncate()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .text_color(pal.text_muted)
                         .child(i18n::tr_zh(
                             "WinRT 原生矢量渲染 · 支持全页按需加载与 PageUp/PageDown 翻页",
@@ -939,7 +939,7 @@ where
                         .child(
                             div()
                                 .font_family(cached_mono_font_family())
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(i18n::tr_zh_fmt(
                                     "第 {{page}} / {{total}} 页 · {{zoom}}%",
@@ -967,7 +967,7 @@ where
                             div()
                                 .text_center()
                                 .px(px(16.0))
-                                .text_size(px(crate::typography::TYPE_BODY))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_secondary)
                                 .child(i18n::tr_zh_fmt(
@@ -980,7 +980,7 @@ where
                     div()
                         .p(px(24.0))
                         .text_center()
-                        .text_size(px(crate::typography::TYPE_BODY))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                         .text_color(pal.text_muted)
                         .child(i18n::tr_zh(
                             "该 PDF 页暂无法光栅化，请按 Enter 使用系统默认阅读器查看",

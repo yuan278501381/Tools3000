@@ -137,7 +137,7 @@ impl SettingsAppView {
             .w_full()
             .min_w_0()
             .text_start_dir()
-            .text_size(px(text_size_px))
+            .text_size(crate::typography::fpx(text_size_px))
             .line_height(px((text_size_px * 1.50).max(18.5)))
             .text_color(base_color)
             .child(styled);
@@ -162,7 +162,7 @@ impl SettingsAppView {
                     .gap(px(3.5))
                     .items_center()
                     .cursor_pointer()
-                    .text_size(px(crate::typography::TYPE_CAPTION))
+                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.accent_text)
                     .hover(move |s| s.opacity(0.84))
@@ -517,7 +517,7 @@ impl SettingsAppView {
                             .child(lucide_svg("star", 11.0).text_color(pal.accent_text))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.accent_text)
                                     .child(lbl),
@@ -563,7 +563,7 @@ impl SettingsAppView {
                                                     .child(
                                                         div()
                                                             .whitespace_nowrap()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(cat_fg)
                                                             .child(i18n::t_or("", cat_zh, cat_en)),
@@ -635,7 +635,7 @@ impl SettingsAppView {
                                         } else {
                                             pal.border_hairline
                                         })
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if is_latest {
                                             pal.accent_text
@@ -651,7 +651,7 @@ impl SettingsAppView {
                                             .py(px(1.5))
                                             .rounded(px(99.0))
                                             .bg(pal.accent)
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.on_accent)
                                             .child(i18n::t_or("", "最新", "Latest")),
@@ -664,7 +664,7 @@ impl SettingsAppView {
                                             .py(px(1.5))
                                             .rounded(px(R_CHIP))
                                             .bg(kbg)
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(kfg)
                                             .child(klbl),
@@ -678,7 +678,7 @@ impl SettingsAppView {
                                             .child(lucide_svg("calendar", 12.0).text_color(pal.text_muted))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
                                                     .child(ltr_isolate(rel.date_day())),
                                             ),
@@ -692,7 +692,7 @@ impl SettingsAppView {
                                             .py(px(1.0))
                                             .rounded(px(99.0))
                                             .bg(bg)
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(fg)
                                             .child(fmt_bilingual(
@@ -710,7 +710,7 @@ impl SettingsAppView {
                                             .py(px(1.0))
                                             .rounded(px(99.0))
                                             .bg(bg)
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(fg)
                                             .child(fmt_bilingual(
@@ -728,7 +728,7 @@ impl SettingsAppView {
                                             .py(px(1.0))
                                             .rounded(px(99.0))
                                             .bg(bg)
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(fg)
                                             .child(fmt_bilingual(
@@ -835,14 +835,14 @@ impl SettingsAppView {
                             .gap(px(1.0))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                     .text_color(if active { pal.accent_text } else { pal.text_primary })
                                     .child(ltr_isolate(&rel.tag)),
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(ltr_isolate(rel.date_day())),
                             ),
@@ -853,7 +853,7 @@ impl SettingsAppView {
                             .py(px(1.0))
                             .rounded(px(99.0))
                             .bg(pal.control_track)
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
                             .child(ltr_isolate(&format!("{total_c}"))),
                     )
@@ -909,7 +909,7 @@ impl SettingsAppView {
                                             .flex_wrap()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_TITLE))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_TITLE))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::t_or("", "版本更新日志", "Release Notes")),
@@ -923,7 +923,7 @@ impl SettingsAppView {
                                                         .bg(pal.control_track)
                                                         .border_1()
                                                         .border_color(pal.border_hairline)
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_primary)
                                                         .child(ltr_isolate(&latest_tag_disp)),
@@ -936,7 +936,7 @@ impl SettingsAppView {
                                             .min_w_0()
                                             .whitespace_normal()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(fmt_bilingual(
                                                 "离线完整收录 {{releases}} 个双语正式发行版本（共 {{changes}} 条结构化变更 · 零截断）",
@@ -1014,7 +1014,7 @@ impl SettingsAppView {
                                         .min_w_0()
                                         .whitespace_normal()
                                         .text_start_dir()
-                                        .text_size(px(crate::typography::TYPE_BODY))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent_text)
                                         .child(fmt_bilingual(
@@ -1127,7 +1127,7 @@ impl SettingsAppView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(fmt_bilingual(
                                         "当前展示 {{shown}} / {{total}} 版",
@@ -1192,7 +1192,7 @@ impl SettingsAppView {
                                     .child(lucide_svg("search", 22.0).text_color(pal.text_muted))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .text_color(pal.text_muted)
                                             .child(i18n::t_or("", "未找到匹配的版本或条目", "No matching releases found")),
                                     )
@@ -1274,7 +1274,7 @@ impl SettingsAppView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .child(i18n::t_or("", "更新后自动显示更新日志", "Show release notes after updates")),

@@ -318,7 +318,7 @@ impl SettingsAppView {
         let images_str = images.to_string();
         let sep_dot = || {
             div()
-                .text_size(px(crate::typography::TYPE_CAPTION))
+                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_muted)
                 .child("·")
@@ -332,7 +332,7 @@ impl SettingsAppView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(crate::typography::TYPE_CAPTION))
+                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.accent_text)
                 .tabular_nums()
@@ -370,7 +370,7 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .whitespace_nowrap()
@@ -384,7 +384,7 @@ impl SettingsAppView {
                                     .child(sep_dot())
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .whitespace_nowrap()
@@ -398,7 +398,7 @@ impl SettingsAppView {
                                     .child(sep_dot())
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .whitespace_nowrap()
@@ -412,7 +412,7 @@ impl SettingsAppView {
                                     .child(sep_dot())
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .whitespace_nowrap()
@@ -465,8 +465,8 @@ impl SettingsAppView {
                                     .child(
                                         h_dir()
                                             .id("clip-queue-help-toggle")
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(8.0))
+                                            .h(crate::typography::spx(BTN_H_COMPACT))
+                                            .px(crate::typography::spx(8.0))
                                             .gap(px(4.0))
                                             .items_center()
                                             .flex_shrink_0()
@@ -506,7 +506,7 @@ impl SettingsAppView {
                                             ))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .whitespace_nowrap()
                                                     .child(i18n::t_or(
@@ -553,8 +553,8 @@ impl SettingsAppView {
                                         .child(step_badge("1"))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::t_or(
@@ -566,8 +566,8 @@ impl SettingsAppView {
                                         .child(kbd_combo_compact(&hk_q_record, pal))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::t_or("", "并依次", "then press")),
@@ -575,8 +575,8 @@ impl SettingsAppView {
                                         .child(kbd_combo_compact("Ctrl+C", pal))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::t_or(
@@ -596,8 +596,8 @@ impl SettingsAppView {
                                         .child(step_badge("2"))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::t_or(
@@ -609,8 +609,8 @@ impl SettingsAppView {
                                         .child(kbd_combo_compact(&hk_q_next, pal))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .child(i18n::t_or(
@@ -631,8 +631,8 @@ impl SettingsAppView {
                                         .when(!hk_q_autofill.is_empty(), |row| {
                                             row.child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                                    .line_height(px(crate::typography::LH_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child(i18n::t_or(
@@ -644,8 +644,8 @@ impl SettingsAppView {
                                             .child(kbd_combo_compact(&hk_q_autofill, pal))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                                    .line_height(px(crate::typography::LH_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child(i18n::t_or(
@@ -658,8 +658,8 @@ impl SettingsAppView {
                                         .when(hk_q_autofill.is_empty(), |row| {
                                             row.child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                                    .line_height(px(crate::typography::LH_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child(i18n::t_or(
@@ -697,7 +697,7 @@ impl SettingsAppView {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .child(i18n::tr_zh_str("固定窗口坐标锚点与一键捕获")),
@@ -859,7 +859,7 @@ impl SettingsAppView {
 
         let sep_dot = || {
             div()
-                .text_size(px(crate::typography::TYPE_CAPTION))
+                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_muted)
                 .child("·")
@@ -895,7 +895,7 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_BODY))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .whitespace_nowrap()
@@ -909,7 +909,7 @@ impl SettingsAppView {
                                     .child(sep_dot())
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .whitespace_nowrap()
@@ -923,7 +923,7 @@ impl SettingsAppView {
                                     .child(sep_dot())
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .whitespace_nowrap()
@@ -1050,8 +1050,8 @@ impl SettingsAppView {
                                     .flex_1()
                                     .min_w_0()
                                     .text_start_dir()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                    .line_height(px(crate::typography::LH_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                    .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or(
@@ -1091,7 +1091,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .tabular_nums()
@@ -1106,8 +1106,8 @@ impl SettingsAppView {
                                         div()
                                             .w_full()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .line_height(px(crate::typography::LH_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::t_or(
@@ -1177,8 +1177,8 @@ impl SettingsAppView {
                             .border_1()
                             .border_color(pal.border_hairline)
                             .text_start_dir()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
-                            .line_height(px(crate::typography::LH_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child(i18n::t_or(
@@ -1305,8 +1305,8 @@ impl SettingsAppView {
                                         .gap(px(6.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::t_or(
@@ -1355,7 +1355,7 @@ impl SettingsAppView {
                                                     .child(
                                                         div()
                                                             .font_family(cached_mono_font_family())
-                                                            .text_size(px(
+                                                            .text_size(crate::typography::fpx(
                                                                 crate::typography::TYPE_CAPTION,
                                                             ))
                                                             .font_weight(FontWeight::MEDIUM)

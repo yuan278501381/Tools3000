@@ -293,7 +293,7 @@ impl SettingsAppView {
                                                     .flex_wrap()
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
                                                             .child(effective_label),
@@ -337,8 +337,8 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                                    .line_height(px(18.0))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                    .line_height(crate::typography::spx(18.0))
                                                     .text_color(pal.text_secondary)
                                                     .child(if using_custom_vlm {
                                                         if custom_vlm_fallback {
@@ -373,7 +373,7 @@ impl SettingsAppView {
                                                             .bg(pal.surface_bg)
                                                             .border_1()
                                                             .border_color(pal.border_hairline)
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(tag)
@@ -677,7 +677,7 @@ impl SettingsAppView {
                                             .flex_wrap()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::t_or(
@@ -693,9 +693,9 @@ impl SettingsAppView {
                                             .w_full()
                                             .min_w_0()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .line_height(px(crate::typography::LH_CAPTION))
+                                            .line_height(crate::typography::spx(crate::typography::LH_CAPTION))
                                             .text_color(pal.text_secondary)
                                             .child(i18n::t_or(
                                                 "ocr.customVlm.cardDesc",
@@ -822,7 +822,7 @@ impl SettingsAppView {
                                             .gap(px(2.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::t_or(
@@ -836,7 +836,7 @@ impl SettingsAppView {
                                                     .w_full()
                                                     .min_w_0()
                                                     .text_start_dir()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::t_or(
@@ -917,7 +917,7 @@ impl SettingsAppView {
                                                 .flex_wrap()
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_secondary)
                                                         .child(i18n::t_or(
@@ -944,7 +944,7 @@ impl SettingsAppView {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .text_start_dir()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.warning)
                                                 .child(i18n::t_or(
@@ -968,7 +968,7 @@ impl SettingsAppView {
                                             .gap(px(4.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child(i18n::t_or(
@@ -999,7 +999,7 @@ impl SettingsAppView {
                                                     .flex_wrap()
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_secondary)
                                                             .child(i18n::t_or(
@@ -1099,7 +1099,7 @@ impl SettingsAppView {
                             .gap(px(4.5))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(i18n::t_or(
@@ -1119,7 +1119,7 @@ impl SettingsAppView {
                                     .w_full()
                                     .min_w_0()
                                     .text_start_dir()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or(
@@ -1158,7 +1158,7 @@ impl SettingsAppView {
                                             .gap(px(2.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::t_or(
@@ -1172,7 +1172,7 @@ impl SettingsAppView {
                                                     .w_full()
                                                     .min_w_0()
                                                     .text_start_dir()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(i18n::t_or(
@@ -1245,7 +1245,7 @@ impl SettingsAppView {
                                             .gap(px(8.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::t_or(
@@ -1291,7 +1291,7 @@ impl SettingsAppView {
                                                     .child(
                                                         div()
                                                             .px(px(8.0))
-                                                            .h(px(BTN_H_COMPACT))
+                                                            .h(crate::typography::spx(BTN_H_COMPACT))
                                                             .rounded(px(R_CONTROL))
                                                             .bg(pal.surface_bg)
                                                             .border_1()
@@ -1300,7 +1300,7 @@ impl SettingsAppView {
                                                             .items_center()
                                                             .justify_center()
                                                             .font_family(cached_mono_font_family())
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
                                                             .tabular_nums()
@@ -1697,7 +1697,7 @@ impl SettingsAppView {
                                         .gap(px(3.0))
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::t_or(
@@ -1712,9 +1712,9 @@ impl SettingsAppView {
                                                 .min_w_0()
                                                 .text_start_dir()
                                                 .font_family(cached_mono_font_family())
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
-                                                .line_height(px(18.0))
+                                                .line_height(crate::typography::spx(18.0))
                                                 .text_color(pal.text_primary)
                                                 .child(preview),
                                         )
@@ -1724,9 +1724,9 @@ impl SettingsAppView {
                                         .w_full()
                                         .min_w_0()
                                         .text_start_dir()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .line_height(px(18.0))
+                                        .line_height(crate::typography::spx(18.0))
                                         .text_color(pal.danger)
                                         .child(err_text)
                                         .into_any_element()
@@ -1751,9 +1751,9 @@ impl SettingsAppView {
                                     .flex_1()
                                     .min_w_0()
                                     .text_start_dir()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .line_height(px(17.5))
+                                    .line_height(crate::typography::spx(17.5))
                                     .text_color(pal.text_muted)
                                     .child(i18n::t_or(
                                         "ocr.customVlm.workflowNote",

@@ -661,7 +661,7 @@ impl SettingsAppView {
                         .items_center()
                         .justify_center()
                         .font_family(cached_mono_font_family())
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(gpui_kit::white())
                         .child(ltr_isolate(&format!("{display_rank}"))),
@@ -673,7 +673,7 @@ impl SettingsAppView {
                         .min_w_0()
                         .truncate()
                         .text_start_dir()
-                        .text_size(px(crate::typography::TYPE_BODY))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
                         .child(spec.localized_label()),
@@ -906,7 +906,7 @@ impl SettingsAppView {
                                             .gap(px(7.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::t_or(
@@ -923,7 +923,7 @@ impl SettingsAppView {
                                             .min_w_0()
                                             .whitespace_normal()
                                             .text_start_dir()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::t_or(
@@ -1073,7 +1073,7 @@ impl SettingsAppView {
                                 .w_full()
                                 .min_w_0()
                                 .text_start_dir()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_muted)
                                 .child(i18n::t_or(
@@ -1187,7 +1187,7 @@ impl SettingsAppView {
                                                                 .font_family(
                                                                     cached_mono_font_family(),
                                                                 )
-                                                                .text_size(px(
+                                                                .text_size(crate::typography::fpx(
                                                                     crate::typography::TYPE_CAPTION,
                                                                 ))
                                                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1213,7 +1213,7 @@ impl SettingsAppView {
                                                                 .min_w_0()
                                                                 .truncate()
                                                                 .text_start_dir()
-                                                                .text_size(px(
+                                                                .text_size(crate::typography::fpx(
                                                                     crate::typography::TYPE_BODY,
                                                                 ))
                                                                 .font_weight(FontWeight::MEDIUM)
@@ -1396,7 +1396,7 @@ impl SettingsAppView {
                             .min_w_0()
                             .whitespace_normal()
                             .text_start_dir()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child(i18n::t_or(

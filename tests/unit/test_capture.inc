@@ -27018,3 +27018,43 @@ TEST(CaptureToolbarPressStateTest, SubmenuMetadataTextEditExitAndSlopBounds) {
     EXPECT_TRUE(isPointInRectWithSlop(10.0f, 10.0f, D2D1::RectF(10.0f, 10.0f, 30.0f, 30.0f), -5.0f));
     EXPECT_FALSE(isPointInRectWithSlop(9.5f, 10.0f, D2D1::RectF(10.0f, 10.0f, 30.0f, 30.0f), -5.0f));
 }
+
+TEST(CaptureToolbarPressStateTest, HighPollingRateQueueGuardsAndCaptureOwnershipContract) {
+    using namespace tools3000::capture;
+
+    // 1. 工具栏按压态或自由画笔涂鸦态严禁合并 WM_MOUSEMOVE，非按压普通移动才允许合并
+    EXPECT_TRUE(CaptureToolbarPressState::canCoalesceMouseMove(false, false));
+    EXPECT_FALSE(CaptureToolbarPressState::canCoalesceMouseMove(true, false));
+    EXPECT_FALSE(CaptureToolbarPressState::canCoalesceMouseMove(false, true));
+    EXPECT_FALSE(CaptureToolbarPressState::canCoalesceMouseMove(true, true));
+
+    // 2. 严格保序吸收守卫：仅队头确为 WM_MOUSEMOVE 时允许吸收，遇按键消息必须停步防越序吞 WM_LBUTTONUP
+    EXPECT_TRUE(CaptureToolbarPressState::shouldAbsorbNextMouseMessage(WM_MOUSEMOVE));
+    EXPECT_FALSE(CaptureToolbarPressState::shouldAbsorbNextMouseMessage(WM_LBUTTONUP));
+    EXPECT_FALSE(CaptureToolbarPressState::shouldAbsorbNextMouseMessage(WM_LBUTTONDOWN));
+    EXPECT_FALSE(CaptureToolbarPressState::shouldAbsorbNextMouseMessage(WM_RBUTTONUP));
+    EXPECT_FALSE(CaptureToolbarPressState::shouldAbsorbNextMouseMessage(WM_MOUSEWHEEL));
+
+    // 3. WM_MOUSEMOVE 读到左键位为 0 但队列已有待派发 WM_LBUTTONUP 时，绝不提前误杀按压态
+    EXPECT_FALSE(CaptureToolbarPressState::shouldCancelPressOnMoveWithoutLeftButton(true, true, false));
+    EXPECT_FALSE(CaptureToolbarPressState::shouldCancelPressOnMoveWithoutLeftButton(true, false, true));
+    EXPECT_TRUE(CaptureToolbarPressState::shouldCancelPressOnMoveWithoutLeftButton(true, false, false));
+    EXPECT_FALSE(CaptureToolbarPressState::shouldCancelPressOnMoveWithoutLeftButton(false, false, false));
+
+    // 4. 捕获所有权契约：Overlay 已预持有常驻捕获时 acquiredCapture=false（松手绝不卸载常驻捕获）
+    ToolbarButton confirmBtn{};
+    confirmBtn.command = ToolbarCommand::Confirm;
+    confirmBtn.rect = D2D1::RectF(500.0f, 300.0f, 568.0f, 352.0f);
+
+    CaptureToolbarPressState state{};
+    state.beginPress(confirmBtn, 19, false, false, /*acquiredCap=*/false);
+    const auto snapShared = state.takeAndReset();
+    EXPECT_TRUE(snapShared.active);
+    EXPECT_FALSE(snapShared.acquiredCapture);
+    EXPECT_TRUE(CaptureToolbarPressState::shouldTriggerOnRelease(snapShared, POINT{530, 326}, 1.62f, &confirmBtn));
+
+    state.beginPress(confirmBtn, 19, false, false, /*acquiredCap=*/true);
+    const auto snapOwned = state.takeAndReset();
+    EXPECT_TRUE(snapOwned.active);
+    EXPECT_TRUE(snapOwned.acquiredCapture);
+}

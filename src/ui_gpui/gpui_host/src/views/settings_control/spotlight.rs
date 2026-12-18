@@ -181,7 +181,7 @@ impl SettingsAppView {
                                     .gap(px(2.0))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("聚光灯与鼠标演示特效即时预览台")),
                                     )
@@ -259,13 +259,13 @@ impl SettingsAppView {
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(i18n::tr_zh_str("呼出视觉形态与聚焦动效画廊（点选即实时预览）")),
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh_str("点击下方卡片切换形态或聚焦动画后，将同步持久化配置并立即触发桌面真实效果")),
                             ),
@@ -330,7 +330,7 @@ impl SettingsAppView {
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                     .font_weight(FontWeight::SEMIBOLD)
                                                                     .text_color(if active {
                                                                         pal.accent_text
@@ -349,7 +349,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(desc.clone()),
@@ -418,7 +418,7 @@ impl SettingsAppView {
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                     .font_weight(FontWeight::SEMIBOLD)
                                                                     .text_color(if active {
                                                                         pal.accent_text
@@ -437,7 +437,7 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child(desc.clone()),
@@ -466,7 +466,7 @@ impl SettingsAppView {
                                     .gap(px(2.0))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("点击水波纹视觉样式库 (10 款 Direct2D 特效)")),
                                     )
@@ -607,7 +607,7 @@ impl SettingsAppView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
                                                         .child(desc_i),
@@ -637,7 +637,7 @@ impl SettingsAppView {
                                     .gap(px(2.0))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(i18n::tr_zh_str("鼠标流光轨迹视觉样式库 (9 款高帧率尾迹)")),
                                     )
@@ -778,7 +778,7 @@ impl SettingsAppView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
                                                         .child(desc_i),
@@ -879,7 +879,7 @@ impl SettingsAppView {
                                             .flex_wrap()
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(i18n::tr_zh_str("屏幕画图与实时标注")),
                                             )
@@ -974,7 +974,7 @@ impl SettingsAppView {
                             .gap(px(7.0))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_secondary)
                                     .child(i18n::tr_zh_str("默认起手绘图工具")),
@@ -1027,7 +1027,7 @@ impl SettingsAppView {
                                                     }))
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(if active {
                                                                 pal.accent_text
@@ -1054,7 +1054,7 @@ impl SettingsAppView {
                                     .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh_str("默认演示配色 (画板内按 R/B/Y/G/O/W 秒切)")),
@@ -1110,7 +1110,7 @@ impl SettingsAppView {
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(if active {
                                                                         pal.accent_text
@@ -1128,7 +1128,7 @@ impl SettingsAppView {
                                     .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh_str("默认笔刷线宽")),
@@ -1178,7 +1178,7 @@ impl SettingsAppView {
                                     .flex_wrap()
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
                                             .child(i18n::tr_zh_str("再次按热键收起行为")),
@@ -1242,7 +1242,7 @@ impl SettingsAppView {
                                             .gap(px(6.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::tr_zh_str("数位板压感笔锋")),
@@ -1275,7 +1275,7 @@ impl SettingsAppView {
                                             .gap(px(6.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
                                                     .child(i18n::tr_zh_str("显示磨砂黑浮动工具栏")),
@@ -1330,7 +1330,7 @@ impl SettingsAppView {
                                     })
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("呼出/收起")),
@@ -1343,7 +1343,7 @@ impl SettingsAppView {
                                     .child(kbd_cap("1-7", pal))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("切工具")),
@@ -1356,7 +1356,7 @@ impl SettingsAppView {
                                     .child(kbd_cap("Tab", pal))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("穿透/画图")),
@@ -1369,7 +1369,7 @@ impl SettingsAppView {
                                     .child(kbd_cap("Shift", pal))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("45度/等比锁定")),
@@ -1382,7 +1382,7 @@ impl SettingsAppView {
                                     .child(kbd_cap("E", pal))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("清屏")),
@@ -1395,7 +1395,7 @@ impl SettingsAppView {
                                     .child(kbd_cap("Esc", pal))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh_str("强制退出")),

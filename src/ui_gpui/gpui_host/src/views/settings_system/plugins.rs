@@ -484,7 +484,7 @@ impl SettingsAppView {
                                 .child(lucide_svg("circle-alert", 15.0).text_color(pal.warning))
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_BODY))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .child(i18n::tr_zh_str("部分底层模块启停变更将在重启 Tools3000 后完全释放或挂载。")),
@@ -670,7 +670,7 @@ impl SettingsAppView {
                                                                     .child(
                                                                         div()
                                                                             .flex_shrink_0()
-                                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                             .text_color(pal.text_muted)
                                                                             .child(i18n::tr_zh_str("关联页面：")),
                                                                     )
@@ -709,7 +709,7 @@ impl SettingsAppView {
                                                                                                 .build(w, cx)
                                                                                         })
                                                                                 })
-                                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                                 .font_weight(FontWeight::MEDIUM)
                                                                                 .text_color(if row_enabled {
                                                                                     pal.text_secondary
@@ -771,8 +771,8 @@ impl SettingsAppView {
                                                                     "plg-go-dis-{}",
                                                                     row.norm_id
                                                                 )))
-                                                                .h(px(BTN_H_COMPACT))
-                                                                .px(px(10.0))
+                                                                .h(crate::typography::spx(BTN_H_COMPACT))
+                                                                .px(crate::typography::spx(10.0))
                                                                 .rounded(px(R_CONTROL))
                                                                 .bg(pal.control_track)
                                                                 .border_1()
@@ -797,7 +797,7 @@ impl SettingsAppView {
                                                                 )
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                         .font_weight(FontWeight::MEDIUM)
                                                                         .text_color(pal.text_muted)
                                                                         .child(i18n::tr_zh_str("进入配置")),
@@ -866,7 +866,7 @@ impl SettingsAppView {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.danger)
                                                     .child(i18n::tr_zh_fmt_str("模块异常诊断：{{time}}", &[("time", &format!("{}", row.error_msg))])),
                                             ),
@@ -887,7 +887,7 @@ impl SettingsAppView {
                                                         .child(lucide_svg("info", 12.5).text_color(pal.text_muted))
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh_str("QuickLook 模块已停用，以下第三方文件管理器适配器暂不生效；请先启用模块。")),
@@ -901,7 +901,7 @@ impl SettingsAppView {
                                                     .items_center()
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .text_color(pal.text_muted)
                                                             .child(i18n::tr_zh_str("第三方文件管理器适配：")),
                                                     )
@@ -990,7 +990,7 @@ impl SettingsAppView {
                                                             .bg(pal.surface_bg)
                                                             .border_1()
                                                             .border_color(pal.border_hairline)
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_family(cached_mono_font_family())
                                                             .text_color(pal.text_secondary)
                                                             .child(kv)
@@ -1004,7 +1004,7 @@ impl SettingsAppView {
                                                         .items_center()
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh_str("提供能力：")),
                                                         )
@@ -1021,7 +1021,7 @@ impl SettingsAppView {
                                                         .items_center()
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
                                                                 .child(i18n::tr_zh_str("声明权限：")),
                                                         )
@@ -1044,7 +1044,7 @@ impl SettingsAppView {
                     .justify_center()
                     .child(
                         div()
-                            .text_size(px(crate::typography::TYPE_BODY))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                             .text_color(pal.text_muted)
                             .child(i18n::tr_zh_str("未找到符合筛选条件的功能模块或扩展")),
                     ),

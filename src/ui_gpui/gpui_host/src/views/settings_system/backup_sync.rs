@@ -32,7 +32,7 @@ fn sync_coverage_chip(icon: &'static str, label_zh: &'static str, pal: GpuiPalet
         .child(lucide_svg(icon, 11.5).flex_shrink_0().text_color(pal.accent_text))
         .child(
             div()
-                .text_size(px(crate::typography::TYPE_CAPTION))
+                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_secondary)
                 .child(i18n::tr_zh_str(label_zh)),
@@ -279,7 +279,7 @@ impl SettingsAppView {
                         div()
                             .w_full()
                             .text_start_dir()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_secondary)
                             .child(i18n::tr_zh_str("「基础设置」跨设备同步涵盖以下详细配置：")),
@@ -353,7 +353,7 @@ impl SettingsAppView {
                             .flex_1()
                             .min_w_0()
                             .text_start_dir()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child(i18n::tr_zh_str(
@@ -428,7 +428,7 @@ impl SettingsAppView {
                                     .child(lucide_svg("refresh-cw", 13.5).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child(i18n::tr_zh_str("多设备一键手动同步")),
@@ -441,7 +441,7 @@ impl SettingsAppView {
                                 div()
                                     .w_full()
                                     .text_start_dir()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(if !last_synced_at.is_empty() {
@@ -506,7 +506,7 @@ impl SettingsAppView {
                             div()
                                 .w_full()
                                 .text_start_dir()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.warning)
                                 .child(detail),

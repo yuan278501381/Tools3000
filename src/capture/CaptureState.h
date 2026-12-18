@@ -481,6 +481,7 @@ struct CaptureToolbarPressState {
         bool active = false;
         bool isSubmenu = false;
         bool openShapeModeDropdown = false;
+        bool acquiredCapture = false;
         int buttonIndex = -1;
         ToolbarButton button{};
     };
@@ -488,23 +489,26 @@ struct CaptureToolbarPressState {
     bool active = false;
     bool isSubmenu = false;
     bool openShapeModeDropdown = false;
+    bool acquiredCapture = false;
     int buttonIndex = -1;
     ToolbarButton button{};
 
     void beginPress(const ToolbarButton& btn,
                     int idx = -1,
                     bool submenu = false,
-                    bool shapeDropdown = false) noexcept {
+                    bool shapeDropdown = false,
+                    bool acquiredCap = false) noexcept {
         active = true;
         isSubmenu = submenu;
         openShapeModeDropdown = shapeDropdown;
+        acquiredCapture = acquiredCap;
         buttonIndex = idx;
         button = btn;
     }
 
     /// 先原子快照再立即复位（必须严格先于 ReleaseCapture() 调用，防止同步 WM_CAPTURECHANGED 误清状态）
     [[nodiscard]] Snapshot takeAndReset() noexcept {
-        Snapshot snap{active, isSubmenu, openShapeModeDropdown, buttonIndex, button};
+        Snapshot snap{active, isSubmenu, openShapeModeDropdown, acquiredCapture, buttonIndex, button};
         reset();
         return snap;
     }
@@ -519,8 +523,27 @@ struct CaptureToolbarPressState {
         active = false;
         isSubmenu = false;
         openShapeModeDropdown = false;
+        acquiredCapture = false;
         buttonIndex = -1;
         button = {};
+    }
+
+    /// 高回报率鼠标 WM_MOUSEMOVE 队列合并守卫：涂鸦笔迹与工具栏按压态均禁合并，确保事件严格保序。
+    [[nodiscard]] static bool canCoalesceMouseMove(bool isFreehandPenMarking, bool hasPressedToolbarBtn) noexcept {
+        return !isFreehandPenMarking && !hasPressedToolbarBtn;
+    }
+
+    /// 仅当下一条同窗鼠标消息为 WM_MOUSEMOVE 时才允许吸收，严禁越过 WM_LBUTTONUP 等按键消息偷读后续坐标/按键态。
+    [[nodiscard]] static bool shouldAbsorbNextMouseMessage(UINT nextMouseMsg) noexcept {
+        return nextMouseMsg == WM_MOUSEMOVE;
+    }
+
+    /// WM_MOUSEMOVE 观察到左键位为 0 时，若队列中已有待派发的 WM_LBUTTONUP，绝不提前取消按压态。
+    [[nodiscard]] static bool shouldCancelPressOnMoveWithoutLeftButton(
+        bool pressActive,
+        bool leftButtonDownFlag,
+        bool hasQueuedLeftButtonUp) noexcept {
+        return pressActive && !leftButtonDownFlag && !hasQueuedLeftButtonUp;
     }
 
     [[nodiscard]] static bool isSameButton(const ToolbarButton& a, const ToolbarButton& b) noexcept {
@@ -837,6 +860,8 @@ public:
     D2D1_RECT_F openSubmenuRect{};
     std::vector<ToolbarButton> submenuButtons;
     CaptureToolbarPressState pressedToolbarButton{};
+    DWORD lastTerminalToolbarTriggerTick = 0;
+    ToolbarCommand lastTerminalToolbarCommand = ToolbarCommand::Confirm;
     SliderPopupState sliderPopup{};
     D2D1_RECT_F primaryToolbarRect{};
     D2D1_RECT_F secondaryToolbarRect{};
