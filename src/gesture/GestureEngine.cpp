@@ -1021,6 +1021,7 @@ bool GestureEngine::setEnabled(bool enabled, bool manageRuntime) {
             return false;
         }
     }
+    clearReinjectCircuitBreaker();
     if (!m_screenRecordActive.load(std::memory_order_acquire) &&
         !m_screenRecordSuppressReleaseActive.load(std::memory_order_acquire)) {
         MouseHook::instance().setPaused(m_recordingMode.load(std::memory_order_acquire));
@@ -1045,6 +1046,9 @@ bool GestureEngine::setPaused(bool paused) {
         MouseHook::instance().setPaused(effectivePaused || m_recordingMode.load(std::memory_order_acquire));
     }
     if (!changed) {
+        if (!paused && !effectivePaused) {
+            clearReinjectCircuitBreaker();
+        }
         tools3000::core::EventBus::instance().publish(tools3000::core::GesturePauseChangedEvent{effectivePaused});
         return true;
     }
@@ -1095,6 +1099,7 @@ bool GestureEngine::setPaused(bool paused) {
             GestureTrailOverlay::instance().hide();
             GestureTrailOverlay::instance().releaseD2DResources();
         } else {
+            clearReinjectCircuitBreaker();
             refreshForegroundBypass();
         }
     }
@@ -1123,6 +1128,7 @@ void GestureEngine::setRecordingMode(bool recording) {
             GestureTrailOverlay::instance().hide();
             GestureTrailOverlay::instance().releaseD2DResources();
         } else {
+            clearReinjectCircuitBreaker();
             refreshForegroundBypass();
         }
     }
@@ -1285,6 +1291,7 @@ bool GestureEngine::startScreenRecord(
         hook.setScreenRecordActive(true);
         hook.setBypassHook(false);
         hook.setTaskbarBypassState(false, false, false);
+        hook.setDesktopBypassState(false, false, false);
         hook.setTriggerMode(TriggerMode::All);
         hook.setActiveTriggerMask(effectiveMask);
         hook.setPaused(false);
@@ -2429,6 +2436,10 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                     }
 
                     // 屏幕录制左键起手摇杆 (LButton+RClick / LButton+MClick)：按住左键且位移 < 6px 时按下右键或中键
+                    if (shouldClearStaleLeftHold(m_leftHoldActive, event.hasLeftHoldTruth, event.leftHoldTruth)) {
+                        m_leftHoldActive = false;
+                        m_leftHoldMovedTooFar = false;
+                    }
                     if ((event.type == MouseEventType::RightDown || event.type == MouseEventType::MiddleDown) && m_leftHoldActive) {
                         const bool isMiddle = (event.type == MouseEventType::MiddleDown);
                         const bool withinLimit =
@@ -2633,15 +2644,26 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                     return false;
                 }
 
+                // #332 权威左键快照自愈：若底层钩子已确认左键未按住，立即清除过期左键锚点态
+                if (shouldClearStaleLeftHold(m_leftHoldActive, event.hasLeftHoldTruth, event.leftHoldTruth)) {
+                    m_leftHoldActive = false;
+                    m_leftHoldMovedTooFar = false;
+                }
+
                 // 摇杆路径 B/D (LButton+RClick / LButton+MClick)：按住左键且位移 < 6px 时按下右键或中键
                 if ((event.type == MouseEventType::RightDown || event.type == MouseEventType::MiddleDown) &&
                     m_leftHoldActive &&
                     m_enableRockerGestures.load(std::memory_order_acquire)) {
                     const bool isMiddle = (event.type == MouseEventType::MiddleDown);
-                    return handleLeftHoldRockerDownLocked(
+                    const bool rockerConsumed = handleLeftHoldRockerDownLocked(
                         event,
                         isMiddle ? kRockerCodeLeftMiddle : kRockerCodeLeftRight,
                         isMiddle ? m_leftRockerSwallowMiddleUp : m_leftRockerSwallowRightUp);
+                    if (shouldReinjectSuppressedRockerMiss(event.downWasSuppressed, rockerConsumed)) {
+                        MouseHook::instance().clearSwallowUpForTrigger(event.type);
+                        reinjectTriggerClick(event.type, true);
+                    }
+                    return rockerConsumed;
                 }
 
                 // 普通左键按下（未开启左键手势触发时）：记录摇杆锚点并 100% 透传左键
@@ -4651,39 +4673,17 @@ void GestureEngine::reinjectTriggerDownOnly(
     MouseEventType trigger,
     bool downWasSuppressed,
     bool hardwareStillPressed) {
-    if (!downWasSuppressed || trigger == MouseEventType::LeftDown || trigger == MouseEventType::Move) {
+    if (!downWasSuppressed || m_suppressReinjectForTesting.load(std::memory_order_relaxed)) {
         return;
     }
-    if (m_suppressReinjectForTesting.load(std::memory_order_relaxed)) {
+    std::array<INPUT, 2> in{};
+    const char* btnName = nullptr;
+    if (!buildReinjectMouseInputs(trigger, in, btnName)) {
         return;
     }
     const std::string traceId = m_gestureTraceId;
-    auto injectDown = [trigger, hardwareStillPressed, traceId]() {
+    auto injectDown = [trigger, hardwareStillPressed, in, traceId]() mutable {
         tools3000::core::TraceId::setCurrent(traceId);
-        INPUT in[2] = {};
-        in[0].type = INPUT_MOUSE;
-        in[0].mi.dwExtraInfo = kSelfReinjectMouseExtraInfo;
-        in[1].type = INPUT_MOUSE;
-        in[1].mi.dwExtraInfo = kSelfReinjectMouseExtraInfo;
-        if (trigger == MouseEventType::RightDown) {
-            in[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
-            in[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
-        } else if (trigger == MouseEventType::MiddleDown) {
-            in[0].mi.dwFlags = MOUSEEVENTF_MIDDLEDOWN;
-            in[1].mi.dwFlags = MOUSEEVENTF_MIDDLEUP;
-        } else if (trigger == MouseEventType::X1Down) {
-            in[0].mi.dwFlags = MOUSEEVENTF_XDOWN;
-            in[0].mi.mouseData = XBUTTON1;
-            in[1].mi.dwFlags = MOUSEEVENTF_XUP;
-            in[1].mi.mouseData = XBUTTON1;
-        } else if (trigger == MouseEventType::X2Down) {
-            in[0].mi.dwFlags = MOUSEEVENTF_XDOWN;
-            in[0].mi.mouseData = XBUTTON2;
-            in[1].mi.dwFlags = MOUSEEVENTF_XUP;
-            in[1].mi.mouseData = XBUTTON2;
-        } else {
-            return;
-        }
         // 防孤立 DOWN 自愈：若异步派发执行时物理按键/触控板已抬起，必须原子配对发送 DOWN+UP，
         // 严禁遗留孤立 DOWN 导致 Windows 内核右键粘滞与精密触控板四指横滑手势失效
         const int vk = physicalVkForTriggerDown(trigger);
@@ -4691,11 +4691,7 @@ void GestureEngine::reinjectTriggerDownOnly(
         const bool stillHeld = hardwareStillPressed ||
                                MouseHook::instance().isHardwareButtonPressed(trigger) ||
                                asyncStillHeld;
-        if (!stillHeld) {
-            SendInput(2, in, sizeof(INPUT));
-            return;
-        }
-        SendInput(1, &in[0], sizeof(INPUT));
+        SendInput(stillHeld ? 1u : 2u, in.data(), sizeof(INPUT));
     };
     if (!tools3000::core::MainThreadDispatcher::instance().postDeferred(injectDown)) {
         injectDown();
@@ -4703,83 +4699,70 @@ void GestureEngine::reinjectTriggerDownOnly(
 }
 
 void GestureEngine::reinjectTriggerClick(MouseEventType triggerOverride, bool downWasSuppressed) {
-    if (!downWasSuppressed) {
-        return;
-    }
-    if (m_suppressReinjectForTesting.load(std::memory_order_relaxed)) {
+    if (!downWasSuppressed || m_suppressReinjectForTesting.load(std::memory_order_relaxed)) {
         return;
     }
     const MouseEventType trigger = (triggerOverride != MouseEventType::Move)
         ? triggerOverride
         : m_activeTriggerDown;
-    if (trigger == MouseEventType::LeftDown || trigger == MouseEventType::Move) {
+    std::array<INPUT, 2> in{};
+    const char* btnName = nullptr;
+    if (!buildReinjectMouseInputs(trigger, in, btnName)) {
         return;
     }
     const std::string traceId = m_gestureTraceId;
-    auto inject = [trigger, traceId](bool splitWithHoldDelay) {
+    auto inject = [this, trigger, in, btnName, traceId](bool splitWithHoldDelay) mutable {
         tools3000::core::TraceId::setCurrent(traceId);
-        INPUT in[2] = {};
-        in[0].type = INPUT_MOUSE;
-        in[0].mi.dwExtraInfo = kSelfReinjectMouseExtraInfo;
-        in[1].type = INPUT_MOUSE;
-        in[1].mi.dwExtraInfo = kSelfReinjectMouseExtraInfo;
-        const char* btnName = "右";
-        if (trigger == MouseEventType::RightDown) {
-            in[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
-            in[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
-            btnName = "右";
-        } else if (trigger == MouseEventType::MiddleDown) {
-            in[0].mi.dwFlags = MOUSEEVENTF_MIDDLEDOWN;
-            in[1].mi.dwFlags = MOUSEEVENTF_MIDDLEUP;
-            btnName = "中";
-        } else if (trigger == MouseEventType::X1Down) {
-            in[0].mi.dwFlags = MOUSEEVENTF_XDOWN;
-            in[0].mi.mouseData = XBUTTON1;
-            in[1].mi.dwFlags = MOUSEEVENTF_XUP;
-            in[1].mi.mouseData = XBUTTON1;
-            btnName = "侧键1";
-        } else if (trigger == MouseEventType::X2Down) {
-            in[0].mi.dwFlags = MOUSEEVENTF_XDOWN;
-            in[0].mi.mouseData = XBUTTON2;
-            in[1].mi.dwFlags = MOUSEEVENTF_XUP;
-            in[1].mi.mouseData = XBUTTON2;
-            btnName = "侧键2";
-        } else {
-            return;
-        }
+        auto onFailure = [&](UINT sent, DWORD err) {
+            LOG_ERROR("补发{}键点击失败: sent={}, error={}", btnName, sent, err);
+            POINT curPt{};
+            GetCursorPos(&curPt);
+            LOG_WARN("Gesture reinject blocked diagnostics: trigger={}, sent={}, err={}, cursor={}",
+                     triggerDownToString(trigger), sent, err, formatCursorWindowDiagnostics(curPt));
+            const auto outcome = m_reinjectGuard.recordFailure(trigger, GetTickCount64());
+            if (outcome.trippedNow) {
+                MouseHook::instance().setReinjectBlockedButtonMask(outcome.trippedMask);
+                LOG_WARN("Gesture trigger auto-bypassed due to repeated SendInput block: mask=0x{:08X}",
+                         outcome.trippedMask);
+            }
+            if (outcome.shouldNotifyToast) {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::UiI18n::trWCstr(
+                        L"检测到系统安全软件或驱动拦截了鼠标模拟输入，已自动恢复原生右键。请将 Tools3000 加入白名单后在手势设置中重新开启。",
+                        L"Mouse input replay was blocked by security software or a driver. Native click has been restored automatically. Add Tools3000 to your allowlist and re-enable gestures in Settings.")
+                });
+            }
+        };
         LOG_TRACE("无手势, 补发{}键点击以还原正常操作", btnName);
         if (splitWithHoldDelay) {
-            // 两阶段真实按压节奏回放（DOWN -> 10ms -> UP）：
-            // 避免 Windows 11 XAML / WinUI 3 InputSite 忽略 0ms 同帧合并的 SendInput(2, [DOWN, UP])，
-            // 且确保只要 DOWN 发送成功就必然成对补发 UP，严禁遗留孤立按下状态。
+            // 两阶段真实按压节奏回放（DOWN -> 10ms -> UP）：避免 Win11 XAML InputSite 丢弃 0ms 合并输入
             const UINT sentDown = SendInput(1, &in[0], sizeof(INPUT));
             if (sentDown != 1) {
-                LOG_ERROR("补发{}键点击失败: sent={}, error={}",
-                          btnName, sentDown, GetLastError());
+                onFailure(sentDown, GetLastError());
                 return;
             }
             Sleep(kReinjectClickHoldMs);
             const UINT sentUp = SendInput(1, &in[1], sizeof(INPUT));
             if (sentUp != 1) {
-                LOG_ERROR("补发{}键点击失败: sent={}, error={}",
-                          btnName, sentUp, GetLastError());
+                onFailure(sentUp, GetLastError());
+                return;
             }
+            m_reinjectGuard.recordSuccess(trigger);
             return;
         }
-        const UINT sent = SendInput(2, in, sizeof(INPUT));
+        const UINT sent = SendInput(2, in.data(), sizeof(INPUT));
         if (sent != 2) {
-            LOG_ERROR("补发{}键点击失败: sent={}, error={}",
-                      btnName, sent, GetLastError());
+            onFailure(sent, GetLastError());
+            return;
         }
+        m_reinjectGuard.recordSuccess(trigger);
     };
 
-    // 优先在后台动作工作线程执行两阶段回放（不阻塞低级鼠标钩子，也不阻塞 UI 主线程消息泵）；
-    // 若动作工作线程尚未启动，则回退至主线程延迟队列执行即时成对回放。
     if (m_actionWorker.joinable()) {
-        enqueueCustomAction(traceId, [inject]() { inject(true); });
+        enqueueCustomAction(traceId, [inject]() mutable { inject(true); });
         return;
     }
-    if (!tools3000::core::MainThreadDispatcher::instance().postDeferred([inject]() { inject(false); })) {
+    if (!tools3000::core::MainThreadDispatcher::instance().postDeferred([inject]() mutable { inject(false); })) {
         LOG_WARN("主线程延迟队列不可用，立即补发触发键点击");
         inject(false);
     }
@@ -5299,70 +5282,27 @@ uint32_t GestureEngine::computeBoundStrokeSuffixMask() const {
 }
 
 void GestureEngine::syncTaskbarBypass() {
-    bool bypassAll = false;
-    // 1. ScopeRules 中针对任务栏 (Shell_TrayWnd / explorer.exe) 的显式禁用规则
-    const auto evaluated = m_scopeRules.evaluateWindow(nullptr, L"explorer.exe", L"Shell_TrayWnd", false, true);
-    if (!evaluated.has_value()) {
-        bypassAll = true;
-    }
-
-    // 2. 兼容旧版 /gesture/exceptions 黑名单
-    if (!bypassAll) {
-        auto exceptions = tools3000::core::ConfigManager::instance().get<nlohmann::json>(
-            "/gesture/exceptions", nlohmann::json::array());
-        if (exceptions.is_array()) {
-            for (const auto& rule : exceptions) {
-                if (!rule.is_object()) continue;
-                const std::string ruleType = rule.value("type", "");
-                const std::string ruleValue = rule.value("value", "");
-                if (ruleType == "process" &&
-                    tools3000::core::WinUtils::toLower(ruleValue) == "explorer.exe") {
-                    bypassAll = true;
-                    break;
-                }
-                if (ruleType == "class" &&
-                    (ruleValue == "Shell_TrayWnd" || ruleValue == "Shell_SecondaryTrayWnd")) {
-                    bypassAll = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    bool bypassRight = bypassAll;
-    bool bypassMiddle = bypassAll;
-    if (!bypassAll) {
+    const auto evalTaskbar = m_scopeRules.evaluateWindow(nullptr, L"explorer.exe", L"Shell_TrayWnd", false, true);
+    const auto evalDesktop = m_scopeRules.evaluateWindow(nullptr, L"explorer.exe", L"Progman", true, false);
+    const auto exceptions = tools3000::core::ConfigManager::instance().get<nlohmann::json>(
+        "/gesture/exceptions", nlohmann::json::array());
+    SpecialTargetBypassState tb{};
+    SpecialTargetBypassState dk{};
+    {
         std::shared_lock lock(m_profileMutex);
-        const auto itDef = m_profiles.find("default");
-        const GestureProfile* defaultProf = (itDef != m_profiles.end()) ? &itDef->second : nullptr;
-
-        const std::string targetProfileName = evaluated->empty() ? std::string("special_taskbar") : *evaluated;
-        const auto itTaskbar = m_profiles.find(targetProfileName);
-        const GestureProfile* taskbarProf = (itTaskbar != m_profiles.end()) ? &itTaskbar->second : nullptr;
-
-        auto isTaskbarTriggerDisabled = [&](const std::string& key, bool missingProfileDisables) -> bool {
-            if (!taskbarProf) {
-                return missingProfileDisables;
-            }
-            const TriggerModeState state = taskbarProf->getTriggerState(key);
-            if (state == TriggerModeState::Disabled) return true;
-            if (state == TriggerModeState::Enabled) return false;
-            return defaultProf && defaultProf->getTriggerState(key) == TriggerModeState::Disabled;
-        };
-
-        bypassRight = isTaskbarTriggerDisabled("right", true);
-        bypassMiddle = isTaskbarTriggerDisabled("middle", false);
+        tb = resolveSpecialTargetBypass(evalTaskbar, exceptions, "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+                                        m_profiles, "special_taskbar", true);
+        dk = resolveSpecialTargetBypass(evalDesktop, exceptions, "Progman", "WorkerW",
+                                        m_profiles, "special_desktop", false);
     }
-
-    MouseHook::instance().setTaskbarBypassState(bypassRight, bypassMiddle, bypassAll);
-    const uint8_t encodedState = static_cast<uint8_t>(
-        (bypassRight ? 1u : 0u) |
-        (bypassMiddle ? 2u : 0u) |
-        (bypassAll ? 4u : 0u));
-    const uint8_t prevState = m_lastTaskbarBypassState.exchange(encodedState, std::memory_order_acq_rel);
-    if (prevState != encodedState) {
-        LOG_DEBUG("Taskbar gesture bypass synced: right={}, middle={}, all={}",
-                  bypassRight, bypassMiddle, bypassAll);
+    auto& hook = MouseHook::instance();
+    hook.setTaskbarBypassState(tb.right, tb.middle, tb.all);
+    hook.setDesktopBypassState(dk.right, dk.middle, dk.all);
+    if (m_lastTaskbarBypassState.exchange(tb.encoded(), std::memory_order_acq_rel) != tb.encoded()) {
+        LOG_DEBUG("Taskbar gesture bypass synced: right={}, middle={}, all={}", tb.right, tb.middle, tb.all);
+    }
+    if (m_lastDesktopBypassState.exchange(dk.encoded(), std::memory_order_acq_rel) != dk.encoded()) {
+        LOG_DEBUG("Desktop gesture bypass synced: right={}, middle={}, all={}", dk.right, dk.middle, dk.all);
     }
 }
 
@@ -5406,6 +5346,7 @@ void GestureEngine::syncTriggerMask() {
 
     hook.setActiveTriggerMask(mask);
     hook.setBoundStrokeSuffixMask(computeBoundStrokeSuffixMask());
+    clearReinjectCircuitBreaker();
     syncRockerHookState();
     syncTaskbarBypass();
     LOG_INFO("手势触发掩码已同步: 0x{:08X}", mask);

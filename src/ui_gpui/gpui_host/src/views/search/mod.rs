@@ -87,10 +87,10 @@ pub(in self) use model::{
 };
 pub(in self) use query_pipeline::{
     apply_local_window_topmost, build_results_csv_utf8_bom, detect_explicit_category_from_query,
-    extract_sort_directive_from_query, is_effective_content_search, is_local_only_prefix_query,
-    matches_preview_shortcut, normalize_category_order, notify_search_shown_and_warmup,
-    parse_hit_from_json, parse_pinned_searches_from_value, sort_hits,
-    strip_leading_category_prefix, tokenize_quote_aware,
+    extract_sort_directive_from_query, is_effective_content_search, is_honest_empty_index_state,
+    is_local_only_prefix_query, matches_preview_shortcut, normalize_category_order,
+    notify_search_shown_and_warmup, parse_hit_from_json, parse_pinned_searches_from_value,
+    sort_hits, strip_leading_category_prefix, tokenize_quote_aware, SettingsFetchSingleflight,
 };
 
 pub(in self) use search_column_modals::{ColumnManagerModalState, PropertyPickerModalState};
@@ -377,7 +377,10 @@ pub struct SearchAppView {
     results: Vec<SearchHit>,
     highlight_keywords: Vec<String>,
     settings: SearchUserSettings,
+    settings_fetch_singleflight: SettingsFetchSingleflight,
     db_stats: DbStatsInfo,
+    db_stats_loaded: bool,
+    db_stats_fetch_in_flight: bool,
     search_history: Vec<SearchHistoryItem>,
     drives: Vec<DriveInfo>,
     last_recorded_query: String,
@@ -881,7 +884,10 @@ impl SearchAppView {
             results: Vec::new(),
             highlight_keywords: init_highlights,
             settings: SearchUserSettings::default(),
+            settings_fetch_singleflight: SettingsFetchSingleflight::default(),
             db_stats: DbStatsInfo::default(),
+            db_stats_loaded: false,
+            db_stats_fetch_in_flight: false,
             search_history: Vec::new(),
             drives: Vec::new(),
             last_recorded_query: String::new(),
@@ -1933,5 +1939,82 @@ mod tests {
         }))
         .unwrap();
         assert!(SearchAppView::resolve_hit_scope_folder(&bm_hit).is_none());
+    }
+
+    #[test]
+    fn settings_fetch_singleflight_coalesces_eight_concurrent_calls_to_one_in_flight_plus_one_trailing() {
+        let mut sf = SettingsFetchSingleflight::default();
+        assert!(!sf.is_in_flight());
+
+        // 同毫秒爆发 8 次 fetch_remote_settings：仅第 1 次获得在途派发权，其余 7 次折叠为 1 次尾随重跑
+        let mut dispatched = 0usize;
+        for _ in 0..8 {
+            if sf.begin_or_coalesce() {
+                dispatched += 1;
+            }
+        }
+        assert_eq!(dispatched, 1);
+        assert!(sf.is_in_flight());
+
+        // 第 1 次在途回包后：清空在途标记并精准放行最多 1 次尾随补拉
+        assert!(sf.finish_and_take_pending());
+        assert!(!sf.is_in_flight());
+
+        // 发起尾随补拉；若期间无新触发，回包后彻底空闲不再重跑
+        assert!(sf.begin_or_coalesce());
+        assert!(sf.is_in_flight());
+        assert!(!sf.finish_and_take_pending());
+        assert!(!sf.is_in_flight());
+
+        // 空闲态下无 pending 时调用 finish_and_take_pending 保持幂等安全
+        assert!(!sf.finish_and_take_pending());
+        assert!(!sf.is_in_flight());
+    }
+
+    #[test]
+    fn honest_empty_index_state_guards_against_startup_flicker_and_detects_zero_records() {
+        // 1. 未拿到 getDbStats 有效回包前绝不误报空库（消除开窗闪烁）
+        assert!(!is_honest_empty_index_state(
+            true, false, false, false, false, false, false, "idle", 0
+        ));
+
+        // 2. 离线态、初始化中、查询中、重建中或正在扫描/同步阶段均不误报空库
+        assert!(!is_honest_empty_index_state(
+            false, true, false, false, false, false, false, "idle", 0
+        ));
+        assert!(!is_honest_empty_index_state(
+            true, true, true, false, false, false, false, "idle", 0
+        ));
+        assert!(!is_honest_empty_index_state(
+            true, true, false, true, false, false, false, "idle", 0
+        ));
+        assert!(!is_honest_empty_index_state(
+            true, true, false, false, true, false, false, "idle", 0
+        ));
+        assert!(!is_honest_empty_index_state(
+            true, true, false, false, false, true, false, "idle", 0
+        ));
+        assert!(!is_honest_empty_index_state(
+            true, true, false, false, false, false, true, "idle", 0
+        ));
+        assert!(!is_honest_empty_index_state(
+            true, true, false, false, false, false, false, "scanning", 0
+        ));
+
+        // 3. 索引记录非空时绝不报空库
+        assert!(!is_honest_empty_index_state(
+            true, true, false, false, false, false, false, "idle", 128_000
+        ));
+
+        // 4. 在线 + 已拿有效 stats + 非扫描/非重建 + phase 为 idle/ready/空 + 0 条记录 => 诚实空库态
+        assert!(is_honest_empty_index_state(
+            true, true, false, false, false, false, false, "idle", 0
+        ));
+        assert!(is_honest_empty_index_state(
+            true, true, false, false, false, false, false, "ready", 0
+        ));
+        assert!(is_honest_empty_index_state(
+            true, true, false, false, false, false, false, "", 0
+        ));
     }
 }

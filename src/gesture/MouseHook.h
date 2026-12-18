@@ -87,13 +87,19 @@ namespace GestureTriggerMask {
     static constexpr uint32_t AllTriggers = 0xFFFFFFFFu;
 }
 
-/// 原始输入数据包高 1 位标志：标识该按下事件在低级钩子中是否被实际拦截吞没
+/// 原始输入数据包高 3 位标志：
+/// - bit 31: 标识该事件在低级钩子中是否被实际拦截吞没 (downWasSuppressed)
+/// - bit 30: 标识本包携带钩子侧权威左键按住状态快照 (hasLeftHoldTruth)
+/// - bit 29: 钩子侧权威左键按住态真值 (leftHoldTruth，仅 bit 30 置位时有效)
+/// - 低 16 位: 完整 Win32 鼠标消息码 (WM_MOUSE* 均处于 0x0200..0x020E)
 inline constexpr uint32_t kRawPacketDownSuppressedFlag = 0x80000000u;
-inline constexpr uint32_t kRawPacketMessageMask        = 0x7FFFFFFFu;
+inline constexpr uint32_t kRawPacketHasLeftTruthFlag   = 0x40000000u;
+inline constexpr uint32_t kRawPacketLeftHoldTruthFlag  = 0x20000000u;
+inline constexpr uint32_t kRawPacketMessageMask        = 0x0000FFFFu;
 
 /// 原始输入数据包 (POD, 24 bytes, 0 heap allocations, trivially copyable)
 struct RawInputPacket {
-    uint32_t message = 0;    // WM_MOUSEMOVE, WM_RBUTTONDOWN, etc. (bit 31 = kRawPacketDownSuppressedFlag)
+    uint32_t message = 0;    // WM_MOUSEMOVE, WM_RBUTTONDOWN, etc. (bits 31..29 = flags, bits 15..0 = WM_*)
     int32_t x = 0;           // 物理光标 X (绝对坐标)
     int32_t y = 0;           // 物理光标 Y (绝对坐标)
     uint32_t mouseData = 0;  // 滚轮 delta 或 X 键信息
@@ -113,6 +119,8 @@ struct MouseEvent {
     ScreenEdgeZone edgeZone = ScreenEdgeZone::None;               // 屏幕边缘区域
     bool isTopEdge = false;                                       // 兼容保留字段
     bool downWasSuppressed = true;                                // 初始按下事件是否被低级钩子拦截吞没
+    bool hasLeftHoldTruth = false;                                // 是否携带钩子侧权威左键按住快照 (#332)
+    bool leftHoldTruth = false;                                   // 钩子侧权威左键按住态（仅 hasLeftHoldTruth 为真时有效）
 };
 
 /// 鼠标事件回调，返回 true 表示拦截此事件不传递给下层
@@ -188,6 +196,28 @@ public:
     bool isTaskbarAllBypassed() const noexcept {
         return m_bypassTaskbarAll.load(std::memory_order_acquire);
     }
+    /// 桌面原生右键/中键/全量 0ms 无锁放行控制（与任务栏对称，禁用桌面触发时 0ms 直通原生桌面菜单）
+    void setDesktopBypassState(bool bypassRightClick, bool bypassMiddleClick = false, bool bypassAll = false) noexcept {
+        m_bypassDesktopRightClick.store(bypassRightClick, std::memory_order_release);
+        m_bypassDesktopMiddleClick.store(bypassMiddleClick, std::memory_order_release);
+        m_bypassDesktopAll.store(bypassAll, std::memory_order_release);
+    }
+    bool isDesktopRightClickBypassed() const noexcept {
+        return m_bypassDesktopRightClick.load(std::memory_order_acquire);
+    }
+    bool isDesktopMiddleClickBypassed() const noexcept {
+        return m_bypassDesktopMiddleClick.load(std::memory_order_acquire);
+    }
+    bool isDesktopAllBypassed() const noexcept {
+        return m_bypassDesktopAll.load(std::memory_order_acquire);
+    }
+    /// #331 SendInput 遭安全软件/驱动拦截时自动熔断直通的按键位掩码（0ms 全局直通，不受窗口矩形限制）
+    void setReinjectBlockedButtonMask(uint32_t mask) noexcept {
+        m_reinjectBlockedButtonMask.store(mask, std::memory_order_release);
+    }
+    uint32_t reinjectBlockedButtonMask() const noexcept {
+        return m_reinjectBlockedButtonMask.load(std::memory_order_acquire);
+    }
     bool isBypassHook() const noexcept { return m_bypassHook.load(std::memory_order_acquire); }
     bool isForegroundRightClickBypassed() const noexcept {
         return m_bypassHook.load(std::memory_order_acquire) ||
@@ -201,28 +231,21 @@ public:
         return m_bypassButtonMask.load(std::memory_order_acquire);
     }
     bool shouldBypassAtPoint(POINT pt, WPARAM wParam, DWORD mouseData = 0) const noexcept {
+        const uint32_t reinjectBlockedMask = m_reinjectBlockedButtonMask.load(std::memory_order_acquire);
+        if (reinjectBlockedMask != 0) {
+            const uint32_t msgBit = buttonMaskBitForWin32Message(wParam, mouseData);
+            if (msgBit != GestureTriggerMask::None && (reinjectBlockedMask & msgBit) != 0) {
+                return true;
+            }
+        }
         const bool bypassAll = m_bypassHook.load(std::memory_order_acquire);
         const uint32_t bypassMask = m_bypassButtonMask.load(std::memory_order_acquire);
         if (!bypassAll && bypassMask == 0) {
             return false;
         }
         if (!bypassAll) {
-            bool matchedButton = false;
-            if ((wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP) &&
-                (bypassMask & GestureTriggerMask::Right) != 0) {
-                matchedButton = true;
-            } else if ((wParam == WM_MBUTTONDOWN || wParam == WM_MBUTTONUP) &&
-                       (bypassMask & GestureTriggerMask::Middle) != 0) {
-                matchedButton = true;
-            } else if (wParam == WM_XBUTTONDOWN || wParam == WM_XBUTTONUP) {
-                const WORD xbtn = HIWORD(mouseData);
-                const uint32_t bit = (xbtn == XBUTTON2) ? GestureTriggerMask::X2 : GestureTriggerMask::X1;
-                matchedButton = (bypassMask & bit) != 0;
-            } else if ((wParam == WM_LBUTTONDOWN || wParam == WM_LBUTTONUP) &&
-                       (bypassMask & GestureTriggerMask::Left) != 0) {
-                matchedButton = true;
-            }
-            if (!matchedButton) {
+            const uint32_t msgBit = buttonMaskBitForWin32Message(wParam, mouseData);
+            if (msgBit == GestureTriggerMask::None || (bypassMask & msgBit) == 0) {
                 return false;
             }
         }
@@ -387,6 +410,9 @@ public:
         }
     }
 
+    /// 引擎输入守恒兜底：清理指定触发按下键对应的配对抬起吞噬位（防止补发原生点击后物理松手被误吞）
+    void clearSwallowUpForTrigger(MouseEventType downEvent) noexcept;
+
     /// 测试专用：完整复位摇杆/后缀配对抑制与左键锚点态
     void resetRockerStateForTesting() noexcept {
         clearAllSwallowUpFlags();
@@ -397,6 +423,22 @@ private:
     MouseHook() = default;
     MouseHook(const MouseHook&) = delete;
     MouseHook& operator=(const MouseHook&) = delete;
+
+    static constexpr uint32_t buttonMaskBitForWin32Message(WPARAM wParam, DWORD mouseData) noexcept {
+        if (wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP) return GestureTriggerMask::Right;
+        if (wParam == WM_MBUTTONDOWN || wParam == WM_MBUTTONUP) return GestureTriggerMask::Middle;
+        if (wParam == WM_XBUTTONDOWN || wParam == WM_XBUTTONUP) {
+            const WORD xbtn = static_cast<WORD>((mouseData >> 16) & 0xFFFFu);
+            return (xbtn == XBUTTON2) ? GestureTriggerMask::X2 : GestureTriggerMask::X1;
+        }
+        if (wParam == WM_LBUTTONDOWN || wParam == WM_LBUTTONUP) return GestureTriggerMask::Left;
+        return GestureTriggerMask::None;
+    }
+
+    /// 若此前曾向环形队列推入 WM_LBUTTONDOWN，在任意早退路径释放左键前补推同步 WM_LBUTTONUP 包 (#332)
+    void enqueueLeftUpSyncIfNeeded(const MSLLHOOKSTRUCT& data) noexcept;
+    /// 读取并自愈钩子侧权威左键按住态（仅真实异步运行期且非 WM_LBUTTONDOWN 瞬间才与硬件键态交叉自愈）
+    bool resolveAuthoritativeLeftHold(bool allowHardwareVerify) noexcept;
 
     /// 放行任意按键按下事件前立即清零该键残留的配对抬起吞噬标志（铁律：放行 DOWN 绝不吞配对 UP）
     void clearSwallowUpForDownEvent(UINT msg, const MSLLHOOKSTRUCT& data) noexcept;
@@ -411,6 +453,7 @@ private:
     std::atomic<bool> m_bypassHook{false};
     std::atomic<bool> m_bypassAllowEdgeWheel{false};
     std::atomic<uint32_t> m_bypassButtonMask{0};
+    std::atomic<uint32_t> m_reinjectBlockedButtonMask{0};
     std::atomic<bool> m_bypassUseRect{false};
     std::atomic<int> m_bypassLeft{0};
     std::atomic<int> m_bypassTop{0};
@@ -419,6 +462,9 @@ private:
     std::atomic<bool> m_bypassTaskbarRightClick{true};
     std::atomic<bool> m_bypassTaskbarMiddleClick{false};
     std::atomic<bool> m_bypassTaskbarAll{false};
+    std::atomic<bool> m_bypassDesktopRightClick{false};
+    std::atomic<bool> m_bypassDesktopMiddleClick{false};
+    std::atomic<bool> m_bypassDesktopAll{false};
     std::atomic<bool> m_triggerButtonDown{false};
     std::atomic<uint32_t> m_hardwareButtonMask{0};
     std::atomic<TriggerMode> m_configuredTriggerMode{TriggerMode::RightOnly};
@@ -457,6 +503,7 @@ private:
     std::atomic<uint32_t> m_boundStrokeSuffixMask{0};
     std::atomic<bool> m_leftHoldActive{false};
     std::atomic<bool> m_leftHoldMovedBeyondLimit{false};
+    std::atomic<bool> m_leftDownEnqueued{false};
     std::atomic<int32_t> m_leftHoldStartX{0};
     std::atomic<int32_t> m_leftHoldStartY{0};
     std::atomic<int32_t> m_triggerDownStartX{0};

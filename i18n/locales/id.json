@@ -10092,7 +10092,9 @@
     "ui_scale_toast_fixed": "Skala UI: {{pct}}%",
     "gen_ui_scale_title": "Skala Antarmuka Global",
     "gen_ui_scale_auto": "Otomatis (HiDPI Cerdas)",
-    "cap_copy_drop_file_title": "Salin tangkapan layar juga sebagai file gambar (CF_HDROP)"
+    "cap_copy_drop_file_title": "Salin tangkapan layar juga sebagai file gambar (CF_HDROP)",
+    "search_empty_index_status": "Indeks kosong (0 item) · Tekan F5 untuk membangun ulang",
+    "system_update_signature_invalid": "Verifikasi tanda tangan digital penginstal gagal (umum terjadi saat memperbarui lintas sertifikat dari versi lama). Klik \"Buka halaman penerbitan\" di sebelah kanan untuk mengunduh dan memasang ulang secara manual satu kali; semua pengaturan pribadi akan tetap tersimpan utuh."
   },
   "workflows": {
     "hero_title": "Super Panel & Aksi Cepat",

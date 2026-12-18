@@ -10092,7 +10092,9 @@
     "ui_scale_toast_fixed": "Escala da interface: {{pct}}%",
     "gen_ui_scale_title": "Escala global da interface",
     "gen_ui_scale_auto": "Automático (HiDPI inteligente)",
-    "cap_copy_drop_file_title": "Copiar captura também como arquivo de imagem (CF_HDROP)"
+    "cap_copy_drop_file_title": "Copiar captura também como arquivo de imagem (CF_HDROP)",
+    "search_empty_index_status": "Índice vazio (0 itens) · Pressione F5 para reconstruir",
+    "system_update_signature_invalid": "A verificação da assinatura digital do instalador falhou (comum ao atualizar a partir de uma versão antiga com outro certificado). Clique em \"Abrir página de publicação\" à direita para baixar e reinstalar por cima uma vez; todas as suas configurações pessoais serão preservadas."
   },
   "workflows": {
     "hero_title": "Super Painel e ações rápidas",

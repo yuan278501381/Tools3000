@@ -17,6 +17,7 @@
 #include "gesture/GestureProfile.h"
 #include "gesture/ScopeRule.h"
 #include "gesture/GestureInputPolicy.h"
+#include "gesture/GestureReinjectGuard.h"
 
 #include <memory>
 #include <unordered_map>
@@ -428,6 +429,12 @@ private:
                                  bool downWasSuppressed = true,
                                  bool hardwareStillPressed = false);
 
+    /// 清除 #331 SendInput 熔断计数与钩子侧直通掩码（仅在用户重新启用/恢复或显式修改触发开关时调用）
+    void clearReinjectCircuitBreaker() noexcept {
+        m_reinjectGuard.clearAll();
+        MouseHook::instance().setReinjectBlockedButtonMask(0);
+    }
+
     /// 检测跨 UIPI 高权限窗口或钩子盲区下的物理按键释放 (调用方须持有 m_mutex)
     bool checkMissedPhysicalReleaseLocked(std::chrono::steady_clock::time_point now,
                                           bool isFromMoveEvent);
@@ -606,6 +613,8 @@ private:
     RECT m_lastBypassEvalRect{0, 0, 0, 0};
     size_t m_lastBypassEvalTitleHash = 0;
     std::atomic<uint8_t> m_lastTaskbarBypassState{0xFF};
+    std::atomic<uint8_t> m_lastDesktopBypassState{0xFF};
+    ReinjectFailureGuard m_reinjectGuard;
 
     // 主动式防悬挂自愈看门狗
     std::mutex m_watchdogMutex;

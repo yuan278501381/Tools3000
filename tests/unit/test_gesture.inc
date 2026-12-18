@@ -10444,3 +10444,376 @@ TEST(GestureEngineRegressionTest, AppProfileAndScopeRulePersistAcrossConfigReloa
     ASSERT_TRUE(evalAfterReload.has_value());
     EXPECT_EQ(*evalAfterReload, "app_msedge_test.exe");
 }
+
+TEST(GestureAuditRegressionTest, Issue332StaleLeftHoldSelfHealAndDesktopZeroMsBypass) {
+    using namespace tools3000::gesture;
+    using tools3000::core::BuiltinCommand;
+
+    // 1. 纯策略真值表：过期左键锚点自愈 & 摇杆未消费输入守恒
+    EXPECT_TRUE(shouldClearStaleLeftHold(true, true, false));
+    EXPECT_FALSE(shouldClearStaleLeftHold(true, true, true));
+    EXPECT_FALSE(shouldClearStaleLeftHold(true, false, false));
+    EXPECT_FALSE(shouldClearStaleLeftHold(false, true, false));
+
+    EXPECT_TRUE(shouldReinjectSuppressedRockerMiss(true, false));
+    EXPECT_FALSE(shouldReinjectSuppressedRockerMiss(false, false));
+    EXPECT_FALSE(shouldReinjectSuppressedRockerMiss(true, true));
+    EXPECT_FALSE(shouldReinjectSuppressedRockerMiss(false, true));
+
+    // 2. 桌面 0ms 原生直通纯策略（对称于任务栏，保持旧 7 参数调用兼容）
+    EXPECT_TRUE(shouldBypassHookForTargetWindow(
+        false, false, false, WM_RBUTTONDOWN, false, false, false, true, true, false, false));
+    EXPECT_FALSE(shouldBypassHookForTargetWindow(
+        false, false, false, WM_MBUTTONDOWN, false, false, false, true, true, false, false));
+    EXPECT_FALSE(shouldBypassHookForTargetWindow(
+        false, false, false, WM_MOUSEWHEEL, false, false, false, true, true, false, false));
+    EXPECT_TRUE(shouldBypassHookForTargetWindow(
+        false, false, false, WM_MBUTTONDOWN, false, false, false, true, false, true, false));
+    EXPECT_TRUE(shouldBypassHookForTargetWindow(
+        false, false, false, WM_MOUSEWHEEL, false, false, false, true, false, false, true));
+    EXPECT_FALSE(shouldBypassHookForTargetWindow(
+        false, false, false, WM_RBUTTONDOWN, false, false, false, false, true, true, true));
+
+    // 3. 端到端闭环：LeftDown 入队后 LeftUp 命中 shouldBypassAtPoint 早退，仍必须推入 WM_LBUTTONUP 同步包，
+    //    随后 RightDown 正常进入手势追踪而非黑洞；同时验证脏 m_leftHoldActive 通过权威快照自愈
+    auto& engine = GestureEngine::instance();
+    auto& hook = tools3000::gesture::MouseHook::instance();
+    auto& cmdDisp = BuiltinCommandDispatcher::instance();
+    auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+
+    const bool prevEnabled = engine.isEnabled();
+    const bool prevPaused = engine.isPaused();
+    const bool prevTrail = engine.trailVisible();
+    const bool prevHint = engine.showActionHint();
+    const bool prevBypass = engine.autoBypassFullscreen();
+    const bool prevRocker = engine.enableRockerGestures();
+    const int prevMinSeg = engine.minSegmentDistance();
+    const std::string prevTrigger = engine.triggerButton();
+    const std::string prevTargetMode = engine.targetMode();
+    const auto prevProfiles = engine.getProfiles();
+    const auto prevRules = engine.scopeRules().getRules();
+
+    std::atomic<int> rightSwipeHits{0};
+    cmdDisp.registerHandler(BuiltinCommand::MediaPlayPause, [&]() { rightSwipeHits.fetch_add(1); });
+
+    struct ScopedRestore {
+        GestureEngine& eng;
+        tools3000::gesture::MouseHook& hk;
+        BuiltinCommandDispatcher& cd;
+        std::vector<GestureProfile> profiles;
+        std::vector<ScopeRule> rules;
+        bool enabled, paused, trail, hint, bypass, rocker;
+        int minSeg;
+        std::string trigger, targetMode;
+        ~ScopedRestore() {
+            cd.unregisterHandler(BuiltinCommand::MediaPlayPause);
+            eng.cancelActiveGesture();
+            hk.drainEvents(512);
+            hk.setBypassHook(false);
+            hk.setReinjectBlockedButtonMask(0);
+            hk.resetTriggerState();
+            hk.resetRockerStateForTesting();
+            const auto pkg = GestureEngine::buildProfileExportPackage(profiles, rules);
+            (void)eng.importProfilePackageJson(pkg, "replace", false);
+            eng.setTargetMode(targetMode);
+            eng.setEnableRockerGestures(rocker);
+            eng.setSuppressReinjectForTesting(false);
+            eng.setDpiScaleForTesting(0.0);
+            eng.setMinSegmentDistance(minSeg);
+            eng.setAutoBypassFullscreen(bypass);
+            eng.setTrailVisible(trail);
+            eng.setShowActionHint(hint);
+            eng.setPaused(paused);
+            eng.setEnabled(enabled, false);
+            eng.setTriggerButton(trigger);
+            eng.syncTriggerMask();
+        }
+    } restore{engine, hook, cmdDisp, prevProfiles, prevRules, prevEnabled, prevPaused,
+              prevTrail, prevHint, prevBypass, prevRocker, prevMinSeg, prevTrigger, prevTargetMode};
+
+    engine.cancelActiveGesture();
+    engine.setEnabled(true, false);
+    engine.setPaused(false);
+    engine.setTrailVisible(false);
+    engine.setShowActionHint(false);
+    engine.setAutoBypassFullscreen(false);
+    engine.setSuppressReinjectForTesting(true);
+    engine.setDpiScaleForTesting(1.0);
+    engine.setMinSegmentDistance(24);
+    engine.setTriggerButton("right");
+    engine.setTargetMode("active_window");
+    engine.scopeRules().clearRules();
+
+    GestureProfile prof("default");
+    prof.setTriggerState("right", TriggerModeState::Enabled);
+    {
+        GestureMapping swipeR{};
+        swipeR.gestureCode = "R";
+        swipeR.enabled = true;
+        swipeR.silentToast = true;
+        swipeR.action.type = ActionType::BuiltinCommand;
+        swipeR.action.builtinCmd = BuiltinCommand::MediaPlayPause;
+        swipeR.action.name = "Swipe Right Test";
+        prof.addMapping(swipeR);
+
+        GestureMapping lr{};
+        lr.gestureCode = kRockerCodeLeftRight;
+        lr.enabled = true;
+        lr.silentToast = true;
+        lr.action.type = ActionType::SendKeys;
+        lr.action.keyStroke = KeyStroke::fromString("Alt+Right");
+        lr.action.name = "LR Rocker";
+        prof.addMapping(lr);
+    }
+    engine.setProfile("default", prof);
+    engine.setEnableRockerGestures(true);
+    engine.syncTriggerMask();
+
+    hook.setEventCallback(nullptr);
+    hook.setPaused(false);
+    hook.setBypassHook(false);
+    hook.setReinjectBlockedButtonMask(0);
+    hook.setTaskbarBypassState(false, false, false);
+    hook.setDesktopBypassState(false, false, false);
+    hook.setScreenRecordActive(false);
+    hook.resetTriggerState();
+    hook.resetRockerStateForTesting();
+    hook.drainEvents(512);
+
+    // 3a. 模拟 #332 核心复现：LeftDown 入队后进入绕行态，LeftUp 命中 shouldBypassAtPoint 早退
+    MSLLHOOKSTRUCT raw{};
+    raw.pt = {400, 400};
+    EXPECT_FALSE(hook.handleRawMouseEvent(HC_ACTION, WM_LBUTTONDOWN, raw));
+    auto drainedDown = hook.drainEvents(16);
+    ASSERT_EQ(drainedDown.size(), 1u);
+    EXPECT_EQ(drainedDown[0].type, MouseEventType::LeftDown);
+    EXPECT_TRUE(drainedDown[0].hasLeftHoldTruth);
+    EXPECT_TRUE(drainedDown[0].leftHoldTruth);
+    EXPECT_FALSE(engine.handleMouseEventForTesting(drainedDown[0]));
+
+    // 切换绕行态后松开左键：物理事件必须 0ms 放行，但队列仍须收到带权威快照的 WM_LBUTTONUP 同步包
+    hook.setBypassHook(true);
+    raw.pt = {450, 400};
+    EXPECT_FALSE(hook.handleRawMouseEvent(HC_ACTION, WM_LBUTTONUP, raw));
+    auto drainedUp = hook.drainEvents(16);
+    ASSERT_EQ(drainedUp.size(), 1u);
+    EXPECT_EQ(drainedUp[0].type, MouseEventType::LeftUp);
+    EXPECT_FALSE(drainedUp[0].downWasSuppressed);
+    EXPECT_TRUE(drainedUp[0].hasLeftHoldTruth);
+    EXPECT_FALSE(drainedUp[0].leftHoldTruth);
+    EXPECT_FALSE(engine.handleMouseEventForTesting(drainedUp[0]));
+
+    // 解除绕行后按右键向右划动：必须正常进入追踪并触发手势（绝不黑洞）
+    hook.setBypassHook(false);
+    raw.pt = {460, 400};
+    EXPECT_TRUE(hook.handleRawMouseEvent(HC_ACTION, WM_RBUTTONDOWN, raw));
+    for (int x = 480; x <= 560; x += 20) {
+        raw.pt = {x, 400};
+        EXPECT_FALSE(hook.handleRawMouseEvent(HC_ACTION, WM_MOUSEMOVE, raw));
+    }
+    raw.pt = {560, 400};
+    EXPECT_TRUE(hook.handleRawMouseEvent(HC_ACTION, WM_RBUTTONUP, raw));
+    auto swipeEvents = hook.drainEvents(64);
+    ASSERT_GE(swipeEvents.size(), 3u);
+    for (const auto& ev : swipeEvents) {
+        engine.handleMouseEventForTesting(ev);
+    }
+    dispatcher.drain();
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+    EXPECT_EQ(rightSwipeHits.load(), 1);
+
+    // 3b. 权威快照第二防线：人为在引擎遗留过期脏 m_leftHoldActive=true（仅喂 LeftDown，不喂 LeftUp），
+    //     随后喂入带 hasLeftHoldTruth=true, leftHoldTruth=false, downWasSuppressed=true 的 RightDown
+    MouseEvent staleLeft{};
+    staleLeft.type = MouseEventType::LeftDown;
+    staleLeft.position = {300, 300};
+    staleLeft.timestamp = std::chrono::steady_clock::now();
+    staleLeft.downWasSuppressed = false;
+    EXPECT_FALSE(engine.handleMouseEventForTesting(staleLeft));
+
+    MouseEvent healedRightDown{};
+    healedRightDown.type = MouseEventType::RightDown;
+    healedRightDown.position = {600, 400}; // 距左键起点 > 6px，若未自愈必进黑洞
+    healedRightDown.timestamp = std::chrono::steady_clock::now();
+    healedRightDown.downWasSuppressed = true;
+    healedRightDown.hasLeftHoldTruth = true;
+    healedRightDown.leftHoldTruth = false;
+    EXPECT_TRUE(engine.handleMouseEventForTesting(healedRightDown));
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+    for (int x = 620; x <= 700; x += 20) {
+        MouseEvent mv = healedRightDown;
+        mv.type = MouseEventType::Move;
+        mv.position = {x, 400};
+        engine.handleMouseEventForTesting(mv);
+    }
+    MouseEvent healedRightUp = healedRightDown;
+    healedRightUp.type = MouseEventType::RightUp;
+    healedRightUp.position = {700, 400};
+    EXPECT_TRUE(engine.handleMouseEventForTesting(healedRightUp));
+    dispatcher.drain();
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+    EXPECT_EQ(rightSwipeHits.load(), 2);
+
+    // 3c. 验证 clearSwallowUpForTrigger 清理摇杆配对 UP 吞噬位，确保物理 RightUp 原样放行
+    hook.resetTriggerState();
+    hook.resetRockerStateForTesting();
+    raw.pt = {500, 500};
+    EXPECT_FALSE(hook.handleRawMouseEvent(HC_ACTION, WM_LBUTTONDOWN, raw));
+    raw.pt = {501, 500};
+    EXPECT_TRUE(hook.handleRawMouseEvent(HC_ACTION, WM_RBUTTONDOWN, raw));
+    hook.clearSwallowUpForTrigger(MouseEventType::RightDown);
+    EXPECT_FALSE(hook.handleRawMouseEvent(HC_ACTION, WM_RBUTTONUP, raw));
+    EXPECT_FALSE(hook.handleRawMouseEvent(HC_ACTION, WM_LBUTTONUP, raw));
+
+    // 3d. 验证 special_desktop 禁用右键后 syncTaskbarBypass 自动同步桌面 0ms 直通
+    GestureProfile desktopProf = GestureProfile::createDesktopProfile();
+    desktopProf.setTriggerState("right", TriggerModeState::Disabled);
+    engine.setProfile("special_desktop", desktopProf);
+    EXPECT_TRUE(hook.isDesktopRightClickBypassed());
+    EXPECT_FALSE(hook.isDesktopMiddleClickBypassed());
+    desktopProf.setTriggerState("right", TriggerModeState::Enabled);
+    engine.setProfile("special_desktop", desktopProf);
+    EXPECT_FALSE(hook.isDesktopRightClickBypassed());
+}
+
+TEST(GestureAuditRegressionTest, Issue331ReinjectFailureCircuitBreakerAndAutoBypass) {
+    using namespace tools3000::gesture;
+
+    // 1. 触发键掩码映射与非阻塞光标窗口诊断纯 ASCII 格式
+    EXPECT_EQ(triggerMaskBitForEvent(MouseEventType::RightDown), GestureTriggerMask::Right);
+    EXPECT_EQ(triggerMaskBitForEvent(MouseEventType::MiddleDown), GestureTriggerMask::Middle);
+    EXPECT_EQ(triggerMaskBitForEvent(MouseEventType::X1Down), GestureTriggerMask::X1);
+    EXPECT_EQ(triggerMaskBitForEvent(MouseEventType::X2Down), GestureTriggerMask::X2);
+    EXPECT_EQ(triggerMaskBitForEvent(MouseEventType::LeftDown), GestureTriggerMask::None);
+    EXPECT_EQ(triggerMaskBitForEvent(MouseEventType::Move), GestureTriggerMask::None);
+
+    const std::string diag = formatCursorWindowDiagnostics(POINT{10, 10});
+    EXPECT_NE(diag.find("hwnd="), std::string::npos);
+    EXPECT_NE(diag.find("class="), std::string::npos);
+    EXPECT_NE(diag.find("exe="), std::string::npos);
+    EXPECT_NE(diag.find("elevated="), std::string::npos);
+    for (unsigned char ch : diag) {
+        EXPECT_GE(ch, 0x20u);
+        EXPECT_LE(ch, 0x7Eu);
+    }
+
+    // 2. ReinjectFailureGuard 15s 滑窗连续 2 次熔断、成功归零、60s Toast 防刷屏与 clearAll 复位
+    ReinjectFailureGuard guard;
+    EXPECT_EQ(guard.trippedButtonMask(), 0u);
+
+    auto r1 = guard.recordFailure(MouseEventType::RightDown, 1000);
+    EXPECT_EQ(r1.consecutiveFailures, 1u);
+    EXPECT_FALSE(r1.trippedNow);
+    EXPECT_FALSE(r1.shouldNotifyToast);
+    EXPECT_EQ(r1.trippedMask, 0u);
+
+    // 超过 15s 窗口后再次失败重新计为 1，不误熔断
+    auto rWindowExpired = guard.recordFailure(MouseEventType::RightDown, 1000 + ReinjectFailureGuard::kFailureWindowMs + 1);
+    EXPECT_EQ(rWindowExpired.consecutiveFailures, 1u);
+    EXPECT_FALSE(rWindowExpired.trippedNow);
+    EXPECT_EQ(rWindowExpired.trippedMask, 0u);
+
+    // 成功后归零
+    guard.recordSuccess(MouseEventType::RightDown);
+    auto rAfterSuccess = guard.recordFailure(MouseEventType::RightDown, 20000);
+    EXPECT_EQ(rAfterSuccess.consecutiveFailures, 1u);
+    EXPECT_FALSE(rAfterSuccess.trippedNow);
+
+    // 15s 滑窗内第 2 次失败：立即熔断 Right 并弹出首次 Toast
+    auto rTripped = guard.recordFailure(MouseEventType::RightDown, 25000);
+    EXPECT_EQ(rTripped.consecutiveFailures, 2u);
+    EXPECT_TRUE(rTripped.trippedNow);
+    EXPECT_TRUE(rTripped.shouldNotifyToast);
+    EXPECT_EQ(rTripped.trippedMask, GestureTriggerMask::Right);
+    EXPECT_EQ(guard.trippedButtonMask(), GestureTriggerMask::Right);
+
+    // 已熔断键重复失败：不重复触发 trippedNow/Toast
+    auto rAlreadyTripped = guard.recordFailure(MouseEventType::RightDown, 26000);
+    EXPECT_FALSE(rAlreadyTripped.trippedNow);
+    EXPECT_FALSE(rAlreadyTripped.shouldNotifyToast);
+
+    // 60s 冷却期内另一键 Middle 连续 2 次失败：熔断 Middle，但抑制 Toast 刷屏
+    auto m1 = guard.recordFailure(MouseEventType::MiddleDown, 40000);
+    EXPECT_FALSE(m1.trippedNow);
+    auto m2 = guard.recordFailure(MouseEventType::MiddleDown, 41000);
+    EXPECT_TRUE(m2.trippedNow);
+    EXPECT_FALSE(m2.shouldNotifyToast);
+    EXPECT_EQ(m2.trippedMask, GestureTriggerMask::Right | GestureTriggerMask::Middle);
+
+    // 超过 60s 冷却期后 X1 连续 2 次失败：熔断 X1 且允许再次提示 Toast
+    auto x1 = guard.recordFailure(MouseEventType::X1Down, 25000 + ReinjectFailureGuard::kToastCooldownMs + 500);
+    EXPECT_FALSE(x1.trippedNow);
+    auto x2 = guard.recordFailure(MouseEventType::X1Down, 25000 + ReinjectFailureGuard::kToastCooldownMs + 1000);
+    EXPECT_TRUE(x2.trippedNow);
+    EXPECT_TRUE(x2.shouldNotifyToast);
+    EXPECT_EQ(x2.trippedMask, GestureTriggerMask::Right | GestureTriggerMask::Middle | GestureTriggerMask::X1);
+
+    // clearAll 清除全部熔断位与连续失败计数
+    guard.clearAll();
+    EXPECT_EQ(guard.trippedButtonMask(), 0u);
+    auto rAfterClear = guard.recordFailure(MouseEventType::RightDown, 100000);
+    EXPECT_EQ(rAfterClear.consecutiveFailures, 1u);
+    EXPECT_FALSE(rAfterClear.trippedNow);
+
+    // 3. MouseHook::setReinjectBlockedButtonMask 0ms 全局直通（不受 restrictToRect 限制）及引擎恢复清零
+    auto& engine = GestureEngine::instance();
+    auto& hook = tools3000::gesture::MouseHook::instance();
+    const bool prevPaused = hook.isPaused();
+    const bool prevBypass = hook.isBypassHook();
+    const TriggerMode prevMode = hook.triggerMode();
+    const uint32_t prevMask = hook.activeTriggerMask();
+    const uint32_t prevBlocked = hook.reinjectBlockedButtonMask();
+    const bool prevEngEnabled = engine.isEnabled();
+    const bool prevEngPaused = engine.isPaused();
+
+    hook.setEventCallback(nullptr);
+    hook.setPaused(false);
+    hook.setScreenRecordActive(false);
+    hook.setTaskbarBypassState(false, false, false);
+    hook.setDesktopBypassState(false, false, false);
+    hook.setBypassStateMask(false, 0u, true, RECT{0, 0, 50, 50});
+    hook.setTriggerMode(TriggerMode::All);
+    hook.setActiveTriggerMask(GestureTriggerMask::Right | GestureTriggerMask::Middle);
+    hook.resetTriggerState();
+    hook.resetRockerStateForTesting();
+    hook.drainRawPackets(256);
+
+    // 置位 Right 熔断掩码：即使光标位于 bypassRect 之外，WM_RBUTTONDOWN/UP 仍须 0ms 原生放行
+    hook.setReinjectBlockedButtonMask(GestureTriggerMask::Right);
+    EXPECT_EQ(hook.reinjectBlockedButtonMask(), GestureTriggerMask::Right);
+    MSLLHOOKSTRUCT raw{};
+    raw.pt = {600, 600};
+    EXPECT_TRUE(hook.shouldBypassAtPoint(raw.pt, WM_RBUTTONDOWN, 0));
+    EXPECT_FALSE(hook.handleRawMouseEvent(HC_ACTION, WM_RBUTTONDOWN, raw));
+    EXPECT_FALSE(hook.handleRawMouseEvent(HC_ACTION, WM_RBUTTONUP, raw));
+
+    // 未熔断的 Middle 键依然正常拦截
+    EXPECT_FALSE(hook.shouldBypassAtPoint(raw.pt, WM_MBUTTONDOWN, 0));
+    EXPECT_TRUE(hook.handleRawMouseEvent(HC_ACTION, WM_MBUTTONDOWN, raw));
+    EXPECT_TRUE(hook.handleRawMouseEvent(HC_ACTION, WM_MBUTTONUP, raw));
+
+    // setPaused(false) / setEnabled(true) / syncTriggerMask 显式恢复后自动清零熔断直通位
+    engine.setEnabled(true, false);
+    EXPECT_EQ(hook.reinjectBlockedButtonMask(), 0u);
+
+    hook.setReinjectBlockedButtonMask(GestureTriggerMask::Right);
+    engine.setPaused(false);
+    EXPECT_EQ(hook.reinjectBlockedButtonMask(), 0u);
+
+    hook.setReinjectBlockedButtonMask(GestureTriggerMask::Right);
+    engine.syncTriggerMask();
+    EXPECT_EQ(hook.reinjectBlockedButtonMask(), 0u);
+
+    // 清理恢复
+    hook.drainRawPackets(256);
+    hook.setReinjectBlockedButtonMask(prevBlocked);
+    hook.setBypassHook(prevBypass);
+    hook.setTriggerMode(prevMode);
+    hook.setActiveTriggerMask(prevMask);
+    hook.setPaused(prevPaused);
+    hook.resetTriggerState();
+    hook.resetRockerStateForTesting();
+    engine.setPaused(prevEngPaused);
+    engine.setEnabled(prevEngEnabled, false);
+    engine.syncTriggerMask();
+}

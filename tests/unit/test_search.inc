@@ -2,6 +2,7 @@
 // test_search.inc — SEARCH 模块化单元测试集
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "service/MftEnumerationPolicy.h"
 #include "service/StringArena.h"
 #include "service/PathExclusionMatcher.h"
 #include "service/SearchHistoryProtocol.h"
@@ -9174,6 +9175,188 @@ TEST(InstalledAppIndexTest, MatchesUwpAppsByFullPinyinPolyphoneAndMixedSyllables
     ASSERT_EQ(shHits.size(), 2u);
     EXPECT_EQ(shHits[0].value("name", ""), "时钟助手");
     EXPECT_EQ(shHits[1].value("name", ""), "四海云盘");
+}
+
+// -----------------------------------------------------------------------------
+// MFT 枚举终结校验、卷句柄自愈、快照防归零与孤儿临时文件清扫测试套件
+// -----------------------------------------------------------------------------
+TEST(MftEnumerationPolicyTest, ValidatesTerminationRecoveryRebuildAndOrphanGuards) {
+    using namespace tools3000::service;
+
+    // 1. 仅 ERROR_HANDLE_EOF (38) 视为正常 MFT 枚举终结
+    const std::pair<DWORD, bool> termCases[] = {
+        {ERROR_HANDLE_EOF, true},
+        {ERROR_SUCCESS, false},
+        {ERROR_INVALID_HANDLE, false},
+        {ERROR_ACCESS_DENIED, false},
+        {ERROR_OPERATION_ABORTED, false},
+        {ERROR_NOT_READY, false},
+        {ERROR_DEVICE_NOT_CONNECTED, false},
+    };
+    for (const auto& [code, expected] : termCases) {
+        EXPECT_EQ(isNormalMftEnumTermination(code), expected) << "code=" << code;
+    }
+
+    // 2. 可自愈重开的卷句柄 / USN 错误识别与非可恢复错误隔离
+    const std::pair<DWORD, bool> recoverableCases[] = {
+        {ERROR_INVALID_HANDLE, true},
+        {ERROR_OPERATION_ABORTED, true},
+        {ERROR_ACCESS_DENIED, true},
+        {ERROR_NOT_READY, true},
+        {ERROR_GEN_FAILURE, true},
+        {ERROR_IO_DEVICE, true},
+        {ERROR_INVALID_FUNCTION, true},
+        {ERROR_JOURNAL_NOT_ACTIVE, true},
+        {ERROR_JOURNAL_DELETE_IN_PROGRESS, true},
+        {ERROR_JOURNAL_ENTRY_DELETED, true},
+        {ERROR_BAD_COMMAND, true},
+        {ERROR_SUCCESS, false},
+        {ERROR_HANDLE_EOF, false},
+        {ERROR_DEVICE_NOT_CONNECTED, false},
+        {ERROR_NO_SUCH_DEVICE, false},
+        {ERROR_FILE_NOT_FOUND, false},
+        {ERROR_NOT_ENOUGH_MEMORY, false},
+    };
+    for (const auto& [code, expected] : recoverableCases) {
+        EXPECT_EQ(isRecoverableVolumeHandleError(code), expected) << "code=" << code;
+    }
+
+    // 3. 重建扫描结果采纳裁决（防非正常中断与非空 NTFS 卷归零）
+    struct RebuildCase { bool finished; size_t prev; size_t cur; bool fallback; bool accept; };
+    const RebuildCase rebuildCases[] = {
+        {false, 497000u, 497000u, false, false},
+        {false, 0u, 100u, false, false},
+        {false, 0u, 100u, true, false},
+        {true, 497000u, 0u, false, false},
+        {true, 497000u, 497000u, false, true},
+        {true, 0u, 0u, false, true},
+        {true, 0u, 128u, false, true},
+        {true, 100u, 0u, true, true},
+    };
+    for (const auto& c : rebuildCases) {
+        EXPECT_EQ(shouldAcceptRebuiltVolumeResult(c.finished, c.prev, c.cur, c.fallback), c.accept);
+    }
+
+    // 4. 磁盘快照防归零空壳覆写守卫
+    struct SnapshotGuardCase { size_t records; uint64_t existingBytes; bool failed; bool block; };
+    const SnapshotGuardCase guardCases[] = {
+        {0u, 0ULL, true, true},
+        {500000u, 33ULL * 1024ULL * 1024ULL, true, true},
+        {0u, 0ULL, false, false},
+        {0u, kHealthySnapshotMinBytes, false, false},
+        {0u, kHealthySnapshotMinBytes + 1ULL, false, true},
+        {0u, 33ULL * 1024ULL * 1024ULL, false, true},
+        {1u, 33ULL * 1024ULL * 1024ULL, false, false},
+    };
+    for (const auto& c : guardCases) {
+        EXPECT_EQ(shouldBlockEmptySnapshotOverwrite(c.records, c.existingBytes, c.failed), c.block);
+    }
+
+    // 5. 孤儿临时文件 (<dbName>.*.tmp) 匹配与 300s 安全年龄门槛
+    struct OrphanCase { const wchar_t* name; const wchar_t* db; uint64_t age; bool purge; };
+    const OrphanCase orphanCases[] = {
+        {L"Tools3000.db.1234_567890_1.tmp", L"Tools3000.db", 300ULL, true},
+        {L"tools3000.db.9999_12345_2.TMP", L"Tools3000.db", 600ULL, true},
+        {L"Tools3000.db.1234_567890_1.tmp", L"Tools3000.db", 0ULL, false},
+        {L"Tools3000.db.1234_567890_1.tmp", L"Tools3000.db", 299ULL, false},
+        {L"Tools3000.db", L"Tools3000.db", 9999ULL, false},
+        {L"Tools3000.db.tmp", L"Tools3000.db", 9999ULL, false},
+        {L"Tools3000.db..tmp", L"Tools3000.db", 9999ULL, false},
+        {L"Tools3000.db.old.1234", L"Tools3000.db", 9999ULL, false},
+        {L"Other.db.1234_1_1.tmp", L"Tools3000.db", 9999ULL, false},
+        {L"Tools3000.db_copy.1234_1_1.tmp", L"Tools3000.db", 9999ULL, false},
+        {L"sub\\Tools3000.db.1234_1_1.tmp", L"Tools3000.db", 9999ULL, false},
+        {L"", L"Tools3000.db", 9999ULL, false},
+        {L"Tools3000.db.1234.tmp", L"", 9999ULL, false},
+    };
+    for (const auto& c : orphanCases) {
+        EXPECT_EQ(shouldPurgeOrphanSnapshotTempFile(c.name, c.db, c.age), c.purge);
+    }
+}
+
+TEST(DatabaseSnapshotTest, PurgesOldOrphanTempFilesAndBlocksEmptyOverwrite) {
+    namespace fs = std::filesystem;
+    const fs::path testDir = fs::temp_directory_path() /
+        (L"Tools3000_OrphanTmpGuard_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    fs::remove_all(testDir, ec);
+    ASSERT_TRUE(fs::create_directories(testDir, ec));
+
+    const std::wstring dbFile = (testDir / L"Tools3000.db").wstring();
+    auto& dbMgr = tools3000::service::db::DatabaseManager::instance();
+    dbMgr.init(dbFile);
+
+    auto writeDummy = [](const fs::path& p, size_t bytes, uint64_t ageSec) {
+        {
+            std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+            ASSERT_TRUE(ofs.is_open());
+            std::string payload(bytes, 'Z');
+            ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        }
+        if (ageSec > 0) {
+            HANDLE h = CreateFileW(p.c_str(), FILE_WRITE_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            ASSERT_NE(h, INVALID_HANDLE_VALUE);
+            FILETIME nowFt{};
+            GetSystemTimeAsFileTime(&nowFt);
+            ULARGE_INTEGER uli{nowFt.dwLowDateTime, nowFt.dwHighDateTime};
+            uli.QuadPart -= ageSec * 10000000ULL;
+            FILETIME backFt{uli.LowPart, uli.HighPart};
+            ASSERT_TRUE(SetFileTime(h, nullptr, nullptr, &backFt));
+            CloseHandle(h);
+        }
+    };
+
+    {
+        auto healthyParser = std::make_unique<MftParser>();
+        std::vector<FileRecordInit> seed;
+        seed.reserve(200);
+        for (uint64_t i = 1; i <= 200; ++i) {
+            FileRecordInit r{};
+            r.fileReferenceNumber = i;
+            r.fileName = L"healthy_indexed_report_" + std::to_wstring(i) + L".docx";
+            r.fileSize = 4096ULL + i;
+            r.lastWriteTime = 134000000000000000ULL + i;
+            seed.push_back(std::move(r));
+        }
+        ASSERT_TRUE(healthyParser->importSnapshot(std::move(seed), 9001ULL, 0u));
+        ASSERT_TRUE(dbMgr.saveSnapshot({healthyParser.get()}));
+        const uint64_t healthyDbSize = fs::file_size(dbFile, ec);
+        ASSERT_GT(healthyDbSize, tools3000::service::kHealthySnapshotMinBytes);
+
+        const fs::path oldOrphan1 = testDir / L"Tools3000.db.1001_1000_1.tmp";
+        const fs::path oldOrphan2 = testDir / L"Tools3000.db.1002_2000_2.tmp";
+        const fs::path freshActiveTmp = testDir / L"Tools3000.db.9999_now_1.tmp";
+        const fs::path unrelatedOldTmp = testDir / L"OtherSnapshot.db.1001_1000_1.tmp";
+
+        writeDummy(oldOrphan1, 2048u, 600ULL);
+        writeDummy(oldOrphan2, 4096u, 900ULL);
+        writeDummy(freshActiveTmp, 1024u, 0ULL);
+        writeDummy(unrelatedOldTmp, 1024u, 600ULL);
+
+        uint64_t reclaimedBytes = 0;
+        const size_t purgedCount =
+            tools3000::service::db::DatabaseManager::cleanupOrphanSnapshotTempFiles(
+                dbFile, 300ULL, &reclaimedBytes);
+        EXPECT_EQ(purgedCount, 2u);
+        EXPECT_EQ(reclaimedBytes, 6144ULL);
+        EXPECT_TRUE(!fs::exists(oldOrphan1) && !fs::exists(oldOrphan2) &&
+                    fs::exists(freshActiveTmp) && fs::exists(unrelatedOldTmp) && fs::exists(dbFile));
+
+        auto emptyParser = std::make_unique<MftParser>();
+        ASSERT_TRUE(emptyParser->importSnapshot(std::vector<FileRecordInit>{}, 9002ULL, 0u));
+        EXPECT_FALSE(dbMgr.saveSnapshot({emptyParser.get()}));
+        EXPECT_EQ(fs::file_size(dbFile, ec), healthyDbSize);
+
+        auto verifyParser = std::make_unique<MftParser>();
+        std::vector<MftParser*> verifyVec = {verifyParser.get()};
+        ASSERT_TRUE(dbMgr.loadSnapshot(verifyVec));
+        EXPECT_EQ(verifyParser->getFileCount(), 200u);
+    }
+
+    fs::remove_all(testDir, ec);
 }
 
 

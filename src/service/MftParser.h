@@ -323,6 +323,9 @@ public:
     bool isInitialScanDone() const noexcept {
         return m_InitialScanDone.load(std::memory_order_acquire);
     }
+    bool lastEnumerateFailed() const noexcept {
+        return m_LastEnumerateFailed.load(std::memory_order_acquire);
+    }
 
     enum class ScanPhase : uint8_t {
         Idle = 0,
@@ -386,6 +389,7 @@ private:
     std::atomic<uint64_t> m_CurrentUsn{0};
     std::atomic<bool> m_ValidateExistence{false};
     std::atomic<bool> m_InitialScanDone{false};
+    std::atomic<bool> m_LastEnumerateFailed{false};
 
     // Listener & Low-priority Background Hydration Threads
     std::atomic<bool> m_IsListening{false};
@@ -413,6 +417,7 @@ private:
     std::vector<std::wstring> m_CachedExcludePatterns;
     SearchParseOptions m_CachedParseOptions{};
 
+    bool reopenVolumeHandleForScan();
     bool QueryUsnJournal();
     void EnumerateFilesViaDirectoryWalk(char driveLetter);
     void clearPendingUsnQueue();

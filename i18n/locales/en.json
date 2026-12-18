@@ -10092,7 +10092,9 @@
     "ui_scale_toast_fixed": "UI Scale: {{pct}}%",
     "gen_ui_scale_title": "Global Interface Scale",
     "gen_ui_scale_auto": "Auto (HiDPI Smart)",
-    "cap_copy_drop_file_title": "Also Copy as Image File (CF_HDROP)"
+    "cap_copy_drop_file_title": "Also Copy as Image File (CF_HDROP)",
+    "search_empty_index_status": "Index empty (0 items) · Press F5 to rebuild",
+    "system_update_signature_invalid": "Installer digital signature verification failed (common when upgrading across certificates from an older release). Click \"Open publishing page\" on the right to download and install over the existing copy once; all personal settings will be preserved."
   },
   "workflows": {
     "hero_title": "Super Panel & Quick Actions",

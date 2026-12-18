@@ -82,6 +82,11 @@ public:
     // （兼容 Scoop / OneDrive 目录重定向 / 企业漫游目录，同时阻断指向 %SystemRoot% 的不安全跳转）
     static std::wstring canonicalizeSnapshotPath(const std::wstring& rawDbPath);
 
+    // 清扫早于 minAgeSeconds 的历史孤儿快照临时文件 (<dbName>.*.tmp)，返回清理数量并可选输出回收字节数
+    static size_t cleanupOrphanSnapshotTempFiles(const std::wstring& dbPath,
+                                                 uint64_t minAgeSeconds = 300ULL,
+                                                 uint64_t* outReclaimedBytes = nullptr) noexcept;
+
 private:
     mutable std::mutex m_pathMutex;
     std::mutex m_ioMutex;

@@ -773,11 +773,22 @@ inline bool isGestureGlobalModalOverlayVisible() noexcept {
            visibleByClass(L"Tools3000_ScreenAnnotatorCanvas", true);
 }
 
+/// 识别 Windows 桌面顶层宿主窗口（Progman 或直接承载 SHELLDLL_DefView 的 WorkerW，避免误伤普通无桌面视图的 WorkerW）
+inline bool isDesktopHostWindow(HWND hwnd, std::wstring_view cls) noexcept {
+    if (!hwnd) return false;
+    if (cls == L"Progman") return true;
+    if (cls == L"WorkerW") {
+        return FindWindowExW(hwnd, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
+    }
+    return false;
+}
+
 /// 钩子按下瞬间光标命中的目标窗口分类结果（单次 WindowFromPoint 扫描即可同时判定）
 struct GestureHookPointClassification {
     bool isExemptOverlay = false;
     bool isTransientShellMenu = false;
     bool isTaskbarHost = false;
+    bool isDesktopHost = false;
 };
 
 /// 单次低开销判定指定物理坐标下的窗口分类（自动穿透 Tools3000 自身覆盖层，遍历自身/GA_ROOT/GA_ROOTOWNER）
@@ -809,7 +820,7 @@ inline GestureHookPointClassification classifyGestureHookPoint(POINT pt) noexcep
         }
     }
 
-    auto classifySingle = [&](HWND w) noexcept {
+    auto classifySingle = [&](HWND w, bool checkDesktop) noexcept {
         if (!w || !IsWindow(w)) return;
         wchar_t buf[128]{};
         if (GetClassNameW(w, buf, static_cast<int>(std::size(buf))) <= 0) return;
@@ -817,16 +828,19 @@ inline GestureHookPointClassification classifyGestureHookPoint(POINT pt) noexcep
         if (isGestureExemptInteractiveClassName(cls)) result.isExemptOverlay = true;
         if (isSystemTransientShellMenuClassName(cls)) result.isTransientShellMenu = true;
         if (isTaskbarHostClassName(cls)) result.isTaskbarHost = true;
+        if (checkDesktop && !result.isDesktopHost && isDesktopHostWindow(w, cls)) {
+            result.isDesktopHost = true;
+        }
     };
 
-    classifySingle(hit);
+    classifySingle(hit, true);
     const HWND root = GetAncestor(hit, GA_ROOT);
     if (root && root != hit) {
-        classifySingle(root);
+        classifySingle(root, true);
     }
     const HWND rootOwner = GetAncestor(hit, GA_ROOTOWNER);
     if (rootOwner && rootOwner != hit && rootOwner != root) {
-        classifySingle(rootOwner);
+        classifySingle(rootOwner, false);
     }
     return result;
 }
@@ -839,7 +853,11 @@ inline constexpr bool shouldBypassHookForTargetWindow(
     WPARAM wParam,
     bool bypassTaskbarRightClick,
     bool bypassTaskbarMiddleClick,
-    bool bypassTaskbarAll) noexcept {
+    bool bypassTaskbarAll,
+    bool isDesktopHost = false,
+    bool bypassDesktopRightClick = false,
+    bool bypassDesktopMiddleClick = false,
+    bool bypassDesktopAll = false) noexcept {
     if (isExemptOverlay) {
         return true;
     }
@@ -857,6 +875,17 @@ inline constexpr bool shouldBypassHookForTargetWindow(
             return true;
         }
         if (wParam == WM_MBUTTONDOWN && bypassTaskbarMiddleClick) {
+            return true;
+        }
+    }
+    if (isDesktopHost) {
+        if (bypassDesktopAll) {
+            return true;
+        }
+        if (wParam == WM_RBUTTONDOWN && bypassDesktopRightClick) {
+            return true;
+        }
+        if (wParam == WM_MBUTTONDOWN && bypassDesktopMiddleClick) {
             return true;
         }
     }

@@ -10092,7 +10092,9 @@
     "ui_scale_toast_fixed": "UI スケール: {{pct}}%",
     "gen_ui_scale_title": "グローバル UI スケール",
     "gen_ui_scale_auto": "自動（高解像度最適化）",
-    "cap_copy_drop_file_title": "スクリーンショットコピー時に画像ファイル形式 (CF_HDROP) も含める"
+    "cap_copy_drop_file_title": "スクリーンショットコピー時に画像ファイル形式 (CF_HDROP) も含める",
+    "search_empty_index_status": "インデックスが空です (0 件) · F5 で再構築",
+    "system_update_signature_invalid": "インストーラーのデジタル署名検証に失敗しました（旧バージョンからの証明書変更を伴う更新で発生することがあります）。右側の「リリースページを開く」から手動でダウンロードして上書きインストールしてください。個人設定はすべて保持されます。"
   },
   "workflows": {
     "hero_title": "スーパーパネル＆クイックアクション",
