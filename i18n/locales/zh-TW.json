@@ -10092,7 +10092,9 @@
     "ui_scale_toast_fixed": "介面縮放：{{pct}}%",
     "gen_ui_scale_title": "全域介面縮放比例",
     "gen_ui_scale_auto": "智慧高分屏自適應",
-    "cap_copy_drop_file_title": "複製截圖時同時附帶圖片檔案格式 (CF_HDROP)"
+    "cap_copy_drop_file_title": "複製截圖時同時附帶圖片檔案格式 (CF_HDROP)",
+    "search_empty_index_status": "索引為空 (0 項) · 按 F5 重建",
+    "system_update_signature_invalid": "安裝包數位簽章校驗未通過（常見於舊版跨憑證升級），請點擊右側「開啟發布頁」手動下載覆蓋安裝一次，所有個人設定將完整保留。"
   },
   "workflows": {
     "hero_title": "超級面板與快捷動作",

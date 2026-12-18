@@ -26,6 +26,8 @@
 #include <unordered_map>
 #include <nlohmann/json.hpp>
 
+#include "ui/HungHostRecoveryPolicy.h"
+
 namespace tools3000::ui {
 
 using json = nlohmann::json;
@@ -128,6 +130,7 @@ private:
     std::atomic<uint64_t> m_sessionSeq{0};
     std::atomic<uint64_t> m_activeSessionId{0};
     std::atomic<DWORD> m_hostPid{0};
+    std::atomic<uint64_t> m_connectedSinceTickMs{0};
     std::atomic<uint64_t> m_nextPingId{1};
 
     HANDLE m_c2hPipe = INVALID_HANDLE_VALUE;
@@ -168,6 +171,9 @@ private:
 
     std::mutex m_crashWindowMutex;
     std::deque<uint64_t> m_recentCrashTicksMs;
+
+    std::mutex m_hungRecoveryMutex;
+    HungHostRecoveryPolicy m_hungRecoveryPolicy;
 };
 
 }  // namespace tools3000::ui

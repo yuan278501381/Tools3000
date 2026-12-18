@@ -837,6 +837,7 @@ if(BUILD_TESTING)
         DOMAIN search
         TARGET Tools3000Tests_Search
         TIER fast
+        BIGOBJ
         RESOURCE_POOL cpu-parallel
         SOURCES
             tests/unit/test_search_suite.cpp

@@ -572,6 +572,7 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
         return false;
     }
 
+    m_connectedSinceTickMs.store(GetTickCount64(), std::memory_order_release);
     m_connected.store(true, std::memory_order_release);
     if (m_registerGlobalEventPusher && !m_eventPusherRegistered) {
         tools3000::core::MessageBridge::instance().registerEventPusher(
@@ -609,6 +610,7 @@ void NativeUiHostClient::stopSessionInternal(bool sendShutdownFrame) {
     // 先将当前活跃会话 ID 清零，确保退场中的读写线程绝不再触发 onSessionDisconnected/重连死锁
     m_activeSessionId.store(0, std::memory_order_release);
     m_connected.store(false, std::memory_order_release);
+    m_connectedSinceTickMs.store(0, std::memory_order_release);
     restoreHotkeysAfterUiHostDisconnect(/*allowSyncPauseReset=*/false);
 
     {
@@ -709,6 +711,10 @@ void NativeUiHostClient::shutdown() {
             }
         }
         stopSessionInternal(/*sendShutdownFrame=*/true);
+        {
+            std::lock_guard<std::mutex> policyLock(m_hungRecoveryMutex);
+            m_hungRecoveryPolicy.reset();
+        }
     }
     if (recoveryToJoin.joinable() && recoveryToJoin.get_id() != std::this_thread::get_id()) {
         recoveryToJoin.join();
@@ -740,10 +746,57 @@ bool NativeUiHostClient::enqueueOutboundJson(std::string jsonPayload, bool isCon
 }
 
 bool NativeUiHostClient::sendCommand(const std::string& target, const std::string& method, const json& payload) {
+    if (m_connected.load(std::memory_order_acquire) && isInteractiveWindowRevealCommand(method)) {
+        const uint64_t connectedSinceMs = m_connectedSinceTickMs.load(std::memory_order_acquire);
+        const uint64_t nowMs = GetTickCount64();
+        bool canProbe = false;
+        {
+            std::lock_guard<std::mutex> policyLock(m_hungRecoveryMutex);
+            canProbe = m_hungRecoveryPolicy.canProbeNow(true, connectedSinceMs, nowMs) &&
+                       m_hungRecoveryPolicy.shouldAttemptRecovery(nowMs);
+        }
+        if (canProbe) {
+            const DWORD pid = hostPid();
+            if (pid != 0 && probeProcessHasHungTopWindow(pid)) {
+                bool recycled = false;
+                {
+                    std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+                    const DWORD currentPid = hostPid();
+                    const uint64_t currentConnectedSinceMs =
+                        m_connectedSinceTickMs.load(std::memory_order_acquire);
+                    const uint64_t recycleNowMs = GetTickCount64();
+                    bool shouldRecycle = false;
+                    {
+                        std::lock_guard<std::mutex> policyLock(m_hungRecoveryMutex);
+                        shouldRecycle = m_connected.load(std::memory_order_acquire) &&
+                                        currentPid == pid &&
+                                        m_hungRecoveryPolicy.canProbeNow(
+                                            true, currentConnectedSinceMs, recycleNowMs) &&
+                                        m_hungRecoveryPolicy.shouldAttemptRecovery(recycleNowMs);
+                        if (shouldRecycle) {
+                            m_hungRecoveryPolicy.recordRecoveryAttempt(recycleNowMs);
+                        }
+                    }
+                    if (shouldRecycle) {
+                        LOG_WARN(
+                            "NativeUiHostClient: detected hung UI host window (pid={}, target={}, method={}), recycling host process",
+                            currentPid,
+                            target,
+                            method);
+                        stopSessionInternal(/*sendShutdownFrame=*/false);
+                        recycled = true;
+                    }
+                }
+                if (recycled && !ensureConnected(4000)) {
+                    return false;
+                }
+            }
+        }
+    }
     if (!m_connected.load(std::memory_order_acquire)) {
         if (!ensureConnected()) return false;
     }
-    if (method == "show" || method == "focusSearch" || method == "toggle") {
+    if (isInteractiveWindowRevealCommand(method)) {
         grantForegroundToHost();
     }
     json env = {
@@ -1037,6 +1090,7 @@ void NativeUiHostClient::onSessionDisconnected(uint64_t sessionId) {
         return;
     }
     const bool wasConnected = m_connected.exchange(false, std::memory_order_acq_rel);
+    m_connectedSinceTickMs.store(0, std::memory_order_release);
     {
         std::lock_guard<std::mutex> ql(m_outboundMutex);
         m_outboundClosed = true;

@@ -4,6 +4,69 @@
 
 use super::*;
 
+/// `search.getSettings` 轻量 Singleflight 合并器（Issue #326 补强 B）：
+/// 在途仅保留 1 次远端配置请求，在途期间并发触发的多次请求折叠为结束后最多尾随 1 次补拉，
+/// 彻底消除 `search.saveSettings` 后的 8 连发 RPC 风暴。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct SettingsFetchSingleflight {
+    settings_fetch_in_flight: bool,
+    settings_fetch_pending_rerun: bool,
+}
+
+impl SettingsFetchSingleflight {
+    pub(super) fn begin_or_coalesce(&mut self) -> bool {
+        if self.settings_fetch_in_flight {
+            self.settings_fetch_pending_rerun = true;
+            return false;
+        }
+        self.settings_fetch_in_flight = true;
+        self.settings_fetch_pending_rerun = false;
+        true
+    }
+
+    pub(super) fn finish_and_take_pending(&mut self) -> bool {
+        self.settings_fetch_in_flight = false;
+        let pending = self.settings_fetch_pending_rerun;
+        self.settings_fetch_pending_rerun = false;
+        pending
+    }
+
+    pub(super) fn is_in_flight(&self) -> bool {
+        self.settings_fetch_in_flight
+    }
+}
+
+pub(super) fn is_index_phase_active(phase: &str) -> bool {
+    let norm = phase.trim().to_ascii_lowercase();
+    !norm.is_empty() && norm != "idle" && norm != "ready"
+}
+
+/// 诚实空库状态判定纯函数：
+/// 仅当服务在线、已成功拿到有效 `getDbStats` 回包、非初始化/非搜索/非重建/非冷扫中，
+/// 且全盘索引记录总数为 0 时返回 `true`，彻底避免刚开窗未回包时的误闪烁。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn is_honest_empty_index_state(
+    ipc_online: bool,
+    db_stats_loaded: bool,
+    service_initializing: bool,
+    searching: bool,
+    rebuilding_index: bool,
+    db_indexing: bool,
+    db_rebuild_in_progress: bool,
+    db_phase: &str,
+    total_indexed_display: u64,
+) -> bool {
+    ipc_online
+        && db_stats_loaded
+        && !service_initializing
+        && !searching
+        && !rebuilding_index
+        && !db_indexing
+        && !db_rebuild_in_progress
+        && !is_index_phase_active(db_phase)
+        && total_indexed_display == 0
+}
+
 /// 严格对齐 src/service/main.cpp 的 searchMode 协议值（绝不传非法 "filename"）
 pub fn canonical_backend_search_mode(ui_mode: &str) -> &'static str {
     match ui_mode {
@@ -1044,6 +1107,8 @@ impl SearchAppView {
                             || view.service_initializing
                             || view.progressive_scan.is_some()
                             || view.folder_picker_open
+                            || view.settings_fetch_singleflight.is_in_flight()
+                            || view.db_stats_fetch_in_flight
                             || !view.icon_in_flight.is_empty()
                             || !view.viewport.pages_in_flight.is_empty()
                         {
@@ -1086,6 +1151,8 @@ impl SearchAppView {
         };
 
         let mut need_icon_prefetch = false;
+        let mut need_settings_rerun = false;
+        let mut need_db_stats_refresh = false;
         let mut next_progressive_slice: Option<(u64, String, &'static str, u64, u64, usize)> = None;
         let mut need_cold_retry_seq: Option<u64> = None;
         let mut need_cancel_heal_seq: Option<u64> = None;
@@ -1096,6 +1163,9 @@ impl SearchAppView {
                     payload,
                     is_initial,
                 } => {
+                    if self.settings_fetch_singleflight.finish_and_take_pending() {
+                        need_settings_rerun = true;
+                    }
                     let prev_snap = RemoteSearchSyncSnapshot::capture(
                         &self.settings,
                         self.search_mode,
@@ -1132,6 +1202,7 @@ impl SearchAppView {
                     apply_local_window_topmost(p);
                 }
                 AsyncUiUpdate::DbStatsLoaded(val) => {
+                    self.db_stats_fetch_in_flight = false;
                     self.apply_db_stats_payload(&val);
                 }
                 AsyncUiUpdate::HistoryLoaded(items) => {
@@ -1201,7 +1272,11 @@ impl SearchAppView {
                     self.scan_progress = None;
                     self.progressive_scan = None;
                     self.content_scan_paused = None;
+                    let had_error = error.is_some();
                     self.error_banner = error;
+                    if !had_error && !self.db_stats_loaded {
+                        need_db_stats_refresh = true;
+                    }
                     self.results.clear();
                     self.elapsed_ms = elapsed_ms;
 
@@ -1342,7 +1417,11 @@ impl SearchAppView {
                     }
 
                     self.service_initializing = false;
+                    let had_error = error.is_some();
                     self.error_banner = error;
+                    if !had_error && !self.db_stats_loaded {
+                        need_db_stats_refresh = true;
+                    }
 
                     if progressive_slice {
                         if let Some(ref mut ps) = self.progressive_scan {
@@ -1497,6 +1576,9 @@ impl SearchAppView {
                         self.total_indexed = total_indexed;
                     }
                     if running && ready {
+                        if !self.db_stats_loaded {
+                            need_db_stats_refresh = true;
+                        }
                         let prev = self.last_index_generation;
                         self.last_index_generation = Some(generation);
                         if let Some(p) = prev {
@@ -1650,6 +1732,12 @@ impl SearchAppView {
             }
         }
 
+        if need_settings_rerun {
+            self.fetch_remote_settings(false, cx);
+        }
+        if need_db_stats_refresh {
+            self.fetch_db_stats(cx);
+        }
         if need_icon_prefetch {
             self.prefetch_visible_native_icons(cx);
         }
@@ -1669,6 +1757,9 @@ impl SearchAppView {
 
     pub(super) fn fetch_remote_settings(&mut self, is_initial: bool, cx: &mut Context<Self>) {
         if !is_ipc_connected() {
+            return;
+        }
+        if !self.settings_fetch_singleflight.begin_or_coalesce() {
             return;
         }
         let q = self.async_queue.clone();
@@ -1733,9 +1824,10 @@ impl SearchAppView {
     }
 
     pub(super) fn fetch_db_stats(&mut self, cx: &mut Context<Self>) {
-        if !is_ipc_connected() {
+        if !is_ipc_connected() || self.db_stats_fetch_in_flight {
             return;
         }
+        self.db_stats_fetch_in_flight = true;
         let q = self.async_queue.clone();
         self.ensure_async_pump(cx);
         call_rpc("search", "search.getDbStats", json!({}), move |val| {
@@ -1747,25 +1839,38 @@ impl SearchAppView {
         if !val.is_object() {
             return;
         }
+        if val.get("success").and_then(Value::as_bool) == Some(false)
+            || val.get("ok").and_then(Value::as_bool) == Some(false)
+        {
+            return;
+        }
+        let has_record_count = val.get("totalRecords").is_some()
+            || val.get("totalFiles").is_some()
+            || val.get("totalIndexedFiles").is_some();
         let total = parse_u64_field(val, "totalRecords")
             .max(parse_u64_field(val, "totalFiles"))
             .max(parse_u64_field(val, "totalIndexedFiles"));
-        if total > 0 {
-            self.db_stats.total_records = total;
-            self.total_indexed = total;
+        let indexing = val
+            .get("indexing")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let rebuild_in_progress = val
+            .get("rebuildInProgress")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if has_record_count {
+            self.db_stats_loaded = true;
+            if total > 0 || (!indexing && !rebuild_in_progress) {
+                self.db_stats.total_records = total;
+                self.total_indexed = total;
+            }
         }
         let vol = parse_u64_field(val, "volumeCount");
         if vol > 0 {
             self.db_stats.volume_count = vol;
         }
-        self.db_stats.indexing = val
-            .get("indexing")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        self.db_stats.rebuild_in_progress = val
-            .get("rebuildInProgress")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        self.db_stats.indexing = indexing;
+        self.db_stats.rebuild_in_progress = rebuild_in_progress;
         self.db_stats.phase = val
             .get("phase")
             .and_then(Value::as_str)

@@ -10092,7 +10092,9 @@
     "ui_scale_toast_fixed": "Tỷ lệ giao diện: {{pct}}%",
     "gen_ui_scale_title": "Tỷ lệ giao diện toàn cục",
     "gen_ui_scale_auto": "Tự động (HiDPI thông minh)",
-    "cap_copy_drop_file_title": "Đồng thời sao chép ảnh chụp dưới dạng tệp ảnh (CF_HDROP)"
+    "cap_copy_drop_file_title": "Đồng thời sao chép ảnh chụp dưới dạng tệp ảnh (CF_HDROP)",
+    "search_empty_index_status": "Chỉ mục trống (0 mục) · Nhấn F5 để xây dựng lại",
+    "system_update_signature_invalid": "Xác minh chữ ký số của trình cài đặt không thành công (thường gặp khi nâng cấp khác chứng chỉ từ phiên bản cũ). Hãy nhấp vào \"Mở trang phát hành\" ở bên phải để tải thủ công và cài đè một lần; toàn bộ cấu hình cá nhân sẽ được giữ nguyên."
   },
   "workflows": {
     "hero_title": "Siêu Bảng điều khiển & Thao tác nhanh",

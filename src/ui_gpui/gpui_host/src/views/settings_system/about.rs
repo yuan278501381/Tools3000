@@ -4,6 +4,17 @@
 
 use super::*;
 
+pub(crate) fn format_update_error_message(upd_error_raw: &str) -> String {
+    match upd_error_raw.trim() {
+        "checksumMismatch" => i18n::tr_zh_str("安装包 SHA-256 完整性校验未通过，出于安全已自动丢弃临时文件，请点击重试下载或前往 GitHub 手动获取。"),
+        "signatureInvalid" => i18n::tr_zh_str("安装包数字签名校验未通过（常见于旧版跨证书升级），请点击右侧「打开发布页」手动下载覆盖安装一次，所有个人配置将完整保留。"),
+        "downloadFailed" => i18n::tr_zh_str("安装包下载中断或网络超时，请检查网络连接后点击「重试下载」。"),
+        "rateLimited" => i18n::tr_zh_str("GitHub 发布接口短时间请求频率受限，请稍候片刻再检查更新。"),
+        other if !other.is_empty() => i18n::tr_zh_fmt_str("更新过程发生异常：{{other}}", &[("other", &format!("{}", other))]),
+        _ => String::new(),
+    }
+}
+
 impl SettingsAppView {
     // ═══════════════════════════════════════════════════════════════════════════
     // 7. 关于与开源信息工作台 (about) — 一体化极简品牌更新主卡 + Inset Grouped 清单 + 折叠技术栈
@@ -122,13 +133,7 @@ impl SettingsAppView {
         let is_up_to_date = upd_status_raw.eq_ignore_ascii_case("upToDate") && !is_dismissed;
         let is_unavailable = upd_status_raw.eq_ignore_ascii_case("unavailable");
 
-        let upd_error_zh = match upd_error_raw {
-            "checksumMismatch" => i18n::tr_zh_str("安装包 SHA-256 完整性校验未通过，出于安全已自动丢弃临时文件，请点击重试下载或前往 GitHub 手动获取。"),
-            "downloadFailed" => i18n::tr_zh_str("安装包下载中断或网络超时，请检查网络连接后点击「重试下载」。"),
-            "rateLimited" => i18n::tr_zh_str("GitHub 发布接口短时间请求频率受限，请稍候片刻再检查更新。"),
-            other if !other.is_empty() => i18n::tr_zh_fmt_str("更新过程发生异常：{{other}}", &[("other", &format!("{}", other))]),
-            _ => String::new(),
-        };
+        let upd_error_zh = format_update_error_message(upd_error_raw);
 
         let show_upd_strip = is_ready
             || is_downloading
@@ -1035,5 +1040,21 @@ impl SettingsAppView {
                             ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_update_error_message;
+
+    #[test]
+    fn format_update_error_message_maps_signature_invalid_without_raw_code() {
+        let msg = format_update_error_message("signatureInvalid");
+        assert!(!msg.is_empty());
+        assert!(!msg.contains("signatureInvalid"));
+        assert!(msg.contains("打开发布页"));
+
+        assert!(format_update_error_message("").is_empty());
+        assert!(format_update_error_message("customError42").contains("customError42"));
     }
 }
