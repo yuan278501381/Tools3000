@@ -10817,3 +10817,33 @@ TEST(GestureAuditRegressionTest, Issue331ReinjectFailureCircuitBreakerAndAutoByp
     engine.setEnabled(prevEngEnabled, false);
     engine.syncTriggerMask();
 }
+
+TEST(GestureAuditRegressionTest, Issue337RecentBypassedGameWindowCrossWindowZeroMsPassThrough) {
+    using namespace tools3000::gesture;
+
+    // 1. 纯策略断言：命中最近识别的游戏根窗口时，任意鼠标触发键（含右键/中键/侧键）均 0ms 原生放行
+    EXPECT_TRUE(shouldBypassHookForTargetWindow(
+        false, false, false, WM_RBUTTONDOWN, false, false, false, false, false, false, false, true));
+    EXPECT_TRUE(shouldBypassHookForTargetWindow(
+        false, false, false, WM_MBUTTONDOWN, false, false, false, false, false, false, false, true));
+    EXPECT_TRUE(shouldBypassHookForTargetWindow(
+        false, false, false, WM_XBUTTONDOWN, false, false, false, false, false, false, false, true));
+    EXPECT_FALSE(shouldBypassHookForTargetWindow(
+        false, false, false, WM_RBUTTONDOWN, false, false, false, false, false, false, false, false));
+
+    // 2. Hook 原子缓存读写与 setAutoBypassFullscreen(false) 自动清零契约
+    auto& hook = tools3000::gesture::MouseHook::instance();
+    auto& engine = GestureEngine::instance();
+    const HWND prevGame = hook.recentBypassedGameWindow();
+    const bool prevAutoBypass = engine.autoBypassFullscreen();
+
+    const HWND fakeGameHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x13370000));
+    hook.setRecentBypassedGameWindow(fakeGameHwnd);
+    EXPECT_EQ(hook.recentBypassedGameWindow(), fakeGameHwnd);
+
+    engine.setAutoBypassFullscreen(false);
+    EXPECT_EQ(hook.recentBypassedGameWindow(), nullptr);
+
+    engine.setAutoBypassFullscreen(prevAutoBypass);
+    hook.setRecentBypassedGameWindow(prevGame);
+}

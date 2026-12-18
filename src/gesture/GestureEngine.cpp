@@ -825,6 +825,10 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
                 bypass = true;
                 fullscreenBypass = tools3000::core::WinUtils::isWindowFullscreen(root);
                 bypassFromRemoteVm = isRemoteVm && !isFullscreenSuspend;
+                if (isFullscreenSuspend && !hasExplicitUserProfile(root) &&
+                    tools3000::core::WinUtils::classifyWindowScene(root) == tools3000::core::FullscreenScene::Game) {
+                    MouseHook::instance().setRecentBypassedGameWindow(root);
+                }
             }
         }
         if (!bypass && matchesConfiguredExceptionRule(root)) {
@@ -1712,6 +1716,9 @@ void GestureEngine::setShowActionHint(bool show) {
 
 void GestureEngine::setAutoBypassFullscreen(bool enable) {
     m_autoBypassFullscreen = enable;
+    if (!enable) {
+        MouseHook::instance().setRecentBypassedGameWindow(nullptr);
+    }
     if (!enable && tools3000::core::MouseHook::instance().isFullscreenSuspended()) {
         tools3000::core::MouseHook::instance().setFullscreenSuspended(false);
     }
@@ -3058,6 +3065,15 @@ GestureEngine::AsyncContextResult GestureEngine::resolveContextInternal(HWND ini
             }
         }
         if (isFullscreenSuspend || isRemoteVmBlocked) {
+            // #337 延迟加载/小窗放大自愈与跨窗首击 0ms 直通：发现目标窗为游戏时立刻写入无锁游戏窗缓存，
+            // 若该游戏恰为当前前台窗口，同步刷新钩子层 0ms 全局直通态，避免后续右键再经工作线程补发
+            if (isFullscreenSuspend && !hasExplicitUserProfile(target) &&
+                tools3000::core::WinUtils::classifyWindowScene(target) == tools3000::core::FullscreenScene::Game) {
+                MouseHook::instance().setRecentBypassedGameWindow(target);
+                if (target == fg) {
+                    refreshForegroundBypass(target);
+                }
+            }
             res.disabled = true;
             return res;
         }

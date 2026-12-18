@@ -785,6 +785,7 @@ inline bool isDesktopHostWindow(HWND hwnd, std::wstring_view cls) noexcept {
 
 /// 钩子按下瞬间光标命中的目标窗口分类结果（单次 WindowFromPoint 扫描即可同时判定）
 struct GestureHookPointClassification {
+    HWND rootHwnd = nullptr;
     bool isExemptOverlay = false;
     bool isTransientShellMenu = false;
     bool isTaskbarHost = false;
@@ -835,6 +836,7 @@ inline GestureHookPointClassification classifyGestureHookPoint(POINT pt) noexcep
 
     classifySingle(hit, true);
     const HWND root = GetAncestor(hit, GA_ROOT);
+    result.rootHwnd = (root && IsWindow(root)) ? root : hit;
     if (root && root != hit) {
         classifySingle(root, true);
     }
@@ -857,8 +859,9 @@ inline constexpr bool shouldBypassHookForTargetWindow(
     bool isDesktopHost = false,
     bool bypassDesktopRightClick = false,
     bool bypassDesktopMiddleClick = false,
-    bool bypassDesktopAll = false) noexcept {
-    if (isExemptOverlay) {
+    bool bypassDesktopAll = false,
+    bool isRecentBypassedGame = false) noexcept {
+    if (isExemptOverlay || isRecentBypassedGame) {
         return true;
     }
     if (isTransientShellMenu) {

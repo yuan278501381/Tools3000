@@ -1962,7 +1962,8 @@ void CaptureInput::finishMarkup(POINT point) {
 
         case MarkupTool::Number: {
             auto* elem = m_state->markup.drawNumberMark(
-                start, m_state->currentColor, currentDpiScale, m_state->currentNumberShape, m_state->currentNumberFormat);
+                start, m_state->currentColor, currentDpiScale, m_state->currentNumberShape,
+                m_state->currentNumberFormat, m_state->currentNumberHideLabel);
             if (elem) {
                 elem->fill = m_state->currentFillMode;
                 elem->thickness = static_cast<float>(m_state->currentStrokeWidth);
