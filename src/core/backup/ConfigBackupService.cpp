@@ -919,11 +919,18 @@ bool ConfigBackupService::saveSettings(
         return false;
     }
 
-    cfg.set(kCfgS3Endpoint, next.s3Endpoint);
-    cfg.set(kCfgS3Region, next.s3Region.empty() ? std::string("auto") : next.s3Region);
-    cfg.set(kCfgS3Bucket, next.s3Bucket);
-    cfg.set(kCfgS3Prefix, next.s3Prefix);
-    cfg.set(kCfgS3AccessKey, next.s3AccessKeyId);
+    auto trimCopy = [](const std::string& raw) -> std::string {
+        const size_t first = raw.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return {};
+        return raw.substr(first, raw.find_last_not_of(" \t\r\n") - first + 1);
+    };
+    const std::string cleanRegion = trimCopy(next.s3Region);
+    const std::string cleanPrefix = trimCopy(next.s3Prefix);
+    cfg.set(kCfgS3Endpoint, trimCopy(next.s3Endpoint));
+    cfg.set(kCfgS3Region, cleanRegion.empty() ? std::string("auto") : cleanRegion);
+    cfg.set(kCfgS3Bucket, trimCopy(next.s3Bucket));
+    cfg.set(kCfgS3Prefix, cleanPrefix.empty() ? std::string("tools3000-backups/") : cleanPrefix);
+    cfg.set(kCfgS3AccessKey, trimCopy(next.s3AccessKeyId));
     cfg.set(kCfgS3ForcePath, next.s3ForcePathStyle);
     if (secrets.updateS3SecretKey && !storeEncryptedSecret(kCfgS3SecretEnc, secrets.s3SecretKey)) {
         return false;
@@ -945,6 +952,15 @@ ResolvedBackupConfig ConfigBackupService::resolveRuntimeConfig(const nlohmann::j
 
     if (draftOverride && draftOverride->is_object()) {
         const auto& d = *draftOverride;
+        const bool preserveEmpty =
+            d.value("preserveEmptyConnectionFields", false) || d.value("fromSyncAction", false);
+        auto applyDraftStr = [&](const char* key, std::string& target, bool keepNonEmptyDefault = false) {
+            if (!d.contains(key) || !d[key].is_string()) return;
+            const std::string val = d[key].get<std::string>();
+            const bool emptyVal = (val.find_first_not_of(" \t\r\n") == std::string::npos);
+            if ((preserveEmpty || keepNonEmptyDefault) && emptyVal && !target.empty()) return;
+            target = val;
+        };
         if (d.contains("provider") && d["provider"].is_string()) {
             out.settings.provider = providerFromString(d["provider"].get<std::string>());
         }
@@ -957,33 +973,17 @@ ResolvedBackupConfig ConfigBackupService::resolveRuntimeConfig(const nlohmann::j
         if (d.contains("scope") && d["scope"].is_object()) {
             out.settings.scope = scopeFromJson(d["scope"], out.settings.scope);
         }
-        if (d.contains("folderPath") && d["folderPath"].is_string()) {
-            out.settings.folderPath = d["folderPath"].get<std::string>();
-        }
-        if (d.contains("webdavUrl") && d["webdavUrl"].is_string()) {
-            out.settings.webdavUrl = d["webdavUrl"].get<std::string>();
-        }
-        if (d.contains("webdavUsername") && d["webdavUsername"].is_string()) {
-            out.settings.webdavUsername = d["webdavUsername"].get<std::string>();
-        }
+        applyDraftStr("folderPath", out.settings.folderPath);
+        applyDraftStr("webdavUrl", out.settings.webdavUrl);
+        applyDraftStr("webdavUsername", out.settings.webdavUsername);
         if (d.contains("webdavPassword") && d["webdavPassword"].is_string() && !d["webdavPassword"].get<std::string>().empty()) {
             out.webdavPassword = d["webdavPassword"].get<std::string>();
         }
-        if (d.contains("s3Endpoint") && d["s3Endpoint"].is_string()) {
-            out.settings.s3Endpoint = d["s3Endpoint"].get<std::string>();
-        }
-        if (d.contains("s3Region") && d["s3Region"].is_string()) {
-            out.settings.s3Region = d["s3Region"].get<std::string>();
-        }
-        if (d.contains("s3Bucket") && d["s3Bucket"].is_string()) {
-            out.settings.s3Bucket = d["s3Bucket"].get<std::string>();
-        }
-        if (d.contains("s3Prefix") && d["s3Prefix"].is_string()) {
-            out.settings.s3Prefix = d["s3Prefix"].get<std::string>();
-        }
-        if (d.contains("s3AccessKeyId") && d["s3AccessKeyId"].is_string()) {
-            out.settings.s3AccessKeyId = d["s3AccessKeyId"].get<std::string>();
-        }
+        applyDraftStr("s3Endpoint", out.settings.s3Endpoint);
+        applyDraftStr("s3Region", out.settings.s3Region, true);
+        applyDraftStr("s3Bucket", out.settings.s3Bucket);
+        applyDraftStr("s3Prefix", out.settings.s3Prefix, true);
+        applyDraftStr("s3AccessKeyId", out.settings.s3AccessKeyId);
         if (d.contains("s3SecretKey") && d["s3SecretKey"].is_string() && !d["s3SecretKey"].get<std::string>().empty()) {
             out.s3SecretKey = d["s3SecretKey"].get<std::string>();
         }
@@ -2250,12 +2250,55 @@ BackupOperationResult ConfigBackupService::restoreSnapshot(
     return res;
 }
 
+AutoBackupExitEvaluation ConfigBackupService::evaluateAutoBackupOnExitWithConfig(
+    const ResolvedBackupConfig& resolved,
+    const nlohmann::json& fullConfigJson,
+    const std::filesystem::path& dataDir) {
+    AutoBackupExitEvaluation eval{};
+    if (!BackupMergeCompat::checkAutoBackupExitLocalGuard(resolved, fullConfigJson, dataDir, eval)) {
+        return eval;
+    }
+    // 远端快检：另一台设备已推更新快照或云端存在未关联快照时严禁盲推覆盖冲突
+    std::string err;
+    auto transport = createBackupTransport(resolved, err);
+    if (!transport) return {AutoBackupExitAction::SkipRemoteCheckFailed, err, {}};
+    std::vector<BackupSnapshotEntry> listed;
+    if (!transport->listSnapshots(listed, err)) {
+        return {AutoBackupExitAction::SkipRemoteCheckFailed, err, {}};
+    }
+    if (!listed.empty()) {
+        const std::string& latestId = listed.front().id;
+        if (resolved.settings.lastSyncedSnapshotId.empty()) {
+            return {AutoBackupExitAction::SkipRemoteConflict, "unlinked_remote_snapshots", latestId};
+        }
+        if (latestId != resolved.settings.lastSyncedSnapshotId) {
+            return {AutoBackupExitAction::SkipRemoteConflict, "remote_has_newer_snapshot", latestId};
+        }
+    }
+    return {AutoBackupExitAction::ProceedUpload, "ready", {}};
+}
+
 void ConfigBackupService::runAutoBackupOnExitIfEnabled() {
-    const auto s = getSettings();
-    if (!s.enabled || !s.autoBackupOnExit) return;
-    if (s.provider == BackupProviderType::Folder && s.folderPath.empty()) return;
-    if (s.provider == BackupProviderType::WebDav && s.webdavUrl.empty()) return;
-    if (s.provider == BackupProviderType::S3 && (s.s3Endpoint.empty() || s.s3Bucket.empty())) return;
+    const ResolvedBackupConfig resolved = resolveRuntimeConfig(nullptr);
+    auto& cfg = ConfigManager::instance();
+    nlohmann::json fullCfg = nlohmann::json::object();
+    try {
+        fullCfg = nlohmann::json::parse(cfg.toJsonString(0));
+    } catch (...) {
+        fullCfg = nlohmann::json::object();
+    }
+    const auto eval = evaluateAutoBackupOnExitWithConfig(resolved, fullCfg, WinUtils::getAppDataDirectory());
+    if (eval.action == AutoBackupExitAction::SkipNoLocalChanges) {
+        LOG_INFO("ConfigBackupService: skipped auto-backup on exit (reason={})", eval.reason);
+        return;
+    }
+    if (eval.action == AutoBackupExitAction::SkipRemoteConflict ||
+        eval.action == AutoBackupExitAction::SkipRemoteCheckFailed) {
+        LOG_WARN("ConfigBackupService: skipped auto-backup on exit (reason={}, remote={})",
+                 eval.reason, eval.remoteLatestSnapshotId);
+        return;
+    }
+    if (eval.action != AutoBackupExitAction::ProceedUpload) return;
     (void)backupNow();
 }
 

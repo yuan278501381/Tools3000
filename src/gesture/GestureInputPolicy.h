@@ -1212,15 +1212,13 @@ inline bool keyStrokeIsCtrlW(uint8_t modifiers, uint16_t virtualKey) noexcept {
     return withoutCtrl == 0 && (modifiers & MOD_CONTROL) != 0 && virtualKey == 'W';
 }
 
-inline bool classNameStartsWith(std::wstring_view cls, std::wstring_view prefix) noexcept {
-    return cls.size() >= prefix.size() && cls.substr(0, prefix.size()) == prefix;
-}
-
-/// Chrome / Edge / Firefox / 资源管理器 / Electron IDE 把 Ctrl+W 当成关标签。
-inline bool isTabbedBrowserClassName(std::wstring_view cls) noexcept {
-    return classNameStartsWith(cls, L"Chrome_WidgetWin") ||
-           cls == L"MozillaWindowClass" ||
-           cls == L"CabinetWClass";
+/// 明确不支持 Ctrl+W 关闭标签页的已知无标签单窗宿主专有类名黑名单（宁缺毋滥）。
+/// 仅登记 100% 厂商专有且无多标签概念的单窗宿主；严禁加入 Qt / UWP 等通用框架类名，
+/// 避免误伤 Sublime Text、SumatraPDF、Adobe Acrobat、Notepad++、Windows Terminal、
+/// JetBrains IDE、WPS、Qt 多标签编辑器等一切支持 Ctrl+W 关闭当前标签/文档的第三方应用。
+inline bool isNonTabbedSingleWindowHostClassName(std::wstring_view cls) noexcept {
+    return cls == L"OrpheusBrowserHost" ||
+           cls == L"WeChatMainWndForPC";
 }
 
 /// CEF / Electron / Qt / UWP 等生产力宿主：即使无边框铺满屏幕，也不应按游戏全屏免打扰。
@@ -1254,15 +1252,20 @@ inline bool keyStrokeShouldDismissTools3000Ui(uint8_t modifiers, uint16_t virtua
     return keyStrokeIsCtrlW(modifiers, virtualKey);
 }
 
-/// Alt+F4 一律关窗。Ctrl+W 只在无标签页的宿主（网易云 Orpheus、微信 Qt 等）升格为关窗。
-/// 系统桌面 (Progman/WorkerW)、任务栏 (Shell_TrayWnd) 与菜单等系统级窗口严禁作为关窗目标。
+/// 判定手势按键是否应升格为直接关闭目标窗口（投递 WM_CLOSE + 兜底 Alt+F4）：
+/// - 系统桌面 (Progman/WorkerW)、任务栏 (Shell_TrayWnd) 与菜单等系统级外壳窗口严禁关窗；
+/// - Alt+F4 一律关窗；
+/// - Ctrl+W 默认忠实透传给目标窗口（交给应用自身关闭当前标签页/文档），仅对
+///   Tools3000 自身无标签原生窗口与极小显式单窗黑名单宿主升格为关窗。
 inline bool keyStrokeShouldCloseWindow(uint8_t modifiers, uint16_t virtualKey,
                                        std::wstring_view className) noexcept {
     if (isSystemDesktopOrShellWindow(className)) return false;
     if (keyStrokeShouldPostClose(modifiers, virtualKey)) return true;
     if (!keyStrokeIsCtrlW(modifiers, virtualKey)) return false;
-    if (isTools3000UiClassName(className)) return true;
-    return !isTabbedBrowserClassName(className);
+    if (isTools3000UiClassName(className)) {
+        return keyStrokeShouldDismissTools3000Ui(modifiers, virtualKey);
+    }
+    return isNonTabbedSingleWindowHostClassName(className);
 }
 
 /// 关窗目标走 owner 链：CEF 内嵌宿主往往是顶层窗，真正该关的是 GA_ROOTOWNER。

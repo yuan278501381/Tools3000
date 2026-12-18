@@ -577,14 +577,20 @@ TEST(GestureInputPolicyTest, Tools3000UiAndOverlayClassNames) {
     EXPECT_FALSE(keyStrokeShouldDismissTools3000Ui(MOD_CONTROL, 'T'));
     EXPECT_TRUE(keyStrokeIsCtrlW(MOD_CONTROL, 'W'));
     EXPECT_FALSE(keyStrokeIsCtrlW(MOD_CONTROL | MOD_SHIFT, 'W'));
-    EXPECT_TRUE(classNameStartsWith(L"Chrome_WidgetWin_1", L"Chrome_WidgetWin"));
-    EXPECT_FALSE(classNameStartsWith(L"OrpheusBrowserHost", L"Chrome_WidgetWin"));
-    EXPECT_TRUE(isTabbedBrowserClassName(L"Chrome_WidgetWin_1"));
-    EXPECT_TRUE(isTabbedBrowserClassName(L"Chrome_WidgetWin_0"));
-    EXPECT_TRUE(isTabbedBrowserClassName(L"MozillaWindowClass"));
-    EXPECT_TRUE(isTabbedBrowserClassName(L"CabinetWClass"));
-    EXPECT_FALSE(isTabbedBrowserClassName(L"OrpheusBrowserHost"));
-    EXPECT_FALSE(isTabbedBrowserClassName(L"Qt51514QWindowIcon"));
+    EXPECT_TRUE(isNonTabbedSingleWindowHostClassName(L"OrpheusBrowserHost"));
+    EXPECT_TRUE(isNonTabbedSingleWindowHostClassName(L"WeChatMainWndForPC"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"Chrome_WidgetWin_1"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"MozillaWindowClass"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"CabinetWClass"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"PX_WINDOW_CLASS"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"SUMATRA_PDF_FRAME"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"AcrobatSDIWindow"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"Notepad++"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"CASCADIA_HOSTING_WINDOW_CLASS"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"SunAwtFrame"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"Qt51514QWindowIcon"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"ApplicationFrameWindow"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L""));
     EXPECT_TRUE(isProductivityToolkitClassName(L"Chrome_WidgetWin_1"));
     EXPECT_TRUE(isProductivityToolkitClassName(L"OrpheusBrowserHost"));
     EXPECT_TRUE(isProductivityToolkitClassName(L"CefBrowserWindow"));
@@ -652,7 +658,8 @@ TEST(GestureInputPolicyTest, Tools3000UiAndOverlayClassNames) {
     EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_ALT, VK_F4, L"Chrome_WidgetWin_1"));
     EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Chrome_WidgetWin_1"));
     EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"OrpheusBrowserHost"));
-    EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Qt51514QWindowIcon"));
+    EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"WeChatMainWndForPC"));
+    EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Qt51514QWindowIcon"));
     EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Tools3000_StudioPreviewWindow"));
     EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'T', L"OrpheusBrowserHost"));
     EXPECT_EQ(resolveCloseableWindow(nullptr), nullptr);
@@ -663,6 +670,65 @@ TEST(GestureInputPolicyTest, Tools3000UiAndOverlayClassNames) {
     EXPECT_TRUE(closeShouldSendKeyFallback(true, true));
     EXPECT_FALSE(closeShouldSendKeyFallback(false, true));
     EXPECT_GT(kCloseObserveTimeoutMs, 0u);
+}
+
+TEST(GestureInputPolicyTest, CtrlWPassthroughForNonBrowserTabbedAppsIssue341) {
+    // 非浏览器多标签软件、传统浏览器、资源管理器及通用框架宿主：
+    // 画 D-R (Ctrl+W) 必须忠实透传 Ctrl+W 给目标应用关闭当前标签/文档，严禁升格 WM_CLOSE 关掉整个窗口
+    constexpr std::wstring_view kPassthroughClasses[] = {
+        L"PX_WINDOW_CLASS",                 // Sublime Text
+        L"SUMATRA_PDF_FRAME",               // SumatraPDF
+        L"AcrobatSDIWindow",                // Adobe Acrobat
+        L"Notepad++",                       // Notepad++
+        L"CASCADIA_HOSTING_WINDOW_CLASS",   // Windows Terminal
+        L"SunAwtFrame",                     // JetBrains IDE
+        L"OpusApp",                         // Microsoft Word
+        L"XLMAIN",                          // Microsoft Excel
+        L"classFoxitReader",                // Foxit PDF Reader
+        L"Chrome_WidgetWin_1",              // Chrome / Edge / Electron
+        L"Chrome_WidgetWin_0",              // Chromium / Electron
+        L"MozillaWindowClass",              // Firefox
+        L"CabinetWClass",                   // Windows Explorer
+        L"Qt51514QWindowIcon",              // 通用 Qt 框架（避免误伤多标签 Qt 编辑器/阅读器）
+        L"ApplicationFrameWindow",          // UWP 容器（避免误伤 UWP 多标签应用）
+        L"UnknownThirdPartyTabbedEditor",   // 未知第三方窗口默认忠实透传
+        L"",                                // 空类名严禁升格关窗
+    };
+    for (const auto cls : kPassthroughClasses) {
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', cls));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL | MOD_SHIFT, 'W', cls));
+        EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_ALT, VK_F4, cls));
+    }
+
+    // Tools3000 自身无标签原生 UI 窗口与显式单窗黑名单宿主保留 Ctrl+W 升格关窗
+    constexpr std::wstring_view kSingleWindowCloseClasses[] = {
+        L"Tools3000_StudioPreviewWindow",
+        L"Tools3000_ClipboardWindow",
+        L"Tools3000_SearchWindow",
+        L"OrpheusBrowserHost",
+        L"WeChatMainWndForPC",
+    };
+    for (const auto cls : kSingleWindowCloseClasses) {
+        EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', cls));
+        EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_ALT, VK_F4, cls));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL | MOD_SHIFT, 'W', cls));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL | MOD_ALT, 'W', cls));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'T', cls));
+    }
+
+    // 系统桌面、任务栏与系统弹出菜单：无论 Ctrl+W 还是 Alt+F4 始终严格拦截
+    constexpr std::wstring_view kProtectedShellClasses[] = {
+        L"Progman",
+        L"WorkerW",
+        L"Shell_TrayWnd",
+        L"Shell_SecondaryTrayWnd",
+        L"SHELLDLL_DefView",
+        L"#32768",
+    };
+    for (const auto cls : kProtectedShellClasses) {
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', cls));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_ALT, VK_F4, cls));
+    }
 }
 
 TEST(GestureInputPolicyTest, ResultToastRequiresRecognitionOrExcessive) {

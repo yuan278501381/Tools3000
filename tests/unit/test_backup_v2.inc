@@ -1158,3 +1158,215 @@ TEST(BackupPackV2Test, LegacyBackupMergeResetsAbsentMigrationSentinelsWhilePrese
     EXPECT_TRUE(mergedSameVer.mergedConfig["gesture"]["rockerPresetsV1Migrated"].get<bool>());
     EXPECT_TRUE(mergedSameVer.mergedConfig["gesture"]["edgeAppVolumePresetV1Migrated"].get<bool>());
 }
+
+TEST(BackupPackV2Test, SaveSettingsFromSyncActionPreservesExistingConnectionFieldsAndDefaultPrefix) {
+    using namespace tools3000::core::backup;
+
+    CloudBackupSettings current{};
+    current.enabled = true;
+    current.provider = BackupProviderType::S3;
+    current.keepCount = 10;
+    current.folderPath = "D:\\Sync\\Tools3000Backups";
+    current.webdavUrl = "https://dav.example.com/t3k";
+    current.webdavUsername = "alice";
+    current.s3Endpoint = "https://acct.r2.cloudflarestorage.com";
+    current.s3Region = "auto";
+    current.s3Bucket = "prod-bucket";
+    current.s3Prefix = "custom-prefix/";
+    current.s3AccessKeyId = "AKIA_KEEP_ME";
+
+    // 1. 来自同步/立即备份动作的空表单保存绝不得擦空硬盘上原本完好的 S3/WebDAV/Folder 连接字段
+    const nlohmann::json emptySyncParams = {
+        {"enabled", true},
+        {"provider", "s3"},
+        {"keepCount", 15},
+        {"fromSyncAction", true},
+        {"folderPath", ""},
+        {"webdavUrl", ""},
+        {"webdavUsername", ""},
+        {"s3Endpoint", ""},
+        {"s3Region", ""},
+        {"s3Bucket", ""},
+        {"s3Prefix", ""},
+        {"s3AccessKeyId", ""},
+        {"scope", {{"includeTodo", false}}},
+    };
+    CloudBackupSettings afterSync{};
+    CloudBackupSecretUpdates syncSecrets{};
+    BackupMergeCompat::applySettingsUpdateParams(current, emptySyncParams, afterSync, syncSecrets);
+    EXPECT_EQ(afterSync.s3Endpoint, "https://acct.r2.cloudflarestorage.com");
+    EXPECT_EQ(afterSync.s3Region, "auto");
+    EXPECT_EQ(afterSync.s3Bucket, "prod-bucket");
+    EXPECT_EQ(afterSync.s3Prefix, "custom-prefix/");
+    EXPECT_EQ(afterSync.s3AccessKeyId, "AKIA_KEEP_ME");
+    EXPECT_EQ(afterSync.webdavUrl, "https://dav.example.com/t3k");
+    EXPECT_EQ(afterSync.webdavUsername, "alice");
+    EXPECT_EQ(afterSync.folderPath, "D:\\Sync\\Tools3000Backups");
+    // 同步动作附带的合法非连接配置改动（keepCount / scope）正常生效
+    EXPECT_EQ(afterSync.keepCount, 15);
+    EXPECT_FALSE(afterSync.scope.includeTodo);
+    EXPECT_FALSE(syncSecrets.updateS3SecretKey);
+
+    // 2. preserveEmptyConnectionFields=true 时允许更新非空字段，同时保护空字段
+    const nlohmann::json partialParams = {
+        {"preserveEmptyConnectionFields", true},
+        {"s3Endpoint", "   "},
+        {"s3Bucket", "renamed-bucket"},
+    };
+    CloudBackupSettings afterPartial{};
+    CloudBackupSecretUpdates partialSecrets{};
+    BackupMergeCompat::applySettingsUpdateParams(current, partialParams, afterPartial, partialSecrets);
+    EXPECT_EQ(afterPartial.s3Endpoint, "https://acct.r2.cloudflarestorage.com");
+    EXPECT_EQ(afterPartial.s3Bucket, "renamed-bucket");
+
+    // 3. 用户显式点击「保存备份配置」（不带 fromSyncAction / preserveEmptyConnectionFields）允许正常修改或清空
+    const nlohmann::json explicitClearParams = {
+        {"s3Endpoint", ""},
+        {"s3Bucket", ""},
+        {"clearS3SecretKey", true},
+    };
+    CloudBackupSettings afterExplicit{};
+    CloudBackupSecretUpdates explicitSecrets{};
+    BackupMergeCompat::applySettingsUpdateParams(current, explicitClearParams, afterExplicit, explicitSecrets);
+    EXPECT_TRUE(afterExplicit.s3Endpoint.empty());
+    EXPECT_TRUE(afterExplicit.s3Bucket.empty());
+    EXPECT_TRUE(explicitSecrets.updateS3SecretKey);
+    EXPECT_TRUE(explicitSecrets.s3SecretKey.empty());
+
+    // 4. 隔离临时 ConfigManager 验证 saveSettings 对空 s3Prefix / s3Region 规范化与同步保护闭环
+    const auto tempCfgDir = makeBackupV2TempDir(L"save_settings_guard");
+    struct ScopedConfigRestore {
+        std::filesystem::path dir;
+        ~ScopedConfigRestore() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } cfgGuard{tempCfgDir};
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    CloudBackupSettings emptyPrefixDraft = current;
+    emptyPrefixDraft.s3Region = "  ";
+    emptyPrefixDraft.s3Prefix = "  ";
+    CloudBackupSecretUpdates initSecrets{};
+    initSecrets.updateS3SecretKey = true;
+    initSecrets.s3SecretKey = "SUPER_SECRET_S3_KEY";
+    ASSERT_TRUE(ConfigBackupService::instance().saveSettings(emptyPrefixDraft, initSecrets));
+
+    const auto loaded = ConfigBackupService::instance().getSettings();
+    EXPECT_EQ(loaded.s3Endpoint, "https://acct.r2.cloudflarestorage.com");
+    EXPECT_EQ(loaded.s3Region, "auto");
+    EXPECT_EQ(loaded.s3Prefix, "tools3000-backups/");
+    EXPECT_EQ(loaded.s3Bucket, "prod-bucket");
+    EXPECT_EQ(loaded.s3AccessKeyId, "AKIA_KEEP_ME");
+    EXPECT_TRUE(loaded.hasS3SecretKey);
+
+    // 再次模拟空表单 fromSyncAction=true 写入并落盘：所有 S3 凭据与默认前缀必须纹丝不动
+    CloudBackupSettings syncedNext{};
+    CloudBackupSecretUpdates syncedSec{};
+    BackupMergeCompat::applySettingsUpdateParams(loaded, emptySyncParams, syncedNext, syncedSec);
+    ASSERT_TRUE(ConfigBackupService::instance().saveSettings(syncedNext, syncedSec));
+    const auto reloaded = ConfigBackupService::instance().getSettings();
+    EXPECT_EQ(reloaded.s3Endpoint, "https://acct.r2.cloudflarestorage.com");
+    EXPECT_EQ(reloaded.s3Bucket, "prod-bucket");
+    EXPECT_EQ(reloaded.s3AccessKeyId, "AKIA_KEEP_ME");
+    EXPECT_EQ(reloaded.s3Prefix, "tools3000-backups/");
+    EXPECT_TRUE(reloaded.hasS3SecretKey);
+}
+
+TEST(BackupPackV2Test, AutoBackupOnExitGuardsDedupTodoChangesAndRemoteConflicts) {
+    using namespace tools3000::core::backup;
+
+    const auto root = makeBackupV2TempDir(L"auto_exit_guards");
+    ScopedTempDirCleanup cleanup{root};
+    const auto syncDir = root / L"sync_folder";
+    const auto dataDir = root / L"data";
+    const auto todoDir = dataDir / L"todo";
+    std::error_code ec;
+    std::filesystem::create_directories(syncDir, ec);
+    std::filesystem::create_directories(todoDir, ec);
+
+    const auto todoSnap = todoDir / L"todo.db.json";
+    const auto todoWal = todoDir / L"todo.wal.jsonl";
+    { std::ofstream(todoSnap, std::ios::binary) << R"({"schema_version":2,"tasks":[]})"; }
+
+    const nlohmann::json cfgA = {
+        {"general", {{"theme", "dark"}}},
+        {"gestures", {{"enabled", true}}},
+    };
+    const nlohmann::json cfgModified = {
+        {"general", {{"theme", "light"}}},
+        {"gestures", {{"enabled", true}}},
+    };
+
+    ResolvedBackupConfig resolved{};
+    resolved.settings.enabled = true;
+    resolved.settings.autoBackupOnExit = true;
+    resolved.settings.provider = BackupProviderType::Folder;
+    resolved.settings.folderPath = WinUtils::wstringToUtf8(syncDir.wstring());
+    resolved.settings.scope.includeSettings = true;
+    resolved.settings.scope.includeGestureScripts = false;
+    resolved.settings.scope.includeTodo = true;
+    resolved.settings.scope.includeClipboard = false;
+
+    // 1. 首次空云端 -> 允许上传
+    const auto evalFirst = ConfigBackupService::evaluateAutoBackupOnExitWithConfig(resolved, cfgA, dataDir);
+    EXPECT_EQ(evalFirst.action, AutoBackupExitAction::ProceedUpload);
+
+    // 推送首份快照并记录同步水位（使用未来时间戳模拟同步后本机无新增文件修改）
+    const auto push1 = ConfigBackupService::backupWithConfig(resolved, cfgA, dataDir);
+    ASSERT_TRUE(push1.success) << push1.errorCode;
+    resolved.settings.lastSyncedSnapshotId = push1.snapshotName;
+    resolved.settings.lastSyncedConfigSha256 = BackupMergeCompat::computeNormalizedConfigFingerprint(cfgA);
+    resolved.settings.lastSyncedAtIso = "2099-01-01T00:00:00Z";
+
+    // 2. 配置指纹一致且 Todo 未晚于 lastSyncedAtIso 修改 -> 必须跳过重复上传
+    const auto evalNoChange = ConfigBackupService::evaluateAutoBackupOnExitWithConfig(resolved, cfgA, dataDir);
+    EXPECT_EQ(evalNoChange.action, AutoBackupExitAction::SkipNoLocalChanges);
+
+    // 3. 配置指纹一致，但勾选了 includeTodo 且待办 WAL 晚于 lastSyncedAtIso 写入 -> 绝不误跳过
+    {
+        std::ofstream wal(todoWal, std::ios::binary | std::ios::trunc);
+        wal << R"({"op":"upsert_task","task":{"id":"t1","title":"New Task"}})" << "\n";
+    }
+    ResolvedBackupConfig todoUpdated = resolved;
+    todoUpdated.settings.lastSyncedAtIso = "2020-01-01T00:00:00Z";
+    const auto evalTodoChanged = ConfigBackupService::evaluateAutoBackupOnExitWithConfig(todoUpdated, cfgA, dataDir);
+    EXPECT_EQ(evalTodoChanged.action, AutoBackupExitAction::ProceedUpload);
+
+    // 4. 关闭 includeTodo 时，同样仅 Todo 更新、配置未变 -> 继续防重跳过
+    ResolvedBackupConfig todoExcluded = todoUpdated;
+    todoExcluded.settings.scope.includeTodo = false;
+    const auto evalTodoExcluded = ConfigBackupService::evaluateAutoBackupOnExitWithConfig(todoExcluded, cfgA, dataDir);
+    EXPECT_EQ(evalTodoExcluded.action, AutoBackupExitAction::SkipNoLocalChanges);
+
+    // 5. 本机配置变更且远端仍停留在 lastSyncedSnapshotId -> 允许上传
+    const auto evalLocalMod = ConfigBackupService::evaluateAutoBackupOnExitWithConfig(resolved, cfgModified, dataDir);
+    EXPECT_EQ(evalLocalMod.action, AutoBackupExitAction::ProceedUpload);
+
+    // 6. 另一台设备推送了更新快照 -> 退出自动备份严禁盲推覆盖，必须返回 SkipRemoteConflict
+    const std::string newerRemoteName = "tools3000-backup-20991231-235959.t3kpack";
+    { std::ofstream(syncDir / WinUtils::utf8ToWstring(newerRemoteName), std::ios::binary) << "{}"; }
+    const auto evalConflict = ConfigBackupService::evaluateAutoBackupOnExitWithConfig(resolved, cfgModified, dataDir);
+    EXPECT_EQ(evalConflict.action, AutoBackupExitAction::SkipRemoteConflict);
+    EXPECT_EQ(evalConflict.remoteLatestSnapshotId, newerRemoteName);
+
+    // 7. 未建立过同步水位的新设备面对已有远端快照 -> 同样防盲推覆盖冲突
+    ResolvedBackupConfig unlinked = resolved;
+    unlinked.settings.lastSyncedSnapshotId.clear();
+    unlinked.settings.lastSyncedConfigSha256.clear();
+    const auto evalUnlinked = ConfigBackupService::evaluateAutoBackupOnExitWithConfig(unlinked, cfgModified, dataDir);
+    EXPECT_EQ(evalUnlinked.action, AutoBackupExitAction::SkipRemoteConflict);
+    EXPECT_EQ(evalUnlinked.remoteLatestSnapshotId, newerRemoteName);
+
+    // 8. 未启用或凭据不完整的 S3 -> SkipDisabledOrIncomplete
+    ResolvedBackupConfig incompleteS3 = resolved;
+    incompleteS3.settings.provider = BackupProviderType::S3;
+    incompleteS3.settings.s3Endpoint = "https://r2.example.com";
+    incompleteS3.settings.s3Bucket = "bkt";
+    incompleteS3.settings.s3AccessKeyId = "ak";
+    incompleteS3.s3SecretKey.clear();
+    const auto evalIncompleteS3 = ConfigBackupService::evaluateAutoBackupOnExitWithConfig(incompleteS3, cfgModified, dataDir);
+    EXPECT_EQ(evalIncompleteS3.action, AutoBackupExitAction::SkipDisabledOrIncomplete);
+}

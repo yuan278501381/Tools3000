@@ -326,12 +326,58 @@ bool isAsciiAlpha(wchar_t ch) noexcept {
     return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z');
 }
 
+bool isBulletListMarker(std::wstring_view s) noexcept {
+    if (s.size() != 1) return false;
+    const wchar_t c = s[0];
+    return c == L'•' || c == L'·' || c == L'・' || c == L'●' || c == L'○' ||
+           c == L'▪' || c == L'▫' || c == L'◦' || c == L'■' || c == L'□';
+}
+
+bool isShortGlyphPunctuationChar(wchar_t c) noexcept {
+    if (c == L'一' || c == L'二' || c == L'丶' || c == L'ー') return true;
+    if (c == L'.' || c == L',' || c == L';' || c == L':' || c == L'-' || c == L'_' ||
+        c == L'~' || c == L'=' || c == L'+' || c == L'*' || c == L'^' || c == L'\'' ||
+        c == L'"' || c == L'`' || c == L'°') {
+        return true;
+    }
+    return c == L'、' || c == L'。' || c == L'，' || c == L'；' || c == L'：' ||
+           c == L'·' || c == L'・' || c == L'•' || c == L'●' || c == L'○' ||
+           c == L'▪' || c == L'▫' || c == L'◦' || c == L'—' || c == L'–' ||
+           c == L'―' || c == L'…' || c == L'～' || c == L'－' || c == L'“' ||
+           c == L'”' || c == L'‘' || c == L'’' || c == L'「' || c == L'」' ||
+           c == L'『' || c == L'』' || c == L'《' || c == L'》' || c == L'〈' ||
+           c == L'〉' || c == L'（' || c == L'）' || c == L'【' || c == L'】';
+}
+
+bool isShortGlyphPunctuationText(std::wstring_view s) noexcept {
+    if (s.empty() || s.size() > 3) return false;
+    for (wchar_t ch : s) {
+        if (!isShortGlyphPunctuationChar(ch)) return false;
+    }
+    return true;
+}
+
+bool isIsolatedPunctuationToken(std::wstring_view s) noexcept {
+    size_t nonSpace = 0;
+    for (wchar_t ch : s) {
+        if (ch <= L' ') continue;
+        if (isCjkOrFullwidth(ch) || isAsciiAlpha(ch) || isAsciiDigit(ch)) {
+            return false;
+        }
+        ++nonSpace;
+    }
+    return nonSpace > 0 && nonSpace <= 2;
+}
+
 struct AtomicLayoutBlock {
     std::wstring wtext;
     std::string utf8;
     float confidence = 1.0f;
     cv::Rect box;
     std::vector<cv::Rect> charBoxes;
+    int nativeLineId = -1;
+    float nativeLineTop = 0.0f;
+    float nativeLineBottom = 0.0f;
 
     float left() const noexcept { return static_cast<float>(box.x); }
     float right() const noexcept { return static_cast<float>(box.x + (std::max)(1, box.width)); }
@@ -342,6 +388,57 @@ struct AtomicLayoutBlock {
     float w() const noexcept { return static_cast<float>((std::max)(1, box.width)); }
     float h() const noexcept { return static_cast<float>((std::max)(1, box.height)); }
 };
+
+void appendBlockHorizontal(AtomicLayoutBlock& dst, const AtomicLayoutBlock& nextBlk, float refH) {
+    const float gap = nextBlk.left() - dst.right();
+    const wchar_t lastCh = dst.wtext.back();
+    const wchar_t firstCh = nextBlk.wtext.front();
+    bool addSpace = false;
+    if (isBulletListMarker(dst.wtext)) {
+        if (gap >= (std::max)(2.0f, refH * 0.15f)) addSpace = true;
+    } else if (isCjkOrFullwidth(lastCh) || isCjkOrFullwidth(firstCh)) {
+        if (gap > refH * 0.65f) addSpace = true;
+    } else if (isTightConnectorLeft(lastCh) || isTightConnectorRight(firstCh)) {
+        if (gap > refH * 0.55f) addSpace = true;
+    } else if (isAsciiDigit(lastCh) && isAsciiDigit(firstCh) && gap < refH * 0.32f) {
+        addSpace = false;
+    } else if (gap >= refH * 0.14f) {
+        addSpace = true;
+    }
+
+    if (addSpace) {
+        dst.wtext.push_back(L' ');
+        dst.utf8.push_back(' ');
+        const int sx1 = (std::min)(dst.box.x + dst.box.width, nextBlk.box.x);
+        const int sx2 = (std::max)(sx1 + 1, nextBlk.box.x);
+        const int sy1 = (std::min)(dst.box.y, nextBlk.box.y);
+        const int sy2 = (std::max)(dst.box.y + dst.box.height, nextBlk.box.y + nextBlk.box.height);
+        dst.charBoxes.emplace_back(sx1, sy1, sx2 - sx1, (std::max)(1, sy2 - sy1));
+    }
+
+    dst.wtext += nextBlk.wtext;
+    dst.utf8 += nextBlk.utf8;
+    dst.confidence = (dst.confidence + nextBlk.confidence) * 0.5f;
+    dst.charBoxes.insert(dst.charBoxes.end(), nextBlk.charBoxes.begin(), nextBlk.charBoxes.end());
+    if (dst.nativeLineId < 0 || (nextBlk.nativeLineId >= 0 && nextBlk.h() > dst.h())) {
+        dst.nativeLineId = nextBlk.nativeLineId;
+    }
+    if (nextBlk.nativeLineBottom > nextBlk.nativeLineTop) {
+        if (dst.nativeLineBottom <= dst.nativeLineTop) {
+            dst.nativeLineTop = nextBlk.nativeLineTop;
+            dst.nativeLineBottom = nextBlk.nativeLineBottom;
+        } else {
+            dst.nativeLineTop = (std::min)(dst.nativeLineTop, nextBlk.nativeLineTop);
+            dst.nativeLineBottom = (std::max)(dst.nativeLineBottom, nextBlk.nativeLineBottom);
+        }
+    }
+
+    const int nx1 = (std::min)(dst.box.x, nextBlk.box.x);
+    const int ny1 = (std::min)(dst.box.y, nextBlk.box.y);
+    const int nx2 = (std::max)(dst.box.x + dst.box.width, nextBlk.box.x + nextBlk.box.width);
+    const int ny2 = (std::max)(dst.box.y + dst.box.height, nextBlk.box.y + nextBlk.box.height);
+    dst.box = cv::Rect(nx1, ny1, (std::max)(1, nx2 - nx1), (std::max)(1, ny2 - ny1));
+}
 
 cv::Rect mapTokenBoxToOrigRect(
     float x1, float y1, float x2, float y2,
@@ -367,11 +464,20 @@ cv::Rect mapTokenBoxToOrigRect(
 
 float computeMedianBlockHeight(const std::vector<AtomicLayoutBlock>& blocks) {
     if (blocks.empty()) return 16.0f;
-    std::vector<float> heights;
-    heights.reserve(blocks.size());
+    std::vector<float> bodyHeights;
+    std::vector<float> allHeights;
+    bodyHeights.reserve(blocks.size());
+    allHeights.reserve(blocks.size());
     for (const auto& b : blocks) {
-        if (b.box.height > 1) heights.push_back(static_cast<float>(b.box.height));
+        if (b.box.height > 1) {
+            const float bh = static_cast<float>(b.box.height);
+            allHeights.push_back(bh);
+            if (!isShortGlyphPunctuationText(b.wtext)) {
+                bodyHeights.push_back(bh);
+            }
+        }
     }
+    auto& heights = !bodyHeights.empty() ? bodyHeights : allHeights;
     if (heights.empty()) return 16.0f;
     const size_t mid = heights.size() / 2;
     std::nth_element(heights.begin(), heights.begin() + static_cast<std::ptrdiff_t>(mid), heights.end());
@@ -382,7 +488,14 @@ std::vector<float> clusterRowCentersStrict(const std::vector<AtomicLayoutBlock>&
     if (subset.empty()) return {};
     std::vector<float> cys;
     cys.reserve(subset.size());
-    for (const auto& b : subset) cys.push_back(b.cy());
+    for (const auto& b : subset) {
+        if (!isShortGlyphPunctuationText(b.wtext) || b.h() >= medH * 0.62f) {
+            cys.push_back(b.cy());
+        }
+    }
+    if (cys.empty()) {
+        for (const auto& b : subset) cys.push_back(b.cy());
+    }
     std::sort(cys.begin(), cys.end());
 
     std::vector<float> centers;
@@ -757,6 +870,11 @@ void clusterAlignedRowsInRegion(
         return otherRowHasLeftEdge && otherRowHasRightCol;
     };
 
+    const float regionMedH = computeMedianBlockHeight(blocks);
+    const float maxScanLimit = mergeWordTokens
+        ? (std::max)(18.0f, regionMedH * 1.35f)
+        : (std::max)(8.0f, regionMedH * 0.60f);
+
     for (size_t orderIdx = 0; orderIdx < byX.size(); ++orderIdx) {
         const size_t seedIdx = byX[orderIdx];
         if (consumed[seedIdx]) continue;
@@ -776,22 +894,59 @@ void clusterAlignedRowsInRegion(
                 const auto& cand = blocks[candIdx];
                 if (cand.wtext.empty()) continue;
 
-                const float localH = (std::max)(10.0f, (cur.h() + cand.h()) * 0.5f);
-                const float minH = (std::max)(8.0f, (std::min)(cur.h(), cand.h()));
-                const float maxMergeGap = mergeWordTokens
-                    ? (std::max)(9.0f, localH * 0.78f)
-                    : (std::max)(3.0f, minH * 0.18f);
                 const float gap = cand.left() - cur.right();
-                if (gap > maxMergeGap) {
+                if (gap > (std::max)(maxScanLimit, (std::max)(cur.h(), cand.h()) * 1.15f)) {
                     break; // 后续 X 更大，无需继续向后扫描
                 }
-                if (gap < -minH * 0.45f) continue;
+
+                const bool sameNativeLine = (cur.nativeLineId >= 0 && cur.nativeLineId == cand.nativeLineId);
+                const float maxH = (std::max)(10.0f, (std::max)(cur.h(), cand.h()));
+                const float localH = (std::max)(10.0f, (cur.h() + cand.h()) * 0.5f);
+                const float minH = (std::max)(8.0f, (std::min)(cur.h(), cand.h()));
+
+                const bool curShort = isShortGlyphPunctuationText(cur.wtext) ||
+                                      (cur.wtext.size() <= 2 && cur.h() < maxH * 0.62f && (sameNativeLine || mergeWordTokens));
+                const bool candShort = isShortGlyphPunctuationText(cand.wtext) ||
+                                       (cand.wtext.size() <= 2 && cand.h() < maxH * 0.62f && (sameNativeLine || mergeWordTokens));
+                const bool eitherShort = (curShort || candShort) && (mergeWordTokens || sameNativeLine);
+
+                const float effH = eitherShort ? maxH : localH;
+                const float maxMergeGap = mergeWordTokens
+                    ? (isBulletListMarker(cur.wtext) ? (std::max)(14.0f, effH * 1.10f)
+                                                     : (eitherShort ? (std::max)(10.0f, effH * 0.85f)
+                                                                    : (std::max)(9.0f, localH * 0.78f)))
+                    : (eitherShort ? (std::max)(6.0f, effH * 0.45f) : (std::max)(3.0f, minH * 0.18f));
+                if (gap > maxMergeGap) continue;
+                const float minNegOverlap = eitherShort
+                    ? -(std::min)(cur.w(), cand.w()) * 0.45f - 2.0f
+                    : -minH * 0.45f;
+                if (gap < minNegOverlap) continue;
 
                 const float dy = std::abs(cand.cy() - cur.cy());
                 const float overlapY = (std::min)(cur.bottom(), cand.bottom()) - (std::max)(cur.top(), cand.top());
-                if (dy <= (std::max)(3.6f, minH * 0.28f) && overlapY >= minH * 0.55f) {
-                    if (mergeWordTokens && gap >= 5.5f &&
-                        isSharedColumnCorridor(cur.right(), cand.left(), cur.cy(), localH)) {
+                bool vertMatch = (dy <= (std::max)(3.6f, minH * 0.28f) && overlapY >= minH * 0.55f);
+
+                if (!vertMatch && eitherShort) {
+                    const AtomicLayoutBlock& body = (cur.h() >= cand.h()) ? cur : cand;
+                    const AtomicLayoutBlock& glyph = (cur.h() >= cand.h()) ? cand : cur;
+                    const float refH = (std::max)(10.0f, body.h());
+                    const bool inBodyBand =
+                        (glyph.cy() >= body.top() - 0.15f * refH) &&
+                        (glyph.cy() <= body.bottom() + 0.25f * refH) &&
+                        (glyph.top() <= body.bottom() + 0.25f * refH) &&
+                        (glyph.bottom() >= body.top() - 0.15f * refH);
+                    const bool inNativeBand = sameNativeLine &&
+                        (glyph.cy() >= body.top() - 0.35f * refH) &&
+                        (glyph.cy() <= body.bottom() + 0.40f * refH);
+                    if (inBodyBand || inNativeBand) {
+                        vertMatch = true;
+                    }
+                }
+
+                if (vertMatch) {
+                    const bool protectBullet = isBulletListMarker(cur.wtext) && gap <= maxH * 1.10f;
+                    if (mergeWordTokens && !protectBullet && gap >= 5.5f &&
+                        isSharedColumnCorridor(cur.right(), cand.left(), cur.cy(), effH)) {
                         continue; // 贯穿多行的表格列走廊留给 Step 2 以 \t 分列
                     }
                     if (gap < bestGap) {
@@ -805,42 +960,8 @@ void clusterAlignedRowsInRegion(
                 const size_t attachIdx = byX[static_cast<size_t>(bestNextOrder)];
                 consumed[attachIdx] = true;
                 auto& nextBlk = blocks[attachIdx];
-
-                const float localH = (std::max)(10.0f, (cur.h() + nextBlk.h()) * 0.5f);
-                const float gap = nextBlk.left() - cur.right();
-                const wchar_t lastCh = cur.wtext.back();
-                const wchar_t firstCh = nextBlk.wtext.front();
-                bool addSpace = false;
-                if (isCjkOrFullwidth(lastCh) || isCjkOrFullwidth(firstCh)) {
-                    if (gap > localH * 0.65f) addSpace = true;
-                } else if (isTightConnectorLeft(lastCh) || isTightConnectorRight(firstCh)) {
-                    if (gap > localH * 0.55f) addSpace = true;
-                } else if (isAsciiDigit(lastCh) && isAsciiDigit(firstCh) && gap < localH * 0.32f) {
-                    addSpace = false;
-                } else if (gap >= localH * 0.14f) {
-                    addSpace = true;
-                }
-
-                if (addSpace) {
-                    cur.wtext.push_back(L' ');
-                    cur.utf8.push_back(' ');
-                    const int sx1 = (std::min)(cur.box.x + cur.box.width, nextBlk.box.x);
-                    const int sx2 = (std::max)(sx1 + 1, nextBlk.box.x);
-                    const int sy1 = (std::min)(cur.box.y, nextBlk.box.y);
-                    const int sy2 = (std::max)(cur.box.y + cur.box.height, nextBlk.box.y + nextBlk.box.height);
-                    cur.charBoxes.emplace_back(sx1, sy1, sx2 - sx1, (std::max)(1, sy2 - sy1));
-                }
-
-                cur.wtext += nextBlk.wtext;
-                cur.utf8 += nextBlk.utf8;
-                cur.confidence = (cur.confidence + nextBlk.confidence) * 0.5f;
-                cur.charBoxes.insert(cur.charBoxes.end(), nextBlk.charBoxes.begin(), nextBlk.charBoxes.end());
-
-                const int nx1 = (std::min)(cur.box.x, nextBlk.box.x);
-                const int ny1 = (std::min)(cur.box.y, nextBlk.box.y);
-                const int nx2 = (std::max)(cur.box.x + cur.box.width, nextBlk.box.x + nextBlk.box.width);
-                const int ny2 = (std::max)(cur.box.y + cur.box.height, nextBlk.box.y + nextBlk.box.height);
-                cur.box = cv::Rect(nx1, ny1, (std::max)(1, nx2 - nx1), (std::max)(1, ny2 - ny1));
+                const float refH = (std::max)(10.0f, (std::max)(cur.h(), nextBlk.h()));
+                appendBlockHorizontal(cur, nextBlk, refH);
                 extended = true;
             }
         }
@@ -850,8 +971,24 @@ void clusterAlignedRowsInRegion(
 
     if (phraseCells.empty()) return;
 
-    // Step 2: 严苛水平基线锁同行分组（拒绝错位滚雪球漂移，仅真正对齐的单元格归为同一逻辑行）
-    std::sort(phraseCells.begin(), phraseCells.end(), [](const AtomicLayoutBlock& a, const AtomicLayoutBlock& b) {
+    // Step 2: 两阶段水平基线锁同行分组——先聚常规正文主行（严守极差锁与表格列隔离），
+    // 再将孤立矮字形/矮标点/「一」/列表圆点按纵轴包络或原生 OcrLine 精准归入所属正文行，杜绝满屏独立标点行
+    std::vector<AtomicLayoutBlock> normalCells;
+    std::vector<AtomicLayoutBlock> shortGlyphCells;
+    normalCells.reserve(phraseCells.size());
+    for (auto& cell : phraseCells) {
+        if (isShortGlyphPunctuationText(cell.wtext) && cell.h() < regionMedH * 0.65f) {
+            shortGlyphCells.push_back(std::move(cell));
+        } else {
+            normalCells.push_back(std::move(cell));
+        }
+    }
+    if (normalCells.empty()) {
+        normalCells = std::move(shortGlyphCells);
+        shortGlyphCells.clear();
+    }
+
+    std::sort(normalCells.begin(), normalCells.end(), [](const AtomicLayoutBlock& a, const AtomicLayoutBlock& b) {
         return a.cy() < b.cy();
     });
 
@@ -865,13 +1002,21 @@ void clusterAlignedRowsInRegion(
         float maxBotAll = -FLT_MAX;
         float sumCy = 0.0f;
         float sumH = 0.0f;
+        size_t bodyCellCount = 0;
 
-        float avgCy() const noexcept { return cells.empty() ? 0.0f : sumCy / static_cast<float>(cells.size()); }
-        float avgH() const noexcept { return cells.empty() ? 16.0f : sumH / static_cast<float>(cells.size()); }
+        float avgCy() const noexcept { return bodyCellCount == 0 ? 0.0f : sumCy / static_cast<float>(bodyCellCount); }
+        float avgH() const noexcept { return bodyCellCount == 0 ? 16.0f : sumH / static_cast<float>(bodyCellCount); }
+        bool hasNativeLine(int lineId) const noexcept {
+            if (lineId < 0) return false;
+            for (const auto& c : cells) {
+                if (c.nativeLineId == lineId) return true;
+            }
+            return false;
+        }
     };
 
     std::vector<AlignedRowCandidate> candidateRows;
-    for (auto& cell : phraseCells) {
+    for (auto& cell : normalCells) {
         int bestRow = -1;
         float bestDy = FLT_MAX;
         for (int r = static_cast<int>(candidateRows.size()) - 1; r >= 0; --r) {
@@ -928,6 +1073,7 @@ void clusterAlignedRowsInRegion(
             dst.maxBotAll = (std::max)(dst.maxBotAll, cell.bottom());
             dst.sumCy += cell.cy();
             dst.sumH += cell.h();
+            ++dst.bodyCellCount;
             dst.cells.push_back(std::move(cell));
         } else {
             AlignedRowCandidate nr;
@@ -936,7 +1082,69 @@ void clusterAlignedRowsInRegion(
             nr.minTop = cell.top();
             nr.sumCy = cell.cy();
             nr.sumH = cell.h();
+            nr.bodyCellCount = 1;
             nr.cells.push_back(std::move(cell));
+            candidateRows.push_back(std::move(nr));
+        }
+    }
+
+    // Step 2b: 将孤立矮字形/矮标点安全归入匹配的正文主行（绝不拉低主行高度与纵轴极差）
+    for (auto& glyph : shortGlyphCells) {
+        int bestRow = -1;
+        bool bestSameNative = false;
+        float bestScore = FLT_MAX;
+        for (int r = 0; r < static_cast<int>(candidateRows.size()); ++r) {
+            const auto& row = candidateRows[static_cast<size_t>(r)];
+            const float rowH = (std::max)(10.0f, row.avgH());
+            const bool sameNative = row.hasNativeLine(glyph.nativeLineId);
+            const bool inEnvelope =
+                (glyph.cy() >= row.minTop - 0.15f * rowH) &&
+                (glyph.cy() <= row.maxBotAll + 0.25f * rowH) &&
+                (glyph.top() <= row.maxBotAll + 0.25f * rowH) &&
+                (glyph.bottom() >= row.minTop - 0.15f * rowH);
+            const bool inNativeEnvelope = sameNative &&
+                (glyph.cy() >= row.minTop - 0.35f * rowH) &&
+                (glyph.cy() <= row.maxBotAll + 0.40f * rowH);
+            if (!inEnvelope && !inNativeEnvelope) continue;
+
+            bool horizClash = false;
+            float nearestDx = FLT_MAX;
+            for (const auto& existing : row.cells) {
+                const float ox = (std::min)(existing.right(), glyph.right()) - (std::max)(existing.left(), glyph.left());
+                const float minW = (std::min)(existing.w(), glyph.w());
+                if (ox > (std::max)(3.0f, minW * 0.35f)) {
+                    horizClash = true;
+                    break;
+                }
+                const float dx = (glyph.right() < existing.left())
+                    ? (existing.left() - glyph.right())
+                    : ((glyph.left() > existing.right()) ? (glyph.left() - existing.right()) : 0.0f);
+                nearestDx = (std::min)(nearestDx, dx);
+            }
+            if (horizClash) continue;
+
+            const float maxAllowedDx = sameNative ? (std::max)(96.0f, rowH * 6.0f) : (std::max)(48.0f, rowH * 3.0f);
+            if (nearestDx > maxAllowedDx) continue;
+
+            const float score = std::abs(glyph.cy() - row.avgCy()) + nearestDx * 0.08f;
+            if ((sameNative && !bestSameNative) || (sameNative == bestSameNative && score < bestScore)) {
+                bestSameNative = sameNative;
+                bestScore = score;
+                bestRow = r;
+            }
+        }
+
+        if (bestRow >= 0) {
+            candidateRows[static_cast<size_t>(bestRow)].cells.push_back(std::move(glyph));
+        } else {
+            AlignedRowCandidate nr;
+            nr.minCy = nr.maxCy = glyph.cy();
+            nr.minBot = nr.maxBot = nr.maxBotAll = glyph.bottom();
+            nr.minTop = glyph.top();
+            nr.sumCy = glyph.cy();
+            nr.sumH = glyph.h();
+            nr.bodyCellCount = 1;
+            nr.cells.push_back(std::move(glyph));
             candidateRows.push_back(std::move(nr));
         }
     }
@@ -1088,6 +1296,31 @@ void clusterAlignedRowsInRegion(
         std::sort(cells.begin(), cells.end(), [](const AtomicLayoutBlock& a, const AtomicLayoutBlock& b) {
             return a.left() < b.left();
         });
+
+        // 同行矮字形/矮标点无缝吸附：将 Step 2b 归入本行且紧邻正文的标点/列表符号直接拼合，避免被 Step 3 误插 \t
+        if (cells.size() >= 2) {
+            const float rowRefH = (std::max)(10.0f, candidateRows[r].avgH());
+            std::vector<AtomicLayoutBlock> stitched;
+            stitched.reserve(cells.size());
+            for (auto& c : cells) {
+                if (!stitched.empty()) {
+                    auto& prev = stitched.back();
+                    const float gap = c.left() - prev.right();
+                    const bool prevShort = isShortGlyphPunctuationText(prev.wtext);
+                    const bool curShort = isShortGlyphPunctuationText(c.wtext);
+                    const bool eitherShort = prevShort || curShort;
+                    const float maxStitchGap = isBulletListMarker(prev.wtext)
+                        ? (std::max)(16.0f, rowRefH * 1.25f)
+                        : (std::max)(12.0f, rowRefH * 1.05f);
+                    if (eitherShort && gap <= maxStitchGap) {
+                        appendBlockHorizontal(prev, c, rowRefH);
+                        continue;
+                    }
+                }
+                stitched.push_back(std::move(c));
+            }
+            cells = std::move(stitched);
+        }
 
         std::vector<AtomicLayoutBlock> curGroup;
         curGroup.reserve(cells.size());
@@ -1328,21 +1561,6 @@ LuminanceStats computeLuminancePercentiles(const cv::Mat& image) noexcept {
     return stats;
 }
 
-size_t scoreRecognizedTokensQuality(const std::vector<OcrWordToken>& tokens) noexcept {
-    size_t score = 0;
-    for (const auto& t : tokens) {
-        for (wchar_t ch : t.text) {
-            if (ch <= L' ') continue;
-            if (isCjkOrFullwidth(ch) || isAsciiAlpha(ch) || isAsciiDigit(ch)) {
-                score += 3;
-            } else {
-                score += 1;
-            }
-        }
-    }
-    return score;
-}
-
 bool runWinOcrOnPreparedMat(
     wmo::OcrEngine const& engine,
     const cv::Mat& srcImg,
@@ -1384,17 +1602,55 @@ bool runWinOcrOnPreparedMat(
         }
     }
 
+    int nextNativeLineId = 0;
+    auto appendNativeLine = [&](wmo::OcrLine const& line, float yOffset, size_t dedupLimit, float dedupLocalYBound) {
+        struct RawWord {
+            std::wstring text;
+            wf::Rect br{};
+        };
+        std::vector<RawWord> words;
+        float lineTop = FLT_MAX;
+        float lineBot = -FLT_MAX;
+        for (auto const& w : line.Words()) {
+            std::wstring wt(w.Text().c_str());
+            if (wt.empty()) continue;
+            const wf::Rect br = w.BoundingRect();
+            const float gy = br.Y + yOffset;
+            lineTop = (std::min)(lineTop, gy);
+            lineBot = (std::max)(lineBot, gy + br.Height);
+            words.push_back(RawWord{std::move(wt), br});
+        }
+        if (words.empty()) return;
+        const int lineId = nextNativeLineId++;
+        for (auto& rw : words) {
+            const float globalY = rw.br.Y + yOffset;
+            if (yOffset > 0.0f && rw.br.Y < dedupLocalYBound + rw.br.Height) {
+                bool duplicate = false;
+                const float candCy = globalY + rw.br.Height * 0.5f;
+                for (size_t k = 0; k < dedupLimit; ++k) {
+                    const auto& existing = outTokens[k];
+                    if (existing.y + existing.h < yOffset - 4.0f) continue;
+                    if (existing.text == rw.text &&
+                        std::abs(existing.cy() - candCy) <= (std::max)(6.0f, rw.br.Height * 0.6f) &&
+                        std::abs(existing.x - rw.br.X) <= (std::max)(8.0f, rw.br.Width * 0.5f)) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (duplicate) continue;
+            }
+            outTokens.push_back(OcrWordToken{
+                std::move(rw.text), rw.br.X, globalY, rw.br.Width, rw.br.Height,
+                lineId, lineTop, lineBot});
+        }
+    };
+
     if (prepared.rows <= maxDim) {
         wgi::SoftwareBitmap bitmap = matToBitmap(prepared);
         if (!bitmap) return false;
         wmo::OcrResult result = engine.RecognizeAsync(bitmap).get();
         for (auto const& line : result.Lines()) {
-            for (auto const& w : line.Words()) {
-                std::wstring wt(w.Text().c_str());
-                if (wt.empty()) continue;
-                wf::Rect br = w.BoundingRect();
-                outTokens.push_back(OcrWordToken{std::move(wt), br.X, br.Y, br.Width, br.Height});
-            }
+            appendNativeLine(line, 0.0f, 0u, 0.0f);
         }
     } else {
         const int overlap = (std::min)(96, maxDim / 8);
@@ -1408,28 +1664,7 @@ bool runWinOcrOnPreparedMat(
             const size_t prevTokenCount = outTokens.size();
             wmo::OcrResult result = engine.RecognizeAsync(bitmap).get();
             for (auto const& line : result.Lines()) {
-                for (auto const& w : line.Words()) {
-                    std::wstring wt(w.Text().c_str());
-                    if (wt.empty()) continue;
-                    wf::Rect br = w.BoundingRect();
-                    const float globalY = br.Y + static_cast<float>(tileTop);
-                    if (tileTop > 0 && br.Y < static_cast<float>(overlap) + br.Height) {
-                        bool duplicate = false;
-                        const float candCy = globalY + br.Height * 0.5f;
-                        for (size_t k = 0; k < prevTokenCount; ++k) {
-                            const auto& existing = outTokens[k];
-                            if (existing.y + existing.h < static_cast<float>(tileTop) - 4.0f) continue;
-                            if (existing.text == wt &&
-                                std::abs(existing.cy() - candCy) <= (std::max)(6.0f, br.Height * 0.6f) &&
-                                std::abs(existing.x - br.X) <= (std::max)(8.0f, br.Width * 0.5f)) {
-                                duplicate = true;
-                                break;
-                            }
-                        }
-                        if (duplicate) continue;
-                    }
-                    outTokens.push_back(OcrWordToken{std::move(wt), br.X, globalY, br.Width, br.Height});
-                }
+                appendNativeLine(line, static_cast<float>(tileTop), prevTokenCount, static_cast<float>(overlap));
             }
             if (tileTop + tileH >= prepared.rows) break;
         }
@@ -1438,6 +1673,40 @@ bool runWinOcrOnPreparedMat(
 }
 
 }  // namespace
+
+size_t OcrEngine::scoreRecognizedTokensQuality(const std::vector<OcrWordToken>& tokens) noexcept {
+    int64_t score = 0;
+    size_t totalTokens = 0;
+    size_t isolatedPunctTokens = 0;
+    for (const auto& t : tokens) {
+        if (t.text.empty()) continue;
+        ++totalTokens;
+        if (isIsolatedPunctuationToken(t.text)) {
+            ++isolatedPunctTokens;
+            continue;
+        }
+        for (wchar_t ch : t.text) {
+            if (ch <= L' ') continue;
+            if (isCjkOrFullwidth(ch) || isAsciiAlpha(ch) || isAsciiDigit(ch)) {
+                score += 3;
+            } else {
+                score += 1;
+            }
+        }
+    }
+    const size_t allowedIsolated = (std::max)(static_cast<size_t>(2), totalTokens / 4u);
+    if (isolatedPunctTokens <= allowedIsolated) {
+        score += static_cast<int64_t>(isolatedPunctTokens);
+    } else {
+        const size_t excess = isolatedPunctTokens - allowedIsolated;
+        score += static_cast<int64_t>(allowedIsolated);
+        score -= static_cast<int64_t>(excess) * 4;
+        if (totalTokens > 0 && isolatedPunctTokens * 2u > totalTokens) {
+            score -= static_cast<int64_t>(isolatedPunctTokens) * 2;
+        }
+    }
+    return score > 0 ? static_cast<size_t>(score) : 0u;
+}
 
 WindowsOcrScalePlan OcrEngine::planWindowsOcrScaling(int srcWidth, int srcHeight, int engineMaxDim) noexcept {
     WindowsOcrScalePlan plan{};
@@ -3674,6 +3943,11 @@ std::vector<OcrResult> OcrEngine::assembleLinesWithXYCut(
         ab.confidence = 1.0f;
         ab.box = origRect;
         ab.charBoxes = buildProportionalCharBoxes(ab.utf8, origRect);
+        ab.nativeLineId = tok.nativeLineId;
+        if (tok.nativeLineId >= 0 && tok.nativeLineBottom > tok.nativeLineTop) {
+            ab.nativeLineTop = tok.nativeLineTop / safeScale - static_cast<float>(borderPad);
+            ab.nativeLineBottom = tok.nativeLineBottom / safeScale - static_cast<float>(borderPad);
+        }
         wordBlocks.push_back(std::move(ab));
     }
     if (wordBlocks.empty()) return {};
@@ -3687,206 +3961,6 @@ std::vector<OcrResult> OcrEngine::assembleLinesWithXYCut(
     recursiveLayoutXYCut(
         std::move(wordBlocks), medH, dividerXs, 0, /*mergeWordTokens=*/true, nextRegionId, nextAlignedRowId, results);
     return results;
-}
-
-bool OcrEngine::shouldSeamlessJoinSoftWrappedJsonLine(
-    std::string_view accumulatedText,
-    std::string_view nextLineText,
-    const cv::Rect* prevBox,
-    const cv::Rect* nextBox) noexcept {
-    if (accumulatedText.empty() || nextLineText.empty()) {
-        return false;
-    }
-
-    // 1. 物理同栏邻接校验（避免把左栏底行与右栏顶行或跨越大幅留白的无关文本误粘）
-    if (prevBox != nullptr && nextBox != nullptr &&
-        prevBox->width > 0 && prevBox->height > 0 &&
-        nextBox->width > 0 && nextBox->height > 0) {
-        const int maxH = (std::max)(prevBox->height, nextBox->height);
-        if (nextBox->y < prevBox->y - maxH / 2) {
-            return false;
-        }
-        const int verticalGap = nextBox->y - (prevBox->y + prevBox->height);
-        const int maxGap = (std::max)(22, static_cast<int>(std::lround(static_cast<float>(maxH) * 2.4f)));
-        if (verticalGap > maxGap) {
-            return false;
-        }
-        const int hOverlap = (std::min)(prevBox->x + prevBox->width, nextBox->x + nextBox->width) -
-                             (std::max)(prevBox->x, nextBox->x);
-        if (hOverlap <= 0) {
-            return false;
-        }
-    }
-
-    auto isJsonKeyStart = [](std::string_view s, size_t start) noexcept -> bool {
-        if (start >= s.size() || s[start] != '"') return false;
-        size_t j = start + 1;
-        size_t keyLen = 0;
-        while (j < s.size() && s[j] != '"' && s[j] != '\r' && s[j] != '\n') {
-            const unsigned char ch = static_cast<unsigned char>(s[j]);
-            if (ch < 0x20) return false;
-            ++j;
-            ++keyLen;
-            if (keyLen > 96) return false;
-        }
-        if (keyLen == 0 || j >= s.size() || s[j] != '"') return false;
-        size_t k = j + 1;
-        while (k < s.size() && (s[k] == ' ' || s[k] == '\t')) ++k;
-        return (k < s.size() && s[k] == ':');
-    };
-
-    // 2. 精确双引号状态机（跳过 \" / \\ 转义），仅当处于未闭合 JSON 字符串且具备 JSON 语法上下文时触发
-    bool inString = false;
-    bool escaped = false;
-    bool hasJsonContext = false;
-    bool lastOpenAfterJsonPunct = false;
-    char lastNonSpaceOutside = '\0';
-
-    for (size_t i = 0; i < accumulatedText.size(); ++i) {
-        const char ch = accumulatedText[i];
-        if (inString) {
-            if (escaped) {
-                escaped = false;
-                continue;
-            }
-            if (ch == '\\') {
-                escaped = true;
-                continue;
-            }
-            if (ch == '"') {
-                inString = false;
-                lastNonSpaceOutside = '"';
-            }
-            continue;
-        }
-
-        if (ch == '"') {
-            if (!hasJsonContext && isJsonKeyStart(accumulatedText, i)) {
-                hasJsonContext = true;
-            }
-            lastOpenAfterJsonPunct = (lastNonSpaceOutside == ':' ||
-                                      lastNonSpaceOutside == ',' ||
-                                      lastNonSpaceOutside == '[' ||
-                                      lastNonSpaceOutside == '{');
-            inString = true;
-            escaped = false;
-            continue;
-        }
-
-        if (ch == ':' && lastNonSpaceOutside == '"') {
-            hasJsonContext = true;
-        }
-        if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
-            lastNonSpaceOutside = ch;
-        }
-    }
-
-    if (inString && (hasJsonContext || lastOpenAfterJsonPunct)) {
-        // 3. 防呆护栏：若前一行实际因 OCR 漏掉闭合引号，而 nextLineText 已直接以新的 JSON 键 `"Key":` 开头，严禁误合并
-        size_t nextStart = 0;
-        while (nextStart < nextLineText.size() &&
-               (nextLineText[nextStart] == ' ' || nextLineText[nextStart] == '\t')) {
-            ++nextStart;
-        }
-        if (nextStart < nextLineText.size() && !isJsonKeyStart(nextLineText, nextStart)) {
-            return true;
-        }
-        return false;
-    }
-
-    // 4. 通用软折行续接扩展：长 URL (`https://...`) 与 Windows 本地/UNC 文件路径 (`C:\...` / `\\host\...`) 跨行折断
-    {
-        // 提取 accumulatedText 最后一行（最近一个换行符之后）
-        size_t lastNl = accumulatedText.find_last_of("\r\n");
-        std::string_view prevLine = (lastNl == std::string_view::npos)
-            ? accumulatedText
-            : accumulatedText.substr(lastNl + 1);
-        while (!prevLine.empty() && (prevLine.back() == ' ' || prevLine.back() == '\t')) {
-            prevLine.remove_suffix(1);
-        }
-        std::string_view nextTrim = nextLineText;
-        while (!nextTrim.empty() && (nextTrim.front() == ' ' || nextTrim.front() == '\t')) {
-            nextTrim.remove_prefix(1);
-        }
-        while (!nextTrim.empty() && (nextTrim.back() == ' ' || nextTrim.back() == '\t')) {
-            nextTrim.remove_suffix(1);
-        }
-        if (prevLine.empty() || nextTrim.empty() || nextTrim.find('\t') != std::string_view::npos) {
-            return false;
-        }
-
-        // 取 prevLine 末尾最后一个非空 token
-        const size_t lastSpace = prevLine.find_last_of(" \t");
-        const std::string_view prevTailToken = (lastSpace == std::string_view::npos)
-            ? prevLine
-            : prevLine.substr(lastSpace + 1);
-
-        auto startsWithCaseInsensitive = [](std::string_view s, std::string_view prefix) noexcept -> bool {
-            if (s.size() < prefix.size()) return false;
-            for (size_t i = 0; i < prefix.size(); ++i) {
-                const unsigned char a = static_cast<unsigned char>(s[i]);
-                const unsigned char b = static_cast<unsigned char>(prefix[i]);
-                const unsigned char la = (a >= 'A' && a <= 'Z') ? static_cast<unsigned char>(a + 32) : a;
-                const unsigned char lb = (b >= 'A' && b <= 'Z') ? static_cast<unsigned char>(b + 32) : b;
-                if (la != lb) return false;
-            }
-            return true;
-        };
-
-        auto isUrlChar = [](unsigned char c) noexcept -> bool {
-            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-                   c == '/' || c == ':' || c == '.' || c == '-' || c == '_' || c == '?' ||
-                   c == '&' || c == '=' || c == '%' || c == '#' || c == '~' || c == '+' ||
-                   c == '@' || c == '!' || c == '$' || c == ',' || c == ';' || c == '(' || c == ')';
-        };
-
-        // 4a. 长 URL 软折行（如 https://host/a/b/ + c/d?x=1），严禁合并两条独立的 URL
-        const bool prevIsUrl =
-            startsWithCaseInsensitive(prevTailToken, "https://") ||
-            startsWithCaseInsensitive(prevTailToken, "http://");
-        const bool nextStartsNewUrl =
-            startsWithCaseInsensitive(nextTrim, "https://") ||
-            startsWithCaseInsensitive(nextTrim, "http://");
-        if (prevIsUrl && !nextStartsNewUrl && nextTrim.find(' ') == std::string_view::npos) {
-            bool allUrlChars = true;
-            bool nextHasUrlPunct = false;
-            for (char ch : nextTrim) {
-                const unsigned char uc = static_cast<unsigned char>(ch);
-                if (!isUrlChar(uc)) {
-                    allUrlChars = false;
-                    break;
-                }
-                if (uc == '/' || uc == '?' || uc == '&' || uc == '=' || uc == '%' || uc == '#' || uc == '.') {
-                    nextHasUrlPunct = true;
-                }
-            }
-            const char tailCh = prevTailToken.back();
-            const bool prevEndsWithUrlDelim =
-                tailCh == '/' || tailCh == '?' || tailCh == '&' || tailCh == '=' ||
-                tailCh == '%' || tailCh == '#' || tailCh == '-' || tailCh == '_';
-            if (allUrlChars && (prevEndsWithUrlDelim || (prevTailToken.size() >= 28 && nextHasUrlPunct))) {
-                return true;
-            }
-        }
-
-        // 4b. Windows 本地/UNC 文件路径在反斜杠 `\` 后软折行（如 C:\repo\Tools3000\ + build\Tools3000.exe）
-        const bool prevIsWinPath =
-            (prevTailToken.size() >= 4 &&
-             ((prevTailToken[0] >= 'A' && prevTailToken[0] <= 'Z') || (prevTailToken[0] >= 'a' && prevTailToken[0] <= 'z')) &&
-             prevTailToken[1] == ':' && prevTailToken[2] == '\\') ||
-            (prevTailToken.size() >= 4 && prevTailToken[0] == '\\' && prevTailToken[1] == '\\');
-        const bool nextStartsNewWinPath =
-            (nextTrim.size() >= 3 &&
-             ((nextTrim[0] >= 'A' && nextTrim[0] <= 'Z') || (nextTrim[0] >= 'a' && nextTrim[0] <= 'z')) &&
-             nextTrim[1] == ':' && nextTrim[2] == '\\') ||
-            (nextTrim.size() >= 2 && nextTrim[0] == '\\' && nextTrim[1] == '\\');
-        if (prevIsWinPath && prevTailToken.back() == '\\' && !nextStartsNewWinPath && !nextStartsNewUrl &&
-            nextTrim.front() != '\\' && nextTrim.front() != '"') {
-            return true;
-        }
-    }
-
-    return false;
 }
 
 std::string OcrEngine::orderTextBlocksWithXYCut(
