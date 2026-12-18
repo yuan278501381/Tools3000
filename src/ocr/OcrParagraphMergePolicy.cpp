@@ -648,4 +648,202 @@ bool copyOcrTextToClipboard(const std::string& raw,
     return tools3000::core::WinUtils::copyToClipboard(formatted);
 }
 
+bool OcrEngine::shouldSeamlessJoinSoftWrappedJsonLine(
+    std::string_view accumulatedText,
+    std::string_view nextLineText,
+    const cv::Rect* prevBox,
+    const cv::Rect* nextBox) noexcept {
+    if (accumulatedText.empty() || nextLineText.empty()) {
+        return false;
+    }
+
+    // 1. 物理同栏邻接校验（避免把左栏底行与右栏顶行或跨越大幅留白的无关文本误粘）
+    if (prevBox != nullptr && nextBox != nullptr &&
+        prevBox->width > 0 && prevBox->height > 0 &&
+        nextBox->width > 0 && nextBox->height > 0) {
+        const int maxH = (std::max)(prevBox->height, nextBox->height);
+        if (nextBox->y < prevBox->y - maxH / 2) {
+            return false;
+        }
+        const int verticalGap = nextBox->y - (prevBox->y + prevBox->height);
+        const int maxGap = (std::max)(22, static_cast<int>(std::lround(static_cast<float>(maxH) * 2.4f)));
+        if (verticalGap > maxGap) {
+            return false;
+        }
+        const int hOverlap = (std::min)(prevBox->x + prevBox->width, nextBox->x + nextBox->width) -
+                             (std::max)(prevBox->x, nextBox->x);
+        if (hOverlap <= 0) {
+            return false;
+        }
+    }
+
+    auto isJsonKeyStart = [](std::string_view s, size_t start) noexcept -> bool {
+        if (start >= s.size() || s[start] != '"') return false;
+        size_t j = start + 1;
+        size_t keyLen = 0;
+        while (j < s.size() && s[j] != '"' && s[j] != '\r' && s[j] != '\n') {
+            const unsigned char ch = static_cast<unsigned char>(s[j]);
+            if (ch < 0x20) return false;
+            ++j;
+            ++keyLen;
+            if (keyLen > 96) return false;
+        }
+        if (keyLen == 0 || j >= s.size() || s[j] != '"') return false;
+        size_t k = j + 1;
+        while (k < s.size() && (s[k] == ' ' || s[k] == '\t')) ++k;
+        return (k < s.size() && s[k] == ':');
+    };
+
+    // 2. 精确双引号状态机（跳过 \" / \\ 转义），仅当处于未闭合 JSON 字符串且具备 JSON 语法上下文时触发
+    bool inString = false;
+    bool escaped = false;
+    bool hasJsonContext = false;
+    bool lastOpenAfterJsonPunct = false;
+    char lastNonSpaceOutside = '\0';
+
+    for (size_t i = 0; i < accumulatedText.size(); ++i) {
+        const char ch = accumulatedText[i];
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (ch == '\\') {
+                escaped = true;
+                continue;
+            }
+            if (ch == '"') {
+                inString = false;
+                lastNonSpaceOutside = '"';
+            }
+            continue;
+        }
+
+        if (ch == '"') {
+            if (!hasJsonContext && isJsonKeyStart(accumulatedText, i)) {
+                hasJsonContext = true;
+            }
+            lastOpenAfterJsonPunct = (lastNonSpaceOutside == ':' ||
+                                      lastNonSpaceOutside == ',' ||
+                                      lastNonSpaceOutside == '[' ||
+                                      lastNonSpaceOutside == '{');
+            inString = true;
+            escaped = false;
+            continue;
+        }
+
+        if (ch == ':' && lastNonSpaceOutside == '"') {
+            hasJsonContext = true;
+        }
+        if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+            lastNonSpaceOutside = ch;
+        }
+    }
+
+    if (inString && (hasJsonContext || lastOpenAfterJsonPunct)) {
+        // 3. 防呆护栏：若前一行实际因 OCR 漏掉闭合引号，而 nextLineText 已直接以新的 JSON 键 `"Key":` 开头，严禁误合并
+        size_t nextStart = 0;
+        while (nextStart < nextLineText.size() &&
+               (nextLineText[nextStart] == ' ' || nextLineText[nextStart] == '\t')) {
+            ++nextStart;
+        }
+        if (nextStart < nextLineText.size() && !isJsonKeyStart(nextLineText, nextStart)) {
+            return true;
+        }
+        return false;
+    }
+
+    // 4. 通用软折行续接扩展：长 URL (`https://...`) 与 Windows 本地/UNC 文件路径 (`C:\...` / `\\host\...`) 跨行折断
+    {
+        size_t lastNl = accumulatedText.find_last_of("\r\n");
+        std::string_view prevLine = (lastNl == std::string_view::npos)
+            ? accumulatedText
+            : accumulatedText.substr(lastNl + 1);
+        while (!prevLine.empty() && (prevLine.back() == ' ' || prevLine.back() == '\t')) {
+            prevLine.remove_suffix(1);
+        }
+        std::string_view nextTrim = nextLineText;
+        while (!nextTrim.empty() && (nextTrim.front() == ' ' || nextTrim.front() == '\t')) {
+            nextTrim.remove_prefix(1);
+        }
+        while (!nextTrim.empty() && (nextTrim.back() == ' ' || nextTrim.back() == '\t')) {
+            nextTrim.remove_suffix(1);
+        }
+        if (prevLine.empty() || nextTrim.empty() || nextTrim.find('\t') != std::string_view::npos) {
+            return false;
+        }
+
+        const size_t lastSpace = prevLine.find_last_of(" \t");
+        const std::string_view prevTailToken = (lastSpace == std::string_view::npos)
+            ? prevLine
+            : prevLine.substr(lastSpace + 1);
+
+        auto startsWithCaseInsensitive = [](std::string_view s, std::string_view prefix) noexcept -> bool {
+            if (s.size() < prefix.size()) return false;
+            for (size_t i = 0; i < prefix.size(); ++i) {
+                const unsigned char a = static_cast<unsigned char>(s[i]);
+                const unsigned char b = static_cast<unsigned char>(prefix[i]);
+                const unsigned char la = (a >= 'A' && a <= 'Z') ? static_cast<unsigned char>(a + 32) : a;
+                const unsigned char lb = (b >= 'A' && b <= 'Z') ? static_cast<unsigned char>(b + 32) : b;
+                if (la != lb) return false;
+            }
+            return true;
+        };
+
+        auto isUrlChar = [](unsigned char c) noexcept -> bool {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                   c == '/' || c == ':' || c == '.' || c == '-' || c == '_' || c == '?' ||
+                   c == '&' || c == '=' || c == '%' || c == '#' || c == '~' || c == '+' ||
+                   c == '@' || c == '!' || c == '$' || c == ',' || c == ';' || c == '(' || c == ')';
+        };
+
+        // 4a. 长 URL 软折行（如 https://host/a/b/ + c/d?x=1），严禁合并两条独立的 URL
+        const bool prevIsUrl =
+            startsWithCaseInsensitive(prevTailToken, "https://") ||
+            startsWithCaseInsensitive(prevTailToken, "http://");
+        const bool nextStartsNewUrl =
+            startsWithCaseInsensitive(nextTrim, "https://") ||
+            startsWithCaseInsensitive(nextTrim, "http://");
+        if (prevIsUrl && !nextStartsNewUrl && nextTrim.find(' ') == std::string_view::npos) {
+            bool allUrlChars = true;
+            bool nextHasUrlPunct = false;
+            for (char ch : nextTrim) {
+                const unsigned char uc = static_cast<unsigned char>(ch);
+                if (!isUrlChar(uc)) {
+                    allUrlChars = false;
+                    break;
+                }
+                if (uc == '/' || uc == '?' || uc == '&' || uc == '=' || uc == '%' || uc == '#' || uc == '.') {
+                    nextHasUrlPunct = true;
+                }
+            }
+            const char tailCh = prevTailToken.back();
+            const bool prevEndsWithUrlDelim =
+                tailCh == '/' || tailCh == '?' || tailCh == '&' || tailCh == '=' ||
+                tailCh == '%' || tailCh == '#' || tailCh == '-' || tailCh == '_';
+            if (allUrlChars && (prevEndsWithUrlDelim || (prevTailToken.size() >= 28 && nextHasUrlPunct))) {
+                return true;
+            }
+        }
+
+        // 4b. Windows 本地/UNC 文件路径在反斜杠 `\` 后软折行（如 C:\repo\Tools3000\ + build\Tools3000.exe）
+        const bool prevIsWinPath =
+            (prevTailToken.size() >= 4 &&
+             ((prevTailToken[0] >= 'A' && prevTailToken[0] <= 'Z') || (prevTailToken[0] >= 'a' && prevTailToken[0] <= 'z')) &&
+             prevTailToken[1] == ':' && prevTailToken[2] == '\\') ||
+            (prevTailToken.size() >= 4 && prevTailToken[0] == '\\' && prevTailToken[1] == '\\');
+        const bool nextStartsNewWinPath =
+            (nextTrim.size() >= 3 &&
+             ((nextTrim[0] >= 'A' && nextTrim[0] <= 'Z') || (nextTrim[0] >= 'a' && nextTrim[0] <= 'z')) &&
+             nextTrim[1] == ':' && nextTrim[2] == '\\') ||
+            (nextTrim.size() >= 2 && nextTrim[0] == '\\' && nextTrim[1] == '\\');
+        if (prevIsWinPath && prevTailToken.back() == '\\' && !nextStartsNewWinPath && !nextStartsNewUrl &&
+            nextTrim.front() != '\\' && nextTrim.front() != '"') {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 } // namespace tools3000::ocr

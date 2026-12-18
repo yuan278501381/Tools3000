@@ -1841,14 +1841,7 @@ impl SettingsAppView {
         }
         let (_, masked) = slot.spec();
         let ph = slot.localized_placeholder();
-        let initial_val = slot.backup_field_key().and_then(|key| {
-            let b = self.domains.get("backup")?;
-            let s = b.get("settings").unwrap_or(b);
-            s.get(key)
-                .and_then(Value::as_str)
-                .filter(|v| !v.is_empty())
-                .map(ToString::to_string)
-        });
+        let initial_val = self.backup_cached_field(slot).filter(|v| !v.is_empty());
         let entity = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder(ph);
             if masked {
@@ -1910,13 +1903,8 @@ impl SettingsAppView {
         if let Some(ent) = self.lazy_inputs.get(&slot) {
             return ent.read(cx).value().to_string();
         }
-        if let Some(key) = slot.backup_field_key() {
-            if let Some(b) = self.domains.get("backup") {
-                let s = b.get("settings").unwrap_or(b);
-                if let Some(v) = s.get(key).and_then(Value::as_str) {
-                    return v.to_string();
-                }
-            }
+        if let Some(val) = self.backup_cached_field(slot) {
+            return val;
         }
         String::new()
     }
@@ -2016,12 +2004,16 @@ impl SettingsAppView {
         // 先淘汰不再属于当前页/弹窗的懒输入实体及其事件订阅
         self.lazy_inputs.retain(|slot, _| needed.contains(slot));
         self.lazy_input_subs.retain(|slot, _| needed.contains(slot));
+        let has_backup_inputs = needed.contains(&LazyInputSlot::BackupFolder);
         // 若离开云备份区域，下次重进可重新按最新后端域水合
-        if !needed.contains(&LazyInputSlot::BackupFolder) {
+        if !has_backup_inputs {
             self.backup_hydrated = false;
         }
         for slot in needed {
             let _ = self.ensure_lazy_input(slot, window, cx);
+        }
+        if has_backup_inputs {
+            self.sync_backup_inputs_hydration_state(window, cx);
         }
     }
 
@@ -3392,17 +3384,13 @@ impl SettingsAppView {
                     self.file_manager_config = v;
                 }
                 "_backup_settings" => {
-                    if let Some(folders) = v.get("detectedFolders").and_then(Value::as_array) {
-                        self.backup_detected_folders = folders.clone();
-                    }
-                    if let Some(s) = v.get("settings") {
-                        self.hydrate_backup_form(s, window, cx);
-                    }
-                    self.ui_values.insert("backup_meta".into(), v);
+                    self.on_backup_settings_received(v, window, cx);
                 }
                 "_backup_snapshots" => {
-                    if let Some(arr) = v.get("snapshots").and_then(Value::as_array) {
-                        self.backup_snapshots = arr.clone();
+                    if v.get("success").and_then(Value::as_bool).unwrap_or(true) {
+                        if let Some(arr) = v.get("snapshots").and_then(Value::as_array) {
+                            self.backup_snapshots = arr.clone();
+                        }
                     }
                 }
                 sync_tag @ ("__bak_save_then_run"
@@ -4017,7 +4005,7 @@ impl SettingsAppView {
         }
     }
 
-    fn hydrate_backup_form(&mut self, s: &Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn hydrate_backup_form(&mut self, s: &Value, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(en) = s.get("enabled").and_then(Value::as_bool) {
             self.backup_enabled = en;
         }
@@ -4052,29 +4040,10 @@ impl SettingsAppView {
                 ));
             }
         }
-        if !self.backup_hydrated {
-            let mut hydrated_any = false;
-            for slot in [
-                LazyInputSlot::BackupFolder,
-                LazyInputSlot::BackupWebdavUrl,
-                LazyInputSlot::BackupWebdavUser,
-                LazyInputSlot::BackupS3Endpoint,
-                LazyInputSlot::BackupS3Region,
-                LazyInputSlot::BackupS3Bucket,
-                LazyInputSlot::BackupS3Prefix,
-                LazyInputSlot::BackupS3Ak,
-            ] {
-                if let (Some(inp), Some(key)) = (self.try_lazy_input(slot).cloned(), slot.backup_field_key()) {
-                    hydrated_any = true;
-                    if let Some(val) = s.get(key).and_then(Value::as_str) {
-                        let owned = val.to_string();
-                        inp.update(cx, |st, cx| st.set_value(owned, window, cx));
-                    }
-                }
-            }
-            if hydrated_any {
-                self.backup_hydrated = true;
-            }
+        if !self.backup_hydrated
+            && self.hydrate_backup_inputs_from_settings(s, false, window, cx)
+        {
+            self.backup_hydrated = true;
         }
     }
 
