@@ -11660,9 +11660,127 @@ TEST(CapturePixPinUpgradeTest, ToolbarSixDotGripFreeDragAndSpotlightDropdownLayo
     EXPECT_TRUE(state.isMarkupToolActive);
 
     openDropdownMenu(state, DropdownType::NumberFormat, state.toolbarButtons.front().rect);
-    ASSERT_EQ(state.dropdownMenu.items.size(), 5u);
+    ASSERT_EQ(state.dropdownMenu.items.size(), 7u);
+    EXPECT_TRUE(state.dropdownMenu.items[5].isSeparator);
+    EXPECT_EQ(state.dropdownMenu.items[6].id, kNumberFormatHideLabelMenuId);
     commitDropdownSelection(state, DropdownType::NumberFormat, static_cast<int>(NumberFormat::Chinese));
     EXPECT_EQ(state.currentNumberFormat, NumberFormat::Chinese);
+    EXPECT_FALSE(state.currentNumberHideLabel);
+}
+
+TEST(CapturePixPinUpgradeTest, Issue336NumberBadgeHideLabelDotOnlyMode) {
+    using namespace tools3000::capture;
+
+    initializeMarkupTextRenderer();
+
+    CaptureState state;
+    state.currentTool = MarkupTool::Number;
+    state.isMarkupToolActive = true;
+    state.currentNumberFormat = NumberFormat::Roman;
+    state.currentNumberShape = NumberBadgeShape::RoundedSquare;
+    state.currentNumberHideLabel = false;
+    state.currentColor = MarkupColor::Red();
+    state.currentFillMode = true;
+    state.toolbarButtons.push_back(ToolbarButton{});
+    state.toolbarButtons.front().rect = D2D1::RectF(100.0f, 100.0f, 148.0f, 128.0f);
+
+    cv::Mat baseCanvas(200, 240, CV_8UC3, cv::Scalar(240, 240, 240));
+    state.markup.setBaseImage(baseCanvas);
+    state.markup.resetNumber(8, NumberFormat::Roman);
+
+    // 1. 正常带文字的罗马数字 VIII 在圆角方标下横向拉宽成胶囊，且中心区域存在白色编号笔画
+    auto* elem = state.markup.drawNumberMark(
+        cv::Point(120, 100), MarkupColor::Red(), 1.0f,
+        NumberBadgeShape::RoundedSquare, NumberFormat::Roman, false);
+    ASSERT_NE(elem, nullptr);
+    elem->fill = true;
+    elem->isActive = true;
+    state.activeElement = elem;
+    const cv::Rect labeledBox = elem->getBoundingBox();
+    EXPECT_GT(labeledBox.width, labeledBox.height);
+
+    auto countWhiteStrokePixelsInCenter = [](const cv::Mat& img, int cx, int cy) {
+        int count = 0;
+        for (int y = cy - 6; y <= cy + 6; ++y) {
+            for (int x = cx - 6; x <= cx + 6; ++x) {
+                const cv::Vec3b px = img.at<cv::Vec3b>(y, x);
+                if (px[0] > 200 && px[1] > 200 && px[2] > 200) {
+                    ++count;
+                }
+            }
+        }
+        return count;
+    };
+    const cv::Mat renderedLabeled = state.markup.getCompositeImage(false);
+    EXPECT_GT(countWhiteStrokePixelsInCenter(renderedLabeled, 120, 100), 8);
+
+    // 2. 选中已有序号后在下拉菜单开启「隐藏序号」，原地切换为圆点/方点且可撤销/重做
+    openDropdownMenu(state, DropdownType::NumberFormat, state.toolbarButtons.front().rect);
+    ASSERT_EQ(state.dropdownMenu.items.size(), 7u);
+    EXPECT_FALSE(state.dropdownMenu.items[6].isSelected);
+    commitDropdownSelection(state, DropdownType::NumberFormat, kNumberFormatHideLabelMenuId);
+    EXPECT_TRUE(state.currentNumberHideLabel);
+    EXPECT_TRUE(elem->hideNumberLabel);
+    EXPECT_EQ(elem->numberFormat, NumberFormat::Roman);
+    EXPECT_EQ(elem->numberValue, 8);
+
+    // 隐藏编号文字后，即使内部计数为 VIII (8)，包围盒也不再拉宽，回归对称正方
+    const cv::Rect hiddenBox = elem->getBoundingBox();
+    EXPECT_EQ(hiddenBox.width, hiddenBox.height);
+
+    // 渲染像素断言：中心 13x13 区域 0 白色文字笔画，且中心精准匹配 MarkupColor::Red() (244, 63, 94)
+    cv::Mat renderedHidden = state.markup.getCompositeImage(false);
+    EXPECT_EQ(countWhiteStrokePixelsInCenter(renderedHidden, 120, 100), 0);
+    const cv::Vec3b centerPx = renderedHidden.at<cv::Vec3b>(100, 120);
+    EXPECT_NEAR(centerPx[2], MarkupColor::Red().r, 4);
+    EXPECT_NEAR(centerPx[1], MarkupColor::Red().g, 4);
+    EXPECT_NEAR(centerPx[0], MarkupColor::Red().b, 4);
+
+    // Undo 恢复显示编号，Redo 重新切回隐藏圆点
+    ASSERT_TRUE(state.markup.undo());
+    ASSERT_EQ(state.markup.elements().size(), 1u);
+    EXPECT_FALSE(state.markup.elements().front()->hideNumberLabel);
+    ASSERT_TRUE(state.markup.redo());
+    ASSERT_EQ(state.markup.elements().size(), 1u);
+    EXPECT_TRUE(state.markup.elements().front()->hideNumberLabel);
+
+    // 3. 隐藏状态下继续落笔：仍按原制式递增计数，且新元素继承 hideNumberLabel=true
+    auto* elem2 = state.markup.drawNumberMark(
+        cv::Point(180, 100), MarkupColor::Red(), 1.0f,
+        NumberBadgeShape::Circle, state.currentNumberFormat, state.currentNumberHideLabel);
+    ASSERT_NE(elem2, nullptr);
+    EXPECT_EQ(elem2->numberValue, 9);
+    EXPECT_TRUE(elem2->hideNumberLabel);
+    EXPECT_EQ(state.markup.currentNumber(NumberFormat::Roman), 10);
+
+    // 4. 独立临时配置目录隔离测试真实磁盘持久化往返（/capture/markup/numberHideLabel）
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        ("tools3000_test_number_hide_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempCfgDir, ec);
+    struct TempCfgGuard {
+        std::filesystem::path dir;
+        ~TempCfgGuard() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempCfgDir};
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+    saveUserMarkupPreferences(state);
+    ASSERT_TRUE(cfg.flush());
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+    CaptureState reloaded;
+    loadUserMarkupPreferencesFromConfig(reloaded);
+    EXPECT_TRUE(reloaded.currentNumberHideLabel);
+
+    // 5. 显式点选具体制式时自动取消隐藏恢复编号显示
+    commitDropdownSelection(state, DropdownType::NumberFormat, static_cast<int>(NumberFormat::UpperAlpha));
+    EXPECT_EQ(state.currentNumberFormat, NumberFormat::UpperAlpha);
+    EXPECT_FALSE(state.currentNumberHideLabel);
 }
 
 TEST(CapturePixPinUpgradeTest, MultiFormatNumberBadgesAndMultiSpotlightUnionMasking) {

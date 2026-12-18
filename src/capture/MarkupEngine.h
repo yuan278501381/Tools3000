@@ -267,6 +267,7 @@ struct MarkupElement {
     float dpiScale = 1.0f;
     NumberBadgeShape numberShape = NumberBadgeShape::Circle;
     NumberFormat numberFormat = NumberFormat::Arabic;
+    bool hideNumberLabel = false; // 是否隐藏编号文字（仅显示徽章圆点/圆角方点）
     bool hasLeaderArrow = false; // 是否带有引出指向箭头 (Numbered Step Callout)
 
     // 马赛克块大小
@@ -639,12 +640,14 @@ public:
     /// 添加序列号标记 (返回元素指针)
     MarkupElement* drawNumberMark(cv::Point position, MarkupColor color, float dpiScale = 1.0f,
                                   NumberBadgeShape shape = NumberBadgeShape::Circle,
-                                  NumberFormat format = NumberFormat::Arabic);
+                                  NumberFormat format = NumberFormat::Arabic,
+                                  bool hideLabel = false);
 
     /// 添加序列号标记 (返回序号数值，保持向后兼容)
     int addNumberMark(cv::Point position, MarkupColor color, float dpiScale = 1.0f,
                       NumberBadgeShape shape = NumberBadgeShape::Circle,
-                      NumberFormat format = NumberFormat::Arabic);
+                      NumberFormat format = NumberFormat::Arabic,
+                      bool hideLabel = false);
 
     /// 添加放大镜
     MarkupElement* addMagnifier(cv::Point center, float scale = 2.0f, int radius = 60);

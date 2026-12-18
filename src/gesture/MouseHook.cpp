@@ -49,6 +49,7 @@ void MouseHook::uninstall() {
     m_isTracking.store(false, std::memory_order_release);
     m_triggerMovedBeyondStroke.store(false, std::memory_order_release);
     m_hardwareButtonMask.store(0, std::memory_order_release);
+    m_recentBypassedGameHwnd.store(0, std::memory_order_release);
 }
 
 bool MouseHook::isInstalled() const {
@@ -520,6 +521,10 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
            (GestureTriggerMask::Left | GestureTriggerMask::EdgeTopLeft | GestureTriggerMask::AnyEdge)) != 0));
     if (isPotentialGestureTrigger && !triggerDownBefore && !trackingBefore) {
         const auto ptClass = classifyGestureHookPoint(data.pt);
+        const uintptr_t recentGame = m_recentBypassedGameHwnd.load(std::memory_order_acquire);
+        const bool isRecentBypassedGame =
+            (recentGame != 0 && ptClass.rootHwnd != nullptr &&
+             reinterpret_cast<uintptr_t>(ptClass.rootHwnd) == recentGame);
         if (shouldBypassHookForTargetWindow(
                 ptClass.isExemptOverlay,
                 ptClass.isTransientShellMenu,
@@ -531,7 +536,8 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
                 ptClass.isDesktopHost,
                 m_bypassDesktopRightClick.load(std::memory_order_acquire),
                 m_bypassDesktopMiddleClick.load(std::memory_order_acquire),
-                m_bypassDesktopAll.load(std::memory_order_acquire))) {
+                m_bypassDesktopAll.load(std::memory_order_acquire),
+                isRecentBypassedGame)) {
             clearSwallowUpForDownEvent(static_cast<UINT>(wParam), data);
             if (wParam == WM_LBUTTONDOWN) {
                 m_leftHoldActive.store(false, std::memory_order_release);

@@ -973,36 +973,41 @@ namespace {
                                         bool fill = true,
                                         float dpiScale = 1.0f,
                                         tools3000::capture::NumberBadgeShape shape = tools3000::capture::NumberBadgeShape::Circle,
-                                        tools3000::capture::NumberFormat format = tools3000::capture::NumberFormat::Arabic) {
+                                        tools3000::capture::NumberFormat format = tools3000::capture::NumberFormat::Arabic,
+                                        bool hideLabel = false) {
         ensureGdiplusStartup();
         const float scale = dpiScale > 0.0f ? dpiScale : 1.0f;
         const int radius = static_cast<int>(std::round(15.0f * scale));
-        const std::wstring numWStr = tools3000::capture::formatNumberBadgeLabel(number, format);
-
-        const bool preferCjkFont = (format == tools3000::capture::NumberFormat::Chinese);
-        Gdiplus::FontFamily primaryFamily(tools3000::capture::CaptureTextEditor::resolveMarkupFontFamilyName(!preferCjkFont));
-        Gdiplus::FontFamily fallbackFamily(preferCjkFont ? L"Segoe UI" : L"Microsoft YaHei UI");
-        const Gdiplus::FontFamily* activeFamily = primaryFamily.IsAvailable() ? &primaryFamily : &fallbackFamily;
-
-        const std::size_t charLen = numWStr.size();
-        float emSize = 16.0f * scale;
-        if (preferCjkFont) {
-            emSize = ((charLen >= 3) ? 12.0f : (charLen == 2 ? 13.2f : 15.0f)) * scale;
-        } else {
-            emSize = ((charLen >= 4) ? 12.0f : (charLen == 3 ? 12.5f : (charLen == 2 ? 13.8f : 16.0f))) * scale;
-        }
+        const std::wstring numWStr = hideLabel
+            ? std::wstring()
+            : tools3000::capture::formatNumberBadgeLabel(number, format);
 
         Gdiplus::GraphicsPath textPath(Gdiplus::FillModeWinding);
-        Gdiplus::StringFormat genericFormat(Gdiplus::StringFormat::GenericTypographic());
-        textPath.AddString(numWStr.c_str(), -1, activeFamily, Gdiplus::FontStyleBold,
-                           emSize, Gdiplus::PointF(0.0f, 0.0f), &genericFormat);
-        textPath.Flatten(nullptr, 0.05f);
-        Gdiplus::RectF pathBounds;
-        textPath.GetBounds(&pathBounds);
+        Gdiplus::RectF pathBounds(0.0f, 0.0f, 0.0f, 0.0f);
+        const std::size_t charLen = numWStr.size();
+        if (!hideLabel && charLen > 0) {
+            const bool preferCjkFont = (format == tools3000::capture::NumberFormat::Chinese);
+            Gdiplus::FontFamily primaryFamily(tools3000::capture::CaptureTextEditor::resolveMarkupFontFamilyName(!preferCjkFont));
+            Gdiplus::FontFamily fallbackFamily(preferCjkFont ? L"Segoe UI" : L"Microsoft YaHei UI");
+            const Gdiplus::FontFamily* activeFamily = primaryFamily.IsAvailable() ? &primaryFamily : &fallbackFamily;
+
+            float emSize = 16.0f * scale;
+            if (preferCjkFont) {
+                emSize = ((charLen >= 3) ? 12.0f : (charLen == 2 ? 13.2f : 15.0f)) * scale;
+            } else {
+                emSize = ((charLen >= 4) ? 12.0f : (charLen == 3 ? 12.5f : (charLen == 2 ? 13.8f : 16.0f))) * scale;
+            }
+
+            Gdiplus::StringFormat genericFormat(Gdiplus::StringFormat::GenericTypographic());
+            textPath.AddString(numWStr.c_str(), -1, activeFamily, Gdiplus::FontStyleBold,
+                               emSize, Gdiplus::PointF(0.0f, 0.0f), &genericFormat);
+            textPath.Flatten(nullptr, 0.05f);
+            textPath.GetBounds(&pathBounds);
+        }
 
         float boxH = radius * 2.0f;
         float boxW = boxH;
-        if (pathBounds.Width > 0.0f) {
+        if (!hideLabel && pathBounds.Width > 0.0f) {
             if (shape == tools3000::capture::NumberBadgeShape::RoundedSquare) {
                 // 圆角矩形模式下，多字符（如 VIII、十一、二十五）自动横向延展为精致微晶胶囊，绝不挤字
                 boxW = (std::max)(boxH, std::ceil(pathBounds.Width + 14.0f * scale));
@@ -1089,7 +1094,7 @@ namespace {
                 : Gdiplus::Color(255, rVal, gVal, bVal);
             Gdiplus::SolidBrush numBrush(digitColor);
 
-            if (pathBounds.Width > 0.0f && pathBounds.Height > 0.0f) {
+            if (!hideLabel && pathBounds.Width > 0.0f && pathBounds.Height > 0.0f) {
                 float fitScale = 1.0f;
                 if (shape == tools3000::capture::NumberBadgeShape::Circle) {
                     const float safeInnerR = (std::max)(4.0f, radius - (fill ? 3.2f : 4.3f) * scale);
@@ -2016,7 +2021,7 @@ public:
         const float effScale = computeEffectiveScale(element);
         const int halfH = static_cast<int>(std::round(16.0f * effScale));
         int halfW = halfH;
-        if (element.numberShape == NumberBadgeShape::RoundedSquare) {
+        if (!element.hideNumberLabel && element.numberShape == NumberBadgeShape::RoundedSquare) {
             const std::wstring label = formatNumberBadgeLabel(element.numberValue, element.numberFormat);
             if (label.size() >= 2) {
                 const float perChar = (element.numberFormat == NumberFormat::Chinese) ? 12.2f : 8.2f;
@@ -2231,7 +2236,8 @@ public:
         }
 
         renderSnipasteStyleNumberBadge(canvas, element.numberValue, element.startPt, color,
-                                       element.fill, effScale, element.numberShape, element.numberFormat);
+                                       element.fill, effScale, element.numberShape, element.numberFormat,
+                                       element.hideNumberLabel);
     }
 };
 

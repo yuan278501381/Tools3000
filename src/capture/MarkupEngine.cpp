@@ -409,6 +409,7 @@ bool MarkupEngine::elementEquivalent(const MarkupElement& a, const MarkupElement
         std::abs(a.dpiScale - b.dpiScale) > 1e-3f ||
         a.numberShape != b.numberShape ||
         a.numberFormat != b.numberFormat ||
+        a.hideNumberLabel != b.hideNumberLabel ||
         a.hasLeaderArrow != b.hasLeaderArrow ||
         a.mosaicBlockSize != b.mosaicBlockSize ||
         std::abs(a.magnifierScale - b.magnifierScale) > 1e-3f ||
@@ -1467,7 +1468,7 @@ MarkupElement* MarkupEngine::addText(cv::Point position, const std::string& text
 }
 
 MarkupElement* MarkupEngine::drawNumberMark(cv::Point position, MarkupColor color, float dpiScale,
-                                            NumberBadgeShape shape, NumberFormat format) {
+                                            NumberBadgeShape shape, NumberFormat format, bool hideLabel) {
     const size_t slot = numberFormatSlot(format);
     const int assigned = m_nextNumbers[slot];
     auto elem = std::make_unique<MarkupElement>();
@@ -1479,6 +1480,7 @@ MarkupElement* MarkupEngine::drawNumberMark(cv::Point position, MarkupColor colo
     elem->dpiScale = dpiScale;
     elem->numberShape = shape;
     elem->numberFormat = format;
+    elem->hideNumberLabel = hideLabel;
     MarkupElement* added = addElement(std::move(elem));
     if (added) {
         m_nextNumbers[slot] = assigned + 1;
@@ -1487,8 +1489,8 @@ MarkupElement* MarkupEngine::drawNumberMark(cv::Point position, MarkupColor colo
 }
 
 int MarkupEngine::addNumberMark(cv::Point position, MarkupColor color, float dpiScale,
-                                NumberBadgeShape shape, NumberFormat format) {
-    auto* elem = drawNumberMark(position, color, dpiScale, shape, format);
+                                NumberBadgeShape shape, NumberFormat format, bool hideLabel) {
+    auto* elem = drawNumberMark(position, color, dpiScale, shape, format, hideLabel);
     return elem ? elem->numberValue : 0;
 }
 

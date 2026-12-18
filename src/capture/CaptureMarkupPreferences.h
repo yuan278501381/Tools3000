@@ -210,6 +210,7 @@ inline void saveUserMarkupPreferences(const CaptureState& state) {
         {"numberShape", std::clamp(static_cast<int>(state.currentNumberShape), 0, 1)},
         {"numberFormat", std::clamp(static_cast<int>(state.currentNumberFormat), 0,
                                     static_cast<int>(NumberFormat::COUNT) - 1)},
+        {"numberHideLabel", state.currentNumberHideLabel},
         {"spotlightDim", std::clamp(static_cast<int>(std::lround(state.currentSpotlightDimAlpha * 100.0f)), 15, 85)},
         {"spotlightEllipse", state.currentSpotlightEllipse},
         {"spotlightBorder", state.currentSpotlightBorder},
@@ -296,6 +297,7 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
         std::clamp(config.get<int>("/capture/markup/numberShape", static_cast<int>(NumberBadgeShape::Circle)), 0, 1));
     state.currentNumberFormat = static_cast<NumberFormat>(
         std::clamp(config.get<int>("/capture/markup/numberFormat", 0), 0, static_cast<int>(NumberFormat::COUNT) - 1));
+    state.currentNumberHideLabel = config.get<bool>("/capture/markup/numberHideLabel", false);
 
     const int savedSpotDim = std::clamp(config.get<int>("/capture/markup/spotlightDim", 55), 15, 85);
     state.currentSpotlightDimAlpha = static_cast<float>(savedSpotDim) / 100.0f;

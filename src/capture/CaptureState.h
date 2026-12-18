@@ -944,9 +944,10 @@ public:
     RECT savedSelectionBeforeInvert{0, 0, 0, 0};
     bool hasSavedSelectionBeforeInvert = false;
 
-    // 序号标号形状与编号制式 (圆形/圆角微晶胶囊 + 1,2,3 / ABC / abc / I,II,III / 一,二,三)
+    // 序号标号形状、编号制式与隐藏编号（仅显示徽章圆点）开关
     NumberBadgeShape currentNumberShape = NumberBadgeShape::Circle;
     NumberFormat currentNumberFormat = NumberFormat::Arabic;
+    bool currentNumberHideLabel = false;
 
     // 聚光灯 (Spotlight) 多区域联合弱化属性
     bool currentSpotlightEllipse = false;
