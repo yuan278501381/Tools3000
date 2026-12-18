@@ -131,6 +131,12 @@ impl SettingsAppView {
                 // 5 态架构诊断描述（彻底消灭 scm_system / portable_process 裸英文枚举）
                 let (diag_title, diag_desc, diag_tone, highlight_install_mft) = if running {
                     match index_backend {
+                        "everything_ipc" => (
+                            i18n::tr_zh_str("Everything 索引在线（零重复索引）"),
+                            i18n::tr_zh_fmt_str("本机已运行 Everything，搜索直接复用其索引：未建立 Tools3000 自研 MFT/USN 索引，零重复内存与磁盘占用 · 运行架构：{{run_mode_zh}}。", &[("run_mode_zh", &format!("{}", run_mode_zh))]),
+                            pal.success,
+                            false,
+                        ),
                         "directory_walk" => (
                             i18n::tr_zh_str("目录扫描降级模式（建议安装系统 MFT 服务）"),
                             i18n::tr_zh_str("当前以标准用户目录遍历扫描文件，速度和增量追踪弱于底层 NTFS MFT。点击「安装系统 MFT 服务」完成一次性 UAC 授权即可升级为毫秒级 USN 实时监听。"),

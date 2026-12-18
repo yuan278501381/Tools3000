@@ -9990,6 +9990,8 @@
     "control_0939": "跨螢幕移至下一顯示器",
     "control_0940": "救援屏外失蹤視窗",
     "control_0941": "收納目前視窗到系統匣",
+    "control_0986": "Everything 索引在線（零重複索引）",
+    "control_0987": "本機已執行 Everything，搜尋直接複用其索引：未建立 Tools3000 自研 MFT/USN 索引，零重複記憶體與磁碟佔用 · 執行架構：{{run_mode_zh}}。",
     "extra_0001": "搜尋引擎「{{name}}」URL 範本無效（需以 http(s):// 開頭並含 {query}）",
     "extra_0002": "URL 範本需以 https:// 或 http:// 開頭，且包含 {query} 或 %s 預留位置",
     "extra_0003": "{{group}}：",

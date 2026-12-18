@@ -51,6 +51,7 @@
 #include "db/RunHistoryManager.h"
 #include "db/SearchHistoryManager.h"
 #include "db/DatabaseManager.h"
+#include "everything/EverythingServiceActions.h"
 
 #define SERVICE_NAME L"Tools3000_SearchService"
 
@@ -1928,6 +1929,7 @@ nlohmann::json ProcessSearchQuery(
                 if (isExternalClient && !tools3000::service::external_api::isActionAllowedForExternal(act)) {
                     return {{"success", false}, {"error", "read-only external API forbids mutating action: " + act}};
                 }
+                if (auto ev = tools3000::service::everything::tryHandleAction(act, reqJson, authSession, effectiveClientSid, isExternalClient, hClientToken, isSameUserProcessSid)) return *ev;
                 if (act == "cancel") {
                     tools3000::service::query::sharedEpochTracker().cancelAll();
                     g_QueryConcurrencyGate.notifyAll();
@@ -2858,6 +2860,7 @@ nlohmann::json ProcessSearchQuery(
             }
         }
     }
+    if (tools3000::service::everything::isActive()) totalIndexedFiles = tools3000::service::everything::totalIndexedItems();
 
     if (wQuery.empty()) {
         nlohmann::json emptyResp = {
@@ -2950,6 +2953,7 @@ nlohmann::json ProcessSearchQuery(
             : fallbackExpr.emplace(SearchExpression::parse(queryStr, parseOpts));
 
         std::vector<std::vector<SearchResult>> perVolumeResults(activeParsers.size());
+        if (tools3000::service::everything::isActive()) perVolumeResults.assign(1, tools3000::service::everything::searchNames(queryStr, parseOpts, excludeOpts, enabledDrives, perVolumeCap, isCancelled)); else
         // 每个卷的 `MftParser::Search` 内部已在叶级满血调用 `QueryThreadPool::parallelFor` 并行扫描全部分片，
         // 外层按卷顺序驱动并复用已预解析的 `activeExpr`，彻底消除多卷 (V+1) 倍重复解析与磁盘探测。
         for (size_t i = 0; i < activeParsers.size(); ++i) {
@@ -2992,6 +2996,7 @@ nlohmann::json ProcessSearchQuery(
         if (results.size() > maxCount) {
             results.resize(maxCount);
         }
+        if (tools3000::service::everything::isActive()) tools3000::service::everything::hydrateResults(results);
         return results;
     };
 
@@ -3059,6 +3064,7 @@ nlohmann::json ProcessSearchQuery(
             }
 
             auto freshCandidates = std::make_shared<std::vector<ContentCandidate>>();
+            if (tools3000::service::everything::isActive()) *freshCandidates = tools3000::service::everything::collectContentCandidates(plan.fileFilterExpr, candidateOpts, authSession, inheritedScanned, isCancelled); else
             for (const auto& parser : snapshotParsers()) {
                 if (!parser || !parser->isReadyForQuery() || !isDriveEnabled(parser->getDriveLetter())) continue;
                 if (isCancelled()) return outcome;
@@ -3380,6 +3386,7 @@ nlohmann::json ProcessSearchQuery(
                         if (tools3000::service::SensitivePathGuard::isSensitiveCredentialPath(item.fullPath)) {
                             continue;
                         }
+                        if (tools3000::service::everything::shouldSkipContentCandidate(item.fullPath, excludeOpts)) continue;
                         std::vector<tools3000::service::content::ContentSnippet> snippets;
                         const bool matched = contentEngine.searchFile(
                                 item.fullPath,
@@ -4047,6 +4054,10 @@ void IPCServerThread() {
 
     g_AcceptBackgroundJobs.store(true, std::memory_order_release);
 
+    const bool everythingActive = tools3000::service::everything::startupProbe([] { markUserActivity(); g_SearchIndexReady.store(true, std::memory_order_release); }, [] { RequestServiceShutdown(); });
+    std::thread hotplugThread, memoryWatchdogThread;
+    std::vector<std::thread> indexThreads;
+    if (!everythingActive) {
     // 扫描所有本地固定驱动器（启动期严格仅索引 DRIVE_FIXED，热插拔与非固定卷走运行期动态接入）
     const DWORD driveMask = GetLogicalDrives();
     g_KnownDriveMask.store(driveMask, std::memory_order_release);
@@ -4099,8 +4110,6 @@ void IPCServerThread() {
     bool snapshotLoaded = tools3000::service::db::DatabaseManager::instance().loadSnapshot(rawParsers, &needsV3Upgrade);
     const auto loadElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - loadStart).count();
-    std::vector<std::thread> indexThreads;
-
     auto launchGroupedInitialScans = [&indexThreads](const std::vector<std::shared_ptr<MftParser>>& toScan, const char* tag) {
         const auto diskGroups = groupVolumesByPhysicalDisk(toScan);
         for (const auto& group : diskGroups) {
@@ -4174,8 +4183,9 @@ void IPCServerThread() {
     markUserActivity();
     g_SearchIndexReady.store(true, std::memory_order_release);
 
-    std::thread hotplugThread(DeviceHotplugWatcherThread);
-    std::thread memoryWatchdogThread(MemoryPolicyWatchdogThread);
+        hotplugThread = std::thread(DeviceHotplugWatcherThread);
+        memoryWatchdogThread = std::thread(MemoryPolicyWatchdogThread);
+    }
 
     for (auto& w : pipeWorkers) {
         if (w.joinable()) w.join();

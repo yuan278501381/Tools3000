@@ -9990,6 +9990,8 @@
     "control_0939": "Ctrl Win Droite",
     "control_0940": "Ctrl Win G",
     "control_0941": "Ctrl Win Bas",
+    "control_0986": "Index Everything en ligne (aucun index en double)",
+    "control_0987": "Everything est en cours d'exécution sur cette machine et son index est réutilisé directement : aucun index MFT/USN propre à Tools3000 n'est construit, zéro duplication de mémoire et de disque · Architecture : {{run_mode_zh}}.",
     "extra_0001": "Modèle d’URL invalide pour « {{name}} » (doit commencer par http(s):// et contenir {query})",
     "extra_0002": "Le modèle d’URL doit commencer par https:// ou http:// et inclure l’espace réservé {query} ou %s",
     "extra_0003": "{{group}} :",

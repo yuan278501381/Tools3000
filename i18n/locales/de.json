@@ -9990,6 +9990,8 @@
     "control_0939": "Ctrl Win Rechts",
     "control_0940": "Ctrl Win G",
     "control_0941": "Ctrl Win Runter",
+    "control_0986": "Everything-Index online (kein doppelter Index)",
+    "control_0987": "Everything läuft auf diesem Rechner und sein Index wird direkt genutzt: kein eigener MFT/USN-Index von Tools3000, keine doppelte Speicher- und Festplattenbelegung · Laufzeitarchitektur: {{run_mode_zh}}.",
     "extra_0001": "Ungültige URL-Vorlage für „{{name}}“ (muss mit http(s):// beginnen und {query} enthalten)",
     "extra_0002": "Die URL-Vorlage muss mit https:// oder http:// beginnen und den Platzhalter {query} oder %s enthalten",
     "extra_0003": "{{group}}:",

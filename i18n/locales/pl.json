@@ -9990,6 +9990,8 @@
     "control_0939": "Ctrl Win Right",
     "control_0940": "Ctrl Win G",
     "control_0941": "Ctrl Win Down",
+    "control_0986": "Indeks Everything online (bez duplikatu indeksu)",
+    "control_0987": "Everything działa na tej maszynie, a jego indeks jest używany bezpośrednio: własny indeks MFT/USN Tools3000 nie jest tworzony, zero duplikacji pamięci i dysku · Architektura: {{run_mode_zh}}.",
     "extra_0001": "Nieprawidłowy szablon URL dla „{{name}}” (musi zaczynać się od http(s):// i zawierać {query})",
     "extra_0002": "Szablon URL musi zaczynać się od https:// lub http:// i zawierać symbol zastępczy {query} lub %s",
     "extra_0003": "{{group}}:",

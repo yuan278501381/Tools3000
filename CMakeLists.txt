@@ -292,6 +292,9 @@ set(SERVICE_OBJECT_SOURCES
     src/service/content/PdfExtractor.cpp
     src/service/content/WindowsIFilterExtractor.cpp
     src/service/content/ContentSearchEngine.cpp
+    src/service/everything/EverythingQueryTranslator.cpp
+    src/service/everything/EverythingSearchBackend.cpp
+    src/service/everything/EverythingServiceActions.cpp
 )
 find_program(RUSTC_EXECUTABLE rustc HINTS "$ENV{USERPROFILE}/.cargo/bin")
 if(NOT RUSTC_EXECUTABLE)
@@ -463,6 +466,7 @@ set(SEARCH_OBJECT_SOURCES
     src/search/SystemCommandCatalog.cpp
     src/search/InstalledAppIndex.cpp
     src/search/EverythingIpcBridge.cpp
+    src/search/EverythingIpcProbe.cpp
 )
 add_library(search_objects OBJECT ${SEARCH_OBJECT_SOURCES})
 target_include_directories(search_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
@@ -570,6 +574,12 @@ target_link_libraries(Plugin_Keycast PRIVATE Tools3000Core
 )
 set_target_properties(Plugin_Keycast PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/plugins")
 
+# everything_objects — Everything IPC 客户端（唯一编译单元，避免与 service_objects/search_objects 重复链接）
+# 消费者：Plugin_Search（启动探测）、Tools3000_Service、Search 单测套件。
+add_library(everything_objects OBJECT src/service/everything/EverythingIpcClient.cpp)
+target_include_directories(everything_objects PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(everything_objects PRIVATE user32 advapi32 kernel32)
+
 # ── 3.6. Plugin_Search (动态库) ────────────────────────────────────────────────
 set(SEARCH_PLUGIN_OTHER_SOURCES
     src/search/SearchPlugin.cpp
@@ -653,7 +663,7 @@ add_custom_command(TARGET Tools3000 POST_BUILD
 )
 
 # ── 5. Tools3000_Service (后台高权限服务) ─────────────────────────────────────────────
-add_executable(Tools3000_Service src/service/main.cpp $<TARGET_OBJECTS:service_objects>)
+add_executable(Tools3000_Service src/service/main.cpp $<TARGET_OBJECTS:service_objects> $<TARGET_OBJECTS:everything_objects>)
 add_dependencies(Tools3000_Service tools3000_content_rs_target)
 set_target_properties(Tools3000_Service PROPERTIES OUTPUT_NAME "Tools3000_Service")
 tools3000_add_version_resource(Tools3000_Service "Tools3000 File Index Service" "Tools3000_Service.exe" VFT_APP)
@@ -862,7 +872,7 @@ if(BUILD_TESTING)
         RESOURCE_POOL cpu-parallel
         SOURCES
             tests/unit/test_search_suite.cpp
-        OBJECT_LIBS service_objects search_objects
+        OBJECT_LIBS service_objects search_objects everything_objects
         CMAKE_DEPS tools3000_content_rs_target Plugin_Search
         LINK_LIBS
             "${RUST_CONTENT_LIB}"

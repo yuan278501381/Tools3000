@@ -9990,6 +9990,8 @@
     "control_0939": "Ctrl Win Sağ",
     "control_0940": "Ctrl Win G",
     "control_0941": "Ctrl Win Aşağı",
+    "control_0986": "Everything dizini çevrimiçi (yinelenen dizin yok)",
+    "control_0987": "Bu makinede Everything çalışıyor ve dizini doğrudan kullanılıyor: Tools3000'in kendi MFT/USN dizini oluşturulmuyor, bellek ve diskte sıfır yinelenen kullanım · Çalışma mimarisi: {{run_mode_zh}}.",
     "extra_0001": "\"{{name}}\" için geçersiz URL şablonu (http(s):// ile başlamalı ve {query} içermelidir)",
     "extra_0002": "URL şablonu https:// veya http:// ile başlamalı ve {query} ya da %s yer tutucusunu içermelidir",
     "extra_0003": "{{group}}:",
