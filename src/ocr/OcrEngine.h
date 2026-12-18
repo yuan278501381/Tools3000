@@ -14,6 +14,8 @@
 #ifndef TOOLS3000_OCR_OCRENGINE_H
 #define TOOLS3000_OCR_OCRENGINE_H
 
+#include "ocr/OcrParagraphMergePolicy.h"
+
 #include "core/translate/VlmVisionOcr.h"
 
 #include <array>
@@ -240,12 +242,16 @@ public:
     /// 从配置中枢读取当前生效的 OCR 换行处理模式（单一事实源，自动规范化）
     static std::string loadConfiguredLineBreakMode();
 
-    /// 智能合并段落内因版面宽度产生的硬换行，保留真实段落/列表/代码块换行
-    static std::wstring smartMergeParagraphs(const std::wstring& rawMultiLineText);
+    /// 智能合并段落内因版面宽度产生的硬换行，保留真实段落/列表/标题/缩进/表格换行
+    /// 可选映射按输入物理行记录非空显示段落序号，空行对应 -1
+    static std::wstring smartMergeParagraphs(const std::wstring& rawMultiLineText,
+                                             std::vector<int>* lineToParagraph = nullptr);
     static std::string smartMergeParagraphsUtf8(const std::string& rawMultiLineUtf8);
 
     /// 按指定换行处理模式格式化 OCR 多行文本（preserve 原样保留 / smart_merge 智能合并段落 / single_line 全部折叠为单行）
-    static std::wstring formatTextForLineBreakMode(const std::wstring& rawMultiLineText, std::string_view mode);
+    static std::wstring formatTextForLineBreakMode(const std::wstring& rawMultiLineText,
+                                                   std::string_view mode,
+                                                   std::vector<int>* lineToParagraph = nullptr);
     static std::string formatTextForLineBreakModeUtf8(const std::string& rawMultiLineUtf8, std::string_view mode);
 
 private:

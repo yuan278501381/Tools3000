@@ -129,9 +129,11 @@ inline std::string loadOcrLineBreakMode(const tools3000::core::ConfigManager& co
 /// 按当前 /ocr/lineBreakMode 格式化待写入剪贴板的 OCR 文本（绝不修改 OcrResult 原位坐标框）
 inline std::string formatOcrTextForClipboard(
     const std::string& rawMultiLineUtf8,
-    const tools3000::core::ConfigManager& config) {
-    return tools3000::ocr::OcrEngine::formatTextForLineBreakModeUtf8(
-        rawMultiLineUtf8, loadOcrLineBreakMode(config));
+    const tools3000::core::ConfigManager& config,
+    tools3000::ocr::OcrTextSource source = tools3000::ocr::OcrTextSource::Body,
+    const std::vector<tools3000::ocr::OcrResult>* layoutLines = nullptr) {
+    return tools3000::ocr::formatOcrTextForClipboardWithSource(
+        rawMultiLineUtf8, source, loadOcrLineBreakMode(config), layoutLines);
 }
 
 } // namespace tools3000::capture

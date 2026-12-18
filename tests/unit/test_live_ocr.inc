@@ -5077,3 +5077,180 @@ TEST(OcrLineBreakModeIssue259Test, PolicyAndWorkbenchInheritDefaultModeAndAllowT
     win.setMergeParagraphs(true);
     EXPECT_EQ(win.currentTextUtf8(), "第一行中文句子第二行继续衔接。Hello World");
 }
+
+TEST(OcrParagraphMergeWorldClassTest, TextHeuristicPreservesHeadingIndentTableAndMapsLines) {
+    using tools3000::ocr::OcrEngine;
+    for (const auto* eol : {"\n", "\r\n", "\r\n\r\n", "\n \t\n"}) {
+        EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8(std::string("hello\r\nworld") + eol), "hello world");
+        EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8(std::string("单行") + eol), "单行");
+    }
+    EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8("\r\n \t\n"), "");
+    EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8("\n前半\n后半\n\n\nnext\nline\n"), "前半后半\n\nnext line");
+    EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8("# Heading\nbody\ntext\n- one\n- two\n"),
+              "# Heading\nbody text\n- one\n- two");
+    EXPECT_EQ(OcrEngine::smartMergeParagraphsUtf8("intro\n    indented\n\tB\t\nA\tB\nend\n"),
+              "intro\n    indented\n\tB\t\nA\tB\nend");
+    std::vector<int> rows;
+    EXPECT_EQ(OcrEngine::smartMergeParagraphs(L"inter-\nnational\n\nsecond\nline\n", &rows),
+              L"international\n\nsecond line");
+    EXPECT_EQ(rows, (std::vector<int>{0, 0, -1, 1, 1, -1}));
+}
+
+TEST(OcrParagraphMergeWorldClassTest, GeometryLayoutMergeDetectsHeadingsIndentColumnsAndRightWrap) {
+    using namespace tools3000::ocr;
+
+    // 1. 大号标题 + 满行折行合并 + 视觉段距 + 首行缩进 + 居中副标题 + 跨栏隔离
+    std::vector<OcrResult> layout;
+    auto pushLine = [&](std::string text, int x, int y, int w, int h, int region = 0) {
+        OcrResult r{};
+        r.text = std::move(text);
+        r.confidence = 0.99f;
+        r.box = cv::Rect(x, y, w, h);
+        r.layoutRegionId = region;
+        layout.push_back(std::move(r));
+    };
+
+    // Region 0 (栏宽 x=20..420, 正文行高 20, 常规行距 6)
+    pushLine("年度架构总结报告", 100, 10, 220, 34, 0);          // [0] 大号标题 (h=34 > 1.28*20)
+    pushLine("第一段第一行顶到右边界的软折行", 20, 52, 400, 20, 0); // [1] 顶到右边界 (right=420)
+    pushLine("继续衔接成为同一自然段。", 20, 78, 220, 20, 0);        // [2] 短行句末收尾 (right=240, 距420留白180)
+    pushLine("紧接的新段即使没有空行也不应误合并。", 20, 104, 380, 20, 0); // [3] 承接上行短句尾 -> 独立新行
+    pushLine("首行缩进开启的新段第一行满宽", 60, 130, 360, 20, 0);    // [4] 缩进 x=60 (比 colLeft=20 右移 40 >= 1.35*20)
+    pushLine("接续该缩进段落的第二行。", 20, 156, 260, 20, 0);        // [5] 与 [4] 同段合并
+    pushLine("居中章节小标题", 160, 182, 120, 20, 0);               // [6] 居中标题 (左距140, 右距140)
+    pushLine("小标题后的正文第一行", 20, 208, 400, 20, 0);          // [7] 独立于居中标题
+    pushLine("视觉大间距后的独立段落", 20, 256, 320, 20, 0);        // [8] dy = 256 - 228 = 28 >> gap 6 -> \n\n
+    // Region 1 (右侧第二栏，绝不可与左栏合并)
+    pushLine("右栏第一行内容", 480, 52, 320, 20, 1);                // [9] 跨栏 -> \n\n
+
+    std::vector<int> map;
+    const std::string merged = tools3000::core::WinUtils::wstringToUtf8(
+        smartMergeParagraphsWithLayout(layout, &map));
+
+    EXPECT_EQ(merged,
+              "年度架构总结报告\n"
+              "第一段第一行顶到右边界的软折行继续衔接成为同一自然段。\n"
+              "紧接的新段即使没有空行也不应误合并。\n"
+              "首行缩进开启的新段第一行满宽接续该缩进段落的第二行。\n"
+              "居中章节小标题\n"
+              "小标题后的正文第一行\n\n"
+              "视觉大间距后的独立段落\n\n"
+              "右栏第一行内容");
+    EXPECT_EQ(map, (std::vector<int>{0, 1, 1, 2, 3, 3, 4, 5, 6, 7}));
+
+    // 2. 无坐标时自动无缝回退文本启发式
+    std::vector<OcrResult> noBoxLines = {{"alpha", 1.f, {}}, {"beta", 1.f, {}}};
+    std::vector<int> fallbackMap;
+    EXPECT_EQ(tools3000::core::WinUtils::wstringToUtf8(smartMergeParagraphsWithLayout(noBoxLines, &fallbackMap)),
+              "alpha beta");
+    EXPECT_EQ(fallbackMap, (std::vector<int>{0, 0}));
+}
+
+TEST(OcrParagraphMergeWorldClassTest, SourceIsolationAndSplitRowMappingAcrossModes) {
+    using namespace tools3000::ocr;
+    using namespace tools3000::capture;
+
+    // 1. 来源隔离纯策略断言：仅 Body 被格式化，QrCode / Selection / Translation / Loading / Notice 均原样保留
+    const std::vector<OcrQrResult> qrs{{"one\ntwo"}, {"three"}};
+    const auto page = collectOcrPageText({{"alpha"}, {"beta"}}, qrs, true);
+    ASSERT_EQ(page.source, OcrTextSource::Body);
+    EXPECT_EQ(formatOcrTextForClipboardWithSource(page.text, page.source, "preserve"), "alpha\r\nbeta\r\n");
+    EXPECT_EQ(formatOcrTextForClipboardWithSource(page.text, page.source, "smart_merge"), "alpha beta");
+    EXPECT_EQ(formatOcrTextForClipboardWithSource(page.text, page.source, "single_line"), "alpha beta");
+    const auto qrPage = collectOcrPageText({{" \t"}}, qrs);
+    ASSERT_EQ(qrPage.source, OcrTextSource::QrCode);
+    EXPECT_EQ(formatOcrTextForClipboardWithSource(qrPage.text, qrPage.source, "smart_merge"), "one\ntwo\r\nthree");
+    EXPECT_EQ(formatOcrTextForClipboardWithSource(qrPage.text, qrPage.source, "single_line"), "one\ntwo\r\nthree");
+    EXPECT_EQ(collectOcrPageText({}, {}).source, OcrTextSource::Notice);
+    for (const auto src : {OcrTextSource::Selection, OcrTextSource::Translation,
+                           OcrTextSource::Loading, OcrTextSource::Notice}) {
+        EXPECT_EQ(formatOcrTextForClipboardWithSource(page.text, src, "smart_merge"), page.text);
+        EXPECT_EQ(formatOcrTextForClipboardWithSource(page.text, src, "single_line"), page.text);
+    }
+    EXPECT_FALSE(copyOcrTextToClipboard("", OcrTextSource::Body));
+
+    // 2. OcrResultWindow Split 视图行映射 + Loading 防护 + 二维码保护 + 编辑失效
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    auto& win = OcrResultWindow::instance();
+    const auto dir = std::filesystem::temp_directory_path() /
+                     (L"tools3000_ocr_worldclass_merge_" + std::to_wstring(GetCurrentProcessId()));
+    const auto prevCfg = cfg.configFilePath();
+    ASSERT_TRUE(cfg.initialize(dir));
+    struct Cleanup {
+        OcrResultWindow& win;
+        OcrViewMode mode;
+        tools3000::core::ConfigManager& cfg;
+        std::filesystem::path dir, prev;
+        ~Cleanup() {
+            win.setViewMode(mode, false);
+            win.cleanup();
+            cfg.shutdown();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+            if (!prev.empty()) cfg.initialize(prev.parent_path(), prev.filename().string());
+        }
+    } cleanup{win, win.viewMode(), cfg, dir, prevCfg};
+
+    ASSERT_TRUE(cfg.set<std::string>(OcrEngine::kLineBreakModeConfigKey, "smart_merge"));
+    const std::string raw = "first\r\npart\r\n- second\r\n";
+    for (const auto src : {OcrTextSource::Selection, OcrTextSource::QrCode, OcrTextSource::Notice}) {
+        win.showResult(raw, nullptr, {}, {}, src);
+        EXPECT_FALSE(win.isMergeParagraphsEnabled());
+        EXPECT_EQ(win.currentTextUtf8(), raw);
+    }
+    win.showResult("Loading", nullptr, {}, {}, OcrTextSource::Loading);
+    win.setMergeParagraphs(true);
+    win.insertTextAtCaret(L"edited");
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.currentTextUtf8(), "Loading");
+
+    OcrWorkbenchPayload payload{};
+    payload.sourceImage = cv::Mat(180, 360, CV_8UC4, cv::Scalar(255, 255, 255, 255));
+    payload.lines = {{"first", 1.f, cv::Rect(5, 10, 80, 20)},
+                     {"part", 1.f, cv::Rect(5, 36, 80, 20)},
+                     {"- second", 1.f, cv::Rect(5, 62, 80, 20)}};
+    payload.fullText = raw;
+    win.showWorkbenchResult(payload);
+    win.setViewMode(OcrViewMode::Split, false);
+    ASSERT_TRUE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.lineCount(), 2u);
+    EXPECT_EQ(win.textRowForInPlaceLine(0), 0);
+    EXPECT_EQ(win.textRowForInPlaceLine(1), 0);
+    EXPECT_EQ(win.textRowForInPlaceLine(2), 1);
+    EXPECT_EQ(win.textRowForInPlaceLine(-1), -1);
+    EXPECT_EQ(win.textRowForInPlaceLine(3), -1);
+
+    // 切换 single_line：所有非空物理行均精准映射到显示第 0 行
+    ASSERT_TRUE(cfg.set<std::string>(OcrEngine::kLineBreakModeConfigKey, "single_line"));
+    win.showWorkbenchResult(payload);
+    ASSERT_TRUE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.lineCount(), 1u);
+    EXPECT_EQ(win.textRowForInPlaceLine(0), 0);
+    EXPECT_EQ(win.textRowForInPlaceLine(1), 0);
+    EXPECT_EQ(win.textRowForInPlaceLine(2), 0);
+
+    // 关闭合并：恢复 1:1 映射
+    win.setMergeParagraphs(false);
+    EXPECT_EQ(win.currentTextUtf8(), raw);
+    EXPECT_EQ(win.textRowForInPlaceLine(0), 0);
+    EXPECT_EQ(win.textRowForInPlaceLine(1), 1);
+    EXPECT_EQ(win.textRowForInPlaceLine(2), 2);
+
+    // 手动编辑或自定义不匹配全文：自动失效映射防误亮
+    win.setMergeParagraphs(true);
+    win.selectAll();
+    win.insertTextAtCaret(L"edited");
+    EXPECT_EQ(win.textRowForInPlaceLine(0), -1);
+
+    payload.fullText = "custom\ntext";
+    win.showWorkbenchResult(payload);
+    EXPECT_EQ(win.textRowForInPlaceLine(0), -1);
+
+    // 纯二维码工作台载荷不被误合并
+    payload.fullText.clear();
+    payload.lines.clear();
+    payload.qrCodes = {{"line1\nline2", cv::Rect(5, 10, 80, 80)}};
+    win.showWorkbenchResult(payload);
+    EXPECT_FALSE(win.isMergeParagraphsEnabled());
+    EXPECT_EQ(win.currentTextUtf8(), "line1\nline2");
+}
