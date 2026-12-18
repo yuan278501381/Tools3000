@@ -95,6 +95,12 @@ QuickLookPipeCommand classifyCommandToken(std::string_view tokenRaw) noexcept {
 }
 
 std::wstring normalizeAbsolutePipePath(std::wstring rawPath) {
+    // '|' 是 QuickLook v1 字段分隔符，也是 Windows 路径非法字符：防御性截断，
+    // 避免 options 字段残留（如 "C:\\path\\file.png|/top,/pin"）混入路径。
+    const size_t barPos = rawPath.find(L'|');
+    if (barPos != std::wstring::npos) {
+        rawPath.resize(barPos);
+    }
     while (!rawPath.empty() && (std::iswspace(rawPath.front()) || rawPath.front() == L'\0')) {
         rawPath.erase(rawPath.begin());
     }
@@ -210,9 +216,19 @@ bool QuickLookCompatPipeServer::parseMessageUtf8(
         return false;
     }
 
-    const size_t barPos = trimmed.find('|');
-    const std::string cmdPart = (barPos == std::string::npos) ? trimmed : trimmed.substr(0, barPos);
-    const std::string pathPart = (barPos == std::string::npos) ? std::string{} : trimmed.substr(barPos + 1);
+    // QuickLook v1 协议行格式：<message>|<path>|<options>（options 可为空，
+    // 因此路径字段后常紧跟一个 '|' 作为第三字段分隔符，例如 RustyFiles 发送的 "<path>|"）。
+    // 路径只取第二个字段，忽略 options；同时兼容不带第三字段的 "<message>|<path>"。
+    const size_t firstBar = trimmed.find('|');
+    const std::string cmdPart = (firstBar == std::string::npos) ? trimmed : trimmed.substr(0, firstBar);
+    std::string pathPart;
+    if (firstBar != std::string::npos) {
+        const size_t pathStart = firstBar + 1;
+        const size_t secondBar = trimmed.find('|', pathStart);
+        pathPart = (secondBar == std::string::npos)
+            ? trimmed.substr(pathStart)
+            : trimmed.substr(pathStart, secondBar - pathStart);
+    }
 
     const QuickLookPipeCommand cmd = classifyCommandToken(cmdPart);
     if (cmd == QuickLookPipeCommand::Unknown) {
