@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "Mặc định tách khỏi ghim ảnh: hiển thị ảnh dịch tại chỗ không tạo ghim (Tab xem gốc, Esc đóng nhanh, hoặc ghim 1 chạm).",
     "presentationEphemeral": "Lớp phủ tạm tại chỗ (Khuyên dùng · Không ghim)",
     "presentationWorkbench": "Bàn làm việc tại chỗ (Kèm văn bản đối chiếu)",
-    "presentationPin": "Ghim ảnh chụp tại chỗ"
+    "presentationPin": "Ghim ảnh chụp tại chỗ",
+    "zhConvertBtn": "G/P",
+    "zhConvertTip": "Chuyển đổi Giản/Phồn thể ngoại tuyến OpenCC (tự nhận diện)",
+    "zhConvertOpenCcTrad": "OpenCC · Sang Phồn thể",
+    "zhConvertOpenCcSimp": "OpenCC · Sang Giản thể",
+    "zhConvertOfflineTrad": "Ngoại tuyến · Sang Phồn thể",
+    "zhConvertOfflineSimp": "Ngoại tuyến · Sang Giản thể",
+    "zhConvertFailed": "Chuyển đổi Giản/Phồn ngoại tuyến thất bại",
+    "zhConvertUnchanged": "Văn bản hiện tại không cần chuyển đổi Giản/Phồn",
+    "zhConvertToTradToast": "Đã chuyển sang tiếng Trung Phồn thể ngoại tuyến",
+    "zhConvertToSimpToast": "Đã chuyển sang tiếng Trung Giản thể ngoại tuyến"
   },
   "searchExternal": {
     "groupTitle": "Giao diện CLI & Tác nhân AI (MCP)",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "Ghim lên màn hình",
     "tok_send_to_todo": "Thêm vào To Do",
     "tok_toast": "Hiện thông báo",
-    "tok_custom_step": "Bước tùy chỉnh"
+    "tok_custom_step": "Bước tùy chỉnh",
+    "preset_zh_convert_name": "Chuyển Giản/Phồn ngoại tuyến",
+    "preset_zh_convert_desc": "Nhận diện và chuyển đổi Giản/Phồn thể ngoại tuyến tức thì bằng từ điển OpenCC tích hợp",
+    "tok_zh_convert": "Giản/Phồn",
+    "tok_zh_to_trad": "Sang Phồn thể",
+    "tok_zh_to_simp": "Sang Giản thể"
   },
   "backupSync": {
     "stateInSync": "Đã đồng bộ với đám mây",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "Mở ứng dụng To Do độc lập",
     "badgeQuickTools": "Công cụ nhanh",
     "badgeCodeJson": "Đoạn mã / JSON",
-    "previewPinOrOcr": "Sẵn sàng ghim nổi hoặc trích xuất chữ"
+    "previewPinOrOcr": "Sẵn sàng ghim nổi hoặc trích xuất chữ",
+    "wfZhConvertName": "Chuyển đổi Giản/Phồn thể ngoại tuyến",
+    "wfZhConvertDesc": "Đọc văn bản chọn -> chuyển đổi Giản/Phồn OpenCC ngoại tuyến -> thay thế tại chỗ (tự mở thẻ nổi nếu chỉ đọc)",
+    "zhConvertGuardEdit": "Chuyển đổi Giản/Phồn tại chỗ ngoại tuyến bằng OpenCC",
+    "zhConvertGuardRO": "Xem trước kết quả chuyển đổi OpenCC ngoại tuyến"
   },
   "gpuiPresets": {
     "untitledGroup": "Nhóm chưa đặt tên",

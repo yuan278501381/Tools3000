@@ -81,7 +81,8 @@ pub const HOTKEY_CATALOG: &[HotkeyCatalogEntry] = &[
     HotkeyCatalogEntry { raw_name: "OCR", label_zh: "截屏文字识别 (OCR)", label_en: "Screenshot OCR", domain: HotkeyDomainId::PinOcr, rank: 35, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Translate Selection", label_zh: "划词 / 剪贴板快速翻译", label_en: "Translate Selection", domain: HotkeyDomainId::PinOcr, rank: 36, supports_app_exclusion: true },
     HotkeyCatalogEntry { raw_name: "Translate In-Place", label_zh: "无弹窗原位翻译替换选中文本", label_en: "Silent In-Place Translate", domain: HotkeyDomainId::PinOcr, rank: 37, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Open Translator", label_zh: "打开独立翻译窗口", label_en: "Open Translator Window", domain: HotkeyDomainId::PinOcr, rank: 38, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Convert Chinese Script", label_zh: "划词简繁互转（离线原位替换）", label_en: "Offline Chinese Script Convert", domain: HotkeyDomainId::PinOcr, rank: 38, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Open Translator", label_zh: "打开独立翻译窗口", label_en: "Open Translator Window", domain: HotkeyDomainId::PinOcr, rank: 39, supports_app_exclusion: false },
     // Recording
     HotkeyCatalogEntry { raw_name: "Record", label_zh: "区域屏幕录制", label_en: "Screen Recording", domain: HotkeyDomainId::Recording, rank: 40, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Quick Fullscreen Record", label_zh: "一键全屏速录", label_en: "Quick Fullscreen Record", domain: HotkeyDomainId::Recording, rank: 41, supports_app_exclusion: true },
@@ -302,6 +303,14 @@ pub const BUILTIN_COMMANDS: &[BuiltinCmdSpec] = &[
     BuiltinCmdSpec { index: 55, group: BuiltinCmdGroup::Tools, label_zh: "执行自定义动作流", label_en: "Execute Workflow", keywords: "workflow pipeline action dongzuoliu", deprecated: false },
     BuiltinCmdSpec { index: 56, group: BuiltinCmdGroup::Tools, label_zh: "打开待办清单", label_en: "Open To Do", keywords: "todo task list daiban qingdan", deprecated: false },
     BuiltinCmdSpec { index: 57, group: BuiltinCmdGroup::Tools, label_zh: "屏幕实时画图与标注", label_en: "Screen Drawing & Live Annotation", keywords: "screen draw annotator whiteboard huatu biaozhu huaban", deprecated: false },
+    BuiltinCmdSpec { index: 58, group: BuiltinCmdGroup::Tools, label_zh: "离线简繁互转", label_en: "Convert Chinese Script", keywords: "chinese simplified traditional opencc jianfan fantizi jiantizi", deprecated: false },
+];
+
+pub const TR_ZH_CONVERT_PROFILE_CHOICES: &[crate::schema::ChoiceOption] = &[
+    crate::schema::ChoiceOption { value: "standard", label_key: "", fallback_zh: "OpenCC 标准繁简 (s2t / t2s)", fallback_en: "OpenCC Standard (s2t / t2s)" },
+    crate::schema::ChoiceOption { value: "tw", label_key: "", fallback_zh: "台湾正体字形 (s2tw / tw2s)", fallback_en: "Taiwan Standard (s2tw / tw2s)" },
+    crate::schema::ChoiceOption { value: "tw_phrases", label_key: "", fallback_zh: "台湾正体 + 惯用词 (s2twp / tw2sp)", fallback_en: "Taiwan + Regional Phrases (s2twp / tw2sp)" },
+    crate::schema::ChoiceOption { value: "hk", label_key: "", fallback_zh: "香港繁体字形 (s2hk / hk2s)", fallback_en: "Hong Kong Standard (s2hk / hk2s)" },
 ];
 
 pub fn builtin_command_label(index: usize, is_zh: bool) -> &'static str {
@@ -1102,8 +1111,8 @@ mod tests {
     }
 
     #[test]
-    fn builtin_commands_cover_all_58_indices_in_order() {
-        assert_eq!(BUILTIN_COMMANDS.len(), 58);
+    fn builtin_commands_cover_all_59_indices_in_order() {
+        assert_eq!(BUILTIN_COMMANDS.len(), 59);
         for (i, c) in BUILTIN_COMMANDS.iter().enumerate() {
             assert_eq!(c.index, i);
         }
@@ -1115,6 +1124,10 @@ mod tests {
         assert!(filter_builtin_commands("dongzuoliu", None).iter().any(|c| c.index == 55));
         assert!(filter_builtin_commands("daiban", None).iter().any(|c| c.index == 56));
         assert!(filter_builtin_commands("huatu", None).iter().any(|c| c.index == 57));
+        assert!(filter_builtin_commands("jianfan", None).iter().any(|c| c.index == 58));
+        assert_eq!(resolve_hotkey_display_name("Convert Chinese Script", true), "划词简繁互转（离线原位替换）");
+        assert_eq!(resolve_hotkey_display_name("Convert Chinese Script", false), "Offline Chinese Script Convert");
+        assert_eq!(classify_hotkey_domain_and_rank("Convert Chinese Script").0, HotkeyDomainId::PinOcr);
         assert_eq!(resolve_hotkey_display_name("Toggle Screen Annotator", true), "屏幕实时画图 / 标注");
         assert_eq!(resolve_hotkey_display_name("Toggle Screen Annotator", false), "Toggle Screen Drawing");
         assert_eq!(classify_hotkey_domain_and_rank("Toggle Screen Annotator").0, HotkeyDomainId::Input);

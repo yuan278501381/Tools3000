@@ -2798,7 +2798,9 @@ public:
                 {"vlmOcrModel", s.vlmOcrModel},
                 {"timeoutSec", timeoutSec},
                 {"capturePresentation", translateCapturePresentationToString(
-                    loadTranslateCapturePresentation(tools3000::core::ConfigManager::instance()))}
+                    loadTranslateCapturePresentation(tools3000::core::ConfigManager::instance()))},
+                {"zhConvertProfile", tools3000::core::ConfigManager::instance().get<std::string>(
+                    "/translate/zhConvertProfile", "standard")}
             };
         };
 
@@ -2949,6 +2951,13 @@ public:
                         outError = "invalid translate capturePresentation";
                         return false;
                     }
+                } else if (key == "zhConvertProfile") {
+                    if (!value.is_string()) { outError = "invalid zhConvertProfile"; return false; }
+                    const std::string p = value.get<std::string>();
+                    if (p != "standard" && p != "tw" && p != "tw_phrases" && p != "hk") {
+                        outError = "unsupported zhConvertProfile: " + p;
+                        return false;
+                    }
                 } else {
                     outError = "unsupported translate setting: " + key;
                     return false;
@@ -2974,6 +2983,10 @@ public:
             if (saved && params.contains("capturePresentation") && params["capturePresentation"].is_string()) {
                 saved = tools3000::core::ConfigManager::instance().set(
                     kTranslatePresentationConfigKey, params["capturePresentation"].get<std::string>());
+            }
+            if (saved && params.contains("zhConvertProfile") && params["zhConvertProfile"].is_string()) {
+                saved = tools3000::core::ConfigManager::instance().set(
+                    "/translate/zhConvertProfile", params["zhConvertProfile"].get<std::string>());
             }
             if (saved) {
                 const auto reloaded = tools3000::core::translate::TranslationService::instance().loadSettings();

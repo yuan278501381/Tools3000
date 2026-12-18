@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ui/QuickTranslatePopupWindow.h"
+#include "ui/QuickTranslateZhConvertHelper.h"
 
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
@@ -352,6 +353,9 @@ std::string QuickTranslatePopupWindow::formatLanguagePillLabel(
     bool isChineseUi,
     bool isAutoTarget,
     std::string_view detectedLang) {
+    if (QuickTranslateZhConvertHelper::isZhConvertTargetCode(langCode)) {
+        return QuickTranslateZhConvertHelper::formatPillLabel(langCode, isChineseUi, isAutoTarget);
+    }
     const std::string canon = tools3000::core::translate::TranslationService::canonicalizeLanguageCode(langCode);
     if (canon.empty() || canon == "auto") {
         if (!detectedLang.empty()) {
@@ -432,14 +436,14 @@ std::string QuickTranslatePopupWindow::nextQuickTargetLanguage(std::string_view 
 }
 
 void QuickTranslatePopupWindow::loadQuickLanguagePrefs(std::string& outSource, std::string& outTarget) const {
-    // 每次新划词均回归智能双向自动互译（或设置页显式配置的目标语种），绝不因历史临时切换而永久锁死单向
     outSource = "auto";
     outTarget = "auto";
+    QuickTranslateZhConvertHelper::loadPersistedTargetPref(outTarget);
 }
 
 void QuickTranslatePopupWindow::saveQuickLanguagePrefs(
-    std::string_view /*sourcePref*/, std::string_view /*targetPref*/) const {
-    // 浮窗内点击交换按钮或临时切换语种仅作用于当前浮窗会话，不再持久化锁死 /translate/quickTargetLang
+    std::string_view /*sourcePref*/, std::string_view targetPref) const {
+    QuickTranslateZhConvertHelper::savePersistedTargetPref(targetPref);
 }
 
 bool QuickTranslatePopupWindow::initialize(HINSTANCE hInstance) {
@@ -598,6 +602,11 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
             std::string targetPref = "auto";
             loadQuickLanguagePrefs(sourcePref, targetPref);
 
+            if (QuickTranslateZhConvertHelper::isZhConvertTargetCode(targetPref)) {
+                dispatchZhConvertResultOnUiThread(reqId, cleaned, fromClipboard, targetPref, cursorPt, foregroundHwnd);
+                return;
+            }
+
             const bool lockTarget = (targetPref != "auto");
             const std::string uiLangTag = tools3000::core::UiI18n::getEffectiveLanguageTag();
             const std::string effectiveTarget = lockTarget
@@ -615,7 +624,8 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
 
             // 3. 1ms 内立即在 UI 线程弹出加载中轻量卡片
             tools3000::core::MainThreadDispatcher::instance().post(
-                [this, reqId, cleaned, fromClipboard, providerLabel, sourcePref, targetPref, effectiveTarget, cursorPt]() {
+                [this, reqId, cleaned, fromClipboard, providerLabel, sourcePref, targetPref, effectiveTarget, cursorPt, foregroundHwnd]() {
+                    m_sourceHwnd = foregroundHwnd;
                     presentLoadingOnUiThread(
                         reqId, cleaned, fromClipboard, providerLabel,
                         sourcePref, targetPref, effectiveTarget, cursorPt);
@@ -725,6 +735,10 @@ void QuickTranslatePopupWindow::translateTextAsync(
     }
 
     const uint64_t reqId = m_requestSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (QuickTranslateZhConvertHelper::isZhConvertTargetCode(targetLangOverride)) {
+        dispatchZhConvertResultOnUiThread(reqId, cleaned, fromClipboard, targetLangOverride, anchorPt, m_sourceHwnd);
+        return;
+    }
     auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
     const std::string traceId = tools3000::core::TraceId::current();
 
@@ -1162,7 +1176,7 @@ void QuickTranslatePopupWindow::rebuildLayoutsAndResize(bool repositionAtAnchor)
         m_vocabBtnRect.right + actionGap + actionBtnSize, btnY + actionBtnSize);
 
     const float copyW = 104.0f;
-    const float retryW = 68.0f;
+    const float retryW = QuickTranslateZhConvertHelper::isZhConvertTargetCode(m_targetLangPref) ? 88.0f : 68.0f;
     m_copyBtnRect = D2D1::RectF(
         kCardWidthDip - kOuterPadDip - copyW, btnY,
         kCardWidthDip - kOuterPadDip, btnY + btnH);
@@ -1543,6 +1557,11 @@ void QuickTranslatePopupWindow::copyTranslationToClipboard() {
 }
 
 void QuickTranslatePopupWindow::triggerRetry() {
+    if (QuickTranslateZhConvertHelper::isZhConvertTargetCode(m_targetLangPref) &&
+        m_state.load(std::memory_order_acquire) == PopupState::Ready) {
+        replaceSourceSelection();
+        return;
+    }
     if (m_sourceTextUtf8.empty()) return;
     translateTextAsync(
         m_sourceTextUtf8, m_fromClipboard, m_anchorPt,
@@ -1633,6 +1652,12 @@ void QuickTranslatePopupWindow::applyLanguageSelection(
 
 void QuickTranslatePopupWindow::swapLanguages() {
     if (m_sourceTextUtf8.empty()) return;
+    if (QuickTranslateZhConvertHelper::isZhConvertTargetCode(m_targetLangPref)) {
+        const std::string nextTarget = QuickTranslateZhConvertHelper::swapZhConvertTargetCode(
+            m_targetLangPref, m_effectiveTargetLang);
+        applyLanguageSelection("auto", nextTarget, /*swapTextWithResult=*/true);
+        return;
+    }
     const auto settings = tools3000::core::translate::TranslationService::instance().loadSettings();
     const bool explicitSourceBefore = (m_sourceLangPref != "auto");
     const LanguagePair next = computeSwappedLanguagePair(
@@ -1728,6 +1753,8 @@ void QuickTranslatePopupWindow::showTargetLanguageMenu() {
             zh ? entry.zhMenu : entry.enMenu);
     }
 
+    QuickTranslateZhConvertHelper::appendMenuItems(menu, m_targetLangPref, zh);
+
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(
         menu,
@@ -1750,7 +1777,9 @@ void QuickTranslatePopupWindow::showTargetLanguageMenu() {
     m_menuOpen = false;
     SetForegroundWindow(hwnd);
 
-    if (cmd == kMenuIdAuto) {
+    if (const std::string zhTarget = QuickTranslateZhConvertHelper::resolveMenuCommand(cmd); !zhTarget.empty()) {
+        applyLanguageSelection("auto", zhTarget);
+    } else if (cmd == kMenuIdAuto) {
         applyLanguageSelection(m_sourceLangPref, "auto");
     } else if (cmd >= kMenuIdLangBase && cmd < kMenuIdLangBase + kSupportedLanguages.size()) {
         const auto& chosen = kSupportedLanguages[cmd - kMenuIdLangBase];
@@ -2171,12 +2200,15 @@ void QuickTranslatePopupWindow::render() {
             brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 
+    const bool isZhMode = QuickTranslateZhConvertHelper::isZhConvertTargetCode(m_targetLangPref);
     if (st == PopupState::Ready || st == PopupState::Error) {
         brush->SetColor(isPressedActive(HitButton::Retry) ? palette.badgeBg
             : (m_hoveredButton == HitButton::Retry ? palette.btnHoverBg : palette.btnBg));
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_retryBtnRect, 6.0f, 6.0f), brush.Get());
         if (m_btnFormat) {
-            const std::wstring retryLabel = zh ? L"重试" : L"Retry";
+            const std::wstring retryLabel = (isZhMode && st == PopupState::Ready)
+                ? tools3000::core::trWCstrFor(zh, L"替换原文", L"Replace Text")
+                : (zh ? L"重试" : L"Retry");
             brush->SetColor(palette.titleText);
             m_renderTarget->DrawTextW(
                 retryLabel.c_str(), static_cast<UINT32>(retryLabel.size()),
@@ -2190,7 +2222,8 @@ void QuickTranslatePopupWindow::render() {
         if (m_btnFormat) {
             const std::wstring copyLabel = m_copiedFeedbackActive
                 ? (zh ? L"已复制" : L"Copied")
-                : (zh ? L"复制译文" : L"Copy Result");
+                : (isZhMode ? tools3000::core::trWCstrFor(zh, L"复制结果", L"Copy Result")
+                            : (zh ? L"复制译文" : L"Copy Result"));
             brush->SetColor(palette.accentText);
             m_renderTarget->DrawTextW(
                 copyLabel.c_str(), static_cast<UINT32>(copyLabel.size()),

@@ -10,6 +10,7 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
+#include "core/text/ChineseScriptConverter.h"
 #include "core/translate/TranslateDictionaryAndTts.h"
 #include "core/translate/TranslationService.h"
 #include "core/utils/DpiUtils.h"
@@ -613,9 +614,50 @@ void InPlaceTextReplacer::sendCtrlKeyCombo(WORD vk) noexcept {
     SendInput(4, inputs, sizeof(INPUT));
 }
 
+uint32_t InPlaceTextReplacer::pasteHoldMsForProcess(std::wstring_view exeFileName) noexcept {
+    return tools3000::core::WinUtils::isLateClipboardProcessName(exeFileName) ? 1000u : 200u;
+}
+
+bool InPlaceTextReplacer::selectionStillMatches(
+    std::string_view expectedUtf8,
+    std::string_view recapturedUtf8) noexcept {
+    auto normalize = [](std::string_view s) -> std::string {
+        std::string out;
+        out.reserve(s.size());
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == '\r') {
+                if (i + 1 < s.size() && s[i + 1] == '\n') {
+                    ++i;
+                }
+                out.push_back('\n');
+            } else {
+                out.push_back(s[i]);
+            }
+        }
+        size_t start = 0;
+        while (start < out.size() && (out[start] == ' ' || out[start] == '\t' || out[start] == '\n')) {
+            ++start;
+        }
+        size_t end = out.size();
+        while (end > start && (out[end - 1] == ' ' || out[end - 1] == '\t' || out[end - 1] == '\n')) {
+            --end;
+        }
+        return out.substr(start, end - start);
+    };
+    const std::string a = normalize(expectedUtf8);
+    const std::string b = normalize(recapturedUtf8);
+    return !a.empty() && a == b;
+}
+
 std::string InPlaceTextReplacer::captureSelectedTextWithSnapshot(
-    HWND /*targetHwnd*/,
+    HWND targetHwnd,
     std::vector<ClipboardFormatBlob>& outSavedSnapshot) noexcept {
+    const std::wstring targetExe = targetHwnd
+        ? tools3000::core::WinUtils::utf8ToWstring(
+              tools3000::core::WinUtils::getProcessNameFromWindow(targetHwnd))
+        : std::wstring{};
+    const bool isLateIm = tools3000::core::WinUtils::isLateClipboardProcessName(targetExe);
+
     auto& clipMgr = tools3000::clipboard::ClipboardManager::instance();
     clipMgr.beginInternalClipboardBypass();
     outSavedSnapshot = snapshotClipboardLocked();
@@ -625,10 +667,21 @@ std::string InPlaceTextReplacer::captureSelectedTextWithSnapshot(
     sendCtrlKeyCombo('C');
 
     std::wstring captured;
-    for (int i = 0; i < 28; ++i) {
+    const int maxSeqSteps = isLateIm ? 60 : 28;
+    for (int i = 0; i < maxSeqSteps; ++i) {
         Sleep(10);
         if (GetClipboardSequenceNumber() != seqBefore) {
             captured = readClipboardUnicodeTextNow();
+            if (captured.empty() && isLateIm) {
+                // 兼容微信/企微先清空或先写私有格式再补写 CF_UNICODETEXT 的分步写入
+                for (int retry = 0; retry < 30; ++retry) {
+                    Sleep(10);
+                    captured = readClipboardUnicodeTextNow();
+                    if (!captured.empty()) {
+                        break;
+                    }
+                }
+            }
             break;
         }
     }
@@ -651,6 +704,174 @@ void InPlaceTextReplacer::triggerSilentTranslateReplace(POINT cursorPt, HWND pre
         cursorPt,
         preferredHwnd,
         /*fallbackPopupOnReadOnly=*/true);
+}
+
+void InPlaceTextReplacer::triggerSilentChineseConvertReplace(POINT cursorPt, HWND preferredHwnd) {
+    const uint64_t reqId = m_requestSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+
+    std::thread([this, reqId, cursorPt, preferredHwnd]() {
+        try {
+            FocusFingerprint beforeFp = captureFocusFingerprint(preferredHwnd);
+            bool confirmedReadOnly = false;
+            (void)probeFocusedControlEditable(&beforeFp, &confirmedReadOnly);
+
+            std::vector<ClipboardFormatBlob> savedSnapshot;
+            const std::string selectedUtf8 = captureSelectedTextWithSnapshot(beforeFp.foregroundHwnd, savedSnapshot);
+            const std::string sanitized = QuickTranslatePopupWindow::sanitizeAndTrimInput(selectedUtf8, 8000);
+            if (sanitized.empty()) {
+                const std::wstring msg = tools3000::core::UiI18n::trW(
+                    L"未检测到选中文本，请先选中需要转换的中文",
+                    L"No selected text detected to convert");
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+                return;
+            }
+
+            if (m_requestSeq.load(std::memory_order_acquire) != reqId) {
+                return;
+            }
+
+            const auto profileStr = tools3000::core::ConfigManager::instance().get<std::string>(
+                "/translate/zhConvertProfile", "standard");
+            const auto profile = tools3000::core::text::ChineseScriptConverter::parseProfile(profileStr);
+            const std::wstring wideInput = tools3000::core::WinUtils::utf8ToWstring(sanitized);
+            const auto conv = tools3000::core::text::ChineseScriptConverter::convert(
+                wideInput,
+                tools3000::core::text::ChineseConvertDirection::Auto,
+                profile);
+
+            if (!conv.changed || conv.text.empty()) {
+                const std::wstring msg = tools3000::core::UiI18n::trW(
+                    L"选中文本无需简繁转换",
+                    L"Selected text does not need Simplified/Traditional conversion");
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+                return;
+            }
+
+            const FocusFingerprint afterFp = captureFocusFingerprint();
+            const bool focusMatches = verifyFocusFingerprint(beforeFp, afterFp);
+            const auto outcome = decideReplaceOutcome(true, confirmedReadOnly, focusMatches, true);
+
+            if (outcome == InPlaceReplaceOutcome::FallbackPopup) {
+                const HWND srcHwnd = beforeFp.foregroundHwnd;
+                tools3000::core::MainThreadDispatcher::instance().post([sanitized, cursorPt, srcHwnd]() {
+                    QuickTranslatePopupWindow::instance().convertChineseTextAsync(sanitized, cursorPt, srcHwnd);
+                });
+                return;
+            }
+
+            if (outcome == InPlaceReplaceOutcome::FallbackClipboardToast) {
+                writeTextToClipboardSilently(conv.text);
+                const std::wstring msg = tools3000::core::UiI18n::trW(
+                    L"焦点已切换，已取消自动粘贴并将简繁转换结果写入剪贴板",
+                    L"Focus changed; skipped auto-paste and copied conversion result to clipboard");
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+                return;
+            }
+
+            if (outcome == InPlaceReplaceOutcome::PasteInPlace) {
+                const std::wstring targetExe = tools3000::core::WinUtils::utf8ToWstring(
+                    tools3000::core::WinUtils::getProcessNameFromWindow(beforeFp.foregroundHwnd));
+                const uint32_t holdMs = pasteHoldMsForProcess(targetExe);
+
+                auto& clipMgr = tools3000::clipboard::ClipboardManager::instance();
+                clipMgr.beginInternalClipboardBypass();
+                const auto prePasteSnapshot = snapshotClipboardLocked();
+                bool pasted = false;
+                if (writeTextToClipboardSilently(conv.text)) {
+                    waitForTriggerModifiersReleased(100);
+                    sendCtrlKeyCombo('V');
+                    Sleep(holdMs);
+                    pasted = true;
+                }
+                restoreClipboardSnapshot(prePasteSnapshot);
+                clipMgr.endInternalClipboardBypass(GetClipboardSequenceNumber());
+
+                if (pasted) {
+                    const std::wstring toast = (conv.targetScript == tools3000::core::text::ChineseScriptKind::Traditional)
+                        ? tools3000::core::UiI18n::trW(L"已转换为繁体中文", L"Converted to Traditional Chinese")
+                        : tools3000::core::UiI18n::trW(L"已转换为简体中文", L"Converted to Simplified Chinese");
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{toast});
+                }
+            }
+        } catch (const std::exception& ex) {
+            LOG_ERROR("InPlaceTextReplacer: exception during silent Chinese conversion: {}", ex.what());
+        } catch (...) {
+            LOG_ERROR("InPlaceTextReplacer: unknown exception during silent Chinese conversion");
+        }
+    }).detach();
+}
+
+void InPlaceTextReplacer::replaceSelectionInWindowAsync(
+    HWND targetHwnd,
+    const std::string& replacementUtf8,
+    const std::string& expectedSelectionUtf8) {
+    if (replacementUtf8.empty()) {
+        return;
+    }
+    const std::wstring wideOut = tools3000::core::WinUtils::utf8ToWstring(replacementUtf8);
+    std::thread([targetHwnd, wideOut, expectedSelectionUtf8]() {
+        try {
+            if (!targetHwnd || !IsWindow(targetHwnd)) {
+                writeTextToClipboardSilently(wideOut);
+                const std::wstring msg = tools3000::core::UiI18n::trW(
+                    L"原窗口已关闭，结果已复制到剪贴板",
+                    L"Source window closed; result copied to clipboard");
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+                return;
+            }
+
+            tools3000::core::WinUtils::activateWindowForeground(targetHwnd);
+            bool focused = false;
+            for (int i = 0; i < 20; ++i) {
+                Sleep(15);
+                if (GetForegroundWindow() == targetHwnd) {
+                    focused = true;
+                    break;
+                }
+            }
+            if (!focused) {
+                writeTextToClipboardSilently(wideOut);
+                const std::wstring msg = tools3000::core::UiI18n::trW(
+                    L"焦点已切换，已取消自动粘贴并将简繁转换结果写入剪贴板",
+                    L"Focus changed; skipped auto-paste and copied conversion result to clipboard");
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+                return;
+            }
+
+            Sleep(40);
+            if (!expectedSelectionUtf8.empty()) {
+                std::vector<ClipboardFormatBlob> verifySnap;
+                const std::string recaptured = captureSelectedTextWithSnapshot(targetHwnd, verifySnap);
+                if (!selectionStillMatches(expectedSelectionUtf8, recaptured)) {
+                    writeTextToClipboardSilently(wideOut);
+                    const std::wstring msg = tools3000::core::UiI18n::trW(
+                        L"目标选区已取消，结果已复制到剪贴板，请直接粘贴",
+                        L"Target selection cleared; result copied to clipboard");
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+                    return;
+                }
+            }
+
+            const std::wstring targetExe = tools3000::core::WinUtils::utf8ToWstring(
+                tools3000::core::WinUtils::getProcessNameFromWindow(targetHwnd));
+            const uint32_t holdMs = pasteHoldMsForProcess(targetExe);
+
+            auto& clipMgr = tools3000::clipboard::ClipboardManager::instance();
+            clipMgr.beginInternalClipboardBypass();
+            const auto prePasteSnapshot = snapshotClipboardLocked();
+            if (writeTextToClipboardSilently(wideOut)) {
+                waitForTriggerModifiersReleased(100);
+                sendCtrlKeyCombo('V');
+                Sleep(holdMs);
+            }
+            restoreClipboardSnapshot(prePasteSnapshot);
+            clipMgr.endInternalClipboardBypass(GetClipboardSequenceNumber());
+        } catch (const std::exception& ex) {
+            LOG_ERROR("InPlaceTextReplacer: exception during replaceSelectionInWindowAsync: {}", ex.what());
+        } catch (...) {
+            LOG_ERROR("InPlaceTextReplacer: unknown exception during replaceSelectionInWindowAsync");
+        }
+    }).detach();
 }
 
 void InPlaceTextReplacer::triggerTripleSpaceLineTranslate(POINT cursorPt, HWND preferredHwnd) {
@@ -786,12 +1007,16 @@ void InPlaceTextReplacer::triggerTripleSpaceLineTranslate(POINT cursorPt, HWND p
                 return;
             }
 
+            const std::wstring targetExe = tools3000::core::WinUtils::utf8ToWstring(
+                tools3000::core::WinUtils::getProcessNameFromWindow(beforeFp.foregroundHwnd));
+            const uint32_t holdMs = pasteHoldMsForProcess(targetExe);
+
             clipMgr.beginInternalClipboardBypass();
             const auto prePasteSnapshot = snapshotClipboardLocked();
             if (writeTextToClipboardSilently(wideOut)) {
                 waitForTriggerModifiersReleased(100);
                 sendCtrlKeyCombo('V');
-                Sleep(120);
+                Sleep(holdMs);
             }
             restoreClipboardSnapshot(prePasteSnapshot);
             clipMgr.endInternalClipboardBypass(GetClipboardSequenceNumber());
@@ -887,13 +1112,17 @@ void InPlaceTextReplacer::runTransformAndReplaceAsync(
             }
 
             if (outcome == InPlaceReplaceOutcome::PasteInPlace) {
+                const std::wstring targetExe = tools3000::core::WinUtils::utf8ToWstring(
+                    tools3000::core::WinUtils::getProcessNameFromWindow(beforeFp.foregroundHwnd));
+                const uint32_t holdMs = pasteHoldMsForProcess(targetExe);
+
                 auto& clipMgr = tools3000::clipboard::ClipboardManager::instance();
                 clipMgr.beginInternalClipboardBypass();
                 const auto prePasteSnapshot = snapshotClipboardLocked();
                 if (writeTextToClipboardSilently(wideOut)) {
                     waitForTriggerModifiersReleased(100);
                     sendCtrlKeyCombo('V');
-                    Sleep(120);
+                    Sleep(holdMs);
                 }
                 restoreClipboardSnapshot(prePasteSnapshot);
                 clipMgr.endInternalClipboardBypass(GetClipboardSequenceNumber());

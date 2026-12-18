@@ -72,6 +72,7 @@
 #include "core/plugin/PluginManager.h"
 #include "core/stats/PerformanceMonitor.h"
 #include "core/stats/StatsManager.h"
+#include "core/text/ChineseScriptConverter.h"
 #include "core/update/UpdateChecker.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/ThemeUtils.h"
@@ -123,6 +124,7 @@ using tools3000::gesture::HotCornerEngine;
 
 #include "test_core.inc"
 #include "test_backup_v2.inc"
+#include "test_chinese_script_converter.inc"
 
 TEST(ScreenWindowPickerTest, FiltersAllTools3000SuiteProcessesCaseInsensitively) {
     EXPECT_TRUE(ScreenWindowPicker::isTools3000SuiteProcess(L"Tools3000.exe"));

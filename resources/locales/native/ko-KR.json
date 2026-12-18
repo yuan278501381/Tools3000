@@ -1595,5 +1595,21 @@
   "Workspaces": "작업 공간",
   "Yellow Sticky Note": "노란 메모지",
   "Zoom %.2fx": "줌 %.2fx",
-  "Zoom Frame %.1fx": "줌 프레임 %.1fx"
+  "Zoom Frame %.1fx": "줌 프레임 %.1fx",
+  "No script conversion needed": "간체/번체 변환이 필요하지 않습니다",
+  "Converted to Traditional Chinese": "번체 중국어로 변환되었습니다",
+  "Converted to Simplified Chinese": "간체 중국어로 변환되었습니다",
+  "Simp/Trad": "간번체 변환",
+  "Replace Text": "원문 치환",
+  "Copy Result": "결과 복사",
+  "Offline Simp/Trad · Auto (OpenCC)": "오프라인 간번체 변환 · 자동 (OpenCC)",
+  "Offline Simplified -> Traditional (OpenCC)": "오프라인 간체 -> 번체 (OpenCC)",
+  "Offline Traditional -> Simplified (OpenCC)": "오프라인 번체 -> 간체 (OpenCC)",
+  "OpenCC · Offline": "OpenCC · 오프라인",
+  "OS Map · Offline": "시스템 사전 · 오프라인",
+  "No selected text detected to convert": "변환할 선택 텍스트가 감지되지 않았습니다",
+  "Selected text does not need Simplified/Traditional conversion": "선택한 텍스트는 간번체 변환이 필요하지 않습니다",
+  "Focus changed; skipped auto-paste and copied conversion result to clipboard": "포커스가 변경되어 자동 붙여넣기를 건너뛰고 결과를 복사했습니다",
+  "Source window closed; result copied to clipboard": "원본 창이 닫혀 결과를 클립보드에 복사했습니다",
+  "Target selection cleared; result copied to clipboard": "대상 선택이 해제되어 결과를 클립보드에 복사했습니다"
 }

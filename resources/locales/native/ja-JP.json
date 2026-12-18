@@ -1595,5 +1595,21 @@
   "Workspaces": "ワークスペース",
   "Yellow Sticky Note": "黄色付箋メモ",
   "Zoom %.2fx": "ズーム %.2fx",
-  "Zoom Frame %.1fx": "ズーム視野 %.1fx"
+  "Zoom Frame %.1fx": "ズーム視野 %.1fx",
+  "No script conversion needed": "簡繁変換は不要です",
+  "Converted to Traditional Chinese": "繁体字中国語に変換しました",
+  "Converted to Simplified Chinese": "簡体字中国語に変換しました",
+  "Simp/Trad": "簡繁変換",
+  "Replace Text": "原文を置換",
+  "Copy Result": "結果をコピー",
+  "Offline Simp/Trad · Auto (OpenCC)": "オフライン簡繁変換 · 自動 (OpenCC)",
+  "Offline Simplified -> Traditional (OpenCC)": "オフライン簡体字 -> 繁体字 (OpenCC)",
+  "Offline Traditional -> Simplified (OpenCC)": "オフライン繁体字 -> 簡体字 (OpenCC)",
+  "OpenCC · Offline": "OpenCC · オフライン",
+  "OS Map · Offline": "OS辞書 · オフライン",
+  "No selected text detected to convert": "変換する選択テキストが見つかりません",
+  "Selected text does not need Simplified/Traditional conversion": "選択テキストは簡繁変換が不要です",
+  "Focus changed; skipped auto-paste and copied conversion result to clipboard": "フォーカスが移動したため自動貼り付けを中止し、結果をコピーしました",
+  "Source window closed; result copied to clipboard": "元のウィンドウが閉じたため、結果をクリップボードにコピーしました",
+  "Target selection cleared; result copied to clipboard": "選択範囲が解除されたため、結果をクリップボードにコピーしました"
 }

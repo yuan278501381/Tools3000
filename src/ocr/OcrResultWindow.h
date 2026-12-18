@@ -263,6 +263,7 @@ public:
 
     // 文本净化与轻量查找替换
     bool applyTextCleanup(bool stripBlankLines, bool collapseSpaces);
+    bool applyChineseScriptConvert();
     bool copyCleanText();
     bool applyRegexReplace(const std::string& pattern, const std::string& replacement);
     void toggleFindReplaceBar(bool visible);
@@ -345,6 +346,7 @@ private:
         ToggleFindReplace = 12,
         ExecuteReplace = 13,
         CloseFindReplace = 14,
+        ConvertChineseScript = 15,
     };
 
     struct ActionPill {

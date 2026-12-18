@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "Indipendente dai pin per default: mostra la traduzione sul posto senza creare un pin (Tab per originale, Esc per chiudere, pin in un clic).",
     "presentationEphemeral": "Overlay temporaneo in posizione (Consigliato · Senza pin)",
     "presentationWorkbench": "Pannello in posizione (Con testo affiancato)",
-    "presentationPin": "Fissa cattura in posizione"
+    "presentationPin": "Fissa cattura in posizione",
+    "zhConvertBtn": "S/T",
+    "zhConvertTip": "Conversione offline Semplificato/Tradizionale (OpenCC)",
+    "zhConvertOpenCcTrad": "OpenCC · In tradizionale",
+    "zhConvertOpenCcSimp": "OpenCC · In semplificato",
+    "zhConvertOfflineTrad": "Offline · In tradizionale",
+    "zhConvertOfflineSimp": "Offline · In semplificato",
+    "zhConvertFailed": "Conversione offline non riuscita",
+    "zhConvertUnchanged": "Il testo non richiede conversione",
+    "zhConvertToTradToast": "Convertito in cinese tradizionale offline",
+    "zhConvertToSimpToast": "Convertito in cinese semplificato offline"
   },
   "searchExternal": {
     "groupTitle": "Interfaccia CLI e agenti IA (MCP)",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "Fissa sullo schermo",
     "tok_send_to_todo": "Aggiungi a To Do",
     "tok_toast": "Mostra avviso",
-    "tok_custom_step": "Passaggio personalizzato"
+    "tok_custom_step": "Passaggio personalizzato",
+    "preset_zh_convert_name": "Conversione Offline Sempl./Trad.",
+    "preset_zh_convert_desc": "Converte cinese semplificato e tradizionale offline in 0 ms tramite dizionario OpenCC integrato",
+    "tok_zh_convert": "Sempl./Trad.",
+    "tok_zh_to_trad": "In tradizionale",
+    "tok_zh_to_simp": "In semplificato"
   },
   "backupSync": {
     "stateInSync": "Sincronizzato con il cloud",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "Apri app To Do nativa",
     "badgeQuickTools": "Strumenti rapidi",
     "badgeCodeJson": "Codice / JSON",
-    "previewPinOrOcr": "Pronto per fissare o OCR"
+    "previewPinOrOcr": "Pronto per fissare o OCR",
+    "wfZhConvertName": "Conversione offline Semplificato/Tradizionale",
+    "wfZhConvertDesc": "Leggi selezione -> conversione offline OpenCC -> sostituzione silenziosa sul posto (popup in sola lettura)",
+    "zhConvertGuardEdit": "Conversione sul posto offline con OpenCC",
+    "zhConvertGuardRO": "Anteprima conversione offline OpenCC"
   },
   "gpuiPresets": {
     "untitledGroup": "Gruppo senza titolo",

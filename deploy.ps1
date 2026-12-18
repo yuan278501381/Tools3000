@@ -968,7 +968,14 @@ if (-not (Test-Path -LiteralPath $BundledFontSource -PathType Leaf)) {
 $TargetFontsDir = Join-Path $TargetResourcesDir "fonts"
 New-Item -ItemType Directory -Path $TargetFontsDir -Force | Out-Null
 Copy-Item -LiteralPath $BundledFontSource -Destination (Join-Path $TargetFontsDir "noto-sans-sc-500.woff2") -Force
-Write-Log "已通过白名单注入运行必需资源 (ico, png, scripts/, wallpapers/, sounds/, locales/, fonts/noto-sans-sc-500.woff2)"
+$BundledOpenCcSource = Join-Path $ScriptDir "resources\opencc\t3k_opencc.bin"
+if (-not (Test-Path -LiteralPath $BundledOpenCcSource -PathType Leaf)) {
+    throw "缺少内置 OpenCC 简繁词典包: $BundledOpenCcSource"
+}
+$TargetOpenCcDir = Join-Path $TargetResourcesDir "opencc"
+New-Item -ItemType Directory -Path $TargetOpenCcDir -Force | Out-Null
+Copy-Item -LiteralPath $BundledOpenCcSource -Destination (Join-Path $TargetOpenCcDir "t3k_opencc.bin") -Force
+Write-Log "已通过白名单注入运行必需资源 (ico, png, scripts/, wallpapers/, sounds/, locales/, fonts/noto-sans-sc-500.woff2, opencc/t3k_opencc.bin)"
 
 if (Test-Path "LICENSE") { Copy-Item "LICENSE" -Destination $StagingDir }
 if (Test-Path "LICENSE-EXCEPTION.md") { Copy-Item "LICENSE-EXCEPTION.md" -Destination $StagingDir }
@@ -996,6 +1003,7 @@ $RequiredArtifacts = @(
     $MainExeArtifact, $ServiceExeArtifact, $ViewerExeArtifact, $WindowKitExeArtifact, $GpuiHostExeArtifact, $ClipboardUiDllArtifact, $CliExeName, "Tools3000Core.dll",
     "LICENSE", "LICENSE-EXCEPTION.md", "THIRD_PARTY_NOTICES.txt", "SBOM.spdx.json",
     "resources\fonts\noto-sans-sc-500.woff2",
+    "resources\opencc\t3k_opencc.bin",
     "plugins\Plugin_Gesture.dll", "plugins\Plugin_Capture.dll",
     "plugins\Plugin_Keycast.dll", "plugins\Plugin_Search.dll",
     "plugins\Plugin_DialogEnhancer.dll",

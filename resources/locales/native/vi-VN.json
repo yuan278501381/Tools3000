@@ -1595,5 +1595,21 @@
   "Workspaces": "Không gian làm việc",
   "Yellow Sticky Note": "Giấy ghi chú vàng",
   "Zoom %.2fx": "Thu phóng %.2fx",
-  "Zoom Frame %.1fx": "Khung thu phóng %.1fx"
+  "Zoom Frame %.1fx": "Khung thu phóng %.1fx",
+  "No script conversion needed": "Không cần chuyển đổi Giản/Phồn",
+  "Converted to Traditional Chinese": "Đã chuyển sang tiếng Trung Phồn thể",
+  "Converted to Simplified Chinese": "Đã chuyển sang tiếng Trung Giản thể",
+  "Simp/Trad": "Giản/Phồn",
+  "Replace Text": "Thay văn bản",
+  "Copy Result": "Chép kết quả",
+  "Offline Simp/Trad · Auto (OpenCC)": "Giản/Phồn ngoại tuyến · Tự động (OpenCC)",
+  "Offline Simplified -> Traditional (OpenCC)": "Ngoại tuyến Giản thể -> Phồn thể (OpenCC)",
+  "Offline Traditional -> Simplified (OpenCC)": "Ngoại tuyến Phồn thể -> Giản thể (OpenCC)",
+  "OpenCC · Offline": "OpenCC · Ngoại tuyến",
+  "OS Map · Offline": "Từ điển hệ thống · Ngoại tuyến",
+  "No selected text detected to convert": "Không phát hiện văn bản được chọn để chuyển đổi",
+  "Selected text does not need Simplified/Traditional conversion": "Văn bản đã chọn không cần chuyển đổi Giản/Phồn",
+  "Focus changed; skipped auto-paste and copied conversion result to clipboard": "Tiêu điểm đã đổi; đã hủy tự dán và sao chép kết quả vào khay nhớ tạm",
+  "Source window closed; result copied to clipboard": "Cửa sổ gốc đã đóng; kết quả đã được sao chép vào khay nhớ tạm",
+  "Target selection cleared; result copied to clipboard": "Vùng chọn đã bị hủy; kết quả đã được sao chép vào khay nhớ tạm"
 }
