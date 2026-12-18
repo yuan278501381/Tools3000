@@ -14721,9 +14721,13 @@ TEST(HotkeyManagerTest, FullscreenTieredPolicyAndCaptureExemptions) {
 
     const HotkeyDef capComboDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F10};
     const HotkeyDef otherComboDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F11};
-    ASSERT_TRUE(hotkeyMgr.registerHotkey("Screenshot", bareF1, []() {}));
+    const HotkeyDef bareOsDef{ModKey::None, VK_F19};
+    // 显式以 preferHook=true 注册裸 F1，确定性验证底层键盘钩子路径的分级挂起与豁免重装
+    // （避免因宿主机是否碰巧运行其他占用 F1 的进程而发生 OS/Hook 路径漂移）
+    ASSERT_TRUE(hotkeyMgr.registerHotkey("Screenshot", bareF1, []() {}, /*preferHook=*/true));
     ASSERT_TRUE(hotkeyMgr.registerHotkey("Repeat Last Capture", capComboDef, []() {}));
     ASSERT_TRUE(hotkeyMgr.registerHotkey("NonCaptureCombo", otherComboDef, []() {}));
+    ASSERT_TRUE(hotkeyMgr.registerHotkey("BareOsSingleKey", bareOsDef, []() {}));
 
     auto tryClaimByProbe = [&](const HotkeyDef& def, int probeId) -> bool {
         const UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
@@ -14735,17 +14739,19 @@ TEST(HotkeyManagerTest, FullscreenTieredPolicyAndCaptureExemptions) {
         return false;
     };
 
-    // 带边框窗口化游戏：两项组合热键均继续持有 OS 注册（probe 抢占失败），仅裸 F1 挂起
+    // 带边框窗口化游戏：两项组合热键均继续持有 OS 注册（probe 抢占失败），仅裸单键（Hook 与 OS 路径）挂起
     hotkeyMgr.setFullscreenSuspendScope(FullscreenSuspendScope::BareSingleKeysOnly);
     EXPECT_EQ(hotkeyMgr.fullscreenSuspendScope(), FullscreenSuspendScope::BareSingleKeysOnly);
     EXPECT_FALSE(tryClaimByProbe(capComboDef, 0x7801));
     EXPECT_FALSE(tryClaimByProbe(otherComboDef, 0x7802));
+    EXPECT_TRUE(tryClaimByProbe(bareOsDef, 0x7810));
     EXPECT_FALSE(kbHook.hasHookHotkeys());
 
-    // 真全屏游戏 (SmartFullscreen)：截图组合键保留 OS 注册，非截图组合键释放给外部，裸 F1 保持挂起
+    // 真全屏游戏 (SmartFullscreen)：截图组合键保留 OS 注册，非截图组合键与裸单键均释放给外部
     hotkeyMgr.setFullscreenSuspendScope(FullscreenSuspendScope::SmartFullscreen);
     EXPECT_FALSE(tryClaimByProbe(capComboDef, 0x7803));
     EXPECT_TRUE(tryClaimByProbe(otherComboDef, 0x7804));
+    EXPECT_TRUE(tryClaimByProbe(bareOsDef, 0x7811));
     EXPECT_FALSE(kbHook.hasHookHotkeys());
 
     // 动态关闭 /capture/autoBypassFullscreen -> 实时豁免 "Screenshot" 裸 F1：立即重装进底层钩子，即使 StrictAll 也不卸载
@@ -14757,13 +14763,16 @@ TEST(HotkeyManagerTest, FullscreenTieredPolicyAndCaptureExemptions) {
     EXPECT_TRUE(kbHook.hasHookHotkeys());
     EXPECT_FALSE(tryClaimByProbe(capComboDef, 0x7806));
     EXPECT_TRUE(tryClaimByProbe(otherComboDef, 0x7807));
+    EXPECT_TRUE(tryClaimByProbe(bareOsDef, 0x7812));
 
     // 恢复正常桌面态：全部热键无损恢复
     hotkeyMgr.setFullscreenExemptHotkeys({});
     hotkeyMgr.setFullscreenSuspendScope(FullscreenSuspendScope::None);
     EXPECT_FALSE(hotkeyMgr.isFullscreenSuspended());
+    EXPECT_TRUE(kbHook.hasHookHotkeys());
     EXPECT_FALSE(tryClaimByProbe(capComboDef, 0x7808));
     EXPECT_FALSE(tryClaimByProbe(otherComboDef, 0x7809));
+    EXPECT_FALSE(tryClaimByProbe(bareOsDef, 0x7813));
 }
 
 TEST(DpiUtilsTest, UiScalePreferenceParsingAndAutoHiDpiCurve) {
