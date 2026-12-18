@@ -1132,8 +1132,11 @@ void CaptureRenderer::drawCornerRadiusHandleVisual(
             if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
                     seg.c_str(), static_cast<UINT32>(seg.size()),
                     m_infoTextFormat.Get(), segW + 8.0f * s, badgeH, layout.GetAddressOf())) && layout) {
-                layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                tools3000::core::normalizeTextLayoutAlignment(
+                    layout.Get(),
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    DWRITE_WORD_WRAPPING_NO_WRAP);
                 m_renderTarget->DrawTextLayout(D2D1::Point2F(segLeft, by), layout.Get(), brush);
             }
         };

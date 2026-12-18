@@ -75,6 +75,7 @@ extern "C" {
 #include "core/plugin/PluginManifest.h"
 #include "core/plugin/PluginManager.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/DWriteLayoutUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/SystemResourceProfile.h"
