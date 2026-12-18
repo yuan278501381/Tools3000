@@ -1054,14 +1054,24 @@ TEST(BackupPackV2Test, ManualSyncStatusDetectsNoRemoteInSyncPullPushAndConflict)
     ASSERT_TRUE(stSynced.success) << stSynced.errorCode;
     EXPECT_EQ(stSynced.syncState, "in_sync");
 
-    // 3. 全新电脑 B（无历史同步记录，本机为默认浅色配置）-> 必须判 pull_recommended 防止覆盖云端！
+    // 3a. 首次关联无同步水位且本机与云端内容指纹不同 -> 强制判 conflict（由用户显式裁决推或拉，
+    //     既防新电脑 B 覆盖云端，也防老电脑 A 被云端陈年旧快照静默反杀覆盖）
     ResolvedBackupConfig freshMachineB = resolved;
     freshMachineB.settings.lastSyncedSnapshotId.clear();
     freshMachineB.settings.lastSyncedConfigSha256.clear();
     const nlohmann::json defaultCfgB = {{"general", {{"theme", "light"}}}};
     const auto stFreshB = ConfigBackupService::checkSyncStatusWithConfig(freshMachineB, defaultCfgB);
     ASSERT_TRUE(stFreshB.success) << stFreshB.errorCode;
-    EXPECT_EQ(stFreshB.syncState, "pull_recommended");
+    EXPECT_EQ(stFreshB.syncState, "conflict");
+    EXPECT_EQ(stFreshB.message, "sync_first_link_confirm");
+
+    // 3b. 已有历史同步水位，本机未改动而云端出现新快照 -> 判 pull_recommended
+    ResolvedBackupConfig syncedIdleB = resolved;
+    syncedIdleB.settings.lastSyncedSnapshotId = "tools3000-backup-20260101-000000.t3kpack";
+    syncedIdleB.settings.lastSyncedConfigSha256 = BackupMergeCompat::computeNormalizedConfigFingerprint(defaultCfgB);
+    const auto stPull = ConfigBackupService::checkSyncStatusWithConfig(syncedIdleB, defaultCfgB);
+    ASSERT_TRUE(stPull.success) << stPull.errorCode;
+    EXPECT_EQ(stPull.syncState, "pull_recommended");
 
     // 4. 电脑 A 修改了手势设置、云端未变 -> push_recommended
     const nlohmann::json cfgAModified = {
@@ -1078,4 +1088,73 @@ TEST(BackupPackV2Test, ManualSyncStatusDetectsNoRemoteInSyncPullPushAndConflict)
     const auto stConflict = ConfigBackupService::checkSyncStatusWithConfig(staleA, cfgAModified);
     ASSERT_TRUE(stConflict.success) << stConflict.errorCode;
     EXPECT_EQ(stConflict.syncState, "conflict");
+}
+
+TEST(BackupPackV2Test, LegacyBackupMergeResetsAbsentMigrationSentinelsWhilePreservingExplicitOnes) {
+    using namespace tools3000::core::backup;
+
+    const nlohmann::json localNewCfg = {
+        {"gesture", {
+            {"enabled", true},
+            {"profiles", nlohmann::json::array({{{"name", "default"}, {"mappings", nlohmann::json::array({{{"gestureCode", "U+WheelUp"}}})}}})},
+            {"goldenPresetsV170Migrated", true},
+            {"rockerPresetsV1Migrated", true},
+            {"edgeAppVolumePresetV1Migrated", true},
+            {"edgeBrightnessPresetV1Migrated", true},
+        }},
+        {"search", {
+            {"enabled", true},
+            {"explicitContentOnlyV1Migrated", true},
+        }},
+        {"spotlight", {
+            {"holdDurationMs", 500},
+            {"holdDurationV2Migrated", true},
+        }},
+    };
+
+    // 1. 恢复来自旧版本的快照：覆写了 /gesture 与 /search，但未包含 v1.7.0 新增迁移哨兵，也未包含 /spotlight
+    const nlohmann::json legacyIncoming = {
+        {"gesture", {
+            {"enabled", true},
+            {"profiles", nlohmann::json::array({{{"name", "default"}, {"mappings", nlohmann::json::array({{{"gestureCode", "L"}}})}}})},
+            {"edgeBrightnessPresetV1Migrated", true},
+        }},
+        {"search", {
+            {"enabled", true},
+        }},
+    };
+
+    const auto mergedLegacy = BackupMergeCompat::mergeRestoredConfigJson(
+        localNewCfg, legacyIncoming, nlohmann::json::object(), nlohmann::json::object(), ConfigMergeOptions{});
+
+    // 缺席的布尔迁移哨兵必须显式复位为 false（防止 ConfigManager::fromJsonString mergePatch 复活内存旧 true）
+    ASSERT_TRUE(mergedLegacy.mergedConfig["gesture"].contains("goldenPresetsV170Migrated"));
+    EXPECT_FALSE(mergedLegacy.mergedConfig["gesture"]["goldenPresetsV170Migrated"].get<bool>());
+    EXPECT_FALSE(mergedLegacy.mergedConfig["gesture"]["rockerPresetsV1Migrated"].get<bool>());
+    EXPECT_FALSE(mergedLegacy.mergedConfig["gesture"]["edgeAppVolumePresetV1Migrated"].get<bool>());
+    // 旧快照显式声明的哨兵保持原值
+    EXPECT_TRUE(mergedLegacy.mergedConfig["gesture"]["edgeBrightnessPresetV1Migrated"].get<bool>());
+    // 同理覆盖其他模块的通用 *Migrated 哨兵
+    ASSERT_TRUE(mergedLegacy.mergedConfig["search"].contains("explicitContentOnlyV1Migrated"));
+    EXPECT_FALSE(mergedLegacy.mergedConfig["search"]["explicitContentOnlyV1Migrated"].get<bool>());
+    // 未被旧快照触碰的 /spotlight 模块哨兵必须毫发无损保留为 true
+    EXPECT_TRUE(mergedLegacy.mergedConfig["spotlight"]["holdDurationV2Migrated"].get<bool>());
+
+    // 2. 恢复同版本快照（显式携带 goldenPresetsV170Migrated=true，代表用户刻意删减了部分预置）：
+    //    哨兵必须严格保持 true，绝不强行复活用户主动删除的手势
+    const nlohmann::json sameVersionIncoming = {
+        {"gesture", {
+            {"enabled", true},
+            {"profiles", nlohmann::json::array({{{"name", "default"}, {"mappings", nlohmann::json::array()}}})},
+            {"goldenPresetsV170Migrated", true},
+            {"rockerPresetsV1Migrated", true},
+            {"edgeAppVolumePresetV1Migrated", true},
+            {"edgeBrightnessPresetV1Migrated", true},
+        }},
+    };
+    const auto mergedSameVer = BackupMergeCompat::mergeRestoredConfigJson(
+        localNewCfg, sameVersionIncoming, nlohmann::json::object(), nlohmann::json::object(), ConfigMergeOptions{});
+    EXPECT_TRUE(mergedSameVer.mergedConfig["gesture"]["goldenPresetsV170Migrated"].get<bool>());
+    EXPECT_TRUE(mergedSameVer.mergedConfig["gesture"]["rockerPresetsV1Migrated"].get<bool>());
+    EXPECT_TRUE(mergedSameVer.mergedConfig["gesture"]["edgeAppVolumePresetV1Migrated"].get<bool>());
 }

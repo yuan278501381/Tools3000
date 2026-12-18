@@ -228,6 +228,10 @@ void syncRuntimeSettingsFromConfig(const char* source) {
     tools3000::core::EventBus::instance().publish(tools3000::core::ConfigChangedEvent{
         "/general/language", "", language
     });
+    // 广播根路径批量同步事件（DIP 解耦），驱动各独立插件（如 GesturePlugin）即时热重载并重跑向前迁移
+    tools3000::core::EventBus::instance().publish(tools3000::core::ConfigChangedEvent{
+        "/", "", (source && source[0] != '\0') ? std::string(source) : std::string("config_sync")
+    });
     tools3000::core::MessageBridge::instance().pushEvent("appearance:changed", {
         {"theme", theme},
         {"dark", tools3000::core::NativeThemePalette::isEffectiveDarkMode()},

@@ -2,21 +2,24 @@
 /**
  * publish-github-release.mjs — GitHub Immutable Releases 三步草稿原子发布器
  *
- * 严格遵循不可变发行版铁律，彻底杜绝直发 draft=false 触发 HTTP 422 空资产锁死：
- *   Step 1: POST /releases (draft: true) 创建草稿发行版（若已存在对应草稿则幂等复用）；
- *   Step 2: 逐个上传全部资产文件，并逐字节校验 state === "uploaded" && remoteSize === localSize；
- *   Step 3: 二次拉取草稿资产列表确认全量齐全后，执行 PATCH /releases/{id} (draft: false, make_latest: "true")
- *           原子锁定发布，最后回查 /releases/latest 验证线上主资产完整一致。
+ * 严格遵循不可变发行版铁律，彻底杜绝直发 draft=false 触发 HTTP 422 空资产锁死与复用草稿变 untagged-*：
+ *   Step 1: POST /releases (draft: true, tag_name: tag) 创建草稿发行版（若已存在对应草稿则幂等复用，
+ *           并在 PATCH 更新草稿时始终显式重传 tag_name 防止 GitHub 丢失标签绑定）；
+ *   Step 2: 逐个上传全部资产文件（优先经由 gh release upload 流式上传并自动继承 Windows 系统代理，
+ *           彻底免疫 Node Undici 300s headersTimeout 大文件超时），并逐字节校验 state === "uploaded" && remoteSize === localSize；
+ *   Step 3: 二次拉取草稿资产列表与 tag_name 确认全量齐全后，执行 PATCH /releases/{id}
+ *           (tag_name: tag, draft: false, make_latest: "true") 原子锁定发布，
+ *           最后带指数退避回查 /releases/tags/{tag} 验证线上主资产完整一致。
  *
- * 严格遵循系统 TLS/代理安全规范：自动读取 `gh auth token` 或 GITHUB_TOKEN/GH_TOKEN，
- * 使用 Node 原生 fetch（自动读取 NODE_EXTRA_CA_CERTS 进行严格 TLS 证书校验），绝不禁用 SSL 验证。
+ * 严格遵循系统 TLS/代理安全规范：自动读取 `gh auth token` 或 GITHUB_TOKEN/GH_TOKEN，绝不禁用 SSL 验证。
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const opts = {
     repo: 'yuan278501381/Tools3000',
     tag: '',
@@ -49,6 +52,81 @@ function parseArgs(argv) {
   return opts;
 }
 
+/**
+ * 构造草稿更新 PATCH 载荷：必须显式携带 tag_name，防止 GitHub Immutable Releases 在复用草稿转正时生成 untagged-*
+ */
+export function buildDraftUpdatePayload({ tag, title, notesBody, preRelease }) {
+  return {
+    tag_name: tag,
+    name: title,
+    body: notesBody,
+    draft: true,
+    prerelease: Boolean(preRelease),
+  };
+}
+
+/**
+ * 构造原子转正发布 PATCH 载荷：显式重传 tag_name 并绑定不可变正式/预发布标记
+ */
+export function buildPublishPayload({ tag, preRelease, makeLatest }) {
+  const effectiveMakeLatest = preRelease ? false : Boolean(makeLatest);
+  return {
+    tag_name: tag,
+    draft: false,
+    prerelease: Boolean(preRelease),
+    make_latest: effectiveMakeLatest ? 'true' : 'false',
+  };
+}
+
+/**
+ * 解析 Windows 注册表 Internet Settings 的 ProxyServer 字段（支持 "127.0.0.1:10808" 或 "http=...;https=..."）
+ */
+export function parseWindowsProxyServer(rawValue) {
+  const raw = String(rawValue || '').trim();
+  if (!raw) return '';
+  if (raw.includes('=')) {
+    const parts = raw.split(';').map((s) => s.trim()).filter(Boolean);
+    const httpsEntry = parts.find((p) => /^https=/i.test(p));
+    const httpEntry = parts.find((p) => /^http=/i.test(p));
+    const chosen = httpsEntry || httpEntry;
+    if (!chosen) return '';
+    const addr = chosen.slice(chosen.indexOf('=') + 1).trim();
+    if (!addr) return '';
+    return /^[a-z]+:\/\//i.test(addr) ? addr : `http://${addr}`;
+  }
+  return /^[a-z]+:\/\//i.test(raw) ? raw : `http://${raw}`;
+}
+
+function detectSystemProxyUrl() {
+  const envProxy =
+    process.env.HTTPS_PROXY ||
+    process.env.https_proxy ||
+    process.env.HTTP_PROXY ||
+    process.env.http_proxy ||
+    '';
+  if (envProxy.trim()) return envProxy.trim();
+  if (process.platform !== 'win32') return '';
+  try {
+    const enableOut = execFileSync(
+      'reg',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyEnable'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
+    );
+    if (!/ProxyEnable\s+REG_DWORD\s+0x1\b/i.test(enableOut)) {
+      return '';
+    }
+    const serverOut = execFileSync(
+      'reg',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyServer'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
+    );
+    const m = serverOut.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+    return m ? parseWindowsProxyServer(m[1]) : '';
+  } catch {
+    return '';
+  }
+}
+
 function resolveGitHubToken() {
   if (process.env.GH_TOKEN && process.env.GH_TOKEN.trim()) return process.env.GH_TOKEN.trim();
   if (process.env.GITHUB_TOKEN && process.env.GITHUB_TOKEN.trim()) return process.env.GITHUB_TOKEN.trim();
@@ -69,6 +147,15 @@ function guessContentType(fileName) {
   return 'application/octet-stream';
 }
 
+function hasGhCli() {
+  const res = spawnSync('gh', ['--version'], { stdio: 'ignore', windowsHide: true });
+  return res.status === 0;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function ghApi(url, { token, method = 'GET', body = undefined, headers = {} } = {}) {
   const res = await fetch(url, {
     method,
@@ -76,7 +163,7 @@ async function ghApi(url, { token, method = 'GET', body = undefined, headers = {
       Authorization: `Bearer ${token}`,
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'Tools3000-Release-Publisher/1.0',
+      'User-Agent': 'Tools3000-Release-Publisher/1.1',
       ...headers,
     },
     body,
@@ -87,6 +174,34 @@ async function ghApi(url, { token, method = 'GET', body = undefined, headers = {
   return { ok: res.ok, status: res.status, json, text };
 }
 
+async function uploadAssetViaGhCli({ repo, tag, asset, proxyUrl, token }) {
+  const env = { ...process.env };
+  if (proxyUrl) {
+    env.HTTP_PROXY = env.HTTP_PROXY || proxyUrl;
+    env.HTTPS_PROXY = env.HTTPS_PROXY || proxyUrl;
+  }
+  if (token && !env.GH_TOKEN && !env.GITHUB_TOKEN) {
+    env.GH_TOKEN = token;
+  }
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const res = spawnSync(
+      'gh',
+      ['release', 'upload', tag, asset.abs, '--repo', repo, '--clobber'],
+      { encoding: 'utf8', env, windowsHide: true },
+    );
+    if (res.status === 0) {
+      return true;
+    }
+    const errSnippet = (res.stderr || res.stdout || '').trim().slice(0, 240);
+    console.warn(`[WARN] gh release upload ${asset.name} 第 ${attempt}/3 次失败 (exit=${res.status}): ${errSnippet}`);
+    if (attempt < 3) {
+      await sleep(attempt * 2000);
+    }
+  }
+  return false;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (!opts.tag) throw new Error('缺少必需参数 --tag');
@@ -95,6 +210,13 @@ async function main() {
   }
   if (opts.assets.length === 0) {
     throw new Error('至少需要通过 --asset 指定 1 个发布资产文件');
+  }
+
+  const proxyUrl = detectSystemProxyUrl();
+  if (proxyUrl) {
+    process.env.HTTP_PROXY = process.env.HTTP_PROXY || proxyUrl;
+    process.env.HTTPS_PROXY = process.env.HTTPS_PROXY || proxyUrl;
+    process.env.NODE_USE_ENV_PROXY = process.env.NODE_USE_ENV_PROXY || '1';
   }
 
   const localAssets = opts.assets.map((p) => {
@@ -109,6 +231,7 @@ async function main() {
   const apiBase = `https://api.github.com/repos/${opts.repo}`;
   const notesBody = fs.readFileSync(opts.notesFile, 'utf8');
   const title = opts.title || `Tools3000 ${opts.tag}`;
+  const ghAvailable = hasGhCli();
 
   // 0. 严禁覆盖已存在的正式发行版
   const existingPub = await ghApi(`${apiBase}/releases/tags/${encodeURIComponent(opts.tag)}`, { token });
@@ -129,9 +252,17 @@ async function main() {
       token,
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: title, body: notesBody, draft: true, prerelease: opts.preRelease }),
+      body: JSON.stringify(buildDraftUpdatePayload({
+        tag: opts.tag,
+        title,
+        notesBody,
+        preRelease: opts.preRelease,
+      })),
     });
-    if (!upd.ok) throw new Error(`更新草稿发行版失败 (HTTP ${upd.status}): ${upd.text}`);
+    if (!upd.ok || !upd.json) throw new Error(`更新草稿发行版失败 (HTTP ${upd.status}): ${upd.text}`);
+    if (upd.json.tag_name !== opts.tag) {
+      throw new Error(`草稿发行版 tag_name 异常: expected=${opts.tag}, actual=${upd.json.tag_name}`);
+    }
     draft = upd.json;
   } else {
     console.log(`[INFO] [Step 1/3] 创建草稿 GitHub Release: ${opts.tag} (draft=true, prerelease=${opts.preRelease})...`);
@@ -139,15 +270,17 @@ async function main() {
       token,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        tag_name: opts.tag,
-        name: title,
-        body: notesBody,
-        draft: true,
-        prerelease: opts.preRelease,
-      }),
+      body: JSON.stringify(buildDraftUpdatePayload({
+        tag: opts.tag,
+        title,
+        notesBody,
+        preRelease: opts.preRelease,
+      })),
     });
-    if (!created.ok) throw new Error(`创建草稿发行版失败 (HTTP ${created.status}): ${created.text}`);
+    if (!created.ok || !created.json) throw new Error(`创建草稿发行版失败 (HTTP ${created.status}): ${created.text}`);
+    if (created.json.tag_name !== opts.tag) {
+      throw new Error(`新建草稿 tag_name 异常: expected=${opts.tag}, actual=${created.json.tag_name}`);
+    }
     draft = created.json;
     console.log(`[OK] 草稿发行版已创建: id=${draft.id}`);
   }
@@ -169,30 +302,55 @@ async function main() {
       await ghApi(`${apiBase}/releases/assets/${existing.id}`, { token, method: 'DELETE' });
     }
 
-    const buf = fs.readFileSync(asset.abs);
-    const upUrl = `${uploadBase}?name=${encodeURIComponent(asset.name)}`;
-    const upRes = await ghApi(upUrl, {
-      token,
-      method: 'POST',
-      headers: {
-        'Content-Type': guessContentType(asset.name),
-        'Content-Length': String(buf.length),
-      },
-      body: buf,
-    });
-    if (!upRes.ok || !upRes.json) {
-      throw new Error(`上传资产 ${asset.name} 失败 (HTTP ${upRes.status}): ${upRes.text}`);
+    let uploadedViaGh = false;
+    if (ghAvailable) {
+      uploadedViaGh = await uploadAssetViaGhCli({
+        repo: opts.repo,
+        tag: opts.tag,
+        asset,
+        proxyUrl,
+        token,
+      });
     }
-    if (upRes.json.state !== 'uploaded' || upRes.json.size !== asset.size) {
-      throw new Error(`资产 ${asset.name} 校验失败: state=${upRes.json.state}, remoteSize=${upRes.json.size}, localSize=${asset.size}`);
+
+    if (uploadedViaGh) {
+      const refreshed = await ghApi(`${apiBase}/releases/${draft.id}`, { token });
+      const ra = refreshed.ok && refreshed.json
+        ? (refreshed.json.assets || []).find((a) => a.name === asset.name)
+        : null;
+      if (!ra || ra.state !== 'uploaded' || ra.size !== asset.size) {
+        throw new Error(`资产 ${asset.name} 校验失败: state=${ra?.state}, remoteSize=${ra?.size}, localSize=${asset.size}`);
+      }
+      console.log(`[OK] 上传并验真通过 (gh 流式): ${asset.name} (${ra.size} bytes, state=${ra.state})`);
+    } else {
+      const buf = fs.readFileSync(asset.abs);
+      const upUrl = `${uploadBase}?name=${encodeURIComponent(asset.name)}`;
+      const upRes = await ghApi(upUrl, {
+        token,
+        method: 'POST',
+        headers: {
+          'Content-Type': guessContentType(asset.name),
+          'Content-Length': String(buf.length),
+        },
+        body: buf,
+      });
+      if (!upRes.ok || !upRes.json) {
+        throw new Error(`上传资产 ${asset.name} 失败 (HTTP ${upRes.status}): ${upRes.text}`);
+      }
+      if (upRes.json.state !== 'uploaded' || upRes.json.size !== asset.size) {
+        throw new Error(`资产 ${asset.name} 校验失败: state=${upRes.json.state}, remoteSize=${upRes.json.size}, localSize=${asset.size}`);
+      }
+      console.log(`[OK] 上传并验真通过: ${asset.name} (${upRes.json.size} bytes, state=${upRes.json.state})`);
     }
-    console.log(`[OK] 上传并验真通过: ${asset.name} (${upRes.json.size} bytes, state=${upRes.json.state})`);
   }
 
-  // 2.5 二次读取草稿全量资产表确认 100% 齐全后再解锁发布
+  // 2.5 二次读取草稿全量资产表与 tag_name，确认 100% 齐全且标签未漂移后再解锁发布
   const verifyDraft = await ghApi(`${apiBase}/releases/${draft.id}`, { token });
   if (!verifyDraft.ok || !verifyDraft.json) {
     throw new Error(`二次查验草稿失败 (HTTP ${verifyDraft.status})`);
+  }
+  if (verifyDraft.json.tag_name !== opts.tag) {
+    throw new Error(`发布前终审失败，草稿 tag_name 异常: expected=${opts.tag}, actual=${verifyDraft.json.tag_name}`);
   }
   const remoteMap = new Map((verifyDraft.json.assets || []).map((a) => [a.name, a]));
   for (const asset of localAssets) {
@@ -202,27 +360,40 @@ async function main() {
     }
   }
 
-  // 3. 原子切换为发布态并锁定不可变资产（Pre-release 强制 prerelease=true, make_latest=false 绝不污染正式通道）
-  const effectiveMakeLatest = opts.preRelease ? false : opts.makeLatest;
-  console.log(`[INFO] [Step 3/3] 原子发布并锁定 ${opts.tag} (draft=false, prerelease=${opts.preRelease}, make_latest=${effectiveMakeLatest})...`);
+  // 3. 原子切换为发布态并锁定不可变资产（显式传入 tag_name，杜绝 untagged-* 漂移）
+  const pubPayload = buildPublishPayload({
+    tag: opts.tag,
+    preRelease: opts.preRelease,
+    makeLatest: opts.makeLatest,
+  });
+  console.log(`[INFO] [Step 3/3] 原子发布并锁定 ${opts.tag} (draft=false, prerelease=${pubPayload.prerelease}, make_latest=${pubPayload.make_latest})...`);
   const pubRes = await ghApi(`${apiBase}/releases/${draft.id}`, {
     token,
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      draft: false,
-      prerelease: opts.preRelease,
-      make_latest: effectiveMakeLatest ? 'true' : 'false',
-    }),
+    body: JSON.stringify(pubPayload),
   });
   if (!pubRes.ok || !pubRes.json || pubRes.json.draft !== false) {
     throw new Error(`原子发布失败 (HTTP ${pubRes.status}): ${pubRes.text}`);
   }
+  if (pubRes.json.tag_name !== opts.tag) {
+    throw new Error(`原子发布后 tag_name 异常: expected=${opts.tag}, actual=${pubRes.json.tag_name}`);
+  }
 
-  // 3.5 回查线上 Tag 验真（核验资产数量与 prerelease 标志严格吻合）
-  const finalCheck = await ghApi(`${apiBase}/releases/tags/${encodeURIComponent(opts.tag)}`, { token });
-  if (!finalCheck.ok || !finalCheck.json || (finalCheck.json.assets || []).length < localAssets.length) {
-    throw new Error(`发布后线上验真异常: ${finalCheck.status}`);
+  // 3.5 带指数退避回查线上 Tag 验真（免疫 GitHub 发布瞬间的最终一致性读延迟）
+  let finalCheck = null;
+  for (const delayMs of [0, 1500, 3000, 5000]) {
+    if (delayMs > 0) await sleep(delayMs);
+    finalCheck = await ghApi(`${apiBase}/releases/tags/${encodeURIComponent(opts.tag)}`, { token });
+    if (finalCheck.ok && finalCheck.json && (finalCheck.json.assets || []).length >= localAssets.length) {
+      break;
+    }
+  }
+  if (!finalCheck || !finalCheck.ok || !finalCheck.json || (finalCheck.json.assets || []).length < localAssets.length) {
+    throw new Error(`发布后线上验真异常: ${finalCheck?.status}`);
+  }
+  if (finalCheck.json.tag_name !== opts.tag) {
+    throw new Error(`发布后线上 tag_name 不匹配: expected=${opts.tag}, actual=${finalCheck.json.tag_name}`);
   }
   if (Boolean(finalCheck.json.prerelease) !== Boolean(opts.preRelease)) {
     throw new Error(`发布后线上 prerelease 标志不匹配: expected=${opts.preRelease}, actual=${finalCheck.json.prerelease}`);
@@ -230,7 +401,12 @@ async function main() {
   console.log(`[OK] GitHub Release ${opts.tag} 原子发布并验真成功: ${finalCheck.json.html_url} (prerelease=${finalCheck.json.prerelease}, assets=${finalCheck.json.assets.length}, immutable=${finalCheck.json.immutable})`);
 }
 
-main().catch((err) => {
-  console.error(`[ERROR] ${err?.message || err}`);
-  process.exit(1);
-});
+const isEntrypoint =
+  process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error(`[ERROR] ${err?.message || err}`);
+    process.exit(1);
+  });
+}

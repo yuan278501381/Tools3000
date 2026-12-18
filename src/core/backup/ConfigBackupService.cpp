@@ -2040,7 +2040,14 @@ BackupOperationResult ConfigBackupService::checkSyncStatusWithConfig(
     res.localHasUnsyncedChanges = localChanged || lastSyncedSha.empty();
     res.remoteHasNewerSnapshot = remoteChanged;
 
-    if (!lastSyncedId.empty() && localChanged && remoteChanged) {
+    if (lastSyncedId.empty()) {
+        // 首次建立同步关系（无共同祖先水位）且本机与云端内容指纹不一致：
+        // 严禁静默覆盖本机（防止历史旧版备份反杀本机最新配置），也严禁盲目覆盖云端（防止新电脑覆写云端），
+        // 统一升级为 conflict 交由用户根据远端来源设备/时间/版本号显式裁决推或拉。
+        res.syncState = "conflict";
+        res.syncDirection = "conflict";
+        res.message = "sync_first_link_confirm";
+    } else if (localChanged && remoteChanged) {
         res.syncState = "conflict";
         res.syncDirection = "conflict";
         res.message = "sync_conflict";
