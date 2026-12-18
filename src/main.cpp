@@ -95,6 +95,7 @@
 #include "core/utils/OfficeAndPdfPreview.h"
 #include "ui/QuickLookPreviewHost.h"
 #include "ui/QuickTranslatePopupWindow.h"
+#include "ui/QuickTranslateZhConvertHelper.h"
 #include "ui/InPlaceTextReplacer.h"
 #include "ui/NativeSuperPanelHost.h"
 #include "ui/NativeUiHostClient.h"
@@ -362,9 +363,7 @@ void syncWorkflowHotkeys() {
 
     std::unordered_map<std::string, std::pair<std::string, tools3000::core::HotkeyDef>> desired;
     for (const auto& wf : workflows) {
-        if (isTranslateInPlacePresetId(wf.id)) {
-            continue;
-        }
+        if (isTranslateInPlacePresetId(wf.id) || wf.id == tools3000::ui::QuickTranslateZhConvertHelper::kPresetId) continue;
         if (!wf.enabled || wf.hotkey.empty()) {
             continue;
         }
@@ -2526,6 +2525,7 @@ void initializeSubsystems(HWND hwnd) {
         GetCursorPos(&cursorPt);
         tools3000::ui::InPlaceTextReplacer::instance().triggerSilentTranslateReplace(cursorPt, fg);
     });
+    tools3000::ui::QuickTranslateZhConvertHelper::registerHostIntegrations();
 
     // 独立翻译窗口全局热键（默认 Alt+Shift+T）+ 划词浮窗展开回调 + 划词小图标/三连空格按需监听
     const tools3000::core::HotkeyDef openTranslatorFallback{
@@ -2681,6 +2681,7 @@ void initializeSubsystems(HWND hwnd) {
         }
 
         auto& hm = tools3000::core::HotkeyManager::instance();
+        if (id == tools3000::ui::QuickTranslateZhConvertHelper::kPresetId) return tools3000::ui::QuickTranslateZhConvertHelper::handlePresetHotkeyUpdate(rawHotkey);
         if (isTranslateInPlacePresetId(id)) {
             constexpr const char* kTranslateHotkeyName = "Translate In-Place";
             const auto prevDef = hm.getHotkeyDef(kTranslateHotkeyName);

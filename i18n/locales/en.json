@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "Decoupled from desktop pins by default: Ephemeral Overlay shows translated image in place without adding a pin (Tab to toggle original, Esc to dismiss, or one-click Pin).",
     "presentationEphemeral": "In-Place Ephemeral Overlay (Recommended · No Pin)",
     "presentationWorkbench": "In-Place Workbench (With Side-by-Side Text)",
-    "presentationPin": "Pin Screenshot in Place"
+    "presentationPin": "Pin Screenshot in Place",
+    "zhConvertBtn": "S/T",
+    "zhConvertTip": "Offline OpenCC Simplified/Traditional conversion",
+    "zhConvertOpenCcTrad": "OpenCC · To Traditional",
+    "zhConvertOpenCcSimp": "OpenCC · To Simplified",
+    "zhConvertOfflineTrad": "Offline · To Traditional",
+    "zhConvertOfflineSimp": "Offline · To Simplified",
+    "zhConvertFailed": "Offline script conversion failed",
+    "zhConvertUnchanged": "Text does not need Simplified/Traditional conversion",
+    "zhConvertToTradToast": "Converted to Traditional Chinese offline",
+    "zhConvertToSimpToast": "Converted to Simplified Chinese offline"
   },
   "searchExternal": {
     "groupTitle": "CLI & AI Agent (MCP) Interface",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "Pin to Screen",
     "tok_send_to_todo": "Add to To Do",
     "tok_toast": "Show Toast",
-    "tok_custom_step": "Custom Step"
+    "tok_custom_step": "Custom Step",
+    "preset_zh_convert_name": "Offline Simp/Trad Convert",
+    "preset_zh_convert_desc": "Convert selected Chinese text between Simplified and Traditional offline via OpenCC",
+    "tok_zh_convert": "Simp/Trad",
+    "tok_zh_to_trad": "To Traditional",
+    "tok_zh_to_simp": "To Simplified"
   },
   "backupSync": {
     "stateInSync": "Synced with cloud",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "Open native To Do app",
     "badgeQuickTools": "Quick Tools",
     "badgeCodeJson": "Code / JSON",
-    "previewPinOrOcr": "Ready to pin or OCR"
+    "previewPinOrOcr": "Ready to pin or OCR",
+    "wfZhConvertName": "Offline Simp/Trad Replace",
+    "wfZhConvertDesc": "Read selection -> OpenCC offline Simp/Trad conversion -> silent in-place replace (popup fallback on read-only)",
+    "zhConvertGuardEdit": "Offline OpenCC in-place script conversion",
+    "zhConvertGuardRO": "Offline OpenCC script conversion preview"
   },
   "gpuiPresets": {
     "untitledGroup": "Untitled group",

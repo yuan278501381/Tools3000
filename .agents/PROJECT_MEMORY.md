@@ -5468,3 +5468,16 @@
    - GitHub 开启 Immutable Releases 后，复用草稿与原子转正 `PATCH /releases/{id}` **必须显式重传 `tag_name`**，否则发布瞬间会锁死为 `untagged-*`；大文件上传自动读取 Windows 系统代理并优先经由 `gh release upload --clobber` 流式传输（彻底免疫 Node Undici 300s `headersTimeout`），发布后带指数退避回查验真；
    - 仓库新增最小权限（`issues: write`）GitHub Actions 评论守卫，读取 `$GITHUB_EVENT_PATH`（零 shell 拼接防注入），自动拦截并删除陌生外部账号的 ClickFix / PowerShell 混淆投毒评论并发布双语警示。
 
+
+---
+
+## 2026-12-18 OCR 2D 几何排版段落合并 & OpenCC 离线简繁互转与 IM 异步剪贴板防错贴底座
+1. **OCR 2D 几何排版优先 + 文本启发式双轨段落合并 (`src/ocr/OcrParagraphMergePolicy.{h,cpp}`)**:
+   - 有有效 2D bbox 时优先基于行高比（标题检测）、垂向行距、左边距缩进与右边距自然满行折行执行物理几何段落合并；无 bbox 时自动回退增强文本启发式（列表/标题/缩进/多列空白/CJK 标点防误连）；
+   - 引入强类型 `OcrTextSource` 隔离原始行文本与已格式化文本，消除二次合并漂移；Split 左右对照视图通过 `m_canvasTextRows` 精确映射每条原图框至正文物理行；统一 `collectOcrPageText` 与 `copyOcrTextToClipboard` 供全链复用。
+2. **纯 C++20 离线 OpenCC 简繁互转引擎 (`src/core/text/ChineseScriptConverter.{h,cpp}`, `resources/opencc/t3k_opencc.bin`)**:
+   - 通过 `scripts/build-opencc-dict.mjs` 固定上游 commit 将 15 张 OpenCC 官方词典（含 `CJK_Compatibility_Ideographs` 规范化、区域补全词与全部 `key == val` 防误转保护词条如 `海內存知己` / `軟體動物`）zlib-9 压缩打包为单一 `507 KB` 资产，登记于 `third_party/dependency-metadata.json`（Apache-2.0）；
+   - 惰性 `std::once_flag` 解压至平坦 `char32_t` arena + 首码点分桶最长正向匹配，0 堆分配检索、支持 BMP + 非 BMP 扩展汉字、完整覆盖 `standard` (`s2t/t2s`)、`tw` (`s2tw/tw2s`)、`tw_phrases` (`s2twp/tw2sp`)、`hk` (`s2hk/hk2s`) 4 档标准及双轨自动方向检测，缺失文件时自动降级 `LCMapStringEx`；
+   - 全局快捷键 `"Convert Chinese Script"` 严格默认留空 `""` 绝不与 `Alt+Shift+X` 静默原位翻译冲突，允许用户自由绑定并随个人配置与 `.t3kpack v2` 持久化；同步接入 `BuiltinCommand::ConvertChineseScript` (#58)、`ActionPipelineEngine`（`zh_convert` / `preset.zh_convert_replace`）、Core RPC `translate.convertChineseScript`、`Alt+X` 浮窗简繁模式（拆至 `QuickTranslateZhConvertHelper` 严守 2500 行棘轮）、GPUI 独立翻译工作台与 `OcrResultWindow`。
+3. **IM 异步剪贴板防错贴统一底座 (`WinUtils::isLateClipboardProcessName`, `InPlaceTextReplacer`)**:
+   - 统一识别微信 (`wechat.exe`/`weixin.exe`/`wechatappex.exe`)、企微 (`wxwork.exe`)、QQ/TIM、钉钉、飞书/Lark：选区抓取放宽至 600ms + 300ms 分步写入重试，`Ctrl+V` 后剪贴板保持时长按进程策略分流（IM 1000ms，常规 200ms），浮窗「替换原文」粘贴前强制 `selectionStillMatches` 复核防失焦重复插入。

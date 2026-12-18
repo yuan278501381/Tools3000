@@ -6,6 +6,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
+#include "core/text/ChineseScriptConverter.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DWriteLayoutUtils.h"
@@ -672,6 +673,37 @@ bool OcrResultWindow::undoEdit() {
         m_selCaret.offset = (std::min)(m_selCaret.offset, static_cast<UINT32>(m_lines[m_selCaret.line].text.size()));
         m_selAnchor = m_selCaret;
     }
+    if (m_hwnd && IsWindowVisible(m_hwnd)) render();
+    return true;
+}
+
+bool OcrResultWindow::applyChineseScriptConvert() {
+    if (m_text.empty()) return false;
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    const auto profileStr = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/translate/zhConvertProfile", "standard");
+    const auto profile = tools3000::core::text::ChineseScriptConverter::parseProfile(profileStr);
+    const auto conv = tools3000::core::text::ChineseScriptConverter::convert(
+        m_wideText, tools3000::core::text::ChineseConvertDirection::Auto, profile);
+    if (!conv.changed || conv.text.empty()) {
+        setTransientNotice(tools3000::core::trWCstrFor(zh, L"文本无需简繁转换", L"No script conversion needed"), 1800ULL);
+        return false;
+    }
+    pushEditUndo();
+    m_editedSinceModeSwitch = true;
+    m_wideText = conv.text;
+    m_text = tools3000::core::WinUtils::wstringToUtf8(m_wideText);
+    if (!m_mergeParagraphs) {
+        m_rawUnmergedWide = m_wideText;
+        m_rawUnmergedText = m_text;
+    }
+    clearSelection();
+    rebuildTextLayout();
+    const bool toTrad = (conv.targetScript == tools3000::core::text::ChineseScriptKind::Traditional);
+    setTransientNotice(
+        toTrad ? tools3000::core::trWCstrFor(zh, L"已转换为繁体中文", L"Converted to Traditional Chinese")
+               : tools3000::core::trWCstrFor(zh, L"已转换为简体中文", L"Converted to Simplified Chinese"),
+        1800ULL);
     if (m_hwnd && IsWindowVisible(m_hwnd)) render();
     return true;
 }

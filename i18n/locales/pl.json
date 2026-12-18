@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "Domyślnie niezależne od przypięć: nakładka wyświetla tłumaczenie w miejscu (Tab — oryginał, Esc — zamknij, przypięcie jednym kliknięciem).",
     "presentationEphemeral": "Tymczasowa nakładka w miejscu (Zalecane · Bez przypięcia)",
     "presentationWorkbench": "Panel w miejscu (Z tekstem obok siebie)",
-    "presentationPin": "Przypnij zrzut w miejscu"
+    "presentationPin": "Przypnij zrzut w miejscu",
+    "zhConvertBtn": "U/T",
+    "zhConvertTip": "Konwersja offline uproszczony/tradycyjny (OpenCC)",
+    "zhConvertOpenCcTrad": "OpenCC · Na tradycyjny",
+    "zhConvertOpenCcSimp": "OpenCC · Na uproszczony",
+    "zhConvertOfflineTrad": "Offline · Na tradycyjny",
+    "zhConvertOfflineSimp": "Offline · Na uproszczony",
+    "zhConvertFailed": "Nie udało się wykonać konwersji offline",
+    "zhConvertUnchanged": "Tekst nie wymaga konwersji pisma",
+    "zhConvertToTradToast": "Przekonwertowano offline na chiński tradycyjny",
+    "zhConvertToSimpToast": "Przekonwertowano offline na chiński uproszczony"
   },
   "searchExternal": {
     "groupTitle": "Interfejs CLI i agenta AI (MCP)",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "Przypnij na ekranie",
     "tok_send_to_todo": "Dodaj do To Do",
     "tok_toast": "Pokaż komunikat",
-    "tok_custom_step": "Własny krok"
+    "tok_custom_step": "Własny krok",
+    "preset_zh_convert_name": "Konwersja Simp./Trad. offline",
+    "preset_zh_convert_desc": "Błyskawiczna konwersja chińskiego uproszczonego i tradycyjnego offline dzięki OpenCC",
+    "tok_zh_convert": "Upr./Trad.",
+    "tok_zh_to_trad": "Na tradycyjny",
+    "tok_zh_to_simp": "Na uproszczony"
   },
   "backupSync": {
     "stateInSync": "Zsynchronizowano z chmurą",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "Otwórz natywną aplikację To Do",
     "badgeQuickTools": "Szybkie narzędzia",
     "badgeCodeJson": "Kod / JSON",
-    "previewPinOrOcr": "Gotowe do przypięcia lub OCR"
+    "previewPinOrOcr": "Gotowe do przypięcia lub OCR",
+    "wfZhConvertName": "Konwersja offline uproszczony/tradycyjny",
+    "wfZhConvertDesc": "Odczytaj zaznaczenie -> konwersja offline OpenCC -> cicha zamiana w miejscu (okno w polach tylko do odczytu)",
+    "zhConvertGuardEdit": "Konwersja w miejscu offline przez OpenCC",
+    "zhConvertGuardRO": "Podgląd konwersji offline OpenCC"
   },
   "gpuiPresets": {
     "untitledGroup": "Grupa bez nazwy",

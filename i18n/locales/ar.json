@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "منفصل عن التثبيت افتراضياً: تعرض الطبقة المؤقتة الترجمة في مكانها (Tab للأصل، Esc للإغلاق، أو التثبيت بنقرة واحدة).",
     "presentationEphemeral": "طبقة مؤقتة موضعية (موصى به · بدون تثبيت)",
     "presentationWorkbench": "مساحة العمل الموضعية (مع نص مقابل)",
-    "presentationPin": "تثبيت اللقطة في مكانها"
+    "presentationPin": "تثبيت اللقطة في مكانها",
+    "zhConvertBtn": "م/ت",
+    "zhConvertTip": "تحويل OpenCC دون اتصال بين المبسطة والتقليدية",
+    "zhConvertOpenCcTrad": "OpenCC · إلى التقليدية",
+    "zhConvertOpenCcSimp": "OpenCC · إلى المبسطة",
+    "zhConvertOfflineTrad": "دون اتصال · إلى التقليدية",
+    "zhConvertOfflineSimp": "دون اتصال · إلى المبسطة",
+    "zhConvertFailed": "فشل التحويل دون اتصال",
+    "zhConvertUnchanged": "النص الحالي لا يحتاج إلى تحويل",
+    "zhConvertToTradToast": "تم التحويل إلى الصينية التقليدية دون اتصال",
+    "zhConvertToSimpToast": "تم التحويل إلى الصينية المبسطة دون اتصال"
   },
   "searchExternal": {
     "groupTitle": "واجهة CLI ووكيل الذكاء الاصطناعي (MCP)",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "تثبيت على الشاشة",
     "tok_send_to_todo": "إضافة إلى المهام",
     "tok_toast": "إشعار خفيف",
-    "tok_custom_step": "خطوة مخصصة"
+    "tok_custom_step": "خطوة مخصصة",
+    "preset_zh_convert_name": "تحويل المبسطة/التقليدية دون اتصال",
+    "preset_zh_convert_desc": "تحويل فوري دون اتصال بين الصينية المبسطة والتقليدية عبر قاموس OpenCC المدمج",
+    "tok_zh_convert": "مبسط/تقليدي",
+    "tok_zh_to_trad": "إلى التقليدية",
+    "tok_zh_to_simp": "إلى المبسطة"
   },
   "backupSync": {
     "stateInSync": "متزامن مع السحابة",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "فتح تطبيق المهام المستقل",
     "badgeQuickTools": "أدوات سريعة",
     "badgeCodeJson": "كود / JSON",
-    "previewPinOrOcr": "جاهز للتثبيت أو استخراج النص"
+    "previewPinOrOcr": "جاهز للتثبيت أو استخراج النص",
+    "wfZhConvertName": "التحويل دون اتصال بين الصينية المبسطة والتقليدية",
+    "wfZhConvertDesc": "قراءة التحديد -> تحويل OpenCC دون اتصال -> استبدال صامت في الموضع (نافذة منبثقة للقراءة فقط)",
+    "zhConvertGuardEdit": "تحويل صامت في الموضع عبر قاموس OpenCC دون اتصال",
+    "zhConvertGuardRO": "معاينة نتيجة تحويل OpenCC دون اتصال"
   },
   "gpuiPresets": {
     "untitledGroup": "مجموعة بلا عنوان",

@@ -21,6 +21,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tools3000::ui {
@@ -52,6 +53,15 @@ public:
     /// 触发一次无弹窗静默原位翻译替换（默认 5 道护栏全开）
     void triggerSilentTranslateReplace(POINT cursorPt, HWND preferredHwnd = nullptr);
 
+    /// 触发一次纯离线 0ms 静默原位简繁互转（自动检测繁/简方向，严守 5 道护栏与 IM 延迟剪贴板保护）
+    void triggerSilentChineseConvertReplace(POINT cursorPt, HWND preferredHwnd = nullptr);
+
+    /// 切回目标窗口并将指定译文/简繁结果安全写回原选区（提供 expectedSelectionUtf8 时粘贴前复核原选区仍在，防失焦重复插入）
+    void replaceSelectionInWindowAsync(
+        HWND targetHwnd,
+        const std::string& replacementUtf8,
+        const std::string& expectedSelectionUtf8 = {});
+
     /// 三连空格触发当前行静默翻译替换（严守 5 重安全护栏：先探 UIA 确认可编辑且非只读，绝不向只读控件发 Backspace）
     void triggerTripleSpaceLineTranslate(POINT cursorPt, HWND preferredHwnd = nullptr);
 
@@ -61,6 +71,12 @@ public:
         POINT cursorPt,
         HWND preferredHwnd = nullptr,
         bool fallbackPopupOnReadOnly = true);
+
+    /// 纯策略：计算粘贴 Ctrl+V 后还原剪贴板快照前的安全保持毫秒数（微信/企微/QQ/钉钉/飞书 1000ms，普通进程 200ms）
+    static uint32_t pasteHoldMsForProcess(std::wstring_view exeFileName) noexcept;
+
+    /// 纯策略：粘贴前比对切回目标窗口后重新抓到的选区与原始预期选区是否一致（归一化换行与首尾空白）
+    static bool selectionStillMatches(std::string_view expectedUtf8, std::string_view recapturedUtf8) noexcept;
 
     /// 采集当前前景窗口与焦点控件指纹（供超级面板上下文探测共用）
     static FocusFingerprint captureFocusFingerprint(HWND preferredHwnd = nullptr) noexcept;

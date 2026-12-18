@@ -10,9 +10,13 @@ fn wf_tf(key: &str, zh: &str, en: &str, args: &[(&str, &str)]) -> String {
     tools3000_settings_model::i18n::format_interpolated(&tmpl, args, is_rtl())
 }
 
-/// 识别原位翻译预设 ID（单源对齐 `/hotkeys/Translate In-Place`，兼容历史别名）
-fn wf_is_translate_inplace_preset(id: &str) -> bool {
-    id == "preset.translate_replace" || id == "preset.translate_inplace"
+/// 识别绑定至独立全局热键的内置预设 ID（单源对齐全局热键一览，避免双份漂移）
+fn wf_linked_global_hotkey(id: &str) -> Option<&'static str> {
+    match id {
+        "preset.translate_replace" | "preset.translate_inplace" => Some("Translate In-Place"),
+        "preset.zh_convert_replace" => Some("Convert Chinese Script"),
+        _ => None,
+    }
 }
 
 /// 将动作流图标名安全规范化为 assets_icons.rs 真实内置官方 Lucide SVG 名称
@@ -49,6 +53,10 @@ fn wf_localized_preset_meta(id: &str, raw_name: &str, raw_desc: &str) -> (String
                 "选中文本智能双语互译并直接替换原词（只读界面自动弹出轻量译文卡）",
                 "Translate selected text and replace it silently in place (falls back to a light popup on read-only views)",
             ),
+        ),
+        "preset.zh_convert_replace" => (
+            i18n::t_or_str("workflows.preset_zh_convert_name", "离线简繁互转替换", "Offline Simp/Trad Convert"),
+            i18n::t_or_str("workflows.preset_zh_convert_desc", "基于内置 OpenCC 词库 0ms 离线识别并原位互转简繁体（只读界面自动弹出预览）", "Convert selected Chinese text between Simplified and Traditional offline via OpenCC"),
         ),
         "preset.clean_copy" => (
             i18n::t_or_str(
@@ -361,6 +369,9 @@ fn workflow_token_zh(tok: &str) -> String {
         "base64_decode" => i18n::t_or_str("workflows.tok_base64_decode", "Base64 解码", "Base64 Decode"),
         "extract_urls" => i18n::t_or_str("workflows.tok_extract_urls", "提取网址", "Extract URLs"),
         "ocr" => i18n::t_or_str("workflows.tok_ocr", "离线识字", "Offline OCR"),
+        "zh_convert" => i18n::t_or_str("workflows.tok_zh_convert", "简繁互转", "Simp/Trad"),
+        "zh_to_traditional" => i18n::t_or_str("workflows.tok_zh_to_trad", "简体转繁", "To Traditional"),
+        "zh_to_simplified" => i18n::t_or_str("workflows.tok_zh_to_simp", "繁体转简", "To Simplified"),
         "translate" => i18n::t_or_str("workflows.tok_translate", "智能翻译", "Translate"),
         "replace_inplace" => i18n::t_or_str("workflows.tok_replace_inplace", "原位替换", "Replace In-Place"),
         "popup_translate" => i18n::t_or_str("workflows.tok_popup_translate", "弹出译文卡", "Translate Popup"),
@@ -502,8 +513,6 @@ impl SettingsAppView {
 
         let (super_panel_hk, super_panel_conflict) = read_real_hotkey("Super Panel");
         let super_panel_rec = self.recording_hotkey.as_deref() == Some("Super Panel");
-        let (translate_inplace_hk, translate_inplace_conflict) = read_real_hotkey("Translate In-Place");
-        let translate_inplace_rec = self.recording_hotkey.as_deref() == Some("Translate In-Place");
 
         let input_opts: [(&'static str, String); 5] = [
             ("selected_text", workflow_token_zh("selected_text")),
@@ -512,10 +521,13 @@ impl SettingsAppView {
             ("region_capture", workflow_token_zh("region_capture")),
             ("smart_auto", workflow_token_zh("smart_auto")),
         ];
-        let step_opts: [(&'static str, String); 12] = [
+        let step_opts: [(&'static str, String); 15] = [
             ("clean_newlines", workflow_token_zh("clean_newlines")),
             ("trim_text", workflow_token_zh("trim_text")),
             ("normalize_spaces", workflow_token_zh("normalize_spaces")),
+            ("zh_convert", workflow_token_zh("zh_convert")),
+            ("zh_to_traditional", workflow_token_zh("zh_to_traditional")),
+            ("zh_to_simplified", workflow_token_zh("zh_to_simplified")),
             ("translate", workflow_token_zh("translate")),
             ("ocr", workflow_token_zh("ocr")),
             ("extract_urls", workflow_token_zh("extract_urls")),
@@ -1906,24 +1918,22 @@ impl SettingsAppView {
                             })
                             .unwrap_or_default();
 
-                        let is_translate_preset = wf_is_translate_inplace_preset(&id);
+                        let linked_hk_name = wf_linked_global_hotkey(&id);
                         let is_capture_flow =
                             inp_tok == "region_capture" || all_steps.iter().any(|s| s == "ocr");
                         let is_sandbox_active = sandbox_wf_id == id;
 
-                        // 行内专属热键状态（原位翻译单源对齐 Translate In-Place，其余走 workflow:<id>）
+                        // 行内专属热键状态（内置单源预设对齐全局热键一览，其余走 workflow:<id>）
                         let inline_target = format!("workflow:{id}");
-                        let (row_hk, row_hk_rec, row_hk_conflict) = if is_translate_preset {
-                            let hk = if !translate_inplace_hk.is_empty() || is_ipc_connected() {
-                                translate_inplace_hk.clone()
+                        let (row_hk, row_hk_rec, row_hk_conflict) = if let Some(hk_name) = linked_hk_name {
+                            let (real_hk, real_conflict) = read_real_hotkey(hk_name);
+                            let real_rec = self.recording_hotkey.as_deref() == Some(hk_name);
+                            let hk = if !real_hk.is_empty() || is_ipc_connected() {
+                                real_hk
                             } else {
-                                wf.get("hotkey")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .trim()
-                                    .to_string()
+                                wf.get("hotkey").and_then(Value::as_str).unwrap_or("").trim().to_string()
                             };
-                            (hk, translate_inplace_rec, translate_inplace_conflict)
+                            (hk, real_rec, real_conflict)
                         } else {
                             let registered_name = format!("Workflow: {id}");
                             let (reg_hk, reg_conflict) = read_real_hotkey(&registered_name);
@@ -2040,11 +2050,11 @@ impl SettingsAppView {
                         let id_clr_hk = id.clone();
                         let name_clr_hk = name.clone();
                         let target_rec = inline_target.clone();
-                        let hk_tip = if is_translate_preset {
+                        let hk_tip = if linked_hk_name.is_some() {
                             i18n::t_or(
                                 "workflows.translate_inplace_hotkey_tooltip",
-                                "点击录制或修改原位翻译替换的全局快捷键（与全局热键一览同步）",
-                                "Click to record or edit the global shortcut for In-Place Translate (synced with Global Hotkeys)",
+                                "点击录制或修改该内置功能的全局快捷键（与全局热键一览同步）",
+                                "Click to record or edit this global shortcut (synced with Global Hotkeys)",
                             )
                         } else {
                             i18n::t_or(
@@ -2165,14 +2175,11 @@ impl SettingsAppView {
                                                         )
                                                         .tooltip(move |w, cx| Tooltip::new(hk_tip.clone()).build(w, cx))
                                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                                            if is_translate_preset {
+                                                            if let Some(hk_name) = linked_hk_name {
                                                                 if row_hk_rec {
                                                                     this.cancel_hotkey_recording(cx);
                                                                 } else {
-                                                                    this.begin_hotkey_recording(
-                                                                        "Translate In-Place".into(),
-                                                                        cx,
-                                                                    );
+                                                                    this.begin_hotkey_recording(hk_name.into(), cx);
                                                                 }
                                                             } else if row_hk_rec {
                                                                 this.cancel_hotkey_recording(cx);
@@ -2233,8 +2240,8 @@ impl SettingsAppView {
                                                         pal,
                                                     )
                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if is_translate_preset {
-                                                            this.apply_hotkey_binding("Translate In-Place", "", cx);
+                                                        if let Some(hk_name) = linked_hk_name {
+                                                            this.apply_hotkey_binding(hk_name, "", cx);
                                                         } else {
                                                             for it in &mut this.workflows_catalog {
                                                                 if it.get("id").and_then(Value::as_str)

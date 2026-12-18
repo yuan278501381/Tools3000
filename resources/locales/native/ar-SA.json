@@ -1595,5 +1595,21 @@
   "Workspaces": "مساحات العمل",
   "Yellow Sticky Note": "ملاحظة لاصقة صفراء",
   "Zoom %.2fx": "تكبير %.2fx",
-  "Zoom Frame %.1fx": "إطار التكبير %.1fx"
+  "Zoom Frame %.1fx": "إطار التكبير %.1fx",
+  "No script conversion needed": "لا حاجة للتحويل",
+  "Converted to Traditional Chinese": "تم التحويل إلى الصينية التقليدية",
+  "Converted to Simplified Chinese": "تم التحويل إلى الصينية المبسطة",
+  "Simp/Trad": "مبسط/تقليدي",
+  "Replace Text": "استبدال النص",
+  "Copy Result": "نسخ النتيجة",
+  "Offline Simp/Trad · Auto (OpenCC)": "تحويل مبسط/تقليدي دون اتصال · تلقائي (OpenCC)",
+  "Offline Simplified -> Traditional (OpenCC)": "دون اتصال مبسط -> تقليدي (OpenCC)",
+  "Offline Traditional -> Simplified (OpenCC)": "دون اتصال تقليدي -> مبسط (OpenCC)",
+  "OpenCC · Offline": "OpenCC · دون اتصال",
+  "OS Map · Offline": "النظام · دون اتصال",
+  "No selected text detected to convert": "لم يتم العثور على نص محدد للتحويل",
+  "Selected text does not need Simplified/Traditional conversion": "النص المحدد لا يحتاج إلى تحويل",
+  "Focus changed; skipped auto-paste and copied conversion result to clipboard": "تغيّر التركيز؛ تم إلغاء اللصق التلقائي ونسخ النتيجة إلى الحافظة",
+  "Source window closed; result copied to clipboard": "أُغلقت النافذة الأصلية؛ تم نسخ النتيجة إلى الحافظة",
+  "Target selection cleared; result copied to clipboard": "أُلغي التحديد؛ تم نسخ النتيجة إلى الحافظة"
 }

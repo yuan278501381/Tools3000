@@ -480,6 +480,9 @@ public:
     /// 获取当前活动资源管理器（Explorer）或桌面所选中的文件/文件夹完整物理路径（含跨进程 IShellWindows COM 查询，严禁在 WH_KEYBOARD_LL 内同步调用）
     static std::optional<std::wstring> getSelectedExplorerFile();
 
+    /// 判定给定可执行文件名/路径是否属于异步读取或分步写入剪贴板的 IM 客户端（微信/企微/QQ/TIM/钉钉/飞书等）
+    static bool isLateClipboardProcessName(std::wstring_view exeFileName) noexcept;
+
     /// 自动捕获当前选中的文本（释放多余修饰键后发送 Ctrl+C 并校验剪贴板序列号；若未产生新复制则返回空串，绝不泄露原有剪贴板隐私）
     static std::string captureSelectedText();
 

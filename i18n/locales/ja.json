@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "既定でピン留めから独立：原位置オーバーレイで訳文画像を表示（Tab で原文切替、Esc で即閉じ、ワンクリックでピン留め可能）。",
     "presentationEphemeral": "原位置オーバーレイ（推奨・ピン留めなし）",
     "presentationWorkbench": "原位置ワークベンチ（対照テキスト付き）",
-    "presentationPin": "その場にピン留めして翻訳"
+    "presentationPin": "その場にピン留めして翻訳",
+    "zhConvertBtn": "簡繁",
+    "zhConvertTip": "OpenCC オフライン簡体字・繁体字変換（自動判定）",
+    "zhConvertOpenCcTrad": "OpenCC · 繁体字変換",
+    "zhConvertOpenCcSimp": "OpenCC · 簡体字変換",
+    "zhConvertOfflineTrad": "オフライン · 繁体字変換",
+    "zhConvertOfflineSimp": "オフライン · 簡体字変換",
+    "zhConvertFailed": "オフライン簡繁変換に失敗しました",
+    "zhConvertUnchanged": "このテキストは簡繁変換の必要がありません",
+    "zhConvertToTradToast": "オフラインで繁体字中国語に変換しました",
+    "zhConvertToSimpToast": "オフラインで簡体字中国語に変換しました"
   },
   "searchExternal": {
     "groupTitle": "CLI・AI エージェント (MCP) インターフェース",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "画面にピン留め",
     "tok_send_to_todo": "To Do に追加",
     "tok_toast": "トースト通知",
-    "tok_custom_step": "カスタムステップ"
+    "tok_custom_step": "カスタムステップ",
+    "preset_zh_convert_name": "オフライン簡体字・繁体字変換",
+    "preset_zh_convert_desc": "内蔵 OpenCC 辞書で 0ms オフライン簡体字・繁体字変換（読み取り専用はプレビュー表示）",
+    "tok_zh_convert": "簡繁変換",
+    "tok_zh_to_trad": "繁体字へ",
+    "tok_zh_to_simp": "簡体字へ"
   },
   "backupSync": {
     "stateInSync": "クラウドと同期済み",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "ネイティブ To Do アプリを開く",
     "badgeQuickTools": "クイックツール",
     "badgeCodeJson": "コード / JSON スニペット",
-    "previewPinOrOcr": "ピン留めまたは文字抽出が可能"
+    "previewPinOrOcr": "ピン留めまたは文字抽出が可能",
+    "wfZhConvertName": "オフライン簡体字・繁体字変換",
+    "wfZhConvertDesc": "選択テキストを取得 -> OpenCC オフライン簡繁変換 -> その場で置換（読み取り専用はポップアップ表示）",
+    "zhConvertGuardEdit": "OpenCC オフライン辞書でその場変換",
+    "zhConvertGuardRO": "OpenCC オフライン辞書で変換結果をプレビュー"
   },
   "gpuiPresets": {
     "untitledGroup": "無題のグループ",

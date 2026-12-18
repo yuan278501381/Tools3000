@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "Varsayılan olarak sabitlemelerden bağımsız: Çeviriyi yerinde geçici katmanda gösterir (Tab: orijinal, Esc: kapat, tek tıkla sabitle).",
     "presentationEphemeral": "Yerinde Geçici Katman (Önerilen · Sabitlemesiz)",
     "presentationWorkbench": "Yerinde Çalışma Alanı (Yan Yana Metinli)",
-    "presentationPin": "Görüntüyü Yerinde Sabitle"
+    "presentationPin": "Görüntüyü Yerinde Sabitle",
+    "zhConvertBtn": "B/G",
+    "zhConvertTip": "Çevrimdışı OpenCC Basitleştirilmiş/Geleneksel dönüştürme",
+    "zhConvertOpenCcTrad": "OpenCC · Geleneksele",
+    "zhConvertOpenCcSimp": "OpenCC · Basitleştirilmişe",
+    "zhConvertOfflineTrad": "Çevrimdışı · Geleneksele",
+    "zhConvertOfflineSimp": "Çevrimdışı · Basitleştirilmişe",
+    "zhConvertFailed": "Çevrimdışı dönüştürme başarısız oldu",
+    "zhConvertUnchanged": "Metin dönüştürme gerektirmiyor",
+    "zhConvertToTradToast": "Çevrimdışı olarak Geleneksel Çinceye dönüştürüldü",
+    "zhConvertToSimpToast": "Çevrimdışı olarak Basitleştirilmiş Çinceye dönüştürüldü"
   },
   "searchExternal": {
     "groupTitle": "CLI ve Yapay Zeka Aracı (MCP) Arayüzü",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "Ekrana Sabitle",
     "tok_send_to_todo": "To Do Listesine Ekle",
     "tok_toast": "Bildirim Göster",
-    "tok_custom_step": "Özel Adım"
+    "tok_custom_step": "Özel Adım",
+    "preset_zh_convert_name": "Çevrimdışı Basit./Geleneksel Dönüştürme",
+    "preset_zh_convert_desc": "Yerleşik OpenCC sözlüğüyle çevrimdışı Basitleştirilmiş/Geleneksel Çince dönüştürme",
+    "tok_zh_convert": "Basit./Gelen.",
+    "tok_zh_to_trad": "Geleneksele",
+    "tok_zh_to_simp": "Basitleştirilmişe"
   },
   "backupSync": {
     "stateInSync": "Bulutla senkronize",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "Yerel To Do uygulamasını aç",
     "badgeQuickTools": "Hızlı Araçlar",
     "badgeCodeJson": "Kod / JSON",
-    "previewPinOrOcr": "Sabitlemeye veya OCR’a hazır"
+    "previewPinOrOcr": "Sabitlemeye veya OCR’a hazır",
+    "wfZhConvertName": "Çevrimdışı Basitleştirilmiş/Geleneksel Dönüştürme",
+    "wfZhConvertDesc": "Seçimi oku -> OpenCC çevrimdışı dönüştürme -> yerinde sessiz değiştirme (salt okunurda açılır pencere)",
+    "zhConvertGuardEdit": "OpenCC ile çevrimdışı yerinde dönüştürme",
+    "zhConvertGuardRO": "OpenCC çevrimdışı dönüştürme önizlemesi"
   },
   "gpuiPresets": {
     "untitledGroup": "Adsız grup",

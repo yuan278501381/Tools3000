@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "Standardmäßig unabhängig von Pins: Zeigt Übersetzung direkt am Ort ohne Pin (Tab für Original, Esc zum Schließen, Ein-Klick-Pin).",
     "presentationEphemeral": "Temporäres In-Place-Overlay (Empfohlen · Kein Pin)",
     "presentationWorkbench": "In-Place-Werkbank (Mit parallelem Text)",
-    "presentationPin": "Screenshot direkt anheften"
+    "presentationPin": "Screenshot direkt anheften",
+    "zhConvertBtn": "K/L",
+    "zhConvertTip": "Offline-Konvertierung Kurz-/Langzeichen (OpenCC)",
+    "zhConvertOpenCcTrad": "OpenCC · In Langzeichen",
+    "zhConvertOpenCcSimp": "OpenCC · In Kurzzeichen",
+    "zhConvertOfflineTrad": "Offline · In Langzeichen",
+    "zhConvertOfflineSimp": "Offline · In Kurzzeichen",
+    "zhConvertFailed": "Offline-Konvertierung fehlgeschlagen",
+    "zhConvertUnchanged": "Für diesen Text ist keine Konvertierung erforderlich",
+    "zhConvertToTradToast": "Offline in traditionelles Chinesisch konvertiert",
+    "zhConvertToSimpToast": "Offline in vereinfachtes Chinesisch konvertiert"
   },
   "searchExternal": {
     "groupTitle": "CLI- & KI-Agenten-Schnittstelle (MCP)",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "An Bildschirm anheften",
     "tok_send_to_todo": "Zu To Do hinzufügen",
     "tok_toast": "Hinweis anzeigen",
-    "tok_custom_step": "Eigener Schritt"
+    "tok_custom_step": "Eigener Schritt",
+    "preset_zh_convert_name": "Offline Kurz-/Langzeichen",
+    "preset_zh_convert_desc": "Konvertiert chinesischen Text offline in 0 ms per integriertem OpenCC-Wörterbuch",
+    "tok_zh_convert": "Kurz/Lang",
+    "tok_zh_to_trad": "In Langzeichen",
+    "tok_zh_to_simp": "In Kurzzeichen"
   },
   "backupSync": {
     "stateInSync": "Mit der Cloud synchronisiert",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "Native To-Do-App öffnen",
     "badgeQuickTools": "Schnellwerkzeuge",
     "badgeCodeJson": "Code / JSON",
-    "previewPinOrOcr": "Bereit zum Anheften oder OCR"
+    "previewPinOrOcr": "Bereit zum Anheften oder OCR",
+    "wfZhConvertName": "Offline-Konvertierung Kurz-/Langzeichen",
+    "wfZhConvertDesc": "Auswahl lesen -> OpenCC-Offline-Konvertierung -> direktes Ersetzen (Popup bei Schreibschutz)",
+    "zhConvertGuardEdit": "Direkte Offline-Konvertierung mit OpenCC",
+    "zhConvertGuardRO": "Vorschau der OpenCC-Offline-Konvertierung"
   },
   "gpuiPresets": {
     "untitledGroup": "Unbenannte Gruppe",
