@@ -2118,7 +2118,28 @@ impl SettingsAppView {
                     });
 
                 // 2. 清晰列对齐的「手势规则表」卡片（双击即编辑、无 #编号、实体键帽、悬停排序）
+                let viewport_w_f32: f32 = window.viewport_size().width.into();
+                let sidebar_collapsed = self
+                    .sidebar_user_collapsed
+                    .unwrap_or(viewport_w_f32 < 900.0);
+                let table_mode = resolve_gesture_table_layout_mode(
+                    viewport_w_f32,
+                    sidebar_collapsed,
+                    is_narrow,
+                    crate::typography::current_ui_scale_factor(),
+                );
+                let use_wide_5col = table_mode == GestureTableLayoutMode::WideFiveCol;
+                let use_medium_2row = table_mode == GestureTableLayoutMode::MediumStackedContent;
+                let use_narrow_card = table_mode == GestureTableLayoutMode::NarrowCard;
+                let col_track_w = crate::typography::spx(if use_wide_5col { 158.0 } else { 146.0 });
+                let col_exec_w = crate::typography::spx(186.0);
+                let col_sw_w = crate::typography::spx(56.0);
+                let col_ops_w = crate::typography::spx(104.0);
+                let col_right_combined_w = crate::typography::spx(152.0);
+
                 let rules_table_card = elevated_card(pal)
+                    .min_w_0()
+                    .overflow_hidden()
                     .p(px(15.0))
                     .gap(px(10.0))
                     // 工具栏：分类筛选 + 搜索框 + （应用规则模式下的录制按钮）
@@ -2548,11 +2569,14 @@ impl SettingsAppView {
                                 ),
                         )
                     })
-                    // 宽屏列头锚点
-                    .when(!is_narrow && !filtered_mappings.is_empty(), |card| {
+                    // 容器自适应列头锚点：宽容器呈 5 列对齐表；中容器呈 3 列（轨迹 | 动作与执行内容 | 开关与操作）；窄容器切卡片无表头
+                    .when(!use_narrow_card && !filtered_mappings.is_empty(), |card| {
+                        let shown_str = filtered_mappings.len().to_string();
+                        let total_str = total_mappings.to_string();
                         card.child(
                             h_dir()
                                 .w_full()
+                                .min_w_0()
                                 .px(px(6.0))
                                 .pt(px(2.0))
                                 .pb(px(4.0))
@@ -2562,7 +2586,7 @@ impl SettingsAppView {
                                 .items_center()
                                 .child(
                                     div()
-                                        .w(px(164.0))
+                                        .w(col_track_w)
                                         .flex_shrink_0()
                                         .truncate()
                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
@@ -2580,43 +2604,55 @@ impl SettingsAppView {
                                         .text_color(pal.text_muted)
                                         .child(i18n::tr_zh_fmt_str(
                                             "动作名称（{{shown}}/{{total}}）",
-                                            &[
-                                                ("shown", &filtered_mappings.len().to_string()),
-                                                ("total", &total_mappings.to_string()),
-                                            ],
+                                            &[("shown", &shown_str), ("total", &total_str)],
                                         )),
                                 )
-                                .child(
-                                    div()
-                                        .w(px(196.0))
-                                        .flex_shrink_0()
-                                        .truncate()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_muted)
-                                        .child(i18n::tr_zh_str("执行内容")),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(66.0))
-                                        .flex_shrink_0()
-                                        .truncate()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_muted)
-                                        .child(i18n::tr_zh_str("启用")),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(100.0))
-                                        .flex_shrink_0()
-                                        .truncate()
-                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_muted)
-                                        .text_end_dir()
-                                        .child(i18n::tr_zh_str("操作")),
-                                ),
+                                .when(use_wide_5col, |hdr| {
+                                    hdr.child(
+                                        div()
+                                            .w(col_exec_w)
+                                            .flex_shrink_0()
+                                            .truncate()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh_str("执行内容")),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(col_sw_w)
+                                            .flex_shrink_0()
+                                            .truncate()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh_str("启用")),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(col_ops_w)
+                                            .flex_shrink_0()
+                                            .truncate()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_muted)
+                                            .text_end_dir()
+                                            .child(i18n::tr_zh_str("操作")),
+                                    )
+                                })
+                                .when(use_medium_2row, |hdr| {
+                                    hdr.child(
+                                        div()
+                                            .w(col_right_combined_w)
+                                            .flex_shrink_0()
+                                            .truncate()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_muted)
+                                            .text_end_dir()
+                                            .child(i18n::tr_zh_str("操作")),
+                                    )
+                                }),
                         )
                     })
                     // 手势映射列表行
@@ -2677,10 +2713,227 @@ impl SettingsAppView {
                                 let rhk_enter = row_hover_key.clone();
 
                                 let show_detail_text = !adet.is_empty() && adet != aname;
+                                let exec_content_el: AnyElement =
+                                    if atype == 0 && !adet.is_empty() && adet != i18n::tr_zh_str("未配置按键") {
+                                        kbd_combo_compact(&adet, pal).into_any_element()
+                                    } else {
+                                        h_dir()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .child(calm_dot_badge(
+                                                abdg,
+                                                match atype {
+                                                    0 => pal.accent,
+                                                    2 => pal.success,
+                                                    3 => pal.warning,
+                                                    6 => pal.text_secondary,
+                                                    _ => pal.text_muted,
+                                                },
+                                                pal,
+                                            ))
+                                            .when(show_detail_text, |r| {
+                                                r.child(
+                                                    truncated_text_with_tooltip(
+                                                        SharedString::from(format!("gst-det-{orig_idx}")),
+                                                        adet,
+                                                        crate::typography::TYPE_CAPTION,
+                                                        FontWeight::MEDIUM,
+                                                        pal.text_secondary,
+                                                    )
+                                                    .flex_1(),
+                                                )
+                                            })
+                                            .into_any_element()
+                                    };
+
+                                let switch_el = div()
+                                    .when(use_wide_5col, |d| d.w(col_sw_w).flex_shrink_0())
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        Switch::new(SharedString::from(format!("gst-m-sw-{orig_idx}")))
+                                            .small()
+                                            .checked(enabled)
+                                            .on_change(cx.listener(move |this, next_en, _, cx| {
+                                                let mut next_maps = maps_sw.clone();
+                                                if let Some(obj) = next_maps.get_mut(orig_idx).and_then(Value::as_object_mut) {
+                                                    obj.insert("enabled".into(), json!(*next_en));
+                                                }
+                                                let next_trigs = if *next_en {
+                                                    ensure_trigger_enabled_for_code(&trigs_sw, &code_sw)
+                                                } else {
+                                                    trigs_sw.clone()
+                                                };
+                                                let enabled_rocker = *next_en && is_rocker_gesture_code(&code_sw);
+                                                if enabled_rocker {
+                                                    let was_rocker_on = this
+                                                        .domains
+                                                        .get("gesture")
+                                                        .and_then(|v| v.get("enableRockerGestures"))
+                                                        .and_then(Value::as_bool)
+                                                        .unwrap_or(true);
+                                                    let dom = this
+                                                        .domains
+                                                        .entry("gesture".into())
+                                                        .or_insert_with(|| json!({}));
+                                                    write_dotted_value(dom, "enableRockerGestures", json!(true));
+                                                    if !was_rocker_on && is_ipc_connected() {
+                                                        call_rpc_fire_and_forget(
+                                                            "settings",
+                                                            "gesture.updateSettings",
+                                                            json!({ "enableRockerGestures": true }),
+                                                        );
+                                                    }
+                                                }
+                                                this.invoke_host_action_and_refresh(
+                                                    "gesture.updateProfile",
+                                                    json!({
+                                                        "name": prof_sw,
+                                                        "mappings": next_maps,
+                                                        "triggerStates": next_trigs,
+                                                    }),
+                                                    if enabled_rocker {
+                                                        i18n::t_or_str(
+                                                            "gesture.rocker.enabledAutoActivated",
+                                                            "已启用双键摇杆手势并自动激活摇杆总开关",
+                                                            "Enabled rocker gesture and automatically activated Rocker Gestures",
+                                                        )
+                                                    } else if *next_en {
+                                                        i18n::tr_zh_str("已启用该手势规则")
+                                                    } else {
+                                                        i18n::tr_zh_str("已停用该手势规则")
+                                                    },
+                                                    "gesture",
+                                                    cx,
+                                                );
+                                            })),
+                                    );
+
+                                let ops_el = h_dir()
+                                    .when(use_wide_5col, |d| d.w(col_ops_w).flex_shrink_0())
+                                    .justify_end()
+                                    .gap(px(2.0))
+                                    .items_center()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .when(is_row_hovered && orig_idx > 0, |r| {
+                                        r.child(
+                                            icon_button(
+                                                SharedString::from(format!("gst-m-up-{orig_idx}")),
+                                                "arrow-up",
+                                                i18n::tr_zh_str("上移顺序"),
+                                                24.0,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.invoke_host_action_and_refresh(
+                                                    "gesture.reorderMappings",
+                                                    json!({
+                                                        "profile": prof_up,
+                                                        "fromIndex": orig_idx,
+                                                        "toIndex": orig_idx - 1,
+                                                    }),
+                                                    i18n::tr_zh_str("已上移手势顺序"),
+                                                    "gesture",
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                    })
+                                    .when(is_row_hovered && orig_idx + 1 < total_mappings, |r| {
+                                        r.child(
+                                            icon_button(
+                                                SharedString::from(format!("gst-m-dn-{orig_idx}")),
+                                                "arrow-down",
+                                                i18n::tr_zh_str("下移顺序"),
+                                                24.0,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.invoke_host_action_and_refresh(
+                                                    "gesture.reorderMappings",
+                                                    json!({
+                                                        "profile": prof_dn,
+                                                        "fromIndex": orig_idx,
+                                                        "toIndex": orig_idx + 1,
+                                                    }),
+                                                    i18n::tr_zh_str("已下移手势顺序"),
+                                                    "gesture",
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                    })
+                                    .child(
+                                        icon_button(
+                                            SharedString::from(format!("gst-m-ed-{orig_idx}")),
+                                            "pencil",
+                                            i18n::tr_zh_str("编辑手势（也可直接双击行）"),
+                                            24.0,
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_edit_gesture_editor(
+                                                orig_idx,
+                                                code_edit_btn.clone(),
+                                                action_edit_btn.clone(),
+                                                instant,
+                                                silent,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .child(
+                                        ctrl_flat_trash_button(
+                                            SharedString::from(format!("gst-m-del-{orig_idx}")),
+                                            i18n::tr_zh_str("删除此手势规则"),
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut next_maps = maps_del.clone();
+                                            if orig_idx < next_maps.len() {
+                                                next_maps.remove(orig_idx);
+                                            }
+                                            this.open_confirm_modal(
+                                                i18n::tr_zh_str("确认删除手势规则"),
+                                                i18n::tr_zh_fmt_str("确定要从当前配置中移除手势「{{del_label}}」吗？此操作无法撤销。", &[("del_label", &format!("{}", del_label))]),
+                                                i18n::tr_zh_str("确认删除"),
+                                                true,
+                                                "gesture.updateProfile",
+                                                json!({
+                                                    "name": prof_del,
+                                                    "mappings": next_maps,
+                                                    "triggerStates": trigs_del,
+                                                }),
+                                                i18n::tr_zh_str("已删除该手势规则"),
+                                                "gesture",
+                                                cx,
+                                            );
+                                        })),
+                                    );
+
+                                let title_badges_row = h_dir()
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if enabled { pal.text_primary } else { pal.text_muted })
+                                            .child(aname),
+                                    )
+                                    .when(instant, |r| r.child(calm_dot_badge(i18n::tr_zh_str("即时"), pal.warning, pal)))
+                                    .when(silent, |r| r.child(micro_tag(i18n::tr_zh_str("静默"), false, pal)));
 
                                 div()
                                     .id(SharedString::from(format!("gst-rule-row-{orig_idx}")))
                                     .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .px(px(6.0))
                                     .py(px(7.5))
                                     .rounded(px(R_CONTROL))
@@ -2713,13 +2966,13 @@ impl SettingsAppView {
                                         }),
                                     )
                                     .flex()
-                                    .when(is_narrow, |d| d.flex_col())
-                                    .when(!is_narrow, |d| d.flex_row_dir().items_center())
+                                    .when(use_narrow_card, |d| d.flex_col())
+                                    .when(!use_narrow_card, |d| d.flex_row_dir().items_center())
                                     .gap(px(10.0))
                                     // 列 1：动态手势预览 + 紧贴的触发方式/方向短标签
                                     .child(
                                         h_dir()
-                                            .when(!is_narrow, |d| d.w(px(164.0)).flex_shrink_0())
+                                            .when(!use_narrow_card, |d| d.w(col_track_w).flex_shrink_0().overflow_hidden())
                                             .gap(px(7.0))
                                             .items_center()
                                             .child(render_gesture_stroke_preview(
@@ -2771,252 +3024,79 @@ impl SettingsAppView {
                                                     ),
                                             ),
                                     )
-                                    // 列 2：动作名称 + 即时/静默徽章 + 简洁描述
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(2.0))
+                                    // 列 2 + 右侧区域：中容器 (MediumStackedContent) 双行承载键帽与描述，宽容器独立 5 列
+                                    .map(|row| {
+                                        if use_medium_2row {
+                                            row.child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .gap(px(4.0))
+                                                    .child(title_badges_row)
+                                                    .child(
+                                                        h_dir()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .gap(px(8.0))
+                                                            .items_center()
+                                                            .child(exec_content_el)
+                                                            .when(!adesc.is_empty(), |r| {
+                                                                r.child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .truncate()
+                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                        .text_color(pal.text_muted)
+                                                                        .child(adesc),
+                                                                )
+                                                            }),
+                                                    ),
+                                            )
                                             .child(
                                                 h_dir()
-                                                    .gap(px(6.0))
+                                                    .w(col_right_combined_w)
+                                                    .flex_shrink_0()
+                                                    .justify_end()
                                                     .items_center()
-                                                    .flex_wrap()
-                                                    .child(
-                                                        div()
-                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(if enabled { pal.text_primary } else { pal.text_muted })
-                                                            .child(aname),
-                                                    )
-                                                    .when(instant, |r| r.child(calm_dot_badge(i18n::tr_zh_str("即时"), pal.warning, pal)))
-                                                    .when(silent, |r| r.child(micro_tag(i18n::tr_zh_str("静默"), false, pal))),
+                                                    .gap(px(8.0))
+                                                    .child(switch_el)
+                                                    .child(ops_el),
                                             )
-                                            .when(!adesc.is_empty(), |col| {
-                                                col.child(
-                                                    div()
-                                                        .w_full()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .text_color(pal.text_muted)
-                                                        .child(adesc),
-                                                )
-                                            }),
-                                    )
-                                    // 列 3：执行内容（快捷键直接呈现实体键帽；内置命令等呈语义微点+干净自然语言）
-                                    .child(
-                                        h_dir()
-                                            .when(!is_narrow, |d| d.w(px(196.0)).flex_shrink_0())
-                                            .min_w_0()
-                                            .gap(px(6.0))
-                                            .items_center()
-                                            .child(if atype == 0 && !adet.is_empty() && adet != i18n::tr_zh_str("未配置按键") {
-                                                kbd_combo_compact(&adet, pal).into_any_element()
-                                            } else {
+                                        } else {
+                                            row.child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .gap(px(2.0))
+                                                    .child(title_badges_row)
+                                                    .when(!adesc.is_empty(), |col| {
+                                                        col.child(
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .text_color(pal.text_muted)
+                                                                .child(adesc),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
                                                 h_dir()
+                                                    .when(use_wide_5col, |d| d.w(col_exec_w).flex_shrink_0().overflow_hidden())
                                                     .min_w_0()
                                                     .gap(px(6.0))
                                                     .items_center()
-                                                    .child(calm_dot_badge(
-                                                        abdg,
-                                                        match atype {
-                                                            0 => pal.accent,
-                                                            2 => pal.success,
-                                                            3 => pal.warning,
-                                                            6 => pal.text_secondary,
-                                                            _ => pal.text_muted,
-                                                        },
-                                                        pal,
-                                                    ))
-                                                    .when(show_detail_text, |r| {
-                                                        r.child(
-                                                            truncated_text_with_tooltip(
-                                                                SharedString::from(format!("gst-det-{orig_idx}")),
-                                                                adet,
-                                                                crate::typography::TYPE_CAPTION,
-                                                                FontWeight::MEDIUM,
-                                                                pal.text_secondary,
-                                                            )
-                                                            .flex_1(),
-                                                        )
-                                                    })
-                                                    .into_any_element()
-                                            }),
-                                    )
-                                    // 列 4：单条启用开关
-                                    .child(
-                                        div()
-                                            .when(!is_narrow, |d| d.w(px(66.0)).flex_shrink_0())
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                            .child(
-                                                Switch::new(SharedString::from(format!("gst-m-sw-{orig_idx}")))
-                                                    .small()
-                                                    .checked(enabled)
-                                                    .on_change(cx.listener(move |this, next_en, _, cx| {
-                                                        let mut next_maps = maps_sw.clone();
-                                                        if let Some(obj) = next_maps.get_mut(orig_idx).and_then(Value::as_object_mut) {
-                                                            obj.insert("enabled".into(), json!(*next_en));
-                                                        }
-                                                        let next_trigs = if *next_en {
-                                                            ensure_trigger_enabled_for_code(&trigs_sw, &code_sw)
-                                                        } else {
-                                                            trigs_sw.clone()
-                                                        };
-                                                        let enabled_rocker =
-                                                            *next_en && is_rocker_gesture_code(&code_sw);
-                                                        if enabled_rocker {
-                                                            let was_rocker_on = this
-                                                                .domains
-                                                                .get("gesture")
-                                                                .and_then(|v| {
-                                                                    v.get("enableRockerGestures")
-                                                                })
-                                                                .and_then(Value::as_bool)
-                                                                .unwrap_or(true);
-                                                            let dom = this
-                                                                .domains
-                                                                .entry("gesture".into())
-                                                                .or_insert_with(|| json!({}));
-                                                            write_dotted_value(
-                                                                dom,
-                                                                "enableRockerGestures",
-                                                                json!(true),
-                                                            );
-                                                            if !was_rocker_on && is_ipc_connected() {
-                                                                call_rpc_fire_and_forget(
-                                                                    "settings",
-                                                                    "gesture.updateSettings",
-                                                                    json!({ "enableRockerGestures": true }),
-                                                                );
-                                                            }
-                                                        }
-                                                        this.invoke_host_action_and_refresh(
-                                                            "gesture.updateProfile",
-                                                            json!({
-                                                                "name": prof_sw,
-                                                                "mappings": next_maps,
-                                                                "triggerStates": next_trigs,
-                                                            }),
-                                                            if enabled_rocker {
-                                                                i18n::t_or_str(
-                                                                    "gesture.rocker.enabledAutoActivated",
-                                                                    "已启用双键摇杆手势并自动激活摇杆总开关",
-                                                                    "Enabled rocker gesture and automatically activated Rocker Gestures",
-                                                                )
-                                                            } else if *next_en {
-                                                                i18n::tr_zh_str("已启用该手势规则")
-                                                            } else {
-                                                                i18n::tr_zh_str("已停用该手势规则")
-                                                            },
-                                                            "gesture",
-                                                            cx,
-                                                        );
-                                                    })),
-                                            ),
-                                    )
-                                    // 列 5：编辑/删除 + 悬停才显露的轻量化排序微图标（彻底去除常驻 ↑ ↓ 噪点）
-                                    .child(
-                                        h_dir()
-                                            .when(!is_narrow, |d| d.w(px(100.0)).flex_shrink_0())
-                                            .justify_end()
-                                            .gap(px(2.0))
-                                            .items_center()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                            .when(is_row_hovered && orig_idx > 0, |r| {
-                                                r.child(
-                                                    icon_button(
-                                                        SharedString::from(format!("gst-m-up-{orig_idx}")),
-                                                        "arrow-up",
-                                                        i18n::tr_zh_str("上移顺序"),
-                                                        24.0,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.invoke_host_action_and_refresh(
-                                                            "gesture.reorderMappings",
-                                                            json!({
-                                                                "profile": prof_up,
-                                                                "fromIndex": orig_idx,
-                                                                "toIndex": orig_idx - 1,
-                                                            }),
-                                                            i18n::tr_zh_str("已上移手势顺序"),
-                                                            "gesture",
-                                                            cx,
-                                                        );
-                                                    })),
-                                                )
-                                            })
-                                            .when(is_row_hovered && orig_idx + 1 < total_mappings, |r| {
-                                                r.child(
-                                                    icon_button(
-                                                        SharedString::from(format!("gst-m-dn-{orig_idx}")),
-                                                        "arrow-down",
-                                                        i18n::tr_zh_str("下移顺序"),
-                                                        24.0,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.invoke_host_action_and_refresh(
-                                                            "gesture.reorderMappings",
-                                                            json!({
-                                                                "profile": prof_dn,
-                                                                "fromIndex": orig_idx,
-                                                                "toIndex": orig_idx + 1,
-                                                            }),
-                                                            i18n::tr_zh_str("已下移手势顺序"),
-                                                            "gesture",
-                                                            cx,
-                                                        );
-                                                    })),
-                                                )
-                                            })
-                                            .child(
-                                                icon_button(
-                                                    SharedString::from(format!("gst-m-ed-{orig_idx}")),
-                                                    "pencil",
-                                                    i18n::tr_zh_str("编辑手势（也可直接双击行）"),
-                                                    24.0,
-                                                )
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.open_edit_gesture_editor(
-                                                        orig_idx,
-                                                        code_edit_btn.clone(),
-                                                        action_edit_btn.clone(),
-                                                        instant,
-                                                        silent,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })),
+                                                    .child(exec_content_el),
                                             )
-                                            .child(
-                                                ctrl_flat_trash_button(
-                                                    SharedString::from(format!("gst-m-del-{orig_idx}")),
-                                                    i18n::tr_zh_str("删除此手势规则"),
-                                                    pal,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let mut next_maps = maps_del.clone();
-                                                    if orig_idx < next_maps.len() {
-                                                        next_maps.remove(orig_idx);
-                                                    }
-                                                    this.open_confirm_modal(
-                                                        i18n::tr_zh_str("确认删除手势规则"),
-                                                        i18n::tr_zh_fmt_str("确定要从当前配置中移除手势「{{del_label}}」吗？此操作无法撤销。", &[("del_label", &format!("{}", del_label))]),
-                                                        i18n::tr_zh_str("确认删除"),
-                                                        true,
-                                                        "gesture.updateProfile",
-                                                        json!({
-                                                            "name": prof_del,
-                                                            "mappings": next_maps,
-                                                            "triggerStates": trigs_del,
-                                                        }),
-                                                        i18n::tr_zh_str("已删除该手势规则"),
-                                                        "gesture",
-                                                        cx,
-                                                    );
-                                                })),
-                                            ),
-                                    )
+                                            .child(switch_el)
+                                            .child(ops_el)
+                                        }
+                                    })
                             }))
                             .into_any_element()
                     });

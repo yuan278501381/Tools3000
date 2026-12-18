@@ -945,6 +945,7 @@ pub fn compute_adaptive_search_initial_size_dip_scaled(
     (ideal_w, ideal_h)
 }
 
+#[cfg(test)]
 pub fn compute_adaptive_search_initial_size_dip(work_w_dip: f32, work_h_dip: f32) -> (f32, f32) {
     compute_adaptive_search_initial_size_dip_scaled(work_w_dip, work_h_dip, 1.0)
 }
@@ -1192,6 +1193,7 @@ pub fn resolve_settings_target_rect_phys_scaled(
 }
 
 /// 纯函数：计算设置中心目标物理矩形（默认 1.0 倍率兼容入口，供确定性几何单测复用）
+#[cfg(test)]
 pub fn resolve_settings_target_rect_phys(
     saved: Option<&SearchWindowPlacement>,
     target_monitor_device: &str,
@@ -1419,6 +1421,7 @@ pub fn resolve_search_target_rect_phys_scaled(
 }
 
 /// 纯几何目标矩形计算（默认 1.0 倍率兼容入口，供确定性几何单测复用）
+#[cfg(test)]
 pub fn resolve_search_target_rect_phys(
     saved: Option<&SearchWindowPlacement>,
     target_monitor_device: &str,

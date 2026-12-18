@@ -14787,3 +14787,81 @@ TEST(DpiUtilsTest, UiScalePreferenceParsingAndAutoHiDpiCurve) {
     WinUtils::setUiScalePreference("auto");
     EXPECT_EQ(WinUtils::getUiScalePreference(), "auto");
 }
+
+TEST(CoreUpdateTest, AuthenticodeSameSignerPolicyAndTamperRejection) {
+    using tools3000::core::WinUtils;
+
+    // 1. 状态码白名单：严格仅放行根证书未受系统信任，严禁放行篡改/未签名/过期/吊销/拉黑
+    EXPECT_TRUE(WinUtils::isUntrustedRootOnlyTrustStatus(CERT_E_UNTRUSTEDROOT));
+    EXPECT_TRUE(WinUtils::isUntrustedRootOnlyTrustStatus(CERT_E_CHAINING));
+    EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(ERROR_SUCCESS));
+    EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(TRUST_E_BAD_DIGEST));
+    EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(TRUST_E_NOSIGNATURE));
+    EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(TRUST_E_EXPLICIT_DISTRUST));
+    EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(CERT_E_EXPIRED));
+    EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(CERT_E_REVOKED));
+
+    // 2. 未签名临时 .exe 必须被拒绝，且指纹提取为空
+    const auto tempDir = std::filesystem::temp_directory_path() / L"Tools3000AuthSigTest";
+    std::error_code ec;
+    std::filesystem::create_directories(tempDir, ec);
+    const auto unsignedExe = tempDir / L"unsigned_stub.exe";
+    {
+        std::ofstream out(unsignedExe, std::ios::binary | std::ios::trunc);
+        out << "MZ_UNSIGNED_STUB_BINARY";
+    }
+    EXPECT_TRUE(WinUtils::getAuthenticodeSignerSha256(unsignedExe).empty());
+    EXPECT_FALSE(WinUtils::hasTrustedOrMatchingAuthenticodeSignature(unsignedExe));
+
+    // 3. 系统已签名二进制可通过验证；一旦末尾字节被篡改，必须立即拒绝
+    wchar_t sysDirBuf[MAX_PATH]{};
+    const UINT sysLen = GetSystemDirectoryW(sysDirBuf, MAX_PATH);
+    ASSERT_GT(sysLen, 0u);
+    const auto signedSysExe = std::filesystem::path(sysDirBuf) / L"notepad.exe";
+    if (std::filesystem::is_regular_file(signedSysExe, ec) &&
+        WinUtils::hasValidAuthenticodeSignature(signedSysExe)) {
+        EXPECT_TRUE(WinUtils::hasTrustedOrMatchingAuthenticodeSignature(signedSysExe));
+        const auto tamperedExe = tempDir / L"tampered_notepad.exe";
+        std::filesystem::copy_file(
+            signedSysExe, tamperedExe, std::filesystem::copy_options::overwrite_existing, ec);
+        ASSERT_FALSE(ec);
+        {
+            std::ofstream appendOut(tamperedExe, std::ios::binary | std::ios::app);
+            appendOut.put('X');
+        }
+        EXPECT_FALSE(WinUtils::hasTrustedOrMatchingAuthenticodeSignature(tamperedExe, signedSysExe));
+    }
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(CoreUpdateTest, ShadowStageSupersedeAndVersionTransitionCooldownReset) {
+    using tools3000::core::UpdateChecker;
+
+    // 1. 同版本 4 小时成功冷却继续生效；版本跃迁（如刚装完离线包或刚升级）立即重置冷却
+    const int64_t t0 = 1'700'000'000LL;
+    EXPECT_FALSE(UpdateChecker::shouldRunAutomaticCheck(t0 + 60, t0, t0, "1.7.4", "1.7.4"));
+    EXPECT_TRUE(UpdateChecker::shouldRunAutomaticCheck(t0 + 60, t0, t0, "1.7.4", "1.7.3"));
+    EXPECT_TRUE(UpdateChecker::shouldRunAutomaticCheck(t0 + 60, t0, t0, "v1.7.5", "1.7.4"));
+
+    // 2. 已有 readyToInstall (v1.7.4) 面对断网或同版检查 -> 必须原样保留旧就绪包
+    EXPECT_TRUE(UpdateChecker::shouldPreserveStagedReadyPackage(
+        "readyToInstall", "v1.7.4", "C:\\updates\\Tools3000-Setup-1.7.4.exe",
+        "error", "", false));
+    EXPECT_TRUE(UpdateChecker::shouldPreserveStagedReadyPackage(
+        "readyToInstall", "v1.7.4", "C:\\updates\\Tools3000-Setup-1.7.4.exe",
+        "unavailable", "", false));
+    EXPECT_TRUE(UpdateChecker::shouldPreserveStagedReadyPackage(
+        "readyToInstall", "v1.7.4", "C:\\updates\\Tools3000-Setup-1.7.4.exe",
+        "available", "v1.7.4", true));
+    EXPECT_TRUE(UpdateChecker::shouldPreserveStagedReadyPackage(
+        "readyToInstall", "v1.7.4", "C:\\updates\\Tools3000-Setup-1.7.4.exe",
+        "available", "v1.7.3", true));
+
+    // 3. 远端出现严格更新版 v1.7.5 -> 不保留旧包，进入影子升级替换流程
+    EXPECT_FALSE(UpdateChecker::shouldPreserveStagedReadyPackage(
+        "readyToInstall", "v1.7.4", "C:\\updates\\Tools3000-Setup-1.7.4.exe",
+        "available", "v1.7.5", true));
+    // 非 readyToInstall 态或无文件路径不触发保留
+    EXPECT_FALSE(UpdateChecker::shouldPreserveStagedReadyPackage(
+        "available", "v1.7.4", "", "error", "", false));
+}

@@ -70,7 +70,7 @@ pub(in self) use crate::ui_primitives::{
 mod capture;
 mod capture_history;
 mod capture_recording_studio;
-mod capture_toolbar;
+pub(super) mod capture_toolbar;
 mod clipboard;
 mod ocr_models;
 mod ocr_recognize;

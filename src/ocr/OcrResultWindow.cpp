@@ -8,6 +8,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/DWriteLayoutUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
@@ -1871,15 +1872,18 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
                 }
                 ID2D1SolidColorBrush* hFg = hov ? m_brushText.Get() : m_brushMuted.Get();
                 if (m_hintFormat && hFg) {
-                    m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    tools3000::core::DWriteTextFormatScope histScope(
+                        m_hintFormat.Get(),
+                        DWRITE_TEXT_ALIGNMENT_CENTER,
+                        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                        DWRITE_WORD_WRAPPING_NO_WRAP);
                     m_renderTarget->DrawTextW(histLabel.c_str(), static_cast<UINT32>(histLabel.size()),
                                               m_hintFormat.Get(), histRc, hFg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 }
             }
         }
 
-        // 3c. 中间状态/引擎微署名（仅在剩余空间充足时渲染，零重叠）
+        // 3c. 中间状态/引擎微署名（仅在剩余空间充足时渲染，紧贴文字宽度避免吞噬顶栏拖拽区）
         const float midAvail = rightCursor - leftCursor - 6.0f * scale;
         if (midAvail >= 68.0f * scale && m_hintFormat) {
             std::wstring midText;
@@ -1889,9 +1893,23 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
                 midText = L"·  " + m_statusBadge;
             }
             if (!midText.empty()) {
-                const D2D1_RECT_F midRc = D2D1::RectF(leftCursor, pillTop, rightCursor - 4.0f * scale, pillTop + pillH);
+                const float midMaxW = (std::max)(1.0f, rightCursor - 4.0f * scale - leftCursor);
+                float midDrawW = midMaxW;
+                if (!hasTransient && !m_statusDetail.empty() && m_dwriteFactory) {
+                    const float measuredW = tools3000::core::measureSingleLineTextWidth(
+                        m_dwriteFactory.Get(), m_hintFormat.Get(), midText, midMaxW, pillH, midMaxW);
+                    midDrawW = (std::min)(midMaxW, std::ceil(measuredW) + 8.0f * scale);
+                }
+                const D2D1_RECT_F midRc = D2D1::RectF(leftCursor, pillTop, leftCursor + midDrawW, pillTop + pillH);
                 if (!hasTransient && !m_statusDetail.empty()) {
                     m_statusBadgeRect = midRc;
+                    if (m_hoverStatusBadge && m_brushBtn) {
+                        const auto hovPill = D2D1::RoundedRect(
+                            D2D1::RectF(midRc.left - 3.0f * scale, midRc.top + 1.0f * scale,
+                                        midRc.right + 2.0f * scale, midRc.bottom - 1.0f * scale),
+                            5.0f * scale, 5.0f * scale);
+                        m_renderTarget->FillRoundedRectangle(&hovPill, m_brushBtn.Get());
+                    }
                 }
                 ID2D1SolidColorBrush* midFg = hasTransient
                     ? (m_isDarkTheme ? m_brushText.Get() : m_brushAccent.Get())
@@ -2169,7 +2187,11 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
             if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
                     stageMain.c_str(), static_cast<UINT32>(stageMain.size()),
                     m_textFormat.Get(), maxTextW, 64.0f * scale, &stageLayout)) && stageLayout) {
-                stageLayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                tools3000::core::normalizeTextLayoutAlignment(
+                    stageLayout.Get(),
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                    DWRITE_WORD_WRAPPING_WRAP);
                 m_renderTarget->DrawTextLayout(
                     D2D1::Point2F(viewport.left + 12.0f * scale, centerY + 6.0f * scale),
                     stageLayout.Get(), m_brushText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -2186,7 +2208,11 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
             if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
                     subHint.c_str(), static_cast<UINT32>(subHint.size()),
                     m_hintFormat.Get(), maxTextW, 32.0f * scale, &subLayout)) && subLayout) {
-                subLayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                tools3000::core::normalizeTextLayoutAlignment(
+                    subLayout.Get(),
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                    DWRITE_WORD_WRAPPING_WRAP);
                 m_renderTarget->DrawTextLayout(
                     D2D1::Point2F(viewport.left + 12.0f * scale, centerY + 34.0f * scale),
                     subLayout.Get(), m_brushMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -2498,32 +2524,35 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
     // 悬停顶栏引擎微署名时，在顶栏正下方轻浮展示完整引擎明细气泡（移开即消，零常驻干扰）
     if (m_hoverStatusBadge && !m_isLoadingState && !m_statusDetail.empty() &&
         m_dwriteFactory && m_hintFormat && m_brushBg && m_brushBorder && m_brushText) {
-        const float maxTipW = (std::max)(140.0f * scale, (cardRect.right - cardRect.left) - 2.0f * padding);
+        tools3000::core::FloatingTooltipLayoutSpec spec{};
+        spec.anchorRect = m_statusBadgeRect;
+        spec.boundsRect = D2D1::RectF(
+            cardRect.left + padding,
+            cardRect.top + shadowInset,
+            cardRect.right - padding,
+            cardRect.bottom - padding);
+        spec.padX = 9.0f * scale;
+        spec.padY = 6.0f * scale;
+        spec.minWidth = 120.0f * scale;
+        spec.maxWidth = (std::max)(140.0f * scale, (cardRect.right - cardRect.left) - 2.0f * padding);
+        spec.minHeight = 26.0f * scale;
+        spec.maxHeight = 88.0f * scale;
+        spec.anchorGapY = 4.0f * scale;
+        spec.preferredTopY = header + 2.0f * scale;
+        spec.widthSlack = 2.0f * scale;
+
         Microsoft::WRL::ComPtr<IDWriteTextLayout> tipLayout;
-        if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                m_statusDetail.c_str(), static_cast<UINT32>(m_statusDetail.size()),
-                m_hintFormat.Get(), maxTipW - 18.0f * scale, 96.0f * scale, &tipLayout)) && tipLayout) {
-            tipLayout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-            DWRITE_TEXT_METRICS tm{};
-            if (SUCCEEDED(tipLayout->GetMetrics(&tm))) {
-                const float tipW = std::clamp(std::ceil(tm.widthIncludingTrailingWhitespace) + 20.0f * scale,
-                                              120.0f * scale, maxTipW);
-                const float tipH = std::clamp(std::ceil(tm.height) + 12.0f * scale, 26.0f * scale, 88.0f * scale);
-                const float minTipX = cardRect.left + padding;
-                const float maxTipX = (std::max)(minTipX, cardRect.right - padding - tipW);
-                const float tipX = std::clamp(m_statusBadgeRect.left, minTipX, maxTipX);
-                const float tipY = header + 2.0f * scale;
-                const D2D1_RECT_F tipRc = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-                const auto tipRounded = D2D1::RoundedRect(tipRc, 7.0f * scale, 7.0f * scale);
-                m_renderTarget->FillRoundedRectangle(&tipRounded, m_brushBg.Get());
-                if (m_brushBtn) {
-                    m_renderTarget->FillRoundedRectangle(&tipRounded, m_brushBtn.Get());
-                }
-                m_renderTarget->DrawRoundedRectangle(&tipRounded, m_brushBorder.Get(), 1.0f * scale);
-                m_renderTarget->DrawTextLayout(
-                    D2D1::Point2F(tipRc.left + 9.0f * scale, tipRc.top + 6.0f * scale),
-                    tipLayout.Get(), m_brushText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        tools3000::core::FloatingTooltipGeometry geom{};
+        if (tools3000::core::prepareMeasuredTooltipLayout(
+                m_dwriteFactory.Get(), m_hintFormat.Get(), m_statusDetail, spec, tipLayout, geom)) {
+            const auto tipRounded = D2D1::RoundedRect(geom.bubbleRect, 7.0f * scale, 7.0f * scale);
+            m_renderTarget->FillRoundedRectangle(&tipRounded, m_brushBg.Get());
+            if (m_brushBtn) {
+                m_renderTarget->FillRoundedRectangle(&tipRounded, m_brushBtn.Get());
             }
+            m_renderTarget->DrawRoundedRectangle(&tipRounded, m_brushBorder.Get(), 1.0f * scale);
+            tools3000::core::drawMeasuredTooltipText(
+                m_renderTarget.Get(), tipLayout.Get(), geom, m_brushText.Get());
         }
     }
 }
