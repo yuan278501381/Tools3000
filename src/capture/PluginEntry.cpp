@@ -992,7 +992,7 @@ static void startMemoryOcrTask(
         tools3000::core::MainThreadDispatcher::instance().post([isZh, hasAnchor, anchorRc]() {
             tools3000::ocr::OcrResultWindow::instance().showResult(
                 tools3000::core::trUtf8CstrFor(isZh, "正在识别...", "Recognizing..."),
-                hasAnchor ? &anchorRc : nullptr);
+                hasAnchor ? &anchorRc : nullptr, {}, {}, tools3000::ocr::OcrTextSource::Loading);
         });
     } else {
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
@@ -1051,39 +1051,28 @@ static void startMemoryOcrTask(
             std::wstring resultDetail;
             tools3000::ocr::OcrEngine::formatEngineProvenance(
                 page.engineSources, page.elapsedMs, zh, resultBadge, resultDetail);
-            std::string fullText;
-            for (const auto& r : page.lines) {
-                fullText += r.text + "\r\n";
-            }
-            if (fullText.empty() && !page.qrCodes.empty()) {
-                for (const auto& q : page.qrCodes) fullText += q.text + "\r\n";
-            }
+            auto [fullText, source] = tools3000::ocr::collectOcrPageText(
+                page.lines, page.qrCodes, /*trailingCrlf=*/true);
             const auto& ocrCfg = tools3000::core::ConfigManager::instance();
             const bool copy = shouldCopyOcrResultToClipboard(
                 presentation,
                 ocrCfg.get<bool>("/ocr/copyResult", true));
-            if (!fullText.empty() && copy) {
-                tools3000::core::WinUtils::copyToClipboard(
-                    formatOcrTextForClipboard(fullText, ocrCfg));
-            }
+            const bool copied = copy && tools3000::ocr::copyOcrTextToClipboard(fullText, source, &page.lines);
 
             if (useWorkbench) {
-                std::string textToShow = fullText.empty()
-                    ? std::string(tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized"))
-                    : std::move(fullText);
                 tools3000::core::MainThreadDispatcher::instance().post(
-                    [img = std::move(img), page = std::move(page), textToShow = std::move(textToShow),
+                    [img = std::move(img), page = std::move(page), fullText = std::move(fullText), source,
                      hasAnchor, anchorRc, resultBadge = std::move(resultBadge),
                      resultDetail = std::move(resultDetail)]() mutable {
                         auto payload = buildOcrWorkbenchPayload(
-                            img, std::move(page), std::move(textToShow),
+                            img, std::move(page), {std::move(fullText), source},
                             std::move(resultBadge), std::move(resultDetail));
                         tools3000::ocr::OcrResultWindow::instance().showWorkbenchResult(
                             payload, hasAnchor ? &anchorRc : nullptr);
                     });
             } else if (usePin) {
                 tools3000::core::MainThreadDispatcher::instance().post(
-                    [img = std::move(img), page = std::move(page), fullText = std::move(fullText),
+                    [img = std::move(img), page = std::move(page), fullText = std::move(fullText), source,
                      hasAnchor, anchorRc, resultBadge, resultDetail, showResultWindow, zh]() mutable {
                         RECT currentAnchor = anchorRc;
                         if (!page.lines.empty() || !page.qrCodes.empty()) {
@@ -1107,7 +1096,7 @@ static void startMemoryOcrTask(
                                 fullText.empty()
                                     ? std::string(tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized"))
                                     : fullText,
-                                hasAnchor ? &currentAnchor : nullptr, resultBadge, resultDetail);
+                                hasAnchor ? &currentAnchor : nullptr, resultBadge, resultDetail, source);
                         }
                     });
             } else {
@@ -1115,7 +1104,7 @@ static void startMemoryOcrTask(
                 if (fullText.empty()) {
                     toastMsg = tools3000::core::trWCstrFor(zh, L"未识别到文字", L"No text recognized");
                 } else {
-                    toastMsg = copy
+                    toastMsg = copied
                         ? std::wstring(tools3000::core::trWCstrFor(zh, L"文字已复制到剪贴板", L"Text copied to clipboard"))
                         : std::wstring(tools3000::core::trWCstrFor(zh, L"文字识别完成", L"Text recognition completed"));
                     if (!resultBadge.empty()) toastMsg += L" (" + resultBadge + L")";
@@ -1206,12 +1195,11 @@ static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& re
                     tools3000::core::trWCstrFor(zh, L"未识别到文字", L"No text recognized")});
             } else {
                 const auto& ocrCfg = tools3000::core::ConfigManager::instance();
-                const bool copy = ocrCfg.get<bool>("/ocr/copyResult", true);
+                const bool copy = shouldCopyOcrResultToClipboard(
+                    loadOcrCapturePresentation(ocrCfg), ocrCfg.get<bool>("/ocr/copyResult", true));
                 const bool showResult = ocrCfg.get<bool>("/ocr/showResultWindow", true);
-                if (copy) {
-                    tools3000::core::WinUtils::copyToClipboard(
-                        formatOcrTextForClipboard(text, ocrCfg));
-                }
+                const bool copied = copy && tools3000::ocr::copyOcrTextToClipboard(
+                    text, tools3000::ocr::OcrTextSource::Body, &page.lines);
                 if (showResult) {
                     tools3000::core::MainThreadDispatcher::instance().post(
                         [text = std::move(text), resultBadge, resultDetail]() {
@@ -1219,7 +1207,7 @@ static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& re
                                 text, nullptr, resultBadge, resultDetail);
                         });
                 } else {
-                    std::wstring toastMsg = copy
+                    std::wstring toastMsg = copied
                         ? std::wstring(tools3000::core::trWCstrFor(zh, L"文字已复制到剪贴板", L"Text copied to clipboard"))
                         : std::wstring(tools3000::core::trWCstrFor(zh, L"文字识别完成", L"Text recognition completed"));
                     if (!resultBadge.empty()) {
@@ -3772,7 +3760,8 @@ public:
                 ? tools3000::ocr::OcrEngine::normalizeLineBreakMode(params["lineBreakMode"].get<std::string>())
                 : loadOcrLineBreakMode(ocrCfg);
             const std::string formattedText =
-                tools3000::ocr::OcrEngine::formatTextForLineBreakModeUtf8(text, lineBreakMode);
+                tools3000::ocr::formatOcrTextForClipboardWithSource(
+                    text, tools3000::ocr::OcrTextSource::Body, lineBreakMode, &page.lines);
             if (copy && !formattedText.empty()) tools3000::core::WinUtils::copyToClipboard(formattedText);
             return {
                 {"success", true},
@@ -3976,22 +3965,11 @@ public:
                                             : L"Custom VLM OCR failed; please check endpoint URL and API key")
                                 });
                             }
-                            std::string fullText;
-                            for (const auto& l : page.lines) {
-                                if (!fullText.empty()) fullText += "\r\n";
-                                fullText += l.text;
-                            }
-                            if (fullText.empty() && !page.qrCodes.empty()) {
-                                for (const auto& q : page.qrCodes) {
-                                    if (!fullText.empty()) fullText += "\r\n";
-                                    fullText += q.text;
-                                }
-                            }
+                            auto fullText = tools3000::ocr::collectOcrPageText(page.lines, page.qrCodes);
                             const auto& ocrCfg = tools3000::core::ConfigManager::instance();
                             const bool copy = ocrCfg.get<bool>("/ocr/copyResult", true);
-                            if (!fullText.empty() && copy) {
-                                tools3000::core::WinUtils::copyToClipboard(
-                                    formatOcrTextForClipboard(fullText, ocrCfg));
+                            if (copy) {
+                                tools3000::ocr::copyOcrTextToClipboard(fullText.text, fullText.source, &page.lines);
                             }
                             const bool zhNow = isEffectiveUiChinese();
                             std::wstring badge;
