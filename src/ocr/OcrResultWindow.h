@@ -1,6 +1,7 @@
 #pragma once
 #include "ocr/OcrEngine.h"
 #include "ocr/OcrTableReconstructor.h"
+#include "ocr/OcrWorkbenchDocument.h"
 #include <windows.h>
 #include <opencv2/core.hpp>
 #include <cstdint>
@@ -208,7 +209,8 @@ public:
     void setInPlaceStyle(OcrInPlaceStyle style, bool persist = true);
     OcrInPlaceStyle inPlaceStyle() const noexcept { return m_inPlaceStyle; }
     bool hasWorkbenchImage() const noexcept { return !m_sourceImageBgra.empty(); }
-    bool hasDetectedTable() const noexcept { return m_detectedTable.isTable; }
+    bool hasDetectedTable() const noexcept { return m_document.hasTable(); }
+    OcrTableGrid effectiveTableSnapshot() const { return m_document.buildEffectiveTable(); }
     bool hasTranslation() const noexcept { return m_translation.valid(); }
     bool isShowingTranslated() const noexcept { return m_showingTranslated && m_translation.valid(); }
     bool isTranslating() const noexcept { return m_translatingInFlight; }
@@ -278,16 +280,25 @@ public:
     const std::vector<int>& selectedInPlaceLines() const noexcept { return m_selectedCanvasLines; }
     std::string selectedInPlaceTextUtf8() const;
     int textRowForInPlaceLine(int index) const noexcept;
+    std::vector<int> textRowsForInPlaceLine(int index) const;
+    std::vector<int> inPlaceLinesForTextRow(int textRow) const;
 
-    // 段落智能合并、双击选词与微调编辑接口
+    // 段落智能合并、事务级撤销/重做/还原原文、双击选词与微调编辑接口
     void setMergeParagraphs(bool enabled);
-    bool isMergeParagraphsEnabled() const noexcept { return m_mergeParagraphs; }
-    const std::string& defaultLineBreakMode() const noexcept { return m_defaultLineBreakMode; }
+    bool isMergeParagraphsEnabled() const noexcept { return m_document.isMergeParagraphsEnabled(); }
+    const std::string& defaultLineBreakMode() const noexcept { return m_document.defaultLineBreakMode(); }
+    bool undoEdit();
+    bool redoEdit();
+    bool restoreOriginalText();
+    bool canUndoEdit() const noexcept { return m_document.canUndo(); }
+    bool canRedoEdit() const noexcept { return m_document.canRedo(); }
+    bool canRestoreOriginalText() const noexcept { return m_document.canRestoreOriginal(); }
     std::string selectAndCopyWordAt(TextPosition pos);
     void insertTextAtCaret(const std::wstring& text);
     void deleteBackwardAtCaret();
     void deleteForwardAtCaret();
-    const std::string& currentTextUtf8() const noexcept { return m_text; }
+    const std::string& currentTextUtf8() const noexcept { return m_document.textUtf8(); }
+    const OcrWorkbenchDocument& document() const noexcept { return m_document; }
 
     // 文本选区与测试内省接口
     HWND hwnd() const noexcept { return m_hwnd; }
@@ -347,6 +358,9 @@ private:
         ExecuteReplace = 13,
         CloseFindReplace = 14,
         ConvertChineseScript = 15,
+        UndoEdit = 16,
+        RedoEdit = 17,
+        RestoreOriginal = 18,
     };
 
     struct ActionPill {
@@ -354,6 +368,8 @@ private:
         D2D1_RECT_F rect{};
         std::wstring label;
         bool active = false;
+        bool enabled = true;
+        std::wstring tooltip;
     };
 
     void computePaneRects(int clientW, int clientH,
@@ -361,7 +377,7 @@ private:
                           D2D1_RECT_F& outTextPane) const noexcept;
     bool hasContextToolbar() const noexcept;
     float contextToolbarHeight() const noexcept;
-    float textSubBarHeight() const noexcept;
+    float textSubBarHeight(float paneWidth = 0.0f) const noexcept;
     bool computeImageDestRect(const D2D1_RECT_F& canvasPane,
                               D2D1_RECT_F& outImageRect,
                               float& outImgScale) const noexcept;
@@ -390,15 +406,10 @@ private:
     std::string resolveActiveFocusTextUtf8() const;
     void setTransientNotice(std::wstring notice, uint64_t durationMs = 2200ULL);
     void rebuildTextLayout();
-    void syncFullTextFromLines();
     void resetResultText(const std::string& text, OcrTextSource source);
-    void applyParagraphMode(bool enabled, bool clearUndoStack = true);
-    void applyDefaultLineBreakMode(bool isLoadingOrPlaceholder, bool clearUndoStack = true);
-    std::wstring formatMergedWideText(const std::wstring& rawWide) const;
     std::string formatActiveMergedModeForSelection(const std::string& rawUtf8) const;
-    void pushEditUndo();
-    bool undoEdit();
-    bool deleteSelectionInternal();
+    void moveCaretVertical(int lineDelta, bool extendSelection);
+    void moveCaretLineEdge(bool toEnd, bool extendSelection);
     void updateHover(POINT point);
     void copyAll();
     void copyLine(int lineIndex);
@@ -427,16 +438,8 @@ private:
 
     HWND m_hwnd = nullptr;
     HINSTANCE m_instance = nullptr;
-    std::string m_rawUnmergedText;
-    std::wstring m_rawUnmergedWide;
-    std::string m_text;
-    std::wstring m_wideText;
-    std::vector<std::wstring> m_editUndoStack;
+    OcrWorkbenchDocument m_document;
     std::vector<LineItem> m_lines;
-    std::vector<int> m_canvasTextRows;
-    bool m_mergeParagraphs = false;
-    bool m_editedSinceModeSwitch = false;
-    std::string m_defaultLineBreakMode = OcrEngine::kLineBreakModePreserve;
 
     // 独立原位工作台状态
     OcrViewMode m_viewMode = OcrViewMode::InPlace;
@@ -449,7 +452,6 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_translatedBitmap;
     std::vector<OcrResult> m_ocrLines;
     std::vector<OcrQrResult> m_ocrQrCodes;
-    OcrTableGrid m_detectedTable;
     OcrWorkbenchTranslation m_translation;
     bool m_showingTranslated = false;
     bool m_peekingOriginal = false;
