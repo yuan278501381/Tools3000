@@ -806,6 +806,7 @@ enum TranslatorAsyncMsg {
         error: String,
     },
     HistoryCleared(bool),
+    ZhConvertDone(Value),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1491,6 +1492,19 @@ impl TranslatorAppView {
                             cx,
                         );
                     }
+                }
+                TranslatorAsyncMsg::ZhConvertDone(resp) => {
+                    let outcome = super::translator_zh_convert::parse_zh_convert_response(&resp);
+                    let (toast, is_err) = super::translator_zh_convert::format_zh_convert_toast(&outcome);
+                    if outcome.success && outcome.changed && !outcome.text.is_empty() {
+                        self.engine_results.retain(|r| r.provider_id != "opencc");
+                        self.engine_results.insert(0, EngineTranslationItem {
+                            provider_id: "opencc".to_string(),
+                            display_name: super::translator_zh_convert::format_zh_convert_card_title(&outcome),
+                            success: true, text: outcome.text, elapsed_ms: 0, error: String::new(),
+                        });
+                    }
+                    self.show_toast(toast, is_err, cx);
                 }
             }
         }
@@ -2536,6 +2550,19 @@ impl TranslatorAppView {
                                             }),
                                         ),
                                 )
+                            })
+                            .when(has_text, |row| {
+                                row.child(super::translator_zh_convert::render_zh_convert_button(
+                                    pal,
+                                    cx.listener(|this, _, _, _cx| {
+                                        let text = this.source_text_cache.trim().to_string();
+                                        if text.is_empty() || !is_ipc_connected() { return; }
+                                        let tx = this.async_tx.clone();
+                                        call_rpc("translator", "translate.convertChineseScript",
+                                            serde_json::json!({ "text": text, "direction": "auto" }),
+                                            move |resp| { let _ = tx.send(TranslatorAsyncMsg::ZhConvertDone(resp)); });
+                                    }),
+                                ))
                             })
                             .child(
                                 div()

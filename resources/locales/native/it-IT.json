@@ -1595,5 +1595,21 @@
   "Workspaces": "Aree di lavoro",
   "Yellow Sticky Note": "Nota adesiva gialla",
   "Zoom %.2fx": "Zoom %.2fx",
-  "Zoom Frame %.1fx": "Inquadratura zoom %.1fx"
+  "Zoom Frame %.1fx": "Inquadratura zoom %.1fx",
+  "No script conversion needed": "Nessuna conversione necessaria",
+  "Converted to Traditional Chinese": "Convertito in cinese tradizionale",
+  "Converted to Simplified Chinese": "Convertito in cinese semplificato",
+  "Simp/Trad": "Sempl./Trad.",
+  "Replace Text": "Sostituisci",
+  "Copy Result": "Copia risultato",
+  "Offline Simp/Trad · Auto (OpenCC)": "Sempl./Trad. offline · Auto (OpenCC)",
+  "Offline Simplified -> Traditional (OpenCC)": "Offline Semplificato -> Tradizionale (OpenCC)",
+  "Offline Traditional -> Simplified (OpenCC)": "Offline Tradizionale -> Semplificato (OpenCC)",
+  "OpenCC · Offline": "OpenCC · Offline",
+  "OS Map · Offline": "Sistema · Offline",
+  "No selected text detected to convert": "Nessun testo selezionato rilevato da convertire",
+  "Selected text does not need Simplified/Traditional conversion": "Il testo selezionato non richiede conversione",
+  "Focus changed; skipped auto-paste and copied conversion result to clipboard": "Focus cambiato; incolla automatico annullato e risultato copiato negli appunti",
+  "Source window closed; result copied to clipboard": "Finestra di origine chiusa; risultato copiato negli appunti",
+  "Target selection cleared; result copied to clipboard": "Selezione annullata; risultato copiato negli appunti"
 }

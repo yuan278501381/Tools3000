@@ -1595,5 +1595,21 @@
   "Workspaces": "Рабочие папки",
   "Yellow Sticky Note": "Жёлтый стикер",
   "Zoom %.2fx": "Зум %.2fx",
-  "Zoom Frame %.1fx": "Кадр зума %.1fx"
+  "Zoom Frame %.1fx": "Кадр зума %.1fx",
+  "No script conversion needed": "Конвертация не требуется",
+  "Converted to Traditional Chinese": "Преобразовано в традиционный китайский",
+  "Converted to Simplified Chinese": "Преобразовано в упрощённый китайский",
+  "Simp/Trad": "Упр./Трад.",
+  "Replace Text": "Заменить текст",
+  "Copy Result": "Копировать",
+  "Offline Simp/Trad · Auto (OpenCC)": "Офлайн упр./трад. · Авто (OpenCC)",
+  "Offline Simplified -> Traditional (OpenCC)": "Офлайн упрощ. -> традиц. (OpenCC)",
+  "Offline Traditional -> Simplified (OpenCC)": "Офлайн традиц. -> упрощ. (OpenCC)",
+  "OpenCC · Offline": "OpenCC · Офлайн",
+  "OS Map · Offline": "Словарь ОС · Офлайн",
+  "No selected text detected to convert": "Не обнаружен выделенный текст для конвертации",
+  "Selected text does not need Simplified/Traditional conversion": "Выделенный текст не требует конвертации",
+  "Focus changed; skipped auto-paste and copied conversion result to clipboard": "Фокус изменился; автовставка отменена, результат скопирован в буфер обмена",
+  "Source window closed; result copied to clipboard": "Исходное окно закрыто; результат скопирован в буфер обмена",
+  "Target selection cleared; result copied to clipboard": "Выделение снято; результат скопирован в буфер обмена"
 }

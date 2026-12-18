@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "Indépendant des épingles par défaut : affiche la traduction sur place sans épingler (Tab pour l’original, Échap pour fermer, ou épinglage en un clic).",
     "presentationEphemeral": "Superposition éphémère sur place (Recommandé · Sans pin)",
     "presentationWorkbench": "Atelier sur place (Avec texte côte à côte)",
-    "presentationPin": "Épingler la capture sur place"
+    "presentationPin": "Épingler la capture sur place",
+    "zhConvertBtn": "S/T",
+    "zhConvertTip": "Conversion hors ligne Simplifié/Traditionnel (OpenCC)",
+    "zhConvertOpenCcTrad": "OpenCC · Vers traditionnel",
+    "zhConvertOpenCcSimp": "OpenCC · Vers simplifié",
+    "zhConvertOfflineTrad": "Hors ligne · Vers traditionnel",
+    "zhConvertOfflineSimp": "Hors ligne · Vers simplifié",
+    "zhConvertFailed": "Échec de la conversion hors ligne",
+    "zhConvertUnchanged": "Ce texte ne nécessite aucune conversion",
+    "zhConvertToTradToast": "Converti en chinois traditionnel hors ligne",
+    "zhConvertToSimpToast": "Converti en chinois simplifié hors ligne"
   },
   "searchExternal": {
     "groupTitle": "Interface CLI et agent IA (MCP)",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "Épingler à l'écran",
     "tok_send_to_todo": "Ajouter à To Do",
     "tok_toast": "Afficher un avis",
-    "tok_custom_step": "Étape personnalisée"
+    "tok_custom_step": "Étape personnalisée",
+    "preset_zh_convert_name": "Conversion Simp./Trad. hors ligne",
+    "preset_zh_convert_desc": "Convertit hors ligne le chinois simplifié et traditionnel via le dictionnaire OpenCC intégré",
+    "tok_zh_convert": "Simp./Trad.",
+    "tok_zh_to_trad": "Vers traditionnel",
+    "tok_zh_to_simp": "Vers simplifié"
   },
   "backupSync": {
     "stateInSync": "Synchronisé avec le cloud",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "Ouvrir l’application To Do native",
     "badgeQuickTools": "Outils rapides",
     "badgeCodeJson": "Code / JSON",
-    "previewPinOrOcr": "Prêt à épingler ou OCR"
+    "previewPinOrOcr": "Prêt à épingler ou OCR",
+    "wfZhConvertName": "Conversion hors ligne Simplifié/Traditionnel",
+    "wfZhConvertDesc": "Lire la sélection -> conversion hors ligne OpenCC -> remplacement discret sur place (fenêtre flottante si lecture seule)",
+    "zhConvertGuardEdit": "Conversion sur place hors ligne via OpenCC",
+    "zhConvertGuardRO": "Aperçu de conversion hors ligne OpenCC"
   },
   "gpuiPresets": {
     "untitledGroup": "Groupe sans titre",

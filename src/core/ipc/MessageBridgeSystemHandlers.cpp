@@ -7,6 +7,7 @@
 #include "core/ipc/AutoStartPolicy.h"
 #include "core/logger/Logger.h"
 #include "core/config/ConfigManager.h"
+#include "core/text/ChineseScriptConverter.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/ScreenWindowPicker.h"
 #include "core/update/UpdateChecker.h"
@@ -1749,6 +1750,33 @@ void registerSystemHandlers(MessageBridge& bridge) {
         std::string error;
         const bool ok = launchPicasaViewerDetached(langArg, error);
         return {{"success", ok}, {"error", error}};
+    });
+
+    // 离线 OpenCC 中文简繁互转 RPC（内置于 Tools3000Core，不依赖任何可选插件即可 0ms 调用）
+    bridge.registerHostHandler("translate.convertChineseScript", [](const json& params) -> json {
+        using namespace tools3000::core::text;
+        if (!params.is_object()) {
+            return {{"success", false}, {"error", "invalid_request"}};
+        }
+        const std::string input = params.value("text", std::string{});
+        const std::string dirStr = params.value("direction", std::string{"auto"});
+        std::string profileStr = params.value("profile", std::string{});
+        if (profileStr.empty()) {
+            profileStr = ConfigManager::instance().get<std::string>("/translate/zhConvertProfile", "standard");
+        }
+        const auto direction = ChineseScriptConverter::parseDirection(dirStr);
+        const auto profile = ChineseScriptConverter::parseProfile(profileStr);
+        const auto conv = ChineseScriptConverter::convertUtf8(input, direction, profile);
+        return {
+            {"success", true},
+            {"text", conv.text},
+            {"sourceScript", ChineseScriptConverter::scriptKindToString(conv.detectedSource)},
+            {"targetScript", ChineseScriptConverter::scriptKindToString(conv.targetScript)},
+            {"changedChars", conv.changedChars},
+            {"changed", conv.changed},
+            {"profile", ChineseScriptConverter::profileToString(profile)},
+            {"dictionaryLoaded", conv.usedOpenCcDictionary}
+        };
     });
 }
 

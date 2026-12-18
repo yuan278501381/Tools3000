@@ -393,6 +393,7 @@ set(UI_OBJECT_SOURCES
     src/ui/PasteQueueOverlay.cpp
     src/text_expander/TextExpanderManager.cpp
     src/ui/QuickTranslatePopupWindow.cpp
+    src/ui/QuickTranslateZhConvertHelper.cpp
     src/ui/InPlaceTextReplacer.cpp
     src/ui/NativeSuperPanelHost.cpp
     src/ui/NativeUiHostClient.cpp
@@ -1030,6 +1031,16 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/resources/locales")
             "${CMAKE_SOURCE_DIR}/resources/locales"
             "$<TARGET_FILE_DIR:Tools3000>/resources/locales"
         COMMENT "Syncing native i18n locale catalogs..."
+    )
+endif()
+
+if(EXISTS "${CMAKE_SOURCE_DIR}/resources/opencc/t3k_opencc.bin")
+    add_custom_command(TARGET Tools3000Core POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Tools3000Core>/resources/opencc"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_SOURCE_DIR}/resources/opencc/t3k_opencc.bin"
+            "$<TARGET_FILE_DIR:Tools3000Core>/resources/opencc/t3k_opencc.bin"
+        COMMENT "Deploying bundled OpenCC dictionary pack beside Tools3000Core..."
     )
 endif()
 

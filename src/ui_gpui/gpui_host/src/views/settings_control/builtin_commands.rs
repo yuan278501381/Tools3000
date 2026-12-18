@@ -138,7 +138,7 @@ impl SettingsAppView {
             48 => "arrow-up",
             49 => "arrow-down",
             50 => "shield",
-            51 | 54 => "globe",
+            51 | 54 | 58 => "globe",
             52 => "sparkles",
             53 => "scan-text",
             55 => "play",

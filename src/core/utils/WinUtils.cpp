@@ -1257,6 +1257,48 @@ std::string tryCaptureSelectedTextViaUia() noexcept {
 
 } // namespace
 
+bool WinUtils::isLateClipboardProcessName(std::wstring_view exeFileName) noexcept {
+    if (exeFileName.empty()) {
+        return false;
+    }
+    const size_t slashPos = exeFileName.find_last_of(L"\\/");
+    std::wstring_view base = (slashPos == std::wstring_view::npos)
+        ? exeFileName
+        : exeFileName.substr(slashPos + 1);
+    if (base.empty()) {
+        return false;
+    }
+    static constexpr std::wstring_view kLateProcesses[] = {
+        L"wechat.exe",
+        L"weixin.exe",
+        L"wechatappex.exe",
+        L"wxwork.exe",
+        L"qq.exe",
+        L"tim.exe",
+        L"dingtalk.exe",
+        L"feishu.exe",
+        L"lark.exe",
+    };
+    for (std::wstring_view target : kLateProcesses) {
+        if (base.size() != target.size()) {
+            continue;
+        }
+        bool equal = true;
+        for (size_t i = 0; i < base.size(); ++i) {
+            const wchar_t c = base[i];
+            const wchar_t lower = (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c;
+            if (lower != target[i]) {
+                equal = false;
+                break;
+            }
+        }
+        if (equal) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string WinUtils::captureSelectedText() {
     if (isAutomatedTestEnvironment()) {
         const HWND fg = GetForegroundWindow();
@@ -1280,6 +1322,8 @@ std::string WinUtils::captureSelectedText() {
     }
 
     // 第二梯队：安全回退模拟 Ctrl+C（备份并还原原剪贴板 + 分离修饰键软释放与 Ctrl+C + 放宽轮询窗口）
+    const auto fgProc = getForegroundProcessName();
+    const bool isLateIm = fgProc.has_value() && isLateClipboardProcessName(*fgProc);
     const std::vector<SelectionClipboardSlot> savedClipboard = snapshotClipboardForSelection();
     const DWORD seqBefore = GetClipboardSequenceNumber();
 
@@ -1350,9 +1394,10 @@ std::string WinUtils::captureSelectedText() {
     }
     SendInput(static_cast<UINT>(copyInputs.size()), copyInputs.data(), sizeof(INPUT));
 
-    // 轮询剪贴板序列号更新（最快 5ms 即刻返回，最长等待 280ms 兼容 Chrome/Edge/Firefox/Electron/Word 慢拷贝）
+    // 轮询剪贴板序列号更新（普通进程 280ms，微信/企微/QQ/钉钉/飞书等异步 IM 放宽至 600ms）
     bool updated = false;
-    for (int step = 0; step < 56; ++step) {
+    const int maxSeqSteps = isLateIm ? 120 : 56;
+    for (int step = 0; step < maxSeqSteps; ++step) {
         Sleep(5);
         if (GetClipboardSequenceNumber() != seqBefore) {
             updated = true;
@@ -1364,6 +1409,16 @@ std::string WinUtils::captureSelectedText() {
     }
 
     std::string captured = getClipboardText();
+    // 兼容微信/企微先 EmptyClipboard 或先写私有格式再补写 CF_UNICODETEXT 的分步写入场景（最多追加等待 300ms）
+    if (captured.empty() && isLateIm) {
+        for (int retry = 0; retry < 30; ++retry) {
+            Sleep(10);
+            captured = getClipboardText();
+            if (!captured.empty()) {
+                break;
+            }
+        }
+    }
     // 立即无痕还原用户原始剪贴板并挂载静默旁路标记
     restoreClipboardAfterSelection(savedClipboard);
     return captured;

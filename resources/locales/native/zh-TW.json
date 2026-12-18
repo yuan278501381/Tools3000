@@ -1595,5 +1595,21 @@
   "Workspaces": "工作區",
   "Yellow Sticky Note": "黃底黑字便籤",
   "Zoom %.2fx": "運鏡 %.2fx",
-  "Zoom Frame %.1fx": "運鏡特寫視野 %.1fx"
+  "Zoom Frame %.1fx": "運鏡特寫視野 %.1fx",
+  "No script conversion needed": "文字無需簡繁轉換",
+  "Converted to Traditional Chinese": "已轉換為繁體中文",
+  "Converted to Simplified Chinese": "已轉換為簡體中文",
+  "Simp/Trad": "簡繁互轉",
+  "Replace Text": "替換原文",
+  "Copy Result": "複製結果",
+  "Offline Simp/Trad · Auto (OpenCC)": "離線簡繁互轉 · 自動方向 (OpenCC)",
+  "Offline Simplified -> Traditional (OpenCC)": "離線簡體 -> 繁體中文 (OpenCC)",
+  "Offline Traditional -> Simplified (OpenCC)": "離線繁體 -> 簡體中文 (OpenCC)",
+  "OpenCC · Offline": "OpenCC · 離線",
+  "OS Map · Offline": "系統詞庫 · 離線",
+  "No selected text detected to convert": "未偵測到選取文字，請先選取需要轉換的中文",
+  "Selected text does not need Simplified/Traditional conversion": "選取文字無需簡繁轉換",
+  "Focus changed; skipped auto-paste and copied conversion result to clipboard": "焦點已切換，已取消自動貼上並將簡繁轉換結果寫入剪貼簿",
+  "Source window closed; result copied to clipboard": "原視窗已關閉，結果已複製到剪貼簿",
+  "Target selection cleared; result copied to clipboard": "目標選區已取消，結果已複製到剪貼簿，請直接貼上"
 }

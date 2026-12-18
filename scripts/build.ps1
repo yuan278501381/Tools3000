@@ -401,6 +401,13 @@ function Invoke-BuildArch {
         $FontTargetDir = Join-Path $ResourceTarget "fonts"
         New-Item -ItemType Directory -Path $FontTargetDir -Force | Out-Null
         Copy-Item -LiteralPath $FontSource -Destination (Join-Path $FontTargetDir "noto-sans-sc-500.woff2") -Force
+        $OpenCcSource = Join-Path $ResourceSource "opencc\t3k_opencc.bin"
+        if (-not (Test-Path -LiteralPath $OpenCcSource -PathType Leaf)) {
+            Write-Error-Exit "打包缺少必需 OpenCC 词典资源: $OpenCcSource"
+        }
+        $OpenCcTargetDir = Join-Path $ResourceTarget "opencc"
+        New-Item -ItemType Directory -Path $OpenCcTargetDir -Force | Out-Null
+        Copy-Item -LiteralPath $OpenCcSource -Destination (Join-Path $OpenCcTargetDir "t3k_opencc.bin") -Force
 
         if (Test-Path (Join-Path $ProjectRoot "LICENSE")) {
             Copy-Item (Join-Path $ProjectRoot "LICENSE") $PackageDir -Force
@@ -423,6 +430,7 @@ function Invoke-BuildArch {
         $RequiredPackageArtifacts = @(
             "Tools3000.exe", "Tools3000_Service.exe", "Tools3000Core.dll", "Tools3000_GpuiHost.exe",
             "resources\fonts\noto-sans-sc-500.woff2",
+            "resources\opencc\t3k_opencc.bin",
             "plugins\Plugin_Gesture.dll", "plugins\Plugin_Gesture.plugin.json",
             "plugins\Plugin_Capture.dll", "plugins\Plugin_Capture.plugin.json",
             "plugins\Plugin_Keycast.dll", "plugins\Plugin_Keycast.plugin.json",

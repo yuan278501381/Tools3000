@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "默认脱离贴图池：以原地无痕浮层展示译图（按 Tab 瞬切原文、Esc 秒关，需要长期对照时一键转为贴图）",
     "presentationEphemeral": "原地无痕浮层（推荐 · 独立于贴图）",
     "presentationWorkbench": "独立原位工作台（含对照文本）",
-    "presentationPin": "原地生成常驻贴图并翻译"
+    "presentationPin": "原地生成常驻贴图并翻译",
+    "zhConvertBtn": "简繁",
+    "zhConvertTip": "OpenCC 离线简繁互转（自动检测繁/简）",
+    "zhConvertOpenCcTrad": "OpenCC · 离线转繁体",
+    "zhConvertOpenCcSimp": "OpenCC · 离线转简体",
+    "zhConvertOfflineTrad": "离线简繁 · 转繁体",
+    "zhConvertOfflineSimp": "离线简繁 · 转简体",
+    "zhConvertFailed": "离线简繁互转失败",
+    "zhConvertUnchanged": "当前文本无需简繁转换",
+    "zhConvertToTradToast": "已离线转换为繁体中文",
+    "zhConvertToSimpToast": "已离线转换为简体中文"
   },
   "searchExternal": {
     "groupTitle": "命令行 (CLI) 与 AI 智能体 (MCP) 接口",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "桌面贴图",
     "tok_send_to_todo": "加入待办",
     "tok_toast": "轻提示展示",
-    "tok_custom_step": "自定义步骤"
+    "tok_custom_step": "自定义步骤",
+    "preset_zh_convert_name": "离线简繁互转替换",
+    "preset_zh_convert_desc": "基于内置 OpenCC 词库 0ms 离线识别并原位互转简繁体（只读界面自动弹出预览）",
+    "tok_zh_convert": "简繁互转",
+    "tok_zh_to_trad": "简体转繁",
+    "tok_zh_to_simp": "繁体转简"
   },
   "backupSync": {
     "stateInSync": "本机与云端已同步",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "打开独立任务中心",
     "badgeQuickTools": "快捷工具",
     "badgeCodeJson": "代码 / JSON 片段",
-    "previewPinOrOcr": "可直接悬浮贴图或提取文字"
+    "previewPinOrOcr": "可直接悬浮贴图或提取文字",
+    "wfZhConvertName": "离线简繁互转替换",
+    "wfZhConvertDesc": "读取当前选中文本 -> OpenCC 离线简繁互转 -> 静默原位替换（只读自动降级浮窗）",
+    "zhConvertGuardEdit": "OpenCC 离线词库静默原位简繁转换",
+    "zhConvertGuardRO": "OpenCC 离线词库预览简繁转换结果"
   },
   "gpuiPresets": {
     "untitledGroup": "未命名的组",

@@ -2053,6 +2053,9 @@ void OcrResultWindow::executeActionPill(WorkbenchActionId id, const D2D1_RECT_F&
         case WorkbenchActionId::CleanCopy:
             copyCleanText();
             break;
+        case WorkbenchActionId::ConvertChineseScript:
+            applyChineseScriptConvert();
+            break;
         case WorkbenchActionId::ToggleFindReplace:
             toggleFindReplaceBar(!m_findReplaceVisible);
             break;
@@ -2353,6 +2356,9 @@ void OcrResultWindow::renderTextSubToolbar(const D2D1_RECT_F& textPaneArea, bool
     emitPill(WorkbenchActionId::CleanCopy,
              tools3000::core::trWCstrFor(chinese, L"纯净化复制", L"Clean Copy"),
              chinese ? 74.0f : 72.0f, false);
+    emitPill(WorkbenchActionId::ConvertChineseScript,
+             tools3000::core::trWCstrFor(chinese, L"简繁互转", L"Simp/Trad"),
+             chinese ? 64.0f : 72.0f, false);
     emitPill(WorkbenchActionId::ToggleFindReplace,
              tools3000::core::trWCstrFor(chinese, L"查找替换", L"Find & Replace"),
              chinese ? 64.0f : 92.0f, m_findReplaceVisible);

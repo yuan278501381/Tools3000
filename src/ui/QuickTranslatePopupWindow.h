@@ -85,6 +85,12 @@ public:
         const std::string& targetLangOverride = {},
         const std::string& sourceLangOverride = {});
 
+    /// 以离线 OpenCC 简繁模式展示指定文本（用于只读区域降级浮窗，不覆写用户持久化模式）
+    void convertChineseTextAsync(
+        const std::string& textUtf8,
+        POINT anchorPt,
+        HWND sourceHwnd = nullptr);
+
     /// 显式切换深浅主题/强调色时同步刷新可见浮窗
     void reloadTheme();
 
@@ -193,6 +199,14 @@ private:
     bool isButtonHitWithSlop(HitButton btn, POINT clientPt, float slopDip = 4.0f) const noexcept;
     void executeButtonAction(HitButton btn);
     void copyTranslationToClipboard();
+    void replaceSourceSelection();
+    void dispatchZhConvertResultOnUiThread(
+        uint64_t reqId,
+        const std::string& cleanedUtf8,
+        bool fromClipboard,
+        const std::string& targetPref,
+        POINT anchorPt,
+        HWND sourceHwnd);
     void triggerRetry();
     void triggerSpeak();
     void toggleSaveToVocab();
@@ -207,6 +221,7 @@ private:
     HINSTANCE m_hInstance = nullptr;
     std::atomic<HWND> m_hwnd{nullptr};
     HWND m_helperOwnerHwnd = nullptr;
+    HWND m_sourceHwnd = nullptr;
     std::atomic<PopupState> m_state{PopupState::Hidden};
     std::atomic<uint64_t> m_requestSeq{0};
     std::atomic<bool> m_shuttingDown{false};

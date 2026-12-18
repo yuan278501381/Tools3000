@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "Terpisah dari pin secara default: menampilkan terjemahan di tempat tanpa membuat pin (Tab asli, Esc tutup, atau pin satu klik).",
     "presentationEphemeral": "Hamparan Sementara di Tempat (Disarankan · Tanpa Pin)",
     "presentationWorkbench": "Meja Kerja di Tempat (Dengan Teks Berdampingan)",
-    "presentationPin": "Sematkan Tangkapan di Tempat"
+    "presentationPin": "Sematkan Tangkapan di Tempat",
+    "zhConvertBtn": "S/T",
+    "zhConvertTip": "Konversi offline Sederhana/Tradisional (OpenCC)",
+    "zhConvertOpenCcTrad": "OpenCC · Ke Tradisional",
+    "zhConvertOpenCcSimp": "OpenCC · Ke Sederhana",
+    "zhConvertOfflineTrad": "Offline · Ke Tradisional",
+    "zhConvertOfflineSimp": "Offline · Ke Sederhana",
+    "zhConvertFailed": "Konversi aksara offline gagal",
+    "zhConvertUnchanged": "Teks tidak memerlukan konversi aksara",
+    "zhConvertToTradToast": "Dikonversi ke Tionghoa Tradisional secara offline",
+    "zhConvertToSimpToast": "Dikonversi ke Tionghoa Sederhana secara offline"
   },
   "searchExternal": {
     "groupTitle": "Antarmuka CLI & Agen AI (MCP)",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "Sematkan ke Layar",
     "tok_send_to_todo": "Tambah ke To Do",
     "tok_toast": "Tampilkan Notifikasi",
-    "tok_custom_step": "Langkah Kustom"
+    "tok_custom_step": "Langkah Kustom",
+    "preset_zh_convert_name": "Konversi Offline Sederhana/Tradisional",
+    "preset_zh_convert_desc": "Konversi teks Tionghoa Sederhana dan Tradisional secara offline instan dengan kamus OpenCC",
+    "tok_zh_convert": "Sed./Trad.",
+    "tok_zh_to_trad": "Ke Tradisional",
+    "tok_zh_to_simp": "Ke Sederhana"
   },
   "backupSync": {
     "stateInSync": "Tersinkronisasi dengan cloud",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "Buka aplikasi To Do native",
     "badgeQuickTools": "Alat Cepat",
     "badgeCodeJson": "Kode / JSON",
-    "previewPinOrOcr": "Siap disematkan atau OCR"
+    "previewPinOrOcr": "Siap disematkan atau OCR",
+    "wfZhConvertName": "Konversi Offline Sederhana/Tradisional",
+    "wfZhConvertDesc": "Baca pilihan -> konversi offline OpenCC -> ganti senyap di tempat (popup untuk bidang baca-saja)",
+    "zhConvertGuardEdit": "Konversi aksara di tempat secara offline dengan OpenCC",
+    "zhConvertGuardRO": "Pratinjau konversi aksara offline OpenCC"
   },
   "gpuiPresets": {
     "untitledGroup": "Grup tanpa judul",
