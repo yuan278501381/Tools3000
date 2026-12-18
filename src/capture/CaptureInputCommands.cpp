@@ -65,6 +65,7 @@ bool CaptureInput::handleToolbarPanelClick(POINT point, bool release) {
     if (panel.more && !release && isPointInsideRectF(point, panel.editRect)) {
         const auto anchor = panel.anchorRect;
         openToolbarCustomizerPopover(*m_state, anchor, m_state->toolbarLayoutSurface, &m_state->toolbarLayoutViewport);
+        updateHoverCursor(point);
         m_renderer->invalidate();
         return true;
     }
@@ -76,6 +77,7 @@ bool CaptureInput::handleToolbarPanelClick(POINT point, bool release) {
             captureToolForId(*m_state, panel.rows[index].id, tool);
         closeToolbarCustomizerPopover(*m_state);
         m_renderer->invalidate();
+        updateHoverCursor(point);
         if (invoke && isToolbarButtonEnabled(tool, *m_state)) executeToolbarCommand(tool);
         return true;
     }
@@ -91,7 +93,7 @@ bool CaptureInput::handleToolbarPanelClick(POINT point, bool release) {
         refreshToolbarCustomizerLayout(*m_state, m_state->toolbarLayoutSurface, &m_state->toolbarLayoutViewport);
     }
     if (redraw) m_renderer->invalidate();
-    if (release) updateHoverCursor(point);
+    if (consumed) updateHoverCursor(point);
     return consumed;
 }
 

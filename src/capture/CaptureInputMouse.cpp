@@ -1692,11 +1692,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             }
             if (m_state->toolbarCustomizer.visible) {
                 bool needsRedraw = false;
-                if (handleToolbarCustomizerMouseMove(*m_state, m_state->currentCursor, needsRedraw)) {
-                    if (needsRedraw) m_renderer->invalidate();
-                    m_state->lastMousePos = m_state->currentCursor; updateHoverCursor(m_state->currentCursor); return 0;
-                }
+                handleToolbarCustomizerMouseMove(*m_state, m_state->currentCursor, needsRedraw);
                 if (needsRedraw) m_renderer->invalidate();
+                m_state->lastMousePos = m_state->currentCursor;
+                updateHoverCursor(m_state->currentCursor);
+                return 0;
             }
 
             if (m_state->isDraggingToolbar) {
@@ -3092,10 +3092,13 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             m_state->pressedToolbarButton.cancel();
             CaptureShortcutPolicy::cancelShiftTapCandidate(m_state->shiftTapCandidate);
 
-            // 0. 已选区截图态下右键点击主/二级工具栏：
-            //    - 形状组按钮：弹出「几何图形 / 聚光灯」模式切换菜单
-            //    - 「快速保存」按钮：弹出系统另存为对话框 (SaveAs)
-            //    - 其余主/二级工具栏区域或拖拽柄：弹出就地工具栏定制菜单（隐藏按钮 / 恢复全部 / 自定义工具栏...），绝不误清选区
+            if (m_state->toolbarCustomizer.visible) {
+                closeToolbarCustomizerPopover(*m_state);
+                updateHoverCursor(m_state->currentCursor);
+                m_renderer->invalidate();
+                return 0;
+            }
+
             if (m_state->mode == OverlayMode::Screenshot &&
                 ((int)m_state->state.load() == (int)OverlayState::Selected ||
                  (int)m_state->state.load() == (int)OverlayState::Marking)) {
@@ -3245,12 +3248,12 @@ void CaptureInput::handleToolbarRightClick(HWND hwnd, POINT rpt) {
         anchorRc = btn.rect; break;
     }
     if (m_state->mode != OverlayMode::Screenshot) return;
-    if (m_state->toolbarCustomizer.visible) { closeToolbarCustomizerPopover(*m_state); }
-    else {
+    {
         closeAllCapturePopups(*m_state, false);
         const D2D1_SIZE_F surf = (m_renderer && m_renderer->getRenderTarget()) ? m_renderer->getRenderTarget()->GetSize() : D2D1::SizeF(1920.0f, 1080.0f);
         const D2D1_RECT_F vp = resolveCaptureViewportBounds(*m_state, anchorRc, surf);
         openToolbarCustomizerPopover(*m_state, anchorRc, surf, &vp);
+        updateHoverCursor(rpt);
     }
     if (m_renderer) m_renderer->invalidate();
 }

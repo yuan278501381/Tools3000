@@ -504,7 +504,7 @@ bool CaptureRenderer::createTextFormatsForScale(float scale) {
     ComPtr<IDWriteTextFormat> infoFormat;
     HRESULT hr = m_dwriteFactory->CreateTextFormat(
         uiFontFamily, nullptr,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL, 13.0f * scale, localeName,
         infoFormat.GetAddressOf());
     if (FAILED(hr) || !infoFormat) return false;
@@ -513,12 +513,12 @@ bool CaptureRenderer::createTextFormatsForScale(float scale) {
     infoFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     tools3000::core::applyUiReadingDirection(infoFormat.Get());
 
-    // 2. 尺寸仪表主读数字体 (W × H) 与顶部主提示：16.0px 醒目高对比
+    // 2. 尺寸仪表主读数字体 (W × H) 与顶部主提示：14.0px 醒目高对比
     ComPtr<IDWriteTextFormat> hudPrimaryFormat;
     hr = m_dwriteFactory->CreateTextFormat(
         uiFontFamily, nullptr,
-        DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 16.0f * scale, localeName,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, 14.0f * scale, localeName,
         hudPrimaryFormat.GetAddressOf());
     if (FAILED(hr) || !hudPrimaryFormat) return false;
     hudPrimaryFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -526,12 +526,12 @@ bool CaptureRenderer::createTextFormatsForScale(float scale) {
     hudPrimaryFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     tools3000::core::applyUiReadingDirection(hudPrimaryFormat.Get());
 
-    // 3. 尺寸单位后缀 (px / dp)、坐标、微晶徽章与辅助说明字体：12.5px 精致次级层级
+    // 3. 尺寸单位后缀 (px / dp)、坐标、微晶徽章与辅助说明字体：12.0px 精致次级层级
     ComPtr<IDWriteTextFormat> hudBadgeFormat;
     hr = m_dwriteFactory->CreateTextFormat(
         uiFontFamily, nullptr,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 12.5f * scale, localeName,
+        DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, 12.0f * scale, localeName,
         hudBadgeFormat.GetAddressOf());
     if (FAILED(hr) || !hudBadgeFormat) return false;
     hudBadgeFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
