@@ -824,7 +824,7 @@ where
                     .w_full()
                     .pt(px(if *level <= 2 { 8.0 } else { 4.0 }))
                     .pb(px(if *level <= 2 { 6.0 } else { 2.0 }))
-                    .text_size(px(sz))
+                    .text_size(crate::typography::fpx(sz))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.text_primary)
                     .child(text.clone());
@@ -838,8 +838,8 @@ where
                 let block_rtl = text_first_strong_is_rtl(text);
                 let p = div()
                     .w_full()
-                    .text_size(px(font_size.max(12.5)))
-                    .line_height(px((font_size * 1.65).max(21.0)))
+                    .text_size(crate::typography::fpx(font_size.max(12.5)))
+                    .line_height(crate::typography::spx((font_size * 1.65).max(21.0)))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_primary)
                     .child(text.clone());
@@ -853,8 +853,8 @@ where
                     .py(px(8.0))
                     .bg(pal.surface_elevated)
                     .border_color(pal.accent)
-                    .text_size(px(font_size.max(12.0)))
-                    .line_height(px((font_size * 1.6).max(20.0)))
+                    .text_size(crate::typography::fpx(font_size.max(12.0)))
+                    .line_height(crate::typography::spx((font_size * 1.6).max(20.0)))
                     .text_color(pal.text_secondary)
                     .child(text.clone());
                 let q = if block_rtl {
@@ -893,7 +893,7 @@ where
                         .w(px(22.0))
                         .flex_shrink_0()
                         .font_family(cached_mono_font_family())
-                        .text_size(px(font_size.max(12.0)))
+                        .text_size(crate::typography::fpx(font_size.max(12.0)))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.accent_text)
                         .child(prefix.clone())
@@ -910,8 +910,8 @@ where
                 let body = div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(font_size.max(12.5)))
-                    .line_height(px((font_size * 1.6).max(20.0)))
+                    .text_size(crate::typography::fpx(font_size.max(12.5)))
+                    .line_height(crate::typography::spx((font_size * 1.6).max(20.0)))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_primary)
                     .child(text.clone());
@@ -960,7 +960,7 @@ where
                                 .child(
                                     div()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_muted)
                                         .child(lang_label),
@@ -986,7 +986,7 @@ where
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .whitespace_nowrap()
@@ -1005,8 +1005,8 @@ where
                                     div()
                                         .w_full()
                                         .font_family(cached_mono_font_family())
-                                        .text_size(px((font_size - 0.5).max(12.0)))
-                                        .line_height(px(19.0))
+                                        .text_size(crate::typography::fpx((font_size - 0.5).max(12.0)))
+                                        .line_height(crate::typography::spx(19.0))
                                         .child(build_highlighted_code_line(
                                             ln,
                                             lang_enum,
@@ -1040,7 +1040,7 @@ where
                                         .text_start_dir()
                                         .px(px(10.0))
                                         .py(px(7.0))
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .child(h.clone())
@@ -1063,7 +1063,7 @@ where
                                         .text_start_dir()
                                         .px(px(10.0))
                                         .py(px(6.5))
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
                                         .child(row.get(ci).cloned().unwrap_or_default())
                                 }))
@@ -1112,7 +1112,7 @@ where
                     div()
                         .w_full()
                         .text_start_dir()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_secondary)
                         .child(i18n::tr_zh_fmt(

@@ -706,7 +706,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     if (!button->isSecondary && !m_state->toolbarButtons.empty() &&
                         button == &m_state->toolbarButtons[0] && button->hasDropdown &&
                         m_state->mode == OverlayMode::Screenshot) {
-                        const float curScale = (m_state->dpiScale > 0.0f) ? m_state->dpiScale : 1.0f;
+                        const float curScale = (m_state->toolbarLayoutScale > 0.1f) ? m_state->toolbarLayoutScale : (m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f);
                         const bool isShapeOrSpotActive = m_state->isMarkupToolActive &&
                             (m_state->currentTool == MarkupTool::Rectangle ||
                              m_state->currentTool == MarkupTool::Ellipse ||
@@ -1535,16 +1535,15 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
         case WM_MOUSEMOVE: {
             if (!this) break;
 
-            // 高回报率鼠标 (1000Hz~4000Hz) 队列合并：非自由画笔涂鸦态下直接吸收消息队列中积压的陈旧过期 WM_MOUSEMOVE，
-            // 确保每帧 D2D 合成始终直达物理光标最新坐标，彻底消除长时运行或 4K 多屏下的拖尾粘滞。
-            if (!(m_state->isMarking && m_state->currentTool == MarkupTool::Pen)) {
-                MSG coalesced{};
-                int drained = 0;
-                while (drained < 32 &&
-                       PeekMessageW(&coalesced, hwnd, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE)) {
-                    wParam = coalesced.wParam;
-                    lParam = coalesced.lParam;
-                    ++drained;
+            // 高回报率鼠标严格保序合并：仅当队头鼠标消息确为 WM_MOUSEMOVE 且非画笔涂鸦/非工具栏按压态时吸收
+            if (CaptureToolbarPressState::canCoalesceMouseMove(
+                    m_state->isMarking && m_state->currentTool == MarkupTool::Pen, m_state->pressedToolbarButton.active)) {
+                MSG nextMouse{}, coalesced{};
+                for (int drained = 0; drained < 32 &&
+                     PeekMessageW(&nextMouse, hwnd, WM_MOUSEFIRST, WM_MOUSELAST, PM_NOREMOVE) &&
+                     CaptureToolbarPressState::shouldAbsorbNextMouseMessage(nextMouse.message) &&
+                     PeekMessageW(&coalesced, hwnd, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE); ++drained) {
+                    wParam = coalesced.wParam; lParam = coalesced.lParam;
                 }
             }
 
@@ -1701,8 +1700,14 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             }
 
             if (m_state->pressedToolbarButton.active) {
-                if ((wParam & MK_LBUTTON) == 0) {
-                    m_state->pressedToolbarButton.reset();
+                const bool leftDown = (wParam & MK_LBUTTON) != 0;
+                MSG pendingUp{};
+                const bool hasQueuedUp = !leftDown && hwnd &&
+                    PeekMessageW(&pendingUp, hwnd, WM_LBUTTONUP, WM_LBUTTONUP, PM_NOREMOVE) != 0;
+                if (CaptureToolbarPressState::shouldCancelPressOnMoveWithoutLeftButton(true, leftDown, hasQueuedUp)) {
+                    const auto snap = m_state->pressedToolbarButton.takeAndReset();
+                    if (snap.acquiredCapture && hwnd && GetCapture() == hwnd) ReleaseCapture();
+                    m_renderer->invalidate();
                 } else {
                     m_renderer->invalidate();
                     m_state->lastMousePos = m_state->currentCursor;
@@ -2815,10 +2820,15 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         return handleMessage(hwnd, WM_LBUTTONDOWN, wParam, lParam);
 
                     case DoubleClickIntent::RepeatToolbarAction:
-                        if (hitBtn) executeToolbarCommand(*hitBtn);
-                        return 0;
+                        return handleMessage(hwnd, WM_LBUTTONDOWN, wParam, lParam);
 
                     case DoubleClickIntent::ConsumeNoOp:
+                        if (hitBtn && isTerminalToolbarCommand(hitBtn->command) &&
+                            !(m_state->lastTerminalToolbarCommand == hitBtn->command &&
+                              m_state->lastTerminalToolbarTriggerTick != 0 &&
+                              (GetTickCount() - m_state->lastTerminalToolbarTriggerTick) <= GetDoubleClickTime())) {
+                            return handleMessage(hwnd, WM_LBUTTONDOWN, wParam, lParam);
+                        }
                         return 0;
 
                     case DoubleClickIntent::ToggleSelectionCornerRadius:

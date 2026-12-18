@@ -300,7 +300,7 @@ fn wm_hotkey_recording_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -
         .child(lucide_svg("keyboard", 13.5).flex_shrink_0().text_color(pal.accent_text))
         .child(
             div()
-                .text_size(px(crate::typography::TYPE_CAPTION))
+                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.accent_text)
                 .whitespace_nowrap()
@@ -312,7 +312,7 @@ fn wm_hotkey_recording_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -
 fn wm_hotkey_empty_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -> Div {
     div()
         .px(px(4.5))
-        .text_size(px(crate::typography::TYPE_CAPTION))
+        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(pal.text_muted)
         .whitespace_nowrap()
@@ -358,7 +358,7 @@ fn wm_feature_header_row(
                                 .flex_1()
                                 .min_w_0()
                                 .text_start_dir()
-                                .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .child(title.into()),
@@ -369,7 +369,7 @@ fn wm_feature_header_row(
                         .w_full()
                         .min_w_0()
                         .text_start_dir()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)
                         .child(desc.into()),
@@ -819,7 +819,7 @@ impl SettingsAppView {
                 .child(lucide_svg("layers", 24.0).text_color(pal.text_muted))
                 .child(
                     div()
-                        .text_size(px(crate::typography::TYPE_SUBHEAD))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
                         .child(if saved_workspaces.is_empty() {
@@ -830,7 +830,7 @@ impl SettingsAppView {
                 )
                 .child(
                     div()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)
                         .child(if saved_workspaces.is_empty() {
@@ -1088,7 +1088,7 @@ impl SettingsAppView {
                                                                 s.bg(pal.accent_soft)
                                                                     .border_color(pal.accent)
                                                             })
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.accent_text)
                                                             .child(if card_expanded {
@@ -1113,7 +1113,7 @@ impl SettingsAppView {
                                                 .child(
                                                     div()
                                                         .px(px(2.0))
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
                                                         .child(i18n::tr_zh_fmt(
@@ -1134,7 +1134,7 @@ impl SettingsAppView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
                                                         .child(i18n::tr_zh_fmt(
@@ -1392,7 +1392,7 @@ impl SettingsAppView {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(crate::typography::TYPE_BODY))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child("/"),
@@ -1554,7 +1554,7 @@ impl SettingsAppView {
                         .child(lucide_svg("monitor", 16.0).text_color(pal.text_muted))
                         .child(
                             div()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_muted)
                                 .child(i18n::tr_zh("无打开窗口")),
@@ -1654,7 +1654,7 @@ impl SettingsAppView {
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(if is_hovered {
                                                         FontWeight::SEMIBOLD
                                                     } else {
@@ -1715,7 +1715,7 @@ impl SettingsAppView {
                                 .child(
                                     div()
                                         .px(px(3.0))
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if taskbar_active {
                                             pal.accent_text
@@ -1871,7 +1871,7 @@ impl SettingsAppView {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
                         .child(name),
@@ -1879,7 +1879,7 @@ impl SettingsAppView {
                 .child(
                     div()
                         .min_w_0()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(format!("· {detail_text}")),
@@ -1903,7 +1903,7 @@ impl SettingsAppView {
                         .w_full()
                         .min_w_0()
                         .text_center()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)
                         .child(i18n::tr_zh("将鼠标移至下方任意应用行，上方屏幕与底部任务栏将实时高亮显示其打开位置或最小化状态")),
@@ -1950,7 +1950,7 @@ impl SettingsAppView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_secondary)
                                     .child(i18n::tr_zh("名称")),
@@ -1970,7 +1970,7 @@ impl SettingsAppView {
                             .items_center()
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh("无关窗口")),
@@ -2047,7 +2047,7 @@ impl SettingsAppView {
                             .flex_wrap()
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(i18n::tr_zh("关联布局")),
@@ -2167,7 +2167,7 @@ impl SettingsAppView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .child(i18n::tr_zh("复用已开窗口")),
@@ -2190,7 +2190,7 @@ impl SettingsAppView {
                     .flex_wrap()
                     .child(
                         div()
-                            .text_size(px(crate::typography::TYPE_BODY))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(i18n::tr_zh("文件夹、项目与应用")),
@@ -2275,14 +2275,14 @@ impl SettingsAppView {
                 .child(lucide_svg("folder-open", 20.0).text_color(pal.text_muted))
                 .child(
                     div()
-                        .text_size(px(crate::typography::TYPE_BODY))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
                         .child(i18n::tr_zh("该工作区尚未添加应用或文件夹")),
                 )
                 .child(
                     div()
-                        .text_size(px(crate::typography::TYPE_CAPTION))
+                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)
                         .child(i18n::tr_zh("点击上方「添加文件夹」「添加应用」手动编排，或点击「重新捕获桌面」一键抓取")),
@@ -2331,7 +2331,7 @@ impl SettingsAppView {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .child(i18n::tr_zh_fmt(
@@ -2388,7 +2388,7 @@ impl SettingsAppView {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .child(i18n::tr_zh("最小化应用（底部任务栏）")),
@@ -2828,7 +2828,7 @@ impl SettingsAppView {
                         .items_center()
                         .child(
                             div()
-                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_muted)
                                 .child(coord_lbl),
@@ -2991,7 +2991,7 @@ impl SettingsAppView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_primary)
                                                         .child(i18n::tr_zh("以管理员启动")),
@@ -3029,7 +3029,7 @@ impl SettingsAppView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_primary)
                                                         .child(i18n::tr_zh("启动后置顶")),
@@ -3043,7 +3043,7 @@ impl SettingsAppView {
                                         .flex_wrap()
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::tr_zh("窗口状态")),
@@ -3112,7 +3112,7 @@ impl SettingsAppView {
                                         .flex_wrap()
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::tr_zh("分屏分区槽位")),
@@ -3209,7 +3209,7 @@ impl SettingsAppView {
                                         .flex_wrap()
                                         .child(
                                             div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::tr_zh("启动透明度")),
@@ -3303,7 +3303,7 @@ impl SettingsAppView {
                                 .flex_wrap()
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
                                         .child(i18n::tr_zh("窗口坐标")),
@@ -3326,7 +3326,7 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(i18n::tr_zh("启动参数")),
@@ -3527,7 +3527,7 @@ impl SettingsAppView {
                                             div()
                                                 .w_full()
                                                 .text_start_dir()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .child(i18n::tr_zh("同应用窗口速切快捷键")),
@@ -3536,7 +3536,7 @@ impl SettingsAppView {
                                             div()
                                                 .w_full()
                                                 .text_start_dir()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::tr_zh("仅在当前软件的多个窗口之间极速轮换（默认 Alt+`），点击右侧键帽槽即可重录")),
@@ -3628,7 +3628,7 @@ impl SettingsAppView {
                             .child(
                                 div()
                                     .text_start_dir()
-                                    .text_size(px(crate::typography::TYPE_BODY))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(i18n::tr_zh("记住切窗面板拖拽尺寸与位置")),
@@ -3642,7 +3642,7 @@ impl SettingsAppView {
                                         .bg(pal.control_track)
                                         .border_1()
                                         .border_color(pal.border_hairline)
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
                                         .child(i18n::tr_zh("需先启用 Quick Switch 窗口速切")),
@@ -3653,7 +3653,7 @@ impl SettingsAppView {
                         div()
                             .w_full()
                             .text_start_dir()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child(i18n::tr_zh("保留手动拖拽调整后的面板位置、宽高与左右预览分栏比例")),
@@ -3742,7 +3742,7 @@ impl SettingsAppView {
                     .child(
                         div()
                             .text_start_dir()
-                            .text_size(px(crate::typography::TYPE_BODY))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(i18n::tr_zh("切窗面板内快捷操作速查")),
@@ -3765,7 +3765,7 @@ impl SettingsAppView {
                             .child(kbd_cap(k, pal))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .child(desc),
@@ -3972,7 +3972,7 @@ impl SettingsAppView {
                                     div()
                                         .min_w_0()
                                         .text_start_dir()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(i18n::tr_zh_fmt(
@@ -4093,7 +4093,7 @@ impl SettingsAppView {
                                             div()
                                                 .w_full()
                                                 .text_start_dir()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .child(i18n::tr_zh_fmt(
@@ -4105,7 +4105,7 @@ impl SettingsAppView {
                                             div()
                                                 .w_full()
                                                 .text_start_dir()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .child(i18n::tr_zh("在 Blender / CAD / Figma / 游戏等需要原生 Alt+拖拽 的软件中自动放行")),
@@ -4211,7 +4211,7 @@ impl SettingsAppView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_primary)
                                                         .child(ltr_isolate(app)),
@@ -4307,7 +4307,7 @@ impl SettingsAppView {
                                     div()
                                         .min_w_0()
                                         .text_start_dir()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(i18n::tr_zh_fmt(

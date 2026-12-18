@@ -264,7 +264,7 @@ impl SettingsAppView {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if pal.dark {
                                             hsla(0.0, 0.0, 1.0, 0.72)
@@ -298,7 +298,7 @@ impl SettingsAppView {
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(i18n::tr_zh_str("按键回显 6 方位实时联动预览舞台")),
                             )

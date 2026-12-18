@@ -579,7 +579,7 @@ impl TodoAppView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(crate::typography::TYPE_BODY))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .text_start_dir()
@@ -614,7 +614,7 @@ impl TodoAppView {
                                         div()
                                             .max_w(px(110.0))
                                             .min_w_0()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .overflow_x_hidden()
@@ -685,7 +685,7 @@ impl TodoAppView {
                                                         .pb(px(2.0))
                                                         .child(
                                                             div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(pal.text_muted)
                                                                 .text_start_dir()
@@ -698,7 +698,7 @@ impl TodoAppView {
                                                                 .py(px(1.0))
                                                                 .rounded(px(99.0))
                                                                 .bg(pal.surface_elevated)
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(if done_steps == total_steps {
                                                                     pal.success
@@ -782,7 +782,7 @@ impl TodoAppView {
                                                                     div()
                                                                         .flex_1()
                                                                         .min_w_0()
-                                                                        .text_size(px(crate::typography::TYPE_BODY))
+                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                                         .text_color(
                                                                             if step.completed {
                                                                                 pal.text_muted
@@ -875,8 +875,8 @@ impl TodoAppView {
                                             .id("detail-myday")
                                             .flex_1()
                                             .min_w_0()
-                                            .h(px(BTN_H_STANDARD))
-                                            .px(px(9.0))
+                                            .h(crate::typography::spx(BTN_H_STANDARD))
+                                            .px(crate::typography::spx(9.0))
                                             .rounded(px(R_CONTROL))
                                             .gap(px(6.0))
                                             .items_center()
@@ -913,7 +913,7 @@ impl TodoAppView {
                                             .child(
                                                 div()
                                                     .min_w_0()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(if task.in_my_day {
                                                         pal.accent_text
@@ -931,8 +931,8 @@ impl TodoAppView {
                                             .id("detail-priority-star")
                                             .min_w_0()
                                             .max_w(px(128.0))
-                                            .h(px(BTN_H_STANDARD))
-                                            .px(px(10.0))
+                                            .h(crate::typography::spx(BTN_H_STANDARD))
+                                            .px(crate::typography::spx(10.0))
                                             .rounded(px(R_CONTROL))
                                             .gap(px(5.0))
                                             .items_center()
@@ -969,7 +969,7 @@ impl TodoAppView {
                                             .child(
                                                 div()
                                                     .min_w_0()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(if task.important {
                                                         pal.warning
@@ -1052,7 +1052,7 @@ impl TodoAppView {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(if is_set && !task.completed {
                                                         FontWeight::SEMIBOLD
                                                     } else {
@@ -1156,7 +1156,7 @@ impl TodoAppView {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(
                                                         if is_set
                                                             && due_urgency != DueUrgency::Archived
@@ -1260,7 +1260,7 @@ impl TodoAppView {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(if has_recurrence {
                                                         FontWeight::SEMIBOLD
                                                     } else {
@@ -1363,7 +1363,7 @@ impl TodoAppView {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                 .font_weight(if has_assignee {
                                                     FontWeight::SEMIBOLD
                                                 } else {
@@ -1439,7 +1439,7 @@ impl TodoAppView {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .text_start_dir()
@@ -1487,7 +1487,7 @@ impl TodoAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child(i18n::tr_zh("贴图")),
@@ -1527,7 +1527,7 @@ impl TodoAppView {
                             .child(
                                 div()
                                     .w_full()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
                                     .text_start_dir()
@@ -1556,7 +1556,7 @@ impl TodoAppView {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
                                                 .text_start_dir()
@@ -1631,7 +1631,7 @@ impl TodoAppView {
                                 div()
                                     .w_full()
                                     .min_w_0()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .text_start_dir()
@@ -1645,7 +1645,7 @@ impl TodoAppView {
                                     div()
                                         .w_full()
                                         .min_w_0()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
                                         .text_start_dir()
                                         .overflow_x_hidden()
@@ -1774,7 +1774,7 @@ impl TodoAppView {
                         div()
                             .w_full()
                             .min_w_0()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_primary)
                             .text_start_dir()
@@ -1787,7 +1787,7 @@ impl TodoAppView {
                         div()
                             .w_full()
                             .min_w_0()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .text_color(if !att.path.is_empty() && !exists {
                                 pal.danger
                             } else {

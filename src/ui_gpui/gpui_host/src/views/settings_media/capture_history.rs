@@ -388,7 +388,7 @@ impl SettingsAppView {
                                 .child(lucide_svg("app-window", 12.5).text_color(pal.text_muted))
                                 .child(
                                     div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
                                         .child(i18n::t_or("", "来源应用", "Source App")),
@@ -415,7 +415,7 @@ impl SettingsAppView {
                             let chip_lbl = format!("{app_name} ({cnt})");
                             h_dir()
                                 .id(SharedString::from(format!("hist-app-{ai}")))
-                                .h(px(BTN_H_COMPACT))
+                                .h(crate::typography::spx(BTN_H_COMPACT))
                                 .max_w_full()
                                 .overflow_hidden()
                                 .px(px(9.0))
@@ -451,7 +451,7 @@ impl SettingsAppView {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(if active {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -582,7 +582,7 @@ impl SettingsAppView {
                     .child(lucide_svg("history", 24.0).text_color(pal.text_muted))
                     .child(
                         div()
-                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(if total_cnt == 0 {
                                 i18n::tr_zh_str("暂无截图历史记录")
@@ -592,7 +592,7 @@ impl SettingsAppView {
                     )
                     .child(
                         div()
-                            .text_size(px(crate::typography::TYPE_CAPTION))
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child(i18n::tr_zh_fmt_str("{{shot_trigger_phrase}}完成区域截图后将自动出现在此处，支持单击 QuickLook 大图预览、原坐标一键贴图、复制、另存与定位文件夹", &[("shot_trigger_phrase", &format!("{}", shot_trigger_phrase))])),
@@ -830,7 +830,7 @@ impl SettingsAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(if has_file_path {
@@ -1000,7 +1000,7 @@ impl SettingsAppView {
                                                             .when(is_starred, |badge| {
                                                                 badge.child(
                                                                     div()
-                                                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                         .font_weight(FontWeight::SEMIBOLD)
                                                                         .text_color(star_text_col)
                                                                         .child(i18n::t_or(
@@ -1030,7 +1030,7 @@ impl SettingsAppView {
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .tabular_nums()
                                                                     .text_color(pal.text_primary)

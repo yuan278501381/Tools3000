@@ -189,10 +189,12 @@ pub fn fpx(base: f32) -> Pixels {
     px(scale_font(base))
 }
 
-/// 当前缩放倍率下的 GPUI `Window` 基准 `rem_size`（默认 16px × factor，四舍五入至整数像素）
+/// 当前缩放倍率下的 GPUI `Window` 基准 `rem_size`（严格锚定 `theme.font_size = fpx(TYPE_BODY)`，
+/// 与 `gpui-component` `RootPlugin::prepare()` 的 `window.set_rem_size(cx.theme().font_size)` 保持单一事实源，
+/// 彻底杜绝 `16px` 浏览器默认 rem 撑爆按钮 / 输入框 / Tooltip 导致全站控件偏大失调）
 #[inline]
 pub fn scaled_rem_size_px() -> Pixels {
-    px((16.0 * current_ui_scale_factor()).round().max(14.0))
+    fpx(TYPE_BODY)
 }
 
 #[inline]
@@ -491,13 +493,17 @@ mod tests {
         assert_eq!(f32::from(fpx(TYPE_BODY)), 14.0); // round(13 * 1.08) = 14
         assert_eq!(f32::from(fpx(TYPE_TITLE)), 17.0); // round(16 * 1.08) = 17
         assert_eq!(f32::from(spx(54.0)), 58.0); // round(54 * 1.08) = 58
-        assert_eq!(f32::from(scaled_rem_size_px()), 17.0); // round(16 * 1.08) = 17
+        // 铁律防回退：rem_size 必须严格锚定 theme.font_size = fpx(TYPE_BODY)，严禁漂移至 16px*factor 撑爆全站按钮与控件
+        assert_eq!(scaled_rem_size_px(), fpx(TYPE_BODY));
+        assert_eq!(f32::from(scaled_rem_size_px()), 14.0);
 
         // 4K @ 150%（大逻辑视口 2560x1440）自动获得 1.12x；4K @ 200%（逻辑 1920x1080）严防过度放大保持 1.00x
         let f_4k_150 = sync_ui_scale_for_monitor(3840, 2160, 1.5);
         assert!((f_4k_150 - 1.12).abs() < 0.001);
+        assert_eq!(scaled_rem_size_px(), fpx(TYPE_BODY));
         let f_4k_200 = sync_ui_scale_for_monitor(3840, 2160, 2.0);
         assert!((f_4k_200 - 1.00).abs() < 0.001);
+        assert_eq!(f32::from(scaled_rem_size_px()), TYPE_BODY);
 
         // 2560x1440 @ 125% 自动获得 1.08x
         let f_qhd = sync_ui_scale_for_monitor(2560, 1440, 1.25);
@@ -539,6 +545,56 @@ mod tests {
         assert_eq!(current_ui_scale_pref(), "auto");
         assert!((current_ui_scale_factor() - 1.12).abs() < 0.001);
         assert!(ui_scale_revision() > rev_before);
+
+        // 全档位防回退铁律：rem_size 永远严格等于 theme.font_size = fpx(TYPE_BODY)，杜绝 16px*factor 撑爆按钮与控件
+        for preset in ["85", "90", "100", "110", "115", "125", "135", "150"] {
+            set_ui_scale_pref(preset);
+            assert_eq!(
+                scaled_rem_size_px(),
+                fpx(TYPE_BODY),
+                "rem_size drifted from TYPE_BODY at preset {preset}"
+            );
+        }
+        set_ui_scale_pref("auto");
+    }
+
+    #[test]
+    fn views_enforce_dynamic_fpx_typography_and_tray_scaled_layout_gate() {
+        let views_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("views");
+        let mut static_type_px_hits = Vec::new();
+        let mut stack = vec![views_root];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                    let Ok(content) = std::fs::read_to_string(&path) else { continue };
+                    for (lineno, line) in content.lines().enumerate() {
+                        if line.contains(".text_size(px(")
+                            && !line.contains("SILKSCREEN")
+                            && !line.contains("preview_font")
+                        {
+                            static_type_px_hits.push(format!("{}:{}", path.display(), lineno + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            static_type_px_hits.is_empty(),
+            "Found hardcoded .text_size(px(...)) bypassing dynamic fpx(...) scaling: {static_type_px_hits:?}"
+        );
+
+        // 托盘菜单防回退：必须调用 sync_window_rem_size、跟踪缩放变化并内部走 spx 同步外框，彻底杜绝底部大片空白
+        let tray_src = include_str!("views/tray_view.rs");
+        assert!(tray_src.contains("sync_window_rem_size(window)"));
+        assert!(tray_src.contains("last_synced_scale_bits"));
+        assert!(tray_src.contains(".h(crate::typography::spx(28.5))"));
+        assert!(tray_src.contains(".h(crate::typography::spx(31.0))"));
     }
 
     #[test]
