@@ -4,11 +4,13 @@
 
 #include "core/utils/WinUtils.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/GameRuntimePolicy.h"
 #include "core/utils/WinUtilsInternal.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/HotkeyManager.h"
 
 #include <windows.h>
+#include <tlhelp32.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -948,22 +950,100 @@ inline bool isExplicitCompetitiveOr3DGameProcessName(std::wstring_view procFile)
         endsWithIgnoreCaseAscii(procFile, L"-win32-shipping.exe")) {
         return true;
     }
-    return false;
+    return game_policy::isClassicOrIndieGameProcessName(procFile);
 }
 
 inline bool isKnownGameEngineWindowClass(std::wstring_view cls) noexcept {
     if (cls.empty()) return false;
+    if (game_policy::isDedicatedWindowedGameClassName(cls)) {
+        return true;
+    }
     static constexpr std::wstring_view kGameClasses[] = {
-        L"Valve001", L"Source2WndClass", L"SDL_app",
-        L"UnityWndClass", L"UnrealWindow", L"RiotWindowClass",
-        L"CryENGINE", L"GLFW30", L"LWJGL",
-        L"D3DWindow", L"Direct3DWindowClass", L"D3D11_GameWindow", L"D3D12_GameWindow",
-        L"grcWindow", L"CreationEngine", L"REEngine", L"AnvilNext", L"Prism3D"
+        L"SDL_app", L"GLFW30", L"LWJGL"
     };
     for (const auto& gc : kGameClasses) {
         if (equalsIgnoreCaseAscii(cls, gc)) return true;
     }
     return false;
+}
+
+inline bool hasDedicatedGameRuntimeModulesForPid(DWORD pid) noexcept {
+    if (pid == 0 || pid == GetCurrentProcessId()) return false;
+
+    struct GameModuleCacheEntry {
+        DWORD pid = 0;
+        ULONGLONG tickMs = 0;
+        bool matched = false;
+    };
+    static constexpr size_t kCacheCapacity = 32;
+    static constexpr ULONGLONG kPositiveTtlMs = 30000;
+    static constexpr ULONGLONG kNegativeTtlMs = 4000;
+
+    static std::mutex s_cacheMutex;
+    static GameModuleCacheEntry s_cache[kCacheCapacity]{};
+    static size_t s_nextSlot = 0;
+
+    const ULONGLONG now = GetTickCount64();
+    {
+        std::lock_guard<std::mutex> lock(s_cacheMutex);
+        for (const auto& entry : s_cache) {
+            if (entry.pid == pid && entry.tickMs != 0) {
+                const ULONGLONG ttl = entry.matched ? kPositiveTtlMs : kNegativeTtlMs;
+                if (now >= entry.tickMs && (now - entry.tickMs) < ttl) {
+                    return entry.matched;
+                }
+                break;
+            }
+        }
+    }
+
+    // TH32CS_SNAPMODULE32 对 64 位宿主透视 32 位老游戏（如《英雄无敌3》/红警2/星际1）的 ddraw.dll/dinput.dll 至关重要
+    bool found = false;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snap != INVALID_HANDLE_VALUE) {
+        struct SnapshotGuard {
+            HANDLE h;
+            ~SnapshotGuard() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+        } guard{snap};
+
+        MODULEENTRY32W me{};
+        me.dwSize = sizeof(me);
+        if (Module32FirstW(snap, &me)) {
+            do {
+                if (game_policy::isDedicatedGameRuntimeModuleName(me.szModule)) {
+                    found = true;
+                    break;
+                }
+            } while (Module32NextW(snap, &me));
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(s_cacheMutex);
+        for (auto& entry : s_cache) {
+            if (entry.pid == pid) {
+                entry.tickMs = now;
+                entry.matched = found;
+                return found;
+            }
+        }
+        s_cache[s_nextSlot] = GameModuleCacheEntry{pid, now, found};
+        s_nextSlot = (s_nextSlot + 1) % kCacheCapacity;
+    }
+    return found;
+}
+
+inline bool isForegroundWindowWithCursorClipped(HWND hwnd) noexcept {
+    if (!hwnd || GetForegroundWindow() != hwnd) return false;
+    RECT clipRc{};
+    RECT winRc{};
+    if (!GetClipCursor(&clipRc) || !GetWindowRect(hwnd, &winRc)) return false;
+    RECT deskRc{};
+    deskRc.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    deskRc.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    deskRc.right = deskRc.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    deskRc.bottom = deskRc.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    return game_policy::isCursorClippedInsideWindow(clipRc, deskRc, winRc);
 }
 
 inline bool isGameLibraryExecutablePath(std::wstring_view exePath) noexcept {
@@ -988,6 +1068,55 @@ inline bool isGameLibraryExecutablePath(std::wstring_view exePath) noexcept {
         if (containsIgnoreCaseNormalizedPath(exePath, marker)) {
             return true;
         }
+    }
+    return false;
+}
+
+/// 统一运行时游戏判定 SSOT（同时覆盖全屏兜底与窗口化游戏，严守非生产力/浏览器/播放器/远控护栏）
+inline bool isRuntimeDetectedGameWindow(HWND hwnd,
+                                        std::wstring_view procFile,
+                                        std::wstring_view className,
+                                        std::wstring_view procPath,
+                                        DWORD pid,
+                                        bool isFullscreen) noexcept {
+    if (isTools3000UiClassName(className) ||
+        className == L"Progman" || className == L"WorkerW" ||
+        className == L"Shell_TrayWnd" || className == L"Shell_SecondaryTrayWnd" ||
+        className == L"CabinetWClass" || className == L"ExploreWClass") {
+        return false;
+    }
+    if (WinUtils::isPresentationProcessOrClass(procFile, className) ||
+        WinUtils::isMediaPlayerProcessOrClass(procFile, className) ||
+        isRemoteDesktopOrVmProcessOrClass(procFile, className) ||
+        WinUtils::isProductivityToolkitClassName(className) ||
+        (!procFile.empty() && isNonGameLauncherOrUtilityProcessName(procFile))) {
+        return false;
+    }
+
+    if (!isFullscreen) {
+        RECT rcClient{};
+        if (!GetClientRect(hwnd, &rcClient)) return false;
+        const int w = rcClient.right - rcClient.left;
+        const int h = rcClient.bottom - rcClient.top;
+        if (w < 640 || h < 480) {
+            return false;
+        }
+    }
+
+    if (!procFile.empty() && isExplicitCompetitiveOr3DGameProcessName(procFile)) {
+        return true;
+    }
+    if (isGameLibraryExecutablePath(procPath)) {
+        return true;
+    }
+    if (game_policy::isDedicatedWindowedGameClassName(className)) {
+        return true;
+    }
+    if (hasDedicatedGameRuntimeModulesForPid(pid)) {
+        return true;
+    }
+    if (isForegroundWindowWithCursorClipped(hwnd)) {
+        return true;
     }
     return false;
 }
@@ -1290,8 +1419,9 @@ FullscreenScene WinUtils::classifyWindowScene(HWND hwnd) {
                 (!procFile.empty() && isNonGameLauncherOrUtilityProcessName(procFile));
             if (!knownNonGame) {
                 QUERY_USER_NOTIFICATION_STATE quns = QUNS_NOT_PRESENT;
-                if (SUCCEEDED(SHQueryUserNotificationState(&quns)) &&
-                    quns == QUNS_RUNNING_D3D_FULL_SCREEN) {
+                if ((SUCCEEDED(SHQueryUserNotificationState(&quns)) &&
+                     quns == QUNS_RUNNING_D3D_FULL_SCREEN) ||
+                    isRuntimeDetectedGameWindow(hwnd, procFile, className, procPath, pid, true)) {
                     return FullscreenScene::Game;
                 }
             }
@@ -1299,26 +1429,13 @@ FullscreenScene WinUtils::classifyWindowScene(HWND hwnd) {
         return scene;
     }
 
-    // 针对明确已知的大型电竞/3D 游戏进程或安装于游戏库目录下的游戏，
-    // 即便玩家采用带边框窗口化运行，只要该游戏窗口处于前台活动态且客户区尺寸 >= 640x480，
-    // 同样识别为 Game 场景，自动让出 F1 等游戏高频按键并停用鼠标手势；
-    // 注意：非全屏状态下不单凭通用引擎类名（如 SDL_app / GLFW30）判定，避免误伤 scrcpy 或桌面开发工具。
+    // 针对明确已知的大型/经典游戏进程、游戏库目录、专属游戏引擎窗口类、
+    // 进程已加载游戏专属运行时模块（ddraw/dinput/xinput/mss32/bink/steam_api/unityplayer 等）或光标被窗口囚禁的窗口化游戏，
+    // 只要客户区尺寸 >= 640x480 即识别为 Game 场景，自动 0ms 避让鼠标手势并让出冲突热键（窗口化下截图 F1 仍保留可用）。
     const std::wstring_view procFile = extractFileNameView(
         !procName.empty() ? std::wstring_view(procName) : std::wstring_view(procPath));
-    if (!isPresentationProcessOrClass(procFile, className) &&
-        !isMediaPlayerProcessOrClass(procFile, className) &&
-        !isRemoteDesktopOrVmProcessOrClass(procFile, className) &&
-        !isNonGameLauncherOrUtilityProcessName(procFile) &&
-        (isExplicitCompetitiveOr3DGameProcessName(procFile) ||
-         isGameLibraryExecutablePath(procPath))) {
-        RECT rcClient{};
-        if (GetClientRect(hwnd, &rcClient)) {
-            const int w = rcClient.right - rcClient.left;
-            const int h = rcClient.bottom - rcClient.top;
-            if (w >= 640 && h >= 480) {
-                return FullscreenScene::Game;
-            }
-        }
+    if (isRuntimeDetectedGameWindow(hwnd, procFile, className, procPath, pid, false)) {
+        return FullscreenScene::Game;
     }
 
     return FullscreenScene::None;
@@ -1465,28 +1582,18 @@ bool WinUtils::shouldSuspendWindowKitForWindow(HWND hwnd, FullscreenPolicyMode m
         : processNameFromPid(pid);
 
     if (isWindowFullscreen(hwnd)) {
-        return shouldSuspendWindowKitForContext(true, procName, className, procPath, mode);
+        if (shouldSuspendWindowKitForContext(true, procName, className, procPath, mode)) {
+            return true;
+        }
+        const std::wstring_view procFileFs = extractFileNameView(
+            !procName.empty() ? std::wstring_view(procName) : std::wstring_view(procPath));
+        return isRuntimeDetectedGameWindow(hwnd, procFileFs, className, procPath, pid, true);
     }
 
-    // 窗口化运行的明确已知大型电竞/3D 游戏（客户区 >= 640x480）同样静默 WindowKit，防止游戏内切窗误触
+    // 窗口化运行的明确游戏（共享 isRuntimeDetectedGameWindow 单一事实源，客户区 >= 640x480）同样静默 WindowKit
     const std::wstring_view procFile = extractFileNameView(
         !procName.empty() ? std::wstring_view(procName) : std::wstring_view(procPath));
-    if (!isPresentationProcessOrClass(procFile, className) &&
-        !isMediaPlayerProcessOrClass(procFile, className) &&
-        !isRemoteDesktopOrVmProcessOrClass(procFile, className) &&
-        !isNonGameLauncherOrUtilityProcessName(procFile) &&
-        (isExplicitCompetitiveOr3DGameProcessName(procFile) ||
-         isGameLibraryExecutablePath(procPath))) {
-        RECT rcClient{};
-        if (GetClientRect(hwnd, &rcClient)) {
-            const int w = rcClient.right - rcClient.left;
-            const int h = rcClient.bottom - rcClient.top;
-            if (w >= 640 && h >= 480) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return isRuntimeDetectedGameWindow(hwnd, procFile, className, procPath, pid, false);
 }
 
 bool WinUtils::shouldSuspendGesturesForWindow(HWND hwnd, FullscreenPolicyMode mode) {

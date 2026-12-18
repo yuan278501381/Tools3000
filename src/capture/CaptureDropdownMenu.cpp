@@ -1131,6 +1131,12 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
         }
 
         case DropdownType::NumberFormat: {
+            const bool activeHideLabel = (state.activeElement && state.activeElement->tool == MarkupTool::Number)
+                ? state.activeElement->hideNumberLabel
+                : state.currentNumberHideLabel;
+            const NumberFormat activeFmt = (state.activeElement && state.activeElement->tool == MarkupTool::Number)
+                ? state.activeElement->numberFormat
+                : state.currentNumberFormat;
             auto fmtSubLabel = [&](NumberFormat fmt, const wchar_t* sample) -> std::wstring {
                 const int nextVal = state.markup.currentNumber(fmt);
                 if (nextVal > 1) {
@@ -1140,12 +1146,20 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
                 }
                 return sample;
             };
+            DropdownItem sep;
+            sep.isSeparator = true;
             state.dropdownMenu.items = {
-                { static_cast<int>(NumberFormat::Arabic),     numberFormatMenuLabel(NumberFormat::Arabic, isZh),     fmtSubLabel(NumberFormat::Arabic, L"1, 2, 3"),  state.currentNumberFormat == NumberFormat::Arabic },
-                { static_cast<int>(NumberFormat::UpperAlpha), numberFormatMenuLabel(NumberFormat::UpperAlpha, isZh), fmtSubLabel(NumberFormat::UpperAlpha, L"A, B, C"),  state.currentNumberFormat == NumberFormat::UpperAlpha },
-                { static_cast<int>(NumberFormat::LowerAlpha), numberFormatMenuLabel(NumberFormat::LowerAlpha, isZh), fmtSubLabel(NumberFormat::LowerAlpha, L"a, b, c"),  state.currentNumberFormat == NumberFormat::LowerAlpha },
-                { static_cast<int>(NumberFormat::Roman),      numberFormatMenuLabel(NumberFormat::Roman, isZh),      fmtSubLabel(NumberFormat::Roman, L"I, II, III"), state.currentNumberFormat == NumberFormat::Roman },
-                { static_cast<int>(NumberFormat::Chinese),    numberFormatMenuLabel(NumberFormat::Chinese, isZh),    fmtSubLabel(NumberFormat::Chinese, tools3000::core::trWCstrFor(isZh, L"一, 二, 三", L"一, 二, 三")), state.currentNumberFormat == NumberFormat::Chinese }
+                { static_cast<int>(NumberFormat::Arabic),     numberFormatMenuLabel(NumberFormat::Arabic, isZh),     fmtSubLabel(NumberFormat::Arabic, L"1, 2, 3"),  !activeHideLabel && activeFmt == NumberFormat::Arabic },
+                { static_cast<int>(NumberFormat::UpperAlpha), numberFormatMenuLabel(NumberFormat::UpperAlpha, isZh), fmtSubLabel(NumberFormat::UpperAlpha, L"A, B, C"),  !activeHideLabel && activeFmt == NumberFormat::UpperAlpha },
+                { static_cast<int>(NumberFormat::LowerAlpha), numberFormatMenuLabel(NumberFormat::LowerAlpha, isZh), fmtSubLabel(NumberFormat::LowerAlpha, L"a, b, c"),  !activeHideLabel && activeFmt == NumberFormat::LowerAlpha },
+                { static_cast<int>(NumberFormat::Roman),      numberFormatMenuLabel(NumberFormat::Roman, isZh),      fmtSubLabel(NumberFormat::Roman, L"I, II, III"), !activeHideLabel && activeFmt == NumberFormat::Roman },
+                { static_cast<int>(NumberFormat::Chinese),    numberFormatMenuLabel(NumberFormat::Chinese, isZh),    fmtSubLabel(NumberFormat::Chinese, tools3000::core::trWCstrFor(isZh, L"一, 二, 三", L"一, 二, 三")), !activeHideLabel && activeFmt == NumberFormat::Chinese },
+                sep,
+                { kNumberFormatHideLabelMenuId,
+                  tools3000::core::trWCstrFor(isZh, L"隐藏序号（仅显示徽章圆点）", L"Hide Numbers (Dot Only)"),
+                  activeHideLabel ? tools3000::core::trWCstrFor(isZh, L"开", L"On")
+                                  : tools3000::core::trWCstrFor(isZh, L"仅圆点", L"Dot Only"),
+                  activeHideLabel }
             };
             break;
         }
@@ -1541,9 +1555,27 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
         }
 
         case DropdownType::NumberFormat: {
+            if (id == kNumberFormatHideLabelMenuId) {
+                const bool hasActiveNumber = (state.activeElement && state.activeElement->tool == MarkupTool::Number);
+                const bool curHide = hasActiveNumber
+                    ? state.activeElement->hideNumberLabel
+                    : state.currentNumberHideLabel;
+                const bool nextHide = !curHide;
+                if (hasActiveNumber && state.activeElement->hideNumberLabel != nextHide) {
+                    state.markup.pushUndoSnapshot();
+                    state.activeElement->hideNumberLabel = nextHide;
+                }
+                state.currentNumberHideLabel = nextHide;
+                saveUserMarkupPreferences(state);
+                state.loupeToastMessage = nextHide
+                    ? tools3000::core::trWCstrFor(isZh, L"序号样式: 仅显示徽章圆点（隐藏序号）", L"Number Badge: Dot Only (Numbers Hidden)")
+                    : tools3000::core::trWCstrFor(isZh, L"序号样式: 已恢复显示序号", L"Number Badge: Show Numbers");
+                break;
+            }
             const int clamped = std::clamp(id, 0, static_cast<int>(NumberFormat::COUNT) - 1);
             const NumberFormat fmt = static_cast<NumberFormat>(clamped);
             state.currentNumberFormat = fmt;
+            state.currentNumberHideLabel = false;
             // 切换序号制式用于开启/续接对应制式的独立编号序列，自动解除上一枚落笔序号的激活态，防止误篡改已标好的旧序号
             if (state.activeElement && state.activeElement->tool == MarkupTool::Number) {
                 state.activeElement->isActive = false;

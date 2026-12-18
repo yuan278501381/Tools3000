@@ -1592,6 +1592,15 @@ TEST(UpdateCheckerTest, InstallerSilentAutoRestartParametersAndNoSelfKillContrac
             << "installer.iss must pre-clear stale processes before wpPreparing/RestartManager for legacy updaters";
         EXPECT_NE(content.find("ShouldAutoLaunchAfterSilentUpgrade"), std::string::npos)
             << "installer.iss must auto-relaunch Tools3000.exe after in-app silent upgrade";
+        // Issue #334 防回退：非系统盘安装目录必须保底授予 Users 只读+执行权（严禁写权限），且完成页启动须走弹性重试与友好提示
+        EXPECT_NE(content.find("Name: \"{app}\"; Permissions: users-readexec"), std::string::npos)
+            << "installer.iss must grant users-readexec on {app} so non-system-drive installs can launch via runasoriginaluser";
+        EXPECT_EQ(content.find("Permissions: users-modify"), std::string::npos)
+            << "installer.iss must never grant users-modify on install directories";
+        EXPECT_NE(content.find("LaunchTools3000Resilient"), std::string::npos)
+            << "installer.iss must guard post-install launch with retry, RX ACL self-heal, and friendly fallback guidance";
+        EXPECT_NE(content.find("*S-1-5-32-545:(OI)(CI)RX"), std::string::npos)
+            << "installer.iss RX ACL self-heal must use locale-independent Builtin Users SID with read-execute only";
     }
 }
 
@@ -15069,4 +15078,62 @@ TEST(CoreUpdateTest, ShadowStageSupersedeAndVersionTransitionCooldownReset) {
     // 非 readyToInstall 态或无文件路径不触发保留
     EXPECT_FALSE(UpdateChecker::shouldPreserveStagedReadyPackage(
         "available", "v1.7.4", "", "error", "", false));
+}
+
+#include "core/utils/GameRuntimePolicy.h"
+
+TEST(GameRuntimePolicyTest, Issue337Heroes3ClassicGamesRuntimeModulesAndClipCursorZeroFalsePositives) {
+    namespace gp = tools3000::core::game_policy;
+    using tools3000::core::WinUtils;
+
+    // 1. 《英雄无敌3》全系与经典策略/模拟器进程识别（不依赖 Steam 路径）
+    EXPECT_TRUE(gp::isClassicOrIndieGameProcessName(L"Heroes3.exe"));
+    EXPECT_TRUE(gp::isClassicOrIndieGameProcessName(L"h3hota.exe"));
+    EXPECT_TRUE(gp::isClassicOrIndieGameProcessName(L"h3hota HD.exe"));
+    EXPECT_TRUE(gp::isClassicOrIndieGameProcessName(L"E:\\单机游戏\\英雄无敌3\\Heroes3 HD.exe"));
+    EXPECT_TRUE(gp::isClassicOrIndieGameProcessName(L"vcmi_client.exe"));
+    EXPECT_TRUE(gp::isClassicOrIndieGameProcessName(L"ra2md.exe"));
+    EXPECT_TRUE(gp::isClassicOrIndieGameProcessName(L"starcraft.exe"));
+    EXPECT_TRUE(gp::isClassicOrIndieGameProcessName(L"retroarch.exe"));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"Heroes3.exe", L"WinMain", L"D:\\Games\\H3\\Heroes3.exe"));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"h3hota HD.exe", L"", L""));
+
+    // 2. 游戏专属运行时 DLL 指纹：精准命中老游戏/独立游戏，绝不误伤通用桌面加速库
+    EXPECT_TRUE(gp::isDedicatedGameRuntimeModuleName(L"ddraw.dll"));
+    EXPECT_TRUE(gp::isDedicatedGameRuntimeModuleName(L"C:\\Windows\\SysWOW64\\DDRAW.DLL"));
+    EXPECT_TRUE(gp::isDedicatedGameRuntimeModuleName(L"dinput.dll"));
+    EXPECT_TRUE(gp::isDedicatedGameRuntimeModuleName(L"dinput8.dll"));
+    EXPECT_TRUE(gp::isDedicatedGameRuntimeModuleName(L"xinput1_4.dll"));
+    EXPECT_TRUE(gp::isDedicatedGameRuntimeModuleName(L"mss32.dll"));
+    EXPECT_TRUE(gp::isDedicatedGameRuntimeModuleName(L"binkw32.dll"));
+    EXPECT_TRUE(gp::isDedicatedGameRuntimeModuleName(L"_hd3_.dll"));
+    EXPECT_TRUE(gp::isDedicatedGameRuntimeModuleName(L"UnityPlayer.dll"));
+    EXPECT_TRUE(gp::isDedicatedGameRuntimeModuleName(L"steam_api64.dll"));
+    EXPECT_TRUE(gp::isDedicatedGameRuntimeModuleName(L"d3dx9_43.dll"));
+
+    // 严苛负例：普通浏览器/IDE/办公/设计软件常用的通用图形库必须返回 false（0 误杀红线）
+    EXPECT_FALSE(gp::isDedicatedGameRuntimeModuleName(L"d3d11.dll"));
+    EXPECT_FALSE(gp::isDedicatedGameRuntimeModuleName(L"d3d12.dll"));
+    EXPECT_FALSE(gp::isDedicatedGameRuntimeModuleName(L"dxgi.dll"));
+    EXPECT_FALSE(gp::isDedicatedGameRuntimeModuleName(L"d2d1.dll"));
+    EXPECT_FALSE(gp::isDedicatedGameRuntimeModuleName(L"opengl32.dll"));
+    EXPECT_FALSE(gp::isDedicatedGameRuntimeModuleName(L"vulkan-1.dll"));
+    EXPECT_FALSE(gp::isDedicatedGameRuntimeModuleName(L"gdi32.dll"));
+
+    // 3. 专属窗口化游戏类名：命中游戏引擎，排除通用 SDL_app/GLFW30 防误伤 scrcpy
+    EXPECT_TRUE(gp::isDedicatedWindowedGameClassName(L"UnityWndClass"));
+    EXPECT_TRUE(gp::isDedicatedWindowedGameClassName(L"UnrealWindow"));
+    EXPECT_TRUE(gp::isDedicatedWindowedGameClassName(L"Heroes3"));
+    EXPECT_FALSE(gp::isDedicatedWindowedGameClassName(L"SDL_app"));
+    EXPECT_FALSE(gp::isDedicatedWindowedGameClassName(L"GLFW30"));
+    EXPECT_FALSE(gp::isDedicatedWindowedGameClassName(L"Chrome_WidgetWin_1"));
+
+    // 4. ClipCursor 硬件光标囚禁几何判定
+    const RECT desktop{0, 0, 2560, 1440};
+    const RECT gameWin{200, 100, 1480, 820};
+    const RECT clippedInGame{208, 130, 1472, 812};
+    const RECT tinyClip{250, 250, 300, 290};
+    EXPECT_TRUE(gp::isCursorClippedInsideWindow(clippedInGame, desktop, gameWin));
+    EXPECT_FALSE(gp::isCursorClippedInsideWindow(desktop, desktop, desktop)); // 未锁定时不误判
+    EXPECT_FALSE(gp::isCursorClippedInsideWindow(tinyClip, desktop, gameWin)); // 极小工具条夹紧不误判
 }

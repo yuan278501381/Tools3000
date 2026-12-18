@@ -1238,6 +1238,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             m_state->currentNumberShape = hit.element->numberShape;
                             if (hit.element->tool == MarkupTool::Number) {
                                 m_state->currentNumberFormat = hit.element->numberFormat;
+                                m_state->currentNumberHideLabel = hit.element->hideNumberLabel;
                             }
                         }
                         if (hit.element->tool == MarkupTool::Blur) {
@@ -3004,6 +3005,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 m_state->currentNumberShape = hit.element->numberShape;
                                 if (hit.element->tool == MarkupTool::Number) {
                                     m_state->currentNumberFormat = hit.element->numberFormat;
+                                    m_state->currentNumberHideLabel = hit.element->hideNumberLabel;
                                 }
                             }
                             if (hit.element->tool == MarkupTool::Blur) {

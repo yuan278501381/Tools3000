@@ -668,6 +668,40 @@ italian.PostInstallTipsBody=1. Attiva i moduli quando vuoi: apri «Impostazioni 
 indonesian.PostInstallTipsBody=1. Atur Modul Kapan Saja: Buka «Pengaturan -> Modul» untuk mengaktifkan atau menonaktifkan alat apa pun (modul nonaktif memakai nol sumber daya latar belakang).%n2. Pengenalan Teks (OCR): Memakai OCR sistem secara bawaan (tanpa unduhan, ideal untuk teks jelas). Untuk foto, poster, tabel, kode, multibahasa, atau tata letak rumit, unduh paket offline PP-OCRv6 (~30 MB, 50 bahasa, 100% offline) di «Pengaturan -> OCR & Terjemahan»; tambahkan paket Akurasi Tinggi (+73 MB) untuk aksara langka atau foto buram/silau.%n3. Terjemahan Seleksi & Tangkapan Layar: AI gratis bawaan dan mesin ganda langsung siap pakai, atau ubah kanal dan hubungkan API sendiri / model lokal di «Pengaturan -> OCR & Terjemahan».
 arabic.PostInstallTipsBody=1. تفعيل الوحدات حسب الحاجة: افتح «الإعدادات -> الوحدات» لتشغيل أو إيقاف أي أداة في أي وقت (الوحدات المعطلة لا تستهلك أي موارد في الخلفية).%n2. التعرف الضوئي على النص (OCR): يستخدم محرك النظام افتراضياً دون تنزيل (مثالي للنصوص الواضحة). للصور والملصقات والجداول والأكواد وتعدد اللغات، نوصي بتنزيل حزمة PP-OCRv6 دون اتصال (~30 ميجابايت، 50 لغة، محلي بالكامل) من «الإعدادات -> OCR والترجمة»؛ ويمكنك إضافة حزمة الدقة العالية (+73 ميجابايت) للحروف النادرة أو الصور الضبابية.%n3. ترجمة التحديد ولقطات الشاشة: مزوّدو الذكاء الاصطناعي المجاني والمحرك المزدوج جاهزون فوراً، أو يمكنك تبديل المزوّد وإضافة مفتاح API أو نموذج محلي من «الإعدادات -> OCR والترجمة».
 
+chinesesimplified.PostInstallLaunchBlockedPrompt=Tools3000 已成功安装至：%n%1%n%n但系统磁盘权限或安全软件（Windows Defender / 杀毒软件）阻止了安装程序自动启动（错误码：%2）。%n%n请尝试从开始菜单或安装目录直接双击运行 Tools3000.exe，或在安全软件拦截记录中放行。
+chinesetraditional.PostInstallLaunchBlockedPrompt=Tools3000 已成功安裝至：%n%1%n%n但系統磁碟權限或安全軟體（Windows Defender / 防毒軟體）阻止了安裝程式自動啟動（錯誤碼：%2）。%n%n請嘗試從開始功能表或安裝目錄直接雙擊執行 Tools3000.exe，或在安全軟體攔截記錄中放行。
+english.PostInstallLaunchBlockedPrompt=Tools3000 was successfully installed to:%n%1%n%nHowever, disk permissions or security software (Windows Defender / antivirus) blocked Setup from launching it automatically (error code: %2).%n%nPlease launch Tools3000.exe manually from the Start menu or install folder, or allow it in your security software.
+japanese.PostInstallLaunchBlockedPrompt=Tools3000 は次のフォルダに正常にインストールされました：%n%1%n%nただし、ディスク権限またはセキュリティソフト（Windows Defender 等）により自動起動がブロックされました（エラーコード：%2）。%n%nスタートメニューまたはインストール先から Tools3000.exe を手動で起動するか、セキュリティソフトで許可してください。
+korean.PostInstallLaunchBlockedPrompt=Tools3000이 다음 경로에 정상적으로 설치되었습니다:%n%1%n%n하지만 디스크 권한 또는 보안 프로그램(Windows Defender / 백신)으로 인해 자동 실행이 차단되었습니다(오류 코드: %2).%n%n시작 메뉴나 설치 폴더에서 Tools3000.exe를 직접 실행하거나 보안 프로그램에서 허용해 주세요.
+russian.PostInstallLaunchBlockedPrompt=Tools3000 успешно установлен в:%n%1%n%nОднако права доступа к диску или антивирус (Windows Defender и др.) заблокировали автоматический запуск (код ошибки: %2).%n%nЗапустите Tools3000.exe вручную из меню «Пуск» или папки установки либо добавьте его в исключения антивируса.
+brazilianportuguese.PostInstallLaunchBlockedPrompt=O Tools3000 foi instalado com sucesso em:%n%1%n%nNo entanto, permissões de disco ou software de segurança (Windows Defender / antivírus) impediram a inicialização automática (código de erro: %2).%n%nInicie o Tools3000.exe manualmente pelo Menu Iniciar ou pasta de instalação, ou permita-o no seu antivírus.
+spanish.PostInstallLaunchBlockedPrompt=Tools3000 se instaló correctamente en:%n%1%n%nSin embargo, los permisos del disco o un software de seguridad (Windows Defender / antivirus) bloquearon el inicio automático (código de error: %2).%n%nEjecute Tools3000.exe manualmente desde el menú Inicio o la carpeta de instalación, o permítalo en su software de seguridad.
+german.PostInstallLaunchBlockedPrompt=Tools3000 wurde erfolgreich installiert unter:%n%1%n%nAllerdings haben Datenträgerberechtigungen oder eine Sicherheitssoftware (Windows Defender / Antivirus) den automatischen Start blockiert (Fehlercode: %2).%n%nBitte starten Sie Tools3000.exe manuell über das Startmenü oder den Installationsordner bzw. geben Sie die Datei in Ihrer Sicherheitssoftware frei.
+french.PostInstallLaunchBlockedPrompt=Tools3000 a été installé avec succès dans :%n%1%n%nCependant, les autorisations du disque ou un logiciel de sécurité (Windows Defender / antivirus) ont bloqué le lancement automatique (code d'erreur : %2).%n%nVeuillez lancer Tools3000.exe manuellement depuis le menu Démarrer ou le dossier d'installation, ou l'autoriser dans votre logiciel de sécurité.
+polish.PostInstallLaunchBlockedPrompt=Aplikacja Tools3000 została pomyślnie zainstalowana w:%n%1%n%nJednak uprawnienia dysku lub oprogramowanie zabezpieczające (Windows Defender / antywirus) zablokowały automatyczne uruchomienie (kod błędu: %2).%n%nUruchom Tools3000.exe ręcznie z menu Start lub folderu instalacji albo dodaj go do wyjątków programu zabezpieczającego.
+turkish.PostInstallLaunchBlockedPrompt=Tools3000 şu konuma başarıyla kuruldu:%n%1%n%nAncak disk izinleri veya güvenlik yazılımı (Windows Defender / antivirüs) otomatik başlatmayı engelledi (hata kodu: %2).%n%nLütfen Başlat menüsünden veya kurulum klasöründen Tools3000.exe dosyasını elle çalıştırın ya da güvenlik yazılımınızda izin verin.
+vietnamese.PostInstallLaunchBlockedPrompt=Tools3000 đã được cài đặt thành công vào:%n%1%n%nTuy nhiên, quyền đĩa hoặc phần mềm bảo mật (Windows Defender / diệt virus) đã chặn trình cài đặt tự động khởi chạy (mã lỗi: %2).%n%nVui lòng mở Tools3000.exe thủ công từ menu Start hoặc thư mục cài đặt, hoặc cho phép tệp trong phần mềm bảo mật.
+italian.PostInstallLaunchBlockedPrompt=Tools3000 è stato installato correttamente in:%n%1%n%nTuttavia, i permessi del disco o un software di sicurezza (Windows Defender / antivirus) hanno bloccato l'avvio automatico (codice errore: %2).%n%nAvvia manualmente Tools3000.exe dal menu Start o dalla cartella di installazione, oppure consentilo nel software di sicurezza.
+indonesian.PostInstallLaunchBlockedPrompt=Tools3000 berhasil dipasang di:%n%1%n%nNamun, izin disk atau perangkat lunak keamanan (Windows Defender / antivirus) memblokir peluncuran otomatis (kode galat: %2).%n%nSilakan jalankan Tools3000.exe secara manual dari menu Mulai atau folder pemasangan, atau izinkan di perangkat lunak keamanan Anda.
+arabic.PostInstallLaunchBlockedPrompt=تم تثبيت Tools3000 بنجاح في:%n%1%n%nلكن أذونات القرص أو برنامج الحماية (Windows Defender / مكافح الفيروسات) منع التشغيل التلقائي (رمز الخطأ: %2).%n%nيرجى تشغيل Tools3000.exe يدوياً من قائمة ابدأ أو مجلد التثبيت، أو السماح له في برنامج الحماية.
+
+chinesesimplified.PostInstallExeMissingPrompt=Tools3000 已完成安装，但未能找到主程序：%n%1%n%n该文件可能已被安全软件（Windows Defender / 杀毒软件）拦截或隔离。请检查安全软件的隔离记录将其恢复并放行，或稍后重新安装。
+chinesetraditional.PostInstallExeMissingPrompt=Tools3000 已完成安裝，但未能找到主程式：%n%1%n%n該檔案可能已被安全軟體（Windows Defender / 防毒軟體）攔截或隔離。請檢查安全軟體的隔離記錄將其還原並放行，或稍後重新安裝。
+english.PostInstallExeMissingPrompt=Tools3000 finished installing, but the executable could not be found:%n%1%n%nSecurity software (Windows Defender / antivirus) may have quarantined or removed it. Please check your security software history to restore and allow it, or reinstall later.
+japanese.PostInstallExeMissingPrompt=Tools3000 のインストールは完了しましたが、実行ファイルが見つかりませんでした：%n%1%n%nセキュリティソフト（Windows Defender 等）により隔離または削除された可能性があります。セキュリティソフトの履歴を確認して復元・許可してください。
+korean.PostInstallExeMissingPrompt=Tools3000 설치는 완료되었지만 실행 파일을 찾을 수 없습니다:%n%1%n%n보안 프로그램(Windows Defender / 백신)이 파일을 격리하거나 제거했을 수 있습니다. 보안 프로그램의 격리 기록에서 복원하고 허용해 주세요.
+russian.PostInstallExeMissingPrompt=Установка Tools3000 завершена, но исполняемый файл не найден:%n%1%n%nВозможно, антивирус (Windows Defender и др.) поместил его в карантин. Проверьте журнал антивируса, восстановите файл и добавьте его в исключения.
+brazilianportuguese.PostInstallExeMissingPrompt=A instalação do Tools3000 foi concluída, mas o executável não foi encontrado:%n%1%n%nUm software de segurança (Windows Defender / antivírus) pode tê-lo colocado em quarentena. Verifique o histórico do antivírus para restaurá-lo e permiti-lo.
+spanish.PostInstallExeMissingPrompt=Tools3000 terminó de instalarse, pero no se encontró el ejecutable:%n%1%n%nEs posible que un antivirus (Windows Defender u otro) lo haya puesto en cuarentena. Revise el historial de su software de seguridad para restaurarlo y permitirlo.
+german.PostInstallExeMissingPrompt=Die Installation von Tools3000 wurde abgeschlossen, aber die ausführbare Datei wurde nicht gefunden:%n%1%n%nMöglicherweise hat eine Sicherheitssoftware (Windows Defender / Antivirus) sie in Quarantäne verschoben. Bitte prüfen Sie den Schutzverlauf und stellen Sie die Datei wieder her.
+french.PostInstallExeMissingPrompt=L'installation de Tools3000 est terminée, mais le fichier exécutable est introuvable :%n%1%n%nUn logiciel de sécurité (Windows Defender / antivirus) l'a peut-être mis en quarantaine. Vérifiez l'historique de votre antivirus pour le restaurer et l'autoriser.
+polish.PostInstallExeMissingPrompt=Instalacja Tools3000 została zakończona, ale nie znaleziono pliku wykonywalnego:%n%1%n%nProgram zabezpieczający (Windows Defender / antywirus) mógł przenieść go do kwarantanny. Sprawdź historię ochrony, aby przywrócić plik i dodać go do wyjątków.
+turkish.PostInstallExeMissingPrompt=Tools3000 kurulumu tamamlandı ancak çalıştırılabilir dosya bulunamadı:%n%1%n%nBir güvenlik yazılımı (Windows Defender / antivirüs) dosyayı karantinaya almış olabilir. Lütfen koruma geçmişini kontrol ederek dosyayı geri yükleyin ve izin verin.
+vietnamese.PostInstallExeMissingPrompt=Tools3000 đã cài đặt xong nhưng không tìm thấy tệp thực thi:%n%1%n%nPhần mềm bảo mật (Windows Defender / diệt virus) có thể đã cách ly hoặc xóa tệp này. Vui lòng kiểm tra lịch sử bảo mật để khôi phục và cho phép tệp.
+italian.PostInstallExeMissingPrompt=L'installazione di Tools3000 è completata, ma il file eseguibile non è stato trovato:%n%1%n%nUn software di sicurezza (Windows Defender / antivirus) potrebbe averlo messo in quarantena. Controlla la cronologia di protezione per ripristinarlo e consentirlo.
+indonesian.PostInstallExeMissingPrompt=Pemasangan Tools3000 selesai, tetapi berkas eksekusi tidak ditemukan:%n%1%n%nPerangkat lunak keamanan (Windows Defender / antivirus) mungkin telah mengkarantinanya. Silakan periksa riwayat keamanan untuk memulihkan dan mengizinkannya.
+arabic.PostInstallExeMissingPrompt=اكتمل تثبيت Tools3000، ولكن تعذر العثور على الملف التنفيذي:%n%1%n%nقد يكون برنامج الحماية (Windows Defender / مكافح الفيروسات) قد نقله إلى الحجر الصحي. يرجى مراجعة سجل الحماية لاستعادته والسماح له.
+
 [Types]
 Name: "full"; Description: "{cm:TypeFull}"
 Name: "compact"; Description: "{cm:TypeCompact}"
@@ -691,6 +725,13 @@ Name: "picasaviewer"; Description: "{cm:CompPicasaViewer}"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "autostart"; Description: "{cm:AutoStartProgram}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Dirs]
+; 为自定义非系统盘安装目录（如 E:\Tools3000）保底授予 Users 只读与执行权（严禁授予写权限，严守安全基线），
+; 彻底修复管理员权限安装后 runasoriginaluser 降权启动触发 CreateProcess 代码 5（拒绝访问）
+Name: "{app}"; Permissions: users-readexec
+Name: "{app}\plugins"; Permissions: users-readexec
+Name: "{app}\resources"; Permissions: users-readexec
 
 [Files]
 ; 核心可执行文件与主程序根目录共享运行库（显式排除测试库 *gtest*/*gmock* 与插件本体 Plugin_*.dll；禁用 restartreplace，改由全目录清场 + NTFS Rename-Aside 实现 100% 物理零重启覆盖）
@@ -780,11 +821,13 @@ Filename: "{sys}\sc.exe"; Parameters: "description Tools3000_SearchService ""Too
 Filename: "{sys}\sc.exe"; Parameters: "sdset Tools3000_SearchService ""D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPLOCRRC;;;IU)(A;;CCLCSWRPLOCRRC;;;AU)(A;;CCLCSWLOCRRC;;;SU)"""; Flags: runhidden waituntilterminated; Check: ServiceExists
 ; 若用户在安装时勾选了可选的 Picasa 图片查看器，则在交互桌面用户上下文静默关联全部支持的图片格式（避免主程序启动后再二次重复注册）
 Filename: "{app}\Tools3000_Picasa_Viewer.exe"; Parameters: "--register-silent"; Flags: runhidden waituntilterminated runasoriginaluser; StatusMsg: "{cm:RegisteringPicasaViewer}"; Check: IsPicasaViewerRegisterNeeded
-; 使用 runasoriginaluser 兼容多账户 UAC 提权场景，确保客户端运行在发起安装的交互桌面用户上下文中
+; 使用 runasoriginaluser 兼容多账户 UAC 提权场景，确保客户端运行在发起安装的交互桌面用户上下文中；
+; 交互完成页点击“完成”时由 NextButtonClick(wpFinished) 接管执行 LaunchTools3000Resilient（退避重试 + 双路回退 + 16 语种友好引导），
+; 避免杀软落盘扫描锁或自定义磁盘 ACL 异常时直接裸弹 Inno Setup 的“CreateProcess 失败; 代码 5”弹窗。
 Filename: "{app}\Tools3000.exe"; Description: "{cm:LaunchProgram,Tools3000}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; 应用内一键静默更新 (/SILENT /RESTARTAPPLICATIONS 或 /AUTOUPDATE) 完成后自动无缝拉起新版 Tools3000；
-; 普通运维静默部署 (/SILENT /VERYSILENT 不带上述参数) 仍保持静默不自动启动，确保严格 MECE 互斥。
-Filename: "{app}\Tools3000.exe"; Flags: nowait postinstall runasoriginaluser; Check: ShouldAutoLaunchAfterSilentUpgrade
+; 优先由 ssDone 阶段调用 LaunchTools3000Resilient(True) 执行带重试拉起，本条仅作为未接管时的安全兜底，确保严格 MECE 互斥且不双开。
+Filename: "{app}\Tools3000.exe"; Flags: nowait postinstall runasoriginaluser; Check: ShouldRunSilentUpgradeAutoLaunchFallback
 
 
 [Code]
@@ -814,6 +857,7 @@ var
   PostInstallTipsTitle: TNewStaticText;
   PostInstallTipsBody: TNewStaticText;
   PreClearCompletedForDir: String;
+  SilentUpgradeLaunchHandled: Boolean;
 
 function SetTimer(hWnd: LongWord; nIDEvent, uElapse: LongWord; lpTimerFunc: LongWord): LongWord;
   external 'SetTimer@user32.dll stdcall';
@@ -2661,6 +2705,114 @@ begin
   WizardForm.RunList.Height := WizardForm.FinishedPage.Height - WizardForm.RunList.Top - ScaleY(4);
 end;
 
+function ShouldAutoLaunchAfterSilentUpgrade(): Boolean;
+begin
+  Result := WizardSilent and
+    (HasCommandLineParameter('/RESTARTAPPLICATIONS') or HasCommandLineParameter('/AUTOUPDATE'));
+end;
+
+function ShouldRunSilentUpgradeAutoLaunchFallback(): Boolean;
+begin
+  Result := ShouldAutoLaunchAfterSilentUpgrade() and (not SilentUpgradeLaunchHandled);
+end;
+
+function IsTransientOrBlockedLaunchError(ErrorCode: Integer): Boolean;
+begin
+  // 5=ERROR_ACCESS_DENIED, 32=ERROR_SHARING_VIOLATION, 225=ERROR_VIRUS_INFECTED, 226=ERROR_VIRUS_DELETED
+  Result := (ErrorCode = 5) or (ErrorCode = 32) or (ErrorCode = 225) or (ErrorCode = 226);
+end;
+
+procedure RepairInstallDirReadExecAcl(const TargetDir: String);
+var
+  IcaclsExe, Params: String;
+  ResultCode: Integer;
+begin
+  IcaclsExe := ExpandConstant('{sys}\icacls.exe');
+  if not FileExists(IcaclsExe) then Exit;
+  // 仅向 Builtin Users (*S-1-5-32-545) 授予只读+执行权限 (OI)(CI)RX（与 Program Files 安全基线一致，严禁写权限），
+  // 自愈自定义非系统盘目录（如 E:\Tools3000）禁用继承或 ACL 异常导致的降权启动错误 5。
+  Params := '"' + TargetDir + '" /grant *S-1-5-32-545:(OI)(CI)RX /T /C /Q';
+  if Exec(IcaclsExe, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Log(Format('RepairInstallDirReadExecAcl: icacls exited with %d for %s', [ResultCode, TargetDir]))
+  else
+    Log(Format('RepairInstallDirReadExecAcl: failed to invoke icacls (err=%d)', [ResultCode]));
+end;
+
+function LaunchTools3000Resilient(SilentMode: Boolean): Boolean;
+var
+  TargetDir, TargetExe, PromptText: String;
+  Attempt, ResultCode, LastErrorCode: Integer;
+  AclRepaired: Boolean;
+begin
+  Result := False;
+  TargetDir := RemoveBackslashUnlessRoot(Trim(ExpandConstant('{app}')));
+  TargetExe := TargetDir + '\Tools3000.exe';
+  LastErrorCode := 0;
+  AclRepaired := False;
+
+  if not FileExists(TargetExe) then
+  begin
+    Log('LaunchTools3000Resilient: Target executable missing after install -> ' + TargetExe);
+    if not SilentMode then
+    begin
+      PromptText := FmtMessage(CustomMessage('PostInstallExeMissingPrompt'), [TargetExe]);
+      SuppressibleMsgBox(PromptText, mbInformation, MB_OK, IDOK);
+    end;
+    Exit;
+  end;
+
+  // 最多 3 轮退避尝试（0ms -> 400ms -> 800ms）：兼容杀软落盘扫描独占锁，并在遇到错误 5 时按需自愈 RX ACL + ShellExec 回退
+  for Attempt := 1 to 3 do
+  begin
+    if Attempt = 2 then Sleep(400)
+    else if Attempt = 3 then Sleep(800);
+
+    if ExecAsOriginalUser(TargetExe, '', TargetDir, SW_SHOWNORMAL, ewNoWait, ResultCode) then
+    begin
+      Log(Format('LaunchTools3000Resilient: Launched via ExecAsOriginalUser on attempt %d', [Attempt]));
+      Result := True;
+      Exit;
+    end;
+    LastErrorCode := ResultCode;
+    Log(Format('LaunchTools3000Resilient: ExecAsOriginalUser failed (attempt %d, err=%d)', [Attempt, LastErrorCode]));
+
+    if (LastErrorCode = 5) and (not AclRepaired) then
+    begin
+      AclRepaired := True;
+      RepairInstallDirReadExecAcl(TargetDir);
+      if ExecAsOriginalUser(TargetExe, '', TargetDir, SW_SHOWNORMAL, ewNoWait, ResultCode) then
+      begin
+        Log('LaunchTools3000Resilient: Launched via ExecAsOriginalUser after RX ACL self-heal');
+        Result := True;
+        Exit;
+      end;
+      LastErrorCode := ResultCode;
+      Log(Format('LaunchTools3000Resilient: Retry after RX ACL repair still failed (err=%d)', [LastErrorCode]));
+    end;
+
+    if ShellExecAsOriginalUser('open', TargetExe, '', TargetDir, SW_SHOWNORMAL, ewNoWait, ResultCode) then
+    begin
+      Log(Format('LaunchTools3000Resilient: Launched via ShellExecAsOriginalUser fallback on attempt %d', [Attempt]));
+      Result := True;
+      Exit;
+    end;
+    if ResultCode <> 0 then LastErrorCode := ResultCode;
+    Log(Format('LaunchTools3000Resilient: ShellExecAsOriginalUser failed (attempt %d, err=%d)', [Attempt, LastErrorCode]));
+
+    if not IsTransientOrBlockedLaunchError(LastErrorCode) then
+      Break;
+  end;
+
+  if not SilentMode then
+  begin
+    if not FileExists(TargetExe) then
+      PromptText := FmtMessage(CustomMessage('PostInstallExeMissingPrompt'), [TargetExe])
+    else
+      PromptText := FmtMessage(CustomMessage('PostInstallLaunchBlockedPrompt'), [TargetDir, IntToStr(LastErrorCode)]);
+    SuppressibleMsgBox(PromptText, mbInformation, MB_OK, IDOK);
+  end;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   NormDir: String;
@@ -2682,6 +2834,14 @@ begin
         WizardForm.Cursor := OldCursor;
       end;
     end;
+  end;
+  // 在完成页点击“完成”时，若用户勾选了立即启动主程序，由弹性启动器接管以替代 Inno Setup 裸 CreateProcess，
+  // 彻底避免杀软瞬时占锁或自定义盘 ACL 触发无提示的“CreateProcess 失败; 代码 5”。
+  if (CurPageID = wpFinished) and (not WizardSilent) and
+     (WizardForm.RunList.Items.Count > 0) and WizardForm.RunList.Checked[0] then
+  begin
+    WizardForm.RunList.Checked[0] := False;
+    LaunchTools3000Resilient(False);
   end;
   Result := True;
 end;
@@ -3149,6 +3309,10 @@ begin
   end;
   if CurStep = ssPostInstall then
   begin
+    // 自定义非系统盘目录（如 E:\Tools3000）在重装过系统的旧盘上常缺失 Users 读取执行权限；
+    // 主动补齐仅只读+执行的 Builtin Users (OI)(CI)RX 权限，确保无论是否勾选自动启动，用户双击均可正常执行。
+    if Pos(LowerCase(ExpandConstant('{autopf}')), LowerCase(ExpandConstant('{app}'))) <> 1 then
+      RepairInstallDirReadExecAcl(ExpandConstant('{app}'));
     PurgeLegacyDuplicatePluginDlls();
     ConfigureSearchServiceStartDacl();
     SyncInitialModuleConfig();
@@ -3160,6 +3324,14 @@ begin
     else if not AutoStartTaskExists() then
       RemoveAutoStartTask();
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, 0, 0);
+  end;
+  if CurStep = ssDone then
+  begin
+    if ShouldAutoLaunchAfterSilentUpgrade() and (not SilentUpgradeLaunchHandled) then
+    begin
+      SilentUpgradeLaunchHandled := True;
+      LaunchTools3000Resilient(True);
+    end;
   end;
 end;
 
@@ -3359,12 +3531,6 @@ begin
   finally
     Form.Free();
   end;
-end;
-
-function ShouldAutoLaunchAfterSilentUpgrade(): Boolean;
-begin
-  Result := WizardSilent and
-    (HasCommandLineParameter('/RESTARTAPPLICATIONS') or HasCommandLineParameter('/AUTOUPDATE'));
 end;
 
 procedure DeleteSelectedPersonalData();

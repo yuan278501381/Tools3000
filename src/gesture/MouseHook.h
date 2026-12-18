@@ -218,6 +218,13 @@ public:
     uint32_t reinjectBlockedButtonMask() const noexcept {
         return m_reinjectBlockedButtonMask.load(std::memory_order_acquire);
     }
+    /// #337 最近识别到的游戏顶层根窗口句柄（无锁原子缓存，实现跨窗滑回窗口化游戏首击右键 0ms 原生放行）
+    void setRecentBypassedGameWindow(HWND rootHwnd) noexcept {
+        m_recentBypassedGameHwnd.store(reinterpret_cast<uintptr_t>(rootHwnd), std::memory_order_release);
+    }
+    HWND recentBypassedGameWindow() const noexcept {
+        return reinterpret_cast<HWND>(m_recentBypassedGameHwnd.load(std::memory_order_acquire));
+    }
     bool isBypassHook() const noexcept { return m_bypassHook.load(std::memory_order_acquire); }
     bool isForegroundRightClickBypassed() const noexcept {
         return m_bypassHook.load(std::memory_order_acquire) ||
@@ -504,6 +511,7 @@ private:
     std::atomic<bool> m_leftHoldActive{false};
     std::atomic<bool> m_leftHoldMovedBeyondLimit{false};
     std::atomic<bool> m_leftDownEnqueued{false};
+    std::atomic<uintptr_t> m_recentBypassedGameHwnd{0};
     std::atomic<int32_t> m_leftHoldStartX{0};
     std::atomic<int32_t> m_leftHoldStartY{0};
     std::atomic<int32_t> m_triggerDownStartX{0};
