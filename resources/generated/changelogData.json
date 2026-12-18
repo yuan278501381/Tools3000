@@ -7,14 +7,14 @@
       "version": "1.7.7",
       "tag": "v1.7.7",
       "kind": "patch",
-      "publishedAt": "2026-12-19T01:21:49+08:00",
+      "publishedAt": "2026-12-19T01:32:27+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.7**（以已正式发布的 **v1.7.6** 为对比基线）。本次更新重点带来内置 OpenCC 词库的 0ms 离线简繁互转全场景体系、OCR 识别与工作台全链路深度升级、非浏览器多标签软件关闭标签页手势修复，以及云端备份防擦盘与水合加固：",
         "counts": {
           "feature": 1,
           "improvement": 3,
-          "fix": 1,
-          "total": 5
+          "fix": 2,
+          "total": 6
         },
         "sections": [
           {
@@ -86,6 +86,17 @@
               "**现代色盘与一体化不透明度轨道**：文字/边框/填充色盘升级为圆形色样、感知明度高对比对勾、标题栏实时 `#RRGGBB` 色值预览与一体化不透明度分段滑块，完整适配浅色与深色模式。",
               "**原生截图与 GPUI 共享每屏色彩管理**：统一双端深浅色与 6 套主题色预设，接入每显示器 ICC 校色与 Windows HDR / 自动色彩管理避让（仅作用于 UI 渲染，绝不篡改截图原图、取色与导出色值）。"
             ]
+          },
+          {
+            "title": "修复 QuickLook v1 兼容管道协议解析，彻底解决第三方文件管理器路径尾部带 `|` 导致预览失败",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 173,
+              "label": "#173，感谢 @LiangDongXing-cn 提交 #346"
+            },
+            "items": [
+              "严格按 QuickLook v1 标准三段协议 `<message>|<path>|<options>` 拆分管道报文，仅提取第二字段作为文件路径并在路径规范化阶段防御性截断非法字符 `|`（同时向下兼容无第三字段旧写法），彻底修复 RustyFiles 及其他 QuickLook 兼容文件管理器触发空格预览时提示「文件不存在」的问题。"
+            ]
           }
         ]
       },
@@ -93,9 +104,9 @@
         "summary": "Welcome to **Tools3000 v1.7.7** (compared against **v1.7.6**). This release introduces a built-in zero-latency offline OpenCC Simplified/Traditional Chinese converter with IM-safe clipboard protection, delivers an end-to-end OCR recognition & workbench overhaul, fixes mouse-gesture tab closing in non-browser tabbed apps, and hardens cloud backup settings hydration & anti-wipe safety:",
         "counts": {
           "feature": 0,
-          "improvement": 5,
+          "improvement": 6,
           "fix": 0,
-          "total": 5
+          "total": 6
         },
         "sections": [
           {
@@ -162,6 +173,17 @@
               "**In-Place Toolbar Customization & Cleaner Popovers**: Promoted Rectangle, Ellipse, Line, and Spotlight to top-level tools with a streamlined Standard default layout and an overflow **More Tools** compact two-column menu (automatically yielding the attribute bar while open to prevent visual overlap). Rebuilt the **Customize Toolbar** panel with lightweight checkmarks, drag-to-reorder, `Full / Standard / Minimal` presets, and accurate pointer/hand/drag cursor routing, plus `Alt+Drag` direct reordering on the main bar.",
               "**Modernized Color Swatch & Opacity Popover**: Redesigned color popovers with circular swatches, perceptual-contrast checkmarks, live `#RRGGBB` hex readouts, and an integrated segmented opacity track in both Light and Dark themes.",
               "**Shared Per-Display UI Color Management**: Unified theme accent presets and per-display ICC / HDR / Windows ACM-aware UI color transforms between GPUI and the native Direct2D capture toolbar while leaving raw captured pixels, color picking, and exports untouched."
+            ]
+          },
+          {
+            "title": "**Fixed QuickLook v1 Compat Pipe Field Parsing for Third-Party File Managers**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 173,
+              "label": "#173 · thanks to @LiangDongXing-cn for #346"
+            },
+            "items": [
+              "Parsed QuickLook v1 named-pipe messages strictly as `<message>|<path>|<options>` (taking only the path field and defensively truncating any trailing `|` or options such as `/top,/pin` while staying compatible with legacy two-field messages), fixing \"file not found\" failures when previewing from RustyFiles and other QuickLook-compatible file managers."
             ]
           }
         ]
