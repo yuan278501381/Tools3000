@@ -7,7 +7,7 @@
       "version": "1.7.7",
       "tag": "v1.7.7",
       "kind": "patch",
-      "publishedAt": "2026-12-19T01:32:27+08:00",
+      "publishedAt": "2026-12-19T01:57:39+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.7**（以已正式发布的 **v1.7.6** 为对比基线）。本次更新重点带来内置 OpenCC 词库的 0ms 离线简繁互转全场景体系、OCR 识别与工作台全链路深度升级、非浏览器多标签软件关闭标签页手势修复，以及云端备份防擦盘与水合加固：",
         "counts": {
@@ -75,16 +75,17 @@
             ]
           },
           {
-            "title": "截图工具栏现场自定义与三处浮卡视觉重铸 + 共享每屏色彩管理",
+            "title": "截图工具栏新增现场自定义与布局优化",
             "category": "improvement",
             "attribution": {
               "issueNumber": 207,
-              "label": "#207"
+              "label": "视觉细节持续打磨中，#207"
             },
             "items": [
-              "**现场直觉定制与清爽层级**：矩形、椭圆、直线、聚光灯全部提级为独立一级按钮，默认采用精炼标准布局并将低频工具收纳至紧凑双列 **「更多工具」** 菜单（展开时自动让位属性栏，彻底消除透底叠压）；**「自定义工具栏」** 浮卡全面去噪，升级为三列轻量勾选 + 拖动排序 + 顶部分段预设（全显 / 标准 / 精简），修复面板内悬停光标路由（点击区手形、空白区箭头、拖动排序才显拖拽光标），并支持在主栏按住 `Alt` 直接拖拽排序。",
-              "**现代色盘与一体化不透明度轨道**：文字/边框/填充色盘升级为圆形色样、感知明度高对比对勾、标题栏实时 `#RRGGBB` 色值预览与一体化不透明度分段滑块，完整适配浅色与深色模式。",
-              "**原生截图与 GPUI 共享每屏色彩管理**：统一双端深浅色与 6 套主题色预设，接入每显示器 ICC 校色与 Windows HDR / 自动色彩管理避让（仅作用于 UI 渲染，绝不篡改截图原图、取色与导出色值）。"
+              "**一级图形拆分与现场自定义开关/排序**：矩形、椭圆、直线、聚光灯提级为独立一级按钮，默认采用精炼标准布局并将低频工具收纳至紧凑双列 **「更多工具」** 菜单（展开时自动让位属性栏避免叠压）；**「自定义工具栏」** 浮卡升级为三列轻量勾选 + 拖动排序 + 顶部分段预设（全显 / 标准 / 精简），修复面板内悬停光标路由，并支持在主栏按住 `Alt` 直接拖拽调整顺序。",
+              "**色盘与不透明度浮卡改版**：文字/边框/填充色盘升级为圆形色样、对比度自适应对勾、标题栏实时 `#RRGGBB` 色值预览与一体化不透明度分段轨道，适配浅色与深色模式。",
+              "**原生截图与 GPUI 共享每屏色彩管理**：统一双端深浅色与 6 套主题色预设，接入每显示器 ICC 校色与 Windows HDR / 自动色彩管理避让（仅作用于 UI 渲染，绝不篡改截图原图、取色与导出色值）。",
+              "**坦诚说明**：本版本优先交付了「一级常用图形直达」与「截图工具栏现场自定义显示/排序」核心交互；截图工具栏整体 UI 视觉与部分细节仍存在待打磨空间，将在后续版本持续优化升级，欢迎在 Issues 中反馈具体槽点。"
             ]
           },
           {
@@ -163,16 +164,17 @@
             ]
           },
           {
-            "title": "**Streamlined In-Place Screenshot Toolbar, Redesigned Popovers & Shared Display Color Management**",
+            "title": "**In-Place Screenshot Toolbar Customization & Layout Refresh (Visual Polish Ongoing)**",
             "category": "improvement",
             "attribution": {
               "issueNumber": 207,
               "label": "#207"
             },
             "items": [
-              "**In-Place Toolbar Customization & Cleaner Popovers**: Promoted Rectangle, Ellipse, Line, and Spotlight to top-level tools with a streamlined Standard default layout and an overflow **More Tools** compact two-column menu (automatically yielding the attribute bar while open to prevent visual overlap). Rebuilt the **Customize Toolbar** panel with lightweight checkmarks, drag-to-reorder, `Full / Standard / Minimal` presets, and accurate pointer/hand/drag cursor routing, plus `Alt+Drag` direct reordering on the main bar.",
-              "**Modernized Color Swatch & Opacity Popover**: Redesigned color popovers with circular swatches, perceptual-contrast checkmarks, live `#RRGGBB` hex readouts, and an integrated segmented opacity track in both Light and Dark themes.",
-              "**Shared Per-Display UI Color Management**: Unified theme accent presets and per-display ICC / HDR / Windows ACM-aware UI color transforms between GPUI and the native Direct2D capture toolbar while leaving raw captured pixels, color picking, and exports untouched."
+              "**Top-Level Shape Tools & On-Toolbar Customization**: Promoted Rectangle, Ellipse, Line, and Spotlight to top-level tools with a streamlined Standard default layout and a compact two-column **More Tools** menu (automatically yielding the attribute bar while open). Rebuilt the **Customize Toolbar** panel with lightweight checkmarks, drag-to-reorder, `Full / Standard / Minimal` presets, and accurate pointer/hand/drag cursor routing, plus `Alt+Drag` direct reordering on the main bar.",
+              "**Updated Color Swatch & Opacity Popover**: Updated color popovers with circular swatches, contrast-aware checkmarks, live `#RRGGBB` hex readouts, and an integrated segmented opacity track in both Light and Dark themes.",
+              "**Shared Per-Display UI Color Management**: Unified theme accent presets and per-display ICC / HDR / Windows ACM-aware UI color transforms between GPUI and the native Direct2D capture toolbar while leaving raw captured pixels, color picking, and exports untouched.",
+              "**Known Note**: This release focuses first on delivering top-level shape access and in-place toolbar customization; a few visual styling and layout details on the screenshot toolbar still need refinement and will continue to be polished in upcoming releases."
             ]
           },
           {
