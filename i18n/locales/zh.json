@@ -9980,6 +9980,8 @@
     "control_0939": "跨屏移至下一显示器",
     "control_0940": "救援屏外失踪窗口",
     "control_0941": "收纳当前窗口到托盘",
+    "control_0986": "Everything 索引在线（零重复索引）",
+    "control_0987": "本机已运行 Everything，搜索直接复用其索引：未建立 Tools3000 自研 MFT/USN 索引，零重复内存与磁盘占用 · 运行架构：{{run_mode_zh}}。",
     "extra_0001": "搜索引擎「{{name}}」URL 模板无效（需以 http(s):// 开头并含 {query}）",
     "extra_0002": "URL 模板需以 https:// 或 http:// 开头，且包含 {query} 或 %s 占位符",
     "extra_0003": "{{group}}：",

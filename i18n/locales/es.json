@@ -9980,6 +9980,8 @@
     "control_0939": "Ctrl Win Derecha",
     "control_0940": "Ctrl Win G",
     "control_0941": "Ctrl Win Abajo",
+    "control_0986": "Índice de Everything en línea (sin índice duplicado)",
+    "control_0987": "Everything se está ejecutando en este equipo y su índice se reutiliza directamente: no se crea un índice MFT/USN propio de Tools3000, cero duplicación de memoria y disco · Arquitectura: {{run_mode_zh}}.",
     "extra_0001": "Plantilla de URL no válida para «{{name}}» (debe empezar por http(s):// e incluir {query})",
     "extra_0002": "La plantilla de URL debe empezar por https:// o http:// e incluir el marcador {query} o %s",
     "extra_0003": "{{group}}:",

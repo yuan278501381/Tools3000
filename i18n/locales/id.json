@@ -9980,6 +9980,8 @@
     "control_0939": "Ctrl Win Kanan",
     "control_0940": "Ctrl Win G",
     "control_0941": "Ctrl Win Bawah",
+    "control_0986": "Indeks Everything daring (tanpa indeks ganda)",
+    "control_0987": "Everything berjalan di mesin ini dan indeksnya dipakai langsung: tidak ada indeks MFT/USN milik Tools3000 yang dibangun, nol duplikasi memori dan disk · Arsitektur: {{run_mode_zh}}.",
     "extra_0001": "Templat URL tidak valid untuk \"{{name}}\" (harus diawali http(s):// dan memuat {query})",
     "extra_0002": "Templat URL harus diawali https:// atau http:// serta menyertakan placeholder {query} atau %s",
     "extra_0003": "{{group}}:",
