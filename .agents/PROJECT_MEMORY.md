@@ -5400,3 +5400,17 @@
 3. **高回报率鼠标保序队列合并与 Press-then-Release 捕获契约 (`CaptureInputMouse.cpp`, `CaptureInput.cpp`, `CaptureState.h`, `RecordingIndicator.cpp`)**:
    - `WM_MOUSEMOVE` 合并严禁使用仅过滤 `WM_MOUSEMOVE..WM_MOUSEMOVE` 的 `PeekMessageW(..., PM_REMOVE)` 越过排在前面的 `WM_LBUTTONUP` 偷读后续 `MK_LBUTTON == 0` 消息而误杀按压态；必须先用 `PeekMessageW(..., WM_MOUSEFIRST, WM_MOUSELAST, PM_NOREMOVE)` 确认队头确为 `WM_MOUSEMOVE` 才吸收，且工具栏按压态禁合并；
    - `WM_MOUSEMOVE` 读到 `(wParam & MK_LBUTTON) == 0` 时若队列已存在待派发 `WM_LBUTTONUP` 绝不提前 `reset()`；`CaptureOverlay` 常驻 `SetCapture(hwnd)` 期间，`completeToolbarButtonPress` 仅释放本次临时申请的捕获（`acquiredCapture == true`），绝不误卸常驻捕获。
+
+---
+
+## 2026-12-18 云同步防反杀、跨版本迁移哨兵归属隔离、发布器与防毒评论哨兵加固
+1. **首次同步无共同祖先水位强制冲突确认 (`ConfigBackupService.cpp`, `backup_sync.rs`)**:
+   - **真实事故根因**：此前 `lastSyncedSnapshotId` 为空时 `checkSyncStatusWithConfig` 算出 `localChanged=false, remoteChanged=true` 直接判为 `pull_recommended`，导致已有丰富本地配置的老用户首次点击「立即同步」时被 OneDrive 中陈年旧版快照静默反杀覆盖；
+   - **架构铁律**：首次配对（`lastSyncedId.empty()`）且本地与远端指纹不一致时一律判 `conflict`（`sync_first_link_confirm`），并在冲突横幅并列展示远端设备名、时间与来源版本号（`remoteLatestAppVersion`），由用户显式裁决推或拉。
+2. **跨版本快照恢复 `*Migrated` 哨兵归属隔离与 `mergePatch` 防复活 (`BackupMergeCompat.cpp`, `MessageBridgeConfigHandlers.cpp`, `src/gesture/PluginEntry.cpp`)**:
+   - **双重暗坑**：① 深度合并老版本快照时，旧快照覆写了规则数组（如 `/gesture/profiles` 25 条），但因不含新版新增的 `*Migrated` 布尔迁移哨兵而残留了本机原 `true`，形成「旧数据 + 新哨兵=true」状态撕裂，导致新版永远跳过向前迁移；② `ConfigManager::fromJsonString` 使用 `mergePatch`，仅擦除键无法清除内存中残留的 `true`；
+   - **终局铁律**：`BackupMergeCompat::deepMergeConfigObject` 在非根子树合并时对所有以 `Migrated` 结尾的布尔哨兵实行归属隔离——若 `incoming` 缺席则**显式复位为 `false`**（覆盖 `mergePatch` 内存旧值），若 `incoming` 显式携带则保留其值（100% 尊重同版本用户主动删除）；同时 `syncRuntimeSettingsFromConfig` 通过 `EventBus` 广播 `ConfigChangedEvent{"/", ...}`（DIP 零反向依赖），驱动 `GesturePlugin` 即时 `loadFromConfig()` 重跑向前迁移并落盘。
+3. **GitHub Immutable Releases 发布器与评论区 ClickFix 自动防毒哨兵 (`publish-github-release.mjs`, `detect-malware-comment.mjs`, `.github/workflows/anti-malware-comment-guard.yml`)**:
+   - GitHub 开启 Immutable Releases 后，复用草稿与原子转正 `PATCH /releases/{id}` **必须显式重传 `tag_name`**，否则发布瞬间会锁死为 `untagged-*`；大文件上传自动读取 Windows 系统代理并优先经由 `gh release upload --clobber` 流式传输（彻底免疫 Node Undici 300s `headersTimeout`），发布后带指数退避回查验真；
+   - 仓库新增最小权限（`issues: write`）GitHub Actions 评论守卫，读取 `$GITHUB_EVENT_PATH`（零 shell 拼接防注入），自动拦截并删除陌生外部账号的 ClickFix / PowerShell 混淆投毒评论并发布双语警示。
+
