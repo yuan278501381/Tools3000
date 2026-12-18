@@ -17,6 +17,7 @@
 #include "capture/CornerRadiusHelper.h"
 #include "capture/CaptureToolbarLayout.h"
 #include "capture/CaptureToolbarConfig.h"
+#include "capture/CaptureToolbarCustomizer.h"
 #include "capture/CaptureToolbarAccessibility.h"
 #include "capture/CaptureSelectionGeometry.h"
 #include "capture/WgcWindowCaptureBackend.h"
@@ -471,6 +472,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
 
+                if (m_state->toolbarCustomizer.visible && handleToolbarPanelClick(point, false)) return 0;
+
                 // 1.1 方案二独立属性微面板（边框 / 填充 / 字色 / 描边 / 外框 / 背景填充 / 形态与笔刷 / 橡皮擦）点击路由
                 if (m_state->stylePopover.type != StylePopoverType::None) {
                     const int hitIdx = hitTestStylePopover(*m_state, px, py);
@@ -683,6 +686,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     m_renderer->invalidate();
                     return 0;
                 }
+                if (tryBeginInlineToolbarDrag(*m_state, point)) { closeAllCapturePopups(*m_state, true); m_renderer->invalidate(); return 0; }
                 if (auto* button = hitTestToolbar(point)) {
                     if (dismissedSubmenu != SubmenuType::None) {
                         const bool sameSubmenuTrigger =
@@ -1678,6 +1682,23 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 }
             }
 
+            if (m_state->toolbarCustomizer.inlineDragActive) {
+                if ((wParam & MK_LBUTTON) == 0) { m_state->toolbarCustomizer.resetInlineDrag(); m_renderer->invalidate(); }
+                else {
+                    const float sc = (m_state->toolbarLayoutScale > 0.1f) ? m_state->toolbarLayoutScale : (m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f);
+                    updateInlineToolbarDrag(*m_state, m_state->currentCursor, sc);
+                    m_renderer->invalidate(); m_state->lastMousePos = m_state->currentCursor; return 0;
+                }
+            }
+            if (m_state->toolbarCustomizer.visible) {
+                bool needsRedraw = false;
+                if (handleToolbarCustomizerMouseMove(*m_state, m_state->currentCursor, needsRedraw)) {
+                    if (needsRedraw) m_renderer->invalidate();
+                    m_state->lastMousePos = m_state->currentCursor; updateHoverCursor(m_state->currentCursor); return 0;
+                }
+                if (needsRedraw) m_renderer->invalidate();
+            }
+
             if (m_state->isDraggingToolbar) {
                 if ((wParam & MK_LBUTTON) == 0) {
                     m_state->isDraggingToolbar = false;
@@ -2372,6 +2393,15 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 updateHoverCursor(m_state->currentCursor);
                 return 0;
             }
+
+            if (m_state->toolbarCustomizer.inlineDragActive) {
+                bool cfgChanged = false;
+                finishInlineToolbarDrag(*m_state, m_state->currentCursor, cfgChanged);
+                if (cfgChanged) { m_state->toolbarLayoutValid = false; m_state->hasLockedToolbarAnchor = false; rebuildToolbarButtons(currentSelectionRect()); }
+                m_renderer->invalidate(); updateHoverCursor(m_state->currentCursor); return 0;
+            }
+            if (m_state->toolbarCustomizer.visible && m_state->toolbarCustomizer.pointerDown &&
+                handleToolbarPanelClick(m_state->currentCursor, true)) return 0;
 
             if (m_state->isDraggingToolbar) {
                 m_state->isDraggingToolbar = false;
@@ -3207,65 +3237,22 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 }
 
 void CaptureInput::handleToolbarRightClick(HWND hwnd, POINT rpt) {
-    std::string hitCustomId;
+    D2D1_RECT_F anchorRc = m_state->primaryToolbarRect;
     for (const auto& btn : m_state->toolbarButtons) {
         if (!isPointInsideRectF(rpt, btn.rect)) continue;
-        if (btn.command == ToolbarCommand::SelectTool && btn.hasDropdown) {
-            openDropdownMenu(DropdownType::ShapeMode, btn.rect);
-            if (m_renderer) m_renderer->invalidate();
-            return;
-        }
         const auto rightAction = resolveToolbarCompletionAction(btn.command, /*isRightClick=*/true);
-        if (rightAction && *rightAction == CaptureCompletionAction::SaveAs) {
-            triggerSaveSelectionAs(hwnd);
-            return;
-        }
-        const std::string_view cid = resolveCaptureToolbarCustomId(btn);
-        if (!cid.empty()) hitCustomId.assign(cid.data(), cid.size());
-        break;
+        if (rightAction && *rightAction == CaptureCompletionAction::SaveAs) { triggerSaveSelectionAs(hwnd); return; }
+        anchorRc = btn.rect; break;
     }
-    const bool isZh = tools3000::core::isUiLanguageChinese();
-    const bool hasHiddenButtons = !loadCaptureToolbarHiddenFromConfig().empty();
-    tools3000::core::WinUtils::applyNativeMenuTheme();
-    HMENU menu = CreatePopupMenu();
-    if (!menu) return;
-    constexpr UINT kCmdHideBtn = 1, kCmdRestoreAll = 2, kCmdOpenCustomizer = 3;
-    bool hasPriorItem = false;
-    if (!hitCustomId.empty()) {
-        AppendMenuW(menu, MF_STRING, kCmdHideBtn, tools3000::core::trWCstrFor(isZh, L"隐藏此按钮", L"Hide this button"));
-        hasPriorItem = true;
+    if (m_state->mode != OverlayMode::Screenshot) return;
+    if (m_state->toolbarCustomizer.visible) { closeToolbarCustomizerPopover(*m_state); }
+    else {
+        closeAllCapturePopups(*m_state, false);
+        const D2D1_SIZE_F surf = (m_renderer && m_renderer->getRenderTarget()) ? m_renderer->getRenderTarget()->GetSize() : D2D1::SizeF(1920.0f, 1080.0f);
+        const D2D1_RECT_F vp = resolveCaptureViewportBounds(*m_state, anchorRc, surf);
+        openToolbarCustomizerPopover(*m_state, anchorRc, surf, &vp);
     }
-    if (hasHiddenButtons) {
-        AppendMenuW(menu, MF_STRING, kCmdRestoreAll, tools3000::core::trWCstrFor(isZh, L"恢复全部工具栏按钮", L"Restore all toolbar buttons"));
-        hasPriorItem = true;
-    }
-    if (hasPriorItem) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kCmdOpenCustomizer, tools3000::core::trWCstrFor(isZh, L"自定义工具栏...", L"Customize toolbar..."));
-    POINT screenPt = rpt;
-    ClientToScreen(hwnd, &screenPt);
-    struct ModalMenuGuard {
-        HoverMenuControllerState& hm;
-        explicit ModalMenuGuard(HoverMenuControllerState& h) noexcept : hm(h) { hm.modalDialogActive = true; }
-        ~ModalMenuGuard() noexcept { hm.modalDialogActive = false; }
-    } modalGuard(m_state->hoverMenu);
-    const UINT chosen = static_cast<UINT>(TrackPopupMenuEx(
-        menu, tools3000::core::resolvePopupMenuAlignFlags() | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-        screenPt.x, screenPt.y, hwnd, nullptr));
-    DestroyMenu(menu);
-    if (chosen == kCmdHideBtn && !hitCustomId.empty()) {
-        (void)applyToolbarInPlaceToggle(false, hitCustomId);
-    } else if (chosen == kCmdRestoreAll) {
-        (void)applyToolbarInPlaceToggle(true);
-    } else if (chosen == kCmdOpenCustomizer) {
-        ShortcutHintOverlay::instance().hide();
-        if (m_cancelCb) m_cancelCb();
-        tools3000::core::MainThreadDispatcher::instance().post([]() {
-            tools3000::core::MessageBridge::instance().invokeHandler("tray.action", {{"action", "openSettings"}, {"page", "capture"}});
-            tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
-                {"page", "capture"}, {"navId", "capture"}, {"subTab", "screenshot"}, {"focusSection", "toolbar_customizer"}
-            });
-        });
-    }
+    if (m_renderer) m_renderer->invalidate();
 }
 
 } // namespace tools3000::capture

@@ -19,6 +19,7 @@
 #include "capture/ShortcutHintOverlay.h"
 #include "capture/CornerRadiusHelper.h"
 #include "capture/CaptureToolbarLayout.h"
+#include "capture/CaptureToolbarCustomizer.h"
 #include "capture/CaptureToolbarAccessibility.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureShortcutPolicy.h"
@@ -59,6 +60,41 @@ namespace tools3000::capture {
 
 using namespace input_detail;
 
+bool CaptureInput::handleToolbarPanelClick(POINT point, bool release) {
+    auto& panel = m_state->toolbarCustomizer;
+    if (panel.more && !release && isPointInsideRectF(point, panel.editRect)) {
+        const auto anchor = panel.anchorRect;
+        openToolbarCustomizerPopover(*m_state, anchor, m_state->toolbarLayoutSurface, &m_state->toolbarLayoutViewport);
+        m_renderer->invalidate();
+        return true;
+    }
+    if (panel.more && release) {
+        const int index = panel.dragSourceIndex;
+        ToolbarButton tool{};
+        const bool invoke = index >= 0 && static_cast<size_t>(index) < panel.rows.size() &&
+            isPointInsideRectF(point, panel.rows[index].rowRect) &&
+            captureToolForId(*m_state, panel.rows[index].id, tool);
+        closeToolbarCustomizerPopover(*m_state);
+        m_renderer->invalidate();
+        if (invoke && isToolbarButtonEnabled(tool, *m_state)) executeToolbarCommand(tool);
+        return true;
+    }
+
+    bool changed = false, redraw = false;
+    const bool consumed = release
+        ? handleToolbarCustomizerMouseUp(*m_state, point, changed, redraw)
+        : handleToolbarCustomizerMouseDown(*m_state, point, changed, redraw);
+    if (changed) {
+        m_state->toolbarLayoutValid = false;
+        m_state->hasLockedToolbarAnchor = false;
+        rebuildToolbarButtons(currentSelectionRect());
+        refreshToolbarCustomizerLayout(*m_state, m_state->toolbarLayoutSurface, &m_state->toolbarLayoutViewport);
+    }
+    if (redraw) m_renderer->invalidate();
+    if (release) updateHoverCursor(point);
+    return consumed;
+}
+
 void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
     // CaptureInput only receives window messages on the overlay UI thread. The
     // announcement therefore never calls UIA/Win32 from a hook or worker
@@ -66,6 +102,17 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
     tools3000::core::accessibility::announceOverlay(
         m_hwnd, toolbarButtonAccessibleName(button));
 
+    // Opening the menu must not commit a partially drawn line or deselect the active object.
+    if (button.command == ToolbarCommand::ToggleToolbarCustomizer) {
+        if (m_state->toolbarCustomizer.visible) closeToolbarCustomizerPopover(*m_state);
+        else {
+            closeAllCapturePopups(*m_state, false);
+            const auto surf = m_state->toolbarLayoutSurface;
+            openToolbarCustomizerPopover(*m_state, button.rect, surf, &m_state->toolbarLayoutViewport, true);
+        }
+        if (m_renderer) m_renderer->invalidate();
+        return;
+    }
     if (m_state->isDrawingMultiPointLine) {
         const bool keepMultiPointAlive =
             (button.command == ToolbarCommand::SelectColor ||
@@ -1518,6 +1565,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
 
         case ToolbarCommand::ToggleBeautyShell: {
             m_state->beautyShell.enabled = !m_state->beautyShell.enabled;
+            if (m_state->beautyShell.enabled) m_state->isMarkupToolActive = false;
             tools3000::core::ConfigManager::instance().set<bool>(
                 "/capture/beautyShellEnabled", m_state->beautyShell.enabled);
             if (!m_state->beautyShell.enabled &&

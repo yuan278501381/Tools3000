@@ -155,6 +155,7 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
         case ToolbarCommand::RecordStartConfirm: return tools3000::core::trWCstrFor(zh, L"正式开始录屏", L"Start Recording");
         case ToolbarCommand::Copy: return tools3000::core::trWCstrFor(zh, L"复制到剪贴板", L"Copy to Clipboard");
         case ToolbarCommand::QuickSave: return tools3000::core::trWCstrFor(zh, L"快速保存 (Ctrl+Shift+S，右键另存为)", L"Quick Save (Ctrl+Shift+S, Right-click Save As)");
+        case ToolbarCommand::ToggleToolbarCustomizer: return tools3000::core::trWCstrFor(zh, L"更多工具", L"More tools");
         case ToolbarCommand::Confirm: return tools3000::core::trWCstrFor(zh, L"确认截图", L"Confirm Capture");
         case ToolbarCommand::Cancel: return tools3000::core::trWCstrFor(zh, L"取消截图", L"Cancel Capture");
         default: break;
@@ -193,8 +194,9 @@ inline bool isToolbarButtonSelected(const ToolbarButton& button, const CaptureSt
         if (button.isSecondary) {
             return button.tool == state.currentTool;
         }
-        if (button.tool == MarkupTool::Rectangle || button.tool == MarkupTool::Ellipse ||
-            button.tool == MarkupTool::Line || button.tool == MarkupTool::Spotlight) {
+        if (button.hasDropdown &&
+            (button.tool == MarkupTool::Rectangle || button.tool == MarkupTool::Ellipse ||
+             button.tool == MarkupTool::Line || button.tool == MarkupTool::Spotlight)) {
             return state.currentTool == MarkupTool::Rectangle || state.currentTool == MarkupTool::Ellipse ||
                    state.currentTool == MarkupTool::Line || state.currentTool == MarkupTool::Spotlight;
         }

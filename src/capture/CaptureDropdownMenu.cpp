@@ -2016,7 +2016,8 @@ void closeDropdownMenu(CaptureState& state, bool restorePreview) {
 }
 
 bool hasAnyCapturePopupOpen(const CaptureState& state) noexcept {
-    return state.dropdownMenu.type != DropdownType::None ||
+    return state.toolbarCustomizer.visible ||
+           state.dropdownMenu.type != DropdownType::None ||
            state.stylePopover.type != StylePopoverType::None ||
            state.sliderPopup.type != SliderPopupType::None ||
            state.openSubmenu != SubmenuType::None ||
@@ -2025,6 +2026,9 @@ bool hasAnyCapturePopupOpen(const CaptureState& state) noexcept {
 }
 
 void closeAllCapturePopups(CaptureState& state, bool restoreDropdownPreview) {
+    if (state.toolbarCustomizer.visible) {
+        closeToolbarCustomizerPopover(state);
+    }
     if (state.dropdownMenu.type != DropdownType::None) {
         closeDropdownMenu(state, restoreDropdownPreview);
     }
