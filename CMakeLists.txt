@@ -226,6 +226,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/PinBorderChromeWindow.cpp
     src/capture/PinImageContextMenu.cpp
     src/capture/PinMemoryGovernor.cpp
+    src/capture/PinSessionStore.cpp
     src/capture/CaptureHistory.cpp
     src/capture/CaptureFeedbackSound.cpp
 )

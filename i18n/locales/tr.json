@@ -10064,6 +10064,8 @@
     "schema_1022": "Ekran ve Komşu Pencere Kenarlarına Yapıştır",
     "schema_1023": "Alt tuşuyla taşırken veya sağ tuşla yeniden boyutlandırırken çalışma alanı kenarlarına ve diğer görünür pencerelerin kenarlarına otomatik yapışır",
     "schema_1024": "Yapıştırma ve Görünüm Davranışı",
+    "schema_1025": "Başlangıçta Masaüstü Sabitlemelerini Geri Yükle",
+    "schema_1026": "Masaüstündeki tüm sabitlemeleri (görseller, şeffaf PNG'ler, metin, GIF'ler ve gruplar) yerel olarak otomatik kaydeder ve yeniden başlatmada sorunsuzca geri yükler",
     "search_scope_here": "Bu klasörde ara",
     "search_scope_parent": "Bulunduğu klasörde ara",
     "search_scope_pick_tip": "Aramayı belirli bir klasörle sınırla (Ctrl+Shift+F)",

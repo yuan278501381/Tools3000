@@ -10064,6 +10064,8 @@
     "schema_1022": "Przyciągaj do krawędzi ekranu i sąsiednich okien",
     "schema_1023": "Automatycznie przyciąga do krawędzi obszaru roboczego monitora i innych widocznych okien podczas przesuwania lub zmiany rozmiaru z klawiszem Alt",
     "schema_1024": "Wklejanie i wyświetlanie",
+    "schema_1025": "Przywracaj przypięcia na pulpicie po uruchomieniu",
+    "schema_1026": "Automatycznie zapisuje lokalnie wszystkie przypięcia na pulpicie (obrazy, przezroczyste PNG, tekst, GIF-y i grupy) oraz płynnie przywraca je po ponownym uruchomieniu",
     "search_scope_here": "Szukaj w tym folderze",
     "search_scope_parent": "Szukaj w folderze nadrzędnym",
     "search_scope_pick_tip": "Ogranicz wyszukiwanie do wybranego folderu (Ctrl+Shift+F)",

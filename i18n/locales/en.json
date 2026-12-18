@@ -10064,6 +10064,8 @@
     "schema_1022": "Snap to Screen & Window Edges",
     "schema_1023": "Automatically snap to monitor work-area edges and adjacent visible window edges when Alt-dragging or resizing",
     "schema_1024": "Paste & Display Behavior",
+    "schema_1025": "Restore Desktop Pins on Startup",
+    "schema_1026": "Automatically save desktop pins (images, transparent PNGs, text, GIFs, and groups) locally and restore them seamlessly on restart",
     "search_scope_here": "Search inside this folder",
     "search_scope_parent": "Search inside containing folder",
     "search_scope_pick_tip": "Limit search to a specific folder (Ctrl+Shift+F)",

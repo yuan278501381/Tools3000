@@ -340,7 +340,7 @@ export component ClipboardPopupWindow inherits Window {
                 }
             }
             if (ev.text == Key.Return) {
-                if (root.ime-composing) {
+                if (root.ime-composing || ev.modifiers.control || ev.modifiers.alt || ev.modifiers.meta) {
                     return reject;
                 }
                 // 必须在 search-input.has-focus 放行之前统一拦截，确保搜索框聚焦时 Enter 与 Shift+Enter 均 100% 生效！
@@ -528,7 +528,11 @@ export component ClipboardPopupWindow inherits Window {
                                         horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                         single-line: true;
                                         edited => { root.search-changed(self.text); }
-                                        accepted => { root.key-command("Enter", false, false, false); }
+                                        accepted => {
+                                            if (!root.ime-composing) {
+                                                root.key-command("Enter", false, false, false);
+                                            }
+                                        }
                                     }
 
                                     // 仅在无焦点悬浮态截获首击平稳切入可打字态；窗口已获焦后直接透传给 TextInput 原生定位光标与选区
@@ -1746,6 +1750,11 @@ export component ClipboardPopupWindow inherits Window {
                         card-inline-action(i, act) => { root.card-inline-action(i, act); }
                         card-hover-changed(i, hov, cy) => { root.card-hover-changed(i, hov, cy / 1px); }
                         list-scrolled => { root.list-scrolled(); }
+                        pane-interacted => {
+                            if (root.window-focused && !root.is-typing-in-editor && root.group-picker-mode == 0 && !root.ctx-menu-open) {
+                                root.reset-focus-to-root();
+                            }
+                        }
                         hover-tooltip(t, tx, ty) => {
                             root.tooltip-text = t;
                             root.tooltip-x = tx;
@@ -1980,6 +1989,9 @@ export component ClipboardPopupWindow inherits Window {
                         if (ev.kind == PointerEventKind.down
                             && (ev.button == PointerEventButton.left || ev.button == PointerEventButton.right)) {
                             root.group-picker-mode = 0;
+                            if (root.window-focused && !root.is-typing-in-editor) {
+                                root.reset-focus-to-root();
+                            }
                         }
                     }
                 }
@@ -2121,14 +2133,23 @@ export component ClipboardPopupWindow inherits Window {
                                     root.card-open-context-menu(hit-row, gx / 1px, gy / 1px);
                                 } else {
                                     root.ctx-menu-open = false;
+                                    if (root.window-focused && !root.is-typing-in-editor) {
+                                        root.reset-focus-to-root();
+                                    }
                                 }
                             } else if (ev.button == PointerEventButton.left) {
                                 root.ctx-menu-open = false;
+                                if (root.window-focused && !root.is-typing-in-editor) {
+                                    root.reset-focus-to-root();
+                                }
                             }
                         }
                     }
                     scroll-event(ev) => {
                         root.ctx-menu-open = false;
+                        if (root.window-focused && !root.is-typing-in-editor) {
+                            root.reset-focus-to-root();
+                        }
                         reject
                     }
                 }

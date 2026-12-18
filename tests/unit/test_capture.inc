@@ -28,6 +28,7 @@
 #include "capture/InPlaceTranslateEngine.h"
 #include "capture/CaptureFilenameTemplate.h"
 #include "capture/PinRecycleBin.h"
+#include "capture/PinSessionStore.h"
 #include "capture/PinGifDecoder.h"
 #include "capture/PinOleDragDrop.h"
 #include "capture/PinPasteCoordinator.h"
@@ -27343,4 +27344,342 @@ TEST(CaptureRegressionTest, DWriteLayoutUtils_TooltipAlignmentZeroDriftAndHudGua
         EXPECT_EQ(scopedFmt->GetParagraphAlignment(), DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         EXPECT_EQ(scopedFmt->GetWordWrapping(), DWRITE_WORD_WRAPPING_WRAP);
     }
+}
+
+namespace {
+struct ScopedTempPinSessionDir {
+    std::filesystem::path dir;
+    explicit ScopedTempPinSessionDir(const wchar_t* tag) {
+        dir = std::filesystem::temp_directory_path() /
+              (std::wstring(L"Tools3000_PinSessionTest_") + tag + L"_" +
+               std::to_wstring(GetCurrentProcessId()) + L"_" +
+               std::to_wstring(GetTickCount64()));
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+    }
+    ~ScopedTempPinSessionDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+} // namespace
+
+TEST(PinSessionStoreTest, EmptyAndFullSessionRoundTripPreservesAlphaTextGifAndGroupState) {
+    using namespace tools3000::capture;
+
+    ScopedTempPinSessionDir tmp(L"roundtrip");
+
+    // 1. 初始空目录无有效会话，安全文件名校验严防路径穿越
+    EXPECT_FALSE(PinSessionStore::hasNonEmptySessionOnDisk(tmp.dir));
+    EXPECT_FALSE(PinSessionStore::loadSessionFromDirectory(tmp.dir, true).has_value());
+    EXPECT_TRUE(PinSessionStore::isSafeMediaFileName("pin_p_1a2b_v1.png"));
+    EXPECT_TRUE(PinSessionStore::isSafeMediaFileName("pin_p_3c4d_v2.gif"));
+    EXPECT_FALSE(PinSessionStore::isSafeMediaFileName("../pin_p_1_v1.png"));
+    EXPECT_FALSE(PinSessionStore::isSafeMediaFileName("pin_sub/file.png"));
+    EXPECT_FALSE(PinSessionStore::isSafeMediaFileName("user_file.png"));
+    EXPECT_FALSE(PinSessionStore::isSafeMediaFileName("pin_bad.exe"));
+
+    // 2. 构造完整混合会话：含透明 4 通道 PNG、反色+灰度可逆原图、折叠态文本卡、2 帧 GIF 动图与分组
+    PinSessionSnapshot snap;
+    snap.schemaVersion = PinSessionStore::kSchemaVersion;
+    snap.activeGroupFilter = 1;
+    snap.createdGroups = {1, 3};
+
+    // 2a. 透明 4 通道 BGRA PNG 贴图（分组 1 + 半透明 + 鼠标穿透 + 非置顶 + 无阴影）
+    PinSessionItem alphaItem;
+    alphaItem.id = "p_alpha_1";
+    alphaItem.kind = PinSessionItemKind::Image;
+    alphaItem.contentRevision = 1;
+    alphaItem.image = cv::Mat(4, 4, CV_8UC4, cv::Scalar(40, 120, 220, 128));
+    alphaItem.image.at<cv::Vec4b>(0, 0) = cv::Vec4b(0, 0, 0, 0);
+    alphaItem.image.at<cv::Vec4b>(3, 3) = cv::Vec4b(10, 20, 30, 255);
+    alphaItem.x = 120;
+    alphaItem.y = 240;
+    alphaItem.width = 200;
+    alphaItem.height = 160;
+    alphaItem.origWidth = 4;
+    alphaItem.origHeight = 4;
+    alphaItem.scale = 1.25f;
+    alphaItem.opacity = 0.72f;
+    alphaItem.groupId = 1;
+    alphaItem.clickThrough = true;
+    alphaItem.alwaysOnTop = false;
+    alphaItem.shadowEnabled = false;
+    alphaItem.ocrScriptMode = "japan";
+    snap.items.push_back(std::move(alphaItem));
+
+    // 2b. 开启反色+灰度滤镜的 BGR 贴图：验证后台自动还原可逆彩色底图落盘
+    PinSessionItem filterItem;
+    filterItem.id = "p_filter_2";
+    filterItem.kind = PinSessionItemKind::Image;
+    filterItem.contentRevision = 1;
+    // 假设原彩像素 BGR=(10, 50, 200)，反色后存入 colorBackup=(245, 205, 55)
+    filterItem.image = cv::Mat(3, 3, CV_8UC3, cv::Scalar(120, 120, 120));
+    filterItem.rawColorBackup = cv::Mat(3, 3, CV_8UC3, cv::Scalar(245, 205, 55));
+    filterItem.needsPixelNormalization = true;
+    filterItem.inverted = true;
+    filterItem.grayscale = true;
+    filterItem.x = 400;
+    filterItem.y = 180;
+    filterItem.scale = 1.0f;
+    filterItem.opacity = 0.9f;
+    filterItem.groupId = 1;
+    snap.items.push_back(std::move(filterItem));
+
+    // 2c. 折叠态文本贴图（完整保留 UTF-8 原文、圆角、折叠态与展开前矩形）
+    PinSessionItem textItem;
+    textItem.id = "p_text_3";
+    textItem.kind = PinSessionItemKind::Text;
+    textItem.contentRevision = 1;
+    textItem.image = cv::Mat(12, 24, CV_8UC4, cv::Scalar(250, 250, 250, 255));
+    textItem.textContentUtf8 = "Hello Tools3000 pin note";
+    textItem.cardCornerRadius = 10.0f;
+    textItem.x = 80;
+    textItem.y = 90;
+    textItem.width = 140;
+    textItem.height = 36;
+    textItem.origWidth = 24;
+    textItem.origHeight = 12;
+    textItem.scale = 1.5f;
+    textItem.opacity = 0.85f;
+    textItem.groupId = 3;
+    textItem.collapsed = true;
+    textItem.hasUnfoldedRect = true;
+    textItem.unfoldedRect = RECT{300, 150, 720, 410};
+    snap.items.push_back(std::move(textItem));
+
+    // 2d. 合法 2x2 双帧 GIF89a 动图（帧 1 红 80ms，帧 2 蓝 120ms，暂停态）
+    static constexpr uint8_t kTwoFrameGif[] = {
+        'G','I','F','8','9','a',
+        0x02,0x00, 0x02,0x00,
+        0x91, 0x00, 0x00,
+        0xFF,0x00,0x00,
+        0x00,0x00,0xFF,
+        0x00,0xFF,0x00,
+        0x00,0x00,0x00,
+        0x21,0xF9,0x04,0x00, 0x08,0x00, 0x00,0x00,
+        0x2C, 0x00,0x00, 0x00,0x00, 0x02,0x00, 0x02,0x00, 0x00,
+        0x02, 0x02, 0x44, 0x01, 0x00,
+        0x21,0xF9,0x04,0x00, 0x0C,0x00, 0x00,0x00,
+        0x2C, 0x00,0x00, 0x00,0x00, 0x02,0x00, 0x02,0x00, 0x00,
+        0x02, 0x02, 0x4C, 0x01, 0x00,
+        0x3B
+    };
+    PinSessionItem gifItem;
+    gifItem.id = "p_gif_4";
+    gifItem.kind = PinSessionItemKind::Gif;
+    gifItem.contentRevision = 1;
+    gifItem.gifBytes.assign(std::begin(kTwoFrameGif), std::end(kTwoFrameGif));
+    gifItem.x = 640;
+    gifItem.y = 320;
+    gifItem.scale = 2.0f;
+    gifItem.opacity = 1.0f;
+    gifItem.groupId = 1;
+    gifItem.gifPlaying = false;
+    snap.items.push_back(std::move(gifItem));
+
+    ASSERT_TRUE(PinSessionStore::saveSessionToDirectory(tmp.dir, snap));
+    EXPECT_TRUE(PinSessionStore::hasNonEmptySessionOnDisk(tmp.dir));
+
+    const auto loadedOpt = PinSessionStore::loadSessionFromDirectory(tmp.dir, /*decodeMedia=*/true);
+    ASSERT_TRUE(loadedOpt.has_value());
+    const auto& loaded = *loadedOpt;
+    EXPECT_EQ(loaded.schemaVersion, PinSessionStore::kSchemaVersion);
+    EXPECT_EQ(loaded.activeGroupFilter, 1);
+    ASSERT_EQ(loaded.createdGroups.size(), 2u);
+    EXPECT_EQ(loaded.createdGroups[0], 1);
+    EXPECT_EQ(loaded.createdGroups[1], 3);
+    ASSERT_EQ(loaded.items.size(), 4u);
+
+    // 验证透明 4 通道 PNG 像素及 Alpha 通道无损往返
+    const auto& rAlpha = loaded.items[0];
+    EXPECT_EQ(rAlpha.id, "p_alpha_1");
+    EXPECT_EQ(rAlpha.kind, PinSessionItemKind::Image);
+    EXPECT_EQ(rAlpha.groupId, 1);
+    EXPECT_NEAR(rAlpha.scale, 1.25f, 0.001f);
+    EXPECT_NEAR(rAlpha.opacity, 0.72f, 0.001f);
+    EXPECT_TRUE(rAlpha.clickThrough);
+    EXPECT_FALSE(rAlpha.alwaysOnTop);
+    EXPECT_FALSE(rAlpha.shadowEnabled);
+    EXPECT_EQ(rAlpha.ocrScriptMode, "japan");
+    ASSERT_FALSE(rAlpha.image.empty());
+    EXPECT_EQ(rAlpha.image.type(), CV_8UC4);
+    EXPECT_EQ(rAlpha.image.at<cv::Vec4b>(0, 0), cv::Vec4b(0, 0, 0, 0));
+    EXPECT_EQ(rAlpha.image.at<cv::Vec4b>(1, 1), cv::Vec4b(40, 120, 220, 128));
+    EXPECT_EQ(rAlpha.image.at<cv::Vec4b>(3, 3), cv::Vec4b(10, 20, 30, 255));
+
+    // 验证反色+灰度滤镜落盘已归一化为可逆原彩 (10, 50, 200)
+    const auto& rFilter = loaded.items[1];
+    EXPECT_TRUE(rFilter.inverted);
+    EXPECT_TRUE(rFilter.grayscale);
+    ASSERT_FALSE(rFilter.image.empty());
+    EXPECT_EQ(rFilter.image.at<cv::Vec3b>(1, 1), cv::Vec3b(10, 50, 200));
+
+    // 验证折叠态文本贴图与展开前矩形
+    const auto& rText = loaded.items[2];
+    EXPECT_EQ(rText.kind, PinSessionItemKind::Text);
+    EXPECT_EQ(rText.textContentUtf8, "Hello Tools3000 pin note");
+    EXPECT_NEAR(rText.cardCornerRadius, 10.0f, 0.01f);
+    EXPECT_EQ(rText.groupId, 3);
+    EXPECT_TRUE(rText.collapsed);
+    EXPECT_TRUE(rText.hasUnfoldedRect);
+    EXPECT_EQ(rText.unfoldedRect.left, 300);
+    EXPECT_EQ(rText.unfoldedRect.top, 150);
+    EXPECT_EQ(rText.unfoldedRect.right, 720);
+    EXPECT_EQ(rText.unfoldedRect.bottom, 410);
+
+    // 验证 GIF 原始字节流与多帧解码无损往返
+    const auto& rGif = loaded.items[3];
+    EXPECT_EQ(rGif.kind, PinSessionItemKind::Gif);
+    EXPECT_FALSE(rGif.gifPlaying);
+    EXPECT_EQ(rGif.groupId, 1);
+    const std::vector<uint8_t> expectedGif(std::begin(kTwoFrameGif), std::end(kTwoFrameGif));
+    EXPECT_EQ(rGif.gifBytes, expectedGif);
+    ASSERT_EQ(rGif.decodedGifFrames.size(), 2u);
+    ASSERT_EQ(rGif.decodedGifDelaysMs.size(), 2u);
+    EXPECT_EQ(rGif.decodedGifDelaysMs[0], 80);
+    EXPECT_EQ(rGif.decodedGifDelaysMs[1], 120);
+}
+
+TEST(PinSessionStoreTest, ClosingLastPinWritesEmptySessionAndCleansOrphanMedia) {
+    using namespace tools3000::capture;
+
+    ScopedTempPinSessionDir tmp(L"orphans");
+
+    // 放入一个不属于 pin_ 前缀的用户文件，确保孤儿清理绝不误删
+    const auto userFile = tmp.dir / L"user_keep.png";
+    {
+        std::ofstream ofs(userFile, std::ios::binary);
+        ofs << "keep-me";
+    }
+
+    PinSessionSnapshot twoPins;
+    for (int i = 1; i <= 2; ++i) {
+        PinSessionItem item;
+        item.id = "p_item_" + std::to_string(i);
+        item.kind = PinSessionItemKind::Image;
+        item.contentRevision = 1;
+        item.image = cv::Mat(8, 8, CV_8UC3, cv::Scalar(i * 40, 80, 120));
+        twoPins.items.push_back(std::move(item));
+    }
+    ASSERT_TRUE(PinSessionStore::saveSessionToDirectory(tmp.dir, twoPins));
+    const auto media1 = tmp.dir / L"pin_p_item_1_v1.png";
+    const auto media2 = tmp.dir / L"pin_p_item_2_v1.png";
+    EXPECT_TRUE(std::filesystem::exists(media1));
+    EXPECT_TRUE(std::filesystem::exists(media2));
+
+    // 关闭第 1 张贴图，仅剩第 2 张：media1 必须被自动清理
+    PinSessionSnapshot onePin;
+    onePin.items.push_back(twoPins.items[1]);
+    ASSERT_TRUE(PinSessionStore::saveSessionToDirectory(tmp.dir, onePin));
+    EXPECT_FALSE(std::filesystem::exists(media1));
+    EXPECT_TRUE(std::filesystem::exists(media2));
+    EXPECT_TRUE(std::filesystem::exists(userFile));
+
+    // 关闭最后一张贴图：写入空 items 并清掉全部托管 pin_*.png，彻底防止重启后复活
+    PinSessionSnapshot emptySnap;
+    ASSERT_TRUE(PinSessionStore::saveSessionToDirectory(tmp.dir, emptySnap));
+    EXPECT_FALSE(PinSessionStore::hasNonEmptySessionOnDisk(tmp.dir));
+    EXPECT_FALSE(std::filesystem::exists(media1));
+    EXPECT_FALSE(std::filesystem::exists(media2));
+    EXPECT_TRUE(std::filesystem::exists(userFile));
+
+    const auto reloaded = PinSessionStore::loadSessionFromDirectory(tmp.dir, true);
+    ASSERT_TRUE(reloaded.has_value());
+    EXPECT_TRUE(reloaded->items.empty());
+}
+
+TEST(PinSessionStoreTest, ShutdownGuardPreventsCloseAllFromOverwritingSavedSession) {
+    using namespace tools3000::capture;
+
+    ScopedTempPinSessionDir tmp(L"shutdown_guard");
+    PinSessionStore store(tmp.dir, /*bypassTestModeGate=*/true);
+
+    std::vector<PinSessionItem> livePins;
+    for (int i = 1; i <= 2; ++i) {
+        PinSessionItem item;
+        item.id = "p_live_" + std::to_string(i);
+        item.kind = PinSessionItemKind::Image;
+        item.contentRevision = 1;
+        item.groupId = i;
+        item.image = cv::Mat(6, 6, CV_8UC3, cv::Scalar(30 * i, 100, 200));
+        livePins.push_back(std::move(item));
+    }
+
+    PinSessionHooks hooks{};
+    hooks.captureSnapshot = [&livePins]() -> PinSessionSnapshot {
+        PinSessionSnapshot s;
+        s.items = livePins;
+        return s;
+    };
+    hooks.postToUiThread = [](std::function<void()> fn) {
+        if (fn) fn();
+    };
+    store.initialize(std::move(hooks));
+    EXPECT_FALSE(store.isShuttingDown());
+
+    // 1. 退出前同步终极刷盘并拉起 shuttingDown 守卫
+    store.flushSyncAndBeginShutdown();
+    EXPECT_TRUE(store.isShuttingDown());
+
+    // 2. 模拟随后 PinWindow::closeAll() 销毁全部窗口并尝试触发保存
+    livePins.clear();
+    store.scheduleSave();
+    store.scheduleSave();
+
+    // 3. 验证磁盘会话完整保留退出前存活的 2 张贴图，绝未被 closeAll() 覆写为空
+    const auto reloaded = PinSessionStore::loadSessionFromDirectory(tmp.dir, true);
+    ASSERT_TRUE(reloaded.has_value());
+    ASSERT_EQ(reloaded->items.size(), 2u);
+    EXPECT_EQ(reloaded->items[0].id, "p_live_1");
+    EXPECT_EQ(reloaded->items[0].groupId, 1);
+    EXPECT_EQ(reloaded->items[1].id, "p_live_2");
+    EXPECT_EQ(reloaded->items[1].groupId, 2);
+}
+
+TEST(PinSessionStoreTest, MultiMonitorClampPullsDisconnectedDisplayBackIntoVisibleWorkArea) {
+    using namespace tools3000::capture;
+
+    const RECT primary{0, 0, 1920, 1040};
+    const RECT rightSecondary{1920, 0, 3840, 1040};
+    const std::vector<RECT> singleMonitor{primary};
+    const std::vector<RECT> dualMonitors{primary, rightSecondary};
+
+    // 1. 主屏内合法位置保持原位不动
+    const RECT inPrimary{100, 120, 500, 420};
+    const RECT r1 = PinSessionStore::clampRectToAvailableMonitors(inPrimary, singleMonitor, primary);
+    EXPECT_EQ(r1.left, 100);
+    EXPECT_EQ(r1.top, 120);
+    EXPECT_EQ(r1.right, 500);
+    EXPECT_EQ(r1.bottom, 420);
+
+    // 2. 双屏均在线时，副屏贴图保持原位不动
+    const RECT onRightMonitor{2400, 180, 2800, 480};
+    const RECT r2 = PinSessionStore::clampRectToAvailableMonitors(onRightMonitor, dualMonitors, primary);
+    EXPECT_EQ(r2.left, 2400);
+    EXPECT_EQ(r2.top, 180);
+
+    // 3. 拔掉右侧副屏仅剩主屏：原右侧副屏贴图自动安全夹回主屏可见工作区右缘
+    const RECT r3 = PinSessionStore::clampRectToAvailableMonitors(onRightMonitor, singleMonitor, primary);
+    EXPECT_EQ(r3.left, 1520);
+    EXPECT_EQ(r3.right, 1920);
+    EXPECT_EQ(r3.top, 180);
+    EXPECT_EQ(r3.bottom, 480);
+
+    // 4. 拔掉左侧负坐标副屏：原负坐标贴图自动安全拉回主屏左缘
+    const RECT onDisconnectedLeft{-1400, 300, -1000, 600};
+    const RECT r4 = PinSessionStore::clampRectToAvailableMonitors(onDisconnectedLeft, singleMonitor, primary);
+    EXPECT_EQ(r4.left, 0);
+    EXPECT_EQ(r4.right, 400);
+    EXPECT_EQ(r4.top, 300);
+    EXPECT_EQ(r4.bottom, 600);
+
+    // 5. 超大贴图漂移至屏外：安全贴靠主屏工作区左上角
+    const RECT oversizedOffscreen{3000, 2000, 5400, 3400};
+    const RECT r5 = PinSessionStore::clampRectToAvailableMonitors(oversizedOffscreen, singleMonitor, primary);
+    EXPECT_EQ(r5.left, 0);
+    EXPECT_EQ(r5.top, 0);
+    EXPECT_EQ(r5.right - r5.left, 2400);
+    EXPECT_EQ(r5.bottom - r5.top, 1400);
 }

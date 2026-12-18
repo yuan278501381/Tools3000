@@ -32,12 +32,12 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HRGN, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
 };
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, ReleaseCapture, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LWIN,
-    VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
+    VK_MENU, VK_RBUTTON, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -65,11 +65,14 @@ const WM_CLIP_SYNC_CURSOR: u32 = WM_APP + 0x42;
 const WM_CLIP_RESET_POINTER_GRAB: u32 = WM_APP + 0x43;
 const WM_CLIP_ESCAPE_FALLBACK: u32 = WM_APP + 0x44;
 const WM_CLIP_GROUP_NAV_FALLBACK: u32 = WM_APP + 0x45;
+const WM_CLIP_ENTER_FALLBACK: u32 = WM_APP + 0x46;
 const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
 const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
 const HID_USAGE_GENERIC_KEYBOARD: u16 = 0x06;
 const WM_IME_STARTCOMPOSITION_MSG: u32 = 0x010D;
 const WM_IME_ENDCOMPOSITION_MSG: u32 = 0x010E;
+const VK_PROCESSKEY_CODE: u16 = 0x00E5;
+const GCS_COMPSTR: u32 = 0x0008;
 const MK_LBUTTON_MASK: usize = 0x0001;
 
 const MIN_WINDOW_WIDTH_DIP: i32 = 380;
@@ -95,6 +98,9 @@ static CLIP_LAST_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 static PENDING_NATIVE_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
 static ESCAPE_HANDLED_BY_SLINT: AtomicBool = AtomicBool::new(false);
 static ESCAPE_FALLBACK_POSTED: AtomicBool = AtomicBool::new(false);
+static ENTER_HANDLED_BY_SLINT: AtomicBool = AtomicBool::new(false);
+static ENTER_FALLBACK_POSTED: AtomicBool = AtomicBool::new(false);
+static ENTER_FALLBACK_SHIFT: AtomicBool = AtomicBool::new(false);
 static GROUP_NAV_SEQ: AtomicU64 = AtomicU64::new(0);
 static GROUP_NAV_HANDLED_SEQ: AtomicU64 = AtomicU64::new(0);
 static CLIP_SUPPRESS_DEACTIVATE_NOTIFY: AtomicBool = AtomicBool::new(false);
@@ -128,6 +134,10 @@ pub enum LocalWin32Event {
     GroupNavFallback {
         step: i32,
         is_bare_arrow: bool,
+    },
+    /// Win32 事后回车粘贴兜底（仅当窗口获焦态 Slint 未消费 VK_RETURN 且非编辑/弹窗态时投递，支持 Shift+Enter 纯文本粘贴）
+    EnterFallback {
+        shift: bool,
     },
 }
 
@@ -230,6 +240,10 @@ pub fn mark_escape_handled_by_slint() {
     ESCAPE_HANDLED_BY_SLINT.store(true, Ordering::Release);
 }
 
+pub fn mark_enter_handled_by_slint() {
+    ENTER_HANDLED_BY_SLINT.store(true, Ordering::Release);
+}
+
 pub fn mark_group_nav_handled_by_slint() {
     let cur = GROUP_NAV_SEQ.load(Ordering::Acquire);
     GROUP_NAV_HANDLED_SEQ.fetch_max(cur, Ordering::AcqRel);
@@ -306,6 +320,9 @@ pub fn cleanup_thread_local_resources() {
     PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
     ESCAPE_HANDLED_BY_SLINT.store(false, Ordering::Release);
     ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
+    ENTER_HANDLED_BY_SLINT.store(false, Ordering::Release);
+    ENTER_FALLBACK_POSTED.store(false, Ordering::Release);
+    ENTER_FALLBACK_SHIFT.store(false, Ordering::Release);
     CLIP_SUPPRESS_DEACTIVATE_NOTIFY.store(false, Ordering::Release);
     mark_group_nav_handled_by_slint();
 }
@@ -389,6 +406,11 @@ pub(crate) fn should_emit_window_deactivated(active: bool, suppress_local_hide: 
 #[inline]
 pub fn set_no_activate_flag(no_activate: bool) {
     CLIP_NO_ACTIVATE_MODE.store(no_activate, Ordering::Release);
+}
+
+#[inline]
+pub fn is_no_activate_mode() -> bool {
+    CLIP_NO_ACTIVATE_MODE.load(Ordering::Acquire)
 }
 
 #[inline]
@@ -487,6 +509,47 @@ pub(crate) const fn unpack_group_nav_wparam(raw: usize) -> (i32, bool) {
     let step = if (raw & 1) == 0 { -1 } else { 1 };
     let is_bare_arrow = (raw & 2) != 0;
     (step, is_bare_arrow)
+}
+
+/// 纯函数：解析 Win32 硬件 VK_RETURN 是否属于回车粘贴兜底候选键（仅裸 Enter 与 Shift+Enter，屏蔽 Ctrl/Alt/Win 组合）。
+/// 返回 `Some(shift)` 表示允许兜底及其 Shift 纯文本修饰态。
+#[inline]
+pub(crate) fn resolve_win32_enter_fallback_key(
+    vk: u16,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    win_down: bool,
+) -> Option<bool> {
+    if vk == VK_RETURN.0 && !ctrl && !alt && !win_down {
+        Some(shift)
+    } else {
+        None
+    }
+}
+
+/// 纯函数：判定 Win32 事后回车兜底 (WM_CLIP_ENTER_FALLBACK) 是否应执行粘贴（SSOT，杜绝双重粘贴与编辑/弹窗态误贴）：
+/// - 窗口必须可见、非真实 IME 组字态、且 Slint 未同步消费本次按键；
+/// - 详情正文编辑、新建分组、重命名分组、分组选择弹窗或右键菜单打开时严格屏蔽。
+#[inline]
+pub(crate) fn should_dispatch_enter_fallback(
+    window_visible: bool,
+    ime_composing: bool,
+    handled_by_slint: bool,
+    detail_is_editing: bool,
+    creating_group: bool,
+    renaming_group: bool,
+    group_picker_open: bool,
+    ctx_menu_open: bool,
+) -> bool {
+    window_visible
+        && !ime_composing
+        && !handled_by_slint
+        && !detail_is_editing
+        && !creating_group
+        && !renaming_group
+        && !group_picker_open
+        && !ctx_menu_open
 }
 
 #[inline]
@@ -679,6 +742,68 @@ pub fn is_ime_composing() -> bool {
     CLIP_IME_COMPOSING.load(Ordering::Acquire)
 }
 
+type ImmGetContextFn = unsafe extern "system" fn(HWND) -> isize;
+type ImmGetCompositionStringWFn = unsafe extern "system" fn(isize, u32, *mut c_void, u32) -> i32;
+type ImmReleaseContextFn = unsafe extern "system" fn(HWND, isize) -> i32;
+
+struct Imm32Api {
+    get_context: ImmGetContextFn,
+    get_comp_str_w: ImmGetCompositionStringWFn,
+    release_context: ImmReleaseContextFn,
+}
+
+fn imm32_api() -> Option<&'static Imm32Api> {
+    static CACHED: OnceLock<Option<Imm32Api>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| unsafe {
+            let hmod = GetModuleHandleW(windows::core::w!("imm32.dll"))
+                .or_else(|_| LoadLibraryW(windows::core::w!("imm32.dll")))
+                .ok()?;
+            let p_get = GetProcAddress(hmod, windows::core::s!("ImmGetContext"))?;
+            let p_str = GetProcAddress(hmod, windows::core::s!("ImmGetCompositionStringW"))?;
+            let p_rel = GetProcAddress(hmod, windows::core::s!("ImmReleaseContext"))?;
+            Some(Imm32Api {
+                get_context: std::mem::transmute(p_get),
+                get_comp_str_w: std::mem::transmute(p_str),
+                release_context: std::mem::transmute(p_rel),
+            })
+        })
+        .as_ref()
+}
+
+/// 实时核验并自愈 IME 组字态（根治第三方中文输入法切窗漏发 WM_IME_ENDCOMPOSITION 导致
+/// CLIP_IME_COMPOSING 永久卡死 true、进而全面屏蔽 Enter / Escape 的顽疾）：
+/// 仅在原子标记为 true 时通过 ImmGetCompositionStringW(GCS_COMPSTR) 实查底层真实组字串；
+/// 若真实无活跃组字串（<= 0 或无 IMC），自动复位标记并同步通知 Slint 刷新 ime-composing。
+pub fn reconcile_ime_composing_state(hwnd: HWND) -> bool {
+    if !CLIP_IME_COMPOSING.load(Ordering::Acquire) {
+        return false;
+    }
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        if CLIP_IME_COMPOSING.swap(false, Ordering::AcqRel) {
+            emit_local_state(LocalWin32Event::ImeChanged(false));
+        }
+        return false;
+    }
+    let Some(api) = imm32_api() else {
+        return CLIP_IME_COMPOSING.load(Ordering::Acquire);
+    };
+    let genuinely_composing = unsafe {
+        let himc = (api.get_context)(hwnd);
+        if himc == 0 {
+            false
+        } else {
+            let bytes = (api.get_comp_str_w)(himc, GCS_COMPSTR, std::ptr::null_mut(), 0);
+            let _ = (api.release_context)(hwnd, himc);
+            bytes > 0
+        }
+    };
+    if !genuinely_composing && CLIP_IME_COMPOSING.swap(false, Ordering::AcqRel) {
+        emit_local_state(LocalWin32Event::ImeChanged(false));
+    }
+    genuinely_composing
+}
+
 pub fn is_in_size_move() -> bool {
     CLIP_IN_SIZE_MOVE.load(Ordering::Acquire)
 }
@@ -705,6 +830,9 @@ pub fn force_hide_hwnd(hwnd: HWND, keep_topmost: bool) {
     PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
     ESCAPE_HANDLED_BY_SLINT.store(false, Ordering::Release);
     ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
+    ENTER_HANDLED_BY_SLINT.store(false, Ordering::Release);
+    ENTER_FALLBACK_POSTED.store(false, Ordering::Release);
+    ENTER_FALLBACK_SHIFT.store(false, Ordering::Release);
     mark_group_nav_handled_by_slint();
     // 异步排队顶层复位，绝不在 Slint 回调（如点击 X 按钮 / 点击粘贴）栈内重入 dispatch_event！
     schedule_pointer_grab_reset(hwnd, false);
@@ -1369,7 +1497,7 @@ unsafe fn clip_subclass_proc_inner(
             ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
             if !ESCAPE_HANDLED_BY_SLINT.swap(false, Ordering::AcqRel)
                 && is_window_visible(hwnd)
-                && !is_ime_composing()
+                && !reconcile_ime_composing_state(hwnd)
             {
                 let cb = ESCAPE_FALLBACK_SINK.with(|c| c.borrow().clone());
                 if let Some(f) = cb {
@@ -1390,7 +1518,7 @@ unsafe fn clip_subclass_proc_inner(
             let (step, is_bare_arrow) = unpack_group_nav_wparam(wparam.0);
             if seq > GROUP_NAV_HANDLED_SEQ.load(Ordering::Acquire)
                 && is_window_visible(hwnd)
-                && !is_ime_composing()
+                && !reconcile_ime_composing_state(hwnd)
             {
                 GROUP_NAV_HANDLED_SEQ.fetch_max(seq, Ordering::AcqRel);
                 emit_local_state(LocalWin32Event::GroupNavFallback {
@@ -1400,9 +1528,24 @@ unsafe fn clip_subclass_proc_inner(
             }
             return LRESULT(0);
         }
+        WM_CLIP_ENTER_FALLBACK => {
+            ENTER_FALLBACK_POSTED.store(false, Ordering::Release);
+            let handled = ENTER_HANDLED_BY_SLINT.swap(false, Ordering::AcqRel);
+            let shift = ENTER_FALLBACK_SHIFT.swap(false, Ordering::AcqRel);
+            let ime_composing = reconcile_ime_composing_state(hwnd);
+            if !handled && is_window_visible(hwnd) && !ime_composing {
+                emit_local_state(LocalWin32Event::EnterFallback { shift });
+            }
+            return LRESULT(0);
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            if is_window_visible(hwnd) && !is_ime_composing() {
-                let vk = (wparam.0 & 0xFFFF) as u16;
+            let vk = (wparam.0 & 0xFFFF) as u16;
+            let ime_composing = if vk == VK_PROCESSKEY_CODE {
+                is_ime_composing()
+            } else {
+                reconcile_ime_composing_state(hwnd)
+            };
+            if is_window_visible(hwnd) && !ime_composing {
                 // 同步结合 GetKeyState（消息队列逻辑态）与 GetAsyncKeyState（实时物理态），
                 // 保障 SendInput 毫秒级批量注入的鼠标摇杆快捷键（Alt+Left/Right、Ctrl+Tab）100% 精准识别。
                 let is_mod_down = |mod_vk: i32| -> bool {
@@ -1434,7 +1577,7 @@ unsafe fn clip_subclass_proc_inner(
                     let res = DefSubclassProc(hwnd, msg, wparam, lparam);
                     if GROUP_NAV_HANDLED_SEQ.load(Ordering::Acquire) < seq
                         && is_window_visible(hwnd)
-                        && !is_ime_composing()
+                        && !reconcile_ime_composing_state(hwnd)
                     {
                         let _ = PostMessageW(
                             hwnd,
@@ -1448,20 +1591,47 @@ unsafe fn clip_subclass_proc_inner(
                     }
                     return res;
                 }
-            }
-            if msg == WM_KEYDOWN && wparam.0 == VK_ESCAPE.0 as usize && !is_ime_composing() {
-                ESCAPE_HANDLED_BY_SLINT.store(false, Ordering::Release);
-                let res = DefSubclassProc(hwnd, msg, wparam, lparam);
-                if !ESCAPE_HANDLED_BY_SLINT.load(Ordering::Acquire)
-                    && is_window_visible(hwnd)
-                    && !is_ime_composing()
-                    && !ESCAPE_FALLBACK_POSTED.swap(true, Ordering::AcqRel)
-                {
-                    if PostMessageW(hwnd, WM_CLIP_ESCAPE_FALLBACK, WPARAM(0), LPARAM(0)).is_err() {
-                        ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
+                if msg == WM_KEYDOWN {
+                    if let Some(shift_for_enter) =
+                        resolve_win32_enter_fallback_key(vk, ctrl, alt, shift, win_down)
+                    {
+                        ENTER_HANDLED_BY_SLINT.store(false, Ordering::Release);
+                        let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                        if !ENTER_HANDLED_BY_SLINT.load(Ordering::Acquire)
+                            && is_window_visible(hwnd)
+                            && !reconcile_ime_composing_state(hwnd)
+                        {
+                            ENTER_FALLBACK_SHIFT.store(shift_for_enter, Ordering::Release);
+                            if !ENTER_FALLBACK_POSTED.swap(true, Ordering::AcqRel) {
+                                if PostMessageW(
+                                    hwnd,
+                                    WM_CLIP_ENTER_FALLBACK,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                )
+                                .is_err()
+                                {
+                                    ENTER_FALLBACK_POSTED.store(false, Ordering::Release);
+                                }
+                            }
+                        }
+                        return res;
                     }
                 }
-                return res;
+                if msg == WM_KEYDOWN && wparam.0 == VK_ESCAPE.0 as usize {
+                    ESCAPE_HANDLED_BY_SLINT.store(false, Ordering::Release);
+                    let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    if !ESCAPE_HANDLED_BY_SLINT.load(Ordering::Acquire)
+                        && is_window_visible(hwnd)
+                        && !reconcile_ime_composing_state(hwnd)
+                        && !ESCAPE_FALLBACK_POSTED.swap(true, Ordering::AcqRel)
+                    {
+                        if PostMessageW(hwnd, WM_CLIP_ESCAPE_FALLBACK, WPARAM(0), LPARAM(0)).is_err() {
+                            ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
+                        }
+                    }
+                    return res;
+                }
             }
         }
         WM_CLOSE => {
@@ -1860,445 +2030,5 @@ unsafe fn sync_cursor_before_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn auto_heal_triggers_only_when_button_released_and_grab_leaked() {
-        assert!(should_auto_heal_pointer_grab_on_mousemove(false, false, true, false));
-        assert!(!should_auto_heal_pointer_grab_on_mousemove(true, true, true, false));
-        assert!(!should_auto_heal_pointer_grab_on_mousemove(false, true, true, false));
-        assert!(!should_auto_heal_pointer_grab_on_mousemove(false, false, false, false));
-        assert!(!should_auto_heal_pointer_grab_on_mousemove(false, false, true, true));
-    }
-
-    #[test]
-    fn closed_grab_cursor_never_locks_outside_active_sizemove_drag() {
-        assert!(should_force_closed_grab_cursor(true, true, true));
-        assert!(!should_force_closed_grab_cursor(true, false, true));
-        assert!(!should_force_closed_grab_cursor(true, true, false));
-        assert!(!should_force_closed_grab_cursor(false, true, true));
-    }
-
-    #[test]
-    fn window_activated_suppressed_while_in_no_activate_mode() {
-        // 仅在真正交互激活（active=true 且已退出无焦点悬浮态 no_activate_mode=false）时才上报 windowActivated
-        assert!(should_emit_window_activated(true, false));
-        // winit::show() 在无焦点悬浮态触发的瞬态 WM_ACTIVATE(WA_ACTIVE) 必须被精准拦截
-        assert!(!should_emit_window_activated(true, true));
-        // 失活事件不走 windowActivated 分支
-        assert!(!should_emit_window_activated(false, false));
-        assert!(!should_emit_window_activated(false, true));
-    }
-
-    #[test]
-    fn client_lparam_roundtrips_negative_offscreen_coordinates() {
-        let lp = make_client_lparam(-10000, -10000);
-        let x = (lp.0 as u16) as i16;
-        let y = ((lp.0 >> 16) as u16) as i16;
-        assert_eq!(x, -10000);
-        assert_eq!(y, -10000);
-    }
-
-    #[test]
-    fn frameless_style_sanitizer_strips_caption_while_preserving_resize_and_max() {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SIZEBOX,
-            WS_VISIBLE,
-        };
-        let winit_default = WS_CAPTION.0
-            | WS_BORDER.0
-            | WS_DLGFRAME.0
-            | WS_SYSMENU.0
-            | WS_CLIPSIBLINGS.0
-            | WS_SIZEBOX.0
-            | WS_MAXIMIZEBOX.0
-            | WS_MINIMIZEBOX.0
-            | WS_VISIBLE.0;
-        let clean = strip_frameless_caption_style(winit_default);
-        assert_eq!(clean & WS_CAPTION.0, 0);
-        assert_eq!(clean & WS_BORDER.0, 0);
-        assert_eq!(clean & WS_DLGFRAME.0, 0);
-        assert_eq!(clean & WS_SYSMENU.0, 0);
-        assert_ne!(clean & WS_SIZEBOX.0, 0);
-        assert_ne!(clean & WS_MAXIMIZEBOX.0, 0);
-        assert_ne!(clean & WS_MINIMIZEBOX.0, 0);
-        assert_ne!(clean & WS_CLIPSIBLINGS.0, 0);
-        assert_ne!(clean & WS_VISIBLE.0, 0);
-
-        let winit_ex = WS_EX_WINDOWEDGE.0
-            | WS_EX_DLGMODALFRAME.0
-            | WS_EX_CLIENTEDGE.0
-            | WS_EX_TOOLWINDOW.0
-            | WS_EX_NOACTIVATE.0
-            | WS_EX_TOPMOST.0
-            | WS_EX_ACCEPTFILES.0;
-        let clean_ex = strip_frameless_ex_style(winit_ex);
-        assert_eq!(clean_ex & WS_EX_WINDOWEDGE.0, 0);
-        assert_eq!(clean_ex & WS_EX_DLGMODALFRAME.0, 0);
-        assert_eq!(clean_ex & WS_EX_CLIENTEDGE.0, 0);
-        assert_ne!(clean_ex & WS_EX_TOOLWINDOW.0, 0);
-        assert_ne!(clean_ex & WS_EX_NOACTIVATE.0, 0);
-        assert_ne!(clean_ex & WS_EX_TOPMOST.0, 0);
-        assert_ne!(clean_ex & WS_EX_ACCEPTFILES.0, 0);
-
-        let runtime_src = include_str!("ui_runtime.rs");
-        assert!(
-            runtime_src.contains("with_undecorated_shadow(win32_host::should_use_win11_hardware_corners())"),
-            "clipboard_ui must disable winit undecorated_shadow on Win10/Server/RDP to eliminate 1px top blue bar"
-        );
-    }
-
-    #[test]
-    fn slint_ui_enforces_frameless_pointer_and_flickable_contracts() {
-        let slint_src = include_str!("../ui/clipboard.slint");
-        assert!(
-            slint_src.contains("resize-border-width: 0px;"),
-            "ClipboardPopupWindow must disable winit built-in resize-border-width to prevent cursor/grab deadlock"
-        );
-        let flickable_count = slint_src.matches("Flickable {").count();
-        let drag_pan_disabled_count = slint_src.matches("mouse-drag-pan-enabled: false;").count();
-        assert!(flickable_count >= 7, "expected at least 7 Flickable blocks");
-        assert_eq!(
-            flickable_count, drag_pan_disabled_count,
-            "every desktop Flickable must explicitly set mouse-drag-pan-enabled: false"
-        );
-        let drag_strip_count = slint_src.matches("WindowDragStrip {").count();
-        assert!(
-            drag_strip_count >= 5,
-            "header, filter bar (outer+inner Flickable), and group bar (outer+inner Flickable) must all wire WindowDragStrip"
-        );
-    }
-
-    #[test]
-    fn create_window_hints_guard_preserves_initial_rect_and_restores_previous() {
-        assert_eq!(current_create_hints(), None);
-        {
-            let _g1 = WindowCreateHintsGuard::enter(true, Some((1616, 594, 1283, 956)));
-            let h1 = current_create_hints().expect("outer hints");
-            assert!(!h1.active);
-            assert!(h1.skip_taskbar);
-            assert_eq!(h1.initial_rect, Some((1616, 594, 1283, 956)));
-            {
-                let _g2 = WindowCreateHintsGuard::enter(false, None);
-                let h2 = current_create_hints().expect("inner hints");
-                assert!(h2.active);
-                assert_eq!(h2.initial_rect, None);
-            }
-            assert_eq!(current_create_hints(), Some(h1));
-        }
-        assert_eq!(current_create_hints(), None);
-    }
-
-    #[test]
-    fn icons_use_official_lucide_svg_without_unscaled_path_stroke_inflation() {
-        let icons_slint = include_str!("../ui/icons.slint");
-        assert!(
-            !icons_slint.contains("Path {"),
-            "VectorIcon must not use Slint Path with unscaled stroke-width (causes 14px file-text/palette icons to clump)"
-        );
-        assert!(
-            icons_slint.contains("colorize: root.icon-color;"),
-            "VectorIcon must render official Lucide SVGs with Image.colorize for theme/accent tinting"
-        );
-        let icons_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui").join("icons");
-        for required in [
-            "file-text.svg",
-            "palette.svg",
-            "image.svg",
-            "folder-open.svg",
-            "languages.svg",
-            "locate-fixed.svg",
-            "pin-off.svg",
-            "rows-2.svg",
-            "rows-3.svg",
-            "rows-4.svg",
-            "panel-right.svg",
-            "panel-right-close.svg",
-            "layout-list.svg",
-        ] {
-            let p = icons_dir.join(required);
-            let svg = std::fs::read_to_string(&p)
-                .unwrap_or_else(|e| panic!("missing official Lucide SVG {}: {}", p.display(), e));
-            assert!(svg.contains("viewBox=\"0 0 24 24\""), "{required} missing 24x24 viewBox");
-            assert!(svg.contains("stroke-width=\"2\""), "{required} must preserve Lucide 2px viewBox stroke");
-            assert!(!svg.contains("currentColor"), "{required} must use #000000 for deterministic Image.colorize");
-        }
-    }
-
-    #[test]
-    fn theme_background_colorref_matches_tokens_bgr_order() {
-        // Dark #111216 -> R=0x11, G=0x12, B=0x16 -> BGR 0x00161211
-        assert_eq!(theme_background_colorref(true), 0x0016_1211);
-        // Light #FAFAFA -> R=0xFA, G=0xFA, B=0xFA -> BGR 0x00FAFAFA
-        assert_eq!(theme_background_colorref(false), 0x00FA_FAFA);
-    }
-
-    #[test]
-    fn cold_start_render_and_focus_ring_contracts_hold() {
-        let runtime_src = include_str!("ui_runtime.rs");
-        assert!(
-            runtime_src.contains("attrs.with_transparent(false)"),
-            "clipboard window must disable winit default transparent DWM blur-behind to prevent cold-start GDI alpha punch-through"
-        );
-        assert!(
-            runtime_src.contains("COLD_FONT_FIRST_FRAME_WAIT_MS"),
-            "cold start must perform bounded font prefetch convergence before creating the first window"
-        );
-        assert!(
-            runtime_src.contains("request_full_window_redraw"),
-            "show and late font/theme updates must trigger full-window repaint to bypass softbuffer stale partial age"
-        );
-
-        let components_src = include_str!("../ui/components.slint");
-        assert!(
-            components_src.contains("export component FocusRingFrame"),
-            "shared concentric FocusRingFrame primitive must exist in components.slint"
-        );
-
-        let clipboard_src = include_str!("../ui/clipboard.slint");
-        assert!(
-            clipboard_src.matches("FocusRingFrame {").count() >= 3,
-            "search bar, new-group input, and rename-group input must all use FocusRingFrame"
-        );
-
-        let detail_src = include_str!("../ui/detail_pane.slint");
-        assert!(
-            detail_src.contains("FocusRingFrame {"),
-            "detail inline editor container must use FocusRingFrame"
-        );
-
-        let list_src = include_str!("../ui/list_pane.slint");
-        assert!(
-            list_src.contains("parent.width - 14px"),
-            "ClipListCard must reserve a 14px gutter so the ListView scrollbar never overlaps the selected card border"
-        );
-        assert!(
-            list_src.contains("card-inline-action"),
-            "ClipListCard must expose inline quick action buttons (copy, pinImage, pin, delete)"
-        );
-        assert!(
-            clipboard_src.contains("clear-history-clicked"),
-            "ClipboardPopupWindow header must expose two-step clear unpinned history action"
-        );
-        assert!(
-            runtime_src.contains("unregister_winit_raw_input_devices"),
-            "Slint event loop must remove winit Raw Input registrations to prevent host WH_KEYBOARD_LL interference"
-        );
-    }
-
-    #[test]
-    fn raw_input_remove_descriptor_targets_generic_mouse_and_keyboard_with_null_hwnd() {
-        let devs = build_winit_raw_input_remove_devices();
-        assert_eq!(devs.len(), 2);
-        assert_eq!(devs[0].usUsagePage, 0x01);
-        assert_eq!(devs[0].usUsage, 0x02);
-        assert_eq!(devs[0].dwFlags, RIDEV_REMOVE);
-        assert!(devs[0].hwndTarget.0.is_null());
-
-        assert_eq!(devs[1].usUsagePage, 0x01);
-        assert_eq!(devs[1].usUsage, 0x06);
-        assert_eq!(devs[1].dwFlags, RIDEV_REMOVE);
-        assert!(devs[1].hwndTarget.0.is_null());
-    }
-
-    #[test]
-    fn min_window_width_allows_compact_narrow_mode_and_preview_toggle() {
-        assert_eq!(MIN_WINDOW_WIDTH_DIP, 380);
-        assert_eq!(MIN_WINDOW_HEIGHT_DIP, 360);
-        let slint_src = include_str!("../ui/clipboard.slint");
-        assert!(
-            slint_src.contains("effective-show-preview"),
-            "ClipboardPopupWindow must drive preview visibility through effective-show-preview"
-        );
-        assert!(
-            slint_src.contains("toggle-preview-pane"),
-            "ClipboardPopupWindow header must expose explicit preview toggle button"
-        );
-        assert!(
-            slint_src.contains("toggle-minimal-mode"),
-            "ClipboardPopupWindow header must expose one-click minimal mode button"
-        );
-        let return_pos = slint_src
-            .find("if (ev.text == Key.Return)")
-            .expect("Key.Return handler missing in clipboard.slint");
-        let search_reject_pos = slint_src
-            .find("if (search-input.has-focus)")
-            .expect("search-input focus guard missing in clipboard.slint");
-        assert!(
-            return_pos < search_reject_pos,
-            "Key.Return (including Shift+Enter) must be handled before search-input.has-focus rejects it"
-        );
-    }
-
-    #[test]
-    fn win32_hardware_vk_shortcut_resolver_supports_main_numpad_and_ime_safe_combos() {
-        assert_eq!(resolve_win32_shortcut_command(0x31, false, true, false, false), Some(("AltDigit", 1)));
-        assert_eq!(resolve_win32_shortcut_command(0x39, false, true, true, false), Some(("AltDigit", 9)));
-        assert_eq!(resolve_win32_shortcut_command(0x61, false, true, false, false), Some(("AltDigit", 1)));
-        assert_eq!(resolve_win32_shortcut_command(0x69, false, true, true, false), Some(("AltDigit", 9)));
-        assert_eq!(resolve_win32_shortcut_command(0x46, true, false, false, false), Some(("FocusSearch", 0)));
-        assert_eq!(resolve_win32_shortcut_command(0x50, true, false, false, false), Some(("TogglePin", 0)));
-        // Ctrl+Alt+1 (AltGr) 或 Win+键不得误触发
-        assert_eq!(resolve_win32_shortcut_command(0x31, true, true, false, false), None);
-        assert_eq!(resolve_win32_shortcut_command(0x31, false, true, false, true), None);
-        assert_eq!(resolve_win32_shortcut_command(0x46, true, false, true, false), None);
-    }
-
-    #[test]
-    fn win32_group_nav_resolver_covers_arrows_chords_rocker_gestures_and_exclusions() {
-        // 裸方向键（标记 is_bare_arrow = true，供焦点安全策略判定）
-        assert_eq!(resolve_win32_group_nav_command(0x25, false, false, false, false), Some((-1, true)));
-        assert_eq!(resolve_win32_group_nav_command(0x27, false, false, false, false), Some((1, true)));
-        // Ctrl+Left/Right 与 Alt+Left/Right（鼠标摇杆经典导航流，is_bare_arrow = false）
-        assert_eq!(resolve_win32_group_nav_command(0x25, true, false, false, false), Some((-1, false)));
-        assert_eq!(resolve_win32_group_nav_command(0x27, true, false, false, false), Some((1, false)));
-        assert_eq!(resolve_win32_group_nav_command(0x25, false, true, false, false), Some((-1, false)));
-        assert_eq!(resolve_win32_group_nav_command(0x27, false, true, false, false), Some((1, false)));
-        // Ctrl+Tab / Ctrl+Shift+Tab（鼠标摇杆多标签切换流）
-        assert_eq!(resolve_win32_group_nav_command(0x09, true, false, false, false), Some((1, false)));
-        assert_eq!(resolve_win32_group_nav_command(0x09, true, false, true, false), Some((-1, false)));
-        // 严格屏蔽：Shift+方向选字、Ctrl+Shift+方向、AltGr(Ctrl+Alt)、Win组合、裸Tab、Alt+Tab
-        assert_eq!(resolve_win32_group_nav_command(0x25, false, false, true, false), None);
-        assert_eq!(resolve_win32_group_nav_command(0x27, true, false, true, false), None);
-        assert_eq!(resolve_win32_group_nav_command(0x25, true, true, false, false), None);
-        assert_eq!(resolve_win32_group_nav_command(0x25, false, false, false, true), None);
-        assert_eq!(resolve_win32_group_nav_command(0x09, false, false, false, false), None);
-        assert_eq!(resolve_win32_group_nav_command(0x09, false, false, true, false), None);
-        assert_eq!(resolve_win32_group_nav_command(0x09, false, true, false, false), None);
-        assert_eq!(resolve_win32_group_nav_command(0x09, true, true, false, false), None);
-        assert_eq!(resolve_win32_group_nav_command(0x09, true, false, false, true), None);
-
-        // WPARAM 位编码往返校验
-        for &(step, bare) in &[(-1, true), (1, true), (-1, false), (1, false)] {
-            assert_eq!(unpack_group_nav_wparam(pack_group_nav_wparam(step, bare)), (step, bare));
-        }
-    }
-
-    #[test]
-    fn slint_ui_enforces_minimal_mode_group_bar_and_multi_channel_group_switching_contracts() {
-        let slint_src = include_str!("../ui/clipboard.slint");
-        // Issue #256: 分组栏显隐由 show-group-bar 统一驱动，绝不得再被 !root.minimal-mode 粗暴屏蔽
-        assert!(
-            slint_src.contains("property <bool> show-group-bar: root.groups.length > 0 || root.creating-group || root.active-group-id != \"\";"),
-            "show-group-bar must be the single source of truth for group bar visibility"
-        );
-        assert!(
-            slint_src.contains("if root.show-group-bar : group-bar := Rectangle"),
-            "group bar must render via show-group-bar in both normal and minimal modes"
-        );
-        assert!(
-            !slint_src.contains("if !root.minimal-mode && (root.groups.length > 0"),
-            "minimal-mode must not blindly hide the group bar when groups exist"
-        );
-        // 键盘切组通道必须位于 is-typing-in-editor 保护之后、search-input.has-focus 一刀切拦截之前
-        let editor_pos = slint_src
-            .find("if (root.is-typing-in-editor)")
-            .expect("is-typing-in-editor guard missing");
-        let group_nav_pos = slint_src
-            .find("GroupPrev")
-            .expect("GroupPrev command dispatch missing");
-        let search_reject_pos = slint_src
-            .find("if (search-input.has-focus)")
-            .expect("search-input.has-focus guard missing");
-        assert!(
-            editor_pos < group_nav_pos && group_nav_pos < search_reject_pos,
-            "group switching keys must sit after is-typing-in-editor and before search-input.has-focus catch-all reject"
-        );
-        assert!(slint_src.contains("Key.LeftArrow") && slint_src.contains("Key.RightArrow"));
-        assert!(slint_src.contains("Key.Tab") && slint_src.contains("Key.Backtab"));
-        assert!(slint_src.contains("group-bar-wheel-scroll"));
-        assert!(slint_src.contains("out property <bool> search-input-focused: search-input.has-focus;"));
-    }
-
-    #[test]
-    fn scoped_local_hide_guard_suppresses_spurious_window_deactivated_and_restores_nested_state() {
-        // 常规用户切走焦点（未处于主动本地隐藏期）必须正常上报 windowDeactivated
-        assert!(should_emit_window_deactivated(false, false));
-        assert!(!should_emit_window_deactivated(true, false));
-        // 主动本地隐藏（如获焦态 Enter 粘贴）必须抑制伪 windowDeactivated 抢跑
-        assert!(!should_emit_window_deactivated(false, true));
-        assert!(!should_emit_window_deactivated(true, true));
-
-        // 校验 RAII 嵌套进入与退出确定性还原原值，绝不永久泄漏抑制态
-        CLIP_SUPPRESS_DEACTIVATE_NOTIFY.store(false, Ordering::Release);
-        assert!(!CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire));
-        {
-            let _outer = ScopedLocalHideGuard::enter();
-            assert!(CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire));
-            assert!(!should_emit_window_deactivated(
-                false,
-                CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire)
-            ));
-            {
-                let _inner = ScopedLocalHideGuard::enter();
-                assert!(CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire));
-            }
-            // 内层退出后仍由外层保持抑制
-            assert!(CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire));
-        }
-        // 外层退出后完全恢复 false
-        assert!(!CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire));
-        assert!(should_emit_window_deactivated(
-            false,
-            CLIP_SUPPRESS_DEACTIVATE_NOTIFY.load(Ordering::Acquire)
-        ));
-    }
-
-    #[test]
-    fn wheel_lparam_unpack_and_client_rect_check_handle_negative_multi_monitor_coords() {
-        let lp_neg = make_client_lparam(-1280, -360);
-        assert_eq!(unpack_signed_lparam_point(lp_neg), (-1280, -360));
-
-        let lp_pos = make_client_lparam(1920, 1080);
-        assert_eq!(unpack_signed_lparam_point(lp_pos), (1920, 1080));
-
-        let rc = RECT { left: 0, top: 0, right: 760, bottom: 560 };
-        assert!(client_point_inside_rect(0, 0, &rc));
-        assert!(client_point_inside_rect(759, 559, &rc));
-        assert!(!client_point_inside_rect(-1, 100, &rc));
-        assert!(!client_point_inside_rect(760, 100, &rc));
-        assert!(!client_point_inside_rect(100, 560, &rc));
-    }
-
-    #[test]
-    fn hover_wheel_cursor_sync_and_modern_three_state_scrollbar_contracts_hold() {
-        let host_src = include_str!("win32_host.rs");
-        assert!(
-            host_src.contains("WM_MOUSEWHEEL | WM_MOUSEHWHEEL =>"),
-            "clip_subclass_proc must intercept WM_MOUSEWHEEL/WM_MOUSEHWHEEL to sync real cursor position before winit dispatches to Slint"
-        );
-        assert!(
-            host_src.contains("sync_cursor_before_wheel(hwnd, wparam, lparam)"),
-            "wheel handler must sync client cursor coordinates so first-detent hover scrolling never drops"
-        );
-
-        let runtime_src = include_str!("ui_runtime.rs");
-        assert!(
-            runtime_src.contains("schedule_pointer_grab_reset(hwnd, true)"),
-            "show_window must rehover client pointer after showing so cursor_pos never stays stuck at (-10000,-10000)"
-        );
-
-        let list_src = include_str!("../ui/list_pane.slint");
-        assert!(
-            list_src.contains("vertical-scrollbar-policy: ScrollBarPolicy.always-off;"),
-            "ClipListPane must replace Slint Fluent 2px hair-thin scrollbar with modern three-state custom scrollbar"
-        );
-        assert!(
-            list_src.contains("list-scrollbar := Rectangle"),
-            "ClipListPane must render dedicated modern three-state list-scrollbar"
-        );
-        assert!(
-            list_src.contains("max(36px,"),
-            "custom scrollbar thumb must enforce >= 36px minimum height for long history lists"
-        );
-        assert!(
-            list_src.contains("self.expanded ? 8px : 5px"),
-            "custom scrollbar must expand smoothly from 5px resting indicator to 8px hover/drag bar"
-        );
-        assert!(
-            list_src.contains("ThemeTokens.is-rtl ? 4px : 10px"),
-            "ListView must keep a 4px breathing gap from the middle split-pane col-resize handle"
-        );
-    }
-}
+#[path = "win32_host_tests.rs"]
+mod tests;

@@ -10064,6 +10064,8 @@
     "schema_1022": "Aimanter aux bords de l'écran et des fenêtres voisines",
     "schema_1023": "Aimante automatiquement aux bords de la zone de travail et des autres fenêtres visibles lors d'un déplacement ou redimensionnement avec Alt",
     "schema_1024": "Comportement de collage et d'affichage",
+    "schema_1025": "Restaurer les épingles du bureau au démarrage",
+    "schema_1026": "Enregistre automatiquement localement les épingles du bureau (images, PNG transparents, texte, GIF et groupes) et les restaure à leur position d'origine au redémarrage",
     "search_scope_here": "Rechercher dans ce dossier",
     "search_scope_parent": "Rechercher dans le dossier parent",
     "search_scope_pick_tip": "Limiter la recherche à un dossier spécifique (Ctrl+Shift+F)",

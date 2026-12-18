@@ -393,13 +393,32 @@ public:
     /// 离线快速校验目标二进制文件是否具备有效的 Authenticode 数字签名
     static bool hasValidAuthenticodeSignature(const std::filesystem::path& filePath);
 
-    /// 判断 WinVerifyTrust 返回值是否仅因根证书未被系统信任导致（严禁放行篡改、过期、吊销或显式不信任）
+    /// 判断 WinVerifyTrust 返回值是否仅因根证书/主题未被系统信任导致（严禁放行篡改、未签名、过期、吊销或显式不信任）
     static bool isUntrustedRootOnlyTrustStatus(long trustStatus);
 
-    /// 提取 PE 内嵌 Authenticode 叶签名者证书的 64 位小写 SHA-256 指纹（同步验证 PKCS#7 签名有效，失败返回空串）
+    /// 独立复核 PE 内嵌 Authenticode 签名与内容摘要：验证 PKCS#7 密码学签名有效，且 PE 真实内容摘要与
+    /// SPC_INDIRECT_DATA_CONTENT 中声明的强摘要（SHA-256/384/512）100% 字节级一致
+    static bool verifyAuthenticodeFileDigest(const std::filesystem::path& filePath);
+
+    /// 提取 PE 内嵌 Authenticode 叶签名者证书的 64 位小写 SHA-256 指纹（同步验证 PKCS#7 签名与 PE 内容摘要有效，失败返回空串）
     static std::string getAuthenticodeSignerSha256(const std::filesystem::path& filePath);
 
-    /// 校验目标可执行文件签名：系统受信任 CA 签名直接放行；过渡自签态下仅当 PE 完整性无篡改且叶签名者 SHA-256 与运行宿主一致时放行（严禁降级公信签宿主）
+    /// Authenticode 签名校验结构化诊断结果（用于排障日志与回归断言）
+    struct AuthenticodeVerifyDiagnostics {
+        bool ok = false;
+        long targetStatus = 0;
+        long hostStatus = 0;
+        std::string targetThumbPrefix;
+        std::string hostThumbPrefix;
+        std::string reason;
+    };
+
+    /// 校验目标可执行文件签名并返回结构化诊断结果（含目标/宿主 WinVerifyTrust 状态码、叶证书 SHA-256 前 8 位前缀与判定原因）
+    static AuthenticodeVerifyDiagnostics verifyTrustedOrMatchingAuthenticodeSignature(
+        const std::filesystem::path& filePath,
+        const std::filesystem::path& referenceHostPath = {});
+
+    /// 校验目标可执行文件签名：系统受信任 CA 签名直接放行；过渡自签态下仅当 PE 摘要完整无篡改且叶签名者 SHA-256 与运行宿主一致时放行（严禁降级公信签宿主）
     static bool hasTrustedOrMatchingAuthenticodeSignature(
         const std::filesystem::path& filePath,
         const std::filesystem::path& referenceHostPath = {});

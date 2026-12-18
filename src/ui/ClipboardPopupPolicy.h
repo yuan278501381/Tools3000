@@ -25,6 +25,8 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace tools3000::ui {
@@ -364,6 +366,124 @@ struct ClipboardPopupPolicy {
         const uint32_t lo = static_cast<uint16_t>(static_cast<int16_t>(screenPt.x));
         const uint32_t hi = static_cast<uint16_t>(static_cast<int16_t>(screenPt.y));
         return static_cast<LPARAM>(lo | (hi << 16));
+    }
+
+    /// 按用户全局界面缩放倍率等比换算剪贴板面板逻辑 DIP 尺寸
+    static inline int scaleDipByUiMultiplier(int baseDip, float mult) noexcept {
+        return (std::max)(1, static_cast<int>(std::lround(baseDip * mult)));
+    }
+
+    /// 根据当前剪贴板配置与目标显示器 UI 缩放倍率构造定位求解输入
+    static inline PlacementInput buildScaledPlacementInput(
+        const tools3000::clipboard::ClipboardSettings& cfg,
+        float uiScale) {
+        PlacementInput pin{};
+        pin.mode = cfg.windowPositionMode;
+        pin.widthDip = scaleDipByUiMultiplier(
+            effectiveWidthDipForMode(
+                cfg.showPreviewPane, cfg.minimalMode, cfg.singlePaneWidthDip, cfg.splitPaneWidthDip),
+            uiScale);
+        pin.heightDip = scaleDipByUiMultiplier(cfg.windowHeightDip, uiScale);
+        pin.hasAnchor = cfg.hasFixedAnchor;
+        pin.anchorX = cfg.fixedX;
+        pin.anchorY = cfg.fixedY;
+        pin.anchorRelX = cfg.fixedRelX;
+        pin.anchorRelY = cfg.fixedRelY;
+        pin.anchorMonitorDevice = cfg.fixedMonitorDevice;
+        return pin;
+    }
+
+    /// 按当前生效单/双栏形态独立持久化记忆宽度 (DIP)
+    static inline void persistModeWidthDip(
+        tools3000::clipboard::ClipboardSettings& s,
+        int dipW) noexcept {
+        s.windowWidthDip = dipW;
+        if (isEffectiveSinglePaneMode(s.showPreviewPane, s.minimalMode)) {
+            s.singlePaneWidthDip = std::clamp(dipW, MIN_WINDOW_WIDTH_DIP, MAX_SINGLE_PANE_WIDTH_DIP);
+        } else {
+            s.splitPaneWidthDip = std::clamp(dipW, MIN_SPLIT_PANE_WIDTH_DIP, 2400);
+        }
+    }
+
+    /// 零分配快速提取查询快照 JSON 中的无符号整数字段（用于首屏快路径判断是否需阶段 2 全量补齐）
+    static inline uint64_t extractJsonUnsignedFieldFast(
+        const std::string& raw,
+        std::string_view keyPattern) noexcept {
+        const size_t pos = raw.find(keyPattern);
+        if (pos == std::string::npos) return 0;
+        size_t i = pos + keyPattern.size();
+        while (i < raw.size() && (raw[i] == ' ' || raw[i] == '\t')) ++i;
+        uint64_t val = 0;
+        bool any = false;
+        while (i < raw.size() && raw[i] >= '0' && raw[i] <= '9') {
+            any = true;
+            val = val * 10u + static_cast<uint64_t>(raw[i] - '0');
+            ++i;
+        }
+        return any ? val : 0;
+    }
+
+    /// 零反序列化快速扫描快照 JSON 中的去重来源应用进程名列表（用于后台按需增量补齐图标）
+    static inline std::vector<std::string> extractUniqueSourceAppsFast(const std::string& raw) {
+        std::vector<std::string> apps;
+        constexpr std::string_view needle = "\"sourceApp\":\"";
+        std::unordered_set<std::string> seen;
+        size_t pos = 0;
+        while ((pos = raw.find(needle, pos)) != std::string::npos) {
+            pos += needle.size();
+            const size_t end = raw.find('"', pos);
+            if (end == std::string::npos) break;
+            if (end > pos) {
+                std::string app = raw.substr(pos, end - pos);
+                if (seen.insert(app).second) {
+                    apps.push_back(std::move(app));
+                }
+            }
+            pos = end + 1;
+        }
+        return apps;
+    }
+
+    /// 无焦点保护态低级键盘钩子导航指令解析结果
+    struct OverlayNavCommand {
+        const char* navKey = nullptr;
+        int digit = 0;
+        bool needInteractiveFocus = false;
+        bool suppressAltMenu = false;
+
+        constexpr bool valid() const noexcept { return navKey != nullptr; }
+    };
+
+    /// 纯策略解析无焦点悬浮态按键路由指令（含方向键/翻页/回车粘贴/Ctrl+F/Ctrl+P/Alt+1..9 及未钉住快捷操作）
+    static constexpr OverlayNavCommand resolveOverlayNavCommand(
+        DWORD vk,
+        bool ctrl,
+        bool alt,
+        bool shift,
+        bool win,
+        bool pinned) noexcept {
+        if (win) return {};
+        if (!ctrl && !alt && !shift && vk == VK_ESCAPE) return {"Escape", 0, false, false};
+        if (!ctrl && !alt && (vk == VK_UP || vk == VK_DOWN)) {
+            return {vk == VK_UP ? "ArrowUp" : "ArrowDown", 0, false, false};
+        }
+        if (!ctrl && !alt && !shift && (vk == VK_PRIOR || vk == VK_NEXT)) {
+            return {vk == VK_PRIOR ? "PageUp" : "PageDown", 0, false, false};
+        }
+        if (!ctrl && !alt && vk == VK_RETURN) return {"Enter", 0, false, false};
+        if (ctrl && !alt && !shift && vk == 'F') return {"FocusSearch", 0, true, false};
+        if (ctrl && !alt && !shift && vk == 'P') return {"TogglePin", 0, false, false};
+        if (alt && !ctrl && ((vk >= '1' && vk <= '9') || (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9))) {
+            const int d = (vk >= '1' && vk <= '9')
+                ? static_cast<int>(vk - '0')
+                : static_cast<int>(vk - VK_NUMPAD0);
+            return {"AltDigit", d, false, true};
+        }
+        if (!pinned && !ctrl && !alt && !shift && vk == VK_HOME) return {"Home", 0, false, false};
+        if (!pinned && !ctrl && !alt && !shift && vk == VK_END) return {"End", 0, false, false};
+        if (!pinned && !ctrl && !alt && !shift && vk == VK_DELETE) return {"Delete", 0, false, false};
+        if (!pinned && ctrl && !alt && !shift && vk == 'A') return {"SelectAll", 0, false, false};
+        return {};
     }
 };
 

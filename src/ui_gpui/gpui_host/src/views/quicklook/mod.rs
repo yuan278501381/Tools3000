@@ -73,8 +73,9 @@ use crate::views::quicklook::structured_views::{
     render_folder_browser_view, render_font_preview_view, render_video_preview_view, FolderSortBy,
 };
 use crate::views::quicklook::types::{
-    compute_quicklook_window_size_dip, decode_data_uri_to_gpui_image, parse_csv_table,
-    QuickLookPayload, SpreadsheetSheet, VideoProbeData,
+    compute_quicklook_titlebar_layout, compute_quicklook_window_size_dip,
+    decode_data_uri_to_gpui_image, parse_csv_table, QuickLookPayload, QuickLookTitlebarInput,
+    SpreadsheetSheet, VideoProbeData,
 };
 use crate::window_shell::{
     find_own_window_hwnd_u64, fit_quicklook_window_on_cursor_monitor, hide_own_window_by_title,
@@ -2610,8 +2611,29 @@ impl Render for QuickLookAppView {
             ft,
             "code" | "markdown" | "document" | "html" | "csv" | "spreadsheet" | "folder" | "archive"
         );
-        let compact_bar = vp_w < 780.0;
+        let has_mode_pill = matches!(ft, "markdown" | "csv" | "html");
+        let has_code_tools =
+            matches!(ft, "code" | "html") || (ft == "markdown" && self.markdown_source_mode);
         let show_back = !self.nav_stack.is_empty();
+        let badge_label = self.payload.type_badge_label();
+        let eff_vp_w = if vp_w >= 200.0 {
+            vp_w
+        } else {
+            self.last_known_win_size.0.max(780.0)
+        };
+        let tb = compute_quicklook_titlebar_layout(QuickLookTitlebarInput {
+            viewport_w: eff_vp_w,
+            is_image: is_img,
+            has_native_office_toggle: self.payload.native_preview_available,
+            has_mode_pill,
+            has_code_tools,
+            has_search_btn: can_search_bar,
+            show_back_btn: show_back,
+            badge_char_len: badge_label.chars().count(),
+            ui_scale: crate::typography::current_ui_scale_factor(),
+        });
+        let compact_bar = tb.compact_bar;
+        let compact_img_pills = tb.compact_image_pills;
         let pinned_now = self.pinned;
 
         v_flex()
@@ -2621,19 +2643,25 @@ impl Render for QuickLookAppView {
             .bg(pal.window_bg)
             .on_key_down(cx.listener(Self::handle_key_down))
             // 1. 顶部一体化原生标题操作栏（复用 gpui-component TitleBar 原生最小化/最大化/关闭三键，零重复控制键）
+            //    外层 h_dir 显式绑定 bar_content_max_w + min_w_0 + overflow_hidden，阻断 TitleBar 内层 flex_shrink_0 容器被长文件名撑爆
             .child(
                 TitleBar::new().child(
                     h_dir()
-                        .w_full()
+                        .w(px(tb.bar_content_max_w))
+                        .max_w(px(tb.bar_content_max_w))
+                        .min_w_0()
+                        .overflow_hidden()
                         .items_center()
                         .justify_between()
-                        .pr(px(8.0))
+                        .when(!rtl, |d| d.pr(px(8.0)))
+                        .when(rtl, |d| d.pl(px(8.0)))
                         .gap(px(8.0))
-                        // 起始端：返回按钮 + 文件图标 + 文件名（自动省略 + Tooltip）+ 类型胶囊
+                        // 起始端：返回按钮 + 文件图标 + 文件名（硬上限自动省略 + Tooltip）+ 类型胶囊
                         .child(
                             h_dir()
                                 .flex_1()
                                 .min_w_0()
+                                .max_w(px(tb.left_group_max_w))
                                 .overflow_hidden()
                                 .gap(px(7.0))
                                 .items_center()
@@ -2692,7 +2720,10 @@ impl Render for QuickLookAppView {
                                         FontWeight::BOLD,
                                         pal.text_primary,
                                     )
-                                    .flex_1(),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .max_w(px(tb.filename_max_w))
+                                    .overflow_hidden(),
                                 )
                                 .child(
                                     div()
@@ -2705,7 +2736,7 @@ impl Render for QuickLookAppView {
                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_secondary)
-                                        .child(ltr_isolate(&self.payload.type_badge_label())),
+                                        .child(ltr_isolate(&badge_label)),
                                 ),
                         )
                         // 末端：格式专属工具 + 通用操作 + 置顶（flex_shrink_0 永不与文件名重叠）
@@ -2833,14 +2864,29 @@ impl Render for QuickLookAppView {
                                             })),
                                     ))
                                     .child(titlebar_clickable(
-                                        ql_tool_pill("ql-img-bg", "grid-2x2", self.image_bg_mode.label(), false, pal)
-                                            .tooltip(|w, cx| {
-                                                Tooltip::new(i18n::tr_zh("切换预览背景 (T)")).build(w, cx)
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.image_bg_mode = this.image_bg_mode.next();
-                                                cx.notify();
-                                            })),
+                                        if compact_img_pills {
+                                            ql_icon_btn(
+                                                "ql-img-bg",
+                                                "grid-2x2",
+                                                self.image_bg_mode != ImageBgMode::Checkerboard,
+                                                pal,
+                                            )
+                                        } else {
+                                            ql_tool_pill(
+                                                "ql-img-bg",
+                                                "grid-2x2",
+                                                self.image_bg_mode.label(),
+                                                false,
+                                                pal,
+                                            )
+                                        }
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n::tr_zh("切换预览背景 (T)")).build(w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.image_bg_mode = this.image_bg_mode.next();
+                                            cx.notify();
+                                        })),
                                     ))
                                     .child(titlebar_clickable(
                                         ql_icon_btn("ql-img-copy", "copy", false, pal)
@@ -2850,19 +2896,27 @@ impl Render for QuickLookAppView {
                                             .on_click(cx.listener(|this, _, _, cx| this.copy_image(cx))),
                                     ))
                                     .child(titlebar_clickable(
-                                        ql_tool_pill("ql-img-pin", "pin", i18n::tr_zh("贴图"), false, pal)
-                                            .tooltip(|w, cx| {
-                                                Tooltip::new(i18n::tr_zh("桌面置顶贴图 (P)")).build(w, cx)
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| this.pin_image_to_desktop(cx))),
+                                        if compact_img_pills {
+                                            ql_icon_btn("ql-img-pin", "pin", false, pal)
+                                        } else {
+                                            ql_tool_pill("ql-img-pin", "pin", i18n::tr_zh("贴图"), false, pal)
+                                        }
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n::tr_zh("桌面置顶贴图 (P)")).build(w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| this.pin_image_to_desktop(cx))),
                                     ))
                                     .child(titlebar_clickable(
-                                        ql_tool_pill("ql-img-ocr", "scan-text", "OCR", false, pal)
-                                            .tooltip(|w, cx| {
-                                                Tooltip::new(i18n::tr_zh("离线 OCR 识别图片文字"))
-                                                    .build(w, cx)
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| this.ocr_current_image(cx))),
+                                        if compact_img_pills {
+                                            ql_icon_btn("ql-img-ocr", "scan-text", false, pal)
+                                        } else {
+                                            ql_tool_pill("ql-img-ocr", "scan-text", "OCR", false, pal)
+                                        }
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n::tr_zh("离线 OCR 识别图片文字"))
+                                                .build(w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| this.ocr_current_image(cx))),
                                     ))
                                 })
                                 // 代码/文本专属：换行 / 行号 / 页内搜索
@@ -2908,8 +2962,9 @@ impl Render for QuickLookAppView {
                                 .child(titlebar_clickable(
                                     h_dir()
                                         .id("ql-act-open")
+                                        .flex_shrink_0()
                                         .h(px(26.0))
-                                        .px(px(10.0))
+                                        .px(px(if compact_bar { 7.0 } else { 10.0 }))
                                         .gap(px(5.0))
                                         .rounded(px(R_CHIP))
                                         .items_center()

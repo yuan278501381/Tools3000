@@ -1126,6 +1126,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("cap-pin-bstyle", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Advanced, "capture", "pinBorderStyle", "capture.updateSettings", "\"soft_glow\"", PIN_BORDER_CHOICES, "贴图边框视觉风格", "Pin Border Style", "柔和流光、鲜亮边框或纯立体投影", "Border rendering style", "pin border style")
         .with_dep("cap-pin-border", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启贴图分组流光边框", "Enable Pin Group Glow Border first"),
     def_toggle!("cap-pin-shadow", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "pinShowShadow", "capture.updateSettings", "true", "贴图显示悬浮阴影", "Show Pin Drop Shadow", "为桌面贴图绘制柔和悬浮阴影；关闭后可纯平面无影并排对比（亦可在单张贴图右键切换）", "Draw a soft drop shadow for desktop pins; disable for flat shadowless side-by-side comparison (also toggleable via pin right-click menu)", "pinShowShadow shadow pin tietu yinying"),
+    def_toggle!("cap-restore-pins", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "restorePinsOnStartup", "capture.updateSettings", "true", "重启后自动恢复桌面贴图", "Restore Desktop Pins on Startup", "自动本地保存桌面上的所有贴图（含图像、透明图、文本与动图及分组状态），重启应用后原位无感恢复", "Automatically save desktop pins (images, transparent PNGs, text, GIFs, and groups) locally and restore them seamlessly on restart", "restorePinsOnStartup restore pin persist session restart chongqi huifu tietu"),
     def_choice!("cap-pin-dbl", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "pinDoubleClickAction", "capture.updateSettings", "\"edit\"", PIN_DBLCLICK_CHOICES, "双击贴图动作", "Double-Click Pin Action", "双击贴图时进入标注编辑、折叠缩略或直接关闭", "Action on double-clicking a pin", "pin double click"),
     def_choice!("cap-pin-mid", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Advanced, "capture", "pinMiddleClickAction", "capture.updateSettings", "\"reset_scale\"", PIN_MIDCLICK_CHOICES, "中键点击贴图动作", "Middle-Click Pin Action", "鼠标中键点击贴图时的快捷动作", "Action on middle-clicking a pin", "pin middle click"),
     def_toggle!("cap-pin-tb-ann", "capture", "pin_region", "悬停工具栏与右键菜单", "Toolbar & Shell Integration", SettingLevel::Advanced, "capture", "pinToolbarShowAnnotate", "capture.updateSettings", "true", "悬停工具栏显示「标注」按钮", "Show Annotate Button", "贴图工具栏直出二次标注入口", "Show annotate button on pin toolbar", "pin toolbar annotate"),
@@ -2720,6 +2721,15 @@ mod tests {
         assert_eq!(persist_hist.field_path, "persistHistory");
         assert_eq!(persist_hist.rpc_method, "capture.updateSettings");
         assert_eq!(default_value(persist_hist), json!(true));
+
+        let restore_pins = find_setting_by_id("cap-restore-pins").expect("cap-restore-pins must exist");
+        assert_eq!((restore_pins.domain, restore_pins.field_path, restore_pins.rpc_method), ("capture", "restorePinsOnStartup", "capture.updateSettings"));
+        assert_eq!(default_value(restore_pins), json!(true));
+        let (m, p) = build_domain_update_rpc(restore_pins, json!(false)).unwrap();
+        assert_eq!((m.as_str(), p), ("capture.updateSettings", json!({ "restorePinsOnStartup": false })));
+        let en_i18n = SettingsI18n::from_tag("en");
+        assert_eq!(en_i18n.translate_zh(restore_pins.fallback_zh), restore_pins.fallback_en);
+        assert_eq!(en_i18n.translate_zh(restore_pins.desc_fallback_zh), restore_pins.desc_fallback_en);
 
         let clip_dedup = find_setting_by_id("clip-dedup").expect("clip-dedup must exist");
         assert_eq!(clip_dedup.domain, "clipboard");
