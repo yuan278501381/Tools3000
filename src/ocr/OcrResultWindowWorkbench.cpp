@@ -19,6 +19,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/DWriteLayoutUtils.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
 
@@ -2186,10 +2187,11 @@ void OcrResultWindow::renderContextToolbar(int width, float topY, bool chinese) 
             ? (m_isDarkTheme ? m_brushText.Get() : m_brushAccent.Get())
             : (hov ? m_brushText.Get() : m_brushMuted.Get());
         if (m_hintFormat && fg) {
-            m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tools3000::core::DWriteTextFormatScope pillScope(
+                m_hintFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
             m_renderTarget->DrawTextW(label, static_cast<UINT32>(wcslen(label)),
                                       m_hintFormat.Get(), rc, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
     };
 
@@ -2280,10 +2282,11 @@ void OcrResultWindow::renderTextSubToolbar(const D2D1_RECT_F& textPaneArea, bool
             ? (m_isDarkTheme ? m_brushText.Get() : m_brushAccent.Get())
             : (hov ? m_brushText.Get() : m_brushMuted.Get());
         if (m_hintFormat && fg) {
-            m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tools3000::core::DWriteTextFormatScope pillScope(
+                m_hintFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
             m_renderTarget->DrawTextW(label, static_cast<UINT32>(wcslen(label)),
                                       m_hintFormat.Get(), rc, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
     };
 
@@ -2370,10 +2373,11 @@ void OcrResultWindow::renderTextSubToolbar(const D2D1_RECT_F& textPaneArea, bool
         if (m_brushAccentSubtle) m_renderTarget->FillRoundedRectangle(&repRr, m_hoverActionPill == repIdx ? m_brushBtnHover.Get() : m_brushAccentSubtle.Get());
         if (m_brushAccent) m_renderTarget->DrawRoundedRectangle(&repRr, m_brushAccent.Get(), 1.0f * scale);
         if (m_hintFormat && m_brushText) {
-            m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tools3000::core::DWriteTextFormatScope repScope(
+                m_hintFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
             m_renderTarget->DrawTextW(repLbl, static_cast<UINT32>(wcslen(repLbl)),
                                       m_hintFormat.Get(), repBtnRc, m_brushText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
         const int clsIdx = static_cast<int>(m_actionPills.size());
@@ -2900,10 +2904,11 @@ void OcrResultWindow::renderCanvasPane(const D2D1_RECT_F& canvasPane, bool chine
                     const auto hrr = D2D1::RoundedRect(hrc, hh * 0.5f, hh * 0.5f);
                     m_renderTarget->FillRoundedRectangle(&hrr, m_brushBg.Get());
                     if (m_brushAccent) m_renderTarget->DrawRoundedRectangle(&hrr, m_brushAccent.Get(), 1.0f * scale);
-                    m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    tools3000::core::DWriteTextFormatScope hintScope(
+                        m_hintFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER,
+                        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
                     m_renderTarget->DrawTextW(roiHint, static_cast<UINT32>(wcslen(roiHint)),
                                               m_hintFormat.Get(), hrc, m_brushText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 }
                 if (m_isDrawingRoi && m_d2dFactory && m_brushAccent) {
                     const D2D1_RECT_F roiRc = D2D1::RectF(
@@ -2933,10 +2938,11 @@ void OcrResultWindow::renderCanvasPane(const D2D1_RECT_F& canvasPane, bool chine
                         const auto drr = D2D1::RoundedRect(drc, 4.0f * scale, 4.0f * scale);
                         m_renderTarget->FillRoundedRectangle(&drr, m_brushBg.Get());
                         m_renderTarget->DrawRoundedRectangle(&drr, m_brushAccent.Get(), 1.0f * scale);
-                        m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        tools3000::core::DWriteTextFormatScope dimScope(
+                            m_hintFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER,
+                            DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
                         m_renderTarget->DrawTextW(dimTxt.c_str(), static_cast<UINT32>(dimTxt.size()),
                                                   m_hintFormat.Get(), drc, m_brushText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                        m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                     }
                 }
             }
@@ -2976,10 +2982,11 @@ void OcrResultWindow::renderCanvasPane(const D2D1_RECT_F& canvasPane, bool chine
             const auto prr = D2D1::RoundedRect(prc, ph * 0.5f, ph * 0.5f);
             m_renderTarget->FillRoundedRectangle(&prr, m_brushBg.Get());
             if (m_brushAccent) m_renderTarget->DrawRoundedRectangle(&prr, m_brushAccent.Get(), 1.0f * scale);
-            m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            tools3000::core::DWriteTextFormatScope peekScope(
+                m_hintFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
             m_renderTarget->DrawTextW(peekTxt, static_cast<UINT32>(wcslen(peekTxt)),
                                       m_hintFormat.Get(), prc, m_brushText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            m_hintFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
         // 加载态 / 翻译中 / AI 识图中 / ROI 重识中：半透明柔和遮罩 + 居中微晶胶囊旋转器

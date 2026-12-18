@@ -12,6 +12,7 @@
 #define TOOLS3000_CAPTURE_CAPTURERENDERERINTERNAL_H
 
 #include "capture/CaptureRenderer.h"
+#include "core/utils/DWriteLayoutUtils.h"
 #include <dwrite.h>
 #include <string>
 #include <vector>
@@ -32,36 +33,8 @@ struct ColorFormatEntry {
 
 std::vector<ColorFormatEntry> getAllColorFormats(int r, int g, int b);
 
-/// DirectWrite 文本格式作用域保护 RAII，确保文本对齐、段落对齐与换行策略不跨模块污染
-struct TextFormatScope {
-    IDWriteTextFormat* format = nullptr;
-    DWRITE_TEXT_ALIGNMENT origText = DWRITE_TEXT_ALIGNMENT_LEADING;
-    DWRITE_PARAGRAPH_ALIGNMENT origPara = DWRITE_PARAGRAPH_ALIGNMENT_CENTER;
-    DWRITE_WORD_WRAPPING origWrap = DWRITE_WORD_WRAPPING_NO_WRAP;
-
-    TextFormatScope(IDWriteTextFormat* fmt,
-                    DWRITE_TEXT_ALIGNMENT text = DWRITE_TEXT_ALIGNMENT_LEADING,
-                    DWRITE_PARAGRAPH_ALIGNMENT para = DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                    DWRITE_WORD_WRAPPING wrap = DWRITE_WORD_WRAPPING_NO_WRAP)
-        : format(fmt) {
-        if (format) {
-            origText = format->GetTextAlignment();
-            origPara = format->GetParagraphAlignment();
-            origWrap = format->GetWordWrapping();
-            format->SetTextAlignment(text);
-            format->SetParagraphAlignment(para);
-            format->SetWordWrapping(wrap);
-        }
-    }
-
-    ~TextFormatScope() {
-        if (format) {
-            format->SetTextAlignment(origText);
-            format->SetParagraphAlignment(origPara);
-            format->SetWordWrapping(origWrap);
-        }
-    }
-};
+/// DirectWrite 文本格式作用域保护 RAII（单一事实源收敛至 core/utils/DWriteLayoutUtils.h）
+using TextFormatScope = tools3000::core::DWriteTextFormatScope;
 
 void getBeautyColors(BeautyBackgroundType type, D2D1_COLOR_F& c1, D2D1_COLOR_F& c2, D2D1_COLOR_F& c3);
 
