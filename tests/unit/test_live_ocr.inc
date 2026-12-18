@@ -5236,11 +5236,13 @@ TEST(OcrParagraphMergeWorldClassTest, SourceIsolationAndSplitRowMappingAcrossMod
     EXPECT_EQ(win.textRowForInPlaceLine(1), 1);
     EXPECT_EQ(win.textRowForInPlaceLine(2), 2);
 
-    // 手动编辑或自定义不匹配全文：自动失效映射防误亮
+    // 手动编辑保持行级溯源联动，自定义不匹配全文依然安全隔离返回 -1
     win.setMergeParagraphs(true);
     win.selectAll();
     win.insertTextAtCaret(L"edited");
-    EXPECT_EQ(win.textRowForInPlaceLine(0), -1);
+    EXPECT_EQ(win.textRowForInPlaceLine(0), 0);
+    EXPECT_EQ(win.textRowForInPlaceLine(1), 0);
+    EXPECT_EQ(win.textRowForInPlaceLine(2), 0);
 
     payload.fullText = "custom\ntext";
     win.showWorkbenchResult(payload);
@@ -5253,4 +5255,394 @@ TEST(OcrParagraphMergeWorldClassTest, SourceIsolationAndSplitRowMappingAcrossMod
     win.showWorkbenchResult(payload);
     EXPECT_FALSE(win.isMergeParagraphsEnabled());
     EXPECT_EQ(win.currentTextUtf8(), "line1\nline2");
+}
+
+TEST(OcrShortGlyphPunctuationRegressionTest, PreservesVersionDotsChineseOneBulletsAndScoring) {
+    using namespace tools3000::ocr;
+
+    // 1. 复现用户实测痛点：矮字形汉字「一」(h=3)、小数点 `.`(h=3)、行首列表圆点 `•`(h=4)、中文顿号/句号/破折号
+    //    不再被四道硬锁踢出正文行或拆成独立标点行
+    std::vector<OcrWordToken> tokens = {
+        // 第 1 行: 版本号一致锁定为1.7.7; (nativeLineId = 0)
+        {L"版本号", 10.0f, 20.0f, 48.0f, 18.0f, 0, 20.0f, 38.0f},
+        {L"一",     60.0f, 28.0f, 14.0f,  3.0f, 0, 20.0f, 38.0f},
+        {L"致",     76.0f, 20.0f, 16.0f, 18.0f, 0, 20.0f, 38.0f},
+        {L"锁定为", 94.0f, 20.0f, 48.0f, 18.0f, 0, 20.0f, 38.0f},
+        {L"1",     144.0f, 20.0f,  8.0f, 18.0f, 0, 20.0f, 38.0f},
+        {L".",     153.0f, 34.0f,  3.0f,  3.0f, 0, 20.0f, 38.0f},
+        {L"7",     157.0f, 20.0f,  8.0f, 18.0f, 0, 20.0f, 38.0f},
+        {L".",     166.0f, 34.0f,  3.0f,  3.0f, 0, 20.0f, 38.0f},
+        {L"7",     170.0f, 20.0f,  8.0f, 18.0f, 0, 20.0f, 38.0f},
+        {L";",     180.0f, 26.0f,  4.0f, 11.0f, 0, 20.0f, 38.0f},
+
+        // 第 2 行: • 质量门禁全绿、零回退。 (无 nativeLineId 也必须靠几何包络精准归行)
+        {L"•",           10.0f, 55.0f,  5.0f,  4.0f},
+        {L"质量门禁全绿", 22.0f, 48.0f, 98.0f, 18.0f},
+        {L"、",          122.0f, 61.0f,  5.0f,  4.0f},
+        {L"零回退",      130.0f, 48.0f, 48.0f, 18.0f},
+        {L"。",          180.0f, 61.0f,  5.0f,  4.0f},
+
+        // 第 3 行: 句中破折号与逗号 (稍远间距走 Step 2b 归附验证，绝不串到第 2 行或拆成孤立行)
+        {L"架构",   10.0f, 76.0f, 32.0f, 18.0f},
+        {L"—",      46.0f, 84.0f, 14.0f,  3.0f},
+        {L"稳定",   64.0f, 76.0f, 32.0f, 18.0f},
+        {L",",      99.0f, 90.0f,  4.0f,  4.0f},
+        {L"可靠",  106.0f, 76.0f, 32.0f, 18.0f},
+    };
+
+    const auto lines = OcrEngine::assembleLinesWithXYCut(tokens, 1.0f, 0, 400, 140);
+    ASSERT_EQ(lines.size(), 3u);
+    EXPECT_EQ(lines[0].text, "版本号一致锁定为1.7.7;");
+    EXPECT_EQ(lines[1].text, "• 质量门禁全绿、零回退。");
+    EXPECT_EQ(lines[2].text, "架构—稳定,可靠");
+    for (const auto& ln : lines) {
+        EXPECT_EQ(ln.charBoxes.size(), OcrEngine::countUtf8Codepoints(ln.text));
+    }
+
+    // 2. 多行项目符号列表不得被误判为表格列走廊插 \t
+    std::vector<OcrWordToken> bulletList = {
+        {L"•", 10.0f, 27.0f, 5.0f, 4.0f}, {L"第一条规则", 24.0f, 20.0f, 80.0f, 18.0f},
+        {L"•", 10.0f, 53.0f, 5.0f, 4.0f}, {L"第二条规则", 24.0f, 46.0f, 80.0f, 18.0f},
+        {L"•", 10.0f, 79.0f, 5.0f, 4.0f}, {L"第三条规则", 24.0f, 72.0f, 80.0f, 18.0f},
+    };
+    const auto bulletLines = OcrEngine::assembleLinesWithXYCut(bulletList, 1.0f, 0, 300, 120);
+    ASSERT_EQ(bulletLines.size(), 3u);
+    EXPECT_EQ(bulletLines[0].text, "• 第一条规则");
+    EXPECT_EQ(bulletLines[1].text, "• 第二条规则");
+    EXPECT_EQ(bulletLines[2].text, "• 第三条规则");
+
+    // 3. 回归防线：表格列走廊仍保留 \t，双栏 XY-Cut 仍按左栏后右栏独立切分
+    std::vector<OcrWordToken> tableTokens = {
+        {L"名称", 10.0f, 20.0f, 40.0f, 18.0f}, {L"版本", 120.0f, 20.0f, 40.0f, 18.0f}, {L"状态", 230.0f, 20.0f, 40.0f, 18.0f},
+        {L"Core", 10.0f, 48.0f, 42.0f, 18.0f}, {L"1", 120.0f, 48.0f, 8.0f, 18.0f}, {L".", 129.0f, 62.0f, 3.0f, 3.0f}, {L"7", 133.0f, 48.0f, 8.0f, 18.0f}, {L"正常", 230.0f, 48.0f, 40.0f, 18.0f},
+    };
+    const auto tableLines = OcrEngine::assembleLinesWithXYCut(tableTokens, 1.0f, 0, 340, 100);
+    ASSERT_EQ(tableLines.size(), 2u);
+    EXPECT_EQ(tableLines[0].text, "名称\t版本\t状态");
+    EXPECT_EQ(tableLines[1].text, "Core\t1.7\t正常");
+
+    std::vector<OcrWordToken> twoColTokens = {
+        {L"左栏第一行长内容展示", 10.0f,  20.0f, 180.0f, 18.0f},
+        {L"左栏第二行继续展示内容", 10.0f, 48.0f, 180.0f, 18.0f},
+        {L"左栏第三行收尾内容",   10.0f,  76.0f, 160.0f, 18.0f},
+        {L"右栏首行独立模块内容", 280.0f, 30.0f, 180.0f, 18.0f},
+        {L"右栏次行独立说明文本", 280.0f, 64.0f, 180.0f, 18.0f},
+    };
+    const auto twoColLines = OcrEngine::assembleLinesWithXYCut(twoColTokens, 1.0f, 0, 500, 120);
+    ASSERT_EQ(twoColLines.size(), 5u);
+    EXPECT_EQ(twoColLines[0].text, "左栏第一行长内容展示");
+    EXPECT_EQ(twoColLines[2].text, "左栏第三行收尾内容");
+    EXPECT_EQ(twoColLines[3].text, "右栏首行独立模块内容");
+    EXPECT_NE(twoColLines[0].layoutRegionId, twoColLines[3].layoutRegionId);
+
+    // 4. 双路竞优评分防线：大量孤立纯标点反相噪点碎片必须被扣分，防止劣质反相图反胜清晰原图
+    const std::vector<OcrWordToken> cleanTokens = {
+        {L"Tools3000", 10, 10, 80, 18},
+        {L"版本", 95, 10, 36, 18},
+        {L"1.7.7", 136, 10, 40, 18},
+        {L"Release", 180, 10, 60, 18},
+    };
+    std::vector<OcrWordToken> noisyInvertedTokens = cleanTokens;
+    for (int k = 0; k < 12; ++k) {
+        noisyInvertedTokens.push_back(OcrWordToken{L".", static_cast<float>(k * 12), 40.0f, 2.0f, 2.0f});
+    }
+    EXPECT_GT(OcrEngine::scoreRecognizedTokensQuality(cleanTokens),
+              OcrEngine::scoreRecognizedTokensQuality(noisyInvertedTokens));
+}
+
+TEST(DeepOcrTileDetectorTest, VerticalTilingPlanAndCrossTileDeduplication) {
+    using namespace tools3000::ocr;
+
+    // 1. 普通截图与横宽图 0 额外开销直通，绝不触发切片
+    EXPECT_FALSE(DeepOcrTileDetector::planVerticalTiles(1920, 1080).useTiling);
+    EXPECT_FALSE(DeepOcrTileDetector::planVerticalTiles(1280, 1800).useTiling);
+    EXPECT_FALSE(DeepOcrTileDetector::planVerticalTiles(1600, 2200).useTiling); // aspect 1.375 < 1.8
+
+    // 2. 长截图 (1000x5000) 触发纵向滑窗切片：覆盖无遗漏、重叠 160~200px、片内保持高清晰度
+    const DeepOcrTilePlan plan = DeepOcrTileDetector::planVerticalTiles(1000, 5000);
+    ASSERT_TRUE(plan.useTiling);
+    ASSERT_GE(plan.tiles.size(), 4u);
+    EXPECT_EQ(plan.tiles.front().yStart, 0);
+    EXPECT_EQ(plan.tiles.back().yEnd, 5000);
+    for (size_t i = 0; i < plan.tiles.size(); ++i) {
+        const auto& t = plan.tiles[i];
+        EXPECT_GT(t.height(), 0);
+        const int tileMaxSide = (std::max)(1000, t.height());
+        const float effectiveScale = static_cast<float>(DeepOcrConstants::kDetMaxSideLen) /
+                                     static_cast<float>(tileMaxSide);
+        EXPECT_GE(effectiveScale, 0.75f);
+        if (i > 0) {
+            const int overlap = plan.tiles[i - 1].yEnd - t.yStart;
+            EXPECT_GE(overlap, DeepOcrTileDetector::kMinTiledOverlapPx);
+            EXPECT_LE(overlap, DeepOcrTileDetector::kMaxTiledOverlapPx + t.height());
+            EXPECT_EQ(t.overlapTop, overlap);
+            EXPECT_EQ(plan.tiles[i - 1].overlapBottom, overlap);
+        }
+    }
+
+    // 极端超长图切片数受上限保护，防内存与耗时失控
+    const DeepOcrTilePlan hugePlan = DeepOcrTileDetector::planVerticalTiles(1000, 60000);
+    ASSERT_TRUE(hugePlan.useTiling);
+    EXPECT_LE(hugePlan.tiles.size(), static_cast<size_t>(DeepOcrTileDetector::kMaxVerticalTiles));
+    EXPECT_EQ(hugePlan.tiles.back().yEnd, 60000);
+
+    // 3. 跨片重叠去重 + 切缝截断残框抑制验证
+    DeepOcrTilePlan twoTilePlan{};
+    twoTilePlan.useTiling = true;
+    twoTilePlan.tiles = {
+        DeepOcrVerticalTile{0, 1280, 0, 180},
+        DeepOcrVerticalTile{1100, 2380, 180, 0},
+    };
+    auto makeQuad = [](float x1, float y1, float x2, float y2, float score) {
+        DbDetectedQuad q{};
+        q.corners = {
+            cv::Point2f(x1, y1), cv::Point2f(x2, y1),
+            cv::Point2f(x2, y2), cv::Point2f(x1, y2)
+        };
+        q.score = score;
+        return q;
+    };
+
+    std::vector<std::vector<DbDetectedQuad>> perTile(2);
+    // 切片 0：顶部独立行 + 重叠区完整行 + 切片 0 底边缘被切半截残框 (y=1270..1280)
+    perTile[0].push_back(makeQuad(40, 100, 420, 130, 0.92f));
+    perTile[0].push_back(makeQuad(40, 1160, 460, 1190, 0.91f));
+    perTile[0].push_back(makeQuad(40, 1268, 420, 1279, 0.88f)); // 触碰底切缝残框
+
+    // 切片 1 (yStart=1100)：重叠区同一行重复检出 (global y=1161..1191) + 切缝处完整行 (global y=1266..1296) + 底部独立行
+    perTile[1].push_back(makeQuad(42, 61, 458, 91, 0.89f));     // 与 tile0 (1160..1190) 重复
+    perTile[1].push_back(makeQuad(40, 166, 422, 196, 0.90f));   // 完整行 (global 1266..1296)，应胜过 tile0 底切缝残框
+    perTile[1].push_back(makeQuad(40, 600, 400, 630, 0.93f));   // global 1700..1730
+
+    const auto merged = DeepOcrTileDetector::mergeTiledQuads(perTile, twoTilePlan, 1000, 2380);
+    ASSERT_EQ(merged.size(), 4u);
+    EXPECT_NEAR(merged[0].corners[0].y, 100.0f, 1.0f);
+    EXPECT_NEAR(merged[1].corners[0].y, 1160.0f, 2.0f);
+    // 第 3 个框必须是切片 1 的完整框 (高度 ~30px)，而非切片 0 的 11px 残框
+    EXPECT_NEAR(merged[2].corners[0].y, 1266.0f, 1.0f);
+    EXPECT_GT(merged[2].corners[2].y - merged[2].corners[0].y, 24.0f);
+    EXPECT_NEAR(merged[3].corners[0].y, 1700.0f, 1.0f);
+}
+
+TEST(OcrWorkbenchDocumentTest, ImmutableDraftRowProvenanceSmartCleanUndoRedoAndTableSync) {
+    using namespace tools3000::ocr;
+
+    // 1. 智能去多余空格：清理 CJK 间 & CJK 与全角标点间空格，压缩多空格/NBSP/全角空格，
+    //    保留英文/数字单空格，保护代码与缩进列表行首缩进
+    EXPECT_EQ(
+        tools3000::core::WinUtils::wstringToUtf8(
+            OcrWorkbenchDocument::smartCollapseSpacesInLine(L"质 量 门 禁 全 绿 ， 版 本 号 一 致 。")),
+        "质量门禁全绿，版本号一致。");
+    EXPECT_EQ(
+        tools3000::core::WinUtils::wstringToUtf8(
+            OcrWorkbenchDocument::smartCollapseSpacesInLine(L"  Hello\u00A0\u00A0world\u30002026  ")),
+        "Hello world 2026");
+    EXPECT_EQ(
+        tools3000::core::WinUtils::wstringToUtf8(
+            OcrWorkbenchDocument::smartCollapseSpacesInLine(L"    if (count   > 0) {  ")),
+        "    if (count > 0) {");
+    EXPECT_EQ(
+        tools3000::core::WinUtils::wstringToUtf8(
+            OcrWorkbenchDocument::smartCollapseSpacesInLine(L"  - 列表 项   一  ")),
+        "  - 列表项一");
+
+    // 2. 不可变底稿 + 全操作保联动 + 无变化不入栈 + 多步 Undo/Redo/还原原文
+    OcrWorkbenchDocument doc;
+    std::vector<OcrResult> ocrLines = {
+        {"版 本 号 一 致", 0.99f, cv::Rect(10, 10, 160, 20)},
+        {"Hello   World", 0.99f, cv::Rect(10, 36, 160, 20)},
+        {"最终   结果",   0.99f, cv::Rect(10, 90, 160, 20)},
+    };
+    const std::string raw = "版 本 号 一 致\r\n\r\nHello   World\r\n最终   结果";
+    doc.load(ocrLines, raw, OcrTextSource::Body, OcrEngine::kLineBreakModePreserve, false);
+
+    ASSERT_EQ(doc.rowCount(), 3u); // 中间空行以 paragraphBreakBefore 表达，杜绝空白幽灵行
+    EXPECT_TRUE(doc.rows()[1].paragraphBreakBefore);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(0), 0);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(1), 1);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(2), 2);
+    EXPECT_FALSE(doc.canUndo());
+    EXPECT_FALSE(doc.canRedo());
+    EXPECT_FALSE(doc.canRestoreOriginal());
+
+    // 去空行：清除段落空行标记，序列化不再含双换行，且 3 行溯源 100% 保持
+    EXPECT_TRUE(doc.stripBlankLines());
+    ASSERT_EQ(doc.rowCount(), 3u);
+    EXPECT_FALSE(doc.rows()[1].paragraphBreakBefore);
+    EXPECT_EQ(doc.textUtf8().find("\n\n"), std::string::npos);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(0), 0);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(1), 1);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(2), 2);
+    EXPECT_TRUE(doc.canUndo());
+
+    // 再次去空行（已无空行）：诚实返回 false 且不额外入 Undo 栈
+    EXPECT_FALSE(doc.stripBlankLines());
+
+    // 手工回车制造显式空行后，去空行同样能准确清除显式空白行并保留其余行溯源
+    const UINT32 row0End = static_cast<UINT32>(doc.rows()[0].text.size());
+    ASSERT_TRUE(doc.insertText({0, row0End}, {0, row0End}, L"\n").changed);
+    ASSERT_EQ(doc.rowCount(), 4u);
+    EXPECT_TRUE(doc.stripBlankLines());
+    ASSERT_EQ(doc.rowCount(), 3u);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(0), 0);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(1), 1);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(2), 2);
+
+    // 智能去多余空格：净化后溯源 100% 保持；再次点无变化返回 false
+    EXPECT_TRUE(doc.collapseExtraSpaces());
+    EXPECT_EQ(doc.textUtf8(), "版本号一致\nHello World\n最终结果");
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(0), 0);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(1), 1);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(2), 2);
+    EXPECT_FALSE(doc.collapseExtraSpaces());
+
+    // 简繁互转：保持溯源不中断
+    const auto zhConv = doc.convertChineseScript(tools3000::core::text::ChineseConvertProfile::Standard);
+    EXPECT_TRUE(zhConv.changed);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(0), 0);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(2), 2);
+
+    // 正则替换：保持溯源不中断
+    bool regexOk = false;
+    EXPECT_TRUE(doc.regexReplace("World", "Tools3000", regexOk));
+    EXPECT_TRUE(regexOk);
+    EXPECT_NE(doc.textUtf8().find("Hello Tools3000"), std::string::npos);
+    EXPECT_EQ(doc.primaryTextRowForOcrLine(1), 1);
+
+    // Enter 拆行：新拆两行均继承父行 sourceOcrLineIds
+    const auto splitRes = doc.insertText({1, 5}, {1, 5}, L"\n");
+    ASSERT_TRUE(splitRes.changed);
+    ASSERT_EQ(doc.rowCount(), 4u);
+    EXPECT_EQ(doc.ocrLinesForTextRow(1), (std::vector<int>{1}));
+    EXPECT_EQ(doc.ocrLinesForTextRow(2), (std::vector<int>{1}));
+    EXPECT_EQ(doc.textRowsForOcrLine(1), (std::vector<int>{1, 2}));
+
+    // Backspace 跨行合并两行：取去重有序并集
+    const auto mergeRes = doc.deleteBackward({3, 0}, {3, 0});
+    ASSERT_TRUE(mergeRes.changed);
+    ASSERT_EQ(doc.rowCount(), 3u);
+    EXPECT_EQ(doc.ocrLinesForTextRow(2), (std::vector<int>{1, 2}));
+
+    // 多步事务级 Undo & Redo
+    EXPECT_TRUE(doc.undo()); // 撤销并行 -> 回到 4 行
+    EXPECT_EQ(doc.rowCount(), 4u);
+    EXPECT_TRUE(doc.canRedo());
+    EXPECT_TRUE(doc.redo()); // 重做并行 -> 回到 3 行
+    EXPECT_EQ(doc.rowCount(), 3u);
+    EXPECT_EQ(doc.ocrLinesForTextRow(2), (std::vector<int>{1, 2}));
+
+    // 不可变底稿零污染 + 一键还原原文（且还原本身可撤回）
+    EXPECT_EQ(doc.originalRawTextUtf8(), raw);
+    EXPECT_TRUE(doc.canRestoreOriginal());
+    EXPECT_TRUE(doc.restoreOriginal());
+    EXPECT_EQ(doc.textUtf8(), raw);
+    EXPECT_EQ(doc.rowCount(), 3u);
+    EXPECT_TRUE(doc.rows()[1].paragraphBreakBefore);
+    EXPECT_TRUE(doc.undo()); // 撤销“还原原文”可找回刚才的校对结果
+    EXPECT_EQ(doc.rowCount(), 3u);
+    EXPECT_FALSE(doc.rows()[1].paragraphBreakBefore);
+
+    // 3. 表格编辑/净化/简繁同步验证
+    std::vector<OcrResult> tableBlocks = {
+        {"模块名称", 0.99f, cv::Rect(20, 20, 80, 22), {}},
+        {"延迟指标", 0.99f, cv::Rect(160, 20, 80, 22), {}},
+        {"状态说明", 0.99f, cv::Rect(300, 20, 80, 22), {}},
+        {"PP-OCRv4", 0.99f, cv::Rect(22, 56, 84, 22), {}},
+        {"已 就 绪", 0.99f, cv::Rect(302, 56, 64, 22), {}},
+    };
+    const std::string tableRaw = "模块名称\n延迟指标\n状态说明\nPP-OCRv4\n已 就 绪";
+    doc.load(tableBlocks, tableRaw, OcrTextSource::Body, OcrEngine::kLineBreakModePreserve, false);
+    ASSERT_TRUE(doc.hasTable());
+    const auto origTable = doc.buildEffectiveTable();
+    ASSERT_EQ(origTable.rowCount, 2u);
+    ASSERT_EQ(origTable.colCount, 3u);
+    EXPECT_EQ(origTable.cells[1][1], "");
+
+    // 编辑单元格文本 + 智能去空格 -> 导出表格实时同步，且空缺格 [1][1] 零漂移
+    EXPECT_TRUE(doc.collapseExtraSpaces());
+    bool tblReOk = false;
+    EXPECT_TRUE(doc.regexReplace("PP-OCRv4", "PP-OCRv6", tblReOk));
+    EXPECT_TRUE(tblReOk);
+    const auto syncedTable = doc.buildEffectiveTable();
+    ASSERT_TRUE(syncedTable.isTable);
+    ASSERT_EQ(syncedTable.rowCount, 2u);
+    ASSERT_EQ(syncedTable.colCount, 3u);
+    EXPECT_EQ(syncedTable.cells[1][0], "PP-OCRv6");
+    EXPECT_EQ(syncedTable.cells[1][1], "");
+    EXPECT_EQ(syncedTable.cells[1][2], "已就绪");
+    EXPECT_NE(syncedTable.toMarkdown().find("PP-OCRv6"), std::string::npos);
+    EXPECT_NE(syncedTable.toCsv(false).find("已就绪"), std::string::npos);
+
+    // 4. ROI 局部重识原位替换与坐标有序插入 + 可撤回
+    std::vector<OcrResult> roiDocLines = {
+        {"Top Line",    0.99f, cv::Rect(10,  10, 120, 20)},
+        {"Broken Text", 0.99f, cv::Rect(10,  60, 120, 20)},
+        {"Bottom Line", 0.99f, cv::Rect(10, 140, 120, 20)},
+    };
+    doc.load(roiDocLines, "Top Line\nBroken Text\nBottom Line",
+             OcrTextSource::Body, OcrEngine::kLineBreakModePreserve, false);
+    // 重叠第 2 行 -> 原位替换
+    const auto roiReplace = doc.applyRoiReRecognize(cv::Rect(8, 56, 130, 28), {}, "Fixed Middle");
+    ASSERT_TRUE(roiReplace.changed);
+    EXPECT_TRUE(roiReplace.replacedInPlace);
+    EXPECT_EQ(doc.textUtf8(), "Top Line\nFixed Middle\nBottom Line");
+    // 不重叠但位于 y=100（第 2 行与第 3 行之间）-> 按 Y 坐标插入到第 3 行之前
+    const auto roiInsert = doc.applyRoiReRecognize(cv::Rect(10, 96, 120, 20), {}, "Inserted Between");
+    ASSERT_TRUE(roiInsert.changed);
+    EXPECT_FALSE(roiInsert.replacedInPlace);
+    EXPECT_EQ(doc.textUtf8(), "Top Line\nFixed Middle\nInserted Between\nBottom Line");
+    EXPECT_TRUE(doc.undo());
+    EXPECT_EQ(doc.textUtf8(), "Top Line\nFixed Middle\nBottom Line");
+
+    // 5. OcrResultWindow 消灭幽灵空行 + 撤销/重做 + 键盘光标跨行/Home/End 窗口端到端验证
+    auto& win = OcrResultWindow::instance();
+    OcrWorkbenchPayload wbPayload{};
+    wbPayload.sourceImage = cv::Mat(180, 360, CV_8UC4, cv::Scalar(245, 245, 245, 255));
+    wbPayload.lines = {
+        {"第一段第一行", 1.0f, cv::Rect(10, 10, 280, 20)},
+        {"第一段第二行。", 1.0f, cv::Rect(10, 36, 200, 20)},
+        {"第二段独立内容", 1.0f, cv::Rect(10, 90, 240, 20)},
+    };
+    wbPayload.fullText = "第一段第一行\r\n第一段第二行。\r\n\r\n第二段独立内容";
+    win.showWorkbenchResult(wbPayload);
+    win.setViewMode(OcrViewMode::Split, false);
+    win.setMergeParagraphs(true);
+    ASSERT_EQ(win.lineCount(), 2u);
+    win.setSelectionRange({0, 2}, {0, 2});
+    win.insertTextAtCaret(L"X");
+    EXPECT_EQ(win.lineCount(), 2u); // 编辑绝不凭空炸出幽灵空行
+    EXPECT_TRUE(win.undoEdit());
+    EXPECT_EQ(win.lineCount(), 2u); // 撤销后依然绝无幽灵空行
+    EXPECT_TRUE(win.redoEdit());
+    EXPECT_EQ(win.lineCount(), 2u);
+    EXPECT_TRUE(win.restoreOriginalText());
+    EXPECT_EQ(win.lineCount(), 2u);
+    EXPECT_FALSE(win.canRestoreOriginalText());
+
+    // 键盘光标体验端到端验证：光标激活态下 VK_DOWN / VK_UP / VK_HOME / VK_END 精确跨行与行首尾定位
+    win.setMergeParagraphs(false);
+    win.setSelectionRange({0, 1}, {0, 1});
+    win.insertTextAtCaret(L"A"); // 激活 m_hasCaret 且第 0 行插入 "A"
+    ASSERT_NE(win.hwnd(), nullptr);
+    SendMessageW(win.hwnd(), WM_KEYDOWN, VK_END, 0);
+    win.insertTextAtCaret(L"!"); // 应落在第 0 行行尾
+    EXPECT_NE(win.currentTextUtf8().find("第A一段第一行!"), std::string::npos);
+    SendMessageW(win.hwnd(), WM_KEYDOWN, VK_DOWN, 0);
+    SendMessageW(win.hwnd(), WM_KEYDOWN, VK_HOME, 0);
+    win.insertTextAtCaret(L">"); // 应落在第 1 行行首
+    EXPECT_NE(win.currentTextUtf8().find("\n>第一段第二行。"), std::string::npos);
+    SendMessageW(win.hwnd(), WM_KEYDOWN, VK_UP, 0);
+    // 插入 ">" 后光标位于第 1 行列 1，VK_UP 应回到第 0 行并保持大致列位置
+    win.insertTextAtCaret(L"<");
+    const std::string afterUp = win.currentTextUtf8();
+    const size_t firstNewline = afterUp.find('\n');
+    ASSERT_NE(firstNewline, std::string::npos);
+    EXPECT_NE(afterUp.substr(0, firstNewline).find('<'), std::string::npos);
+    SendMessageW(win.hwnd(), WM_KEYDOWN, VK_HOME, 0);
+    win.insertTextAtCaret(L"[");
+    EXPECT_EQ(win.currentTextUtf8().rfind("[", 0), 0u);
+    // 离屏真实渲染带「撤销/重做/还原原文」工具条的 Split 视图，确认零崩溃
+    cv::Mat renderedSplit = win.renderToBgraForTest(920, 580);
+    EXPECT_FALSE(renderedSplit.empty());
+    win.cleanup();
 }

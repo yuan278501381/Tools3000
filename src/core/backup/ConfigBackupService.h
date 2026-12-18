@@ -198,7 +198,13 @@ public:
         const ClipboardBackupProvider* clipboardProvider = nullptr,
         const TodoReloadCallback* todoReloadCallback = nullptr);
 
-    /// 程序退出冷路径调用：仅当用户主动开启 enabled + autoBackupOnExit 时静默快速备份一次
+    /// 退出自动备份纯可测守卫评估：先做配置指纹 + 作用域数据文件 mtime 防重，再快检远端新快照防覆盖冲突
+    static AutoBackupExitEvaluation evaluateAutoBackupOnExitWithConfig(
+        const ResolvedBackupConfig& resolved,
+        const nlohmann::json& fullConfigJson,
+        const std::filesystem::path& dataDir);
+
+    /// 程序退出冷路径调用：仅当用户主动开启 enabled + autoBackupOnExit 且通过防重与无冲突校验时静默备份一次
     void runAutoBackupOnExitIfEnabled();
 
     /// JSON 序列化辅助（供 MessageBridge IPC 与前端直接复用）

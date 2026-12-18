@@ -391,10 +391,7 @@ impl SettingsAppView {
             ("s3", "S3 / R2 / OSS".to_string()),
         ];
 
-        let meta_settings = self
-            .ui_values
-            .get("backup_meta")
-            .and_then(|v| v.get("settings").or(Some(v)));
+        let meta_settings = self.backup_settings_cached();
         let has_webdav_pass = meta_settings
             .and_then(|s| s.get("hasWebdavPassword"))
             .and_then(Value::as_bool)
@@ -1090,27 +1087,9 @@ impl SettingsAppView {
                         std_button("bak-run-now-btn", i18n::tr_zh_str("立即备份"), BTN_H_STANDARD)
                             .outline()
                             .icon(t3k_btn_icon("upload"))
-                            .disabled(!self.has_any_backup_scope_selected())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if !is_ipc_connected() {
-                                    this.toast_text =
-                                        Some((i18n::tr_zh_str("独立预览模式无法执行云端备份"), true));
-                                    cx.notify();
-                                    return;
-                                }
-                                if !this.has_any_backup_scope_selected() {
-                                    this.toast_text = Some((
-                                        i18n::tr_zh_str("请至少勾选一项要备份或导出的数据模块"),
-                                        true,
-                                    ));
-                                    cx.notify();
-                                    return;
-                                }
-                                let payload = this.build_backup_payload(cx);
-                                this.toast_text =
-                                    Some((i18n::tr_zh_str("正在保存草稿并执行云端快照备份..."), false));
-                                this.fetch_rpc_into("__bak_save_then_run", "backup.saveSettings", payload, cx);
-                                cx.notify();
+                            .disabled(self.backup_sync_busy || !self.has_any_backup_scope_selected())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.trigger_backup_now(window, cx);
                             })),
                     )
                     .child(

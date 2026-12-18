@@ -6,6 +6,110 @@
 use super::*;
 use crate::ipc_errors::friendly_backend_error;
 
+/// 8 个可从后端 `backup_meta` 明文水合的懒加载输入槽位（密文口令槽位绝不回填）
+pub(in crate::views::settings_view) const BACKUP_HYDRATABLE_SLOTS: [LazyInputSlot; 8] = [
+    LazyInputSlot::BackupFolder,
+    LazyInputSlot::BackupWebdavUrl,
+    LazyInputSlot::BackupWebdavUser,
+    LazyInputSlot::BackupS3Endpoint,
+    LazyInputSlot::BackupS3Region,
+    LazyInputSlot::BackupS3Bucket,
+    LazyInputSlot::BackupS3Prefix,
+    LazyInputSlot::BackupS3Ak,
+];
+
+/// 从 `ui_values["backup_meta"]` 统一提取后端权威备份设置对象（兼容 `{ settings: {...} }` 与裸对象）
+pub(in crate::views::settings_view) fn extract_backup_settings_obj(meta: &Value) -> Option<&Value> {
+    let s = meta.get("settings").unwrap_or(meta);
+    s.is_object().then_some(s)
+}
+
+/// 按懒加载槽位读取缓存的备份字段字符串（单一事实源，供 `ensure_lazy_input` 与 `lazy_input_value` 共享）
+pub(in crate::views::settings_view) fn resolve_cached_backup_field(
+    meta: Option<&Value>,
+    slot: LazyInputSlot,
+) -> Option<String> {
+    let key = slot.backup_field_key()?;
+    let s = extract_backup_settings_obj(meta?)?;
+    s.get(key).and_then(Value::as_str).map(ToString::to_string)
+}
+
+fn json_str_trimmed<'a>(obj: &'a Value, key: &str) -> &'a str {
+    obj.get(key).and_then(Value::as_str).map(str::trim).unwrap_or("")
+}
+
+fn required_connection_keys_for_provider(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "s3" => &["s3Endpoint", "s3Bucket", "s3AccessKeyId"],
+        "webdav" => &["webdavUrl"],
+        "folder" => &["folderPath"],
+        _ => &["folderPath"],
+    }
+}
+
+/// 判断已保存的云备份配置是否满足重启后自动静默拉取云端快照列表条件
+pub(super) fn should_auto_fetch_backup_snapshots(settings: &Value) -> bool {
+    if !settings.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+        return false;
+    }
+    match json_str_trimmed(settings, "provider") {
+        "s3" => {
+            !json_str_trimmed(settings, "s3Endpoint").is_empty()
+                && !json_str_trimmed(settings, "s3Bucket").is_empty()
+                && !json_str_trimmed(settings, "s3AccessKeyId").is_empty()
+                && settings.get("hasS3SecretKey").and_then(Value::as_bool).unwrap_or(false)
+        }
+        "webdav" => !json_str_trimmed(settings, "webdavUrl").is_empty(),
+        "folder" => !json_str_trimmed(settings, "folderPath").is_empty(),
+        _ => false,
+    }
+}
+
+/// 同步或立即备份前保存草稿的防空擦写判定计划
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum BackupSyncSavePlan {
+    /// 允许执行 `backup.saveSettings`（已注入 `fromSyncAction` 与 `preserveEmptyConnectionFields` 保护标记）
+    SaveThenRun(Value),
+    /// 表单当前 provider 必填连接字段全空（且后端缓存原本非空或缓存尚未加载）：
+    /// 绝不调用 `backup.saveSettings` 覆盖硬盘，直接触发同步/备份由后端读取完好配置
+    SkipSaveRunDirectly { rehydrate_from_cache: bool },
+}
+
+/// 评估同步/立即备份前的草稿保存安全性，彻底阻断空表单静默擦盘覆盖 config.json
+pub(super) fn plan_backup_sync_save(
+    provider: &str,
+    mut draft_payload: Value,
+    cached_meta: Option<&Value>,
+) -> BackupSyncSavePlan {
+    let required_keys = required_connection_keys_for_provider(provider);
+    let draft_all_required_empty = required_keys
+        .iter()
+        .all(|k| json_str_trimmed(&draft_payload, k).is_empty());
+
+    if draft_all_required_empty {
+        if let Some(cached) = cached_meta.and_then(extract_backup_settings_obj) {
+            let cached_has_any_required = required_keys
+                .iter()
+                .any(|k| !json_str_trimmed(cached, k).is_empty());
+            if cached_has_any_required {
+                return BackupSyncSavePlan::SkipSaveRunDirectly {
+                    rehydrate_from_cache: true,
+                };
+            }
+        } else {
+            return BackupSyncSavePlan::SkipSaveRunDirectly {
+                rehydrate_from_cache: false,
+            };
+        }
+    }
+
+    if let Some(obj) = draft_payload.as_object_mut() {
+        obj.insert("fromSyncAction".into(), json!(true));
+        obj.insert("preserveEmptyConnectionFields".into(), json!(true));
+    }
+    BackupSyncSavePlan::SaveThenRun(draft_payload)
+}
+
 /// 将后端 `syncState` 枚举映射为人类友好的多语言状态文案与语义色阶
 pub(super) fn sync_state_meta(state: &str) -> (&'static str, &'static str) {
     match state {
@@ -40,8 +144,107 @@ fn sync_coverage_chip(icon: &'static str, label_zh: &'static str, pal: GpuiPalet
 }
 
 impl SettingsAppView {
-    /// 触发「保存最新配置草稿 -> 立即手动同步」全闭环（支持 auto / push / pull_latest）
-    pub(super) fn trigger_manual_sync(&mut self, direction: &str, cx: &mut Context<Self>) {
+    /// 统一读取后端已缓存的云备份设置对象（单一事实源：`ui_values["backup_meta"]`）
+    pub(in crate::views::settings_view) fn backup_settings_cached(&self) -> Option<&Value> {
+        self.ui_values
+            .get("backup_meta")
+            .and_then(extract_backup_settings_obj)
+    }
+
+    /// 按槽位读取缓存的备份字段值（供 `ensure_lazy_input` 与 `lazy_input_value` 共享）
+    pub(in crate::views::settings_view) fn backup_cached_field(
+        &self,
+        slot: LazyInputSlot,
+    ) -> Option<String> {
+        resolve_cached_backup_field(self.ui_values.get("backup_meta"), slot)
+    }
+
+    /// 使用后端设置对象向当前存在的备份明文懒输入框回填数据（返回是否至少触及一个已创建槽位）
+    pub(in crate::views::settings_view) fn hydrate_backup_inputs_from_settings(
+        &mut self,
+        s: &Value,
+        only_if_empty: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut touched_any = false;
+        for slot in BACKUP_HYDRATABLE_SLOTS {
+            if let (Some(inp), Some(key)) = (self.try_lazy_input(slot).cloned(), slot.backup_field_key()) {
+                touched_any = true;
+                if let Some(val) = s.get(key).and_then(Value::as_str) {
+                    let current = inp.read(cx).value().to_string();
+                    if only_if_empty && !current.trim().is_empty() {
+                        continue;
+                    }
+                    if current != val {
+                        let owned = val.to_string();
+                        inp.update(cx, |st, cx| st.set_value(owned, window, cx));
+                    }
+                }
+            }
+        }
+        touched_any
+    }
+
+    /// 当 `Backup*` 懒输入框在当前上下文处于活跃态时，确保立刻从已缓存 `backup_meta` 完成水合；
+    /// 若尚未拉取过后端备份设置，则立即经唯一通道 `_backup_settings` 补发请求。
+    pub(in crate::views::settings_view) fn sync_backup_inputs_hydration_state(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.backup_hydrated {
+            if let Some(cached) = self.backup_settings_cached().cloned() {
+                if self.hydrate_backup_inputs_from_settings(&cached, false, window, cx) {
+                    self.backup_hydrated = true;
+                }
+            } else if is_ipc_connected()
+                && !self
+                    .ui_flags
+                    .get("backup_settings_requested")
+                    .copied()
+                    .unwrap_or(false)
+            {
+                self.ui_flags.insert("backup_settings_requested".into(), true);
+                self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
+            }
+        }
+    }
+
+    /// 唯一通道消费 `_backup_settings` 回包：更新缓存、水合表单，并在凭据就绪时每会话静默自动拉取一次云端快照
+    pub(in crate::views::settings_view) fn on_backup_settings_received(
+        &mut self,
+        v: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(folders) = v.get("detectedFolders").and_then(Value::as_array) {
+            self.backup_detected_folders = folders.clone();
+        }
+        self.ui_values.insert("backup_meta".into(), v);
+        if let Some(s) = self.backup_settings_cached().cloned() {
+            self.hydrate_backup_form(&s, window, cx);
+            if is_ipc_connected()
+                && !self
+                    .ui_flags
+                    .get("backup_snapshots_auto_loaded")
+                    .copied()
+                    .unwrap_or(false)
+                && should_auto_fetch_backup_snapshots(&s)
+            {
+                self.ui_flags.insert("backup_snapshots_auto_loaded".into(), true);
+                self.fetch_rpc_into("_backup_snapshots", "backup.listSnapshots", json!({}), cx);
+            }
+        }
+    }
+
+    /// 触发「防空校验保存草稿 -> 立即手动同步」全闭环（支持 auto / push / pull_latest）
+    pub(super) fn trigger_manual_sync(
+        &mut self,
+        direction: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !is_ipc_connected() {
             self.toast_text = Some((i18n::tr_zh_str("独立预览模式无法执行云端同步"), true));
             cx.notify();
@@ -56,19 +259,91 @@ impl SettingsAppView {
             return;
         }
         self.backup_sync_busy = true;
-        let payload = self.build_backup_payload(cx);
-        let key = match direction {
-            "push" => "__bak_save_then_sync_push",
-            "pull_latest" => "__bak_save_then_sync_pull",
-            _ => "__bak_save_then_sync_auto",
-        };
         let tip = match direction {
             "push" => i18n::tr_zh_str("正在保存配置并将本机最新快照推送至云端..."),
             "pull_latest" => i18n::tr_zh_str("正在拉取云端最新快照并安全合并至本机..."),
             _ => i18n::tr_zh_str("正在检查云端状态并执行一键手动同步..."),
         };
         self.toast_text = Some((tip, false));
-        self.fetch_rpc_into(key, "backup.saveSettings", payload, cx);
+
+        let payload = self.build_backup_payload(cx);
+        match plan_backup_sync_save(
+            &self.backup_provider,
+            payload,
+            self.ui_values.get("backup_meta"),
+        ) {
+            BackupSyncSavePlan::SaveThenRun(protected_payload) => {
+                let key = match direction {
+                    "push" => "__bak_save_then_sync_push",
+                    "pull_latest" => "__bak_save_then_sync_pull",
+                    _ => "__bak_save_then_sync_auto",
+                };
+                self.fetch_rpc_into(key, "backup.saveSettings", protected_payload, cx);
+            }
+            BackupSyncSavePlan::SkipSaveRunDirectly { rehydrate_from_cache } => {
+                if rehydrate_from_cache {
+                    if let Some(cached) = self.backup_settings_cached().cloned() {
+                        if self.hydrate_backup_inputs_from_settings(&cached, true, window, cx) {
+                            self.backup_hydrated = true;
+                        }
+                    }
+                } else {
+                    self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
+                }
+                let pass = self.lazy_input_value(LazyInputSlot::BackupPassphrase, cx);
+                self.dispatch_backup_action_rpc(
+                    "_backup_sync_done",
+                    "backup.syncNow",
+                    json!({
+                        "direction": direction,
+                        "passphrase": pass,
+                    }),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    /// 触发「防空校验保存草稿 -> 立即备份」全闭环（共享防空擦写护栏）
+    pub(super) fn trigger_backup_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            self.toast_text = Some((i18n::tr_zh_str("独立预览模式无法执行云端备份"), true));
+            cx.notify();
+            return;
+        }
+        if !self.has_any_backup_scope_selected() {
+            self.toast_text = Some((
+                i18n::tr_zh_str("请至少勾选一项要备份或导出的数据模块"),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        self.backup_sync_busy = true;
+        self.toast_text = Some((i18n::tr_zh_str("正在保存草稿并执行云端快照备份..."), false));
+
+        let payload = self.build_backup_payload(cx);
+        match plan_backup_sync_save(
+            &self.backup_provider,
+            payload,
+            self.ui_values.get("backup_meta"),
+        ) {
+            BackupSyncSavePlan::SaveThenRun(protected_payload) => {
+                self.fetch_rpc_into("__bak_save_then_run", "backup.saveSettings", protected_payload, cx);
+            }
+            BackupSyncSavePlan::SkipSaveRunDirectly { rehydrate_from_cache } => {
+                if rehydrate_from_cache {
+                    if let Some(cached) = self.backup_settings_cached().cloned() {
+                        if self.hydrate_backup_inputs_from_settings(&cached, true, window, cx) {
+                            self.backup_hydrated = true;
+                        }
+                    }
+                } else {
+                    self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
+                }
+                self.dispatch_backup_action_rpc("_backup_now_done", "backup.backupNow", json!({}));
+            }
+        }
         cx.notify();
     }
 
@@ -185,8 +460,7 @@ impl SettingsAppView {
                     self.backup_last_status = Some(msg.clone());
                     self.toast_text = Some((msg, false));
                     self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
-                    let payload = self.build_backup_payload(cx);
-                    self.fetch_rpc_into("_backup_snapshots", "backup.listSnapshots", payload, cx);
+                    self.fetch_rpc_into("_backup_snapshots", "backup.listSnapshots", json!({}), cx);
                 } else {
                     let err = val
                         .get("errorCode")
@@ -241,8 +515,7 @@ impl SettingsAppView {
                         self.fetch_domain_for_page("gesture", cx);
                     }
                     self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
-                    let payload = self.build_backup_payload(cx);
-                    self.fetch_rpc_into("_backup_snapshots", "backup.listSnapshots", payload, cx);
+                    self.fetch_rpc_into("_backup_snapshots", "backup.listSnapshots", json!({}), cx);
                 } else {
                     let err = val
                         .get("errorCode")
@@ -379,10 +652,7 @@ impl SettingsAppView {
             "warning" => pal.warning,
             _ => pal.text_muted,
         };
-        let meta_settings = self
-            .ui_values
-            .get("backup_meta")
-            .and_then(|v| v.get("settings").or(Some(v)));
+        let meta_settings = self.backup_settings_cached();
         let last_synced_at = meta_settings
             .and_then(|s| s.get("lastSyncedAtIso"))
             .and_then(Value::as_str)
@@ -479,8 +749,8 @@ impl SettingsAppView {
                                     .primary()
                                     .icon(t3k_btn_icon("refresh-cw"))
                                     .disabled(self.backup_sync_busy || !self.has_any_backup_scope_selected())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.trigger_manual_sync("auto", cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.trigger_manual_sync("auto", window, cx);
                                     })),
                             )
                             .child(
@@ -488,8 +758,8 @@ impl SettingsAppView {
                                     .outline()
                                     .icon(t3k_btn_icon("download"))
                                     .disabled(self.backup_sync_busy || !self.has_any_backup_scope_selected())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.trigger_manual_sync("pull_latest", cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.trigger_manual_sync("pull_latest", window, cx);
                                     })),
                             )
                             .child(
@@ -536,8 +806,8 @@ impl SettingsAppView {
                                         .outline()
                                         .icon(t3k_btn_icon("upload"))
                                         .disabled(self.backup_sync_busy)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.trigger_manual_sync("push", cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.trigger_manual_sync("push", window, cx);
                                         })),
                                 )
                                 .child(
@@ -545,8 +815,8 @@ impl SettingsAppView {
                                         .outline()
                                         .icon(t3k_btn_icon("download"))
                                         .disabled(self.backup_sync_busy)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.trigger_manual_sync("pull_latest", cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.trigger_manual_sync("pull_latest", window, cx);
                                         })),
                                 ),
                         ),
@@ -659,5 +929,202 @@ mod tests {
         assert_eq!(draft.clipboard_max_image_kb, 16384);
         assert_eq!(draft.clipboard_max_total_image_mb, 1);
         assert_eq!(draft.clipboard_max_items, 5000);
+    }
+
+    #[test]
+    fn backup_meta_single_source_hydrates_all_lazy_slots_across_recreation() {
+        let meta_wrapped = json!({
+            "success": true,
+            "settings": {
+                "enabled": true,
+                "provider": "s3",
+                "folderPath": r"D:\Sync\Tools3000Backups",
+                "webdavUrl": "https://dav.example.com/t3k",
+                "webdavUsername": "alice@example.com",
+                "s3Endpoint": "https://acct.r2.cloudflarestorage.com",
+                "s3Region": "auto",
+                "s3Bucket": "tools3000-cloud",
+                "s3Prefix": "tools3000-backups/",
+                "s3AccessKeyId": "AKIA_REAL_USER_KEY",
+                "hasS3SecretKey": true
+            }
+        });
+
+        // 模拟 Simple 模式折叠展开或 Simple->Standard 重建 LazyInputSlot：
+        // 全部 8 个非密文槽位必须从唯一权威数据源 ui_values["backup_meta"] 精确水合
+        assert_eq!(
+            resolve_cached_backup_field(Some(&meta_wrapped), LazyInputSlot::BackupFolder).as_deref(),
+            Some(r"D:\Sync\Tools3000Backups")
+        );
+        assert_eq!(
+            resolve_cached_backup_field(Some(&meta_wrapped), LazyInputSlot::BackupWebdavUrl).as_deref(),
+            Some("https://dav.example.com/t3k")
+        );
+        assert_eq!(
+            resolve_cached_backup_field(Some(&meta_wrapped), LazyInputSlot::BackupWebdavUser).as_deref(),
+            Some("alice@example.com")
+        );
+        assert_eq!(
+            resolve_cached_backup_field(Some(&meta_wrapped), LazyInputSlot::BackupS3Endpoint).as_deref(),
+            Some("https://acct.r2.cloudflarestorage.com")
+        );
+        assert_eq!(
+            resolve_cached_backup_field(Some(&meta_wrapped), LazyInputSlot::BackupS3Region).as_deref(),
+            Some("auto")
+        );
+        assert_eq!(
+            resolve_cached_backup_field(Some(&meta_wrapped), LazyInputSlot::BackupS3Bucket).as_deref(),
+            Some("tools3000-cloud")
+        );
+        assert_eq!(
+            resolve_cached_backup_field(Some(&meta_wrapped), LazyInputSlot::BackupS3Prefix).as_deref(),
+            Some("tools3000-backups/")
+        );
+        assert_eq!(
+            resolve_cached_backup_field(Some(&meta_wrapped), LazyInputSlot::BackupS3Ak).as_deref(),
+            Some("AKIA_REAL_USER_KEY")
+        );
+        // 兼容直接裸 settings 对象
+        assert_eq!(
+            resolve_cached_backup_field(meta_wrapped.get("settings"), LazyInputSlot::BackupS3Bucket)
+                .as_deref(),
+            Some("tools3000-cloud")
+        );
+        // 密文口令槽位绝不通过缓存明文水合
+        for secret_slot in [
+            LazyInputSlot::BackupWebdavPass,
+            LazyInputSlot::BackupS3Sk,
+            LazyInputSlot::BackupPassphrase,
+            LazyInputSlot::BackupRestorePass,
+        ] {
+            assert_eq!(resolve_cached_backup_field(Some(&meta_wrapped), secret_slot), None);
+        }
+        assert_eq!(resolve_cached_backup_field(None, LazyInputSlot::BackupS3Endpoint), None);
+    }
+
+    #[test]
+    fn plan_backup_sync_save_blocks_empty_wipe_and_tags_valid_drafts() {
+        let cached_s3 = json!({
+            "settings": {
+                "enabled": true,
+                "provider": "s3",
+                "s3Endpoint": "https://acct.r2.cloudflarestorage.com",
+                "s3Region": "auto",
+                "s3Bucket": "my-bucket",
+                "s3Prefix": "tools3000-backups/",
+                "s3AccessKeyId": "AKIA_SAVED",
+                "webdavUrl": "https://dav.example.com/t3k",
+                "folderPath": r"D:\OneDrive\Tools3000Backups"
+            }
+        });
+        let empty_draft = json!({
+            "enabled": true,
+            "provider": "s3",
+            "folderPath": "",
+            "webdavUrl": "",
+            "s3Endpoint": "",
+            "s3Region": "",
+            "s3Bucket": "",
+            "s3Prefix": "",
+            "s3AccessKeyId": ""
+        });
+
+        // 1. Issue #339 核心回归：表单 S3 必填字段全空但缓存非空 -> 绝不调用 saveSettings 擦盘
+        assert_eq!(
+            plan_backup_sync_save("s3", empty_draft.clone(), Some(&cached_s3)),
+            BackupSyncSavePlan::SkipSaveRunDirectly {
+                rehydrate_from_cache: true
+            }
+        );
+        // 2. WebDAV / Folder 同样拦截空表单擦盘
+        assert_eq!(
+            plan_backup_sync_save("webdav", empty_draft.clone(), Some(&cached_s3)),
+            BackupSyncSavePlan::SkipSaveRunDirectly {
+                rehydrate_from_cache: true
+            }
+        );
+        assert_eq!(
+            plan_backup_sync_save("folder", empty_draft.clone(), Some(&cached_s3)),
+            BackupSyncSavePlan::SkipSaveRunDirectly {
+                rehydrate_from_cache: true
+            }
+        );
+        // 3. 尚未拉取到后端 backup_meta 且表单为空 -> 同样跳过 saveSettings 防盲擦
+        assert_eq!(
+            plan_backup_sync_save("s3", empty_draft, None),
+            BackupSyncSavePlan::SkipSaveRunDirectly {
+                rehydrate_from_cache: false
+            }
+        );
+        // 4. 表单包含有效非空连接字段 -> 允许保存并强制注入后端防空双保险标志
+        let valid_draft = json!({
+            "enabled": true,
+            "provider": "s3",
+            "s3Endpoint": "https://acct.r2.cloudflarestorage.com",
+            "s3Bucket": "my-bucket",
+            "s3AccessKeyId": "AKIA_SAVED"
+        });
+        match plan_backup_sync_save("s3", valid_draft, Some(&cached_s3)) {
+            BackupSyncSavePlan::SaveThenRun(out) => {
+                assert_eq!(out.get("fromSyncAction").and_then(Value::as_bool), Some(true));
+                assert_eq!(
+                    out.get("preserveEmptyConnectionFields").and_then(Value::as_bool),
+                    Some(true)
+                );
+                assert_eq!(
+                    out.get("s3Bucket").and_then(Value::as_str),
+                    Some("my-bucket")
+                );
+            }
+            other => panic!("expected SaveThenRun, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn should_auto_fetch_backup_snapshots_checks_enabled_and_provider_credentials() {
+        assert!(!should_auto_fetch_backup_snapshots(&json!({
+            "enabled": false,
+            "provider": "s3",
+            "s3Endpoint": "https://r2.example.com",
+            "s3Bucket": "bkt",
+            "s3AccessKeyId": "ak",
+            "hasS3SecretKey": true
+        })));
+        assert!(!should_auto_fetch_backup_snapshots(&json!({
+            "enabled": true,
+            "provider": "s3",
+            "s3Endpoint": "https://r2.example.com",
+            "s3Bucket": "bkt",
+            "s3AccessKeyId": "ak",
+            "hasS3SecretKey": false
+        })));
+        assert!(should_auto_fetch_backup_snapshots(&json!({
+            "enabled": true,
+            "provider": "s3",
+            "s3Endpoint": "https://r2.example.com",
+            "s3Bucket": "bkt",
+            "s3AccessKeyId": "ak",
+            "hasS3SecretKey": true
+        })));
+        assert!(should_auto_fetch_backup_snapshots(&json!({
+            "enabled": true,
+            "provider": "webdav",
+            "webdavUrl": "https://dav.example.com/t3k"
+        })));
+        assert!(!should_auto_fetch_backup_snapshots(&json!({
+            "enabled": true,
+            "provider": "webdav",
+            "webdavUrl": "   "
+        })));
+        assert!(should_auto_fetch_backup_snapshots(&json!({
+            "enabled": true,
+            "provider": "folder",
+            "folderPath": r"D:\OneDrive\Tools3000Backups"
+        })));
+        assert!(!should_auto_fetch_backup_snapshots(&json!({
+            "enabled": true,
+            "provider": "folder",
+            "folderPath": ""
+        })));
     }
 }
