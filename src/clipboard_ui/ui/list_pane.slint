@@ -1231,6 +1231,7 @@ export component ClipListPane inherits Rectangle {
     callback card-inline-action(int, string);
     callback card-hover-changed(int, bool, length);
     callback list-scrolled();
+    callback pane-interacted();
     callback hover-tooltip(string, length, length);
 
     public function scroll-to-row(idx: int) {
@@ -1260,6 +1261,17 @@ export component ClipListPane inherits Rectangle {
     }
 
     background: transparent;
+
+    // 列表空白区轻触归焦热区（置于 ListView 底层，点击卡片下方空白或空态区时把 Slint 焦点归还给 root key-scope）
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                root.pane-interacted();
+            }
+        }
+    }
 
     if root.loading && root.items.length == 0 : Text {
         width: 100%;
@@ -1375,6 +1387,7 @@ export component ClipListPane inherits Rectangle {
 
             pointer-event(ev) => {
                 if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                    root.pane-interacted();
                     let in-thumb = self.mouse-y >= list-scrollbar.thumb-y
                         && self.mouse-y <= list-scrollbar.thumb-y + list-scrollbar.thumb-h;
                     if (!in-thumb && list-scrollbar.max-scroll > 0px) {

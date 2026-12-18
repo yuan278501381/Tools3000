@@ -10064,6 +10064,8 @@
     "schema_1022": "Tempel ke tepi layar & jendela berdekatan",
     "schema_1023": "Menempel otomatis ke tepi area kerja monitor dan tepi jendela terlihat lainnya saat menyeret atau mengubah ukuran dengan Alt",
     "schema_1024": "Perilaku tempel & tampilan",
+    "schema_1025": "Pulihkan Pin Desktop saat Mulai",
+    "schema_1026": "Menyimpan pin desktop (gambar, PNG transparan, teks, GIF, dan grup) secara otomatis di perangkat lokal lalu memulihkannya mulus saat aplikasi dimulai ulang",
     "search_scope_here": "Cari di dalam folder ini",
     "search_scope_parent": "Cari di folder induknya",
     "search_scope_pick_tip": "Batasi pencarian ke folder tertentu (Ctrl+Shift+F)",

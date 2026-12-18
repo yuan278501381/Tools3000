@@ -38,20 +38,24 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, SwitchToThisWindow, GWL_EXSTYLE, GWL_STYLE,
-    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SIZE_MINIMIZED, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
-    SW_SHOW, SW_SHOWMAXIMIZED, WM_DWMCOMPOSITIONCHANGED, WM_DPICHANGED, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_NCDESTROY, WM_NCPAINT, WM_SIZE, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-    WS_SYSMENU, WS_THICKFRAME,
+    BringWindowToTop, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsZoomed,
+    SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
+    SwitchToThisWindow, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
+    SHOW_WINDOW_CMD, SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, WM_DWMCOMPOSITIONCHANGED,
+    WM_DPICHANGED, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCDESTROY, WM_NCPAINT, WM_NULL, WM_SIZE,
+    WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const UNIVERSAL_SUBCLASS_ID: usize = 0x7330_0057;
+
+/// 跨线程 `AttachThreadInput` 探活超时上限（毫秒）：超过此阈值视为目标线程繁忙或挂起，严禁挂载输入队列
+pub const ATTACH_THREAD_PROBE_TIMEOUT_MS: u32 = 50;
 
 #[derive(Debug, Clone)]
 pub struct UniversalWindowChromeConfig {
@@ -480,7 +484,12 @@ pub fn apply_window_rect_two_stage(
         return;
     }
     let set_once = || {
-        let mut flags = if topmost { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOZORDER };
+        // 叠加 SWP_ASYNCWINDOWPOS：同线程仍即时生效支持跨 DPI 二段落位，跨线程/队列隔离态永不阻塞主泵
+        let mut flags = if topmost {
+            SWP_ASYNCWINDOWPOS
+        } else {
+            SWP_NOZORDER | SWP_ASYNCWINDOWPOS
+        };
         if no_activate {
             flags |= SWP_NOACTIVATE;
         }
@@ -508,7 +517,7 @@ pub fn center_window_with_dip_size(
     }
     if is_window_maximized(hwnd) {
         unsafe {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
     }
     let scale = window_dpi_scale(hwnd).max(1.0);
@@ -550,7 +559,7 @@ pub fn set_window_topmost(hwnd: HWND, topmost: bool) {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         );
     }
 }
@@ -562,8 +571,9 @@ pub fn set_window_maximized(hwnd: HWND, maximized: bool) {
     if is_window_maximized(hwnd) == maximized {
         return;
     }
+    // 统一使用 ShowWindowAsync 避免在 GPUI/Slint 主线程回调栈内同步重入 WndProc
     unsafe {
-        let _ = ShowWindow(hwnd, if maximized { SW_MAXIMIZE } else { SW_RESTORE });
+        let _ = ShowWindowAsync(hwnd, if maximized { SW_MAXIMIZE } else { SW_RESTORE });
     }
 }
 
@@ -578,21 +588,138 @@ pub fn force_hide_hwnd(hwnd: HWND) {
     }
 }
 
-/// 跨进程稳态前台激活与最小化还原（消除窗口卡在任务栏闪烁）
+/// 纯函数：识别外部截图/录屏覆盖层及易阻塞模态过渡窗口类名；
+/// 此类窗口在销毁或收尾阶段常持有同步剪贴板/DWM 捕获/低级钩子，严禁对其执行 `AttachThreadInput`。
+pub fn is_unsafe_attach_target_class(class_name: &str) -> bool {
+    let trimmed = class_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("screenshot")
+        || lower.contains("snapshot")
+        || lower.contains("snipping")
+        || lower.contains("screenclipping")
+        || lower.contains("screencapture")
+        || lower.contains("screen_capture")
+        || lower.contains("captureoverlay")
+        || lower.contains("capture_overlay")
+        || lower.contains("wxsnapshot")
+        || lower.contains("wechatcapture")
+        || lower.contains("txguifoundation")
+        || lower == "qt51514qwindowtoolsavebits"
+        || lower == "screenclippinghost"
+        || lower == "microsoft.ui.content.desktopchildsitebridge"
+}
+
+/// 纯函数输入：前景窗口健康探活指标快照
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachThreadProbeInput {
+    pub fg_valid_window: bool,
+    pub fg_tid: u32,
+    pub cur_tid: u32,
+    pub fg_is_hung: bool,
+    pub wm_null_responsive: bool,
+    pub unsafe_overlay_class: bool,
+}
+
+/// 纯函数：根据前景窗口探活结果裁决本次前台破锁是否允许调用 `AttachThreadInput`
+#[inline]
+pub const fn should_allow_attach_thread_input(input: AttachThreadProbeInput) -> bool {
+    input.fg_valid_window
+        && input.fg_tid != 0
+        && input.fg_tid != input.cur_tid
+        && !input.fg_is_hung
+        && input.wm_null_responsive
+        && !input.unsafe_overlay_class
+}
+
+/// 纯函数：根据目标最大化意愿与当前窗口最小化/最大化状态裁决 `ShowWindowAsync` 指令
+#[inline]
+pub const fn compute_foreground_show_cmd(
+    want_maximized: bool,
+    is_iconic: bool,
+    is_zoomed: bool,
+) -> SHOW_WINDOW_CMD {
+    if want_maximized {
+        SW_SHOWMAXIMIZED
+    } else if is_iconic || is_zoomed {
+        SW_RESTORE
+    } else {
+        SW_SHOW
+    }
+}
+
+/// 实机探活守卫：确认前景窗口存活、未挂起、非已知截图覆盖层且 50ms 内响应 `WM_NULL`，
+/// 仅全部通过时才返回可安全挂载的 `fg_tid`；任一不满足立即返回 `None` 走纯无阻塞激活路径。
+unsafe fn probe_safe_attach_target_tid(fg: HWND, cur_tid: u32) -> Option<u32> {
+    if fg.0.is_null() {
+        return None;
+    }
+    let fg_valid_window = IsWindow(fg).as_bool();
+    if !fg_valid_window {
+        return None;
+    }
+    let fg_tid = GetWindowThreadProcessId(fg, None);
+    if fg_tid == 0 || fg_tid == cur_tid {
+        return None;
+    }
+    let fg_is_hung = IsHungAppWindow(fg).as_bool();
+    if fg_is_hung {
+        return None;
+    }
+
+    let mut cls_buf = [0u16; 128];
+    let cls_len = GetClassNameW(fg, &mut cls_buf);
+    let unsafe_overlay_class = if cls_len > 0 {
+        let cls = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+        is_unsafe_attach_target_class(&cls)
+    } else {
+        false
+    };
+    if unsafe_overlay_class {
+        return None;
+    }
+
+    // 实测目标前景窗口消息循环是否在 50ms 内正常响应 WM_NULL；超时或 hung 立即放弃 AttachThreadInput
+    let mut probe_result: usize = 0;
+    let wm_null_responsive = SendMessageTimeoutW(
+        fg,
+        WM_NULL,
+        WPARAM(0),
+        LPARAM(0),
+        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+        ATTACH_THREAD_PROBE_TIMEOUT_MS,
+        Some(&mut probe_result),
+    ) != LRESULT(0);
+
+    let allowed = should_allow_attach_thread_input(AttachThreadProbeInput {
+        fg_valid_window,
+        fg_tid,
+        cur_tid,
+        fg_is_hung,
+        wm_null_responsive,
+        unsafe_overlay_class,
+    });
+    if allowed {
+        Some(fg_tid)
+    } else {
+        None
+    }
+}
+
+/// 跨进程稳态前台激活与最小化还原（消除窗口卡在任务栏闪烁，且免疫外部截图覆盖层/挂起线程死锁）
 pub fn force_foreground_window(hwnd: HWND, want_maximized: bool, keep_topmost: bool) -> bool {
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return false;
     }
     unsafe {
         let is_iconic = IsIconic(hwnd).as_bool();
-        let show_cmd = if want_maximized {
-            SW_SHOWMAXIMIZED
-        } else if is_iconic {
-            SW_RESTORE
-        } else {
-            SW_SHOW
-        };
-        let _ = ShowWindow(hwnd, show_cmd);
+        let is_zoomed = IsZoomed(hwnd).as_bool();
+        let show_cmd = compute_foreground_show_cmd(want_maximized, is_iconic, is_zoomed);
+
+        // 全程采用 ShowWindowAsync 避免同步重入 WndProc 或被外部钩子/挂起线程拖死主消息泵
+        let _ = ShowWindowAsync(hwnd, show_cmd);
         let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
         if GetForegroundWindow() == hwnd {
@@ -602,29 +729,44 @@ pub fn force_foreground_window(hwnd: HWND, want_maximized: bool, keep_topmost: b
 
         let fg = GetForegroundWindow();
         let cur_tid = GetCurrentThreadId();
-        let fg_tid = if !fg.0.is_null() {
-            GetWindowThreadProcessId(fg, None)
-        } else {
-            0
-        };
-        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let safe_fg_tid = probe_safe_attach_target_tid(fg, cur_tid);
+        let swp_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS;
 
-        if !keep_topmost {
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-        } else {
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-        }
-        let _ = BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = SetFocus(hwnd);
-
-        if attached {
-            let _ = AttachThreadInput(cur_tid, fg_tid, false);
-        }
-        if GetForegroundWindow() != hwnd {
-            SwitchToThisWindow(hwnd, true);
+        if let Some(fg_tid) = safe_fg_tid {
+            // 仅在目标线程实测 50ms 内健康响应且非外部截图覆盖层时才短时借道 AttachThreadInput
+            let attached = AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+            if !keep_topmost {
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, swp_flags);
+                let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, swp_flags);
+            } else {
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, swp_flags);
+            }
+            let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
+            let _ = SetFocus(hwnd);
+
+            if attached {
+                let _ = AttachThreadInput(cur_tid, fg_tid, false);
+            }
+            if GetForegroundWindow() != hwnd {
+                SwitchToThisWindow(hwnd, true);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        } else {
+            // 防挂死降级通道：前景窗无效 / 已挂起 / 超过 50ms 无响应 / 属外部截图覆盖层时
+            // 严禁 AttachThreadInput 与同步 SwitchToThisWindow，仅走无阻塞激活序列
+            let _ = ShowWindowAsync(hwnd, show_cmd);
+            if !keep_topmost {
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, swp_flags);
+                let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, swp_flags);
+            } else {
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, swp_flags);
+            }
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            if GetForegroundWindow() == hwnd {
+                let _ = SetFocus(hwnd);
+            }
         }
         GetForegroundWindow() == hwnd
     }
@@ -1101,5 +1243,64 @@ mod tests {
         assert_eq!(hit_test_8way_rect(400, 102, 100, 100, 900, 700, 6), HTTOP);
         assert_eq!(hit_test_8way_rect(400, 698, 100, 100, 900, 700, 6), HTBOTTOM);
         assert_eq!(hit_test_8way_rect(400, 400, 100, 100, 900, 700, 6), HTCLIENT);
+    }
+
+    #[test]
+    fn attach_thread_probe_rejects_hung_unresponsive_and_capture_overlay_windows() {
+        let healthy = AttachThreadProbeInput {
+            fg_valid_window: true,
+            fg_tid: 2001,
+            cur_tid: 1001,
+            fg_is_hung: false,
+            wm_null_responsive: true,
+            unsafe_overlay_class: false,
+        };
+        assert!(should_allow_attach_thread_input(healthy));
+
+        // 无效窗口或同线程绝不挂载
+        assert!(!should_allow_attach_thread_input(AttachThreadProbeInput {
+            fg_valid_window: false,
+            ..healthy
+        }));
+        assert!(!should_allow_attach_thread_input(AttachThreadProbeInput {
+            fg_tid: 0,
+            ..healthy
+        }));
+        assert!(!should_allow_attach_thread_input(AttachThreadProbeInput {
+            fg_tid: 1001,
+            ..healthy
+        }));
+
+        // 挂起窗口、50ms WM_NULL 超时窗口、微信/系统截图覆盖层必须严禁 AttachThreadInput
+        assert!(!should_allow_attach_thread_input(AttachThreadProbeInput {
+            fg_is_hung: true,
+            ..healthy
+        }));
+        assert!(!should_allow_attach_thread_input(AttachThreadProbeInput {
+            wm_null_responsive: false,
+            ..healthy
+        }));
+        assert!(!should_allow_attach_thread_input(AttachThreadProbeInput {
+            unsafe_overlay_class: true,
+            ..healthy
+        }));
+
+        // 外部截图覆盖层类名识别回归
+        assert!(is_unsafe_attach_target_class("WeChatScreenShot"));
+        assert!(is_unsafe_attach_target_class("SnapshotWnd"));
+        assert!(is_unsafe_attach_target_class("ScreenClippingHost"));
+        assert!(is_unsafe_attach_target_class("TXGuiFoundation"));
+        assert!(!is_unsafe_attach_target_class("Notepad"));
+        assert!(!is_unsafe_attach_target_class("Chrome_WidgetWin_1"));
+        assert!(!is_unsafe_attach_target_class(""));
+    }
+
+    #[test]
+    fn foreground_show_cmd_handles_maximized_iconic_and_zoomed_states() {
+        assert_eq!(compute_foreground_show_cmd(true, false, false), SW_SHOWMAXIMIZED);
+        assert_eq!(compute_foreground_show_cmd(true, true, false), SW_SHOWMAXIMIZED);
+        assert_eq!(compute_foreground_show_cmd(false, true, false), SW_RESTORE);
+        assert_eq!(compute_foreground_show_cmd(false, false, true), SW_RESTORE);
+        assert_eq!(compute_foreground_show_cmd(false, false, false), SW_SHOW);
     }
 }

@@ -10064,6 +10064,8 @@
     "schema_1022": "An Bildschirm- und Fensterkanten einrasten",
     "schema_1023": "Rastet beim Verschieben oder Skalieren mit gedrückter Alt-Taste automatisch an Arbeitsbereichs- und sichtbaren Fensterkanten ein",
     "schema_1024": "Einfüge- & Anzeigeverhalten",
+    "schema_1025": "Desktop-Pins beim Start wiederherstellen",
+    "schema_1026": "Speichert Desktop-Pins (Bilder, transparente PNGs, Text, GIFs und Gruppen) automatisch lokal und stellt sie beim Neustart nahtlos an ihrer Position wieder her",
     "search_scope_here": "In diesem Ordner suchen",
     "search_scope_parent": "Im übergeordneten Ordner suchen",
     "search_scope_pick_tip": "Suche auf einen bestimmten Ordner beschränken (Ctrl+Shift+F)",

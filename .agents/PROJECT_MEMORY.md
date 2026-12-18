@@ -6,6 +6,21 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-18] v1.7.5 社区 6 大高优热修：搜索窗防微信截图假死、更新同源 PE 摘要硬验签、QuickLook 长文件名自适应顶栏、剪贴板回车多保险粘贴与贴图跨重启会话持久化 (`fix/v1.7.5-community-hotfixes`)
+- **1. 微信截图搜索窗后再次双击 Ctrl 触发「应用程序没有响应」根治 (`#326`) (`src/ui_shared/win32_shell/src/chrome.rs`, `src/ui_gpui/gpui_host/src/window_shell.rs`, `src/ui/NativeUiHostClient.{h,cpp}`)**：
+  - *双链根因*：① `force_foreground_window` 无条件向当前前台线程调用 `AttachThreadInput` 与同步 `ShowWindow` / `SwitchToThisWindow`，当微信截图退出残留挂起/覆盖层线程时形成 Win32 输入队列跨线程死锁；② 宿主 `NativeUiHostClient` 与 `Tools3000_GpuiHost.exe` 之间的命名管道此前采用同步 `WriteFile`/`ReadFile`，GPUI 短暂卡顿即反压卡死主进程 UI 线程；
+  - *根治*：在 `chrome.rs` 新增 `probe_safe_attach_target_tid`（校验 `!IsHungAppWindow`、跳过微信/截图覆盖层类、`SendMessageTimeoutW(WM_NULL, SMTO_ABORTIFHUNG | SMTO_BLOCK, 50ms)` 探活），探活失败绝不 `AttachThreadInput`/`SwitchToThisWindow` 并全量改为 `ShowWindowAsync` / `SWP_ASYNCWINDOWPOS`；在 `NativeUiHostClient` 全链路升级 `FILE_FLAG_OVERLAPPED` + `CancelIoEx` + 有界优先写队列（上限 512，主线程 0ms 非阻塞入队）+ 独立写线程短超时（`1500ms` / 关机帧 `250ms`）与会话序号 CAS 防重连死锁。
+- **2. 在线更新 `signatureInvalid` 同源验签加固、独立 PE 摘要核验与 `portableMode` 口径统一 (`#329` / `#330`) (`WinUtils.{h,ProcessElevation.cpp}`, `UpdateChecker.cpp`, `FeedbackDiagnosticService.cpp`, `test_core.inc`)**：
+  - 扩展 `isUntrustedRootOnlyTrustStatus` 覆盖 `CERT_E_UNTRUSTEDROOT` / `CERT_E_CHAINING` / `CERT_E_UNTRUSTEDTESTROOT` / `TRUST_E_SUBJECT_NOT_TRUSTED`；新增 `verifyAuthenticodeFileDigest`（强算法白名单 SHA-256/384/512 + `CMSG_CTRL_VERIFY_SIGNATURE` + `CryptCATAdminCalcHashFromFileHandle2` 独立 PE SIP 内容摘要恒定时间比对，彻底封死 1 字节篡改/追加绕过）及结构化诊断 `AuthenticodeVerifyDiagnostics`（含 `TRUST_E_SUBJECT_FORM_UNKNOWN` 等精细原因码与叶证书 8 位指纹前缀去黑盒化日志）；
+  - 同步将 `FeedbackDiagnosticService.cpp` 的 `portableMode` 判定收敛至 `UpdateChecker::isPortableDirectory(WinUtils::getExeDirectory())` 单一事实源；并明确向 `v1.7.2`/`v1.7.3` 老客户端用户告知需手动覆盖升级一次以进入同源验签轨道。
+- **3. QuickLook 长文件名纵向图顶栏按钮截断根治 (`#315`) (`src/ui_gpui/gpui_host/src/views/quicklook/{types.rs,mod.rs}`)**：
+  - *根因*：`gpui-component` 的 `TitleBar` 内部 `#bar` 未设 `min_w_0()`，超长文件名直接将右侧动作组与原生三键撑出窗口右缘；
+  - *根治*：抽象纯预算解算器 `compute_quicklook_titlebar_layout`，显式封顶 `TitleBar` 子容器 `.w(...)`/`.max_w(...)`/`.min_w_0()`/`.overflow_hidden()`；窗口宽 `<860px` 时图片模式「棋盘格 / 贴图 / OCR」自动收敛为带 Tooltip 纯图标，纵向图片默认最窄宽提至 `780.0_f32.min(max_w)`。
+- **4. 剪贴板面板按下回车不会粘贴根治 (`#317`) (`win32_host.rs`, `win32_host_tests.rs`, `ui_runtime.rs`, `clipboard.slint`, `list_pane.slint`, `SlintClipboardWindow.cpp`, `ClipboardPopupPolicy.h`)**：
+  - *根治*：Win32 子类新增 `WM_CLIP_ENTER_FALLBACK` 硬件 `VK_RETURN` 后置兜底（先由 Slint 优先消费并 `mark_enter_handled_by_slint()` 防双贴，未消费且非编辑/非弹窗/非真实 IME 组字时兜底触发），动态加载 `imm32.dll` 通过 `ImmGetCompositionStringW(GCS_COMPSTR)` 实时校准自愈卡死的 `CLIP_IME_COMPOSING`；补齐列表激活下标越界夹紧 `resolve_clamped_active_index` 与交互区自动归焦 `key-scope`；C++ 宿主侧 `overlayNavInterceptor` 交叉校验 `GetForegroundWindow()` 自愈 `m_focusActivated` 漂移、修复不关窗粘贴/拖放结束后的焦点复位与目标窗劫持；同步将 `win32_host.rs` 测试拆出 `win32_host_tests.rs`、将 `SlintClipboardWindow.cpp` 纯策略与按键解析下沉 `ClipboardPopupPolicy.h` 严守 2500 行棘轮。
+- **5. 桌面贴图（含分组归属）跨重启会话持久化与启动无感恢复 (`#322`) (`PinSessionStore.{h,cpp}`, `PinWindow.{h,cpp}`, `PinWindowInput.cpp`, `PluginEntry.cpp`, `schema.rs`, 16 套 `i18n/locales/*.json`, `test_capture.inc`)**：
+  - 新建高内聚持久化存储 `PinSessionStore`（`%LOCALAPPDATA%\Tools3000\pins\session.json` 原子写盘 + 透明 4 通道 PNG / 原始 GIF / 文本载荷保存 + 600ms 防抖后台落盘 + 内容代次缓存 0 重编码 + 孤儿媒体清理 + `shuttingDown` 守卫防退出 `closeAll()` 误清空）；启动时后台异步解码（`TOOLS3000_TEST_MODE` 严格跳过防污染单测）、恢复分组 1..N 归属/折叠/透明/穿透等状态，并通过 `clampRectToAvailableMonitors` 在拔副屏重启时安全钳位进当前可用屏；新增 `/capture/restorePinsOnStartup` 开关（默认开启）并完成 16 语种词典与跨语言 RPC 双向接线校验。
+
 ### [2026-12-18] v1.7.3 发版后 6 项深度根治：全仓 301 设置项 RPC 双向审计与防回退守卫、截图鼠标中键/侧键 X1/X2、同源 Authenticode 签名、透明 PNG Per-Pixel Alpha 贴图、手势中宽自适应与连续发版影子原子续检 (`fix/gesture-narrow-table-and-transparent-png-pin`)
 - **1. 全仓 18 域 301 条设置项读写接线 100% 审计 + 剪贴板两开关修复与跨语言防回退单测 (`src/main.cpp`, `src/ui_shared/settings_model/src/schema.rs`)**：
   - 实锤 `clipboard.getSettings` / `clipboard.updateSettings` 漏接 `dedupEnabled` 与 `promoteOnPaste` 导致界面点击后弹回「点不动」；逐项核查全部 18 域 301 条 `SettingDef` + 全部手写设置页 RPC + `SettingDependency` + `Choice` 选项值域，确认其余 17 域全部双向闭合；在 `schema.rs` 新增跨语言单测 `all_schema_settings_have_bidirectional_cpp_rpc_wiring` 永久杜绝同款静默漏接。

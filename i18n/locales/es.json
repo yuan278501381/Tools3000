@@ -10064,6 +10064,8 @@
     "schema_1022": "Ajustar a los bordes de la pantalla y ventanas adyacentes",
     "schema_1023": "Ajusta automáticamente a los bordes del área de trabajo del monitor y de otras ventanas visibles al arrastrar o redimensionar con Alt",
     "schema_1024": "Comportamiento de pegado y visualización",
+    "schema_1025": "Restaurar pines del escritorio al iniciar",
+    "schema_1026": "Guarda automáticamente los pines del escritorio (imágenes, PNG transparentes, texto, GIF y grupos) de forma local y los restaura sin interrupciones al reiniciar",
     "search_scope_here": "Buscar dentro de esta carpeta",
     "search_scope_parent": "Buscar en la carpeta contenedora",
     "search_scope_pick_tip": "Limitar la búsqueda a una carpeta específica (Ctrl+Shift+F)",

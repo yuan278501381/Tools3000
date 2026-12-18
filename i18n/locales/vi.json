@@ -10064,6 +10064,8 @@
     "schema_1022": "Hít cạnh màn hình và cửa sổ lân cận khi kéo/đổi cỡ bằng Alt",
     "schema_1023": "Tự động hít vào bốn cạnh vùng làm việc và cạnh các cửa sổ hiển thị lân cận khi giữ Alt để di chuyển hoặc kéo chuột phải đổi kích thước",
     "schema_1024": "Hành vi dán và hiển thị",
+    "schema_1025": "Tự động khôi phục ghim màn hình khi khởi động",
+    "schema_1026": "Tự động lưu cục bộ tất cả ghim trên màn hình (hình ảnh, PNG trong suốt, văn bản, GIF và nhóm) và khôi phục nguyên vị trí khi khởi động lại",
     "search_scope_here": "Tìm trong thư mục này",
     "search_scope_parent": "Tìm trong thư mục chứa tệp",
     "search_scope_pick_tip": "Giới hạn tìm kiếm trong thư mục chỉ định (Ctrl+Shift+F)",

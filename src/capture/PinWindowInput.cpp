@@ -691,13 +691,13 @@ void PinWindow::executeInteractiveButton(int btnId, int clientX, int clientY, bo
             openOcrComparisonPanel();
             break;
         case kPinBtnHighlightFloating:
-            annotateSelectedText(TextMarkupMode::Highlight);
+            if (annotateSelectedText(TextMarkupMode::Highlight)) { ++m_sessionContentRevision; PinSessionStore::instance().scheduleSave(); }
             break;
         case kPinBtnWavyFloating:
-            annotateSelectedText(TextMarkupMode::WavyUnderline);
+            if (annotateSelectedText(TextMarkupMode::WavyUnderline)) { ++m_sessionContentRevision; PinSessionStore::instance().scheduleSave(); }
             break;
         case kPinBtnUnderlineFloating:
-            annotateSelectedText(TextMarkupMode::StraightUnderline);
+            if (annotateSelectedText(TextMarkupMode::StraightUnderline)) { ++m_sessionContentRevision; PinSessionStore::instance().scheduleSave(); }
             break;
         case kPinBtnTextReplaceFloating:
             startInPlaceTextReplace();
@@ -744,6 +744,7 @@ void PinWindow::executeInteractiveButton(int btnId, int clientX, int clientY, bo
         }
         case kPinBtnTrDone:
             commitInPlaceTextReplace(true);
+            ++m_sessionContentRevision; PinSessionStore::instance().scheduleSave();
             break;
         case kPinBtnUndoFloating:
             undoPinMarkup();
@@ -916,6 +917,7 @@ void PinWindow::endResizeDrag(bool restoreStartScale) {
         const auto anchor = drag.anchorFraction();
         applyScaleAtAnchor(restoreStartScale ? drag.startScale : m_scale,
                            drag.anchorScreen, anchor.x, anchor.y, true);
+        PinSessionStore::instance().scheduleSave();
     }
 }
 
@@ -1483,6 +1485,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                         auto entry = CaptureHistory::instance().get(self->m_historyBrowseIndex);
                         if (entry.has_value() && !entry->image.empty()) {
                             self->updateImage(entry->image);
+                            ++self->m_sessionContentRevision; PinSessionStore::instance().scheduleSave();
                             bool isZh = tools3000::core::isUiLanguageChinese();
                             std::wstring toastText = isZh
                                 ? std::format(L"历史贴图 {}/{}", self->m_historyBrowseIndex + 1, totalHist)
@@ -1499,6 +1502,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                         auto entry = CaptureHistory::instance().get(self->m_historyBrowseIndex);
                         if (entry.has_value() && !entry->image.empty()) {
                             self->updateImage(entry->image);
+                            ++self->m_sessionContentRevision; PinSessionStore::instance().scheduleSave();
                             bool isZh = tools3000::core::isUiLanguageChinese();
                             std::wstring toastText = isZh
                                 ? std::format(L"历史贴图 {}/{}", self->m_historyBrowseIndex + 1, totalHist)
@@ -1533,13 +1537,13 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     PinWindow::setActiveGroupFilter(PinGroupConstants::kFilterAllGroups);
                     return 0;
                 case PinShortcutAction::AnnotateSelectedHighlight:
-                    self->annotateSelectedText(TextMarkupMode::Highlight);
+                    if (self->annotateSelectedText(TextMarkupMode::Highlight)) { ++self->m_sessionContentRevision; PinSessionStore::instance().scheduleSave(); }
                     return 0;
                 case PinShortcutAction::AnnotateSelectedWavy:
-                    self->annotateSelectedText(TextMarkupMode::WavyUnderline);
+                    if (self->annotateSelectedText(TextMarkupMode::WavyUnderline)) { ++self->m_sessionContentRevision; PinSessionStore::instance().scheduleSave(); }
                     return 0;
                 case PinShortcutAction::AnnotateSelectedUnderline:
-                    self->annotateSelectedText(TextMarkupMode::StraightUnderline);
+                    if (self->annotateSelectedText(TextMarkupMode::StraightUnderline)) { ++self->m_sessionContentRevision; PinSessionStore::instance().scheduleSave(); }
                     return 0;
                 case PinShortcutAction::UndoPinMarkup:
                     if (!self->undoPinMarkup()) {
@@ -2586,6 +2590,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                         SetTimer(hwnd, 1, 16, nullptr);
                         self->render();
                     }
+                    PinSessionStore::instance().scheduleSave();
                 }
             }
             return 0;

@@ -14791,15 +14791,23 @@ TEST(DpiUtilsTest, UiScalePreferenceParsingAndAutoHiDpiCurve) {
 TEST(CoreUpdateTest, AuthenticodeSameSignerPolicyAndTamperRejection) {
     using tools3000::core::WinUtils;
 
-    // 1. 状态码白名单：严格仅放行根证书未受系统信任，严禁放行篡改/未签名/过期/吊销/拉黑
+    // 1. 状态码白名单：严格仅放行根证书/主题未受系统信任的 4 个状态码，严禁放行篡改/未签名/过期/吊销/拉黑及其他信任失败
     EXPECT_TRUE(WinUtils::isUntrustedRootOnlyTrustStatus(CERT_E_UNTRUSTEDROOT));
     EXPECT_TRUE(WinUtils::isUntrustedRootOnlyTrustStatus(CERT_E_CHAINING));
+    EXPECT_TRUE(WinUtils::isUntrustedRootOnlyTrustStatus(CERT_E_UNTRUSTEDTESTROOT));
+    EXPECT_TRUE(WinUtils::isUntrustedRootOnlyTrustStatus(TRUST_E_SUBJECT_NOT_TRUSTED));
+
     EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(ERROR_SUCCESS));
     EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(TRUST_E_BAD_DIGEST));
     EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(TRUST_E_NOSIGNATURE));
     EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(TRUST_E_EXPLICIT_DISTRUST));
     EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(CERT_E_EXPIRED));
     EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(CERT_E_REVOKED));
+    EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(TRUST_E_FAIL));
+    EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(TRUST_E_SUBJECT_FORM_UNKNOWN));
+    EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(CERT_E_UNTRUSTEDCA));
+    EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(CERT_E_WRONG_USAGE));
+    EXPECT_FALSE(WinUtils::isUntrustedRootOnlyTrustStatus(CRYPT_E_SECURITY_SETTINGS));
 
     // 2. 未签名临时 .exe 必须被拒绝，且指纹提取为空
     const auto tempDir = std::filesystem::temp_directory_path() / L"Tools3000AuthSigTest";
@@ -14811,6 +14819,7 @@ TEST(CoreUpdateTest, AuthenticodeSameSignerPolicyAndTamperRejection) {
         out << "MZ_UNSIGNED_STUB_BINARY";
     }
     EXPECT_TRUE(WinUtils::getAuthenticodeSignerSha256(unsignedExe).empty());
+    EXPECT_FALSE(WinUtils::verifyAuthenticodeFileDigest(unsignedExe));
     EXPECT_FALSE(WinUtils::hasTrustedOrMatchingAuthenticodeSignature(unsignedExe));
 
     // 3. 系统已签名二进制可通过验证；一旦末尾字节被篡改，必须立即拒绝
@@ -14832,6 +14841,202 @@ TEST(CoreUpdateTest, AuthenticodeSameSignerPolicyAndTamperRejection) {
         EXPECT_FALSE(WinUtils::hasTrustedOrMatchingAuthenticodeSignature(tamperedExe, signedSysExe));
     }
     std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(CoreUpdateTest, AuthenticodeDigestIntegrityAndDiagnosticsContract) {
+    using tools3000::core::FeedbackDiagnosticService;
+    using tools3000::core::FeedbackSubmissionInput;
+    using tools3000::core::UpdateChecker;
+    using tools3000::core::WinUtils;
+
+    const auto tempDir = std::filesystem::temp_directory_path() / L"Tools3000AuthDiagTest";
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    struct TempDirCleanupGuard {
+        std::filesystem::path dir;
+        ~TempDirCleanupGuard() {
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } cleanup{tempDir};
+
+    // 1. 非 PE 假文件的诊断信息必须准确记录 TRUST_E_SUBJECT_FORM_UNKNOWN、空指纹前缀与拒绝原因
+    const auto nonPeProbe = tempDir / L"non_pe_diag_probe.exe";
+    {
+        std::ofstream out(nonPeProbe, std::ios::binary | std::ios::trunc);
+        out << "MZ_NON_PE_DIAG_PROBE";
+    }
+    const auto nonPeDiag = WinUtils::verifyTrustedOrMatchingAuthenticodeSignature(nonPeProbe);
+    EXPECT_FALSE(nonPeDiag.ok);
+    EXPECT_EQ(nonPeDiag.targetStatus, TRUST_E_SUBJECT_FORM_UNKNOWN);
+    EXPECT_TRUE(nonPeDiag.targetThumbPrefix.empty());
+    EXPECT_EQ(nonPeDiag.reason, "target_subject_form_unknown");
+    EXPECT_FALSE(WinUtils::verifyAuthenticodeFileDigest(nonPeProbe));
+
+    // 2. 选取系统中自带内嵌 SHA-256 Authenticode 签名的合法 PE 二进制（MSVC 运行时 DLL 必存于所有测试宿主）
+    wchar_t sysDirBuf[MAX_PATH]{};
+    const UINT sysLen = GetSystemDirectoryW(sysDirBuf, MAX_PATH);
+    ASSERT_GT(sysLen, 0u);
+    const std::filesystem::path sysDir(sysDirBuf);
+
+    std::vector<std::filesystem::path> embeddedCandidates = {
+        sysDir / L"vcruntime140.dll",
+        sysDir / L"msvcp140.dll",
+        sysDir / L"concrt140.dll"
+    };
+    wchar_t pfX86Buf[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"ProgramFiles(x86)", pfX86Buf, MAX_PATH) > 0) {
+        embeddedCandidates.push_back(
+            std::filesystem::path(pfX86Buf) / L"Microsoft" / L"Edge" / L"Application" / L"msedge.exe");
+    }
+    wchar_t pfBuf[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"ProgramFiles", pfBuf, MAX_PATH) > 0) {
+        embeddedCandidates.push_back(
+            std::filesystem::path(pfBuf) / L"PowerShell" / L"7" / L"pwsh.exe");
+    }
+
+    std::filesystem::path embeddedSignedPe;
+    for (const auto& cand : embeddedCandidates) {
+        if (std::filesystem::is_regular_file(cand, ec) &&
+            WinUtils::hasValidAuthenticodeSignature(cand) &&
+            WinUtils::verifyAuthenticodeFileDigest(cand)) {
+            embeddedSignedPe = cand;
+            break;
+        }
+    }
+    ASSERT_FALSE(embeddedSignedPe.empty())
+        << "Expected at least one embedded-signed system PE binary (e.g. vcruntime140.dll)";
+
+    // 2b. 剥离 PE Security Directory 构造合法但未签名的真实 PE，验证诊断精准输出 TRUST_E_NOSIGNATURE 与 target_no_signature
+    const auto unsignedPe = tempDir / L"unsigned_valid_pe.dll";
+    {
+        std::ifstream in(embeddedSignedPe, std::ios::binary);
+        ASSERT_TRUE(in.good());
+        std::vector<uint8_t> bytes(
+            (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        ASSERT_GT(bytes.size(), sizeof(IMAGE_DOS_HEADER) + sizeof(IMAGE_NT_HEADERS64));
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(bytes.data());
+        ASSERT_EQ(dos->e_magic, IMAGE_DOS_SIGNATURE);
+        const size_t ntOff = static_cast<size_t>(dos->e_lfanew);
+        const auto* optMagic = reinterpret_cast<const WORD*>(
+            bytes.data() + ntOff + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER));
+        IMAGE_DATA_DIRECTORY* secDir = nullptr;
+        if (*optMagic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+            auto* nt64 = reinterpret_cast<IMAGE_NT_HEADERS64*>(bytes.data() + ntOff);
+            secDir = &nt64->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY];
+        } else if (*optMagic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+            auto* nt32 = reinterpret_cast<IMAGE_NT_HEADERS32*>(bytes.data() + ntOff);
+            secDir = &nt32->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY];
+        }
+        ASSERT_NE(secDir, nullptr);
+        if (secDir->VirtualAddress > 0 && secDir->VirtualAddress < bytes.size()) {
+            bytes.resize(secDir->VirtualAddress);
+        }
+        secDir->VirtualAddress = 0;
+        secDir->Size = 0;
+        std::ofstream out(unsignedPe, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.good());
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    const auto unsignedDiag = WinUtils::verifyTrustedOrMatchingAuthenticodeSignature(unsignedPe);
+    EXPECT_FALSE(unsignedDiag.ok);
+    EXPECT_EQ(unsignedDiag.targetStatus, TRUST_E_NOSIGNATURE);
+    EXPECT_TRUE(unsignedDiag.targetThumbPrefix.empty());
+    EXPECT_EQ(unsignedDiag.reason, "target_no_signature");
+    EXPECT_FALSE(WinUtils::verifyAuthenticodeFileDigest(unsignedPe));
+
+    // 3. 合法签名文件：PE Authenticode 内容摘要核验必须通过，诊断信息输出 ERROR_SUCCESS 与 8 位叶证书指纹前缀
+    EXPECT_TRUE(WinUtils::verifyAuthenticodeFileDigest(embeddedSignedPe));
+    const std::string signerThumb = WinUtils::getAuthenticodeSignerSha256(embeddedSignedPe);
+    ASSERT_EQ(signerThumb.size(), 64u);
+    const std::string expectedPrefix = signerThumb.substr(0, 8);
+
+    const auto trustedDiag = WinUtils::verifyTrustedOrMatchingAuthenticodeSignature(embeddedSignedPe);
+    EXPECT_TRUE(trustedDiag.ok);
+    EXPECT_EQ(trustedDiag.targetStatus, ERROR_SUCCESS);
+    EXPECT_EQ(trustedDiag.targetThumbPrefix, expectedPrefix);
+    EXPECT_EQ(trustedDiag.reason, "trusted_ca");
+
+    // 4. 精准定位 PE 首节 (.text) 偏移并翻转 1 字节，验证 PE Authenticode 内容哈希复核 100% 拒绝篡改
+    auto findFirstPeSectionOffset = [](const std::vector<uint8_t>& buf) -> size_t {
+        if (buf.size() < sizeof(IMAGE_DOS_HEADER)) return buf.size() / 2;
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(buf.data());
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return buf.size() / 2;
+        const size_t ntOff = static_cast<size_t>(dos->e_lfanew);
+        if (ntOff + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) >= buf.size()) return buf.size() / 2;
+        const auto* fileHdr = reinterpret_cast<const IMAGE_FILE_HEADER*>(buf.data() + ntOff + sizeof(DWORD));
+        const size_t secOff = ntOff + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) + fileHdr->SizeOfOptionalHeader;
+        if (fileHdr->NumberOfSections > 0 && secOff + sizeof(IMAGE_SECTION_HEADER) <= buf.size()) {
+            const auto* sec = reinterpret_cast<const IMAGE_SECTION_HEADER*>(buf.data() + secOff);
+            if (sec->PointerToRawData > 0 && sec->PointerToRawData < buf.size()) {
+                return static_cast<size_t>(sec->PointerToRawData);
+            }
+        }
+        return buf.size() / 2;
+    };
+
+    const auto flippedPe = tempDir / L"tampered_flip1byte.dll";
+    std::filesystem::copy_file(
+        embeddedSignedPe, flippedPe, std::filesystem::copy_options::overwrite_existing, ec);
+    ASSERT_FALSE(ec);
+    {
+        std::ifstream in(flippedPe, std::ios::binary);
+        ASSERT_TRUE(in.good());
+        std::vector<uint8_t> bytes(
+            (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        ASSERT_GT(bytes.size(), 1024u);
+        const size_t flipOffset = findFirstPeSectionOffset(bytes);
+        ASSERT_LT(flipOffset, bytes.size());
+        bytes[flipOffset] ^= 0x01u;
+        std::ofstream out(flippedPe, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.good());
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+
+    EXPECT_FALSE(WinUtils::verifyAuthenticodeFileDigest(flippedPe));
+    EXPECT_TRUE(WinUtils::getAuthenticodeSignerSha256(flippedPe).empty());
+    const auto flippedDiag = WinUtils::verifyTrustedOrMatchingAuthenticodeSignature(flippedPe, embeddedSignedPe);
+    EXPECT_FALSE(flippedDiag.ok);
+    EXPECT_EQ(flippedDiag.targetStatus, TRUST_E_BAD_DIGEST);
+    EXPECT_EQ(flippedDiag.targetThumbPrefix, expectedPrefix);
+    EXPECT_EQ(flippedDiag.reason, "target_bad_digest");
+
+    // 5. 末尾追加 1 字节篡改同样必须 100% 拒绝
+    const auto appendedPe = tempDir / L"tampered_append1byte.dll";
+    std::filesystem::copy_file(
+        embeddedSignedPe, appendedPe, std::filesystem::copy_options::overwrite_existing, ec);
+    ASSERT_FALSE(ec);
+    {
+        std::ofstream appendOut(appendedPe, std::ios::binary | std::ios::app);
+        appendOut.put('Z');
+    }
+    EXPECT_FALSE(WinUtils::verifyAuthenticodeFileDigest(appendedPe));
+    EXPECT_TRUE(WinUtils::getAuthenticodeSignerSha256(appendedPe).empty());
+    const auto appendedDiag = WinUtils::verifyTrustedOrMatchingAuthenticodeSignature(appendedPe, embeddedSignedPe);
+    EXPECT_FALSE(appendedDiag.ok);
+    EXPECT_NE(appendedDiag.targetStatus, ERROR_SUCCESS);
+    EXPECT_FALSE(appendedDiag.reason.empty());
+
+    // 6. 诊断快照 portableMode 与更新通道 UpdateChecker::isPortableDirectory 唯一事实源 100% 对齐
+    const auto installedWithLocalData = tempDir / L"StandardInstallWithLocalData";
+    std::filesystem::create_directories(installedWithLocalData / L".tools3000", ec);
+    std::filesystem::create_directories(installedWithLocalData / L"data", ec);
+    {
+        std::ofstream unins(installedWithLocalData / L"unins000.exe", std::ios::binary | std::ios::trunc);
+        unins << "INNO_UNINSTALLER_STUB";
+    }
+    EXPECT_FALSE(UpdateChecker::isPortableDirectory(installedWithLocalData));
+
+    FeedbackSubmissionInput diagInput;
+    diagInput.feedbackType = "bug";
+    diagInput.title = "Portable mode alignment check";
+    diagInput.includeLogs = false;
+    const auto preview = FeedbackDiagnosticService::buildDiagnosticPreview(diagInput, 20);
+    ASSERT_TRUE(preview.environment.contains("portableMode"));
+    EXPECT_EQ(
+        preview.environment.at("portableMode").get<bool>(),
+        UpdateChecker::isPortableDirectory(WinUtils::getExeDirectory()));
 }
 
 TEST(CoreUpdateTest, ShadowStageSupersedeAndVersionTransitionCooldownReset) {
