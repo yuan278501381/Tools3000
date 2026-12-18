@@ -363,6 +363,11 @@ void CaptureInput::ensureCursorVisible() {
 }
 
 void CaptureInput::updateHoverCursor(POINT point) {
+    if (m_state->toolbarCustomizer.visible) {
+        ensureCursorVisible();
+        SetCursor(LoadCursorW(nullptr, toolbarPanelCursor(m_state->toolbarCustomizer, point)));
+        return;
+    }
     HCURSOR cur = nullptr;
     const float curDpi = (m_state && m_state->dpiScale > 0.0f) ? m_state->dpiScale : 1.0f;
     auto st = m_state->state.load();

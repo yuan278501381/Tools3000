@@ -31,7 +31,7 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
 
     // 黄金光学留白视口：收敛至 0.63 占比，在 32px 按钮中留出约 6~7px 通透负空间呼吸感
     const float s = (std::min)(btnW, btnH) / 24.0f * 0.63f;
-    const float stroke = std::clamp(s * 2.12f, 1.42f * scale, 1.82f * scale);
+    const float stroke = std::clamp(s * 1.85f, 1.20f * scale, 1.62f * scale);
 
     auto p = [&](float x, float y) -> D2D1_POINT_2F {
         return D2D1::Point2F(cx + (x - 12.0f) * s, cy + (y - 12.0f) * s);

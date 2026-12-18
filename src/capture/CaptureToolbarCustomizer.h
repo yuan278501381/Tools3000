@@ -29,6 +29,7 @@ struct ToolbarCustomizerItemRow {
     D2D1_RECT_F rowRect{};
     D2D1_RECT_F toggleRect{};
     bool hidden = false;
+    bool enabled = true;
 };
 
 struct ToolbarCustomizerState {
@@ -48,6 +49,9 @@ struct ToolbarCustomizerState {
     int hoveredPreset = -1;
     bool hoveredReset = false;
     bool hoveredClose = false;
+    bool hoveredEdit = false;
+    bool pressedToggle = false;
+    int selectedPreset = -1;
 
     // 浮卡内拖拽排序状态（位移 > 5px 进入拖拽排序；短按松手切换显隐）
     bool pointerDown = false;
@@ -84,6 +88,8 @@ struct ToolbarCustomizerState {
         hoveredPreset = -1;
         hoveredReset = false;
         hoveredClose = false;
+        hoveredEdit = pressedToggle = false;
+        selectedPreset = -1;
         pointerDown = false;
         dragging = false;
         dragSourceIndex = -1;
@@ -135,13 +141,16 @@ void refreshToolbarCustomizerLayout(
 /// 关闭「现场就地自定义」浮卡
 void closeToolbarCustomizerPopover(CaptureState& state) noexcept;
 
-/// 渲染「现场就地自定义」微晶浮卡（跟随系统雪瓷磨砂 / 黑曜石主题）
+// The popover is modal. Never leak the selection or resize cursor through it.
+LPCWSTR toolbarPanelCursor(const ToolbarCustomizerState& panel, POINT pt) noexcept;
+
+
 void renderToolbarCustomizerPopover(
     ID2D1RenderTarget* rt,
     ID2D1Factory* d2dFactory,
     IDWriteTextFormat* textFormat,
     const CaptureState& state,
-    float scale);
+    IDWriteTextFormat* titleFormat);
 
 /// 渲染主工具栏内 Alt+拖拽 实时插入线与「松手隐藏」微胶囊反馈
 void renderInlineToolbarDragFeedback(

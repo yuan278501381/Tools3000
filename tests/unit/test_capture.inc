@@ -840,6 +840,71 @@ TEST(CaptureToolbarTest, MaterialAndAccentRespectGlobalPreferences) {
     EXPECT_FLOAT_EQ(FloatingGlassBar::resolveThemePalette().accent.r, original.accent.r);
 }
 
+TEST(CaptureToolbarTest, PanelCursorAndToggleCannotStartReordering) {
+    using namespace tools3000::capture;
+    CaptureState state;
+    state.state = OverlayState::Selected;
+    state.mode = OverlayMode::Screenshot;
+    state.dpiScale = 1.5f;
+    state.isMarkupToolActive = true;
+    const auto surface = D2D1::SizeF(1800, 1100);
+    rebuildCaptureToolbar(state, D2D1::RectF(100, 100, 1450, 560), surface);
+    ASSERT_GE(state.toolbarButtons.size(), 3u);
+    const auto anchor = state.toolbarButtons[state.toolbarButtons.size() - 3].rect;
+    const auto mid = [](D2D1_RECT_F rc) -> POINT {
+        return {static_cast<LONG>((rc.left + rc.right) / 2), static_cast<LONG>((rc.top + rc.bottom) / 2)};
+    };
+    auto& panel = state.toolbarCustomizer;
+    openToolbarCustomizerPopover(state, anchor, surface, &state.toolbarLayoutViewport, true);
+    ASSERT_TRUE(panel.more);
+    ASSERT_GE(panel.rows.size(), 3u);
+    EXPECT_LT(panel.headerRect.bottom, panel.rows.front().rowRect.top);
+    EXPECT_GT(panel.editRect.top, panel.rows.back().rowRect.bottom);
+    EXPECT_EQ(toolbarPanelCursor(panel, mid(panel.editRect)), IDC_HAND);
+    EXPECT_EQ(toolbarPanelCursor(panel, mid(panel.closeBtnRect)), IDC_HAND);
+    EXPECT_EQ(toolbarPanelCursor(panel, {0, 0}), IDC_ARROW);
+    const float menuWidth = panel.panelRect.right - panel.panelRect.left;
+
+    openToolbarCustomizerPopover(state, anchor, surface, &state.toolbarLayoutViewport, false);
+    ASSERT_EQ(panel.rows.size(), defaultCaptureToolbarOrder().size());
+    EXPECT_LT(menuWidth, panel.panelRect.right - panel.panelRect.left);
+    EXPECT_GT(panel.resetBtnRect.top, panel.rows.back().rowRect.bottom);
+    EXPECT_EQ(toolbarPanelCursor(panel, mid(panel.presetRects[0])), IDC_HAND);
+    for (const auto& row : panel.rows) EXPECT_EQ(toolbarPanelCursor(panel, mid(row.toggleRect)), IDC_HAND);
+
+    bool changed = false, redraw = false;
+    const auto click = mid(panel.rows.front().toggleRect);
+    const auto adjacent = mid(panel.rows[1].rowRect);
+    ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, click, changed, redraw));
+    ASSERT_TRUE(handleToolbarCustomizerMouseMove(state, adjacent, redraw));
+    EXPECT_FALSE(panel.dragging);
+    ASSERT_TRUE(handleToolbarCustomizerMouseUp(state, adjacent, changed, redraw));
+    EXPECT_FALSE(changed);
+    ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, mid(panel.rows.front().rowRect), changed, redraw));
+    ASSERT_TRUE(handleToolbarCustomizerMouseMove(state, adjacent, redraw));
+    EXPECT_TRUE(panel.dragging);
+    EXPECT_EQ(toolbarPanelCursor(panel, adjacent), IDC_SIZEALL);
+    closeToolbarCustomizerPopover(state);
+    EXPECT_FALSE(panel.dragging);
+}
+
+TEST(CaptureToolbarTest, ColorPanelClearsEntirePropertiesBar) {
+    using namespace tools3000::capture;
+    CaptureState state;
+    state.mode = OverlayMode::Screenshot;
+    state.state = OverlayState::Selected;
+    state.primaryToolbarRect = D2D1::RectF(50, 140, 780, 184);
+    state.secondaryToolbarRect = D2D1::RectF(50, 192, 480, 236);
+    openStylePopover(state, StylePopoverType::TextColor, D2D1::RectF(200, 198, 232, 230));
+    layoutStylePopover(state, D2D1::SizeF(1024, 768), 1.f);
+    EXPECT_GE(state.stylePopover.popupRect.top, state.secondaryToolbarRect.bottom + 6.f);
+    ASSERT_EQ(state.stylePopover.hitItems.size(), 15u);
+    for (size_t i = 0; i < 15; ++i) {
+        const auto& r = state.stylePopover.hitItems[i].rect;
+        EXPECT_EQ(hitTestStylePopover(state, (r.left + r.right) / 2, (r.top + r.bottom) / 2), static_cast<int>(i));
+    }
+}
+
 TEST(CaptureToolbarTest, DisplayPaletteWorkerPublishesAndPreservesOpacity) {
     using namespace tools3000::capture;
     HWND hwnd = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 32, 32,
