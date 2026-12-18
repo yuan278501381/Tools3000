@@ -222,7 +222,17 @@ public:
     static bool shouldRunAutomaticCheck(
         int64_t nowUnix,
         int64_t lastAttemptUnix,
-        int64_t lastSuccessUnix) noexcept;
+        int64_t lastSuccessUnix,
+        std::string_view currentVersion = {},
+        std::string_view lastAttemptVersion = {}) noexcept;
+    /// 判断已有 readyToInstall 暂存包面对新一轮后台检查结果时，是否应原样保留旧就绪包（防断网或同版检查破坏就绪态）
+    static bool shouldPreserveStagedReadyPackage(
+        std::string_view stagedStatus,
+        std::string_view stagedVersion,
+        std::string_view stagedFilePath,
+        std::string_view incomingStatus,
+        std::string_view incomingVersion,
+        bool incomingHasUpdate);
     /// 强校验边缘网关响应（防域名到期停放页或第三方抢注伪造 JSON，未通过时自动静默回退 GitHub 官方源）
     static bool isTrustedGatewayReleasePayload(std::string_view jsonBody);
     static bool isPreReleaseVersion(std::string_view version) noexcept;
@@ -302,10 +312,10 @@ private:
     UpdateChecker(const UpdateChecker&) = delete;
     UpdateChecker& operator=(const UpdateChecker&) = delete;
 
-    void workerMain(std::stop_token stopToken, bool autoDownloadIfAvailable);
+    void workerMain(std::stop_token stopToken, bool autoDownloadIfAvailable, bool isForcedCheck);
     void sendDecoupledMonthlyInsights(std::stop_token stopToken, const UtcCalendarBuckets& todayBuckets);
-    void downloadWorkerMain(std::stop_token stopToken, bool isAutoTriggered);
-    bool startDownloadInternal(bool isAutoTriggered);
+    void downloadWorkerMain(std::stop_token stopToken, bool isAutoTriggered, bool shadowSupersede);
+    bool startDownloadInternal(bool isAutoTriggered, bool shadowSupersede = false);
     void broadcastStateLocked(bool emitLegacyResult, bool emitToast);
 
     std::mutex m_workerMutex;
@@ -316,6 +326,7 @@ private:
     void* m_activeRequest = nullptr;
     void* m_activeDownloadRequest = nullptr;
     UpdateStateSnapshot m_state;
+    std::optional<UpdateStateSnapshot> m_shadowPendingRelease;
     bool m_pendingUpgradeChangelog = false;
     std::string m_changelogPreviousVersion;
     std::function<void()> m_exitForUpdateCallback;

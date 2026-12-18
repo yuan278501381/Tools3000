@@ -481,6 +481,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/PinWindowInput.cpp
     src/capture/PinWindowOcr.cpp
     src/capture/PinWindowRender.cpp
+    src/capture/PinWindowLayeredAlpha.cpp
     src/capture/PinWindowTextReplace.cpp
     src/capture/PinWindowTranslate.cpp
     src/capture/PluginEntry.cpp

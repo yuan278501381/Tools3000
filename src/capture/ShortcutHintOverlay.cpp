@@ -249,19 +249,19 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
             std::vector<ShortcutHintItem> items;
             items.reserve(14);
             items.push_back({L"Enter", enterActionLabel});
-            if (const auto kOcr = actionShortcuts.ocr.toWString(); !kOcr.empty()) {
+            if (const auto kOcr = actionShortcuts.ocr.toDisplayWString(zh); !kOcr.empty()) {
                 items.push_back({kOcr, tools3000::core::trWCstrFor(zh, L"提取文字 (OCR)", L"Extract text (OCR)")});
             }
-            if (const auto kTr = actionShortcuts.translate.toWString(); !kTr.empty()) {
+            if (const auto kTr = actionShortcuts.translate.toDisplayWString(zh); !kTr.empty()) {
                 items.push_back({kTr, tools3000::core::trWCstrFor(zh, L"原位翻译", L"Translate in-place")});
             }
-            if (const auto kQr = actionShortcuts.qrCode.toWString(); !kQr.empty()) {
+            if (const auto kQr = actionShortcuts.qrCode.toDisplayWString(zh); !kQr.empty()) {
                 items.push_back({kQr, tools3000::core::trWCstrFor(zh, L"识别二维码", L"Scan QR code")});
             }
-            if (const auto kPin = actionShortcuts.pin.toWString(); !kPin.empty()) {
+            if (const auto kPin = actionShortcuts.pin.toDisplayWString(zh); !kPin.empty()) {
                 items.push_back({kPin, tools3000::core::trWCstrFor(zh, L"贴图置顶", L"Pin to screen")});
             }
-            if (const auto kScroll = actionShortcuts.scrollCapture.toWString(); !kScroll.empty()) {
+            if (const auto kScroll = actionShortcuts.scrollCapture.toDisplayWString(zh); !kScroll.empty()) {
                 items.push_back({kScroll, tools3000::core::trWCstrFor(zh, L"开始长截图", L"Scrolling capture")});
             }
             if (zh) {
@@ -356,7 +356,8 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
             return items;
         }
         case ShortcutHintContext::ScrollCapture: {
-            const auto kPin = loadCaptureActionShortcutsFromConfig().pin.toWString();
+            const auto pinSc = loadCaptureActionShortcutsFromConfig().pin;
+            const auto kPin = pinSc.isMouseButton() ? std::wstring{} : pinSc.toDisplayWString(zh);
             std::vector<ShortcutHintItem> items;
             items.reserve(6);
             items.push_back({L"Space", tools3000::core::trWCstrFor(zh, L"暂停自动滚动", L"Pause auto-scroll")});
@@ -440,10 +441,10 @@ ShortcutHintOverlay::compactItemsFor(ShortcutHintContext context) const {
             items.reserve(5);
             items.push_back({L"Enter", enterActionLabel});
             items.push_back({L"Ctrl+S", tools3000::core::trWCstrFor(zh, L"保存", L"Save")});
-            if (const auto kPin = actionShortcuts.pin.toWString(); !kPin.empty()) {
+            if (const auto kPin = actionShortcuts.pin.toDisplayWString(zh); !kPin.empty()) {
                 items.push_back({kPin, tools3000::core::trWCstrFor(zh, L"贴图", L"Pin")});
             }
-            if (const auto kOcr = actionShortcuts.ocr.toWString(); !kOcr.empty()) {
+            if (const auto kOcr = actionShortcuts.ocr.toDisplayWString(zh); !kOcr.empty()) {
                 items.push_back({kOcr, L"OCR"});
             }
             items.push_back({L"Esc", tools3000::core::trWCstrFor(zh, L"退出", L"Exit")});

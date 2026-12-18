@@ -52,7 +52,9 @@ struct CaptureActionShortcut {
     std::string canonical;
 
     bool isBound() const noexcept { return vk != 0; }
-    bool isMouseButton() const noexcept { return vk == VK_MBUTTON; }
+    bool isMouseButton() const noexcept {
+        return vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2;
+    }
 
     bool matches(WPARAM keyVk, bool isCtrl, bool isShift, bool isAlt, bool isWin = false) const noexcept {
         return vk != 0 &&
@@ -80,6 +82,29 @@ struct CaptureActionShortcut {
         out.reserve(canonical.size());
         for (unsigned char ch : canonical) {
             out.push_back(static_cast<wchar_t>(ch));
+        }
+        return out;
+    }
+
+    /// 面向 UI 的本地化友好键帽显示串（自动将 MouseMiddle / MouseX1 / MouseX2 本地化为可读键帽）
+    std::wstring toDisplayWString(bool chinese) const {
+        if (!isBound() || canonical.empty()) {
+            return {};
+        }
+        if (!isMouseButton()) {
+            return toWString();
+        }
+        std::wstring out;
+        if (ctrl)  out += L"Ctrl+";
+        if (alt)   out += L"Alt+";
+        if (shift) out += L"Shift+";
+        if (win)   out += L"Win+";
+        if (vk == VK_MBUTTON) {
+            out += chinese ? L"鼠标中键" : L"Mid Click";
+        } else if (vk == VK_XBUTTON1) {
+            out += chinese ? L"侧键 1" : L"Mouse X1";
+        } else if (vk == VK_XBUTTON2) {
+            out += chinese ? L"侧键 2" : L"Mouse X2";
         }
         return out;
     }
@@ -178,6 +203,16 @@ inline bool parseCaptureMainKeyToken(const std::string& upper, WPARAM& outVk, st
     if (upper == "MOUSEMIDDLE" || upper == "MIDDLECLICK" || upper == "MBUTTON" || upper == "MIDCLICK") {
         outVk = VK_MBUTTON;
         outName = "MouseMiddle";
+        return true;
+    }
+    if (upper == "MOUSEX1" || upper == "XBUTTON1" || upper == "MOUSEBACK" || upper == "X1" || upper == "SIDE1") {
+        outVk = VK_XBUTTON1;
+        outName = "MouseX1";
+        return true;
+    }
+    if (upper == "MOUSEX2" || upper == "XBUTTON2" || upper == "MOUSEFORWARD" || upper == "X2" || upper == "SIDE2") {
+        outVk = VK_XBUTTON2;
+        outName = "MouseX2";
         return true;
     }
     return false;
