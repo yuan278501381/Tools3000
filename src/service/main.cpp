@@ -1416,7 +1416,11 @@ bool scheduleRebuild() {
             if (!stop.stop_requested()) {
                 ScopedBackgroundIoMode bgIo;
                 const auto rawParsers = toRawParserPointers(parsers);
-                if (tools3000::service::db::DatabaseManager::instance().saveSnapshot(rawParsers)) {
+                const bool anyRebuildFailed = std::any_of(rawParsers.begin(), rawParsers.end(),
+                    [](const MftParser* p) { return p && p->lastEnumerateFailed(); });
+                if (anyRebuildFailed) {
+                    spdlog::warn("Rebuild snapshot skipped: one or more volumes failed enumeration; preserving existing healthy snapshot");
+                } else if (tools3000::service::db::DatabaseManager::instance().saveSnapshot(rawParsers)) {
                     recordPersistedUsns(rawParsers);
                     g_LastSnapshotSavedTick.store(GetTickCount64(), std::memory_order_release);
                 }

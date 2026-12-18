@@ -12,8 +12,10 @@
 #include "core/utils/WinUtils.h"
 
 #include <sddl.h>
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <vector>
 
 namespace tools3000::ui {
@@ -51,30 +53,181 @@ struct ScopedSecurityDescriptor {
     }
 };
 
-bool writeExactPipe(HANDLE hPipe, const void* data, size_t len) noexcept {
+struct ScopedEventHandle {
+    HANDLE handle = nullptr;
+
+    explicit ScopedEventHandle(HANDLE h = nullptr) noexcept : handle(h) {}
+    ~ScopedEventHandle() {
+        if (handle) {
+            CloseHandle(handle);
+            handle = nullptr;
+        }
+    }
+    ScopedEventHandle(const ScopedEventHandle&) = delete;
+    ScopedEventHandle& operator=(const ScopedEventHandle&) = delete;
+
+    HANDLE get() const noexcept { return handle; }
+    explicit operator bool() const noexcept { return handle != nullptr; }
+};
+
+/// 异步 OVERLAPPED 管道握手：同时监听连接完成事件与子进程早退事件，彻底消除同步 ConnectNamedPipe 挂死
+bool connectNamedPipeOverlapped(HANDLE hPipe, HANDLE hChildProcess, DWORD timeoutMs) noexcept {
+    ScopedEventHandle ovEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!ovEvent) {
+        return false;
+    }
+    OVERLAPPED ov{};
+    ov.hEvent = ovEvent.get();
+
+    if (ConnectNamedPipe(hPipe, &ov)) {
+        return true;
+    }
+    const DWORD err = GetLastError();
+    if (err == ERROR_PIPE_CONNECTED) {
+        return true;
+    }
+    if (err != ERROR_IO_PENDING) {
+        return false;
+    }
+
+    HANDLE waitHandles[2] = { ovEvent.get(), hChildProcess };
+    const DWORD waitCount = hChildProcess ? 2u : 1u;
+    const DWORD waitRes = WaitForMultipleObjects(waitCount, waitHandles, FALSE, timeoutMs);
+    if (waitRes == WAIT_OBJECT_0) {
+        DWORD transferred = 0;
+        return GetOverlappedResult(hPipe, &ov, &transferred, FALSE) != FALSE;
+    }
+
+    // 超时或子进程提前退出：先取消并等待内核回收 IRP，严防栈上 OVERLAPPED 悬垂
+    (void)CancelIoEx(hPipe, &ov);
+    DWORD dummy = 0;
+    (void)GetOverlappedResult(hPipe, &ov, &dummy, TRUE);
+    return false;
+}
+
+/// 带总截止短超时与即时停机唤醒的 OVERLAPPED 管道写：对端挂死或管道满时有界失败并安全回收 IRP
+bool writeExactPipeOverlapped(
+    HANDLE hPipe,
+    const void* data,
+    size_t len,
+    HANDLE ioEvent,
+    HANDLE stopEvent,
+    DWORD timeoutMs,
+    bool* outTimedOut = nullptr) noexcept {
+    if (outTimedOut) {
+        *outTimedOut = false;
+    }
+    if (hPipe == INVALID_HANDLE_VALUE || !ioEvent) {
+        return false;
+    }
+
     const auto* bytes = static_cast<const uint8_t*>(data);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     size_t offset = 0;
     while (offset < len) {
-        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(len - offset, 1u << 20));
-        DWORD written = 0;
-        if (!WriteFile(hPipe, bytes + offset, chunk, &written, nullptr) || written == 0) {
+        if (stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0) {
             return false;
         }
-        offset += written;
+        const DWORD chunk = static_cast<DWORD>((std::min<size_t>)(len - offset, 1u << 20));
+        ResetEvent(ioEvent);
+        OVERLAPPED ov{};
+        ov.hEvent = ioEvent;
+        DWORD written = 0;
+        const BOOL ok = WriteFile(hPipe, bytes + offset, chunk, &written, &ov);
+        if (ok) {
+            if (written == 0 && !GetOverlappedResult(hPipe, &ov, &written, FALSE)) {
+                return false;
+            }
+            if (written == 0) {
+                return false;
+            }
+            offset += written;
+            continue;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_IO_PENDING) {
+            return false;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        const DWORD remainingMs = (deadline > now)
+            ? static_cast<DWORD>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count())
+            : 0u;
+
+        HANDLE waitHandles[2] = { ioEvent, stopEvent };
+        const DWORD waitCount = stopEvent ? 2u : 1u;
+        const DWORD waitRes = WaitForMultipleObjects(waitCount, waitHandles, FALSE, remainingMs);
+        if (waitRes == WAIT_OBJECT_0) {
+            if (!GetOverlappedResult(hPipe, &ov, &written, FALSE) || written == 0) {
+                return false;
+            }
+            offset += written;
+            continue;
+        }
+
+        (void)CancelIoEx(hPipe, &ov);
+        DWORD dummy = 0;
+        (void)GetOverlappedResult(hPipe, &ov, &dummy, TRUE);
+        if (waitRes == WAIT_TIMEOUT && outTimedOut) {
+            *outTimedOut = true;
+        }
+        return false;
     }
     return true;
 }
 
-bool readExactPipe(HANDLE hPipe, void* data, size_t len) noexcept {
+/// 支持即时停机唤醒的 OVERLAPPED 管道读：停机或切会话时 0ms 安全打断，无句柄关闭竞态
+bool readExactPipeOverlapped(
+    HANDLE hPipe,
+    void* data,
+    size_t len,
+    HANDLE ioEvent,
+    HANDLE stopEvent) noexcept {
+    if (hPipe == INVALID_HANDLE_VALUE || !ioEvent) {
+        return false;
+    }
     auto* bytes = static_cast<uint8_t*>(data);
     size_t offset = 0;
     while (offset < len) {
-        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(len - offset, 1u << 20));
-        DWORD got = 0;
-        if (!ReadFile(hPipe, bytes + offset, chunk, &got, nullptr) || got == 0) {
+        if (stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0) {
             return false;
         }
-        offset += got;
+        const DWORD chunk = static_cast<DWORD>((std::min<size_t>)(len - offset, 1u << 20));
+        ResetEvent(ioEvent);
+        OVERLAPPED ov{};
+        ov.hEvent = ioEvent;
+        DWORD got = 0;
+        const BOOL ok = ReadFile(hPipe, bytes + offset, chunk, &got, &ov);
+        if (ok) {
+            if (got == 0 && !GetOverlappedResult(hPipe, &ov, &got, FALSE)) {
+                return false;
+            }
+            if (got == 0) {
+                return false;
+            }
+            offset += got;
+            continue;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_IO_PENDING) {
+            return false;
+        }
+
+        HANDLE waitHandles[2] = { ioEvent, stopEvent };
+        const DWORD waitCount = stopEvent ? 2u : 1u;
+        const DWORD waitRes = WaitForMultipleObjects(waitCount, waitHandles, FALSE, INFINITE);
+        if (waitRes == WAIT_OBJECT_0) {
+            if (!GetOverlappedResult(hPipe, &ov, &got, FALSE) || got == 0) {
+                return false;
+            }
+            offset += got;
+            continue;
+        }
+
+        (void)CancelIoEx(hPipe, &ov);
+        DWORD dummy = 0;
+        (void)GetOverlappedResult(hPipe, &ov, &dummy, TRUE);
+        return false;
     }
     return true;
 }
@@ -119,6 +272,29 @@ NativeUiHostClient& NativeUiHostClient::gpuiInstance() {
 
 NativeUiHostClient::~NativeUiHostClient() {
     shutdown();
+    if (m_writerStopEvent) {
+        CloseHandle(m_writerStopEvent);
+        m_writerStopEvent = nullptr;
+    }
+    if (m_readerStopEvent) {
+        CloseHandle(m_readerStopEvent);
+        m_readerStopEvent = nullptr;
+    }
+}
+
+bool NativeUiHostClient::ensureIoEventsLocked() noexcept {
+    if (!m_writerStopEvent) {
+        m_writerStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
+    if (!m_readerStopEvent) {
+        m_readerStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
+    if (!m_writerStopEvent || !m_readerStopEvent) {
+        return false;
+    }
+    ResetEvent(m_writerStopEvent);
+    ResetEvent(m_readerStopEvent);
+    return true;
 }
 
 std::filesystem::path NativeUiHostClient::resolveHostExePath(const wchar_t* exeName) {
@@ -209,7 +385,12 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
         return false;
     }
 
-    const uint64_t sid = m_sessionId.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (!ensureIoEventsLocked()) {
+        LOG_ERROR("NativeUiHostClient: failed to initialize overlapped I/O events (err={})", GetLastError());
+        return false;
+    }
+
+    const uint64_t sid = m_sessionSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
     const DWORD selfPid = GetCurrentProcessId();
     const std::wstring pipePrefix =
         L"\\\\.\\pipe\\" + m_pipeTag + L"_" + std::to_wstring(selfPid) + L"_" + std::to_wstring(sid);
@@ -219,14 +400,11 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     ScopedSecurityDescriptor sec;
     LPSECURITY_ATTRIBUTES lpSa = sec.initCurrentUserOnly() ? &sec.sa : nullptr;
 
-    // 建双单向命名管道（建连接阶段用 OVERLAPPED 便于超时取消，读写线程里走干净的同步流或独立句柄）
-    // 注意：Windows 上用 FILE_FLAG_OVERLAPPED 创建的管道句柄必须带 OVERLAPPED 读写，
-    // 因此我们只在 ConnectNamedPipe 阶段使用普通同步模式配合极快连接线程或直接标准模式：
-    // 为保证 ReadFile/WriteFile 100% 简洁无错，这里用标准同步管道 + 先拉起子进程再 ConnectNamedPipe，
-    // 若子进程提前退场则通过监控线程调用 CancelSynchronousIo 立即解阻！
+    // 建双单向 OVERLAPPED 命名管道：握手、写超时与停机取消全走内核事件异步驱动，
+    // 彻底杜绝慢消费者或对端挂死时同步 WriteFile/ConnectNamedPipe 锁死主线程或停机死锁。
     HANDLE hC2h = CreateNamedPipeW(
         pipeC2h.c_str(),
-        PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
         1,
         kPipeBufferBytes,
@@ -240,7 +418,7 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
 
     HANDLE hH2c = CreateNamedPipeW(
         pipeH2c.c_str(),
-        PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
         1,
         0,
@@ -324,43 +502,20 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     }
     CloseHandle(pi.hThread);
 
-    // 异步超时守护线程：采用内核事件 WaitForMultipleObjects 零轮询守卫，
-    // 管道一连上 SetEvent 0ms 立即唤醒结束，彻底消除原 40ms 轮询阻塞冷启延时；
-    // 若子进程异常早退或连接超时，用 CancelSynchronousIo 立即解阻 ConnectNamedPipe。
+    // 全程使用 OVERLAPPED 管道握手：共享同一总截止时间并同时监听子进程早退事件，0 轮询、0 额外看门狗线程
     const auto startDeadline = std::chrono::steady_clock::now() +
                                std::chrono::milliseconds((std::max<uint32_t>)(timeoutMs, 100u));
-    std::atomic<bool> connectDone{false};
-    HANDLE connectDoneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    HANDLE mainThreadDup = nullptr;
-    DuplicateHandle(
-        GetCurrentProcess(),
-        GetCurrentThread(),
-        GetCurrentProcess(),
-        &mainThreadDup,
-        THREAD_ALL_ACCESS,
-        FALSE,
-        0);
-    std::thread guardThread([proc = pi.hProcess, mainThreadDup, connectDoneEvent, timeoutMs, &connectDone]() {
-        HANDLE waitHandles[2] = { proc, connectDoneEvent };
-        const DWORD waitCount = connectDoneEvent ? 2u : 1u;
-        const DWORD waitRes = WaitForMultipleObjects(waitCount, waitHandles, FALSE, timeoutMs);
-        if (waitRes != WAIT_OBJECT_0 + 1 && !connectDone.load(std::memory_order_acquire) && mainThreadDup) {
-            CancelSynchronousIo(mainThreadDup);
+    auto remainingConnectMs = [&startDeadline]() -> DWORD {
+        const auto now = std::chrono::steady_clock::now();
+        if (startDeadline <= now) {
+            return 0u;
         }
-    });
-
-    auto connectOne = [](HANDLE p) -> bool {
-        if (ConnectNamedPipe(p, nullptr)) return true;
-        return GetLastError() == ERROR_PIPE_CONNECTED;
+        return static_cast<DWORD>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(startDeadline - now).count());
     };
 
-    const bool c2hOk = connectOne(hC2h);
-    const bool h2cOk = c2hOk && connectOne(hH2c);
-    connectDone.store(true, std::memory_order_release);
-    if (connectDoneEvent) SetEvent(connectDoneEvent);
-    if (guardThread.joinable()) guardThread.join();
-    if (connectDoneEvent) CloseHandle(connectDoneEvent);
-    if (mainThreadDup) CloseHandle(mainThreadDup);
+    const bool c2hOk = connectNamedPipeOverlapped(hC2h, pi.hProcess, remainingConnectMs());
+    const bool h2cOk = c2hOk && connectNamedPipeOverlapped(hH2c, pi.hProcess, remainingConnectMs());
 
     if (!c2hOk || !h2cOk) {
         LOG_ERROR("NativeUiHostClient: pipe handshake failed (c2h={}, h2c={}, pid={})",
@@ -379,6 +534,7 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
     m_childProcess = pi.hProcess;
     m_jobObject = hJob;
     m_hostPid.store(pi.dwProcessId, std::memory_order_release);
+    m_activeSessionId.store(sid, std::memory_order_release);
 
     {
         std::lock_guard<std::mutex> ql(m_outboundMutex);
@@ -401,10 +557,13 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
         const auto remainingMs = (startDeadline > nowSteady)
             ? std::chrono::duration_cast<std::chrono::milliseconds>(startDeadline - nowSteady)
             : std::chrono::milliseconds(150);
-        ready = m_handshakeCv.wait_for(
+        (void)m_handshakeCv.wait_for(
             hl,
             (std::max)(remainingMs, std::chrono::milliseconds(150)),
-            [this]() { return m_helloReceived; });
+            [this, sid]() {
+                return m_helloReceived || m_activeSessionId.load(std::memory_order_acquire) != sid;
+            });
+        ready = m_helloReceived && m_activeSessionId.load(std::memory_order_acquire) == sid;
     }
 
     if (!ready) {
@@ -413,6 +572,7 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
         return false;
     }
 
+    m_connectedSinceTickMs.store(GetTickCount64(), std::memory_order_release);
     m_connected.store(true, std::memory_order_release);
     if (m_registerGlobalEventPusher && !m_eventPusherRegistered) {
         tools3000::core::MessageBridge::instance().registerEventPusher(
@@ -447,33 +607,44 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
 }
 
 void NativeUiHostClient::stopSessionInternal(bool sendShutdownFrame) {
+    // 先将当前活跃会话 ID 清零，确保退场中的读写线程绝不再触发 onSessionDisconnected/重连死锁
+    m_activeSessionId.store(0, std::memory_order_release);
     m_connected.store(false, std::memory_order_release);
+    m_connectedSinceTickMs.store(0, std::memory_order_release);
     restoreHotkeysAfterUiHostDisconnect(/*allowSyncPauseReset=*/false);
-
-    if (sendShutdownFrame && m_c2hPipe != INVALID_HANDLE_VALUE) {
-        json env = {
-            {"kind", "shutdown"},
-            {"id", 0},
-            {"target", "host"},
-            {"method", "shutdown"},
-            {"payload", json::object()},
-        };
-        (void)enqueueOutboundJson(env.dump());
-    }
 
     {
         std::lock_guard<std::mutex> ql(m_outboundMutex);
+        m_outboundQueue.clear();
+        if (sendShutdownFrame && m_c2hPipe != INVALID_HANDLE_VALUE) {
+            json env = {
+                {"kind", "shutdown"},
+                {"id", 0},
+                {"target", "host"},
+                {"method", "shutdown"},
+                {"payload", json::object()},
+            };
+            m_outboundQueue.push_back(OutboundItem{env.dump(), /*isControl=*/true, /*isShutdown=*/true});
+        }
         m_outboundClosed = true;
     }
     m_outboundCv.notify_all();
 
-    if (m_h2cPipe != INVALID_HANDLE_VALUE) {
-        CancelIoEx(m_h2cPipe, nullptr);
-        DisconnectNamedPipe(m_h2cPipe);
+    if (!sendShutdownFrame) {
+        if (m_writerStopEvent) {
+            SetEvent(m_writerStopEvent);
+        }
+        if (m_c2hPipe != INVALID_HANDLE_VALUE) {
+            (void)CancelIoEx(m_c2hPipe, nullptr);
+        }
     }
-    if (m_c2hPipe != INVALID_HANDLE_VALUE && !sendShutdownFrame) {
-        CancelIoEx(m_c2hPipe, nullptr);
-        DisconnectNamedPipe(m_c2hPipe);
+
+    // 立即通过事件唤醒读线程，保证 join 零阻塞、先 join 后关句柄杜绝句柄复用竞态
+    if (m_readerStopEvent) {
+        SetEvent(m_readerStopEvent);
+    }
+    if (m_h2cPipe != INVALID_HANDLE_VALUE) {
+        (void)CancelIoEx(m_h2cPipe, nullptr);
     }
 
     if (m_writerThread.joinable() && m_writerThread.get_id() != std::this_thread::get_id()) {
@@ -499,16 +670,21 @@ void NativeUiHostClient::stopSessionInternal(bool sendShutdownFrame) {
         m_jobObject = nullptr;
     }
 
-    if (m_h2cPipe != INVALID_HANDLE_VALUE) {
-        CloseHandle(m_h2cPipe);
-        m_h2cPipe = INVALID_HANDLE_VALUE;
-    }
     if (m_readerThread.joinable() && m_readerThread.get_id() != std::this_thread::get_id()) {
         m_readerThread.join();
+    }
+    if (m_h2cPipe != INVALID_HANDLE_VALUE) {
+        DisconnectNamedPipe(m_h2cPipe);
+        CloseHandle(m_h2cPipe);
+        m_h2cPipe = INVALID_HANDLE_VALUE;
     }
 
     m_hostPid.store(0, std::memory_order_release);
 
+    {
+        std::lock_guard<std::mutex> hl(m_handshakeMutex);
+    }
+    m_handshakeCv.notify_all();
     {
         std::lock_guard<std::mutex> pl(m_pingMutex);
         for (auto& kv : m_pendingPings) {
@@ -535,13 +711,17 @@ void NativeUiHostClient::shutdown() {
             }
         }
         stopSessionInternal(/*sendShutdownFrame=*/true);
+        {
+            std::lock_guard<std::mutex> policyLock(m_hungRecoveryMutex);
+            m_hungRecoveryPolicy.reset();
+        }
     }
     if (recoveryToJoin.joinable() && recoveryToJoin.get_id() != std::this_thread::get_id()) {
         recoveryToJoin.join();
     }
 }
 
-bool NativeUiHostClient::enqueueOutboundJson(std::string jsonPayload) {
+bool NativeUiHostClient::enqueueOutboundJson(std::string jsonPayload, bool isControl, bool isShutdown) {
     if (jsonPayload.empty() || jsonPayload.size() > kMaxIpcFrameBytes) {
         return false;
     }
@@ -549,20 +729,74 @@ bool NativeUiHostClient::enqueueOutboundJson(std::string jsonPayload) {
         std::lock_guard<std::mutex> ql(m_outboundMutex);
         if (m_outboundClosed) return false;
         if (m_outboundQueue.size() >= kMaxOutboundQueue) {
-            // 丢弃最老非关键帧，严防慢消费者导致内存膨胀
-            m_outboundQueue.pop_front();
+            // 优先丢弃最老非关键事件帧，防止高频广播挤掉控制命令或关机帧，且主线程永远 0ms 阻塞
+            auto it = std::find_if(m_outboundQueue.begin(), m_outboundQueue.end(), [](const OutboundItem& item) {
+                return !item.isControl && !item.isShutdown;
+            });
+            if (it != m_outboundQueue.end()) {
+                m_outboundQueue.erase(it);
+            } else {
+                m_outboundQueue.pop_front();
+            }
         }
-        m_outboundQueue.push_back(std::move(jsonPayload));
+        m_outboundQueue.push_back(OutboundItem{std::move(jsonPayload), isControl, isShutdown});
     }
     m_outboundCv.notify_one();
     return true;
 }
 
 bool NativeUiHostClient::sendCommand(const std::string& target, const std::string& method, const json& payload) {
+    if (m_connected.load(std::memory_order_acquire) && isInteractiveWindowRevealCommand(method)) {
+        const uint64_t connectedSinceMs = m_connectedSinceTickMs.load(std::memory_order_acquire);
+        const uint64_t nowMs = GetTickCount64();
+        bool canProbe = false;
+        {
+            std::lock_guard<std::mutex> policyLock(m_hungRecoveryMutex);
+            canProbe = m_hungRecoveryPolicy.canProbeNow(true, connectedSinceMs, nowMs) &&
+                       m_hungRecoveryPolicy.shouldAttemptRecovery(nowMs);
+        }
+        if (canProbe) {
+            const DWORD pid = hostPid();
+            if (pid != 0 && probeProcessHasHungTopWindow(pid)) {
+                bool recycled = false;
+                {
+                    std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+                    const DWORD currentPid = hostPid();
+                    const uint64_t currentConnectedSinceMs =
+                        m_connectedSinceTickMs.load(std::memory_order_acquire);
+                    const uint64_t recycleNowMs = GetTickCount64();
+                    bool shouldRecycle = false;
+                    {
+                        std::lock_guard<std::mutex> policyLock(m_hungRecoveryMutex);
+                        shouldRecycle = m_connected.load(std::memory_order_acquire) &&
+                                        currentPid == pid &&
+                                        m_hungRecoveryPolicy.canProbeNow(
+                                            true, currentConnectedSinceMs, recycleNowMs) &&
+                                        m_hungRecoveryPolicy.shouldAttemptRecovery(recycleNowMs);
+                        if (shouldRecycle) {
+                            m_hungRecoveryPolicy.recordRecoveryAttempt(recycleNowMs);
+                        }
+                    }
+                    if (shouldRecycle) {
+                        LOG_WARN(
+                            "NativeUiHostClient: detected hung UI host window (pid={}, target={}, method={}), recycling host process",
+                            currentPid,
+                            target,
+                            method);
+                        stopSessionInternal(/*sendShutdownFrame=*/false);
+                        recycled = true;
+                    }
+                }
+                if (recycled && !ensureConnected(4000)) {
+                    return false;
+                }
+            }
+        }
+    }
     if (!m_connected.load(std::memory_order_acquire)) {
         if (!ensureConnected()) return false;
     }
-    if (method == "show" || method == "focusSearch" || method == "toggle") {
+    if (isInteractiveWindowRevealCommand(method)) {
         grantForegroundToHost();
     }
     json env = {
@@ -572,7 +806,7 @@ bool NativeUiHostClient::sendCommand(const std::string& target, const std::strin
         {"method", method},
         {"payload", payload},
     };
-    return enqueueOutboundJson(env.dump());
+    return enqueueOutboundJson(env.dump(), /*isControl=*/true, /*isShutdown=*/false);
 }
 
 bool NativeUiHostClient::sendEvent(const std::string& target, const std::string& method, const json& payload) {
@@ -586,7 +820,7 @@ bool NativeUiHostClient::sendEvent(const std::string& target, const std::string&
         {"method", method},
         {"payload", payload},
     };
-    return enqueueOutboundJson(env.dump());
+    return enqueueOutboundJson(env.dump(), /*isControl=*/false, /*isShutdown=*/false);
 }
 
 bool NativeUiHostClient::pingSync(uint32_t timeoutMs, json* outInfo) {
@@ -594,6 +828,10 @@ bool NativeUiHostClient::pingSync(uint32_t timeoutMs, json* outInfo) {
         return false;
     }
     const uint64_t id = m_nextPingId.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> hl(m_handshakeMutex);
+    }
+    m_handshakeCv.notify_all();
     {
         std::lock_guard<std::mutex> pl(m_pingMutex);
         m_pendingPings[id] = PendingPing{};
@@ -605,7 +843,7 @@ bool NativeUiHostClient::pingSync(uint32_t timeoutMs, json* outInfo) {
         {"method", "ping"},
         {"payload", json::object()},
     };
-    if (!enqueueOutboundJson(env.dump())) {
+    if (!enqueueOutboundJson(env.dump(), /*isControl=*/true, /*isShutdown=*/false)) {
         std::lock_guard<std::mutex> pl(m_pingMutex);
         m_pendingPings.erase(id);
         return false;
@@ -652,8 +890,16 @@ void NativeUiHostClient::unregisterReadyListener(const std::string& name) {
 }
 
 void NativeUiHostClient::writerThreadLoop(HANDLE c2hPipe, uint64_t sessionId) {
+    ScopedEventHandle writeEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!writeEvent) {
+        onSessionDisconnected(sessionId);
+        return;
+    }
+    std::vector<uint8_t> frameBuf;
+    frameBuf.reserve(4096);
+
     while (true) {
-        std::string payload;
+        OutboundItem item;
         {
             std::unique_lock<std::mutex> ql(m_outboundMutex);
             m_outboundCv.wait(ql, [this]() { return m_outboundClosed || !m_outboundQueue.empty(); });
@@ -661,22 +907,47 @@ void NativeUiHostClient::writerThreadLoop(HANDLE c2hPipe, uint64_t sessionId) {
                 if (m_outboundClosed) break;
                 continue;
             }
-            payload = std::move(m_outboundQueue.front());
+            item = std::move(m_outboundQueue.front());
             m_outboundQueue.pop_front();
         }
-        const uint32_t len = static_cast<uint32_t>(payload.size());
-        if (!writeExactPipe(c2hPipe, &len, sizeof(len)) ||
-            !writeExactPipe(c2hPipe, payload.data(), payload.size())) {
-            onSessionDisconnected(sessionId);
+
+        // 将 4 字节长度头与正文合并为单次 OVERLAPPED 写入，减少系统调用并防止半帧错位
+        const uint32_t len = static_cast<uint32_t>(item.payload.size());
+        frameBuf.resize(sizeof(len) + item.payload.size());
+        std::memcpy(frameBuf.data(), &len, sizeof(len));
+        std::memcpy(frameBuf.data() + sizeof(len), item.payload.data(), item.payload.size());
+
+        const DWORD timeoutMs = item.isShutdown ? kShutdownWriteTimeoutMs : kPipeWriteTimeoutMs;
+        bool timedOut = false;
+        if (!writeExactPipeOverlapped(
+                c2hPipe,
+                frameBuf.data(),
+                frameBuf.size(),
+                writeEvent.get(),
+                m_writerStopEvent,
+                timeoutMs,
+                &timedOut)) {
+            if (timedOut && !item.isShutdown) {
+                LOG_WARN("NativeUiHostClient: outbound pipe write timed out after {}ms (session={}); triggering reconnect cleanup",
+                         timeoutMs, sessionId);
+            }
+            if (!item.isShutdown) {
+                onSessionDisconnected(sessionId);
+            }
             break;
         }
     }
 }
 
 void NativeUiHostClient::readerThreadLoop(HANDLE h2cPipe, uint64_t sessionId) {
+    ScopedEventHandle readEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!readEvent) {
+        onSessionDisconnected(sessionId);
+        return;
+    }
     while (true) {
         uint32_t len = 0;
-        if (!readExactPipe(h2cPipe, &len, sizeof(len))) {
+        if (!readExactPipeOverlapped(h2cPipe, &len, sizeof(len), readEvent.get(), m_readerStopEvent)) {
             break;
         }
         if (len == 0 || len > kMaxIpcFrameBytes) {
@@ -684,7 +955,7 @@ void NativeUiHostClient::readerThreadLoop(HANDLE h2cPipe, uint64_t sessionId) {
             break;
         }
         std::string buf(len, '\0');
-        if (!readExactPipe(h2cPipe, buf.data(), len)) {
+        if (!readExactPipeOverlapped(h2cPipe, buf.data(), len, readEvent.get(), m_readerStopEvent)) {
             break;
         }
         handleInboundMessage(buf, sessionId);
@@ -795,7 +1066,7 @@ void NativeUiHostClient::dispatchRpcToMessageBridge(
             {"method", method},
             {"payload", std::move(respPayload)},
         };
-        (void)enqueueOutboundJson(env.dump());
+        (void)enqueueOutboundJson(env.dump(), /*isControl=*/true, /*isShutdown=*/false);
     };
 
     // 同步 Win32/UI 处理器假定在主线程执行（与历史 WebMessageReceived 语义 100% 一致）；
@@ -813,11 +1084,37 @@ void NativeUiHostClient::dispatchRpcToMessageBridge(
 }
 
 void NativeUiHostClient::onSessionDisconnected(uint64_t sessionId) {
-    if (sessionId != m_sessionId.load(std::memory_order_acquire)) {
+    // 原子 CAS 保证同一会话在读写双线程同时失联时严格只触发一次清理，且停机清零后绝不重入恢复逻辑
+    uint64_t expected = sessionId;
+    if (sessionId == 0 || !m_activeSessionId.compare_exchange_strong(expected, 0, std::memory_order_acq_rel)) {
         return;
     }
     const bool wasConnected = m_connected.exchange(false, std::memory_order_acq_rel);
-    // 无论宿主正常空闲退场、意外崩溃还是关停，立即复位原生录键通道与暂停热键，杜绝热键永久锁死
+    m_connectedSinceTickMs.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> ql(m_outboundMutex);
+        m_outboundClosed = true;
+    }
+    m_outboundCv.notify_all();
+    if (m_writerStopEvent) {
+        SetEvent(m_writerStopEvent);
+    }
+    if (m_readerStopEvent) {
+        SetEvent(m_readerStopEvent);
+    }
+    {
+        std::lock_guard<std::mutex> hl(m_handshakeMutex);
+    }
+    m_handshakeCv.notify_all();
+    {
+        std::lock_guard<std::mutex> pl(m_pingMutex);
+        for (auto& kv : m_pendingPings) {
+            kv.second.done = true;
+        }
+    }
+    m_pingCv.notify_all();
+
+    // 无论宿主正常空闲退场、写超时假死、意外崩溃还是关停，立即复位原生录键通道与暂停热键，杜绝热键永久锁死
     restoreHotkeysAfterUiHostDisconnect(/*allowSyncPauseReset=*/false);
     if (!wasConnected || m_shuttingDown.load(std::memory_order_acquire)) {
         return;
@@ -881,7 +1178,7 @@ void NativeUiHostClient::scheduleCrashRecovery(uint64_t failedSessionId) {
                 });
             }
             if (m_shuttingDown.load(std::memory_order_acquire)) return;
-            if (failedSessionId != m_sessionId.load(std::memory_order_acquire)) return;
+            if (failedSessionId != m_sessionSeq.load(std::memory_order_acquire)) return;
             std::lock_guard<std::mutex> lock(m_lifecycleMutex);
             if (m_shuttingDown.load(std::memory_order_acquire) || m_connected.load(std::memory_order_acquire)) {
                 return;

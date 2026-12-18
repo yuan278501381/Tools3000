@@ -68,6 +68,59 @@ void MouseHook::setPaused(bool paused) {
     LOG_INFO("手势鼠标钩子暂停状态: paused={}", paused);
 }
 
+void MouseHook::clearSwallowUpForTrigger(MouseEventType downEvent) noexcept {
+    switch (downEvent) {
+        case MouseEventType::LeftDown:
+            m_rockerSwallowLeftUp.store(false, std::memory_order_release);
+            break;
+        case MouseEventType::RightDown:
+            m_rockerSwallowRightUp.store(false, std::memory_order_release);
+            break;
+        case MouseEventType::MiddleDown:
+            m_rockerSwallowMiddleUp.store(false, std::memory_order_release);
+            break;
+        case MouseEventType::X1Down:
+            m_suffixSwallowX1Up.store(false, std::memory_order_release);
+            break;
+        case MouseEventType::X2Down:
+            m_suffixSwallowX2Up.store(false, std::memory_order_release);
+            break;
+        default:
+            break;
+    }
+}
+
+void MouseHook::enqueueLeftUpSyncIfNeeded(const MSLLHOOKSTRUCT& data) noexcept {
+    if (!m_leftDownEnqueued.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+    LARGE_INTEGER qpc;
+    QueryPerformanceCounter(&qpc);
+    const RawInputPacket packet{
+        static_cast<uint32_t>(WM_LBUTTONUP) | kRawPacketHasLeftTruthFlag,
+        static_cast<int32_t>(data.pt.x),
+        static_cast<int32_t>(data.pt.y),
+        static_cast<uint32_t>(data.mouseData),
+        static_cast<uint64_t>(qpc.QuadPart)
+    };
+    m_rawRingBuffer.push(packet);
+    notifyWorker();
+}
+
+bool MouseHook::resolveAuthoritativeLeftHold(bool allowHardwareVerify) noexcept {
+    bool leftHeld = m_leftHoldActive.load(std::memory_order_acquire);
+    if (leftHeld && allowHardwareVerify && isAsyncWorkerActive()) {
+        const int logicalLeftVk = (GetSystemMetrics(SM_SWAPBUTTON) != 0) ? VK_RBUTTON : VK_LBUTTON;
+        if ((GetAsyncKeyState(logicalLeftVk) & 0x8000) == 0) {
+            m_leftHoldActive.store(false, std::memory_order_release);
+            m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
+            m_leftDownEnqueued.store(false, std::memory_order_release);
+            leftHeld = false;
+        }
+    }
+    return leftHeld;
+}
+
 void MouseHook::clearSwallowUpForDownEvent(UINT msg, const MSLLHOOKSTRUCT& data) noexcept {
     switch (msg) {
         case WM_LBUTTONDOWN:
@@ -99,6 +152,7 @@ void MouseHook::clearAllSwallowUpFlags() noexcept {
     m_suffixSwallowX2Up.store(false, std::memory_order_release);
     m_leftHoldActive.store(false, std::memory_order_release);
     m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
+    m_leftDownEnqueued.store(false, std::memory_order_release);
 }
 
 void MouseHook::setEventCallback(MouseEventCallback callback) {
@@ -164,6 +218,7 @@ void MouseHook::resetTriggerState(bool preserveHeldAuxiliarySwallow) noexcept {
         m_rockerSwallowLeftUp.store(false, std::memory_order_release);
         m_leftHoldActive.store(false, std::memory_order_release);
         m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
+        m_leftDownEnqueued.store(false, std::memory_order_release);
     }
     if (!shouldKeepSwallow(1u << 0, VK_RBUTTON)) {
         m_rockerSwallowRightUp.store(false, std::memory_order_release);
@@ -203,6 +258,8 @@ std::vector<MouseEvent> MouseHook::drainEvents(size_t maxCount) {
         ev.position = {pkt.x, pkt.y};
         ev.timestamp = std::chrono::steady_clock::now();
         ev.downWasSuppressed = (pkt.message & kRawPacketDownSuppressedFlag) != 0;
+        ev.hasLeftHoldTruth = (pkt.message & kRawPacketHasLeftTruthFlag) != 0;
+        ev.leftHoldTruth = (pkt.message & kRawPacketLeftHoldTruthFlag) != 0;
         switch (pkt.message & kRawPacketMessageMask) {
             case WM_MOUSEMOVE: ev.type = MouseEventType::Move; break;
             case WM_RBUTTONDOWN: ev.type = MouseEventType::RightDown; break;
@@ -349,6 +406,9 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             m_leftHoldActive.store(false, std::memory_order_release);
             m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
         }
+        if (wParam == WM_LBUTTONUP) {
+            enqueueLeftUpSyncIfNeeded(data);
+        }
         if (wParam == WM_LBUTTONUP || wParam == WM_RBUTTONUP ||
             wParam == WM_MBUTTONUP || wParam == WM_XBUTTONUP) {
             clearAllSwallowUpFlags();
@@ -368,11 +428,16 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
         if (wParam == WM_LBUTTONUP) {
             m_leftHoldActive.store(false, std::memory_order_release);
             m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
+            m_leftDownEnqueued.store(false, std::memory_order_release);
         }
+        const bool pairedLeftTruth = (wParam == WM_LBUTTONUP) ? false : resolveAuthoritativeLeftHold(true);
         LARGE_INTEGER qpc;
         QueryPerformanceCounter(&qpc);
         const RawInputPacket packet{
-            static_cast<uint32_t>(wParam) | kRawPacketDownSuppressedFlag,
+            (static_cast<uint32_t>(wParam) & kRawPacketMessageMask) |
+                kRawPacketDownSuppressedFlag |
+                kRawPacketHasLeftTruthFlag |
+                (pairedLeftTruth ? kRawPacketLeftHoldTruthFlag : 0u),
             static_cast<int32_t>(data.pt.x),
             static_cast<int32_t>(data.pt.y),
             static_cast<uint32_t>(data.mouseData),
@@ -437,14 +502,16 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             if (wParam == WM_LBUTTONDOWN) {
                 m_leftHoldActive.store(false, std::memory_order_release);
                 m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
+            } else if (wParam == WM_LBUTTONUP) {
+                enqueueLeftUpSyncIfNeeded(data);
             }
             return false;
         }
     }
 
-    // 0. 自身交互浮层豁免 + 任务栏/系统托盘溢出区/缩略图/弹出菜单 0ms 原生放行：
+    // 0. 自身交互浮层豁免 + 任务栏/桌面/系统托盘溢出区/缩略图/弹出菜单 0ms 原生放行：
     // 仅在潜在手势触发键按下/滚轮瞬间执行单次轻量命中检查（1000Hz WM_MOUSEMOVE 零开销），
-    // 确保 Windows 10/11 任务栏程序图标控制菜单、托盘菜单与自身交互浮层 100% 物理原生直达。
+    // 确保 Windows 10/11 任务栏、禁用右键的桌面、托盘菜单与自身交互浮层 100% 物理原生直达。
     const bool isPotentialGestureTrigger =
         (wParam == WM_RBUTTONDOWN || wParam == WM_MBUTTONDOWN ||
          wParam == WM_XBUTTONDOWN || wParam == WM_MOUSEWHEEL ||
@@ -460,7 +527,11 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
                 wParam,
                 m_bypassTaskbarRightClick.load(std::memory_order_acquire),
                 m_bypassTaskbarMiddleClick.load(std::memory_order_acquire),
-                m_bypassTaskbarAll.load(std::memory_order_acquire))) {
+                m_bypassTaskbarAll.load(std::memory_order_acquire),
+                ptClass.isDesktopHost,
+                m_bypassDesktopRightClick.load(std::memory_order_acquire),
+                m_bypassDesktopMiddleClick.load(std::memory_order_acquire),
+                m_bypassDesktopAll.load(std::memory_order_acquire))) {
             clearSwallowUpForDownEvent(static_cast<UINT>(wParam), data);
             if (wParam == WM_LBUTTONDOWN) {
                 m_leftHoldActive.store(false, std::memory_order_release);
@@ -470,9 +541,9 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
         }
     }
 
-    // 0d. HIGH-26: 当前前台窗口命中全屏独占游戏、远控/虚拟机客户端、ScopeRule::Disable 禁用名单，
-    // 或专业右键密集软件(CAD/UG/EDA/3D) / 自定义单应用禁用右键时，
-    // O(1) 读取无锁原子标志直接 CallNextHookEx 0ms 原生放行，绝不吞掉物理右键按下，也绝不入队绘制轨迹
+    // 0d. HIGH-26 & #331: 当前前台窗口命中全屏独占游戏、远控/虚拟机客户端、ScopeRule::Disable 禁用名单，
+    // 专业右键密集软件(CAD/UG/EDA/3D) / 自定义单应用禁用右键，或命中 SendInput 拦截熔断直通位时，
+    // O(1) 读取无锁原子标志直接 CallNextHookEx 0ms 原生放行，绝不吞掉物理按下，也绝不入队绘制轨迹
     if (!triggerDownBefore && !trackingBefore && shouldBypassAtPoint(data.pt, wParam, data.mouseData)) {
         // 远控/虚拟机客户端免打扰豁免通道：普通右键继续 0ms 原生直通客户机，
         // 但若用户显式启用了屏幕边缘独立滚轮（如顶边滚轮切虚拟桌面）且光标在屏幕极边 4px，放行边缘滚轮切回宿主机。
@@ -482,10 +553,12 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             const MouseEventType wheelType = (delta > 0) ? MouseEventType::WheelUp : MouseEventType::WheelDown;
             allowRemoteEdgeWheel = (getActiveScreenEdgeZone(data.pt, wheelType) != ScreenEdgeZone::None);
         }
-        // 非全量绕行（例如全局禁用普通中键或专业 CAD 软件仅绕行视口中键）时，
+        // 非全量绕行且未触发中键 SendInput 熔断时，
         // 只要当前光标落在已启用且未在当前前台禁用的屏幕极边中键单击区，依然放行边缘中键单击进入追踪。
         bool allowEdgeMiddleClick = false;
-        if (!m_bypassHook.load(std::memory_order_acquire) && wParam == WM_MBUTTONDOWN) {
+        if (!m_bypassHook.load(std::memory_order_acquire) &&
+            wParam == WM_MBUTTONDOWN &&
+            (m_reinjectBlockedButtonMask.load(std::memory_order_acquire) & GestureTriggerMask::Middle) == 0) {
             const uint32_t mask = m_activeTriggerMask.load(std::memory_order_relaxed);
             if ((mask & GestureTriggerMask::AnyEdgeMiddleClick) != 0) {
                 const ScreenEdgeZone zone = getActiveScreenEdgeZone(data.pt, MouseEventType::MiddleDown);
@@ -502,6 +575,8 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             if (wParam == WM_LBUTTONDOWN) {
                 m_leftHoldActive.store(false, std::memory_order_release);
                 m_leftHoldMovedBeyondLimit.store(false, std::memory_order_release);
+            } else if (wParam == WM_LBUTTONUP) {
+                enqueueLeftUpSyncIfNeeded(data);
             }
             return false;
         }
@@ -569,7 +644,7 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             if (gestureEnabled &&
                 !wasTriggerDown &&
                 rockerReadyForLeftRight &&
-                m_leftHoldActive.load(std::memory_order_acquire)) {
+                resolveAuthoritativeLeftHold(true)) {
                 const POINT leftStart{
                     m_leftHoldStartX.load(std::memory_order_relaxed),
                     m_leftHoldStartY.load(std::memory_order_relaxed)
@@ -685,7 +760,7 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             if (gestureEnabled &&
                 !wasTriggerDown &&
                 rockerReadyForLeftMiddle &&
-                m_leftHoldActive.load(std::memory_order_acquire)) {
+                resolveAuthoritativeLeftHold(true)) {
                 const POINT leftStart{
                     m_leftHoldStartX.load(std::memory_order_relaxed),
                     m_leftHoldStartY.load(std::memory_order_relaxed)
@@ -910,7 +985,9 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
     }
 
     // 2. 仅在非空转移动（或当前处于手势触发键按下/轨迹追踪期、或左键首次跨过 6px 摇杆防误伤阈值）时推入环形队列，
-    // 并在 bit 31 精确记录本次按下事件是否被低级钩子拦截吞没 (downWasSuppressed)
+    // 并在高 3 位精确记录拦截吞没态 (bit 31) 与钩子侧权威左键按住快照 (bit 30/29)
+    const bool leftHoldTruth =
+        (wParam == WM_LBUTTONUP) ? false : resolveAuthoritativeLeftHold(wParam != WM_LBUTTONDOWN);
     const bool needEnqueue = (wParam != WM_MOUSEMOVE) ||
                              leftJustExceededRockerLimit ||
                              triggerDownBefore ||
@@ -918,10 +995,17 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
                              m_triggerButtonDown.load(std::memory_order_relaxed) ||
                              m_isTracking.load(std::memory_order_relaxed);
     if (needEnqueue) {
+        if (wParam == WM_LBUTTONDOWN) {
+            m_leftDownEnqueued.store(true, std::memory_order_release);
+        } else if (wParam == WM_LBUTTONUP) {
+            m_leftDownEnqueued.store(false, std::memory_order_release);
+        }
         LARGE_INTEGER qpc;
         QueryPerformanceCounter(&qpc);
-        const uint32_t encodedMsg = static_cast<uint32_t>(wParam) |
-            (shouldCapture ? kRawPacketDownSuppressedFlag : 0u);
+        const uint32_t encodedMsg = (static_cast<uint32_t>(wParam) & kRawPacketMessageMask) |
+            (shouldCapture ? kRawPacketDownSuppressedFlag : 0u) |
+            kRawPacketHasLeftTruthFlag |
+            (leftHoldTruth ? kRawPacketLeftHoldTruthFlag : 0u);
         const RawInputPacket packet{
             encodedMsg,
             static_cast<int32_t>(data.pt.x),
@@ -941,6 +1025,8 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             ev.position = data.pt;
             ev.timestamp = std::chrono::steady_clock::now();
             ev.downWasSuppressed = shouldCapture;
+            ev.hasLeftHoldTruth = true;
+            ev.leftHoldTruth = leftHoldTruth;
             bool shouldDispatch = true;
             switch (wParam) {
                 case WM_MOUSEMOVE: ev.type = MouseEventType::Move; break;
@@ -1020,6 +1106,12 @@ bool MouseHook::injectEventForTesting(const MouseEvent& event) {
     }
     if (event.downWasSuppressed && event.type != MouseEventType::LeftDown) {
         pkt.message |= kRawPacketDownSuppressedFlag;
+    }
+    if (event.hasLeftHoldTruth) {
+        pkt.message |= kRawPacketHasLeftTruthFlag;
+        if (event.leftHoldTruth) {
+            pkt.message |= kRawPacketLeftHoldTruthFlag;
+        }
     }
     m_rawRingBuffer.push(pkt);
     notifyWorker();

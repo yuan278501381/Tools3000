@@ -226,6 +226,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/PinBorderChromeWindow.cpp
     src/capture/PinImageContextMenu.cpp
     src/capture/PinMemoryGovernor.cpp
+    src/capture/PinSessionStore.cpp
     src/capture/CaptureHistory.cpp
     src/capture/CaptureFeedbackSound.cpp
 )
@@ -836,6 +837,7 @@ if(BUILD_TESTING)
         DOMAIN search
         TARGET Tools3000Tests_Search
         TIER fast
+        BIGOBJ
         RESOURCE_POOL cpu-parallel
         SOURCES
             tests/unit/test_search_suite.cpp

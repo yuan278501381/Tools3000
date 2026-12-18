@@ -2074,7 +2074,16 @@ bool UpdateChecker::verifyDownloadedAssetIntegrity(
     const bool isExe = lowName.ends_with(".exe") ||
                        (_wcsicmp(filePath.extension().c_str(), L".exe") == 0);
     if (isExe && requireAuthenticodeForExe) {
-        if (!WinUtils::hasTrustedOrMatchingAuthenticodeSignature(filePath)) {
+        const auto sigDiag = WinUtils::verifyTrustedOrMatchingAuthenticodeSignature(filePath);
+        if (!sigDiag.ok) {
+            LOG_WARN(
+                "UpdateChecker: Authenticode signature verification failed (asset={}, targetStatus=0x{:08X}, hostStatus=0x{:08X}, targetThumb={}, hostThumb={}, reason={})",
+                assetName,
+                static_cast<uint32_t>(sigDiag.targetStatus),
+                static_cast<uint32_t>(sigDiag.hostStatus),
+                sigDiag.targetThumbPrefix.empty() ? "none" : sigDiag.targetThumbPrefix,
+                sigDiag.hostThumbPrefix.empty() ? "none" : sigDiag.hostThumbPrefix,
+                sigDiag.reason.empty() ? "unknown" : sigDiag.reason);
             outFailReason = "signatureInvalid";
             return false;
         }

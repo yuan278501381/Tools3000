@@ -4,6 +4,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/plugin/PluginManager.h"
+#include "core/update/UpdateChecker.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtils.h"
 #include "core/Tools3000Version.h"
@@ -457,7 +458,7 @@ json collectSanitizedEnvironmentSnapshot() {
     return {
         {"appVersion", tools3000::version::string()},
         {"arch", arch},
-        {"portableMode", WinUtils::isPortableMode()},
+        {"portableMode", UpdateChecker::isPortableDirectory(WinUtils::getExeDirectory())},
         {"elevated", WinUtils::isCurrentProcessElevated()},
         {"os", queryWindowsBuildString()},
         {"language", cfgLang},

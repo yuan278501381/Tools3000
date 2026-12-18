@@ -873,6 +873,33 @@ fn run_ui_callback_guarded(f: impl FnOnce()) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
 }
 
+/// 纯函数：当列表非空但 active_index 因删条目/筛选越界时安全夹紧到有效末尾项（空列表返回 None），
+/// 杜绝激活行越界导致按下 Enter 静默无反应。
+#[inline]
+pub(crate) fn resolve_clamped_active_index(active_index: usize, item_count: usize) -> Option<usize> {
+    if item_count == 0 {
+        None
+    } else {
+        Some(active_index.min(item_count - 1))
+    }
+}
+
+/// 当窗口处于交互聚焦态（!no_activate_mode）且未处于编辑器/浮层模态时，平滑将 Slint 内部焦点归还给 root key-scope，
+/// 确保点击列表卡片、切分类/切组、关闭右键菜单或退出编辑后键盘导航与 Enter 粘贴立即可用。
+fn restore_root_focus_if_interactive(win: &ClipboardPopupWindow) {
+    if win32_host::is_no_activate_mode() {
+        return;
+    }
+    let editing_or_modal = win.get_detail_is_editing()
+        || win.get_creating_group()
+        || !win.get_renaming_group_id().is_empty()
+        || win.get_group_picker_mode() != 0
+        || win.get_ctx_menu_open();
+    if !editing_or_modal {
+        win.invoke_reset_focus_to_root();
+    }
+}
+
 thread_local! {
     static UI_STATE: RefCell<Option<UiControllerState>> = const { RefCell::new(None) };
 }
@@ -1166,6 +1193,9 @@ fn select_group_by_id(gid: String) {
             w.set_group_scroll_revision(rev);
         }
         w.invoke_scroll_list_to_row(0);
+        if !w.get_search_input_focused() {
+            restore_root_focus_if_interactive(&w);
+        }
     }
     trigger_host_query();
 }
@@ -1212,8 +1242,14 @@ fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
 
     let plan = match with_state(|st| {
         let active_item = {
-            let inner = st.list_model.inner.borrow();
-            inner.items.get(inner.selection.active_index).cloned()
+            let mut inner = st.list_model.inner.borrow_mut();
+            resolve_clamped_active_index(inner.selection.active_index, inner.items.len()).map(|idx| {
+                if inner.selection.active_index != idx {
+                    inner.selection.active_index = idx;
+                    inner.selection.anchor_id = Some(inner.items[idx].id);
+                }
+                inner.items[idx].clone()
+            })
         };
         let Some(item) = active_item else {
             let report = if st.last_reported_preview_image_id != 0 {
@@ -1551,6 +1587,7 @@ fn finish_drag_ui_state() {
     }
     if let Some(w) = clone_window() {
         w.set_dragging_card(false);
+        restore_root_focus_if_interactive(&w);
     }
     // 80ms 后自动清理单次点击抑制标记，避免拖拽后 clicked 未派发造成下一次单击被永久吞掉
     let timer = Timer::default();
@@ -1697,7 +1734,7 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
 
 fn activate_selected_or_batch(plain_override: Option<bool>) {
     let result = with_state(|st| {
-        let inner = st.list_model.inner.borrow();
+        let mut inner = st.list_model.inner.borrow_mut();
         if inner.selection.selected_ids.len() >= 2 {
             let sep = match st.merge_sep_index {
                 1 => "\n\n",
@@ -1719,7 +1756,12 @@ fn activate_selected_or_batch(plain_override: Option<bool>) {
                 }),
             ));
         }
-        let item = inner.items.get(inner.selection.active_index)?;
+        let clamped_idx = resolve_clamped_active_index(inner.selection.active_index, inner.items.len())?;
+        if inner.selection.active_index != clamped_idx {
+            inner.selection.active_index = clamped_idx;
+            inner.selection.anchor_id = Some(inner.items[clamped_idx].id);
+        }
+        let item = inner.items.get(clamped_idx)?;
         let plain = resolve_effective_plain_text(&item.kind, plain_override, st.settings.plain_text_by_default);
         let hide_after = st.settings.hide_on_paste && !st.window_state.pinned;
         let auto_paste = st.settings.auto_paste;
@@ -1941,6 +1983,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         if let Some(w) = clone_window() {
             w.set_filter_kind(kind);
             w.set_show_hide_pinned_toggle(show_toggle);
+            restore_root_focus_if_interactive(&w);
         }
         trigger_host_query();
     });
@@ -1953,6 +1996,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         .unwrap_or(false);
         if let Some(w) = clone_window() {
             w.set_hide_pinned_active(next);
+            restore_root_focus_if_interactive(&w);
         }
         emit_host_action(json!({"action": "updateHidePinned", "hidePinned": next}));
         trigger_host_query();
@@ -1990,6 +2034,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
             if !next_mode {
                 sync_selection_bar_to_window(&w, &locale, 0);
             }
+            restore_root_focus_if_interactive(&w);
         }
     });
 
@@ -2005,6 +2050,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         if let Some(w) = clone_window() {
             w.set_list_density(SharedString::from(next));
             w.invoke_scroll_list_to_row(active_idx as i32);
+            restore_root_focus_if_interactive(&w);
         }
         emit_host_action(json!({"action": "setListDensity", "density": next}));
     });
@@ -2012,6 +2058,9 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     // 3. 分组管理
     win.on_select_group(|gid| {
         select_group_by_id(gid.to_string());
+        if let Some(w) = clone_window() {
+            restore_root_focus_if_interactive(&w);
+        }
     });
 
     win.on_group_bar_wheel_scroll(|delta_y| {
@@ -2042,10 +2091,12 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
 
     win.on_create_group_submit(|name| {
         run_ui_callback_guarded(|| {
+            win32_host::mark_enter_handled_by_slint();
             let trimmed = name.trim().to_string();
             if let Some(w) = clone_window() {
                 w.set_creating_group(false);
                 w.set_new_group_draft(SharedString::default());
+                restore_root_focus_if_interactive(&w);
             }
             if !trimmed.is_empty() {
                 emit_host_action(json!({"action": "createGroup", "name": trimmed}));
@@ -2055,10 +2106,12 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
 
     win.on_rename_group_submit(|gid, name| {
         run_ui_callback_guarded(|| {
+            win32_host::mark_enter_handled_by_slint();
             let trimmed = name.trim().to_string();
             if let Some(w) = clone_window() {
                 w.set_renaming_group_id(SharedString::default());
                 w.set_rename_group_draft(SharedString::default());
+                restore_root_focus_if_interactive(&w);
             }
             if !trimmed.is_empty() {
                 emit_host_action(json!({"action": "renameGroup", "id": gid.as_str(), "name": trimmed}));
@@ -2074,6 +2127,9 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                     st.active_group_id.clear();
                 }
             });
+            if let Some(w) = clone_window() {
+                restore_root_focus_if_interactive(&w);
+            }
             emit_host_action(json!({"action": "deleteGroup", "id": g}));
         });
     });
@@ -2096,6 +2152,9 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                 resolve_assign_group_item_ids(&inner, mode, effective_ctx_row)
             })
             .unwrap_or_default();
+            if let Some(w) = clone_window() {
+                restore_root_focus_if_interactive(&w);
+            }
             if !ids.is_empty() {
                 emit_host_action(json!({"action": "setItemsGroup", "ids": ids, "groupId": gid.as_str()}));
             }
@@ -2285,15 +2344,18 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
             } else {
                 st.list_model.notify_rows_changed(&changed_rows);
             }
-            Some((sel_cnt, st.locale.clone()))
+            Some((sel_cnt, st.locale.clone(), st.settings.single_click_paste))
         })
         .flatten();
 
-        if let Some((sel_cnt, locale)) = result {
+        if let Some((sel_cnt, locale, single_click_paste)) = result {
             if let Some(w) = clone_window() {
                 w.set_detail_is_editing(false);
                 sync_selection_bar_to_window(&w, &locale, sel_cnt);
                 sync_detail_pane_to_window(&w);
+                if !single_click_paste {
+                    restore_root_focus_if_interactive(&w);
+                }
             }
         }
     });
@@ -2335,6 +2397,8 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
 
         if should_single_paste {
             activate_item_index(idx, None, None);
+        } else if let Some(w) = clone_window() {
+            restore_root_focus_if_interactive(&w);
         }
     });
 
@@ -2469,6 +2533,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
             if let Some(w) = clone_window() {
                 sync_selection_bar_to_window(&w, &locale, sel_cnt);
                 sync_detail_pane_to_window(&w);
+                restore_root_focus_if_interactive(&w);
             }
         }
     });
@@ -2610,7 +2675,12 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
             match act.as_str() {
                 "paste" => activate_item_index(idx, None, Some(true)),
                 "pastePlain" => activate_item_index(idx, Some(true), Some(true)),
-                "copy" => activate_item_index(idx, None, Some(false)),
+                "copy" => {
+                    activate_item_index(idx, None, Some(false));
+                    if let Some(w) = clone_window() {
+                        restore_root_focus_if_interactive(&w);
+                    }
+                }
                 "pinScreen" => {
                     if let Some(id) = item_id_for_row(idx, true) {
                         emit_host_action(json!({ "action": "pinItem", "id": id, "autoOcr": false, "autoTranslate": false }));
@@ -2620,15 +2690,24 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                     if let Some(id) = item_id_for_row(idx, false) {
                         emit_host_action(json!({ "action": "queueEnqueueIds", "ids": [id], "append": true, "hideAfter": false }));
                     }
+                    if let Some(w) = clone_window() {
+                        restore_root_focus_if_interactive(&w);
+                    }
                 }
                 "pin" => {
                     if let Some(id) = item_id_for_row(idx, false) {
                         emit_host_action(json!({"action": "togglePin", "id": id}));
                     }
+                    if let Some(w) = clone_window() {
+                        restore_root_focus_if_interactive(&w);
+                    }
                 }
                 "delete" => {
                     if let Some(id) = item_id_for_row(idx, false) {
                         emit_host_action(json!({"action": "deleteItem", "id": id}));
+                    }
+                    if let Some(w) = clone_window() {
+                        restore_root_focus_if_interactive(&w);
                     }
                 }
                 _ => {}
@@ -2713,6 +2792,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         }
     });
     win.on_detail_save_edit(|new_text| {
+        win32_host::mark_enter_handled_by_slint();
         let trimmed = new_text.to_string();
         if trimmed.trim().is_empty() {
             return;
@@ -2727,6 +2807,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         if let Some(w) = clone_window() {
             w.set_detail_is_editing(false);
             sync_detail_pane_to_window(&w);
+            restore_root_focus_if_interactive(&w);
         }
         if let Some(id) = id {
             emit_host_action(json!({"action": "updateItemText", "id": id, "text": trimmed}));
@@ -2736,6 +2817,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         if let Some(w) = clone_window() {
             w.set_detail_is_editing(false);
             sync_detail_pane_to_window(&w);
+            restore_root_focus_if_interactive(&w);
         }
     });
     win.on_detail_pin_image(|auto_ocr, auto_translate| {
@@ -2877,17 +2959,22 @@ fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
 
     if key == "Escape" {
         win32_host::mark_escape_handled_by_slint();
-        if is_ime_composing() {
+        let ime_composing = extract_win32_hwnd(win.window())
+            .map(win32_host::reconcile_ime_composing_state)
+            .unwrap_or_else(is_ime_composing);
+        if ime_composing {
             return;
         }
         if win.get_ctx_menu_open() {
             win.set_ctx_menu_open(false);
             sync_detail_pane_to_window(&win);
+            restore_root_focus_if_interactive(&win);
             return;
         }
         if win.get_group_picker_mode() != 0 {
             win.set_group_picker_mode(0);
             sync_detail_pane_to_window(&win);
+            restore_root_focus_if_interactive(&win);
             return;
         }
         if win.get_clear_history_confirm() {
@@ -2895,22 +2982,26 @@ fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
             with_state(|st| {
                 st.clear_confirm_timer = None;
             });
+            restore_root_focus_if_interactive(&win);
             return;
         }
         if win.get_detail_is_editing() {
             win.set_detail_is_editing(false);
             sync_detail_pane_to_window(&win);
+            restore_root_focus_if_interactive(&win);
             return;
         }
         if win.get_creating_group() {
             win.set_creating_group(false);
             win.set_new_group_draft(SharedString::default());
             sync_detail_pane_to_window(&win);
+            restore_root_focus_if_interactive(&win);
             return;
         }
         if !win.get_renaming_group_id().is_empty() {
             win.set_renaming_group_id(SharedString::default());
             sync_detail_pane_to_window(&win);
+            restore_root_focus_if_interactive(&win);
             return;
         }
         let had_multi = with_state(|st| {
@@ -2919,6 +3010,7 @@ fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
         .unwrap_or(false);
         if had_multi {
             clear_multi_selection_state(&win);
+            restore_root_focus_if_interactive(&win);
             return;
         }
         perform_local_hide(&win, true);
@@ -3025,6 +3117,19 @@ fn handle_keyboard_command(key: &str, alt: bool, ctrl: bool, shift: bool) {
             }
         }
         "Enter" => {
+            win32_host::mark_enter_handled_by_slint();
+            let ime_composing = extract_win32_hwnd(win.window())
+                .map(win32_host::reconcile_ime_composing_state)
+                .unwrap_or_else(is_ime_composing);
+            if ime_composing
+                || win.get_detail_is_editing()
+                || win.get_creating_group()
+                || !win.get_renaming_group_id().is_empty()
+                || win.get_group_picker_mode() != 0
+                || win.get_ctx_menu_open()
+            {
+                return;
+            }
             let effective_shift = shift || is_shift_pressed();
             activate_selected_or_batch(if effective_shift { Some(true) } else { None });
         }
@@ -3412,6 +3517,9 @@ fn ensure_slint_thread() -> bool {
                     LocalWin32Event::FocusChanged(focused) => {
                         if let Some(w) = clone_window() {
                             w.set_window_focused(focused);
+                            if focused && !w.get_search_input_focused() {
+                                restore_root_focus_if_interactive(&w);
+                            }
                         }
                     }
                     LocalWin32Event::ImeChanged(composing) => {
@@ -3486,6 +3594,24 @@ fn ensure_slint_thread() -> bool {
                             )
                         {
                             cycle_group(step);
+                        }
+                    }
+                    LocalWin32Event::EnterFallback { shift } => {
+                        let Some(w) = clone_window() else { return };
+                        let ime_composing = extract_win32_hwnd(w.window())
+                            .map(win32_host::reconcile_ime_composing_state)
+                            .unwrap_or_else(is_ime_composing);
+                        if win32_host::should_dispatch_enter_fallback(
+                            RUNTIME_VISIBLE.load(Ordering::Acquire),
+                            ime_composing,
+                            false,
+                            w.get_detail_is_editing(),
+                            w.get_creating_group(),
+                            !w.get_renaming_group_id().is_empty(),
+                            w.get_group_picker_mode() != 0,
+                            w.get_ctx_menu_open(),
+                        ) {
+                            handle_keyboard_command("Enter", false, false, shift);
                         }
                     }
                 }

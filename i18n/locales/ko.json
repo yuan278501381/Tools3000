@@ -10064,6 +10064,8 @@
     "schema_1022": "Alt 이동/크기 조절 시 화면 및 인접 창 가장자리에 스냅",
     "schema_1023": "Alt를 누른 채 이동하거나 우클릭으로 크기를 조절할 때 작업 영역 네 변과 다른 보이는 창의 가장자리에 자동으로 맞춰집니다",
     "schema_1024": "붙여넣기 및 표시 동작",
+    "schema_1025": "시작 시 데스크톱 고정 이미지 자동 복원",
+    "schema_1026": "데스크톱에 고정된 모든 핀(이미지, 투명 PNG, 텍스트, GIF 및 그룹 상태)을 로컬에 자동 저장하고 재시작 시 원래 위치로 매끄럽게 복원합니다",
     "search_scope_here": "이 폴더 안에서 검색",
     "search_scope_parent": "상위 폴더 안에서 검색",
     "search_scope_pick_tip": "특정 폴더로 검색 범위 제한 (Ctrl+Shift+F)",
@@ -10090,7 +10092,9 @@
     "ui_scale_toast_fixed": "UI 배율: {{pct}}%",
     "gen_ui_scale_title": "전역 인터페이스 배율",
     "gen_ui_scale_auto": "자동 (고해상도 스마트)",
-    "cap_copy_drop_file_title": "스크린샷 복사 시 이미지 파일 형식(CF_HDROP)도 함께 포함"
+    "cap_copy_drop_file_title": "스크린샷 복사 시 이미지 파일 형식(CF_HDROP)도 함께 포함",
+    "search_empty_index_status": "인덱스가 비어 있음 (0개 항목) · F5를 눌러 다시 빌드",
+    "system_update_signature_invalid": "설치 프로그램의 디지털 서명 확인에 실패했습니다(이전 버전에서 인증서가 변경된 업그레이드 시 흔히 발생). 오른쪽의 '게시 페이지 열기'를 클릭하여 수동으로 다운로드해 한 번 덮어쓰기 설치해 주세요. 모든 개인 설정은 그대로 유지됩니다."
   },
   "workflows": {
     "hero_title": "슈퍼 패널 및 빠른 동작",

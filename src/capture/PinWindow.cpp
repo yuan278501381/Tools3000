@@ -765,6 +765,7 @@ void PinWindow::setShowShadow(bool show) {
         }
         syncPinZOrderPool();
     }
+    PinSessionStore::instance().scheduleSave();
 }
 
 bool PinWindow::showShadow() const {
@@ -795,6 +796,7 @@ void PinWindow::setAlwaysOnTop(bool alwaysOnTop) {
         syncPinZOrderPool(m_hwnd);
     }
     render();
+    PinSessionStore::instance().scheduleSave();
     LOG_INFO("PinWindow: alwaysOnTop set to {}", alwaysOnTop ? "true" : "false");
     const bool isZh = tools3000::core::isUiLanguageChinese();
     tools3000::core::EventBus::instance().publish(
@@ -1250,6 +1252,7 @@ void PinWindow::broadcastGroupStateChanged() {
         {"catalog", std::move(catalogJson)},
         {"groups", std::move(groupsJson)}
     });
+    PinSessionStore::instance().scheduleSave();
 }
 
 void PinWindow::refreshGroupBar() {
@@ -1752,6 +1755,7 @@ void PinWindow::setOpacity(float opacity) {
             render();
         }
     }
+    if (changed) PinSessionStore::instance().scheduleSave();
 }
 
 void PinWindow::setClickThrough(bool enable) {
@@ -1772,6 +1776,7 @@ void PinWindow::setClickThrough(bool enable) {
     applyLayeredOpacity();
     render();
     syncPinZOrderPool(enable ? nullptr : m_hwnd);
+    PinSessionStore::instance().scheduleSave();
     LOG_INFO("贴图鼠标穿透: {}", enable ? "开启" : "关闭");
     const bool isZh = tools3000::core::isUiLanguageChinese();
     tools3000::core::EventBus::instance().publish(
@@ -2313,6 +2318,7 @@ void PinWindow::finishZoomAnimationAtScale(double finalScale, bool updateHudBadg
         }
         SetTimer(m_hwnd, kTimerIdZoomStageIdleRelease, 2500, nullptr);
     }
+    PinSessionStore::instance().scheduleSave();
 }
 
 void PinWindow::stopZoomAnimation(bool renderFinalSharpness, bool snapToTarget) {
@@ -2529,6 +2535,7 @@ void PinWindow::setScale(float scale) {
         }
         render();
     }
+    if (changed) PinSessionStore::instance().scheduleSave();
 }
 
 void PinWindow::rotate(int angleDeg) {
@@ -2630,6 +2637,7 @@ void PinWindow::rotate(int angleDeg) {
     updateWindowCornerRegion();
     createRenderResources(m_sourceImage);
     render();
+    ++m_sessionContentRevision; PinSessionStore::instance().scheduleSave();
 }
 
 void PinWindow::flip(bool horizontal) {
@@ -2703,6 +2711,7 @@ void PinWindow::flip(bool horizontal) {
     invalidateOcrStateAndRefreshIfSelecting();
     createRenderResources(m_sourceImage);
     render();
+    ++m_sessionContentRevision; PinSessionStore::instance().scheduleSave();
 }
 
 void PinWindow::invertColors() {
@@ -2734,6 +2743,7 @@ void PinWindow::invertColors() {
     m_inverted = !m_inverted;
     createRenderResources(m_sourceImage);
     render();
+    PinSessionStore::instance().scheduleSave();
 }
 
 void PinWindow::toggleGrayscale() {
@@ -2773,6 +2783,7 @@ void PinWindow::toggleGrayscale() {
     }
     createRenderResources(m_sourceImage);
     render();
+    PinSessionStore::instance().scheduleSave();
 }
 
 void PinWindow::resetScale() {
@@ -2835,6 +2846,7 @@ void PinWindow::toggleFold() {
             scheduleNextGifFrameTimer();
         }
     }
+    PinSessionStore::instance().scheduleSave();
 }
 
 void PinWindow::editMarkup() {
@@ -2867,6 +2879,7 @@ void PinWindow::editMarkup() {
             if (auto self = weakSelf.lock()) {
                 if (accepted && !newCleanBase.empty()) {
                     self->applyEditedMarkup(newCleanBase, updatedElements, compositedImage);
+                    ++self->m_sessionContentRevision; PinSessionStore::instance().scheduleSave();
                 }
                 if (self->m_hwnd && IsWindow(self->m_hwnd)) {
                     ShowWindow(self->m_hwnd, SW_SHOW);
@@ -3503,6 +3516,7 @@ std::shared_ptr<PinWindow> PinWindow::createFromGifFile(const std::wstring& gifP
     if (pin->isAnimatedGif()) {
         pin->scheduleNextGifFrameTimer();
     }
+    PinSessionStore::instance().scheduleSave();
 
     LOG_INFO("PinWindow: created animated GIF pin {}x{} ({} frames)",
              pin->m_origWidth, pin->m_origHeight, pin->m_gifFrames.size());
@@ -3638,6 +3652,7 @@ void PinWindow::toggleGifPlayback() {
         SetTimer(m_hwnd, 2, 830, nullptr);
         render();
     }
+    PinSessionStore::instance().scheduleSave();
     LOG_INFO("PinWindow: GIF playback toggled to {}", m_gifPlaying ? "playing" : "paused");
 }
 
@@ -3907,6 +3922,7 @@ bool PinWindow::commitCrop() {
     createRenderResources(m_sourceImage);
     showTransientHudBadge(std::format(L"{} \x00D7 {}", m_origWidth, m_origHeight), 1000, /*triggerInvalidate=*/false);
     render();
+    ++m_sessionContentRevision; PinSessionStore::instance().scheduleSave();
 
     LOG_INFO("PinWindow: committed local crop {}x{} at ({}, {})",
              m_origWidth, m_origHeight, cropRect.x, cropRect.y);
@@ -3965,6 +3981,7 @@ bool PinWindow::undoLastCrop() {
         900,
         /*triggerInvalidate=*/false);
     render();
+    ++m_sessionContentRevision; PinSessionStore::instance().scheduleSave();
 
     LOG_INFO("PinWindow: undone last local crop ({}x{})", m_origWidth, m_origHeight);
     return true;

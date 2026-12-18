@@ -10064,6 +10064,8 @@
     "schema_1022": "Alt 拖移與縮放吸附螢幕與相鄰視窗邊緣",
     "schema_1023": "按住 Alt 移動或右鍵縮放時，自動吸附工作區四邊與其他可見視窗可視邊緣",
     "schema_1024": "貼上與顯示行為",
+    "schema_1025": "重啟後自動恢復桌面貼圖",
+    "schema_1026": "自動於本機儲存桌面上的所有貼圖（含影像、透明圖、文字、動圖與分組狀態），重啟應用程式後原位無感恢復",
     "search_scope_here": "在此資料夾內搜尋",
     "search_scope_parent": "在所在資料夾內搜尋",
     "search_scope_pick_tip": "限定在指定資料夾內搜尋 (Ctrl+Shift+F)",
@@ -10090,7 +10092,9 @@
     "ui_scale_toast_fixed": "介面縮放：{{pct}}%",
     "gen_ui_scale_title": "全域介面縮放比例",
     "gen_ui_scale_auto": "智慧高分屏自適應",
-    "cap_copy_drop_file_title": "複製截圖時同時附帶圖片檔案格式 (CF_HDROP)"
+    "cap_copy_drop_file_title": "複製截圖時同時附帶圖片檔案格式 (CF_HDROP)",
+    "search_empty_index_status": "索引為空 (0 項) · 按 F5 重建",
+    "system_update_signature_invalid": "安裝包數位簽章校驗未通過（常見於舊版跨憑證升級），請點擊右側「開啟發布頁」手動下載覆蓋安裝一次，所有個人設定將完整保留。"
   },
   "workflows": {
     "hero_title": "超級面板與快捷動作",

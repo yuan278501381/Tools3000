@@ -4015,3 +4015,64 @@ TEST(ClipboardHoverPreviewPolicyTest, TriModalImageLayoutAndOffPopupDockingPreve
     EXPECT_TRUE(ClipboardHoverPreviewPolicy::shouldTriggerHoverPreviewForItem("text", std::string(160, 'A'), 0, 0, 0));
     EXPECT_FALSE(ClipboardHoverPreviewPolicy::shouldTriggerHoverPreviewForItem("color", "#8B5CF6", 0, 0, 0));
 }
+
+#include "ui/HungHostRecoveryPolicy.h"
+
+TEST(HungHostRecoveryPolicyTest, RevealCommandClassificationCoversInteractiveCommandsOnly) {
+    using tools3000::ui::isInteractiveWindowRevealCommand;
+
+    EXPECT_TRUE(isInteractiveWindowRevealCommand("show"));
+    EXPECT_TRUE(isInteractiveWindowRevealCommand("toggle"));
+    EXPECT_TRUE(isInteractiveWindowRevealCommand("focusSearch"));
+
+    EXPECT_FALSE(isInteractiveWindowRevealCommand("hide"));
+    EXPECT_FALSE(isInteractiveWindowRevealCommand("ping"));
+    EXPECT_FALSE(isInteractiveWindowRevealCommand("shutdown"));
+    EXPECT_FALSE(isInteractiveWindowRevealCommand("setTheme"));
+    EXPECT_FALSE(isInteractiveWindowRevealCommand("SHOW"));
+    EXPECT_FALSE(isInteractiveWindowRevealCommand(""));
+}
+
+TEST(HungHostRecoveryPolicyTest, StartupGraceAndRecoveryCooldownPreventFlapping) {
+    using namespace tools3000::ui;
+
+    HungHostRecoveryPolicy policy;
+    EXPECT_EQ(policy.startupGraceMs(), kStartupGraceMs);
+    EXPECT_EQ(policy.recoveryCooldownMs(), kRecoveryCooldownMs);
+    EXPECT_FALSE(policy.hasRecoveredOnce());
+
+    // 未连接、未记录建连时刻、时钟回拨或处于 3000ms 启动宽限期内均禁止探活
+    EXPECT_FALSE(policy.canProbeNow(false, 10000, 20000));
+    EXPECT_FALSE(policy.canProbeNow(true, 0, 20000));
+    EXPECT_FALSE(policy.canProbeNow(true, 10000, 9999));
+    EXPECT_FALSE(policy.canProbeNow(true, 10000, 10000));
+    EXPECT_FALSE(policy.canProbeNow(true, 10000, 12999));
+    EXPECT_TRUE(policy.canProbeNow(true, 10000, 13000));
+    EXPECT_TRUE(policy.canProbeNow(true, 10000, 25000));
+
+    // 首次自愈不受冷却阻断；触发后 15 秒内严格节流，满 15 秒放行下一次
+    EXPECT_TRUE(policy.shouldAttemptRecovery(13000));
+    policy.recordRecoveryAttempt(13000);
+    EXPECT_TRUE(policy.hasRecoveredOnce());
+    EXPECT_EQ(policy.lastRecoveryTickMs(), 13000u);
+
+    EXPECT_FALSE(policy.shouldAttemptRecovery(12999));
+    EXPECT_FALSE(policy.shouldAttemptRecovery(13000));
+    EXPECT_FALSE(policy.shouldAttemptRecovery(20000));
+    EXPECT_FALSE(policy.shouldAttemptRecovery(27999));
+    EXPECT_TRUE(policy.shouldAttemptRecovery(28000));
+    EXPECT_TRUE(policy.shouldAttemptRecovery(50000));
+
+    // 停机 reset() 后清空历史自愈节流态
+    policy.reset();
+    EXPECT_FALSE(policy.hasRecoveredOnce());
+    EXPECT_EQ(policy.lastRecoveryTickMs(), 0u);
+    EXPECT_TRUE(policy.shouldAttemptRecovery(100));
+}
+
+TEST(HungHostRecoveryPolicyTest, ProbeSafelyHandlesZeroPidAndHealthyCurrentProcessWindow) {
+    using tools3000::ui::probeProcessHasHungTopWindow;
+
+    EXPECT_FALSE(probeProcessHasHungTopWindow(0));
+    EXPECT_FALSE(probeProcessHasHungTopWindow(GetCurrentProcessId()));
+}
