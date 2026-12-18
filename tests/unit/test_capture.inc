@@ -27058,3 +27058,95 @@ TEST(CaptureToolbarPressStateTest, HighPollingRateQueueGuardsAndCaptureOwnership
     EXPECT_TRUE(snapOwned.active);
     EXPECT_TRUE(snapOwned.acquiredCapture);
 }
+
+// #296 & #302 回归测试：
+// 1) 透明 PNG 像素探测、可命中透明保底及 image/png 剪贴板读取保留 4 通道 Alpha；
+// 2) 截图内动作快捷键支持鼠标中键与侧键 X1/X2 解析、派发与本地化显示，长截图条隐藏无效鼠标键帽。
+TEST(CaptureTransparentPinAndMouseShortcutTest, TransparentPngPerPixelAlphaAndMouseSideShortcuts) {
+    using namespace tools3000::capture;
+
+    // 1. 透明探测：3 通道与全不透明 4 通道返回 false，含 alpha < 255 像素返回 true
+    cv::Mat opaqueBgr(16, 16, CV_8UC3, cv::Scalar(20, 120, 220));
+    EXPECT_FALSE(PinAlphaUtils::imageHasRealTransparency(opaqueBgr));
+
+    cv::Mat opaqueBgra(16, 16, CV_8UC4, cv::Scalar(20, 120, 220, 255));
+    EXPECT_FALSE(PinAlphaUtils::imageHasRealTransparency(opaqueBgra));
+
+    cv::Mat transparentPng(16, 16, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+    transparentPng(cv::Rect(4, 4, 8, 8)) = cv::Scalar(240, 80, 30, 200);
+    EXPECT_TRUE(PinAlphaUtils::imageHasRealTransparency(transparentPng));
+
+    // 2. 命中保底：仅将 alpha==0 写入 (0,0,0,1)，不改动半透明与不透明像素
+    uint32_t pixels[4] = {0x00000000u, 0x00123456u, 0x80112233u, 0xFF445566u};
+    PinAlphaUtils::applyTransparentHitTestAlphaFloor(pixels, 4);
+    EXPECT_EQ(pixels[0], 0x01000000u);
+    EXPECT_EQ(pixels[1], 0x01000000u);
+    EXPECT_EQ(pixels[2], 0x80112233u);
+    EXPECT_EQ(pixels[3], 0xFF445566u);
+
+    // 3. 剪贴板 "image/png" 格式应保留透明 PNG 4 通道 Alpha
+    std::vector<uchar> encodedPng;
+    ASSERT_TRUE(cv::imencode(".png", transparentPng, encodedPng));
+    const UINT fmtImagePng = RegisterClipboardFormatW(L"image/png");
+    ASSERT_NE(fmtImagePng, 0u);
+    bool wroteClip = false;
+    for (int retry = 0; retry < 30 && !wroteClip; ++retry) {
+        if (OpenClipboard(nullptr)) {
+            EmptyClipboard();
+            HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, encodedPng.size());
+            if (hg) {
+                void* p = GlobalLock(hg);
+                if (p) {
+                    std::memcpy(p, encodedPng.data(), encodedPng.size());
+                    GlobalUnlock(hg);
+                    if (SetClipboardData(fmtImagePng, hg)) {
+                        wroteClip = true;
+                    } else {
+                        GlobalFree(hg);
+                    }
+                } else {
+                    GlobalFree(hg);
+                }
+            }
+            CloseClipboard();
+        } else {
+            Sleep(10);
+        }
+    }
+    ASSERT_TRUE(wroteClip);
+    const cv::Mat decodedClip = ClipboardUtils::readImageFromClipboard();
+    ASSERT_FALSE(decodedClip.empty());
+    EXPECT_EQ(decodedClip.type(), CV_8UC4);
+    EXPECT_EQ(decodedClip.at<cv::Vec4b>(0, 0)[3], 0);
+    EXPECT_EQ(decodedClip.at<cv::Vec4b>(6, 6)[3], 200);
+
+    // 5. 截图内动作快捷键：MouseMiddle / MouseX1 / MouseX2 解析、派发与本地化显示
+    bool okMid = false, okX1 = false, okX2 = false;
+    const auto scMid = parseCaptureActionShortcut("MouseMiddle", &okMid);
+    const auto scX1  = parseCaptureActionShortcut("Ctrl+MouseX1", &okX1);
+    const auto scX2  = parseCaptureActionShortcut("MouseX2", &okX2);
+    ASSERT_TRUE(okMid && okX1 && okX2);
+    EXPECT_TRUE(scMid.isMouseButton());
+    EXPECT_TRUE(scX1.isMouseButton());
+    EXPECT_TRUE(scX2.isMouseButton());
+    EXPECT_EQ(scMid.vk, static_cast<WPARAM>(VK_MBUTTON));
+    EXPECT_EQ(scX1.vk, static_cast<WPARAM>(VK_XBUTTON1));
+    EXPECT_EQ(scX2.vk, static_cast<WPARAM>(VK_XBUTTON2));
+    EXPECT_EQ(scMid.toDisplayWString(true), L"鼠标中键");
+    EXPECT_EQ(scMid.toDisplayWString(false), L"Mid Click");
+    EXPECT_EQ(scX1.toDisplayWString(true), L"Ctrl+侧键 1");
+    EXPECT_EQ(scX2.toDisplayWString(false), L"Mouse X2");
+
+    CaptureActionShortcuts customSc = CaptureActionShortcuts::defaults();
+    customSc.pin = scX1;
+    customSc.ocr = scX2;
+    CaptureKeyContext selCtx{};
+    selCtx.mode = OverlayMode::Screenshot;
+    selCtx.overlayState = OverlayState::Selected;
+    EXPECT_EQ(
+        CaptureShortcutPolicy::resolveKeyDown(selCtx, VK_XBUTTON1, true, false, false, customSc, false).action,
+        CaptureShortcutAction::PinSelection);
+    EXPECT_EQ(
+        CaptureShortcutPolicy::resolveKeyDown(selCtx, VK_XBUTTON2, false, false, false, customSc, false).action,
+        CaptureShortcutAction::ExtractTextFromSelection);
+}

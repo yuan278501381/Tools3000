@@ -577,6 +577,24 @@ pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> O
         "left" => "Left".to_string(),
         "right" => "Right".to_string(),
         "`" | "backquote" => "`".to_string(),
+        "printscreen" | "prtsc" | "snapshot" => "PrintScreen".to_string(),
+        "pause" => "Pause".to_string(),
+        "scrolllock" => "ScrollLock".to_string(),
+        "numpadadd" | "num+" => "Num+".to_string(),
+        "numpadsubtract" | "num-" => "Num-".to_string(),
+        "numpadmultiply" | "num*" => "Num*".to_string(),
+        "numpaddivide" | "num/" => "Num/".to_string(),
+        "numpaddecimal" | "num." => "Num.".to_string(),
+        other if other.starts_with("numpad") && other.len() == 7 && other.as_bytes()[6].is_ascii_digit() => {
+            format!("Num{}", other.as_bytes()[6] as char)
+        }
+        "volumemute" | "audiovolumemute" => "VolumeMute".to_string(),
+        "volumedown" | "audiovolumedown" => "VolumeDown".to_string(),
+        "volumeup" | "audiovolumeup" => "VolumeUp".to_string(),
+        "medianext" | "mediatracknext" => "MediaNext".to_string(),
+        "mediaprev" | "mediatrackprevious" => "MediaPrev".to_string(),
+        "mediastop" => "MediaStop".to_string(),
+        "mediaplaypause" => "MediaPlayPause".to_string(),
         other if other.starts_with('f') && other.len() <= 3 && other[1..].chars().all(|c| c.is_ascii_digit()) => {
             other.to_ascii_uppercase()
         }
@@ -591,13 +609,9 @@ pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> O
     };
 
     let m = ev.keystroke.modifiers;
-    let is_fn_key = key_token
-        .strip_prefix('F')
-        .and_then(|s| s.parse::<u8>().ok())
-        .is_some_and(|n| (1..=24).contains(&n));
-    // 非单键模式（全局热键）：必须包含 Ctrl/Alt/Win 主修饰键，或是 F1~F24 功能键；
-    // 严禁裸单键与纯 Shift+<字母/数字/空格/标点>（例如 Shift+A / Shift+1 / Shift+Space）劫持日常打字！
-    if !allow_single_key && !m.control && !m.alt && !m.platform && !is_fn_key {
+    let is_safe_solo = pages_media::capture_toolbar::is_safe_solo_global_key_token(&key_token);
+    // 非单键模式（全局热键）：与 C++ HotkeyDef::isSafe() 1:1 对齐，放行 Ctrl/Alt/Win 组合与安全独立功能键
+    if !allow_single_key && !m.control && !m.alt && !m.platform && !is_safe_solo {
         return None;
     }
 
@@ -4512,25 +4526,22 @@ impl SettingsAppView {
         self.recording_hotkey = None;
         self.last_mod_tap = None;
         let allow_system_combos = inline_hotkey_allows_system_combos(&t);
+        let allow_mouse = pages_media::capture_toolbar::inline_hotkey_allows_mouse_button(&t);
         self.inline_hotkey_target = Some(t);
         self.inline_hotkey_allow_single = allow_single_key;
         if is_ipc_connected() {
             call_rpc_fire_and_forget(
                 "settings",
                 "hotkey.setPaused",
-                json!({
-                    "paused": true,
-                    "nativeCapture": true,
-                    "allowSystemCombos": allow_system_combos
-                }),
+                json!({ "paused": true, "nativeCapture": true, "allowSystemCombos": allow_system_combos }),
             );
         }
         self.toast_text = Some((
-            i18n::t_or_str(
-                "",
-                "正在录制快捷键，请按下目标按键组合（Backspace 清空 · Esc 取消）",
-                "Recording shortcut: press target key combo (Backspace to clear · Esc to cancel)",
-            ),
+            if allow_mouse {
+                i18n::t_or_str("", "正在录制快捷键，请按下键盘按键、鼠标中键或侧键（Backspace 清空 · Esc 取消）", "Recording shortcut: press key, middle click, or mouse X1/X2 (Backspace to clear · Esc to cancel)")
+            } else {
+                i18n::t_or_str("", "正在录制快捷键，请按下目标按键组合（Backspace 清空 · Esc 取消）", "Recording shortcut: press target key combo (Backspace to clear · Esc to cancel)")
+            },
             false,
         ));
         cx.notify();
@@ -4656,21 +4667,7 @@ impl SettingsAppView {
                 .insert(format!("recorded_hk:{target}"), combo.to_string());
         }
         self.toast_text = Some((
-            if combo.is_empty() {
-                i18n::t_or_str("", "已清空快捷键绑定", "Cleared shortcut binding")
-            } else if combo.eq_ignore_ascii_case("Ctrl+Space") {
-                fmt_bilingual(
-                    "已录制快捷键：{{combo}}（将由底层钩子接管系统默认中英文切换键）",
-                    "Recorded shortcut: {{combo}} (system IME toggle overridden by low-level hook)",
-                    &[("combo", combo)],
-                )
-            } else {
-                fmt_bilingual(
-                    "已录制快捷键：{{combo}}",
-                    "Recorded shortcut: {{combo}}",
-                    &[("combo", combo)],
-                )
-            },
+            pages_media::capture_toolbar::format_inline_recorded_toast(target, combo),
             false,
         ));
         cx.notify();
@@ -4985,6 +4982,9 @@ impl SettingsAppView {
                 return;
             }
             if let Some(combo) = format_recorded_hotkey_ex(ev, self.inline_hotkey_allow_single) {
+                if combo == "Win" && !inline_hotkey_allows_system_combos(&target) {
+                    return;
+                }
                 self.finish_inline_hotkey_recording(&target, &combo, cx);
             }
             return;
@@ -5813,11 +5813,11 @@ impl SettingsAppView {
                         self.inline_hotkey_target.as_deref() == Some(target_key.as_str());
                     let cur_preview = cur_str.trim().to_string();
                     let tk = target_key.clone();
-                    let inline_slot_tip = i18n::t_or_str(
-                        "",
-                        "点击键帽槽直接按下快捷键录制 (Esc 取消)",
-                        "Click slot and press keys to record shortcut (Esc to cancel)",
-                    );
+                    let inline_slot_tip = if allow_single {
+                        i18n::t_or_str("", "点击后按键盘键、鼠标中键或侧键录制 (Esc 取消)", "Click and press key, middle click, or mouse X1/X2 (Esc to cancel)")
+                    } else {
+                        i18n::t_or_str("", "点击键帽槽直接按下快捷键录制 (Esc 取消)", "Click slot and press keys to record shortcut (Esc to cancel)")
+                    };
                     h_dir()
                         .gap(px(6.0))
                         .items_center()
@@ -7563,12 +7563,10 @@ impl Render for SettingsAppView {
             .relative()
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
-            .on_mouse_down(
-                gpui_kit::MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.cancel_hotkey_recording_from_outside_mouse_down(cx);
-                }),
-            )
+            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| { this.cancel_hotkey_recording_from_outside_mouse_down(cx); }))
+            .on_mouse_down(gpui_kit::MouseButton::Middle, cx.listener(|this, ev, _, cx| this.handle_inline_mouse_shortcut_down(ev, cx)))
+            .on_mouse_down(gpui_kit::MouseButton::Navigate(gpui_kit::NavigationDirection::Back), cx.listener(|this, ev, _, cx| this.handle_inline_mouse_shortcut_down(ev, cx)))
+            .on_mouse_down(gpui_kit::MouseButton::Navigate(gpui_kit::NavigationDirection::Forward), cx.listener(|this, ev, _, cx| this.handle_inline_mouse_shortcut_down(ev, cx)))
             .on_key_down(cx.listener(Self::handle_key_down))
             // 1. 极净 36px 外框一体顶栏（全面支持 RTL 逻辑镜像：品牌与快捷区随语种自动对调）
             .child(

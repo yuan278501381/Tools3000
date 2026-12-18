@@ -1929,7 +1929,7 @@ std::wstring tooltipForButton(
         case ToolbarCommand::SideInvertSelection: return chinese ? L"全屏选区 / 还原原选区" : L"Full Screen / Restore Selection";
         case ToolbarCommand::SideResetSelection: return chinese ? L"重置选区直角与自由比例" : L"Reset Sharp Corners & Free Ratio";
         case ToolbarCommand::ExtractText: {
-            const auto key = loadCaptureActionShortcutsFromConfig().ocr.toWString();
+            const auto key = loadCaptureActionShortcutsFromConfig().ocr.toDisplayWString(chinese);
             if (key.empty()) {
                 return chinese ? L"提取文字 (OCR)" : L"Extract text (OCR)";
             }
@@ -1938,7 +1938,7 @@ std::wstring tooltipForButton(
                 : (L"Extract text (OCR · " + key + L")");
         }
         case ToolbarCommand::Translate: {
-            const auto key = loadCaptureActionShortcutsFromConfig().translate.toWString();
+            const auto key = loadCaptureActionShortcutsFromConfig().translate.toDisplayWString(chinese);
             if (key.empty()) {
                 return chinese ? L"原位翻译" : L"Translate in-place";
             }
@@ -1947,7 +1947,7 @@ std::wstring tooltipForButton(
                 : (L"Translate in-place (" + key + L")");
         }
         case ToolbarCommand::ScanQrCode: {
-            const auto key = loadCaptureActionShortcutsFromConfig().qrCode.toWString();
+            const auto key = loadCaptureActionShortcutsFromConfig().qrCode.toDisplayWString(chinese);
             if (key.empty()) {
                 return tools3000::core::trWCstrFor(chinese, L"识别二维码", L"Scan QR code");
             }
@@ -1955,7 +1955,7 @@ std::wstring tooltipForButton(
                    L" (" + key + L")";
         }
         case ToolbarCommand::PinWindow: {
-            const auto key = loadCaptureActionShortcutsFromConfig().pin.toWString();
+            const auto key = loadCaptureActionShortcutsFromConfig().pin.toDisplayWString(chinese);
             if (key.empty()) {
                 return chinese ? L"贴图置顶到屏幕" : L"Pin to screen";
             }
@@ -1964,7 +1964,7 @@ std::wstring tooltipForButton(
                 : (L"Pin to screen (" + key + L")");
         }
         case ToolbarCommand::ScrollCapture: {
-            const auto key = loadCaptureActionShortcutsFromConfig().scrollCapture.toWString();
+            const auto key = loadCaptureActionShortcutsFromConfig().scrollCapture.toDisplayWString(chinese);
             if (key.empty()) {
                 return chinese ? L"长截图" : L"Scrolling capture";
             }

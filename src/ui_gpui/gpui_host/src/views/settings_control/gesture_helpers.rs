@@ -1631,6 +1631,49 @@ pub(super) fn build_update_scope_rules_payload(
     }
 }
 
+/// 鼠标手势规则表的容器宽度三档自适应布局模式（解耦整窗宽度与三栏内嵌右侧容器真实宽度）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GestureTableLayoutMode {
+    /// 宽容器（detail_w >= 720 * scale）：标准 5 列对齐表，列 2 动作名称保底 >= 160px
+    WideFiveCol,
+    /// 中容器（440 * scale <= detail_w < 720 * scale，覆盖 1080P@125% 默认窗口）：
+    /// 3 段双层紧凑行（左:轨迹预览 | 中:上行动名+徽章 / 下行快捷键键帽或内置命令+说明 | 右:开关+操作），彻底根治叠字与出界
+    MediumStackedContent,
+    /// 极窄容器（detail_w < 440 * scale 或整窗窄态）：垂直卡片流
+    NarrowCard,
+}
+
+/// 根据设置窗口视口宽度、左侧导航折叠态、Master 目标树堆叠态与 UI 缩放因子，
+/// 计算右侧手势规则表卡片内部真实可用宽度，并决定三档容器自适应布局模式。
+pub(super) fn resolve_gesture_table_layout_mode(
+    viewport_w: f32,
+    sidebar_collapsed: bool,
+    master_stacked: bool,
+    ui_scale: f32,
+) -> GestureTableLayoutMode {
+    let scale = ui_scale.clamp(0.85, 1.5);
+    if master_stacked {
+        return GestureTableLayoutMode::NarrowCard;
+    }
+    let sidebar_w = if sidebar_collapsed {
+        0.0
+    } else {
+        (228.0 * scale).round()
+    };
+    let canvas_outer_w = (viewport_w - sidebar_w).clamp(0.0, 1160.0);
+    let canvas_inner_w = (canvas_outer_w - 56.0).max(0.0);
+    // Master 目标树 216px + gap 14px + 规则表卡片左右内边距 30px = 260px
+    let detail_inner_w = (canvas_inner_w - 260.0).max(0.0);
+
+    if detail_inner_w >= 720.0 * scale {
+        GestureTableLayoutMode::WideFiveCol
+    } else if detail_inner_w >= 420.0 * scale {
+        GestureTableLayoutMode::MediumStackedContent
+    } else {
+        GestureTableLayoutMode::NarrowCard
+    }
+}
+
 #[cfg(test)]
 mod gesture_rules_app_profile_tests {
     use super::*;
@@ -1745,6 +1788,40 @@ mod gesture_rules_app_profile_tests {
         crate::i18n::set_locale_state("zh-CN", Some("zh"), Some(false), Some(""), Some(std::collections::HashMap::new()));
         assert_eq!(localize_gesture_preset_text("Undo"), "撤销");
         assert_eq!(localize_gesture_preset_text("Brightness Up"), "调高屏幕亮度");
+    }
+
+    #[test]
+    fn gesture_table_layout_mode_prevents_overlap_on_1080p_125_and_mid_width_windows() {
+        // Issue #298 典型复现环境：1920x1080@125% 默认窗口宽 ~1040 DIP、侧边栏展开、未到 980px 窄断点
+        // 右侧表格可用宽仅 ~496 DIP，绝不可进入 5 列模式把动作名称挤成 0px 叠在快捷键上！
+        assert_eq!(
+            resolve_gesture_table_layout_mode(1040.0, false, false, 1.0),
+            GestureTableLayoutMode::MediumStackedContent
+        );
+        assert_eq!(
+            resolve_gesture_table_layout_mode(1140.0, false, false, 1.08),
+            GestureTableLayoutMode::MediumStackedContent
+        );
+        // 1920px 最大化窗或收起左侧边栏后宽裕容器自动升级 5 列对齐表
+        assert_eq!(
+            resolve_gesture_table_layout_mode(1360.0, false, false, 1.0),
+            GestureTableLayoutMode::WideFiveCol
+        );
+        assert_eq!(
+            resolve_gesture_table_layout_mode(1060.0, true, false, 1.0),
+            GestureTableLayoutMode::WideFiveCol
+        );
+        // 高倍率 130% 缩放下即使 1360px 窗（受 1160 canvas_max_w 限制，detail_inner_w=844 < 720*1.3=936）
+        // 也会自动保持双层紧凑行杜绝大号字体与键帽挤爆
+        assert_eq!(
+            resolve_gesture_table_layout_mode(1360.0, false, false, 1.3),
+            GestureTableLayoutMode::MediumStackedContent
+        );
+        // 窄窗堆叠态切垂直卡片流
+        assert_eq!(
+            resolve_gesture_table_layout_mode(920.0, false, true, 1.0),
+            GestureTableLayoutMode::NarrowCard
+        );
     }
 }
 

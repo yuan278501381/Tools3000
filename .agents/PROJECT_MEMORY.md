@@ -6,6 +6,23 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-18] v1.7.3 发版后 6 项深度根治：全仓 301 设置项 RPC 双向审计与防回退守卫、截图鼠标中键/侧键 X1/X2、同源 Authenticode 签名、透明 PNG Per-Pixel Alpha 贴图、手势中宽自适应与连续发版影子原子续检 (`fix/gesture-narrow-table-and-transparent-png-pin`)
+- **1. 全仓 18 域 301 条设置项读写接线 100% 审计 + 剪贴板两开关修复与跨语言防回退单测 (`src/main.cpp`, `src/ui_shared/settings_model/src/schema.rs`)**：
+  - 实锤 `clipboard.getSettings` / `clipboard.updateSettings` 漏接 `dedupEnabled` 与 `promoteOnPaste` 导致界面点击后弹回「点不动」；逐项核查全部 18 域 301 条 `SettingDef` + 全部手写设置页 RPC + `SettingDependency` + `Choice` 选项值域，确认其余 17 域全部双向闭合；在 `schema.rs` 新增跨语言单测 `all_schema_settings_have_bidirectional_cpp_rpc_wiring` 永久杜绝同款静默漏接。
+- **2. 截图内 5 项动作快捷键鼠标中键 + 侧键 X1/X2 全链路打通、键帽本地化与前后端白名单漂移修复 (`#295` / `#302`) (`CaptureShortcutPolicy.h`, `CaptureInput.cpp`, `CaptureInputMouse.cpp`, `CaptureToolbarLayout.cpp`, `ShortcutHintOverlay.cpp`, `ScrollCaptureOverlay.h`, `ui_primitives.rs`, `capture_toolbar.rs`, `settings_view.rs`, `hotkeys.rs`)**：
+  - C++ 后端扩展 `VK_XBUTTON1` (`MouseX1`)、`VK_XBUTTON2` (`MouseX2`) 与 `toDisplayWString(bool chinese)` 本地化友好键帽（中/英：`鼠标中键/Mid Click`、`侧键 1/Mouse X1`、`侧键 2/Mouse X2`），长截图条/HUD 在 `pin.isMouseButton()` 时隐藏无效键帽；
+  - GPUI 根容器接入 `MouseButton::Middle` 与 `MouseButton::Navigate(Back/Forward)`，统一覆盖「截图与录屏」与「快捷键一览」双入口；修复全局模式前端漏放行 `PrintScreen`/`Pause`/`ScrollLock`/小键盘算符/媒体键及单键模式误录裸 `"Win"` 的前后端漂移，并为覆盖截图内置键提供温和 Toast 提示。
+- **3. 外部标准安装版在线更新 `signatureInvalid` 同源证书指纹校验修复 (`#294` / `#295`) (`WinUtils.h`, `WinUtilsProcessElevation.cpp`, `UpdateChecker.cpp`, `test_core.inc`)**：
+  - 根因：过渡自签证书仅在本机受信任，外部用户机器 `WinVerifyTrust` 返回 `CERT_E_UNTRUSTEDROOT (0x800B0109)`；
+  - 根治：新增 `WinUtils::getAuthenticodeSignerSha256`（`CryptQueryObject` + `CMSG_SIGNER_INFO_PARAM` + `CMSG_CTRL_VERIFY_SIGNATURE` + `CERT_SHA256_HASH_PROP_ID`）与 `hasTrustedOrMatchingAuthenticodeSignature`——系统受信任 CA 签名直接放行（未来切 SignPath 公信签零改动），否则严格仅当 `CERT_E_UNTRUSTEDROOT || CERT_E_CHAINING`（绝不放行篡改/未签名/过期/吊销/拉黑）、宿主尚未升级至公信签（防降级红线）且目标与宿主叶签名者 SHA-256 指纹 100% 相等时放行。
+- **4. 透明 PNG F3 贴图变黑底 Per-Pixel Alpha 双模渲染根治 (`#296`) (`PinAlphaUtils.h`, `PinWindowLayeredAlpha.cpp`, `PinWindow.{h,cpp}`, `PinWindowRender.cpp`, `PinWindowInput.cpp`, `ClipboardUtils.cpp`, `test_capture.inc`)**：
+  - 根因：`PinWindow` 对所有贴图均使用 `WS_EX_LAYERED` + `SetLayeredWindowAttributes(LWA_ALPHA)` + `ID2D1HwndRenderTarget`，DWM 忽略每像素 Alpha 使 `(0,0,0,0)` 显示为纯黑；
+  - 根治：将 `m_renderTarget` 升为基类 `ID2D1RenderTarget`，99% 不透明贴图零改动沿用 `ID2D1HwndRenderTarget`；检测到 `PinAlphaUtils::imageHasRealTransparency(image)` 时自动启用 Per-Pixel Alpha 模式（`ID2D1DCRenderTarget` + 32 位 top-down `DIBSection` -> `UpdateLayeredWindow(ULW_ALPHA)`，不调 `SetLayeredWindowAttributes`，非穿透未折叠态对 `alpha==0` 施加 `(0,0,0,1)` 命中保底保证可拖可缩放，静止态隐藏外置矩形底影）；同步加固 `ClipboardUtils` 读取 `"image/png"` 与 `CF_DIBV5` `bV5AlphaMask` 守卫。
+- **5. 鼠标手势规则表三档容器自适应 (`#298`) (`gesture_helpers.rs`, `gesture_rules.rs`)**：
+  - 新增 `GestureTableLayoutMode`（`WideFiveCol` / `MediumStackedContent` / `NarrowCard`），解决 1920x1080@125% 等中宽窗口下动作名称被挤成 0px 与键帽叠加、操作按钮出界的问题。
+- **6. 连续发版 `readyToInstall` 影子续检原子覆写 + 版本跃迁清冷却 (`UpdateChecker.{h,cpp}`, `test_core.inc`)**：
+  - 解除 `checkAsync(false)` 对 `readyToInstall` 的永久短路锁死；后台定期检查发现严格更新版本时保留旧就绪包随时可装，在影子模式下载并双重验签通过后原子切换 `m_state` 并清理旧包（断网/失败原样回退旧就绪包零闪错）；新增 `/update/lastAttemptVersion` 版本跃迁检测，刚升级/刚装完旧离线包首次启动立即清除旧版 4 小时冷却。
+
 ### [2026-12-18] v1.7.2 全栈高分屏与 Windows 缩放统一架构、全仓 Press-then-Release 交互红线及 9 大社区高优闭环 (`fix/v1.7.2-high-priority-and-ui-scale`)
 - **1. 全栈统一高分屏 + Windows 缩放 SSOT（4 套渲染栈 100% 联动 + 1:1 业务像素隔离）(`DpiUtils.h`, `WinUtilsWindowDwm.cpp`, `design_tokens/src/lib.rs`, `window_kit/src/core/ui_scale.rs`, `typography.rs`, `theme_bridge.rs`, `window_shell.rs`, `SlintClipboardWindow.cpp`, `QuickTranslatePopupWindow.cpp`, `FileLocksmithWindow.cpp`, `ScreenAnnotatorOverlay.cpp`)**：
   - *三端字节级等价策略*：废弃按 `DPI >= 144` 盲目叠乘导致 `4K@200%` 过度放大至 `224%` 的初版写法，升级为「有效逻辑视口 (`phys / OS_DPI`) + 高 PPI 笔记本特征 + Windows 系统辅助功能 `TextScaleFactor`（只读 `HKCU\Software\Microsoft\Accessibility\TextScaleFactor`，`auto` 下温和融合封顶 `1.30x`）」综合策略：`4K@100% -> 1.18x`、`2K@100%/4K@150% -> 1.12x`、`2.5K@150% -> 1.08x`、`4K@200% -> 1.00x`、`1080p -> 1.00x`；支持 `/general/uiScale`（`auto` / `90..150`）与 `Ctrl+=`/`Ctrl+-`/`Ctrl+0` 热同步全进程；

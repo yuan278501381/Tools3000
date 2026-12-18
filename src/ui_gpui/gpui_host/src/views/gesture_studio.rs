@@ -134,6 +134,7 @@ pub enum GestureSuffixKind {
     X2Click,
 }
 
+#[cfg(test)]
 impl GestureSuffixKind {
     pub const fn short_badge(self) -> &'static str {
         match self {

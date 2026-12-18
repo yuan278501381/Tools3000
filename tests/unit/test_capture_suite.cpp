@@ -46,6 +46,7 @@ extern "C" {
 #include "capture/PinSpawnCalculator.h"
 #include "capture/PinPasteCoordinator.h"
 #include "capture/PinInputController.h"
+#include "capture/PinAlphaUtils.h"
 #include "capture/PinZoomStage.h"
 #include "capture/CaptureHistory.h"
 #include "capture/StudioExportWorker.h"

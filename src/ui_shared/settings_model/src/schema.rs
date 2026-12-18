@@ -3137,4 +3137,47 @@ mod tests {
         let ar = SettingsI18n::from_tag("ar");
         assert_ne!(ar.translate_zh(def.fallback_zh), def.fallback_zh);
     }
+
+    #[test]
+    fn all_schema_settings_have_bidirectional_cpp_rpc_wiring() {
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("repo root");
+        let main_cpp = std::fs::read_to_string(repo_root.join("src/main.cpp")).expect("src/main.cpp");
+        let clip_get_pos = main_cpp.find("\"clipboard.getSettings\"").expect("clipboard.getSettings");
+        let clip_upd_pos = main_cpp.find("\"clipboard.updateSettings\"").expect("clipboard.updateSettings");
+        let clip_upd_end = main_cpp[clip_upd_pos + 32..]
+            .find("registerHostHandler(")
+            .map(|o| clip_upd_pos + 32 + o)
+            .unwrap_or(main_cpp.len());
+        let clip_get_blk = &main_cpp[clip_get_pos..clip_upd_pos];
+        let clip_upd_blk = &main_cpp[clip_upd_pos..clip_upd_end];
+
+        for def in SETTINGS_SCHEMA {
+            if def.rpc_method == "clipboard.updateSettings" && !def.field_path.is_empty() {
+                let needle = format!("\"{}\"", def.field_path);
+                assert!(
+                    clip_get_blk.contains(&needle),
+                    "clipboard.getSettings missing schema field {}",
+                    def.field_path
+                );
+                assert!(
+                    clip_upd_blk.contains(&needle),
+                    "clipboard.updateSettings missing schema field {}",
+                    def.field_path
+                );
+            }
+            if let Some(dep) = def.depends_on {
+                if !dep.parent_id.is_empty() {
+                    assert!(
+                        find_setting_by_id(dep.parent_id).is_some(),
+                        "Setting {} references missing parent_id {}",
+                        def.id,
+                        dep.parent_id
+                    );
+                }
+            }
+        }
+    }
 }

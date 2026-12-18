@@ -210,25 +210,29 @@ pub fn type_caption_px() -> Pixels {
     fpx(TYPE_CAPTION)
 }
 
-/// 2 档动态缩放字号（基准 13px）
+/// 2 档动态缩放字号（基准 13px；生产代码统一走 fpx(TYPE_BODY)，保留供排版阶梯单测校验）
+#[cfg(test)]
 #[inline]
 pub fn type_body_px() -> Pixels {
     fpx(TYPE_BODY)
 }
 
-/// 3 档动态缩放字号（基准 14px）
+/// 3 档动态缩放字号（基准 14px；生产代码统一走 fpx(TYPE_SUBHEAD)，保留供排版阶梯单测校验）
+#[cfg(test)]
 #[inline]
 pub fn type_subhead_px() -> Pixels {
     fpx(TYPE_SUBHEAD)
 }
 
-/// 4 档动态缩放字号（基准 16px）
+/// 4 档动态缩放字号（基准 16px；生产代码统一走 fpx(TYPE_TITLE)，保留供排版阶梯单测校验）
+#[cfg(test)]
 #[inline]
 pub fn type_title_px() -> Pixels {
     fpx(TYPE_TITLE)
 }
 
-/// 5 档动态缩放字号（基准 20px）
+/// 5 档动态缩放字号（基准 20px；生产代码统一走 fpx(TYPE_DISPLAY)，保留供排版阶梯单测校验）
+#[cfg(test)]
 #[inline]
 pub fn type_display_px() -> Pixels {
     fpx(TYPE_DISPLAY)

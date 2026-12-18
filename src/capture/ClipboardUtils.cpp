@@ -930,6 +930,7 @@ ClipboardContentProbe ClipboardUtils::inspectClipboardContent() {
 
         const UINT formatPinMeta = RegisterClipboardFormatW(L"Tools3000_PinMetadata");
         const UINT formatPng = RegisterClipboardFormatW(L"PNG");
+        const UINT formatImagePng = RegisterClipboardFormatW(L"image/png");
         const bool hasPinMeta = (formatPinMeta != 0 && IsClipboardFormatAvailable(formatPinMeta));
 
         if (!hasPinMeta) {
@@ -939,6 +940,7 @@ ClipboardContentProbe ClipboardUtils::inspectClipboardContent() {
                     break;
                 }
                 if ((formatPng != 0 && fmt == formatPng) ||
+                    (formatImagePng != 0 && fmt == formatImagePng) ||
                     fmt == CF_DIBV5 || fmt == CF_DIB || fmt == CF_BITMAP) {
                     probe.preferTextOverImage = false;
                     break;
@@ -1014,15 +1016,21 @@ std::vector<cv::Mat> ClipboardUtils::readImagesFromClipboard(Tools3000PinMetadat
             }
         }
 
-        // 1. 优先仅拷贝 PNG 原始字节流（锁外再解码）
-        UINT formatPng = RegisterClipboardFormatW(L"PNG");
-        if (formatPng != 0 && IsClipboardFormatAvailable(formatPng)) {
-            if (HANDLE h = GetClipboardData(formatPng)) {
-                const size_t size = GlobalSize(h);
-                if (size > 0 && size <= kMaxDropImageFileBytes) {
-                    if (auto* p = static_cast<const uint8_t*>(GlobalLock(h))) {
-                        rawPngBytes.assign(p, p + size);
-                        GlobalUnlock(h);
+        // 1. 优先仅拷贝 PNG 原始字节流（兼容 "PNG" 与 Firefox/Electron/设计软件写入的 "image/png"，锁外再解码）
+        const UINT pngFormats[2] = {
+            RegisterClipboardFormatW(L"PNG"),
+            RegisterClipboardFormatW(L"image/png"),
+        };
+        for (UINT formatPng : pngFormats) {
+            if (formatPng != 0 && IsClipboardFormatAvailable(formatPng)) {
+                if (HANDLE h = GetClipboardData(formatPng)) {
+                    const size_t size = GlobalSize(h);
+                    if (size > 0 && size <= kMaxDropImageFileBytes) {
+                        if (auto* p = static_cast<const uint8_t*>(GlobalLock(h))) {
+                            rawPngBytes.assign(p, p + size);
+                            GlobalUnlock(h);
+                            break;
+                        }
                     }
                 }
             }
@@ -1058,12 +1066,16 @@ std::vector<cv::Mat> ClipboardUtils::readImagesFromClipboard(Tools3000PinMetadat
                                 const uint8_t* bits = reinterpret_cast<const uint8_t*>(p5) + headerOffset;
                                 cv::Mat bgra(hImg, w, CV_8UC4);
                                 const bool isTopDown = (p5->bV5Height < 0);
+                                const bool alphaMaskDeclared =
+                                    !(p5->bV5Compression == BI_BITFIELDS &&
+                                      p5->bV5Size >= sizeof(BITMAPV4HEADER) &&
+                                      p5->bV5AlphaMask == 0);
                                 for (int y = 0; y < hImg; ++y) {
                                     const int srcY = isTopDown ? y : (hImg - 1 - y);
                                     const uint8_t* srcRow = bits + static_cast<size_t>(srcY) * stride;
                                     uint8_t* dstRow = bgra.data + static_cast<size_t>(y) * bgra.step[0];
                                     memcpy(dstRow, srcRow, stride);
-                                    if (!dib5HasNonZeroAlpha) {
+                                    if (alphaMaskDeclared && !dib5HasNonZeroAlpha) {
                                         for (int x = 0; x < w; ++x) {
                                             if (dstRow[static_cast<size_t>(x) * 4ULL + 3ULL] != 0) {
                                                 dib5HasNonZeroAlpha = true;
@@ -1127,7 +1139,7 @@ std::vector<cv::Mat> ClipboardUtils::readImagesFromClipboard(Tools3000PinMetadat
     cv::Mat bitmapResult;
     if (!rawPngBytes.empty()) {
         try {
-            bitmapResult = cv::imdecode(rawPngBytes, cv::IMREAD_UNCHANGED);
+            bitmapResult = normalizeDecodedMat(cv::imdecode(rawPngBytes, cv::IMREAD_UNCHANGED));
         } catch (...) {
             bitmapResult.release();
         }

@@ -4450,6 +4450,8 @@ void initializeSubsystems(HWND hwnd) {
                 {"hidePinnedInOtherCategories", s.hidePinnedInOtherCategories},
                 {"hideOnBlur", s.hideOnBlur},
                 {"hideOnPaste", s.hideOnPaste},
+                {"dedupEnabled", s.dedupEnabled},
+                {"promoteOnPaste", s.promoteOnPaste},
                 {"keepOpenAfterDrag", s.keepOpenAfterDrag},
                 {"singleClickPaste", s.singleClickPaste},
                 {"autoFocusSearchOnShow", s.autoFocusSearchOnShow},
@@ -4499,6 +4501,8 @@ void initializeSubsystems(HWND hwnd) {
             if (params.contains("hideOnPaste") && params["hideOnPaste"].is_boolean()) {
                 s.hideOnPaste = params["hideOnPaste"].get<bool>();
             }
+            if (params.contains("dedupEnabled") && params["dedupEnabled"].is_boolean()) s.dedupEnabled = params["dedupEnabled"].get<bool>();
+            if (params.contains("promoteOnPaste") && params["promoteOnPaste"].is_boolean()) s.promoteOnPaste = params["promoteOnPaste"].get<bool>();
             if (params.contains("keepOpenAfterDrag") && params["keepOpenAfterDrag"].is_boolean()) {
                 s.keepOpenAfterDrag = params["keepOpenAfterDrag"].get<bool>();
             }

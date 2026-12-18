@@ -173,47 +173,13 @@ bool PinWindow::createRenderResources(const cv::Mat& image) {
     invalidateZoomStageTexture();
     HRESULT hr;
 
-    if (!m_d2dFactory) {
-        hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf());
-        if (FAILED(hr)) return false;
-    }
-
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
     const UINT targetW = static_cast<UINT>((std::max)(1L, rc.right - rc.left));
     const UINT targetH = static_cast<UINT>((std::max)(1L, rc.bottom - rc.top));
 
-    if (!m_renderTarget) {
-        auto rtProps = D2D1::RenderTargetProperties(
-            D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-            96.0f, 96.0f
-        );
-        // DXGI 硬件交换链单边上限为 16384；若超长贴图窗口超过硬件交换链上限则钳制后备缓冲或回退软件渲染目标
-        constexpr UINT kSafeInitMaxRtDim = 16384u;
-        auto hwndProps = D2D1::HwndRenderTargetProperties(
-            m_hwnd,
-            D2D1::SizeU((std::min)(targetW, kSafeInitMaxRtDim), (std::min)(targetH, kSafeInitMaxRtDim)),
-            D2D1_PRESENT_OPTIONS_IMMEDIATELY
-        );
-
-        hr = m_d2dFactory->CreateHwndRenderTarget(rtProps, hwndProps, m_renderTarget.GetAddressOf());
-        if (FAILED(hr)) {
-            auto swProps = D2D1::RenderTargetProperties(
-                D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                96.0f, 96.0f
-            );
-            hr = m_d2dFactory->CreateHwndRenderTarget(swProps, hwndProps, m_renderTarget.GetAddressOf());
-            if (FAILED(hr)) return false;
-        }
-
-        // 禁用 D2D 的自动 DPI 缩放
-        m_renderTarget->SetDpi(96.0f, 96.0f);
-    } else {
-        m_renderTarget->SetDpi(96.0f, 96.0f);
-        const UINT32 maxRt = (std::max)(256u, m_renderTarget->GetMaximumBitmapSize());
-        m_renderTarget->Resize(D2D1::SizeU((std::min)(targetW, maxRt), (std::min)(targetH, maxRt)));
+    if (!ensurePrimaryRenderTarget(targetW, targetH)) {
+        return false;
     }
 
     // 针对被大幅缩小的巨幅参考贴图（如 4K 大图缩至 <=65% 挂在角落），自动上传匹配窗口物理分辨率的高质量抗锯齿 LOD 纹理，
@@ -335,21 +301,7 @@ void PinWindow::render() {
             GetClientRect(m_hwnd, &rc);
             const UINT targetW = static_cast<UINT>((std::max)(1L, rc.right - rc.left));
             const UINT targetH = static_cast<UINT>((std::max)(1L, rc.bottom - rc.top));
-            if (!m_d2dFactory) {
-                (void)D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf());
-            }
-            if (m_d2dFactory) {
-                auto rtProps = D2D1::RenderTargetProperties(
-                    D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                    96.0f, 96.0f);
-                auto hwndProps = D2D1::HwndRenderTargetProperties(
-                    m_hwnd, D2D1::SizeU(targetW, targetH), D2D1_PRESENT_OPTIONS_IMMEDIATELY);
-                if (SUCCEEDED(m_d2dFactory->CreateHwndRenderTarget(rtProps, hwndProps, m_renderTarget.GetAddressOf())) &&
-                    m_renderTarget) {
-                    m_renderTarget->SetDpi(96.0f, 96.0f);
-                }
-            }
+            (void)ensurePrimaryRenderTarget(targetW, targetH);
         }
         if (!m_renderTarget) return;
     } else {
@@ -358,6 +310,18 @@ void PinWindow::render() {
             createRenderResources(activeDisplayImage());
         }
         if (!m_renderTarget || (!m_bitmap && m_bitmapTiles.empty())) return;
+    }
+
+    if (m_usePerPixelAlpha) {
+        if (!m_dcRenderTarget || !m_hwnd || !IsWindow(m_hwnd)) return;
+        RECT rc{};
+        GetClientRect(m_hwnd, &rc);
+        const UINT bindW = static_cast<UINT>((std::max)(1L, rc.right - rc.left));
+        const UINT bindH = static_cast<UINT>((std::max)(1L, rc.bottom - rc.top));
+        if (!ensureLayeredSurface(bindW, bindH)) return;
+        std::memset(m_layeredBits, 0, static_cast<size_t>(bindW) * static_cast<size_t>(bindH) * 4u);
+        RECT bindRc{0, 0, static_cast<LONG>(bindW), static_cast<LONG>(bindH)};
+        if (FAILED(m_dcRenderTarget->BindDC(m_layeredMemDc, &bindRc))) return;
     }
 
     PinFloatingBarShowRequest externalBarReq{};
@@ -1760,7 +1724,8 @@ void PinWindow::render() {
         const bool isSourceTextCard = !m_pinnedSourceText.empty();
         const bool hasGroup = (m_groupId >= PinGroupConstants::kMinGroupId);
         const bool isActiveHighlight = (m_focused || m_isHovering);
-        if (!m_zoomStageActive && !m_folded && (m_clickThrough || showPinBorder || showPinShadow)) {
+        const bool allowBorderChrome = !m_usePerPixelAlpha || isActiveHighlight || m_clickThrough;
+        if (allowBorderChrome && !m_zoomStageActive && !m_folded && (m_clickThrough || showPinBorder || showPinShadow)) {
             wantBorderChrome = true;
             borderChromeReq.dpiScale = curDpiScale;
             borderChromeReq.cornerRadiusPx = scaledCardR;
@@ -2377,18 +2342,31 @@ void PinWindow::render() {
     if (hrEnd == D2DERR_RECREATE_TARGET ||
         hrEnd == DXGI_ERROR_DEVICE_REMOVED ||
         hrEnd == DXGI_ERROR_DEVICE_RESET) {
-        m_renderTarget.Reset();
+        resetRenderTargets();
         m_bitmap.Reset();
         m_bitmapTiles.clear();
         if (m_hwnd && IsWindow(m_hwnd)) {
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
+    } else if (SUCCEEDED(hrEnd) && m_usePerPixelAlpha && m_layeredBits) {
+        if (!m_folded && !m_clickThrough) {
+            applyTransparentHitTestAlphaFloor(
+                static_cast<uint32_t*>(m_layeredBits),
+                static_cast<size_t>(m_layeredWidth) * static_cast<size_t>(m_layeredHeight));
+        }
+        m_layeredSurfaceReady = true;
+        presentLayeredSurface();
     }
 
     RECT currentWinRc{};
     const bool hasVisibleWinRc = (m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd) && GetWindowRect(m_hwnd, &currentWinRc));
 
     if (wantBorderChrome && hasVisibleWinRc) {
+        if (m_usePerPixelAlpha) {
+            // 透明 PNG 贴图绝不在透明像素背后投影实心矩形灰底，悬停/聚焦仅保留轻盈边界线
+            borderChromeReq.shadowIntensity = 0.0f;
+            borderChromeReq.shadowRadiusPx = 0.0f;
+        }
         borderChromeReq.ownerHwnd = m_hwnd;
         borderChromeReq.pinScreenRect = currentWinRc;
         PinBorderChromeWindow::instance().setLowestPinAnchor(PinWindow::findLowestVisiblePinHwnd());

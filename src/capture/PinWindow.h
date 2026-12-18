@@ -539,6 +539,16 @@ public:
     static bool waitForPendingOcrWorkers(uint32_t timeoutMs = 5000) noexcept;
     static uint32_t globalActiveOcrWorkerCount() noexcept;
 
+    /// 判断源图是否包含真实透明像素（4 通道且存在 alpha < 255；决定是否启用 Per-Pixel Alpha 分层透明渲染）
+    static bool imageHasRealTransparency(const cv::Mat& image) noexcept;
+
+    /// 对 UpdateLayeredWindow 预乘 BGRA 缓冲施加可命中透明保底：非穿透态将 alpha==0 写入 (0,0,0,1)，
+    /// 视觉 0.39% 不可见全透明，同时确保 Win32 鼠标拖拽/缩放/悬停/右键 100% 命中不点穿
+    static void applyTransparentHitTestAlphaFloor(uint32_t* bgraPixels, size_t pixelCount) noexcept;
+
+    /// 查询当前贴图是否处于 Per-Pixel Alpha 透明分层模式
+    bool usesPerPixelAlpha() const noexcept { return m_usePerPixelAlpha; }
+
 private:
     PinWindow();
     PinWindow(const PinWindow&) = delete;
@@ -546,6 +556,12 @@ private:
 
     bool initWindow(HINSTANCE hInstance, int x, int y, int w, int h);
     bool createRenderResources(const cv::Mat& image);
+    bool ensurePrimaryRenderTarget(UINT targetW, UINT targetH);
+    bool ensureLayeredSurface(UINT width, UINT height);
+    void releaseLayeredSurface() noexcept;
+    bool presentLayeredSurface();
+    void resizeRenderTarget(UINT width, UINT height);
+    void resetRenderTargets() noexcept;
     bool ensureTextResources(float dpiScale);
     float measureUiTextWidth(const std::wstring& text, float dpiScale);
     SIZE computeFoldCapsuleSize(float dpiScale);
@@ -852,7 +868,17 @@ private:
         Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
     };
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
-    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_renderTarget;
+    Microsoft::WRL::ComPtr<ID2D1RenderTarget> m_renderTarget;
+    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_hwndRenderTarget;
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_dcRenderTarget;
+    bool m_usePerPixelAlpha = false;
+    HDC m_layeredMemDc = nullptr;
+    HBITMAP m_layeredDib = nullptr;
+    HGDIOBJ m_layeredOldBmp = nullptr;
+    void* m_layeredBits = nullptr;
+    UINT m_layeredWidth = 0;
+    UINT m_layeredHeight = 0;
+    bool m_layeredSurfaceReady = false;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_bitmap;
     std::vector<PinBitmapTile> m_bitmapTiles;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;

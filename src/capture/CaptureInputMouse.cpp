@@ -83,20 +83,23 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             updateHoverCursor(pt);
             return TRUE;
         }
-        case WM_MBUTTONDOWN: {
-            if (this && m_state && m_state->isLongImageMode()) {
+        case WM_MBUTTONDOWN:
+        case WM_XBUTTONDOWN: {
+            const bool isMiddle = (msg == WM_MBUTTONDOWN);
+            const WPARAM btnVk = isMiddle
+                ? VK_MBUTTON
+                : (GET_XBUTTON_WPARAM(wParam) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2);
+            if (isMiddle && this && m_state && m_state->isLongImageMode()) {
                 POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                 m_state->longCanvas.middleButtonPanning = true;
                 m_state->longCanvas.panLastCursor = pt;
                 updateHoverCursor(pt);
                 return 0;
             }
-            // 普通截图模式下：
-            // 1) 中键落在主工具栏或拖拽柄上时消费按下事件，供 WM_MBUTTONUP 执行就地隐藏/恢复定制；
-            // 2) 若任意核心动作绑定了鼠标中键，消费按下事件并在 WM_MBUTTONUP 执行，防止系统自动滚动干扰。
+            // 普通截图模式下：1) 中键落在主工具栏或拖拽柄上消费以供就地隐藏定制；2) 若动作绑定了当前鼠标键则消费按下防系统干扰。
             if (this && m_state && m_state->mode == OverlayMode::Screenshot) {
                 const auto curState = m_state->state.load();
-                if (curState == OverlayState::Selected || curState == OverlayState::Marking) {
+                if (isMiddle && (curState == OverlayState::Selected || curState == OverlayState::Marking)) {
                     const POINT mpt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                     if (!m_state->isPointBlockedByCapturePopup(mpt) &&
                         (isPointInsideRectF(mpt, m_state->primaryToolbarRect) ||
@@ -104,19 +107,21 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         return 0;
                     }
                 }
-                const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
-                if (actionShortcuts.pin.isMouseButton() ||
-                    actionShortcuts.ocr.isMouseButton() ||
-                    actionShortcuts.translate.isMouseButton() ||
-                    actionShortcuts.qrCode.isMouseButton() ||
-                    actionShortcuts.scrollCapture.isMouseButton()) {
-                    return 0;
+                const auto sc = loadCaptureActionShortcutsFromConfig();
+                if (sc.pin.vk == btnVk || sc.ocr.vk == btnVk || sc.translate.vk == btnVk ||
+                    sc.qrCode.vk == btnVk || sc.scrollCapture.vk == btnVk) {
+                    return isMiddle ? 0 : TRUE;
                 }
             }
             break;
         }
-        case WM_MBUTTONUP: {
-            if (this && m_state && m_state->longCanvas.middleButtonPanning) {
+        case WM_MBUTTONUP:
+        case WM_XBUTTONUP: {
+            const bool isMiddle = (msg == WM_MBUTTONUP);
+            const WPARAM btnVk = isMiddle
+                ? VK_MBUTTON
+                : (GET_XBUTTON_WPARAM(wParam) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2);
+            if (isMiddle && this && m_state && m_state->longCanvas.middleButtonPanning) {
                 m_state->longCanvas.middleButtonPanning = false;
                 POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                 updateHoverCursor(pt);
@@ -131,7 +136,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     const bool hasSelNow = (curStateNow == OverlayState::Selected ||
                                             curStateNow == OverlayState::Marking);
                     const POINT mpt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-                    if (hasSelNow && !m_state->isPointBlockedByCapturePopup(mpt) &&
+                    if (isMiddle && hasSelNow && !m_state->isPointBlockedByCapturePopup(mpt) &&
                         (isPointInsideRectF(mpt, m_state->primaryToolbarRect) ||
                          isPointInsideRectF(mpt, m_state->toolbarGripRect))) {
                         handleToolbarMiddleClick(mpt);
@@ -146,34 +151,23 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     auto curState = m_state->state.load();
                     const bool hasSel = (curState == OverlayState::Selected || curState == OverlayState::Marking);
 
-                    // 在未锁定选区的预选态（Selecting）中键点击自动识别窗口时，先锁选该窗口再执行绑定的中键动作
+                    // 在未锁定选区的预选态（Selecting）按绑定鼠标键点击自动识别窗口时，先锁选该窗口再执行动作
                     CaptureKeyContext midCtx{};
                     midCtx.mode = OverlayMode::Screenshot;
                     midCtx.overlayState = hasSel ? curState : OverlayState::Selected;
                     midCtx.isLongImageMode = m_state->isLongImageMode();
                     const auto decision = CaptureShortcutPolicy::resolveKeyDown(
-                        midCtx, VK_MBUTTON, ctrl, shift, alt, actionShortcuts, win);
+                        midCtx, btnVk, ctrl, shift, alt, actionShortcuts, win);
 
                     auto dispatchMidAction = [&]() -> bool {
                         ToolbarButton btn{};
                         switch (decision.action) {
-                            case CaptureShortcutAction::PinSelection:
-                                btn.command = ToolbarCommand::PinWindow;
-                                break;
-                            case CaptureShortcutAction::ExtractTextFromSelection:
-                                btn.command = ToolbarCommand::ExtractText;
-                                break;
-                            case CaptureShortcutAction::TranslateSelection:
-                                btn.command = ToolbarCommand::Translate;
-                                break;
-                            case CaptureShortcutAction::ScanQrCodeSelection:
-                                btn.command = ToolbarCommand::ScanQrCode;
-                                break;
-                            case CaptureShortcutAction::StartScrollCapture:
-                                btn.command = ToolbarCommand::ScrollCapture;
-                                break;
-                            default:
-                                return false;
+                            case CaptureShortcutAction::PinSelection:             btn.command = ToolbarCommand::PinWindow; break;
+                            case CaptureShortcutAction::ExtractTextFromSelection: btn.command = ToolbarCommand::ExtractText; break;
+                            case CaptureShortcutAction::TranslateSelection:       btn.command = ToolbarCommand::Translate; break;
+                            case CaptureShortcutAction::ScanQrCodeSelection:      btn.command = ToolbarCommand::ScanQrCode; break;
+                            case CaptureShortcutAction::StartScrollCapture:       btn.command = ToolbarCommand::ScrollCapture; break;
+                            default: return false;
                         }
                         if (!hasSel) {
                             if (m_state->detectedWindow.right <= m_state->detectedWindow.left ||
@@ -193,7 +187,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     };
 
                     if (dispatchMidAction()) {
-                        return 0;
+                        return isMiddle ? 0 : TRUE;
                     }
                 }
             }
