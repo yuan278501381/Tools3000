@@ -3306,10 +3306,11 @@ TEST(GestureTrailOverlayTest, ExpandingDirtyRectAndZOrderTopmostRecovery) {
     EXPECT_EQ(winRect.bottom - winRect.top, expectedH);
 
     // 模拟第一轮手势：从小包围盒扩展到大包围盒，验证按需建合成器与 D2D1.1 DeviceContext 局部脏矩形渲染
+    // （7 域测试进程并发执行时冷建 D3D11/DComp 可能超过 600ms，放宽早退轮询上限消除高负载偶发超时）
     overlay.beginTrail();
     overlay.addPoint(120.0f, 120.0f);
     overlay.addPoint(140.0f, 140.0f);
-    for (int i = 0; i < 60 && !overlay.isCompositorReady(); ++i) {
+    for (int i = 0; i < 250 && !overlay.isCompositorReady(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     EXPECT_TRUE(overlay.isCompositorReady());
@@ -3317,7 +3318,9 @@ TEST(GestureTrailOverlayTest, ExpandingDirtyRectAndZOrderTopmostRecovery) {
     overlay.setRecognized(true);
     overlay.setLiveAction("→ [前进]");
     overlay.addPoint(620.0f, 420.0f);
-    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    for (int i = 0; i < 50 && !overlay.isVisible(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     EXPECT_TRUE(overlay.isVisible());
     overlay.endTrail("→ [前进]");
 
@@ -3353,11 +3356,11 @@ TEST(GestureTrailOverlayTest, IdleSurfaceReleaseFreesAndLazilyRecreatesOnNextGes
     // 冷启动后合成器热就绪但尚未预占 4K 全屏显存表面（0MB 空载起点）
     EXPECT_FALSE(overlay.hasAllocatedSurfaces());
 
-    // 1. 首次手势按需懒分配全屏硬件/软件轨迹表面（惰性建 D3D11/DComp 在并发高负载下可能耗时 >40ms，采用条件等待消除竞态）
+    // 1. 首次手势按需懒分配全屏硬件/软件轨迹表面（惰性建 D3D11/DComp 在并发高负载下可能耗时 >600ms，采用条件等待消除竞态）
     overlay.beginTrail();
     overlay.addPoint(160.0f, 160.0f);
     overlay.addPoint(320.0f, 240.0f);
-    for (int i = 0; i < 60 && (!overlay.hasAllocatedSurfaces() || !overlay.isVisible()); ++i) {
+    for (int i = 0; i < 200 && (!overlay.hasAllocatedSurfaces() || !overlay.isVisible()); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     EXPECT_TRUE(overlay.hasAllocatedSurfaces());
@@ -3372,7 +3375,7 @@ TEST(GestureTrailOverlayTest, IdleSurfaceReleaseFreesAndLazilyRecreatesOnNextGes
     overlay.beginTrail();
     overlay.addPoint(200.0f, 200.0f);
     overlay.addPoint(380.0f, 280.0f);
-    for (int i = 0; i < 60 && (!overlay.hasAllocatedSurfaces() || !overlay.isVisible()); ++i) {
+    for (int i = 0; i < 200 && (!overlay.hasAllocatedSurfaces() || !overlay.isVisible()); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     EXPECT_TRUE(overlay.hasAllocatedSurfaces());

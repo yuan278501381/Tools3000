@@ -5,6 +5,7 @@
 #include "capture/ScreenCapture.h"
 #include "capture/MarkupEngine.h"
 #include "capture/BeautyShell.h"
+#include "capture/CaptureToolbarCustomizer.h"
 #include "capture/ScreenRecorder.h"
 
 #include <windows.h>
@@ -102,6 +103,7 @@ enum class ToolbarCommand {
     SideCycleAspectRatio,    // 侧边快速锁定/切换选区固定比例 (自由/16:9/4:3/1:1/黄金比例)
     ScanQrCode,              // 主动识别选区内二维码（Ctrl+Q 可自定义，弹出多码微晶结果浮窗）
     ToggleEffectBrushMode,   // 切换马赛克/模糊/智能消除绘制形态（0=矩形框, 1=自由涂抹画笔）
+    ToggleToolbarCustomizer, // 打开/关闭截图工具栏现场就地自定义浮卡（永久锁定不可隐藏）
 };
 
 enum class AspectRatioPreset {
@@ -595,7 +597,7 @@ struct CaptureToolbarPressState {
     }
 };
 
-/// 将主工具栏按钮映射回 CaptureToolbarConfig.h 中的 20 项可定制工具 ID（cancel/confirm 及二级按钮返回空串）
+/// 将主工具栏按钮映射回 CaptureToolbarConfig.h 中的 23 项可定制工具 ID（customize/cancel/confirm 及二级按钮返回空串）
 inline std::string_view resolveCaptureToolbarCustomId(const ToolbarButton& btn) noexcept {
     if (btn.isSecondary) {
         return {};
@@ -604,10 +606,13 @@ inline std::string_view resolveCaptureToolbarCustomId(const ToolbarButton& btn) 
         case ToolbarCommand::SelectTool:
             switch (btn.tool) {
                 case MarkupTool::Rectangle:
+                    return "rect";
                 case MarkupTool::Ellipse:
+                    return "ellipse";
                 case MarkupTool::Line:
+                    return "line";
                 case MarkupTool::Spotlight:
-                    return btn.hasDropdown ? std::string_view{"shape"} : std::string_view{};
+                    return "spotlight";
                 case MarkupTool::Pen:
                 case MarkupTool::Highlight:
                     return "pen";
@@ -853,6 +858,8 @@ public:
     POINT markupStart{};
     POINT markupEnd{};
     std::vector<cv::Point> penPoints;
+    size_t toolbarOverflowCount = 0;
+    uint64_t toolbarConfigVersion = 0;
     std::vector<ToolbarButton> toolbarButtons;
     std::vector<ToolbarButton> secondaryToolbarButtons;
     std::vector<ToolbarButton> selectionSideButtons;
@@ -878,6 +885,8 @@ public:
     bool toolbarLayoutValid = false;
     // 多屏物理显示器在当前覆盖层画布坐标系 ([0..vw, 0..vh]) 下的可见矩形拓扑快照（空表示单屏/全画布）
     std::vector<D2D1_RECT_F> monitorCanvasRects;
+    // Effective DPI plus global automatic/manual scale, sampled alongside the canvas bounds.
+    std::vector<float> monitorUiScales;
     // 仅供无头自动化回归测试注入快捷键提示卡在画布坐标系中的位置（生产态恒为 false）
     bool hasOverrideShortcutHintBounds = false;
     D2D1_RECT_F overrideShortcutHintBounds{};
@@ -1021,6 +1030,9 @@ public:
     /// 多项二级菜单悬停自动展开与安全走廊自动收起控制器状态
     HoverMenuControllerState hoverMenu{};
 
+    /// 截图工具栏「现场就地自定义」浮卡与栏内 Alt+拖拽排序状态
+    ToolbarCustomizerState toolbarCustomizer{};
+
     /// 判断点是否被任意展开的悬浮弹出层遮挡（避免底层工具栏误收穿透点击）
     [[nodiscard]] bool isPointBlockedByCapturePopup(POINT pt) const noexcept {
         const auto inRect = [&](const D2D1_RECT_F& rc) noexcept {
@@ -1028,7 +1040,8 @@ public:
                    static_cast<float>(pt.x) >= rc.left && static_cast<float>(pt.x) <= rc.right &&
                    static_cast<float>(pt.y) >= rc.top && static_cast<float>(pt.y) <= rc.bottom;
         };
-        return (stylePopover.type != StylePopoverType::None && inRect(stylePopover.popupRect)) ||
+        return (toolbarCustomizer.visible && inRect(toolbarCustomizer.panelRect)) ||
+               (stylePopover.type != StylePopoverType::None && inRect(stylePopover.popupRect)) ||
                (dropdownMenu.type != DropdownType::None &&
                 (inRect(dropdownMenu.menuRect) || inRect(dropdownMenu.childMenuRect))) ||
                (sliderPopup.type != SliderPopupType::None && inRect(sliderPopup.popupRect)) ||

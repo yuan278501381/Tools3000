@@ -44,8 +44,8 @@ static constexpr int INDICATOR_MIN_WIDTH = 220;
 static constexpr int INDICATOR_COMPLETED_WIDTH = 448;
 static constexpr int INDICATOR_HEIGHT = 40;
 static constexpr int BTN_SIZE = 28;
-static constexpr int INDICATOR_CORNER_RADIUS = 12;
-static constexpr float INDICATOR_BTN_RADIUS = 6.5f;
+static constexpr int INDICATOR_CORNER_RADIUS = 20;
+static constexpr float INDICATOR_BTN_RADIUS = 14.0f;
 
 static const wchar_t* resolveIndicatorFontFamily(IDWriteFactory* dwriteFactory) {
     if (dwriteFactory) {
@@ -1051,23 +1051,18 @@ void RecordingIndicator::render() {
             }
         }
 
-        // REC / 暂停 状态徽章胶囊（深浅双态自适应高对比宝石微光衬底，清晰拉开状态与计时器视觉层级）
+        // REC / 暂停 状态徽章胶囊（无边框柔和微光胶囊，清晰拉开状态与计时器视觉层级）
         {
             const float chipPadY = (size.height - 20.0f) * 0.5f;
             const D2D1_RECT_F statusChipRc = D2D1::RectF(
-                barLayout.statusRect.left - 3.0f, chipPadY,
+                barLayout.statusRect.left - 4.0f, chipPadY,
                 barLayout.statusRect.right - 2.0f, chipPadY + 20.0f);
-            ComPtr<ID2D1SolidColorBrush> statusBg, statusRim, statusTxt;
+            ComPtr<ID2D1SolidColorBrush> statusBg, statusTxt;
             const D2D1_COLOR_F stBgCol = m_paused
-                ? D2D1::ColorF(245.0f / 255.0f, 158.0f / 255.0f, 11.0f / 255.0f, isDark ? 0.18f : 0.13f)
+                ? D2D1::ColorF(245.0f / 255.0f, 158.0f / 255.0f, 11.0f / 255.0f, isDark ? 0.18f : 0.12f)
                 : (m_countingDown
-                    ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, isDark ? 0.20f : 0.13f)
-                    : D2D1::ColorF(244.0f / 255.0f, 63.0f / 255.0f, 94.0f / 255.0f, isDark ? 0.18f : 0.11f));
-            const D2D1_COLOR_F stRimCol = m_paused
-                ? D2D1::ColorF(217.0f / 255.0f, 119.0f / 255.0f, 6.0f / 255.0f, isDark ? 0.45f : 0.34f)
-                : (m_countingDown
-                    ? D2D1::ColorF(pal.accentBorder.r, pal.accentBorder.g, pal.accentBorder.b, isDark ? 0.48f : 0.38f)
-                    : D2D1::ColorF(225.0f / 255.0f, 29.0f / 255.0f, 72.0f / 255.0f, isDark ? 0.44f : 0.30f));
+                    ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, isDark ? 0.20f : 0.12f)
+                    : D2D1::ColorF(244.0f / 255.0f, 63.0f / 255.0f, 94.0f / 255.0f, isDark ? 0.18f : 0.10f));
             const D2D1_COLOR_F stTxtCol = m_paused
                 ? (isDark ? D2D1::ColorF(253.0f / 255.0f, 224.0f / 255.0f, 130.0f / 255.0f, 0.98f)
                           : D2D1::ColorF(180.0f / 255.0f, 83.0f / 255.0f, 9.0f / 255.0f, 0.98f))
@@ -1075,13 +1070,9 @@ void RecordingIndicator::render() {
                                   : (isDark ? D2D1::ColorF(254.0f / 255.0f, 195.0f / 255.0f, 205.0f / 255.0f, 0.98f)
                                             : D2D1::ColorF(190.0f / 255.0f, 18.0f / 255.0f, 60.0f / 255.0f, 0.98f)));
             m_renderTarget->CreateSolidColorBrush(stBgCol, statusBg.GetAddressOf());
-            m_renderTarget->CreateSolidColorBrush(stRimCol, statusRim.GetAddressOf());
             m_renderTarget->CreateSolidColorBrush(stTxtCol, statusTxt.GetAddressOf());
             if (statusBg && statusChipRc.right > statusChipRc.left + 8.0f) {
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(statusChipRc, 5.5f, 5.5f), statusBg.Get());
-            }
-            if (statusRim && statusChipRc.right > statusChipRc.left + 8.0f) {
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(statusChipRc, 5.5f, 5.5f), statusRim.Get(), 0.85f);
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(statusChipRc, 10.0f, 10.0f), statusBg.Get());
             }
             m_renderTarget->DrawText(recText.c_str(), static_cast<UINT32>(recText.size()),
                                      m_textFormat.Get(),
@@ -2394,9 +2385,13 @@ void RecordingIndicator::renderCountdownLayered() {
                 const float pillTop = cy + discR + 13.0f;
                 const float pillBottom = pillTop + pillH;
 
+                const auto pillTheme = FloatingGlassBar::resolveThemePalette();
+                const bool pillDark = pillTheme.isDark;
+
                 // 轻柔悬浮投影
                 ComPtr<ID2D1SolidColorBrush> shBrush;
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.24f), &shBrush))) {
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(
+                        D2D1::ColorF(0.0f, 0.0f, 0.0f, pillDark ? 0.24f : 0.12f), &shBrush))) {
                     m_countdownDCRT->FillRoundedRectangle(
                         D2D1::RoundedRect(
                             D2D1::RectF(pillLeft - 1.0f, pillTop + 2.0f, pillRight + 1.0f, pillBottom + 4.0f),
@@ -2404,10 +2399,12 @@ void RecordingIndicator::renderCountdownLayered() {
                         shBrush.Get());
                 }
 
-                // 深邃半透微晶玻璃胶囊底
+                // 明暗自适应微晶玻璃胶囊底（跟随系统雪瓷磨砂 / 黑曜石）
                 D2D1_GRADIENT_STOP capStops[2] = {
-                    {0.0f, D2D1::ColorF(0.11f, 0.15f, 0.24f, 0.86f)},
-                    {1.0f, D2D1::ColorF(0.06f, 0.08f, 0.14f, 0.90f)}
+                    {0.0f, pillDark ? D2D1::ColorF(0.12f, 0.14f, 0.20f, 0.92f)
+                                    : D2D1::ColorF(1.00f, 1.00f, 1.00f, 0.96f)},
+                    {1.0f, pillDark ? D2D1::ColorF(0.07f, 0.09f, 0.14f, 0.95f)
+                                    : D2D1::ColorF(0.96f, 0.97f, 0.99f, 0.95f)}
                 };
                 ComPtr<ID2D1GradientStopCollection> capCol;
                 ComPtr<ID2D1LinearGradientBrush> capBg;
@@ -2423,29 +2420,25 @@ void RecordingIndicator::renderCountdownLayered() {
 
                 // 顶亮底柔微晶边框
                 ComPtr<ID2D1SolidColorBrush> capRim;
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f), &capRim))) {
+                const D2D1_COLOR_F rimCol = pillDark
+                    ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f)
+                    : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.12f);
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(rimCol, &capRim))) {
                     m_countdownDCRT->DrawRoundedRectangle(
-                        D2D1::RoundedRect(
-                            D2D1::RectF(pillLeft + 0.5f, pillTop + 0.5f, pillRight - 0.5f, pillBottom - 0.5f),
-                            pillR - 0.5f, pillR - 0.5f),
+                        D2D1::RoundedRect(D2D1::RectF(pillLeft + 0.5f, pillTop + 0.5f, pillRight - 0.5f, pillBottom - 0.5f), pillR - 0.5f, pillR - 0.5f),
                         capRim.Get(), 0.9f);
                 }
 
                 // 左侧立体按键微帽 [Space]
-                const float keyX = pillLeft + 8.0f;
-                const float keyTop = pillTop + 4.5f;
-                const float keyBot = pillBottom - 4.5f;
-                const D2D1_ROUNDED_RECT keyCapRc = D2D1::RoundedRect(
-                    D2D1::RectF(keyX, keyTop, keyX + keyW, keyBot), 5.5f, 5.5f);
+                const float keyX = pillLeft + 8.0f, keyTop = pillTop + 4.5f, keyBot = pillBottom - 4.5f;
+                const D2D1_ROUNDED_RECT keyCapRc = D2D1::RoundedRect(D2D1::RectF(keyX, keyTop, keyX + keyW, keyBot), 5.5f, 5.5f);
                 ComPtr<ID2D1SolidColorBrush> keyCapBg, keyCapBorder, keyCapTxt;
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.13f), &keyCapBg))) {
-                    m_countdownDCRT->FillRoundedRectangle(keyCapRc, keyCapBg.Get());
-                }
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.24f), &keyCapBorder))) {
-                    m_countdownDCRT->DrawRoundedRectangle(keyCapRc, keyCapBorder.Get(), 0.8f);
-                }
+                const D2D1_COLOR_F kcBg = pillDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f) : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.06f);
+                const D2D1_COLOR_F kcBr = pillDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f) : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.12f);
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(kcBg, &keyCapBg))) m_countdownDCRT->FillRoundedRectangle(keyCapRc, keyCapBg.Get());
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(kcBr, &keyCapBorder))) m_countdownDCRT->DrawRoundedRectangle(keyCapRc, keyCapBorder.Get(), 0.8f);
                 pillFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.96f), &keyCapTxt))) {
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(pillTheme.textPrimary, &keyCapTxt))) {
                     m_countdownDCRT->DrawText(
                         keyLabel.c_str(), static_cast<UINT32>(keyLabel.size()),
                         pillFmt.Get(), keyCapRc.rect, keyCapTxt.Get());
@@ -2455,7 +2448,7 @@ void RecordingIndicator::renderCountdownLayered() {
                 pillFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 const float skipX = keyX + keyW + 6.0f;
                 ComPtr<ID2D1SolidColorBrush> skipTxtBrush;
-                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(0.84f, 0.89f, 0.96f, 0.92f), &skipTxtBrush))) {
+                if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(pillTheme.textSecondary, &skipTxtBrush))) {
                     m_countdownDCRT->DrawText(
                         skipWord.c_str(), static_cast<UINT32>(skipWord.size()),
                         pillFmt.Get(),
@@ -2467,13 +2460,13 @@ void RecordingIndicator::renderCountdownLayered() {
                 if (hasEffectTip) {
                     const float sepX = skipX + skipW + 8.0f;
                     ComPtr<ID2D1SolidColorBrush> sepBrush, tipTxtBrush;
-                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f), &sepBrush))) {
+                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(pillTheme.divider, &sepBrush))) {
                         m_countdownDCRT->DrawLine(
                             D2D1::Point2F(sepX, pillTop + 7.0f),
                             D2D1::Point2F(sepX, pillBottom - 7.0f),
                             sepBrush.Get(), 1.0f);
                     }
-                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(D2D1::ColorF(0.80f, 0.86f, 0.94f, 0.82f), &tipTxtBrush))) {
+                    if (SUCCEEDED(m_countdownDCRT->CreateSolidColorBrush(pillTheme.textMuted, &tipTxtBrush))) {
                         m_countdownDCRT->DrawText(
                             effectTip.c_str(), static_cast<UINT32>(effectTip.size()),
                             pillFmt.Get(),

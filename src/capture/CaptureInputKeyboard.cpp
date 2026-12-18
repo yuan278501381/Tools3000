@@ -1019,6 +1019,12 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             CaptureShortcutPolicy::updateShiftTapOnKeyDown(
                 m_state->shiftTapCandidate, wParam, isAutoRepeat, ctrl, alt);
 
+            if (wParam == VK_ESCAPE && m_state->toolbarCustomizer.visible) {
+                m_state->toolbarCustomizer.resetPopover();
+                m_renderer->invalidate();
+                updateHoverCursor(m_state->currentCursor);
+                return 0;
+            }
             const auto keyCtx = CaptureShortcutPolicy::snapshotFromState(*m_state);
             // 原地精确尺寸输入模式优先接管键盘，Esc 仅退出尺寸输入而绝不取消整个截图
             if (m_state->sizeInlineEdit.active) {

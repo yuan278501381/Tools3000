@@ -11,6 +11,11 @@ D2D1_RECT_F resolveCaptureViewportBounds(const CaptureState& state,
                                          const D2D1_RECT_F& referenceRect,
                                          D2D1_SIZE_F surfaceSize) noexcept;
 
+float resolveCaptureToolbarUiScale(const CaptureState& state, const D2D1_RECT_F& viewport) noexcept;
+
+/// Build the same command for a tool reached through the overflow menu.
+bool captureToolForId(const CaptureState& state, std::string_view id, ToolbarButton& button);
+
 /// Rebuilds the capture/record toolbar from one shared layout algorithm used by
 /// both painting and hit testing. Rows wrap when high-DPI controls would exceed
 /// the physical work surface.

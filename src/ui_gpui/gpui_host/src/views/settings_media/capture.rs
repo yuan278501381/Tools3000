@@ -189,7 +189,6 @@ impl SettingsAppView {
                 .min_w_0()
                 .gap(px(12.0))
                 .child(self.render_capture_screenshot_quickbar(pal, window, cx))
-                .child(self.render_capture_toolbar_customizer(pal, window, cx))
                 .into_any_element(),
             "pin_region" => self
                 .render_capture_pin_region_workbench(pal, is_narrow, window, cx)
