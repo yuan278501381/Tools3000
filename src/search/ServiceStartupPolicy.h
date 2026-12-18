@@ -60,4 +60,16 @@ inline bool isScmEndpointIdentityConflict(
     return deadlineExpired && !endpointReady && state == ScmServiceState::Running;
 }
 
+/// 本机 Everything IPC 可用时，是否应跳过 SCM 直接拉起便携搜索进程。
+///
+/// 理由：Everything 模式下服务不需要 SYSTEM 权限（不再读 MFT/USN），而便携进程与
+/// Everything 同处用户会话，可以直连 IPC；SCM 服务在会话 0，探测不到 Everything 的 IPC 窗口，
+/// 只能用自研索引。
+/// 只有 SCM 服务**当前没有运行**时才允许——它一旦在跑，就仍是唯一单例，必须继续等待它
+/// 发布本用户端点；两者共用 `Global\Tools3000_Service_Instance` 单例互斥量，后启动者会直接退出。
+inline bool shouldPreferPortableForEverything(
+    bool everythingIpcReady, bool scmServiceRunning) noexcept {
+    return everythingIpcReady && !scmServiceRunning;
+}
+
 }  // namespace tools3000::search

@@ -42,6 +42,7 @@
 #include "service/db/RunHistoryManager.h"
 #include "service/db/SearchHistoryManager.h"
 #include "service/db/DatabaseManager.h"
+#include "service/everything/EverythingQueryTranslator.h"
 
 #include <algorithm>
 #include <array>
@@ -61,3 +62,4 @@
 #include <vector>
 
 #include "test_search.inc"
+#include "test_everything_translator.inc"
