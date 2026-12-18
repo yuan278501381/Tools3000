@@ -29,6 +29,11 @@ Welcome to **Tools3000 v1.7.7** (compared against **v1.7.6**). This release intr
    - **Unified Backup Form Hydration & Anti-Wipe Protection**: Fixed lazy input hydration across view-mode switches and page navigation so saved S3 / WebDAV / sync-folder fields never reset to blank, and added dual frontend + backend guards preventing manual sync/backup actions from ever overwriting saved connection fields with empty strings.
    - **Auto-Load Snapshots & Smart Exit Guard**: Automatically fetches the remote snapshot list once when valid cloud sync credentials are configured, and upgrades Auto Backup on Exit to skip redundant uploads when local content fingerprints and scoped data are unchanged—or safely skip pushing when a newer remote snapshot exists to prevent accidental cross-device overwrite conflicts.
 
+5. **Streamlined In-Place Screenshot Toolbar, Redesigned Popovers & Shared Display Color Management** (`#207`)
+   - **In-Place Toolbar Customization & Cleaner Popovers**: Promoted Rectangle, Ellipse, Line, and Spotlight to top-level tools with a streamlined Standard default layout and an overflow **More Tools** compact two-column menu (automatically yielding the attribute bar while open to prevent visual overlap). Rebuilt the **Customize Toolbar** panel with lightweight checkmarks, drag-to-reorder, `Full / Standard / Minimal` presets, and accurate pointer/hand/drag cursor routing, plus `Alt+Drag` direct reordering on the main bar.
+   - **Modernized Color Swatch & Opacity Popover**: Redesigned color popovers with circular swatches, perceptual-contrast checkmarks, live `#RRGGBB` hex readouts, and an integrated segmented opacity track in both Light and Dark themes.
+   - **Shared Per-Display UI Color Management**: Unified theme accent presets and per-display ICC / HDR / Windows ACM-aware UI color transforms between GPUI and the native Direct2D capture toolbar while leaving raw captured pixels, color picking, and exports untouched.
+
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.7-Setup.exe` / `Tools3000-v1.7.7-win-x64-portable.zip`, or run `scoop update tools3000`.
 
 ---
@@ -61,6 +66,11 @@ Welcome to **Tools3000 v1.7.7** (compared against **v1.7.6**). This release intr
 ### 4. 加固云端备份设置页水合、防空擦盘与退出防冲突保护（`#339`）
 - **统一云备份表单单一事实源与防空擦写双门禁**：修复设置页在模式切换、折叠展开或切页重建输入框后 S3 / WebDAV / 同步盘连接字段回填为空的问题；前后端同步增加防空擦写保护，避免点击「立即手动同步」或「立即备份」时将已保存的对象存储连接信息覆盖清空。
 - **重启自动静默拉取云端快照 & 退出自动备份智能防重避冲突**：开启云同步且凭据完整时，打开云备份设置自动静默刷新云端快照列表；退出自动备份前先核验内容指纹与各勾选模块修改时间（无改动直接跳过不产生冗余副本），若检测到云端已有其他设备推送的新快照则自动跳过推送以防覆盖冲突。
+
+### 5. 截图工具栏现场自定义与三处浮卡视觉重铸 + 共享每屏色彩管理（`#207`）
+- **现场直觉定制与清爽层级**：矩形、椭圆、直线、聚光灯全部提级为独立一级按钮，默认采用精炼标准布局并将低频工具收纳至紧凑双列 **「更多工具」** 菜单（展开时自动让位属性栏，彻底消除透底叠压）；**「自定义工具栏」** 浮卡全面去噪，升级为三列轻量勾选 + 拖动排序 + 顶部分段预设（全显 / 标准 / 精简），修复面板内悬停光标路由（点击区手形、空白区箭头、拖动排序才显拖拽光标），并支持在主栏按住 `Alt` 直接拖拽排序。
+- **现代色盘与一体化不透明度轨道**：文字/边框/填充色盘升级为圆形色样、感知明度高对比对勾、标题栏实时 `#RRGGBB` 色值预览与一体化不透明度分段滑块，完整适配浅色与深色模式。
+- **原生截图与 GPUI 共享每屏色彩管理**：统一双端深浅色与 6 套主题色预设，接入每显示器 ICC 校色与 Windows HDR / 自动色彩管理避让（仅作用于 UI 渲染，绝不篡改截图原图、取色与导出色值）。
 
 ---
 
