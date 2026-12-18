@@ -20,6 +20,16 @@
       "sha256": "288dff1b0ff4d4ffe3cfa2758ec2173830555b81c7429982a91bb5a1048e8807",
       "license": "CC0-1.0",
       "licenseFile": "third_party/licenses/mmaruska-nice-camera-click-CC0-1.0.txt"
+    },
+    {
+      "name": "OpenCC-Dictionaries",
+      "version": "1.1.9+d2d21fda",
+      "path": "resources/opencc/t3k_opencc.bin",
+      "sourcePath": "data/dictionary/*.txt (packed via scripts/build-opencc-dict.mjs)",
+      "downloadLocation": "https://github.com/BYVoid/OpenCC/tree/d2d21fda6606efb7b39bcc0225a8d2e567836651/data/dictionary",
+      "sha256": "0d29d3ba018114741dd510646ac9ede8e3952923e570a634b8dfc1cfe754b5c8",
+      "license": "Apache-2.0",
+      "licenseFile": "third_party/licenses/opencc-Apache-2.0.txt"
     }
   ]
 }

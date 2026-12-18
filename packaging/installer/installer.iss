@@ -747,8 +747,10 @@ Source: "{#DeployDir}\Tools3000_GpuiHost.exe"; DestDir: "{app}"; Flags: ignoreve
 Source: "{#DeployDir}\tools3000-cli.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 ; GPUI 原生界面内置思源黑体单字重无损字体（必选分发资产）
 Source: "{#DeployDir}\resources\fonts\noto-sans-sc-500.woff2"; DestDir: "{app}\resources\fonts"; Flags: ignoreversion uninsrestartdelete
-; 其余全量资源与依赖文件（排除已明确声明的 DLL/EXE/JSON/字体避免二次拷贝冲突，且绝不配置 ProgramData users-modify）
-Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests*.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,Tools3000_WindowKit.exe,Tools3000_GpuiHost.exe,tools3000-cli.exe,noto-sans-sc-500.woff2"
+; 离线简繁互转 OpenCC 压缩词典包（必选分发资产）
+Source: "{#DeployDir}\resources\opencc\t3k_opencc.bin"; DestDir: "{app}\resources\opencc"; Flags: ignoreversion uninsrestartdelete
+; 其余全量资源与依赖文件（排除已明确声明的 DLL/EXE/JSON/字体/词典避免二次拷贝冲突，且绝不配置 ProgramData users-modify）
+Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests*.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,Tools3000_WindowKit.exe,Tools3000_GpuiHost.exe,tools3000-cli.exe,noto-sans-sc-500.woff2,t3k_opencc.bin"
 
 [InstallDelete]
 Type: files; Name: "{app}\*gtest*.dll"
@@ -795,6 +797,7 @@ Type: files; Name: "{app}\*.old_del_*"
 Type: files; Name: "{app}\plugins\*.old_del_*"
 Type: files; Name: "{app}\ui\assets\*.old_del_*"
 Type: dirifempty; Name: "{app}\resources\fonts"
+Type: dirifempty; Name: "{app}\resources\opencc"
 Type: dirifempty; Name: "{app}\resources\sounds"
 Type: dirifempty; Name: "{app}\resources\locales\native"
 Type: dirifempty; Name: "{app}\resources\locales"

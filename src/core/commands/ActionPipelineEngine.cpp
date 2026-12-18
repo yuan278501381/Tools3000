@@ -8,6 +8,7 @@
 #include "core/logger/Logger.h"
 #include "core/lua/LuaEngine.h"
 #include "core/stats/StatsManager.h"
+#include "core/text/ChineseScriptConverter.h"
 #include "core/translate/TranslationService.h"
 #include "core/utils/WinUtils.h"
 
@@ -81,8 +82,23 @@ constexpr const char* kTranslateInPlacePresetAlias = "preset.translate_inplace";
 constexpr const char* kTranslateInPlaceHotkeyPath = "/hotkeys/Translate In-Place";
 constexpr const char* kTranslateInPlaceDefaultHotkey = "Alt+Shift+X";
 
+constexpr const char* kZhConvertPresetId = "preset.zh_convert_replace";
+constexpr const char* kZhConvertHotkeyPath = "/hotkeys/Convert Chinese Script";
+
 bool isTranslateInPlacePresetId(std::string_view id) noexcept {
     return id == kTranslateInPlacePresetId || id == kTranslateInPlacePresetAlias;
+}
+
+bool isZhConvertPresetId(std::string_view id) noexcept {
+    return id == kZhConvertPresetId;
+}
+
+std::string resolveZhConvertHotkey() {
+    auto& cfg = ConfigManager::instance();
+    if (cfg.has(kZhConvertHotkeyPath)) {
+        return trimWhitespace(cfg.get<std::string>(kZhConvertHotkeyPath, ""));
+    }
+    return {};
 }
 
 std::string canonicalPresetId(std::string_view id) {
@@ -193,6 +209,25 @@ void ActionPipelineEngine::registerDefaultSteps() {
         }
         return {true, res.translations[0], {}, res.providerUsed};
     };
+    auto makeZhStep = [](text::ChineseConvertDirection fixedDir, bool respectTargetLang) {
+        return [fixedDir, respectTargetLang](const std::string& input, const WorkflowDefinition& wf) -> TextTransformResult {
+            if (input.empty()) {
+                return {false, {}, "empty_input", {}};
+            }
+            const auto profileStr = ConfigManager::instance().get<std::string>(
+                "/translate/zhConvertProfile", "standard");
+            const auto profile = text::ChineseScriptConverter::parseProfile(profileStr);
+            auto dir = fixedDir;
+            if (respectTargetLang && !wf.targetLang.empty() && wf.targetLang != "auto") {
+                dir = text::ChineseScriptConverter::parseDirection(wf.targetLang);
+            }
+            const auto res = text::ChineseScriptConverter::convertUtf8(input, dir, profile);
+            return {true, res.text, {}, res.usedOpenCcDictionary ? "opencc" : "lcmap"};
+        };
+    };
+    m_steps["zh_convert"] = makeZhStep(text::ChineseConvertDirection::Auto, true);
+    m_steps["zh_to_traditional"] = makeZhStep(text::ChineseConvertDirection::ToTraditional, false);
+    m_steps["zh_to_simplified"] = makeZhStep(text::ChineseConvertDirection::ToSimplified, false);
 }
 
 void ActionPipelineEngine::registerTextStep(const std::string& stepName, TextStepFn fn) {
@@ -220,6 +255,21 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::getBuiltinPresets() const 
             "replace_inplace",
             "auto",
             resolveTranslateInPlaceHotkey(),
+            {},
+            {},
+        },
+        WorkflowDefinition{
+            "preset.zh_convert_replace",
+            "离线简繁互转替换",
+            "读取当前选中文本 -> OpenCC 离线简繁互转 -> 静默原位替换（只读自动降级浮窗）",
+            "languages",
+            true,
+            true,
+            "selected_text",
+            {"zh_convert"},
+            "replace_inplace",
+            "auto",
+            resolveZhConvertHotkey(),
             {},
             {},
         },
@@ -404,10 +454,12 @@ std::vector<WorkflowDefinition> ActionPipelineEngine::listAllWorkflows() const {
         }
     }
 
-    // 原位翻译预设热键单源对齐 /hotkeys/Translate In-Place，防止双份热键漂移冲突
+    // 原位翻译与简繁互转预设热键单源对齐，防止双份热键漂移冲突
     for (auto& wf : result) {
         if (wf.builtinPreset && isTranslateInPlacePresetId(wf.id)) {
             wf.hotkey = resolveTranslateInPlaceHotkey();
+        } else if (wf.builtinPreset && isZhConvertPresetId(wf.id)) {
+            wf.hotkey = resolveZhConvertHotkey();
         }
     }
     return result;
@@ -463,6 +515,8 @@ bool ActionPipelineEngine::saveUserWorkflow(const WorkflowDefinition& wfInput, s
         cfg.set(presetOverridePointer(canonicalId), ov);
         if (isTranslateInPlacePresetId(canonicalId)) {
             cfg.set(kTranslateInPlaceHotkeyPath, wf.hotkey);
+        } else if (isZhConvertPresetId(canonicalId)) {
+            cfg.set(kZhConvertHotkeyPath, wf.hotkey);
         }
         // 清理遗留写入 /workflows/items 的同 ID 预设条目，收敛至单一覆盖节点
         auto stored = cfg.get<nlohmann::json>("/workflows/items", nlohmann::json::array());
@@ -550,6 +604,8 @@ bool ActionPipelineEngine::setWorkflowHotkey(
         cfg.set(presetOverridePointer(wf.id), ov);
         if (isTranslateInPlacePresetId(wf.id)) {
             cfg.set(kTranslateInPlaceHotkeyPath, trimmedHotkey);
+        } else if (isZhConvertPresetId(wf.id)) {
+            cfg.set(kZhConvertHotkeyPath, trimmedHotkey);
         }
         return true;
     }
@@ -584,7 +640,8 @@ nlohmann::json ActionPipelineEngine::buildCatalogJson() const {
         {"items", std::move(items)},
         {"inputs", {"selected_text", "selected_files", "clipboard", "region_capture", "smart_auto"}},
         {"steps", {"trim_text", "clean_newlines", "normalize_spaces", "to_uppercase", "to_lowercase",
-                   "url_encode", "url_decode", "base64_encode", "base64_decode", "extract_urls", "translate", "ocr"}},
+                   "url_encode", "url_decode", "base64_encode", "base64_decode", "extract_urls",
+                   "zh_convert", "zh_to_traditional", "zh_to_simplified", "translate", "ocr"}},
         {"outputs", {"replace_inplace", "popup_translate", "copy_clipboard", "web_search", "pin_clipboard", "send_to_todo", "toast"}},
     };
 }
@@ -763,6 +820,12 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
                 "光标旁即时译文、朗读查词与展开多引擎对照",
                 "Instant popup with TTS, dictionary & multi-engine view",
                 "sparkles", "context", 105);
+            if (text::ChineseScriptConverter::containsHanCharacters(WinUtils::utf8ToWstring(ctx.selectedText))) {
+                add("preset.zh_convert_replace", "离线简繁互转替换", "Convert Simplified / Traditional",
+                    ctx.isEditableFocus ? "OpenCC 离线词库静默原位简繁转换" : "OpenCC 离线词库预览简繁转换结果",
+                    ctx.isEditableFocus ? "Offline OpenCC in-place script conversion" : "Offline OpenCC script conversion preview",
+                    "languages", "context", 103);
+            }
             add("preset.clean_copy", "去除换行净化复制", "Clean Newlines & Copy", "合并 PDF/网页折行后复制", "Join hard wraps and copy", "clipboard-list", "context", 98);
             add("builtin.web_search", "网页搜索选中词", "Web Search Selection", "使用默认搜索引擎直达", "Search selected text on web", "search", "context", 94);
             add("preset.send_to_todo", "选中文本转待办", "Send Selection to To Do", "立即加入今日待办清单", "Add to My Day tasks", "check-square", "context", 90);

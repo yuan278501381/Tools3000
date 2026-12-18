@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "По умолчанию независимо от закреплений: временный оверлей показывает перевод на месте (Tab — оригинал, Esc — закрыть, пин в один клик).",
     "presentationEphemeral": "Временный оверлей на месте (рекомендуется · без пина)",
     "presentationWorkbench": "Рабочая область на месте (с текстом рядом)",
-    "presentationPin": "Закрепить скриншот на месте"
+    "presentationPin": "Закрепить скриншот на месте",
+    "zhConvertBtn": "У/Т",
+    "zhConvertTip": "Офлайн-конвертация упр./трад. китайского (OpenCC)",
+    "zhConvertOpenCcTrad": "OpenCC · В традиционный",
+    "zhConvertOpenCcSimp": "OpenCC · В упрощённый",
+    "zhConvertOfflineTrad": "Офлайн · В традиционный",
+    "zhConvertOfflineSimp": "Офлайн · В упрощённый",
+    "zhConvertFailed": "Не удалось выполнить офлайн-конвертацию",
+    "zhConvertUnchanged": "Текст не требует конвертации упр./трад.",
+    "zhConvertToTradToast": "Конвертировано в традиционный китайский офлайн",
+    "zhConvertToSimpToast": "Конвертировано в упрощённый китайский офлайн"
   },
   "searchExternal": {
     "groupTitle": "Интерфейс CLI и ИИ-агентов (MCP)",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "Закрепить на экране",
     "tok_send_to_todo": "Добавить в задачи",
     "tok_toast": "Показать уведомление",
-    "tok_custom_step": "Свой шаг"
+    "tok_custom_step": "Свой шаг",
+    "preset_zh_convert_name": "Офлайн-конвертация упр./трад.",
+    "preset_zh_convert_desc": "Мгновенная офлайн-конвертация упр./трад. китайского через встроенный словарь OpenCC",
+    "tok_zh_convert": "Упр./Трад.",
+    "tok_zh_to_trad": "В традиц.",
+    "tok_zh_to_simp": "В упрощ."
   },
   "backupSync": {
     "stateInSync": "Синхронизировано с облаком",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "Открыть нативное приложение To Do",
     "badgeQuickTools": "Быстрые инструменты",
     "badgeCodeJson": "Код / JSON",
-    "previewPinOrOcr": "Готово к закреплению или OCR"
+    "previewPinOrOcr": "Готово к закреплению или OCR",
+    "wfZhConvertName": "Офлайн-конвертация упр./трад. китайского",
+    "wfZhConvertDesc": "Чтение выделения -> офлайн-конвертация OpenCC -> тихая замена на месте (всплывающее окно для полей только для чтения)",
+    "zhConvertGuardEdit": "Офлайн-конвертация на месте через OpenCC",
+    "zhConvertGuardRO": "Предпросмотр офлайн-конвертации OpenCC"
   },
   "gpuiPresets": {
     "untitledGroup": "Группа без названия",

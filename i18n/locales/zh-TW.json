@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "預設脫離貼圖池：以原地無痕浮層展示譯圖（按 Tab 瞬切原文、Esc 秒關，需要長期對照時一鍵轉為貼圖）",
     "presentationEphemeral": "原地無痕浮層（推薦 · 獨立於貼圖）",
     "presentationWorkbench": "獨立原位工作台（含對照文字）",
-    "presentationPin": "原地產生常駐貼圖並翻譯"
+    "presentationPin": "原地產生常駐貼圖並翻譯",
+    "zhConvertBtn": "簡繁",
+    "zhConvertTip": "OpenCC 離線簡繁互轉（自動偵測繁/簡）",
+    "zhConvertOpenCcTrad": "OpenCC · 離線轉繁體",
+    "zhConvertOpenCcSimp": "OpenCC · 離線轉簡體",
+    "zhConvertOfflineTrad": "離線簡繁 · 轉繁體",
+    "zhConvertOfflineSimp": "離線簡繁 · 轉簡體",
+    "zhConvertFailed": "離線簡繁互轉失敗",
+    "zhConvertUnchanged": "目前文字無需簡繁轉換",
+    "zhConvertToTradToast": "已離線轉換為繁體中文",
+    "zhConvertToSimpToast": "已離線轉換為簡體中文"
   },
   "searchExternal": {
     "groupTitle": "命令列 (CLI) 與 AI 智慧體 (MCP) 介面",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "桌面貼圖",
     "tok_send_to_todo": "加入待辦",
     "tok_toast": "輕提示展示",
-    "tok_custom_step": "自訂步驟"
+    "tok_custom_step": "自訂步驟",
+    "preset_zh_convert_name": "離線簡繁互轉替換",
+    "preset_zh_convert_desc": "基於內建 OpenCC 詞庫 0ms 離線辨識並原位互轉簡繁體（唯讀介面自動彈出預覽）",
+    "tok_zh_convert": "簡繁互轉",
+    "tok_zh_to_trad": "簡體轉繁",
+    "tok_zh_to_simp": "繁體轉簡"
   },
   "backupSync": {
     "stateInSync": "本機與雲端已同步",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "開啟獨立任務中心",
     "badgeQuickTools": "快捷工具",
     "badgeCodeJson": "程式碼 / JSON 片段",
-    "previewPinOrOcr": "可直接懸浮貼圖或擷取文字"
+    "previewPinOrOcr": "可直接懸浮貼圖或擷取文字",
+    "wfZhConvertName": "離線簡繁互轉替換",
+    "wfZhConvertDesc": "讀取目前選取文字 -> OpenCC 離線簡繁互轉 -> 靜默原位替換（唯讀自動降級浮窗）",
+    "zhConvertGuardEdit": "OpenCC 離線詞庫靜默原位簡繁轉換",
+    "zhConvertGuardRO": "OpenCC 離線詞庫預覽簡繁轉換結果"
   },
   "gpuiPresets": {
     "untitledGroup": "未命名的群組",

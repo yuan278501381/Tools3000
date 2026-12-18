@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "기본적으로 화면 고정과 분리됨: 임시 오버레이로 원위치 번역 표시 (Tab 원문 전환, Esc 닫기, 원클릭 고정).",
     "presentationEphemeral": "원위치 임시 오버레이 (권장 · 고정 안 함)",
     "presentationWorkbench": "원위치 워크벤치 (대조 텍스트 포함)",
-    "presentationPin": "그 자리에서 화면 고정 후 번역"
+    "presentationPin": "그 자리에서 화면 고정 후 번역",
+    "zhConvertBtn": "간/번",
+    "zhConvertTip": "OpenCC 오프라인 간체/번체 자동 변환",
+    "zhConvertOpenCcTrad": "OpenCC · 번체 변환",
+    "zhConvertOpenCcSimp": "OpenCC · 간체 변환",
+    "zhConvertOfflineTrad": "오프라인 · 번체 변환",
+    "zhConvertOfflineSimp": "오프라인 · 간체 변환",
+    "zhConvertFailed": "오프라인 간번체 변환에 실패했습니다",
+    "zhConvertUnchanged": "변환할 간체/번체 문자가 없습니다",
+    "zhConvertToTradToast": "오프라인으로 번체 중국어로 변환했습니다",
+    "zhConvertToSimpToast": "오프라인으로 간체 중국어로 변환했습니다"
   },
   "searchExternal": {
     "groupTitle": "CLI 및 AI 에이전트 (MCP) 인터페이스",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "화면에 고정",
     "tok_send_to_todo": "할 일 추가",
     "tok_toast": "알림 표시",
-    "tok_custom_step": "사용자 단계"
+    "tok_custom_step": "사용자 단계",
+    "preset_zh_convert_name": "오프라인 간체/번체 변환",
+    "preset_zh_convert_desc": "내장 OpenCC 사전으로 0ms 오프라인 간체/번체 자동 판별 및 제자리 변환",
+    "tok_zh_convert": "간번체 변환",
+    "tok_zh_to_trad": "번체로",
+    "tok_zh_to_simp": "간체로"
   },
   "backupSync": {
     "stateInSync": "클라우드와 동기화됨",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "독립 To Do 앱 열기",
     "badgeQuickTools": "빠른 도구",
     "badgeCodeJson": "코드 / JSON 조각",
-    "previewPinOrOcr": "바로 핀 고정 또는 문자 추출 가능"
+    "previewPinOrOcr": "바로 핀 고정 또는 문자 추출 가능",
+    "wfZhConvertName": "오프라인 간체/번체 변환",
+    "wfZhConvertDesc": "선택 텍스트 읽기 -> OpenCC 오프라인 간번체 변환 -> 제자리 치환(읽기 전용 시 팝업)",
+    "zhConvertGuardEdit": "OpenCC 오프라인 사전으로 제자리 변환",
+    "zhConvertGuardRO": "OpenCC 오프라인 사전 변환 결과 미리보기"
   },
   "gpuiPresets": {
     "untitledGroup": "제목 없는 그룹",

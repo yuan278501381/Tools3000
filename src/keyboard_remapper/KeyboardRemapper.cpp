@@ -656,6 +656,9 @@ std::optional<tools3000::core::BuiltinCommand> KeyboardRemapper::parseBuiltinCom
     if (lower == "translate_in_place" || lower == "preset.translate_replace") {
         return tools3000::core::BuiltinCommand::TranslateInPlaceReplace;
     }
+    if (lower == "convert_chinese_script" || lower == "zh_convert" || lower == "preset.zh_convert_replace") {
+        return tools3000::core::BuiltinCommand::ConvertChineseScript;
+    }
     if (lower == "super_panel" || lower == "superpanel") {
         return tools3000::core::BuiltinCommand::OpenSuperPanel;
     }

@@ -4118,7 +4118,17 @@
     "capturePresentationDesc": "Independiente de los pines por defecto: muestra la traducción in situ sin crear un pin (Tab alterna original, Esc cierra, o fija en un clic).",
     "presentationEphemeral": "Superposición temporal in situ (Recomendado · Sin pin)",
     "presentationWorkbench": "Panel in situ (Con texto en paralelo)",
-    "presentationPin": "Fijar captura in situ"
+    "presentationPin": "Fijar captura in situ",
+    "zhConvertBtn": "S/T",
+    "zhConvertTip": "Conversión sin conexión Simp./Trad. (OpenCC)",
+    "zhConvertOpenCcTrad": "OpenCC · A Tradicional",
+    "zhConvertOpenCcSimp": "OpenCC · A Simplificado",
+    "zhConvertOfflineTrad": "Offline · A Tradicional",
+    "zhConvertOfflineSimp": "Offline · A Simplificado",
+    "zhConvertFailed": "Error en la conversión sin conexión",
+    "zhConvertUnchanged": "El texto no requiere conversión Simp./Trad.",
+    "zhConvertToTradToast": "Convertido a chino tradicional sin conexión",
+    "zhConvertToSimpToast": "Convertido a chino simplificado sin conexión"
   },
   "searchExternal": {
     "groupTitle": "Interfaz CLI y Agentes de IA (MCP)",
@@ -10198,7 +10208,12 @@
     "tok_pin_clipboard": "Fijar en pantalla",
     "tok_send_to_todo": "Añadir a To Do",
     "tok_toast": "Mostrar aviso",
-    "tok_custom_step": "Paso personalizado"
+    "tok_custom_step": "Paso personalizado",
+    "preset_zh_convert_name": "Conversión Offline Simp./Trad.",
+    "preset_zh_convert_desc": "Convierte texto chino simplificado y tradicional sin conexión al instante con OpenCC",
+    "tok_zh_convert": "Simp./Trad.",
+    "tok_zh_to_trad": "A Tradicional",
+    "tok_zh_to_simp": "A Simplificado"
   },
   "backupSync": {
     "stateInSync": "Sincronizado con la nube",
@@ -10335,7 +10350,11 @@
     "fallbackTodoSub": "Abrir app nativa de To Do",
     "badgeQuickTools": "Herramientas rápidas",
     "badgeCodeJson": "Código / JSON",
-    "previewPinOrOcr": "Listo para fijar u OCR"
+    "previewPinOrOcr": "Listo para fijar u OCR",
+    "wfZhConvertName": "Conversión sin conexión Simp./Trad.",
+    "wfZhConvertDesc": "Leer selección -> conversión offline OpenCC -> reemplazo silencioso en el lugar (emergente si es solo lectura)",
+    "zhConvertGuardEdit": "Conversión en el lugar con OpenCC sin conexión",
+    "zhConvertGuardRO": "Vista previa de conversión offline OpenCC"
   },
   "gpuiPresets": {
     "untitledGroup": "Grupo sin título",

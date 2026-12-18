@@ -6,6 +6,7 @@
 #include "ui/InPlaceTextReplacer.h"
 #include "ui/NativeUiHostClient.h"
 #include "ui/QuickTranslatePopupWindow.h"
+#include "ui/QuickTranslateZhConvertHelper.h"
 #include "clipboard/ClipboardManager.h"
 #include "core/commands/BuiltinCommandBus.h"
 #include "core/config/ConfigManager.h"
@@ -502,6 +503,9 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
             if (savedExternalHwnd && IsWindow(savedExternalHwnd) && GetForegroundWindow() != savedExternalHwnd) {
                 SetForegroundWindow(savedExternalHwnd);
                 Sleep(50);
+            }
+            if (QuickTranslateZhConvertHelper::dispatchPresetIfMatched(wf.id, pt, savedExternalHwnd)) {
+                return;
             }
             InPlaceTextReplacer::instance().runTransformAndReplaceAsync(
                 [wf](const std::string& selectedUtf8) {

@@ -1595,5 +1595,21 @@
   "Workspaces": "Ruang Kerja",
   "Yellow Sticky Note": "Catatan Tempel Kuning",
   "Zoom %.2fx": "Zoom %.2fx",
-  "Zoom Frame %.1fx": "Bingkai Zoom %.1fx"
+  "Zoom Frame %.1fx": "Bingkai Zoom %.1fx",
+  "No script conversion needed": "Tidak perlu konversi aksara",
+  "Converted to Traditional Chinese": "Dikonversi ke Tionghoa Tradisional",
+  "Converted to Simplified Chinese": "Dikonversi ke Tionghoa Sederhana",
+  "Simp/Trad": "Sed./Trad.",
+  "Replace Text": "Ganti Teks",
+  "Copy Result": "Salin Hasil",
+  "Offline Simp/Trad · Auto (OpenCC)": "Sed./Trad. Offline · Otomatis (OpenCC)",
+  "Offline Simplified -> Traditional (OpenCC)": "Offline Sederhana -> Tradisional (OpenCC)",
+  "Offline Traditional -> Simplified (OpenCC)": "Offline Tradisional -> Sederhana (OpenCC)",
+  "OpenCC · Offline": "OpenCC · Offline",
+  "OS Map · Offline": "Peta OS · Offline",
+  "No selected text detected to convert": "Tidak ada teks terpilih yang terdeteksi untuk dikonversi",
+  "Selected text does not need Simplified/Traditional conversion": "Teks terpilih tidak memerlukan konversi aksara",
+  "Focus changed; skipped auto-paste and copied conversion result to clipboard": "Fokus berubah; tempel otomatis dibatalkan dan hasil disalin ke papan klip",
+  "Source window closed; result copied to clipboard": "Jendela sumber ditutup; hasil disalin ke papan klip",
+  "Target selection cleared; result copied to clipboard": "Pilihan teks dibatalkan; hasil disalin ke papan klip"
 }

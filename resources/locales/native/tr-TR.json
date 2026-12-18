@@ -1595,5 +1595,21 @@
   "Workspaces": "Çalışma Alanları",
   "Yellow Sticky Note": "Sarı Yapışkan Not",
   "Zoom %.2fx": "Yakınlaştırma %.2fx",
-  "Zoom Frame %.1fx": "Yakınlaştırma Çerçevesi %.1fx"
+  "Zoom Frame %.1fx": "Yakınlaştırma Çerçevesi %.1fx",
+  "No script conversion needed": "Dönüştürme gerekmiyor",
+  "Converted to Traditional Chinese": "Geleneksel Çinceye dönüştürüldü",
+  "Converted to Simplified Chinese": "Basitleştirilmiş Çinceye dönüştürüldü",
+  "Simp/Trad": "Basit./Gelen.",
+  "Replace Text": "Metni Değiştir",
+  "Copy Result": "Sonucu Kopyala",
+  "Offline Simp/Trad · Auto (OpenCC)": "Çevrimdışı Basit./Gelen. · Otomatik (OpenCC)",
+  "Offline Simplified -> Traditional (OpenCC)": "Çevrimdışı Basitleştirilmiş -> Geleneksel (OpenCC)",
+  "Offline Traditional -> Simplified (OpenCC)": "Çevrimdışı Geleneksel -> Basitleştirilmiş (OpenCC)",
+  "OpenCC · Offline": "OpenCC · Çevrimdışı",
+  "OS Map · Offline": "Sistem · Çevrimdışı",
+  "No selected text detected to convert": "Dönüştürülecek seçili metin bulunamadı",
+  "Selected text does not need Simplified/Traditional conversion": "Seçili metin dönüştürme gerektirmiyor",
+  "Focus changed; skipped auto-paste and copied conversion result to clipboard": "Odak değişti; otomatik yapıştırma atlandı ve sonuç panoya kopyalandı",
+  "Source window closed; result copied to clipboard": "Kaynak pencere kapandı; sonuç panoya kopyalandı",
+  "Target selection cleared; result copied to clipboard": "Hedef seçim kaldırıldı; sonuç panoya kopyalandı"
 }
