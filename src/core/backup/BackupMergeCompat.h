@@ -13,10 +13,12 @@
 #ifndef TOOLS3000_CORE_BACKUP_BACKUPMERGECOMPAT_H
 #define TOOLS3000_CORE_BACKUP_BACKUPMERGECOMPAT_H
 
+#include "core/backup/ConfigBackupTypes.h"
 #include "core/utils/Export.h"
 
 #include <nlohmann/json.hpp>
 
+#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -70,6 +72,29 @@ public:
     /// 通用 "dpapi:<base64>" 当前用户加密/解密原语（与 TranslationService / OcrEngine 存储格式 100% 字节级兼容）
     static bool protectAppSecretDpapi(std::string_view plainSecret, std::string& outStored);
     static bool unprotectAppSecretDpapi(std::string_view storedSecret, std::string& outPlain);
+
+    /// 结构化合并 `backup.saveSettings` 入参：
+    /// 当 `preserveEmptyConnectionFields` 或 `fromSyncAction` 为 true 时，空连接字段绝不擦除硬盘已有非空凭据
+    static void applySettingsUpdateParams(
+        const CloudBackupSettings& current,
+        const nlohmann::json& params,
+        CloudBackupSettings& outNext,
+        CloudBackupSecretUpdates& outSecrets);
+
+    /// 检查当前备份作用域涵盖的本地附属数据文件（To Do / Lua 脚本 / 文本短语 / 翻译记录 / 剪贴板）
+    /// 是否晚于上次同步时间 `lastSyncedAtIso` 发生修改，防止退出自动备份指纹防重误跳过待办等增量变更
+    static bool hasScopeDataModifiedAfterSync(
+        const BackupScope& scope,
+        const std::filesystem::path& dataDir,
+        std::string_view lastSyncedAtIso);
+
+    /// 退出自动备份本地守卫（凭据完整性 + 配置指纹与作用域文件防重）：
+    /// 返回 true 表示本机存在待同步变更可继续远端检查；返回 false 时由 outDecision 给出跳过原因
+    static bool checkAutoBackupExitLocalGuard(
+        const ResolvedBackupConfig& resolved,
+        const nlohmann::json& fullConfigJson,
+        const std::filesystem::path& dataDir,
+        AutoBackupExitEvaluation& outDecision);
 };
 
 }  // namespace tools3000::core::backup

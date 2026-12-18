@@ -230,6 +230,21 @@ struct BackupOperationResult {
     std::vector<BackupSnapshotEntry> snapshots;
 };
 
+/// 退出自动备份安全守卫决策（防无变更重复推送与跨设备远端新快照覆盖冲突）
+enum class AutoBackupExitAction {
+    ProceedUpload = 0,
+    SkipDisabledOrIncomplete = 1,
+    SkipNoLocalChanges = 2,
+    SkipRemoteConflict = 3,
+    SkipRemoteCheckFailed = 4,
+};
+
+struct AutoBackupExitEvaluation {
+    AutoBackupExitAction action = AutoBackupExitAction::SkipDisabledOrIncomplete;
+    std::string reason;
+    std::string remoteLatestSnapshotId;
+};
+
 }  // namespace tools3000::core::backup
 
 #endif  // TOOLS3000_CORE_BACKUP_CONFIGBACKUPTYPES_H
