@@ -14,6 +14,7 @@
 #include "core/utils/DragCursorUtils.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/DWriteLayoutUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/UiThreadJoin.h"
@@ -1871,9 +1872,17 @@ void QuickTranslatePopupWindow::render() {
         : tools3000::core::trW(L"划词", L"Selection");
     const std::wstring providerWide = tools3000::core::WinUtils::utf8ToWstring(m_providerLabelUtf8) +
                                       L" · " + sourceTag;
+    const float providerLeft = m_targetLangRect.right + 10.0f;
+    const float providerMaxRight = (std::max)(providerLeft, m_pinBtnRect.left - 8.0f);
+    const float providerMaxW = providerMaxRight - providerLeft;
+    float providerHitW = providerMaxW;
+    if (m_dwriteFactory && m_badgeFormat && providerMaxW > 20.0f) {
+        const float measuredW = tools3000::core::measureSingleLineTextWidth(
+            m_dwriteFactory.Get(), m_badgeFormat.Get(), providerWide, providerMaxW, 24.0f, providerMaxW);
+        providerHitW = (std::min)(providerMaxW, std::ceil(measuredW) + 8.0f);
+    }
     const D2D1_RECT_F providerRc = D2D1::RectF(
-        m_targetLangRect.right + 10.0f, 10.0f,
-        (std::max)(m_targetLangRect.right + 10.0f, m_pinBtnRect.left - 8.0f), 34.0f);
+        providerLeft, 10.0f, providerLeft + providerHitW, 34.0f);
     m_providerRect = providerRc;
     if (m_badgeFormat && providerRc.right > providerRc.left + 20.0f) {
         const bool providerHovered = (m_hoveredButton == HitButton::ProviderBadge);
@@ -2193,30 +2202,33 @@ void QuickTranslatePopupWindow::render() {
     if (m_hoveredButton == HitButton::ProviderBadge && !m_providerDetailUtf8.empty() &&
         m_dwriteFactory && m_sourceFormat) {
         const std::wstring detailW = tools3000::core::WinUtils::utf8ToWstring(m_providerDetailUtf8);
-        const float maxTipW = (std::max)(140.0f, w - kOuterPadDip * 2.0f);
+        tools3000::core::FloatingTooltipLayoutSpec spec{};
+        spec.anchorRect = m_providerRect;
+        spec.boundsRect = D2D1::RectF(kOuterPadDip, 4.0f, w - kOuterPadDip, h - 4.0f);
+        spec.padX = 9.0f;
+        spec.padY = 6.0f;
+        spec.minWidth = 110.0f;
+        spec.maxWidth = (std::max)(140.0f, w - kOuterPadDip * 2.0f);
+        spec.minHeight = 26.0f;
+        spec.maxHeight = 84.0f;
+        spec.anchorGapY = 4.0f;
+        spec.preferredTopY = kHeaderHeightDip + 4.0f;
+        spec.widthSlack = 2.0f;
+
         Microsoft::WRL::ComPtr<IDWriteTextLayout> tipLayout;
-        if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                detailW.c_str(), static_cast<UINT32>(detailW.size()),
-                m_sourceFormat.Get(), maxTipW - 18.0f, 96.0f, tipLayout.GetAddressOf())) &&
-            tipLayout) {
-            DWRITE_TEXT_METRICS tm{};
-            if (SUCCEEDED(tipLayout->GetMetrics(&tm))) {
-                const float tipW = std::clamp(std::ceil(tm.widthIncludingTrailingWhitespace) + 20.0f, 110.0f, maxTipW);
-                const float tipH = std::clamp(std::ceil(tm.height) + 12.0f, 26.0f, 84.0f);
-                const float tipX = std::clamp(m_providerRect.left, kOuterPadDip, (std::max)(kOuterPadDip, w - kOuterPadDip - tipW));
-                const float tipY = kHeaderHeightDip + 4.0f;
-                const D2D1_RECT_F tipRc = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-                brush->SetColor(palette.bg);
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(tipRc, 7.0f, 7.0f), brush.Get());
-                brush->SetColor(palette.pillBg);
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(tipRc, 7.0f, 7.0f), brush.Get());
-                brush->SetColor(palette.border);
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(tipRc, 7.0f, 7.0f), brush.Get(), 1.0f);
-                brush->SetColor(palette.titleText);
-                m_renderTarget->DrawTextLayout(
-                    D2D1::Point2F(tipRc.left + 9.0f, tipRc.top + 6.0f),
-                    tipLayout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
+        tools3000::core::FloatingTooltipGeometry geom{};
+        if (tools3000::core::prepareMeasuredTooltipLayout(
+                m_dwriteFactory.Get(), m_sourceFormat.Get(), detailW, spec, tipLayout, geom)) {
+            const auto tipRounded = D2D1::RoundedRect(geom.bubbleRect, 7.0f, 7.0f);
+            brush->SetColor(palette.bg);
+            m_renderTarget->FillRoundedRectangle(tipRounded, brush.Get());
+            brush->SetColor(palette.pillBg);
+            m_renderTarget->FillRoundedRectangle(tipRounded, brush.Get());
+            brush->SetColor(palette.border);
+            m_renderTarget->DrawRoundedRectangle(tipRounded, brush.Get(), 1.0f);
+            brush->SetColor(palette.titleText);
+            tools3000::core::drawMeasuredTooltipText(
+                m_renderTarget.Get(), tipLayout.Get(), geom, brush.Get());
         }
     }
 

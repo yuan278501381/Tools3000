@@ -225,7 +225,10 @@ public:
             float totalW = 0.0f;
         };
 
-        const std::wstring pinKeycap = loadCaptureActionShortcutsFromConfig().pin.toWString();
+        const auto pinShortcut = loadCaptureActionShortcutsFromConfig().pin;
+        const std::wstring pinKeycap = (pinShortcut.isBound() && !pinShortcut.isMouseButton())
+            ? pinShortcut.toDisplayWString(isChinese)
+            : std::wstring{};
         std::array<BtnSpec, 5> specs = {{
             {isPausedOrHold ? (tools3000::core::trWCstrFor(isChinese, L"继续", L"Resume")) : (tools3000::core::trWCstrFor(isChinese, L"暂停", L"Pause")),
              isPausedOrHold ? (tools3000::core::trWCstrFor(isChinese, L"暂停", L"Pause")) : (tools3000::core::trWCstrFor(isChinese, L"继续", L"Resume")),

@@ -2074,7 +2074,7 @@ bool UpdateChecker::verifyDownloadedAssetIntegrity(
     const bool isExe = lowName.ends_with(".exe") ||
                        (_wcsicmp(filePath.extension().c_str(), L".exe") == 0);
     if (isExe && requireAuthenticodeForExe) {
-        if (!WinUtils::hasValidAuthenticodeSignature(filePath)) {
+        if (!WinUtils::hasTrustedOrMatchingAuthenticodeSignature(filePath)) {
             outFailReason = "signatureInvalid";
             return false;
         }
@@ -2413,7 +2413,14 @@ bool UpdateChecker::parseContentRangeHeader(
 bool UpdateChecker::shouldRunAutomaticCheck(
     int64_t nowUnix,
     int64_t lastAttemptUnix,
-    int64_t lastSuccessUnix) noexcept {
+    int64_t lastSuccessUnix,
+    std::string_view currentVersion,
+    std::string_view lastAttemptVersion) noexcept {
+    // 版本跃迁（例如刚装完新/旧离线包首次启动）：不沿用旧版遗留的 4 小时冷却，确保紧急热修快速触达
+    if (!currentVersion.empty() && !lastAttemptVersion.empty() &&
+        !isSameVersionTag(currentVersion, lastAttemptVersion)) {
+        return true;
+    }
     if (lastAttemptUnix <= 0 || nowUnix < lastAttemptUnix) {
         return true;
     }
@@ -2422,6 +2429,27 @@ bool UpdateChecker::shouldRunAutomaticCheck(
         ? AutomaticSuccessIntervalSeconds
         : AutomaticFailureRetrySeconds;
     return (nowUnix - lastAttemptUnix) >= cooldownSeconds;
+}
+
+bool UpdateChecker::shouldPreserveStagedReadyPackage(
+    std::string_view stagedStatus,
+    std::string_view stagedVersion,
+    std::string_view stagedFilePath,
+    std::string_view incomingStatus,
+    std::string_view incomingVersion,
+    bool incomingHasUpdate) {
+    if (stagedStatus != "readyToInstall" || stagedVersion.empty() || stagedFilePath.empty()) {
+        return false;
+    }
+    // 后台续检遇断网/接口异常：原样保留已验真的本地就绪包，绝不闪红报错
+    if (incomingStatus == "error" || incomingStatus == "unavailable") {
+        return true;
+    }
+    // 远端最新仍是同一版本（或更旧）：保留本地已就绪包
+    if (incomingHasUpdate && !isNewerVersion(incomingVersion, stagedVersion)) {
+        return true;
+    }
+    return false;
 }
 
 bool UpdateChecker::checkAsync(bool force) {
@@ -2441,13 +2469,15 @@ bool UpdateChecker::checkAsync(bool force) {
     if (!force) {
         {
             std::lock_guard stLock(m_stateMutex);
-            if (m_state.status == "downloading" || m_state.status == "readyToInstall") {
+            // 仅下载进行中跳过；readyToInstall 允许按 4 小时周期继续后台轻查，防止连续发版时永久卡在旧缓存包
+            if (m_state.status == "downloading") {
                 return false;
             }
         }
         const int64_t lastAttempt = config.get<int64_t>("/update/lastAttemptUnix", 0);
         const int64_t lastSuccess = config.get<int64_t>("/update/lastSuccessUnix", 0);
-        if (!shouldRunAutomaticCheck(now, lastAttempt, lastSuccess)) {
+        const std::string lastAttemptVer = config.get<std::string>("/update/lastAttemptVersion", "");
+        if (!shouldRunAutomaticCheck(now, lastAttempt, lastSuccess, currentVersion(), lastAttemptVer)) {
             return false;
         }
     }
@@ -2456,6 +2486,7 @@ bool UpdateChecker::checkAsync(bool force) {
     if (m_stopping.load() || m_busy.exchange(true)) return false;
     if (m_worker.joinable()) m_worker.join();
     config.set("/update/lastAttemptUnix", now);
+    config.set("/update/lastAttemptVersion", currentVersion());
     const bool autoDl = config.get<bool>("/general/autoDownloadUpdates", true);
     {
         std::lock_guard stLock(m_stateMutex);
@@ -2464,23 +2495,26 @@ bool UpdateChecker::checkAsync(bool force) {
             m_state.error.clear();
         }
     }
-    m_worker = std::jthread([this, autoDl](std::stop_token stopToken) {
-        workerMain(stopToken, autoDl);
+    m_worker = std::jthread([this, autoDl, force](std::stop_token stopToken) {
+        workerMain(stopToken, autoDl, force);
     });
     return true;
 }
 
 bool UpdateChecker::downloadUpdateAsync() {
-    return startDownloadInternal(/*isAutoTriggered=*/false);
+    return startDownloadInternal(/*isAutoTriggered=*/false, /*shadowSupersede=*/false);
 }
 
-bool UpdateChecker::startDownloadInternal(bool isAutoTriggered) {
+bool UpdateChecker::startDownloadInternal(bool isAutoTriggered, bool shadowSupersede) {
     if (m_stopping.load()) return false;
     std::string downloadUrl;
     std::string assetName;
     {
         std::lock_guard stLock(m_stateMutex);
-        if (!m_state.hasUpdate || m_state.downloadUrl.empty() || m_state.assetName.empty()) {
+        const UpdateStateSnapshot* src = (shadowSupersede && m_shadowPendingRelease.has_value())
+            ? &(*m_shadowPendingRelease)
+            : &m_state;
+        if (!src->hasUpdate || src->downloadUrl.empty() || src->assetName.empty()) {
             return false;
         }
         if (!isAutoTriggered) {
@@ -2491,15 +2525,15 @@ bool UpdateChecker::startDownloadInternal(bool isAutoTriggered) {
                 LOG_INFO("UpdateChecker: cleared dismissed version on explicit download request");
             }
         }
-        if (m_state.status == "readyToInstall" && !m_state.downloadedFilePath.empty()) {
+        if (!shadowSupersede && m_state.status == "readyToInstall" && !m_state.downloadedFilePath.empty()) {
             std::error_code ec;
             if (std::filesystem::exists(WinUtils::utf8ToWstring(m_state.downloadedFilePath), ec)) {
                 broadcastStateLocked(false, false);
                 return true;
             }
         }
-        downloadUrl = m_state.downloadUrl;
-        assetName = m_state.assetName;
+        downloadUrl = src->downloadUrl;
+        assetName = src->assetName;
     }
     if (!isTrustedReleaseDownloadUrl(downloadUrl) || !isSafeAssetFileName(assetName)) {
         return false;
@@ -2508,8 +2542,8 @@ bool UpdateChecker::startDownloadInternal(bool isAutoTriggered) {
     std::lock_guard lock(m_workerMutex);
     if (m_stopping.load() || m_downloading.exchange(true)) return false;
     if (m_downloadWorker.joinable()) m_downloadWorker.join();
-    m_downloadWorker = std::jthread([this, isAutoTriggered](std::stop_token stopToken) {
-        downloadWorkerMain(stopToken, isAutoTriggered);
+    m_downloadWorker = std::jthread([this, isAutoTriggered, shadowSupersede](std::stop_token stopToken) {
+        downloadWorkerMain(stopToken, isAutoTriggered, shadowSupersede);
     });
     return true;
 }
@@ -2526,25 +2560,48 @@ void UpdateChecker::onPeriodicTick(bool isSystemResume) {
     const bool autoDl = cfg.get<bool>("/general/autoDownloadUpdates", true);
 
     bool triggerPendingDownload = false;
+    bool triggerShadowDownload = false;
     if (checkEnabled && autoDl && !m_downloading.load() && !m_busy.load()) {
         std::lock_guard stLock(m_stateMutex);
-        const bool isDismissed =
-            m_state.hasUpdate && isSameVersionTag(m_state.latestVersion, readDismissedVersion());
-        if (isSystemResume && m_autoDownloadFailures >= MaxAutoDownloadRetries &&
-            m_state.hasUpdate && m_state.status == "available" && !isDismissed) {
-            // Wake from sleep/unlock grants one fresh recovery attempt
-            m_autoDownloadFailures = MaxAutoDownloadRetries - 1;
-            m_nextAutoDownloadRetryUnix = 0;
+        if (m_state.status == "readyToInstall" && m_shadowPendingRelease.has_value()) {
+            const auto& cand = *m_shadowPendingRelease;
+            const bool candDismissed =
+                cand.hasUpdate && isSameVersionTag(cand.latestVersion, readDismissedVersion());
+            if (isSystemResume && m_autoDownloadFailures >= MaxAutoDownloadRetries &&
+                cand.hasUpdate && !candDismissed) {
+                m_autoDownloadFailures = MaxAutoDownloadRetries - 1;
+                m_nextAutoDownloadRetryUnix = 0;
+            }
+            triggerShadowDownload = shouldRetryAutoDownload(
+                autoDl, "available", cand.hasUpdate, candDismissed,
+                m_autoDownloadFailures, unixNow(), m_nextAutoDownloadRetryUnix,
+                /*ignoreBackoff=*/isSystemResume);
+        } else {
+            const bool isDismissed =
+                m_state.hasUpdate && isSameVersionTag(m_state.latestVersion, readDismissedVersion());
+            if (isSystemResume && m_autoDownloadFailures >= MaxAutoDownloadRetries &&
+                m_state.hasUpdate && m_state.status == "available" && !isDismissed) {
+                // Wake from sleep/unlock grants one fresh recovery attempt
+                m_autoDownloadFailures = MaxAutoDownloadRetries - 1;
+                m_nextAutoDownloadRetryUnix = 0;
+            }
+            triggerPendingDownload = shouldRetryAutoDownload(
+                autoDl, m_state.status, m_state.hasUpdate, isDismissed,
+                m_autoDownloadFailures, unixNow(), m_nextAutoDownloadRetryUnix,
+                /*ignoreBackoff=*/isSystemResume);
         }
-        triggerPendingDownload = shouldRetryAutoDownload(
-            autoDl, m_state.status, m_state.hasUpdate, isDismissed,
-            m_autoDownloadFailures, unixNow(), m_nextAutoDownloadRetryUnix,
-            /*ignoreBackoff=*/isSystemResume);
+    }
+
+    if (triggerShadowDownload) {
+        LOG_INFO("UpdateChecker: retrying pending shadow supersede download (resume={})", isSystemResume);
+        if (startDownloadInternal(/*isAutoTriggered=*/true, /*shadowSupersede=*/true)) {
+            return;
+        }
     }
 
     if (triggerPendingDownload) {
         LOG_INFO("UpdateChecker: retrying pending auto-download (resume={})", isSystemResume);
-        if (startDownloadInternal(/*isAutoTriggered=*/true)) {
+        if (startDownloadInternal(/*isAutoTriggered=*/true, /*shadowSupersede=*/false)) {
             return;
         }
     }
@@ -3291,7 +3348,7 @@ bool UpdateChecker::installDownloadedUpdate(std::string& outError) {
     return true;
 }
 
-void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAvailable) {
+void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAvailable, bool isForcedCheck) {
     struct BusyGuard {
         std::atomic<bool>& flag;
         ~BusyGuard() noexcept { flag.store(false); }
@@ -3616,6 +3673,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
     }
 
     bool shouldAutoDownload = false;
+    bool shadowSupersedeDownload = false;
     if (!stopToken.stop_requested()) {
         LOG_INFO("更新检查完成: {}", next.status);
         {
@@ -3630,19 +3688,50 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
             const bool isDismissed =
                 next.hasUpdate && isSameVersionTag(next.latestVersion, readDismissedVersion());
 
-            if (next.hasUpdate && next.latestVersion != m_downloadRetryVersion) {
-                m_downloadRetryVersion = next.latestVersion;
-                m_autoDownloadFailures = 0;
-                m_nextAutoDownloadRetryUnix = 0;
-            }
+            std::error_code readyEc;
+            const bool hasValidStagedReady =
+                (m_state.status == "readyToInstall" && !m_state.downloadedFilePath.empty() &&
+                 std::filesystem::exists(WinUtils::utf8ToWstring(m_state.downloadedFilePath), readyEc));
 
-            m_state = next;
-            shouldAutoDownload = autoDownloadIfAvailable &&
-                                 m_state.hasUpdate &&
-                                 !isDismissed &&
-                                 m_state.status == "available" &&
-                                 !m_state.downloadUrl.empty();
-            broadcastStateLocked(/*emitLegacyResult=*/true, /*emitToast=*/!shouldAutoDownload && !isDismissed);
+            if (hasValidStagedReady &&
+                shouldPreserveStagedReadyPackage(
+                    m_state.status, m_state.latestVersion, m_state.downloadedFilePath,
+                    next.status, next.latestVersion, next.hasUpdate)) {
+                // 后台续检断网或仍是同版：原封不动保留已验真的本地就绪包，绝不闪错或清掉已就绪状态
+                if (isForcedCheck) {
+                    broadcastStateLocked(/*emitLegacyResult=*/true, /*emitToast=*/false);
+                }
+            } else if (hasValidStagedReady && !isForcedCheck && autoDownloadIfAvailable &&
+                       next.hasUpdate && !isDismissed && next.status == "available" &&
+                       !next.downloadUrl.empty() &&
+                       isNewerVersion(next.latestVersion, m_state.latestVersion)) {
+                // 连续发版影子升级：保留旧版 readyToInstall 随时可装，静默在后台拉取更新版，验签落盘后再原子切换
+                if (next.latestVersion != m_downloadRetryVersion) {
+                    m_downloadRetryVersion = next.latestVersion;
+                    m_autoDownloadFailures = 0;
+                    m_nextAutoDownloadRetryUnix = 0;
+                }
+                m_shadowPendingRelease = next;
+                shouldAutoDownload = true;
+                shadowSupersedeDownload = true;
+                LOG_INFO("UpdateChecker: newer release {} detected while {} is staged; downloading in shadow mode",
+                         next.latestVersion, m_state.latestVersion);
+            } else {
+                m_shadowPendingRelease.reset();
+                if (next.hasUpdate && next.latestVersion != m_downloadRetryVersion) {
+                    m_downloadRetryVersion = next.latestVersion;
+                    m_autoDownloadFailures = 0;
+                    m_nextAutoDownloadRetryUnix = 0;
+                }
+
+                m_state = next;
+                shouldAutoDownload = autoDownloadIfAvailable &&
+                                     m_state.hasUpdate &&
+                                     !isDismissed &&
+                                     m_state.status == "available" &&
+                                     !m_state.downloadUrl.empty();
+                broadcastStateLocked(/*emitLegacyResult=*/true, /*emitToast=*/!shouldAutoDownload && !isDismissed);
+            }
         }
     }
 
@@ -3652,11 +3741,11 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
     m_busy = false;
 
     if (shouldAutoDownload && !stopToken.stop_requested()) {
-        (void)startDownloadInternal(/*isAutoTriggered=*/true);
+        (void)startDownloadInternal(/*isAutoTriggered=*/true, shadowSupersedeDownload);
     }
 }
 
-void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTriggered) {
+void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTriggered, bool shadowSupersede) {
     struct DownloadBusyGuard {
         std::atomic<bool>& flag;
         ~DownloadBusyGuard() noexcept { flag.store(false); }
@@ -3668,19 +3757,27 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
     std::string assetName;
     std::string targetVersion;
     uint64_t expectedSize = 0;
+    UpdateStateSnapshot shadowCandidate{};
     {
         std::lock_guard stLock(m_stateMutex);
-        officialDownloadUrl = m_state.downloadUrl;
-        mirrorDownloadUrl = m_state.mirrorDownloadUrl;
-        checksumUrl = m_state.checksumUrl;
-        assetName = m_state.assetName;
-        targetVersion = m_state.latestVersion;
-        expectedSize = m_state.assetSize;
-        m_state.status = "downloading";
-        m_state.downloadedBytes = 0;
-        m_state.progress = 0;
-        m_state.error.clear();
-        broadcastStateLocked(false, false);
+        const UpdateStateSnapshot* src = (shadowSupersede && m_shadowPendingRelease.has_value())
+            ? &(*m_shadowPendingRelease)
+            : &m_state;
+        officialDownloadUrl = src->downloadUrl;
+        mirrorDownloadUrl = src->mirrorDownloadUrl;
+        checksumUrl = src->checksumUrl;
+        assetName = src->assetName;
+        targetVersion = src->latestVersion;
+        expectedSize = src->assetSize;
+        if (shadowSupersede && m_shadowPendingRelease.has_value()) {
+            shadowCandidate = *m_shadowPendingRelease;
+        } else {
+            m_state.status = "downloading";
+            m_state.downloadedBytes = 0;
+            m_state.progress = 0;
+            m_state.error.clear();
+            broadcastStateLocked(false, false);
+        }
     }
 
     if (mirrorDownloadUrl.empty() && !targetVersion.empty() && !assetName.empty()) {
@@ -3747,10 +3844,12 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
         if (candIdx > 0) {
             std::error_code rmEc;
             std::filesystem::remove(partPath, rmEc);
-            std::lock_guard stLock(m_stateMutex);
-            m_state.downloadedBytes = 0;
-            m_state.progress = 0;
-            broadcastStateLocked(false, false);
+            if (!shadowSupersede) {
+                std::lock_guard stLock(m_stateMutex);
+                m_state.downloadedBytes = 0;
+                m_state.progress = 0;
+                broadcastStateLocked(false, false);
+            }
         }
 
         const int maxInlineAttempts = candidate.isMirror ? 2 : 3;
@@ -3924,7 +4023,8 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                                     }
                                     written += got;
                                     const auto nowTick = std::chrono::steady_clock::now();
-                                    if (std::chrono::duration_cast<std::chrono::milliseconds>(nowTick - lastEmit).count() >= 250) {
+                                    if (!shadowSupersede &&
+                                        std::chrono::duration_cast<std::chrono::milliseconds>(nowTick - lastEmit).count() >= 250) {
                                         lastEmit = nowTick;
                                         const int pct = (candidateExpectedSize > 0)
                                             ? std::clamp(static_cast<int>((written * 100ULL) / candidateExpectedSize), 0, 99)
@@ -4047,19 +4147,25 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
         if (ok) {
             m_autoDownloadFailures = 0;
             m_nextAutoDownloadRetryUnix = 0;
+            if (shadowSupersede && !shadowCandidate.latestVersion.empty()) {
+                m_state = shadowCandidate;
+            }
+            m_shadowPendingRelease.reset();
             m_state.status = "readyToInstall";
             m_state.downloadedBytes = std::filesystem::file_size(finalPath, ec);
             m_state.progress = 100;
             m_state.downloadedFilePath = WinUtils::wstringToUtf8(finalPath.wstring());
             m_state.error.clear();
-            LOG_INFO("UpdateChecker: update package verified and ready (asset={}, source={})",
-                     assetName, verifiedSourceLabel);
-            broadcastStateLocked(false, /*emitToast=*/true);
+            LOG_INFO("UpdateChecker: update package verified and ready (asset={}, source={}, shadow={})",
+                     assetName, verifiedSourceLabel, shadowSupersede);
+            broadcastStateLocked(shadowSupersede, /*emitToast=*/true);
         } else {
-            m_state.status = "available";
-            m_state.progress = 0;
-            m_state.downloadedBytes = 0;
-            m_state.error = errCode;
+            if (!shadowSupersede) {
+                m_state.status = "available";
+                m_state.progress = 0;
+                m_state.downloadedBytes = 0;
+                m_state.error = errCode;
+            }
             if (isAutoTriggered) {
                 if (m_downloadRetryVersion != targetVersion) {
                     m_downloadRetryVersion = targetVersion;
@@ -4073,13 +4179,15 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                     nextRetryDelayMs = static_cast<uint32_t>(delaySec * 1000LL);
                 }
                 LOG_WARN(
-                    "UpdateChecker: auto-download failed (err={}, failure={}/{}, nextRetrySec={})",
+                    "UpdateChecker: auto-download failed (err={}, failure={}/{}, nextRetrySec={}, shadow={})",
                     errCode, m_autoDownloadFailures, MaxAutoDownloadRetries,
-                    m_autoDownloadFailures < MaxAutoDownloadRetries ? delaySec : 0);
+                    m_autoDownloadFailures < MaxAutoDownloadRetries ? delaySec : 0, shadowSupersede);
             } else {
                 LOG_WARN("UpdateChecker: update download failed ({})", errCode);
             }
-            broadcastStateLocked(false, false);
+            if (!shadowSupersede) {
+                broadcastStateLocked(false, false);
+            }
         }
     }
 

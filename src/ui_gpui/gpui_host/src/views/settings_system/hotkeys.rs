@@ -730,7 +730,12 @@ impl SettingsAppView {
                                             pal,
                                         )
                                         .tooltip(|w, cx| {
-                                            Tooltip::new(i18n::tr_zh_str("点击录制单键或组合键")).build(w, cx)
+                                            Tooltip::new(i18n::t_or_str(
+                                                "",
+                                                "点击录制键盘键、鼠标中键或侧键 (Esc 取消)",
+                                                "Click to record key, middle click, or mouse X1/X2 (Esc to cancel)",
+                                            ))
+                                            .build(w, cx)
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if is_rec {
@@ -740,8 +745,11 @@ impl SettingsAppView {
                                             }
                                         }))
                                         .child(if is_rec {
-                                            sys_hotkey_recording_prompt(i18n::tr_zh_str("请按单键或组合键..."), pal)
-                                                .into_any_element()
+                                            sys_hotkey_recording_prompt(
+                                                i18n::t_or_str("", "请按键 / 鼠标中键 / 侧键...", "Press key / Middle / X1 / X2..."),
+                                                pal,
+                                            )
+                                            .into_any_element()
                                         } else if cur.is_empty() {
                                             sys_hotkey_empty_prompt(i18n::tr_zh_str("未设置 · 点击录制"), pal).into_any_element()
                                         } else {

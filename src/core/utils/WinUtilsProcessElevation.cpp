@@ -22,6 +22,7 @@
 #include <vector>
 
 #pragma comment(lib, "wintrust.lib")
+#pragma comment(lib, "crypt32.lib")
 
 namespace tools3000::core {
 
@@ -744,10 +745,12 @@ bool WinUtils::isProcessElevated() {
     return isCurrentProcessElevated();
 }
 
-bool WinUtils::hasValidAuthenticodeSignature(const std::filesystem::path& filePath) {
-    if (filePath.empty()) return false;
+namespace {
+
+LONG verifyAuthenticodeTrustStatus(const std::filesystem::path& filePath) {
+    if (filePath.empty()) return TRUST_E_NOSIGNATURE;
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(filePath, ec) || ec) return false;
+    if (!std::filesystem::is_regular_file(filePath, ec) || ec) return TRUST_E_NOSIGNATURE;
 
     const std::wstring widePath = filePath.wstring();
     WINTRUST_FILE_INFO fileInfo{};
@@ -769,8 +772,154 @@ bool WinUtils::hasValidAuthenticodeSignature(const std::filesystem::path& filePa
 
     trustData.dwStateAction = WTD_STATEACTION_CLOSE;
     WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &policyGuid, &trustData);
+    return status;
+}
 
-    return status == ERROR_SUCCESS;
+std::filesystem::path currentModuleExecutablePath() {
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (len == 0) return {};
+        if (len < buf.size() - 1) {
+            buf.resize(len);
+            return std::filesystem::path(buf);
+        }
+        if (buf.size() >= 32768) return {};
+        buf.resize(buf.size() * 2);
+    }
+}
+
+}  // namespace
+
+bool WinUtils::hasValidAuthenticodeSignature(const std::filesystem::path& filePath) {
+    return verifyAuthenticodeTrustStatus(filePath) == ERROR_SUCCESS;
+}
+
+bool WinUtils::isUntrustedRootOnlyTrustStatus(long trustStatus) {
+    return trustStatus == CERT_E_UNTRUSTEDROOT || trustStatus == CERT_E_CHAINING;
+}
+
+std::string WinUtils::getAuthenticodeSignerSha256(const std::filesystem::path& filePath) {
+    if (filePath.empty()) return {};
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(filePath, ec) || ec) return {};
+
+    const std::wstring widePath = filePath.wstring();
+    DWORD encoding = 0;
+    DWORD contentType = 0;
+    DWORD formatType = 0;
+    HCERTSTORE hStore = nullptr;
+    HCRYPTMSG hMsg = nullptr;
+
+    if (!CryptQueryObject(
+            CERT_QUERY_OBJECT_FILE,
+            widePath.c_str(),
+            CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+            CERT_QUERY_FORMAT_FLAG_BINARY,
+            0,
+            &encoding,
+            &contentType,
+            &formatType,
+            &hStore,
+            &hMsg,
+            nullptr)) {
+        return {};
+    }
+
+    struct CryptoHandleGuard {
+        HCERTSTORE store = nullptr;
+        HCRYPTMSG msg = nullptr;
+        PCCERT_CONTEXT cert = nullptr;
+        ~CryptoHandleGuard() {
+            if (cert) CertFreeCertificateContext(cert);
+            if (msg) CryptMsgClose(msg);
+            if (store) CertCloseStore(store, 0);
+        }
+    } guard{hStore, hMsg, nullptr};
+
+    DWORD signerInfoSize = 0;
+    if (!CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, nullptr, &signerInfoSize) ||
+        signerInfoSize == 0) {
+        return {};
+    }
+    std::vector<BYTE> signerInfoBuf(signerInfoSize);
+    if (!CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, signerInfoBuf.data(), &signerInfoSize)) {
+        return {};
+    }
+    auto* signerInfo = reinterpret_cast<PCMSG_SIGNER_INFO>(signerInfoBuf.data());
+
+    CERT_INFO certInfo{};
+    certInfo.Issuer = signerInfo->Issuer;
+    certInfo.SerialNumber = signerInfo->SerialNumber;
+    guard.cert = CertFindCertificateInStore(
+        hStore,
+        X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+        0,
+        CERT_FIND_SUBJECT_CERT,
+        &certInfo,
+        nullptr);
+    if (!guard.cert || !guard.cert->pCertInfo) {
+        return {};
+    }
+
+    // 验证 PKCS#7 签名确实由该叶证书私钥签发且结构未被破坏
+    if (!CryptMsgControl(hMsg, 0, CMSG_CTRL_VERIFY_SIGNATURE, guard.cert->pCertInfo)) {
+        return {};
+    }
+
+    BYTE sha256Bytes[32]{};
+    DWORD sha256Len = sizeof(sha256Bytes);
+    if (!CertGetCertificateContextProperty(
+            guard.cert, CERT_SHA256_HASH_PROP_ID, sha256Bytes, &sha256Len) ||
+        sha256Len != 32) {
+        return {};
+    }
+
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(64);
+    for (DWORD i = 0; i < sha256Len; ++i) {
+        hex.push_back(kHex[(sha256Bytes[i] >> 4) & 0x0F]);
+        hex.push_back(kHex[sha256Bytes[i] & 0x0F]);
+    }
+    return hex;
+}
+
+bool WinUtils::hasTrustedOrMatchingAuthenticodeSignature(
+    const std::filesystem::path& filePath,
+    const std::filesystem::path& referenceHostPath) {
+    const LONG targetStatus = verifyAuthenticodeTrustStatus(filePath);
+    if (targetStatus == ERROR_SUCCESS) {
+        return true;
+    }
+    // 严格仅当 PE 摘要完整且唯一错误为「根证书未受系统信任」时才允许进入同源签名比对；
+    // 任何篡改 (TRUST_E_BAD_DIGEST)、未签名、过期、吊销或显式拉黑一律直接拒绝。
+    if (!isUntrustedRootOnlyTrustStatus(targetStatus)) {
+        return false;
+    }
+
+    const std::filesystem::path hostPath =
+        referenceHostPath.empty() ? currentModuleExecutablePath() : referenceHostPath;
+    if (hostPath.empty()) {
+        return false;
+    }
+
+    const LONG hostStatus = verifyAuthenticodeTrustStatus(hostPath);
+    // 防降级红线：若当前运行宿主已具备系统受信任 CA 签名（如未来 SignPath 公信签），
+    // 则绝不允许降级接受任何不受系统根 CA 信任的安装包！
+    if (hostStatus == ERROR_SUCCESS) {
+        return false;
+    }
+    if (!isUntrustedRootOnlyTrustStatus(hostStatus)) {
+        return false;
+    }
+
+    const std::string targetThumb = getAuthenticodeSignerSha256(filePath);
+    if (targetThumb.size() != 64) {
+        return false;
+    }
+    const std::string hostThumb = getAuthenticodeSignerSha256(hostPath);
+    return hostThumb.size() == 64 && targetThumb == hostThumb;
 }
 
 }  // namespace tools3000::core

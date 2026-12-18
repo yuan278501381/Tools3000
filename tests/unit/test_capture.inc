@@ -27058,3 +27058,289 @@ TEST(CaptureToolbarPressStateTest, HighPollingRateQueueGuardsAndCaptureOwnership
     EXPECT_TRUE(snapOwned.active);
     EXPECT_TRUE(snapOwned.acquiredCapture);
 }
+
+// #296 & #302 回归测试：
+// 1) 透明 PNG 像素探测、可命中透明保底及 image/png 剪贴板读取保留 4 通道 Alpha；
+// 2) 截图内动作快捷键支持鼠标中键与侧键 X1/X2 解析、派发与本地化显示，长截图条隐藏无效鼠标键帽。
+TEST(CaptureTransparentPinAndMouseShortcutTest, TransparentPngPerPixelAlphaAndMouseSideShortcuts) {
+    using namespace tools3000::capture;
+
+    // 1. 透明探测：3 通道与全不透明 4 通道返回 false，含 alpha < 255 像素返回 true
+    cv::Mat opaqueBgr(16, 16, CV_8UC3, cv::Scalar(20, 120, 220));
+    EXPECT_FALSE(PinAlphaUtils::imageHasRealTransparency(opaqueBgr));
+
+    cv::Mat opaqueBgra(16, 16, CV_8UC4, cv::Scalar(20, 120, 220, 255));
+    EXPECT_FALSE(PinAlphaUtils::imageHasRealTransparency(opaqueBgra));
+
+    cv::Mat transparentPng(16, 16, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+    transparentPng(cv::Rect(4, 4, 8, 8)) = cv::Scalar(240, 80, 30, 200);
+    EXPECT_TRUE(PinAlphaUtils::imageHasRealTransparency(transparentPng));
+
+    // 2. 命中保底：仅将 alpha==0 写入 (0,0,0,1)，不改动半透明与不透明像素
+    uint32_t pixels[4] = {0x00000000u, 0x00123456u, 0x80112233u, 0xFF445566u};
+    PinAlphaUtils::applyTransparentHitTestAlphaFloor(pixels, 4);
+    EXPECT_EQ(pixels[0], 0x01000000u);
+    EXPECT_EQ(pixels[1], 0x01000000u);
+    EXPECT_EQ(pixels[2], 0x80112233u);
+    EXPECT_EQ(pixels[3], 0xFF445566u);
+
+    // 3. 剪贴板 "image/png" 格式应保留透明 PNG 4 通道 Alpha
+    std::vector<uchar> encodedPng;
+    ASSERT_TRUE(cv::imencode(".png", transparentPng, encodedPng));
+    const UINT fmtImagePng = RegisterClipboardFormatW(L"image/png");
+    ASSERT_NE(fmtImagePng, 0u);
+    bool wroteClip = false;
+    for (int retry = 0; retry < 30 && !wroteClip; ++retry) {
+        if (OpenClipboard(nullptr)) {
+            EmptyClipboard();
+            HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, encodedPng.size());
+            if (hg) {
+                void* p = GlobalLock(hg);
+                if (p) {
+                    std::memcpy(p, encodedPng.data(), encodedPng.size());
+                    GlobalUnlock(hg);
+                    if (SetClipboardData(fmtImagePng, hg)) {
+                        wroteClip = true;
+                    } else {
+                        GlobalFree(hg);
+                    }
+                } else {
+                    GlobalFree(hg);
+                }
+            }
+            CloseClipboard();
+        } else {
+            Sleep(10);
+        }
+    }
+    ASSERT_TRUE(wroteClip);
+    const cv::Mat decodedClip = ClipboardUtils::readImageFromClipboard();
+    ASSERT_FALSE(decodedClip.empty());
+    EXPECT_EQ(decodedClip.type(), CV_8UC4);
+    EXPECT_EQ(decodedClip.at<cv::Vec4b>(0, 0)[3], 0);
+    EXPECT_EQ(decodedClip.at<cv::Vec4b>(6, 6)[3], 200);
+
+    // 5. 截图内动作快捷键：MouseMiddle / MouseX1 / MouseX2 解析、派发与本地化显示
+    bool okMid = false, okX1 = false, okX2 = false;
+    const auto scMid = parseCaptureActionShortcut("MouseMiddle", &okMid);
+    const auto scX1  = parseCaptureActionShortcut("Ctrl+MouseX1", &okX1);
+    const auto scX2  = parseCaptureActionShortcut("MouseX2", &okX2);
+    ASSERT_TRUE(okMid && okX1 && okX2);
+    EXPECT_TRUE(scMid.isMouseButton());
+    EXPECT_TRUE(scX1.isMouseButton());
+    EXPECT_TRUE(scX2.isMouseButton());
+    EXPECT_EQ(scMid.vk, static_cast<WPARAM>(VK_MBUTTON));
+    EXPECT_EQ(scX1.vk, static_cast<WPARAM>(VK_XBUTTON1));
+    EXPECT_EQ(scX2.vk, static_cast<WPARAM>(VK_XBUTTON2));
+    EXPECT_EQ(scMid.toDisplayWString(true), L"鼠标中键");
+    EXPECT_EQ(scMid.toDisplayWString(false), L"Mid Click");
+    EXPECT_EQ(scX1.toDisplayWString(true), L"Ctrl+侧键 1");
+    EXPECT_EQ(scX2.toDisplayWString(false), L"Mouse X2");
+
+    CaptureActionShortcuts customSc = CaptureActionShortcuts::defaults();
+    customSc.pin = scX1;
+    customSc.ocr = scX2;
+    CaptureKeyContext selCtx{};
+    selCtx.mode = OverlayMode::Screenshot;
+    selCtx.overlayState = OverlayState::Selected;
+    EXPECT_EQ(
+        CaptureShortcutPolicy::resolveKeyDown(selCtx, VK_XBUTTON1, true, false, false, customSc, false).action,
+        CaptureShortcutAction::PinSelection);
+    EXPECT_EQ(
+        CaptureShortcutPolicy::resolveKeyDown(selCtx, VK_XBUTTON2, false, false, false, customSc, false).action,
+        CaptureShortcutAction::ExtractTextFromSelection);
+}
+
+TEST(CaptureRegressionTest, DWriteLayoutUtils_TooltipAlignmentZeroDriftAndHudGuard) {
+    using namespace tools3000::core;
+    using Microsoft::WRL::ComPtr;
+
+    ComPtr<IDWriteFactory> dwriteFactory;
+    ASSERT_HRESULT_SUCCEEDED(DWriteCreateFactory(
+        DWRITE_FACTORY_TYPE_SHARED,
+        __uuidof(IDWriteFactory),
+        reinterpret_cast<IUnknown**>(dwriteFactory.GetAddressOf())));
+    ASSERT_NE(dwriteFactory, nullptr);
+
+    // 1. 复现 Issue #311：父 IDWriteTextFormat 为居中+不换行+省略号（1:1 对齐 OcrResultWindow::m_hintFormat）
+    const std::wstring tipText = L"识别引擎: PP-OCRv6 轻量 · CPU DNN · 290 ms";
+    for (float scale : {1.0f, 1.5f, 2.0f}) {
+        ComPtr<IDWriteTextFormat> hintFormat;
+        ASSERT_HRESULT_SUCCEEDED(dwriteFactory->CreateTextFormat(
+            L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 12.0f * scale, L"zh-CN", &hintFormat));
+        hintFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        hintFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        ComPtr<IDWriteInlineObject> ellipsisSign;
+        if (SUCCEEDED(dwriteFactory->CreateEllipsisTrimmingSign(hintFormat.Get(), &ellipsisSign))) {
+            DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            hintFormat->SetTrimming(&trimming, ellipsisSign.Get());
+        }
+
+        // 1a. 对照组：未隔离父格式直接建 96*scale 高布局 -> tm.top 远超 25*scale（文字必然飞出 30px 气泡外）
+        ComPtr<IDWriteTextLayout> rawLayout;
+        ASSERT_HRESULT_SUCCEEDED(dwriteFactory->CreateTextLayout(
+            tipText.c_str(), static_cast<UINT32>(tipText.size()),
+            hintFormat.Get(), 420.0f * scale, 96.0f * scale, &rawLayout));
+        DWRITE_TEXT_METRICS rawTm{};
+        ASSERT_HRESULT_SUCCEEDED(rawLayout->GetMetrics(&rawTm));
+        EXPECT_GT(rawTm.top, 25.0f * scale);
+
+        // 1b. 修复组：prepareMeasuredTooltipLayout 显式锁定 LEADING+NEAR+WRAP 并收紧内盒
+        FloatingTooltipLayoutSpec spec{};
+        spec.anchorRect = D2D1::RectF(210.0f * scale, 10.0f * scale, 330.0f * scale, 34.0f * scale);
+        spec.boundsRect = D2D1::RectF(12.0f * scale, 6.0f * scale, 720.0f * scale, 480.0f * scale);
+        spec.padX = 9.0f * scale;
+        spec.padY = 6.0f * scale;
+        spec.minWidth = 120.0f * scale;
+        spec.maxWidth = 680.0f * scale;
+        spec.minHeight = 26.0f * scale;
+        spec.maxHeight = 88.0f * scale;
+        spec.preferredTopY = 46.0f * scale;
+        spec.widthSlack = 2.0f * scale;
+
+        ComPtr<IDWriteTextLayout> tipLayout;
+        FloatingTooltipGeometry geom{};
+        ASSERT_TRUE(prepareMeasuredTooltipLayout(
+            dwriteFactory.Get(), hintFormat.Get(), tipText, spec, tipLayout, geom));
+        ASSERT_NE(tipLayout, nullptr);
+
+        DWRITE_TEXT_METRICS fixedTm{};
+        ASSERT_HRESULT_SUCCEEDED(tipLayout->GetMetrics(&fixedTm));
+        EXPECT_NEAR(fixedTm.top, 0.0f, 0.01f);
+        EXPECT_NEAR(fixedTm.left, 0.0f, 0.01f);
+        EXPECT_GE(geom.textOriginX, geom.bubbleRect.left + spec.padX - 0.1f);
+        EXPECT_GE(geom.textOriginY, geom.bubbleRect.top + spec.padY - 0.5f);
+        EXPECT_LE(geom.textOriginY + fixedTm.height, geom.bubbleRect.bottom - spec.padY + 0.5f);
+        EXPECT_GE(geom.textClipRect.left, geom.bubbleRect.left);
+        EXPECT_LE(geom.textClipRect.right, geom.bubbleRect.right);
+        EXPECT_GE(geom.textClipRect.top, geom.bubbleRect.top);
+        EXPECT_LE(geom.textClipRect.bottom, geom.bubbleRect.bottom);
+    }
+
+    // 2. 窄窗多行折行 + 边界夹紧验证
+    {
+        ComPtr<IDWriteTextFormat> fmt;
+        ASSERT_HRESULT_SUCCEEDED(dwriteFactory->CreateTextFormat(
+            L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"zh-CN", &fmt));
+        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+        FloatingTooltipLayoutSpec narrowSpec{};
+        narrowSpec.anchorRect = D2D1::RectF(150.0f, 10.0f, 200.0f, 32.0f);
+        narrowSpec.boundsRect = D2D1::RectF(12.0f, 8.0f, 220.0f, 240.0f);
+        narrowSpec.maxWidth = 208.0f;
+        narrowSpec.maxHeight = 88.0f;
+        narrowSpec.preferredTopY = 44.0f;
+
+        const std::wstring longTip =
+            L"识别引擎: PP-OCRv6 高精度离线模型 · CPU DNN · 耗时 290 ms · 多语种混合段落检测";
+        ComPtr<IDWriteTextLayout> tipLayout;
+        FloatingTooltipGeometry geom{};
+        ASSERT_TRUE(prepareMeasuredTooltipLayout(
+            dwriteFactory.Get(), fmt.Get(), longTip, narrowSpec, tipLayout, geom));
+        DWRITE_TEXT_METRICS tm{};
+        ASSERT_HRESULT_SUCCEEDED(tipLayout->GetMetrics(&tm));
+        EXPECT_GE(tm.lineCount, 2u);
+        EXPECT_NEAR(tm.top, 0.0f, 0.01f);
+        EXPECT_GE(geom.bubbleRect.left, narrowSpec.boundsRect.left - 0.1f);
+        EXPECT_LE(geom.bubbleRect.right, narrowSpec.boundsRect.right + 0.1f);
+        EXPECT_LE(geom.bubbleRect.bottom, narrowSpec.boundsRect.bottom + 0.1f);
+    }
+
+    // 3. 阿拉伯语 RTL 方向下收紧 SetMaxWidth，确保文本绝不飞出气泡右边界
+    {
+        ComPtr<IDWriteTextFormat> rtlFmt;
+        ASSERT_HRESULT_SUCCEEDED(dwriteFactory->CreateTextFormat(
+            L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"ar-SA", &rtlFmt));
+        rtlFmt->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+        rtlFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+        FloatingTooltipLayoutSpec rtlSpec{};
+        rtlSpec.anchorRect = D2D1::RectF(40.0f, 10.0f, 160.0f, 34.0f);
+        rtlSpec.boundsRect = D2D1::RectF(12.0f, 6.0f, 680.0f, 400.0f);
+        rtlSpec.maxWidth = 640.0f;
+        rtlSpec.preferredTopY = 46.0f;
+
+        ComPtr<IDWriteTextLayout> rtlLayout;
+        FloatingTooltipGeometry rtlGeom{};
+        ASSERT_TRUE(prepareMeasuredTooltipLayout(
+            dwriteFactory.Get(), rtlFmt.Get(), L"PP-OCRv6 · 290 ms", rtlSpec, rtlLayout, rtlGeom));
+        DWRITE_TEXT_METRICS rtlTm{};
+        ASSERT_HRESULT_SUCCEEDED(rtlLayout->GetMetrics(&rtlTm));
+        EXPECT_FLOAT_EQ(rtlLayout->GetMaxWidth(), rtlGeom.textInnerWidth);
+        EXPECT_GE(rtlTm.left, -0.5f);
+        EXPECT_LE(rtlTm.left + rtlTm.width, rtlGeom.textInnerWidth + 1.0f);
+        EXPECT_NEAR(rtlTm.top, 0.0f, 0.01f);
+    }
+
+    // 4. 底部空间不足时自动翻转至锚点上方，且严格夹紧于 boundsRect 内
+    {
+        FloatingTooltipLayoutSpec flipSpec{};
+        flipSpec.anchorRect = D2D1::RectF(80.0f, 170.0f, 180.0f, 192.0f);
+        flipSpec.boundsRect = D2D1::RectF(10.0f, 10.0f, 400.0f, 200.0f);
+        flipSpec.allowFlipAbove = true;
+        const FloatingTooltipGeometry g = computeFloatingTooltipGeometry(160.0f, 22.0f, flipSpec);
+        EXPECT_TRUE(g.flippedAbove);
+        EXPECT_GE(g.bubbleRect.top, flipSpec.boundsRect.top);
+        EXPECT_LE(g.bubbleRect.bottom, flipSpec.anchorRect.top);
+    }
+
+    // 5. 复现 CaptureRenderer 尺寸条复用居中格式导致文字右偏 +4px，验证 normalizeTextLayoutAlignment 清零偏移
+    {
+        ComPtr<IDWriteTextFormat> infoFmt;
+        ASSERT_HRESULT_SUCCEEDED(dwriteFactory->CreateTextFormat(
+            L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-US", &infoFmt));
+        infoFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        infoFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+        const std::wstring seg = L"1920 x 1080";
+        const float segW = measureSingleLineTextWidth(dwriteFactory.Get(), infoFmt.Get(), seg, 400.0f, 30.0f);
+        ASSERT_GT(segW, 30.0f);
+
+        ComPtr<IDWriteTextLayout> hudLayout;
+        ASSERT_HRESULT_SUCCEEDED(dwriteFactory->CreateTextLayout(
+            seg.c_str(), static_cast<UINT32>(seg.size()),
+            infoFmt.Get(), segW + 8.0f, 26.0f, &hudLayout));
+        DWRITE_TEXT_METRICS driftedTm{};
+        ASSERT_HRESULT_SUCCEEDED(hudLayout->GetMetrics(&driftedTm));
+        EXPECT_GE(driftedTm.left, 3.0f); // 未重置对齐时被迫右偏 ~4px
+
+        normalizeTextLayoutAlignment(
+            hudLayout.Get(),
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            DWRITE_WORD_WRAPPING_NO_WRAP);
+        DWRITE_TEXT_METRICS alignedTm{};
+        ASSERT_HRESULT_SUCCEEDED(hudLayout->GetMetrics(&alignedTm));
+        EXPECT_NEAR(alignedTm.left, 0.0f, 0.5f);
+        EXPECT_GT(alignedTm.top, 0.0f); // 垂直居中继续生效
+    }
+
+    // 6. DWriteTextFormatScope RAII 退出作用域 100% 恢复原对齐与换行状态
+    {
+        ComPtr<IDWriteTextFormat> scopedFmt;
+        ASSERT_HRESULT_SUCCEEDED(dwriteFactory->CreateTextFormat(
+            L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-US", &scopedFmt));
+        scopedFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        scopedFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        scopedFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        {
+            DWriteTextFormatScope guard(
+                scopedFmt.Get(),
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                DWRITE_WORD_WRAPPING_NO_WRAP);
+            EXPECT_EQ(scopedFmt->GetTextAlignment(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            EXPECT_EQ(scopedFmt->GetParagraphAlignment(), DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            EXPECT_EQ(scopedFmt->GetWordWrapping(), DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+        EXPECT_EQ(scopedFmt->GetTextAlignment(), DWRITE_TEXT_ALIGNMENT_LEADING);
+        EXPECT_EQ(scopedFmt->GetParagraphAlignment(), DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        EXPECT_EQ(scopedFmt->GetWordWrapping(), DWRITE_WORD_WRAPPING_WRAP);
+    }
+}
