@@ -444,6 +444,7 @@ set(SEARCH_OBJECT_SOURCES
     src/search/SystemCommandCatalog.cpp
     src/search/InstalledAppIndex.cpp
     src/search/EverythingIpcBridge.cpp
+    src/search/EverythingIpcProbe.cpp
 )
 add_library(search_objects OBJECT ${SEARCH_OBJECT_SOURCES})
 target_include_directories(search_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)

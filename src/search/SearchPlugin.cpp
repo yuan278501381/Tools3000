@@ -22,6 +22,7 @@
 #include "common/search_protocol/PipeEndpoint.h"
 #include "service/SearchHistoryProtocol.h"
 #include "common/search_protocol/SearchRequestLimits.h"
+#include "search/EverythingIpcProbe.h"
 #include <windows.h>
 #include <sddl.h>
 #include <shellapi.h>
@@ -587,7 +588,10 @@ static bool ensureSearchServiceRunning() {
     }
 
     DWORD scmError = ERROR_SUCCESS;
-    const auto scmResult = startScmServiceAndWait(scmError);
+    ScmEndpointResult scmResult = ScmEndpointResult::AllowPortableFallback;
+    if (!tools3000::search::everything::preferPortableService(g_forcePortableService)) {
+        scmResult = startScmServiceAndWait(scmError);
+    }
     if (scmResult == ScmEndpointResult::Ready) return true;
     if (scmResult == ScmEndpointResult::Unavailable) {
         SetLastError(scmError);
