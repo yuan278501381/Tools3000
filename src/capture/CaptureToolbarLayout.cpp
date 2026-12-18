@@ -802,12 +802,18 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                 const NumberBadgeShape dispShape = (state.activeElement && state.activeElement->tool == MarkupTool::Number)
                     ? state.activeElement->numberShape
                     : state.currentNumberShape;
+                const bool dispHideLabel = (state.activeElement && state.activeElement->tool == MarkupTool::Number)
+                    ? state.activeElement->hideNumberLabel
+                    : state.currentNumberHideLabel;
+                const std::wstring fmtTag = dispHideLabel
+                    ? std::wstring(tools3000::core::trWCstrFor(zh, L"圆点", L"Dot"))
+                    : numberFormatToolbarTag(dispFmt);
                 specs.push_back({ToolbarCommand::ResetNumberCounter, MarkupTool::Number, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
                 // 序号形状并排二选一分段槽：[圆标 | 方标]
                 specs.push_back({ToolbarCommand::ToggleNumberShape, MarkupTool::Number, {}, L"", 28.0f, static_cast<int>(NumberBadgeShape::Circle), LineStyle::Solid, ArrowStyle::Standard, dispShape == NumberBadgeShape::Circle, false, true, true});
                 specs.push_back({ToolbarCommand::ToggleNumberShape, MarkupTool::Number, {}, L"", 28.0f, static_cast<int>(NumberBadgeShape::RoundedSquare), LineStyle::Solid, ArrowStyle::Standard, dispShape == NumberBadgeShape::RoundedSquare, false, true, false});
                 specs.push_back({ToolbarCommand::ToggleFill, MarkupTool::Number, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.currentFillMode, false, true, true});
-                specs.push_back({ToolbarCommand::ToggleNumberFormatDropdown, MarkupTool::Number, {}, numberFormatToolbarTag(dispFmt), 48.0f, static_cast<int>(dispFmt), LineStyle::Solid, ArrowStyle::Standard, false, true, true, false});
+                specs.push_back({ToolbarCommand::ToggleNumberFormatDropdown, MarkupTool::Number, {}, fmtTag, 48.0f, dispHideLabel ? kNumberFormatHideLabelMenuId : static_cast<int>(dispFmt), LineStyle::Solid, ArrowStyle::Standard, false, true, true, false});
                 specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Number, {}, std::format(L"{}", state.currentStrokeWidth), 46.0f, state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
 
                 appendColorPalette(state.currentTool);
@@ -1985,7 +1991,7 @@ std::wstring tooltipForButton(
                 ? tools3000::core::trWCstrFor(chinese, L"圆角方标 · 序号外形", L"Rounded Square Badge")
                 : tools3000::core::trWCstrFor(chinese, L"圆形徽标 · 序号外形", L"Circle Badge");
         case ToolbarCommand::ToggleNumberFormatDropdown:
-            return chinese ? L"序号样式 (1,2,3 / ABC / I,II,III / 一,二,三)" : L"Number Style (1,2,3 / ABC / I,II,III / CJK)";
+            return chinese ? L"序号样式 (1,2,3 / ABC / I,II,III / 一,二,三 / 隐藏序号)" : L"Number Style (1,2,3 / ABC / I,II,III / CJK / Dot Only)";
         case ToolbarCommand::ToggleSpotlightShape:
             return button.intParam == 1
                 ? tools3000::core::trWCstrFor(chinese, L"椭圆聚光灯 · 柔和聚焦区域", L"Ellipse Spotlight")

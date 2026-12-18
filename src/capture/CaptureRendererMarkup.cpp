@@ -2443,10 +2443,13 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
             }
             ID2D1Brush* arrowBrush = accentBrush ? static_cast<ID2D1Brush*>(accentBrush.Get()) : static_cast<ID2D1Brush*>(m_borderBrush.Get());
 
+            const bool hideLabel = state.currentNumberHideLabel;
             const int curNum = state.markup.currentNumber(state.currentNumberFormat);
-            const std::wstring numStr = formatNumberBadgeLabel(curNum, state.currentNumberFormat);
+            const std::wstring numStr = hideLabel
+                ? std::wstring()
+                : formatNumberBadgeLabel(curNum, state.currentNumberFormat);
             float halfW = radius;
-            if (state.currentNumberShape == NumberBadgeShape::RoundedSquare && numStr.size() > 1) {
+            if (!hideLabel && state.currentNumberShape == NumberBadgeShape::RoundedSquare && numStr.size() > 1) {
                 halfW = radius + static_cast<float>(numStr.size() - 1) * 4.8f * scale;
             }
 
@@ -2523,7 +2526,7 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                 }
             }
 
-            if (badgeTextBrush) {
+            if (!hideLabel && badgeTextBrush) {
                 IDWriteTextFormat* badgeFmt = (numStr.size() >= 3)
                     ? m_numberBadgeSmallFormat.Get()
                     : (numStr.size() == 2 ? m_numberBadgeMediumFormat.Get() : m_numberBadgeLargeFormat.Get());

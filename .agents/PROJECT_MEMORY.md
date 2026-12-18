@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-18] v1.7.6 社区 3 大高优根治：非系统盘安装目录权限与启动容错 (`#334`)、截图序号隐藏编号圆点模式 (`#336`)、经典/窗口化游戏四层运行时识别与右键 0ms 直通 (`#337`) (`feat/v1.7.6-installer-launch-and-number-dot`)
+- **1. 非系统盘安装目录 `CreateProcess 代码 5` 拒绝访问根治 (`#334`) (`packaging/installer/installer.iss`, `tests/unit/test_core.inc`)**：
+  - *根因*：① 管理员安装到非系统盘自定义目录（如重装系统后的旧盘 `E:\Tools3000`）时，目录及覆盖文件常缺失 `Users` 只读执行权限，导致完成页 `runasoriginaluser` 或用户双击直接报「无法访问/代码 5」；② 裸 `[Run]` 无重试抗杀软扫描锁且错误提示晦涩；
+  - *根治*：新增 `[Dirs]` 对 `{app}`/`plugins`/`resources` 授予 `users-readexec`（严守安全基线绝不授写权），并在 `ssPostInstall` 对非 `%ProgramFiles%` 自定义目录主动以跨语言 Well-Known SID `*S-1-5-32-545:(OI)(CI)RX` 补齐只读执行 ACL；新增 `LaunchTools3000Resilient` 接管完成页与静默升级拉起（3 轮退避 `0/400/800ms` + 遇错 5 按需 RX ACL 自愈 + `ShellExecAsOriginalUser` 回退 + 16 语种友好引导）；`ISCC.exe` 实编译 0 错误通过并补齐 `test_core.inc` 回归门禁。
+- **2. 截图序号工具「隐藏序号（仅显示徽章圆点）」全链路落地 (`#336`) (`NumberBadgeFormatter.h`, `CaptureState.h`, `MarkupEngine.{h,cpp}`, `MarkupEngineEffects.cpp`, `CaptureMarkupPreferences.h`, `CaptureDropdownMenu.cpp`, `CaptureToolbarLayout.cpp`, `CaptureRendererMarkup.cpp`, `CaptureInput.cpp`, `CaptureInputMouse.cpp`, 14 套 `resources/locales/native/*.json`, `tests/unit/test_capture.inc`)**：
+  - *架构设计*：采用独立属性 `bool hideNumberLabel`（持久化 `/capture/markup/numberHideLabel`，默认 `false`）而非破坏 5 制式计数器的枚举值，实现无损往返切换、选中已有序号原地切换 + Undo/Redo（补齐 `elementChanged` 对比与鼠标选中回显）、内部计数继续递增、显式点选具体制式自动恢复编号；
+  - *防胶囊拉宽回归*：在 `renderSnipasteStyleNumberBadge`、`computeBadgeHalfExtents` 与实时预览 `CaptureRendererMarkup` 中，当 `hideNumberLabel == true` 时强制 `boxW = boxH` / `halfW = halfH`，彻底避免计数 `>=10` 或多字符罗马/中文序号使红点拉宽成胶囊；同步补齐 14 套原生词典（1,597 条 100% 通过门禁）与双对照像素级单测。
+- **3. 《英雄无敌3》及同类经典/独立/窗口化游戏右键失效四层架构根治 (`#337`) (`src/core/utils/GameRuntimePolicy.h`, `src/core/utils/WinUtilsWindowDwm.cpp`, `src/gesture/GestureInputPolicy.h`, `src/gesture/MouseHook.{h,cpp}`, `src/gesture/GestureEngine.cpp`, `tests/unit/test_core.inc`, `tests/unit/test_gesture.inc`)**：
+  - *四层识别 SSOT*：新增纯净策略头 `GameRuntimePolicy.h`，结合 `WinUtilsWindowDwm.cpp` 的统一 `isRuntimeDetectedGameWindow`（同步收口 `classifyWindowScene` 与 `shouldSuspendWindowKitForWindow`，窗口化游戏保留 `F1` 截图）：① 带 PID 缓存（正例 30s / 负例 4s）与 `TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32`（透视 32 位老游戏）的游戏专属运行时模块指纹（`ddraw.dll`/`d3d8.dll`/`d3dx9_*`/`dinput*`/`xinput*`/`mss32.dll`/`bink*`/`_hd3_.dll`/`unityplayer.dll`/`steam_api*`/`fmod*`/`eossdk*`/`galaxy*`/`physx*`，严禁纳入通用 `d3d11`/`dxgi`/`opengl32` 保证 0 误杀）；② 专属游戏窗口类（剔除通用 `SDL_app`/`GLFW30`/`LWJGL` 防误伤 `scrcpy`）；③ 前台 `GetClipCursor` 硬件光标囚禁检测；④ 扩充《英雄无敌3》全系与经典 RTS/策略/模拟器清单；
+  - *手势延迟自愈与跨窗首击 0ms 直通*：`MouseHook` 新增无锁原子 `m_recentBypassedGameHwnd`，`GestureEngine` 在识别目标窗为游戏时立刻回刷前台直通与原子游戏窗缓存，彻底解决小窗启动后放大/延迟加载 DLL 及跨窗滑回窗口化游戏首击右键被吞的问题；
+  - *全量验收基线*：5 项静态规范门禁全绿、`ISCC.exe` 0 错误、`Tools3000Tests_Capture` 404/404、`Tools3000Tests_Core` 265/265、`Tools3000Tests_Gesture` 294/294。
+
 ### [2026-12-18] v1.7.5 社区 9 大高优热修与搜索防归零根治：索引句柄自愈与孤儿清扫、手势防失步与桌面右键自适应熔断、搜索窗防假死看门狗、更新同源 PE 摘要硬验签与友好提示、QuickLook 自适应顶栏、剪贴板回车粘贴与贴图跨重启恢复 (`fix/v1.7.5-community-hotfixes`)
 - **1. 微信截图搜索窗后再次双击 Ctrl 触发「应用程序没有响应」根治 + 宿主假死探活自愈 (`#326`) (`src/ui_shared/win32_shell/src/chrome.rs`, `src/ui_gpui/gpui_host/src/window_shell.rs`, `src/ui/HungHostRecoveryPolicy.h`, `src/ui/NativeUiHostClient.{h,cpp}`, `test_ui_lifecycle.inc`)**：
   - *双链根因*：① `force_foreground_window` 无条件向当前前台线程调用 `AttachThreadInput` 与同步 `ShowWindow` / `SwitchToThisWindow`，当微信截图退出残留挂起/覆盖层线程时形成 Win32 输入队列跨线程死锁；② 宿主 `NativeUiHostClient` 与 `Tools3000_GpuiHost.exe` 之间的命名管道此前采用同步 `WriteFile`/`ReadFile`，GPUI 短暂卡顿即反压卡死主进程 UI 线程；

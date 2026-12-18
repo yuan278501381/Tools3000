@@ -31,6 +31,9 @@ enum class NumberFormat : int {
     COUNT = 5
 };
 
+/// 序号样式下拉菜单中「隐藏序号（仅显示徽章圆点）」独立开关项的固定菜单 ID
+inline constexpr int kNumberFormatHideLabelMenuId = 100;
+
 namespace detail {
 
 inline std::wstring formatBijectiveAlpha(int value, wchar_t baseChar) {
