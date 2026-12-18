@@ -95,8 +95,27 @@ impl Render for SearchAppView {
         for (col, w) in &table_layout.columns {
             self.last_resolved_widths.insert(col.clone(), *w);
         }
-        let status_dot_color = if self.service_initializing || self.searching {
+        let total_idx_display = self.total_indexed.max(self.db_stats.total_records);
+        let is_empty_index = is_honest_empty_index_state(
+            ipc_online,
+            self.db_stats_loaded,
+            self.service_initializing,
+            self.searching,
+            self.rebuilding_index,
+            self.db_stats.indexing,
+            self.db_stats.rebuild_in_progress,
+            &self.db_stats.phase,
+            total_idx_display,
+        );
+        let status_dot_color = if self.service_initializing
+            || self.searching
+            || self.rebuilding_index
+            || self.db_stats.indexing
+            || self.db_stats.rebuild_in_progress
+        {
             pal.accent
+        } else if is_empty_index {
+            pal.warning
         } else if ipc_online {
             pal.success
         } else {
@@ -159,13 +178,16 @@ impl Render for SearchAppView {
             String::new()
         };
 
-        let total_idx_display = self.total_indexed.max(self.db_stats.total_records);
         let is_empty_all_browse = self.query.trim().is_empty()
             && self.folder_scope.is_none()
             && self.category == "all"
             && self.viewport.active;
         let results_s = format_thousands_u64(results_len as u64);
         let ms_s = self.elapsed_ms.to_string();
+        let show_empty_index_warning = is_empty_index
+            && self.action_notice.is_none()
+            && !self.service_initializing
+            && self.scan_progress.is_none();
         let status_summary_text = if let Some(ref note) = self.action_notice {
             note.clone()
         } else if self.service_initializing {
@@ -182,7 +204,7 @@ impl Render for SearchAppView {
                     ("ms", ms_s.as_str()),
                 ],
             )
-        } else if self.db_stats.indexing || self.db_stats.rebuild_in_progress {
+        } else if self.rebuilding_index || self.db_stats.indexing || self.db_stats.rebuild_in_progress {
             let phase_txt = localize_index_phase(&self.db_stats.phase);
             let drv = if self.db_stats.current_drive.is_empty() {
                 String::new()
@@ -202,6 +224,8 @@ impl Render for SearchAppView {
                     ("sel", selected_footer_str.as_str()),
                 ],
             )
+        } else if is_empty_index {
+            i18n::tr_zh_str("索引为空 (0 项) · 按 F5 重建")
         } else if is_empty_all_browse {
             i18n::tr_zh_fmt_str(
                 "共 {{count}} 项 · {{ms}} ms{{pos}}{{sel}}",
@@ -1333,7 +1357,11 @@ impl Render for SearchAppView {
                                     .min_w_0()
                                     .text_size(fpx(TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_secondary)
+                                    .text_color(if show_empty_index_warning {
+                                        pal.warning
+                                    } else {
+                                        pal.text_secondary
+                                    })
                                     .text_start_dir()
                                     .truncate()
                                     .child(status_summary_text),

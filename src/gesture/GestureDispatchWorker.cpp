@@ -111,6 +111,8 @@ size_t GestureDispatchWorker::processBatch(size_t maxBatch) {
         ev.position = {pkt.x, pkt.y};
         ev.timestamp = std::chrono::steady_clock::now();
         ev.downWasSuppressed = (pkt.message & kRawPacketDownSuppressedFlag) != 0;
+        ev.hasLeftHoldTruth = (pkt.message & kRawPacketHasLeftTruthFlag) != 0;
+        ev.leftHoldTruth = (pkt.message & kRawPacketLeftHoldTruthFlag) != 0;
 
         switch (pkt.message & kRawPacketMessageMask) {
             case WM_MOUSEMOVE: ev.type = MouseEventType::Move; break;

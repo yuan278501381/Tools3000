@@ -10064,6 +10064,8 @@
     "schema_1022": "An Bildschirm- und Fensterkanten einrasten",
     "schema_1023": "Rastet beim Verschieben oder Skalieren mit gedrückter Alt-Taste automatisch an Arbeitsbereichs- und sichtbaren Fensterkanten ein",
     "schema_1024": "Einfüge- & Anzeigeverhalten",
+    "schema_1025": "Desktop-Pins beim Start wiederherstellen",
+    "schema_1026": "Speichert Desktop-Pins (Bilder, transparente PNGs, Text, GIFs und Gruppen) automatisch lokal und stellt sie beim Neustart nahtlos an ihrer Position wieder her",
     "search_scope_here": "In diesem Ordner suchen",
     "search_scope_parent": "Im übergeordneten Ordner suchen",
     "search_scope_pick_tip": "Suche auf einen bestimmten Ordner beschränken (Ctrl+Shift+F)",
@@ -10090,7 +10092,9 @@
     "ui_scale_toast_fixed": "UI-Skalierung: {{pct}}%",
     "gen_ui_scale_title": "Globale UI-Skalierung",
     "gen_ui_scale_auto": "Automatisch (HiDPI Smart)",
-    "cap_copy_drop_file_title": "Screenshot zusätzlich als Bilddatei kopieren (CF_HDROP)"
+    "cap_copy_drop_file_title": "Screenshot zusätzlich als Bilddatei kopieren (CF_HDROP)",
+    "search_empty_index_status": "Index leer (0 Einträge) · F5 zum Neuerstellen drücken",
+    "system_update_signature_invalid": "Die Prüfung der digitalen Signatur des Installationsprogramms ist fehlgeschlagen (häufig bei Zertifikatswechsel von einer älteren Version). Klicken Sie rechts auf „Veröffentlichungsseite öffnen“, um einmalig manuell herunterzuladen und darüber zu installieren; alle persönlichen Einstellungen bleiben vollständig erhalten."
   },
   "workflows": {
     "hero_title": "Super-Panel & Schnellaktionen",

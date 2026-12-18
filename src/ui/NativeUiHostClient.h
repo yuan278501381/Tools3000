@@ -26,6 +26,8 @@
 #include <unordered_map>
 #include <nlohmann/json.hpp>
 
+#include "ui/HungHostRecoveryPolicy.h"
+
 namespace tools3000::ui {
 
 using json = nlohmann::json;
@@ -97,10 +99,19 @@ private:
     std::string m_eventPusherName;
     bool m_registerGlobalEventPusher = true;
 
+    struct OutboundItem {
+        std::string payload;
+        bool isControl = false;
+        bool isShutdown = false;
+    };
+
     static constexpr uint32_t kMaxIpcFrameBytes = 32u * 1024u * 1024u;
     static constexpr size_t kMaxOutboundQueue = 512u;
+    static constexpr DWORD kPipeWriteTimeoutMs = 1500u;
+    static constexpr DWORD kShutdownWriteTimeoutMs = 250u;
 
-    bool enqueueOutboundJson(std::string jsonPayload);
+    bool ensureIoEventsLocked() noexcept;
+    bool enqueueOutboundJson(std::string jsonPayload, bool isControl = false, bool isShutdown = false);
     bool startSessionLocked(uint32_t timeoutMs);
     void stopSessionInternal(bool sendShutdownFrame);
     void writerThreadLoop(HANDLE c2hPipe, uint64_t sessionId);
@@ -116,12 +127,16 @@ private:
     std::atomic<bool> m_shuttingDown{false};
     std::atomic<bool> m_gracefulIdleExit{false};
     std::atomic<bool> m_autoRestartEnabled{true};
-    std::atomic<uint64_t> m_sessionId{0};
+    std::atomic<uint64_t> m_sessionSeq{0};
+    std::atomic<uint64_t> m_activeSessionId{0};
     std::atomic<DWORD> m_hostPid{0};
+    std::atomic<uint64_t> m_connectedSinceTickMs{0};
     std::atomic<uint64_t> m_nextPingId{1};
 
     HANDLE m_c2hPipe = INVALID_HANDLE_VALUE;
     HANDLE m_h2cPipe = INVALID_HANDLE_VALUE;
+    HANDLE m_writerStopEvent = nullptr;
+    HANDLE m_readerStopEvent = nullptr;
     HANDLE m_childProcess = nullptr;
     HANDLE m_jobObject = nullptr;
 
@@ -134,7 +149,7 @@ private:
 
     std::mutex m_outboundMutex;
     std::condition_variable m_outboundCv;
-    std::deque<std::string> m_outboundQueue;
+    std::deque<OutboundItem> m_outboundQueue;
     bool m_outboundClosed = false;
 
     mutable std::mutex m_handshakeMutex;
@@ -156,6 +171,9 @@ private:
 
     std::mutex m_crashWindowMutex;
     std::deque<uint64_t> m_recentCrashTicksMs;
+
+    std::mutex m_hungRecoveryMutex;
+    HungHostRecoveryPolicy m_hungRecoveryPolicy;
 };
 
 }  // namespace tools3000::ui

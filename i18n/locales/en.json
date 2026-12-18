@@ -10064,6 +10064,8 @@
     "schema_1022": "Snap to Screen & Window Edges",
     "schema_1023": "Automatically snap to monitor work-area edges and adjacent visible window edges when Alt-dragging or resizing",
     "schema_1024": "Paste & Display Behavior",
+    "schema_1025": "Restore Desktop Pins on Startup",
+    "schema_1026": "Automatically save desktop pins (images, transparent PNGs, text, GIFs, and groups) locally and restore them seamlessly on restart",
     "search_scope_here": "Search inside this folder",
     "search_scope_parent": "Search inside containing folder",
     "search_scope_pick_tip": "Limit search to a specific folder (Ctrl+Shift+F)",
@@ -10090,7 +10092,9 @@
     "ui_scale_toast_fixed": "UI Scale: {{pct}}%",
     "gen_ui_scale_title": "Global Interface Scale",
     "gen_ui_scale_auto": "Auto (HiDPI Smart)",
-    "cap_copy_drop_file_title": "Also Copy as Image File (CF_HDROP)"
+    "cap_copy_drop_file_title": "Also Copy as Image File (CF_HDROP)",
+    "search_empty_index_status": "Index empty (0 items) · Press F5 to rebuild",
+    "system_update_signature_invalid": "Installer digital signature verification failed (common when upgrading across certificates from an older release). Click \"Open publishing page\" on the right to download and install over the existing copy once; all personal settings will be preserved."
   },
   "workflows": {
     "hero_title": "Super Panel & Quick Actions",

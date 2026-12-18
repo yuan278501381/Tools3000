@@ -10064,6 +10064,8 @@
     "schema_1022": "Przyciągaj do krawędzi ekranu i sąsiednich okien",
     "schema_1023": "Automatycznie przyciąga do krawędzi obszaru roboczego monitora i innych widocznych okien podczas przesuwania lub zmiany rozmiaru z klawiszem Alt",
     "schema_1024": "Wklejanie i wyświetlanie",
+    "schema_1025": "Przywracaj przypięcia na pulpicie po uruchomieniu",
+    "schema_1026": "Automatycznie zapisuje lokalnie wszystkie przypięcia na pulpicie (obrazy, przezroczyste PNG, tekst, GIF-y i grupy) oraz płynnie przywraca je po ponownym uruchomieniu",
     "search_scope_here": "Szukaj w tym folderze",
     "search_scope_parent": "Szukaj w folderze nadrzędnym",
     "search_scope_pick_tip": "Ogranicz wyszukiwanie do wybranego folderu (Ctrl+Shift+F)",
@@ -10090,7 +10092,9 @@
     "ui_scale_toast_fixed": "Skala interfejsu: {{pct}}%",
     "gen_ui_scale_title": "Globalna skala interfejsu",
     "gen_ui_scale_auto": "Automatyczna (inteligentne HiDPI)",
-    "cap_copy_drop_file_title": "Kopiuj zrzut także jako plik obrazu (CF_HDROP)"
+    "cap_copy_drop_file_title": "Kopiuj zrzut także jako plik obrazu (CF_HDROP)",
+    "search_empty_index_status": "Indeks jest pusty (0 elementów) · Naciśnij F5, aby odbudować",
+    "system_update_signature_invalid": "Weryfikacja podpisu cyfrowego instalatora nie powiodła się (częste przy aktualizacji ze starszej wersji z innym certyfikatem). Kliknij „Otwórz stronę publikacji” po prawej, aby raz ręcznie pobrać i zainstalować na obecną wersję; wszystkie ustawienia osobiste zostaną w pełni zachowane."
   },
   "workflows": {
     "hero_title": "Super Panel i szybkie akcje",

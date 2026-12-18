@@ -10064,6 +10064,8 @@
     "schema_1022": "Aggancia ai bordi dello schermo e delle finestre adiacenti",
     "schema_1023": "Aggancia automaticamente ai bordi dell'area di lavoro del monitor e delle altre finestre visibili durante lo spostamento o il ridimensionamento con Alt",
     "schema_1024": "Comportamento incolla e visualizzazione",
+    "schema_1025": "Ripristina i pin del desktop all'avvio",
+    "schema_1026": "Salva automaticamente in locale i pin del desktop (immagini, PNG trasparenti, testo, GIF e gruppi) e li ripristina nella posizione originale al riavvio",
     "search_scope_here": "Cerca in questa cartella",
     "search_scope_parent": "Cerca nella cartella contenitore",
     "search_scope_pick_tip": "Limita la ricerca a una cartella specifica (Ctrl+Shift+F)",
@@ -10090,7 +10092,9 @@
     "ui_scale_toast_fixed": "Scala interfaccia: {{pct}}%",
     "gen_ui_scale_title": "Scala globale dell’interfaccia",
     "gen_ui_scale_auto": "Automatica (HiDPI intelligente)",
-    "cap_copy_drop_file_title": "Copia lo screenshot anche come file immagine (CF_HDROP)"
+    "cap_copy_drop_file_title": "Copia lo screenshot anche come file immagine (CF_HDROP)",
+    "search_empty_index_status": "Indice vuoto (0 elementi) · Premi F5 per ricostruire",
+    "system_update_signature_invalid": "Verifica della firma digitale del programma di installazione non riuscita (comune negli aggiornamenti con cambio di certificato da versioni precedenti). Fai clic su \"Apri pagina di pubblicazione\" a destra per scaricare e reinstallare manualmente sopra una volta; tutte le impostazioni personali saranno conservate."
   },
   "workflows": {
     "hero_title": "Super Pannello e azioni rapide",

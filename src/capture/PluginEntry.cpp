@@ -1851,6 +1851,7 @@ public:
                 {"pinToolbarShowTranslate", config.get<bool>("/capture/pinToolbarShowTranslate", true)},
                 {"pinShowBorder", config.get<bool>("/capture/pinShowBorder", true)},
                 {"pinShowShadow", config.get<bool>("/capture/pinShowShadow", true)},
+                {"restorePinsOnStartup", config.get<bool>("/capture/restorePinsOnStartup", true)},
                 {"persistHistory", config.get<bool>("/capture/persistHistory", true)},
                 {"pinBorderStyle", pinBorderStyleToString(parsePinBorderStyle(
                     config.get<std::string>("/capture/pinBorderStyle", "soft_glow")))},
@@ -2021,7 +2022,7 @@ public:
                     "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
                     "watermarkEnabled", "showSizePosition", "showSizeUnit",
                     "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
-                    "pinShowBorder", "pinShowShadow", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage"
+                    "pinShowBorder", "pinShowShadow", "restorePinsOnStartup", "persistHistory", "pinMiddleClickClose", "contextMenuPinImage"
                 };
                 // 截图流程音效开关（贴图/复制/保存/快速保存），键名取自原生单一事实源
                 const std::string capturePrefix = "/capture/";
@@ -2196,6 +2197,7 @@ public:
                     CaptureHistory::instance().setPersistEnabled(normalizedParams.at("persistHistory").get<bool>());
                     CaptureHistory::instance().loadFromDiskIfNeeded();
                 }
+                if (normalizedParams.value("restorePinsOnStartup", false)) PinSessionStore::instance().scheduleSave();
                 if (normalizedParams.contains("autoBypassFullscreen")) {
                     runOnUiThread([]() {
                         syncCaptureFullscreenHotkeysExempt();
@@ -4738,11 +4740,13 @@ public:
             mb.markMethodAsync(asyncMethod);
         }
 
+        PinWindow::initializeSessionPersistence();
         return true;
     }
 
     void shutdown() override {
         LOG_INFO("CapturePlugin: 卸载截图/录屏引擎");
+        PinWindow::shutdownSessionPersistence();
         // 先关闭所有外部入口并等待在途回调归零，再停止内部线程和窗口。
         PinWindow::beginModuleShutdown();
         auto& bridge = tools3000::core::MessageBridge::instance();

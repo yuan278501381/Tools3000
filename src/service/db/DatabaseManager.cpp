@@ -1,6 +1,7 @@
 #include "DatabaseManager.h"
 #include "common/AtomicFile.h"
 #include "../MappedSnapshot.h"
+#include "../MftEnumerationPolicy.h"
 #include "../MftParser.h"
 #include "../SafeMappedRead.h"
 #include "../ServiceMemoryPolicy.h"
@@ -176,6 +177,14 @@ bool alignFileTo8(HANDLE file, uint64_t& fileOffset) {
     return writeAllTracked(file, kZeros.data(), static_cast<std::size_t>(pad), fileOffset);
 }
 
+uint64_t queryExistingFileSize(const std::wstring& filePath) noexcept {
+    if (filePath.empty()) return 0ULL;
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    if (!GetFileAttributesExW(filePath.c_str(), GetFileExInfoStandard, &attr)) return 0ULL;
+    if ((attr.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return 0ULL;
+    return (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) | attr.nFileSizeLow;
+}
+
 void cleanupStaleSnapshotFiles(const std::wstring& dbPath) noexcept {
     if (dbPath.empty()) return;
     const size_t lastSlash = dbPath.find_last_of(L"\\/");
@@ -282,6 +291,64 @@ std::wstring DatabaseManager::canonicalizeSnapshotPath(const std::wstring& rawDb
     }
 }
 
+size_t DatabaseManager::cleanupOrphanSnapshotTempFiles(
+    const std::wstring& dbPath,
+    uint64_t minAgeSeconds,
+    uint64_t* outReclaimedBytes) noexcept {
+    if (outReclaimedBytes) *outReclaimedBytes = 0ULL;
+    if (dbPath.empty()) return 0u;
+
+    const size_t lastSlash = dbPath.find_last_of(L"\\/");
+    const std::wstring parentDir = (lastSlash != std::wstring::npos) ? dbPath.substr(0, lastSlash) : L".";
+    const std::wstring_view dbFileName = (lastSlash != std::wstring::npos)
+        ? std::wstring_view(dbPath).substr(lastSlash + 1)
+        : std::wstring_view(dbPath);
+    if (dbFileName.empty()) return 0u;
+
+    FILETIME nowFt{};
+    GetSystemTimeAsFileTime(&nowFt);
+    ULARGE_INTEGER nowUli{};
+    nowUli.LowPart = nowFt.dwLowDateTime;
+    nowUli.HighPart = nowFt.dwHighDateTime;
+    const uint64_t nowTicks = nowUli.QuadPart;
+
+    const std::wstring pattern = dbPath + L".*.tmp";
+    WIN32_FIND_DATAW findData{};
+    HANDLE hFind = FindFirstFileW(pattern.c_str(), &findData);
+    if (hFind == INVALID_HANDLE_VALUE) return 0u;
+
+    size_t removedCount = 0u;
+    uint64_t reclaimedBytes = 0ULL;
+    do {
+        if ((findData.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+            continue;
+        }
+        ULARGE_INTEGER writeUli{};
+        writeUli.LowPart = findData.ftLastWriteTime.dwLowDateTime;
+        writeUli.HighPart = findData.ftLastWriteTime.dwHighDateTime;
+        const uint64_t ageSeconds = (nowTicks >= writeUli.QuadPart)
+            ? ((nowTicks - writeUli.QuadPart) / 10000000ULL)
+            : 0ULL;
+        if (!tools3000::service::shouldPurgeOrphanSnapshotTempFile(
+                findData.cFileName, dbFileName, ageSeconds, minAgeSeconds)) {
+            continue;
+        }
+        const std::wstring candidate = parentDir + L"\\" + findData.cFileName;
+        if (!tools3000::common::pathContainsReparsePoint(candidate) && DeleteFileW(candidate.c_str())) {
+            ++removedCount;
+            reclaimedBytes += (static_cast<uint64_t>(findData.nFileSizeHigh) << 32) | findData.nFileSizeLow;
+        }
+    } while (FindNextFileW(hFind, &findData));
+    FindClose(hFind);
+
+    if (outReclaimedBytes) *outReclaimedBytes = reclaimedBytes;
+    if (removedCount > 0) {
+        spdlog::info("DatabaseManager purged {} orphan snapshot temp file(s), reclaimed {} bytes",
+                     removedCount, reclaimedBytes);
+    }
+    return removedCount;
+}
+
 void DatabaseManager::init(const std::wstring& customDbPath) {
     std::wstring resolvedPath;
     {
@@ -296,6 +363,7 @@ void DatabaseManager::init(const std::wstring& customDbPath) {
         resolvedPath = m_dbPath;
     }
     cleanupStaleSnapshotFiles(resolvedPath);
+    cleanupOrphanSnapshotTempFiles(resolvedPath);
 }
 
 std::wstring DatabaseManager::getDbPath() const {
@@ -369,18 +437,30 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
             std::lock_guard<std::mutex> pathLock(m_pathMutex);
             m_dbPath = canonicalPath;
         }
+        cleanupOrphanSnapshotTempFiles(dbPath);
 
         // 允许先保存「已完成初始扫描的卷子集」（只要至少有 1 卷完成即落盘，不被单个慢机械盘或脱机盘拖死全部 SSD 缓存）
         std::vector<MftParser*> activeParsers;
         activeParsers.reserve(parsers.size());
         size_t skippedPendingVolumes = 0;
+        bool anyVolumeFailedRebuild = false;
         for (auto* parser : parsers) {
             if (!parser) continue;
+            if (parser->lastEnumerateFailed()) {
+                anyVolumeFailedRebuild = true;
+            }
             if (!parser->isInitialScanDone()) {
                 ++skippedPendingVolumes;
                 continue;
             }
             activeParsers.push_back(parser);
+        }
+        const uint64_t existingDbSizeBytes = queryExistingFileSize(dbPath);
+        if (anyVolumeFailedRebuild &&
+            tools3000::service::shouldBlockEmptySnapshotOverwrite(0u, existingDbSizeBytes, anyVolumeFailedRebuild)) {
+            spdlog::warn("saveSnapshot blocked: one or more volumes failed rebuild; preserving existing snapshot ({} bytes)",
+                         existingDbSizeBytes);
+            return false;
         }
         if (activeParsers.empty()) {
             spdlog::warn("saveSnapshot skipped: no volume has completed initial scan yet (pendingVolumes={})",
@@ -881,6 +961,16 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
             savedVolumes.push_back(meta);
         }
 
+        // 防归零终极守卫：绝不用 0 记录空壳或失败重建覆写磁盘上已有的健康 Tools3000.db
+        const uint64_t currentDbSizeBytes = queryExistingFileSize(dbPath);
+        if (tools3000::service::shouldBlockEmptySnapshotOverwrite(
+                static_cast<size_t>(totalRecordsAll), currentDbSizeBytes, anyVolumeFailedRebuild)) {
+            spdlog::warn(
+                "saveSnapshot blocked empty/failed snapshot overwrite (recordsToSave={}, existingDbBytes={}, anyVolumeFailed={}); preserving existing snapshot",
+                totalRecordsAll, currentDbSizeBytes, anyVolumeFailedRebuild);
+            return failSave("blocked_empty_snapshot_overwrite", ERROR_CANCELLED);
+        }
+
         // 回填完整的 DbHeaderV3（含精确 fileSizeBytes）与卷目录表
         header.totalRecords = totalRecordsAll;
         header.fileSizeBytes = fileOffset;
@@ -978,6 +1068,7 @@ bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers, bool* outNe
     if (dbPath.empty() || parsers.empty()) return false;
 
     cleanupStaleSnapshotFiles(dbPath);
+    cleanupOrphanSnapshotTempFiles(dbPath);
 
     std::vector<std::pair<MftParser*, uint64_t>> pendingCatchUps;
     bool anyVolumeLoaded = false;

@@ -5,15 +5,18 @@
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
+#include <bcrypt.h>
 #include <wincrypt.h>
 #include <softpub.h>
 #include <wintrust.h>
+#include <mscat.h>
 #include <tlhelp32.h>
 #include <malloc.h>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstddef>
+#include <cstring>
 #include <cwctype>
 #include <mutex>
 #include <string_view>
@@ -789,20 +792,108 @@ std::filesystem::path currentModuleExecutablePath() {
     }
 }
 
-}  // namespace
+struct EmbeddedAuthenticodeInspection {
+    bool hasEmbeddedPkcs7 = false;
+    bool pkcs7SignatureValid = false;
+    bool peDigestValid = false;
+    std::string signerSha256;
+    std::string failReason;
+};
 
-bool WinUtils::hasValidAuthenticodeSignature(const std::filesystem::path& filePath) {
-    return verifyAuthenticodeTrustStatus(filePath) == ERROR_SUCCESS;
+bool resolveStrongDigestAlgorithm(
+    const char* oid,
+    const wchar_t*& outCngAlg,
+    DWORD& outDigestBytes) noexcept {
+    if (!oid) return false;
+    if (std::strcmp(oid, szOID_NIST_sha256) == 0) {
+        outCngAlg = BCRYPT_SHA256_ALGORITHM;
+        outDigestBytes = 32;
+        return true;
+    }
+    if (std::strcmp(oid, szOID_NIST_sha384) == 0) {
+        outCngAlg = BCRYPT_SHA384_ALGORITHM;
+        outDigestBytes = 48;
+        return true;
+    }
+    if (std::strcmp(oid, szOID_NIST_sha512) == 0) {
+        outCngAlg = BCRYPT_SHA512_ALGORITHM;
+        outDigestBytes = 64;
+        return true;
+    }
+    return false;
 }
 
-bool WinUtils::isUntrustedRootOnlyTrustStatus(long trustStatus) {
-    return trustStatus == CERT_E_UNTRUSTEDROOT || trustStatus == CERT_E_CHAINING;
+bool constantTimeBytesEqual(const BYTE* a, const BYTE* b, size_t len) noexcept {
+    if (!a || !b || len == 0) return false;
+    BYTE diff = 0;
+    for (size_t i = 0; i < len; ++i) {
+        diff |= static_cast<BYTE>(a[i] ^ b[i]);
+    }
+    return diff == 0;
 }
 
-std::string WinUtils::getAuthenticodeSignerSha256(const std::filesystem::path& filePath) {
-    if (filePath.empty()) return {};
+bool constantTimeAsciiEqual(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size() || a.empty()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
+    }
+    return diff == 0;
+}
+
+std::string thumbPrefix8(std::string_view fullHex) {
+    if (fullHex.empty()) return {};
+    return std::string(fullHex.substr(0, (std::min)(fullHex.size(), static_cast<size_t>(8))));
+}
+
+std::string describeRejectedTrustStatus(std::string_view rolePrefix, LONG status) {
+    const char* detail = "trust_status_rejected";
+    switch (status) {
+        case TRUST_E_BAD_DIGEST:           detail = "bad_digest"; break;
+        case TRUST_E_NOSIGNATURE:          detail = "no_signature"; break;
+        case TRUST_E_SUBJECT_FORM_UNKNOWN: detail = "subject_form_unknown"; break;
+        case TRUST_E_EXPLICIT_DISTRUST:    detail = "explicit_distrust"; break;
+        case CERT_E_EXPIRED:               detail = "cert_expired"; break;
+        case CERT_E_REVOKED:               detail = "cert_revoked"; break;
+        default:                           break;
+    }
+    std::string out(rolePrefix);
+    out.append(detail);
+    return out;
+}
+
+std::string extractCertSha256Hex(PCCERT_CONTEXT cert) {
+    if (!cert) return {};
+    BYTE sha256Bytes[32]{};
+    DWORD sha256Len = sizeof(sha256Bytes);
+    if (!CertGetCertificateContextProperty(
+            cert, CERT_SHA256_HASH_PROP_ID, sha256Bytes, &sha256Len) ||
+        sha256Len != 32) {
+        return {};
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(64);
+    for (DWORD i = 0; i < sha256Len; ++i) {
+        hex.push_back(kHex[(sha256Bytes[i] >> 4) & 0x0F]);
+        hex.push_back(kHex[sha256Bytes[i] & 0x0F]);
+    }
+    return hex;
+}
+
+EmbeddedAuthenticodeInspection inspectEmbeddedAuthenticode(
+    const std::filesystem::path& filePath,
+    bool verifyPeDigest) {
+    EmbeddedAuthenticodeInspection out{};
+    if (filePath.empty()) {
+        out.failReason = "empty_path";
+        return out;
+    }
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(filePath, ec) || ec) return {};
+    if (!std::filesystem::is_regular_file(filePath, ec) || ec) {
+        out.failReason = "file_missing";
+        return out;
+    }
 
     const std::wstring widePath = filePath.wstring();
     DWORD encoding = 0;
@@ -823,8 +914,11 @@ std::string WinUtils::getAuthenticodeSignerSha256(const std::filesystem::path& f
             &hStore,
             &hMsg,
             nullptr)) {
-        return {};
+        out.failReason = "no_embedded_pkcs7";
+        return out;
     }
+
+    out.hasEmbeddedPkcs7 = true;
 
     struct CryptoHandleGuard {
         HCERTSTORE store = nullptr;
@@ -839,12 +933,15 @@ std::string WinUtils::getAuthenticodeSignerSha256(const std::filesystem::path& f
 
     DWORD signerInfoSize = 0;
     if (!CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, nullptr, &signerInfoSize) ||
-        signerInfoSize == 0) {
-        return {};
+        signerInfoSize < sizeof(CMSG_SIGNER_INFO) ||
+        signerInfoSize > 1024u * 1024u) {
+        out.failReason = "signer_info_missing";
+        return out;
     }
     std::vector<BYTE> signerInfoBuf(signerInfoSize);
     if (!CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, signerInfoBuf.data(), &signerInfoSize)) {
-        return {};
+        out.failReason = "signer_info_read_failed";
+        return out;
     }
     auto* signerInfo = reinterpret_cast<PCMSG_SIGNER_INFO>(signerInfoBuf.data());
 
@@ -859,67 +956,280 @@ std::string WinUtils::getAuthenticodeSignerSha256(const std::filesystem::path& f
         &certInfo,
         nullptr);
     if (!guard.cert || !guard.cert->pCertInfo) {
-        return {};
+        out.failReason = "signer_cert_not_found";
+        return out;
     }
 
-    // 验证 PKCS#7 签名确实由该叶证书私钥签发且结构未被破坏
+    // 先提取叶证书 SHA-256 指纹供诊断日志使用（非验签通过绝不对外放行）
+    out.signerSha256 = extractCertSha256Hex(guard.cert);
+    if (out.signerSha256.size() != 64) {
+        out.failReason = "signer_thumbprint_failed";
+        return out;
+    }
+
+    // 验证 PKCS#7 签名确实由该叶证书私钥签发且 signed attributes / content digest 未被篡改
     if (!CryptMsgControl(hMsg, 0, CMSG_CTRL_VERIFY_SIGNATURE, guard.cert->pCertInfo)) {
-        return {};
+        out.failReason = "pkcs7_sig_invalid";
+        return out;
+    }
+    out.pkcs7SignatureValid = true;
+
+    if (!verifyPeDigest) {
+        return out;
     }
 
-    BYTE sha256Bytes[32]{};
-    DWORD sha256Len = sizeof(sha256Bytes);
-    if (!CertGetCertificateContextProperty(
-            guard.cert, CERT_SHA256_HASH_PROP_ID, sha256Bytes, &sha256Len) ||
-        sha256Len != 32) {
-        return {};
+    // 强制校验 SignerInfo 摘要算法为强哈希（SHA-256 / SHA-384 / SHA-512），拒绝 MD2/MD4/MD5/SHA-1 降级
+    const wchar_t* unusedSignerAlg = nullptr;
+    DWORD unusedSignerBytes = 0;
+    if (!resolveStrongDigestAlgorithm(
+            signerInfo->HashAlgorithm.pszObjId, unusedSignerAlg, unusedSignerBytes)) {
+        out.failReason = "weak_signer_digest_alg";
+        return out;
+    }
+    (void)unusedSignerAlg;
+    (void)unusedSignerBytes;
+
+    // 校验 PKCS#7 内部载荷类型必须为 SPC_INDIRECT_DATA_OBJID ("1.3.6.1.4.1.311.2.1.4")
+    DWORD innerTypeSize = 0;
+    if (!CryptMsgGetParam(hMsg, CMSG_INNER_CONTENT_TYPE_PARAM, 0, nullptr, &innerTypeSize) ||
+        innerTypeSize == 0 || innerTypeSize > 256u) {
+        out.failReason = "inner_content_type_missing";
+        return out;
+    }
+    std::vector<char> innerTypeBuf(innerTypeSize + 1, '\0');
+    if (!CryptMsgGetParam(hMsg, CMSG_INNER_CONTENT_TYPE_PARAM, 0,
+                          reinterpret_cast<BYTE*>(innerTypeBuf.data()), &innerTypeSize)) {
+        out.failReason = "inner_content_type_read_failed";
+        return out;
+    }
+    innerTypeBuf[innerTypeSize] = '\0';
+    if (std::strcmp(innerTypeBuf.data(), SPC_INDIRECT_DATA_OBJID) != 0) {
+        out.failReason = "unexpected_inner_oid";
+        return out;
     }
 
-    static constexpr char kHex[] = "0123456789abcdef";
-    std::string hex;
-    hex.reserve(64);
-    for (DWORD i = 0; i < sha256Len; ++i) {
-        hex.push_back(kHex[(sha256Bytes[i] >> 4) & 0x0F]);
-        hex.push_back(kHex[sha256Bytes[i] & 0x0F]);
+    // 读取并解码 SPC_INDIRECT_DATA_CONTENT，提取签名内声明的 PE Authenticode 摘要
+    DWORD contentSize = 0;
+    if (!CryptMsgGetParam(hMsg, CMSG_CONTENT_PARAM, 0, nullptr, &contentSize) ||
+        contentSize == 0 || contentSize > 1024u * 1024u) {
+        out.failReason = "spc_content_missing";
+        return out;
     }
-    return hex;
+    std::vector<BYTE> contentBuf(contentSize);
+    if (!CryptMsgGetParam(hMsg, CMSG_CONTENT_PARAM, 0, contentBuf.data(), &contentSize)) {
+        out.failReason = "spc_content_read_failed";
+        return out;
+    }
+
+    PSPC_INDIRECT_DATA_CONTENT indirectData = nullptr;
+    DWORD decodedSize = 0;
+    if (!CryptDecodeObjectEx(
+            X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+            SPC_INDIRECT_DATA_CONTENT_STRUCT,
+            contentBuf.data(),
+            contentSize,
+            CRYPT_DECODE_ALLOC_FLAG,
+            nullptr,
+            &indirectData,
+            &decodedSize) ||
+        !indirectData) {
+        out.failReason = "spc_decode_failed";
+        return out;
+    }
+    struct LocalFreeGuard {
+        HLOCAL ptr = nullptr;
+        ~LocalFreeGuard() {
+            if (ptr) LocalFree(ptr);
+        }
+    } spcGuard{indirectData};
+
+    if (!indirectData->Data.pszObjId ||
+        std::strcmp(indirectData->Data.pszObjId, SPC_PE_IMAGE_DATA_OBJID) != 0) {
+        out.failReason = "non_pe_indirect_data";
+        return out;
+    }
+
+    const wchar_t* cngHashAlg = nullptr;
+    DWORD expectedDigestBytes = 0;
+    if (!resolveStrongDigestAlgorithm(
+            indirectData->DigestAlgorithm.pszObjId, cngHashAlg, expectedDigestBytes)) {
+        out.failReason = "unsupported_digest_alg";
+        return out;
+    }
+    if (!indirectData->Digest.pbData || indirectData->Digest.cbData != expectedDigestBytes) {
+        out.failReason = "spc_digest_length_invalid";
+        return out;
+    }
+
+    // 通过 Windows PE SIP (CryptCATAdminCalcHashFromFileHandle2) 独立计算 PE 真实内容摘要，
+    // 彻底封堵 WinVerifyTrust 在 TRUST_E_SUBJECT_NOT_TRUSTED 等策略下早退跳过摘要校验的篡改绕过面
+    HCATADMIN hCatAdmin = nullptr;
+    if (!CryptCATAdminAcquireContext2(&hCatAdmin, nullptr, cngHashAlg, nullptr, 0) || !hCatAdmin) {
+        out.failReason = "cat_admin_acquire_failed";
+        return out;
+    }
+    struct CatAdminGuard {
+        HCATADMIN handle = nullptr;
+        ~CatAdminGuard() {
+            if (handle) CryptCATAdminReleaseContext(handle, 0);
+        }
+    } catGuard{hCatAdmin};
+
+    HANDLE hFile = CreateFileW(
+        widePath.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+        nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        out.failReason = "file_open_failed";
+        return out;
+    }
+    struct FileHandleGuard {
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        ~FileHandleGuard() {
+            if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+        }
+    } fileGuard{hFile};
+
+    DWORD calcHashLen = expectedDigestBytes;
+    std::vector<BYTE> calcHash(expectedDigestBytes, 0);
+    if (!CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, hFile, &calcHashLen, calcHash.data(), 0)) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_INSUFFICIENT_BUFFER && calcHashLen > 0 && calcHashLen <= 128u) {
+            LARGE_INTEGER zeroOffset{};
+            SetFilePointerEx(hFile, zeroOffset, nullptr, FILE_BEGIN);
+            calcHash.assign(calcHashLen, 0);
+            if (!CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, hFile, &calcHashLen, calcHash.data(), 0)) {
+                out.failReason = "pe_hash_calc_failed";
+                return out;
+            }
+        } else {
+            out.failReason = "pe_hash_calc_failed";
+            return out;
+        }
+    }
+
+    if (calcHashLen != indirectData->Digest.cbData ||
+        !constantTimeBytesEqual(calcHash.data(), indirectData->Digest.pbData, calcHashLen)) {
+        out.failReason = "pe_digest_mismatch";
+        return out;
+    }
+
+    out.peDigestValid = true;
+    return out;
 }
 
-bool WinUtils::hasTrustedOrMatchingAuthenticodeSignature(
+}  // namespace
+
+bool WinUtils::hasValidAuthenticodeSignature(const std::filesystem::path& filePath) {
+    return verifyAuthenticodeTrustStatus(filePath) == ERROR_SUCCESS;
+}
+
+bool WinUtils::isUntrustedRootOnlyTrustStatus(long trustStatus) {
+    return trustStatus == CERT_E_UNTRUSTEDROOT ||
+           trustStatus == CERT_E_CHAINING ||
+           trustStatus == CERT_E_UNTRUSTEDTESTROOT ||
+           trustStatus == TRUST_E_SUBJECT_NOT_TRUSTED;
+}
+
+bool WinUtils::verifyAuthenticodeFileDigest(const std::filesystem::path& filePath) {
+    const auto inspected = inspectEmbeddedAuthenticode(filePath, /*verifyPeDigest=*/true);
+    return inspected.hasEmbeddedPkcs7 && inspected.pkcs7SignatureValid && inspected.peDigestValid;
+}
+
+std::string WinUtils::getAuthenticodeSignerSha256(const std::filesystem::path& filePath) {
+    const auto inspected = inspectEmbeddedAuthenticode(filePath, /*verifyPeDigest=*/true);
+    if (!inspected.pkcs7SignatureValid || !inspected.peDigestValid ||
+        inspected.signerSha256.size() != 64) {
+        return {};
+    }
+    return inspected.signerSha256;
+}
+
+WinUtils::AuthenticodeVerifyDiagnostics WinUtils::verifyTrustedOrMatchingAuthenticodeSignature(
     const std::filesystem::path& filePath,
     const std::filesystem::path& referenceHostPath) {
+    AuthenticodeVerifyDiagnostics diag{};
     const LONG targetStatus = verifyAuthenticodeTrustStatus(filePath);
+    diag.targetStatus = targetStatus;
+
     if (targetStatus == ERROR_SUCCESS) {
-        return true;
+        // 系统受信任 CA 已完成完整信任链与 PE 摘要验真（含未来 SignPath 公信签与 Catalog 签名系统二进制）
+        const auto targetInfo = inspectEmbeddedAuthenticode(filePath, /*verifyPeDigest=*/false);
+        diag.targetThumbPrefix = thumbPrefix8(targetInfo.signerSha256);
+        diag.ok = true;
+        diag.reason = "trusted_ca";
+        return diag;
     }
-    // 严格仅当 PE 摘要完整且唯一错误为「根证书未受系统信任」时才允许进入同源签名比对；
+
+    // 严格仅当 WinVerifyTrust 属于「根证书/主题未被系统信任」白名单时才允许进入同源签名与 PE 摘要独立复核；
     // 任何篡改 (TRUST_E_BAD_DIGEST)、未签名、过期、吊销或显式拉黑一律直接拒绝。
     if (!isUntrustedRootOnlyTrustStatus(targetStatus)) {
-        return false;
+        const auto targetInfo = inspectEmbeddedAuthenticode(filePath, /*verifyPeDigest=*/false);
+        diag.targetThumbPrefix = thumbPrefix8(targetInfo.signerSha256);
+        diag.reason = describeRejectedTrustStatus("target_", targetStatus);
+        return diag;
+    }
+
+    // 核心双保险：在同源验签路径下，独立校验目标 PE 的 PKCS#7 签名与 SPC_INDIRECT_DATA_CONTENT 真实内容摘要 100% 字节级一致
+    const auto targetInfo = inspectEmbeddedAuthenticode(filePath, /*verifyPeDigest=*/true);
+    diag.targetThumbPrefix = thumbPrefix8(targetInfo.signerSha256);
+    if (!targetInfo.pkcs7SignatureValid || !targetInfo.peDigestValid ||
+        targetInfo.signerSha256.size() != 64) {
+        diag.reason = "target_" + (targetInfo.failReason.empty() ? std::string("signature_invalid") : targetInfo.failReason);
+        return diag;
     }
 
     const std::filesystem::path hostPath =
         referenceHostPath.empty() ? currentModuleExecutablePath() : referenceHostPath;
     if (hostPath.empty()) {
-        return false;
+        diag.reason = "host_path_empty";
+        return diag;
     }
 
     const LONG hostStatus = verifyAuthenticodeTrustStatus(hostPath);
+    diag.hostStatus = hostStatus;
+
     // 防降级红线：若当前运行宿主已具备系统受信任 CA 签名（如未来 SignPath 公信签），
     // 则绝不允许降级接受任何不受系统根 CA 信任的安装包！
     if (hostStatus == ERROR_SUCCESS) {
-        return false;
+        const auto hostInfo = inspectEmbeddedAuthenticode(hostPath, /*verifyPeDigest=*/false);
+        diag.hostThumbPrefix = thumbPrefix8(hostInfo.signerSha256);
+        diag.reason = "host_trusted_downgrade_blocked";
+        return diag;
     }
     if (!isUntrustedRootOnlyTrustStatus(hostStatus)) {
-        return false;
+        const auto hostInfo = inspectEmbeddedAuthenticode(hostPath, /*verifyPeDigest=*/false);
+        diag.hostThumbPrefix = thumbPrefix8(hostInfo.signerSha256);
+        diag.reason = describeRejectedTrustStatus("host_", hostStatus);
+        return diag;
     }
 
-    const std::string targetThumb = getAuthenticodeSignerSha256(filePath);
-    if (targetThumb.size() != 64) {
-        return false;
+    const auto hostInfo = inspectEmbeddedAuthenticode(hostPath, /*verifyPeDigest=*/true);
+    diag.hostThumbPrefix = thumbPrefix8(hostInfo.signerSha256);
+    if (!hostInfo.pkcs7SignatureValid || !hostInfo.peDigestValid ||
+        hostInfo.signerSha256.size() != 64) {
+        diag.reason = "host_" + (hostInfo.failReason.empty() ? std::string("signature_invalid") : hostInfo.failReason);
+        return diag;
     }
-    const std::string hostThumb = getAuthenticodeSignerSha256(hostPath);
-    return hostThumb.size() == 64 && targetThumb == hostThumb;
+
+    if (!constantTimeAsciiEqual(targetInfo.signerSha256, hostInfo.signerSha256)) {
+        diag.reason = "signer_mismatch";
+        return diag;
+    }
+
+    diag.ok = true;
+    diag.reason = "matched_host_signer";
+    return diag;
+}
+
+bool WinUtils::hasTrustedOrMatchingAuthenticodeSignature(
+    const std::filesystem::path& filePath,
+    const std::filesystem::path& referenceHostPath) {
+    return verifyTrustedOrMatchingAuthenticodeSignature(filePath, referenceHostPath).ok;
 }
 
 }  // namespace tools3000::core

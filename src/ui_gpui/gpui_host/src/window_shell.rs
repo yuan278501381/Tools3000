@@ -33,7 +33,7 @@ use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, ShowWindow,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, ShowWindowAsync,
     WindowFromPoint, GA_ROOT, SM_REMOTESESSION, SW_SHOWNOACTIVATE,
 };
 
@@ -462,9 +462,9 @@ pub fn enter_compact_topmost_window(
         if !IsWindow(hwnd).as_bool() {
             return None;
         }
-        // 若此前处于最大化，先恢复正常窗以便安全收缩
+        // 若此前处于最大化，异步恢复正常窗以便安全收缩，严防同步 ShowWindow 重入 WndProc
         if windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd).as_bool() {
-            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+            let _ = ShowWindowAsync(
                 hwnd,
                 windows::Win32::UI::WindowsAndMessaging::SW_RESTORE,
             );
@@ -565,7 +565,7 @@ pub fn place_bottom_right_toast_window(
     apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, true, true);
     set_window_topmost(hwnd, true);
     unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
     }
     true
 }
@@ -1347,7 +1347,7 @@ pub fn restore_settings_window_placement_and_check_maximized(expected_title: &st
             ui_scale,
         );
         if IsZoomed(hwnd).as_bool() && !maximized {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
         apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, true);
         maximized
@@ -1666,7 +1666,7 @@ fn save_named_window_placement(expected_title: &str, file_name: &str, min_w: f64
 /// 返回 `(restored, want_maximized)`，避免在隐藏态过早调用 `ShowWindowAsync(SW_SHOWMAXIMIZED)` 引发二次闪烁。
 pub fn restore_search_window_placement_and_check_maximized(expected_title: &str) -> (bool, bool) {
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
-    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE};
+    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, SW_RESTORE};
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
         return (false, false);
     };
@@ -1674,9 +1674,9 @@ pub fn restore_search_window_placement_and_check_maximized(expected_title: &str)
         if !IsWindow(hwnd).as_bool() {
             return (false, false);
         }
-        // 多虚拟桌面守护：若窗口仍挂在旧虚拟桌面上，先隐藏再显现即可自动迁移至当前活动虚拟桌面，绝不强切桌面！
+        // 多虚拟桌面守护：若窗口仍挂在旧虚拟桌面上，先异步隐藏再显现即可自动迁移至当前活动虚拟桌面，绝不强切桌面，也不重入 WndProc
         if IsWindowVisible(hwnd).as_bool() && !is_hwnd_on_current_virtual_desktop(hwnd) {
-            let _ = ShowWindow(hwnd, SW_HIDE);
+            force_hide_hwnd(hwnd);
         }
 
         let mut pt = POINT::default();
@@ -1696,8 +1696,8 @@ pub fn restore_search_window_placement_and_check_maximized(expected_title: &str)
             ui_scale,
         );
 
-        if windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd).as_bool() && !maximized {
-            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_RESTORE);
+        if IsZoomed(hwnd).as_bool() && !maximized {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
         apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, true);
         maximized

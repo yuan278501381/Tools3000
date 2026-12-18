@@ -10064,6 +10064,8 @@
     "schema_1022": "Hít cạnh màn hình và cửa sổ lân cận khi kéo/đổi cỡ bằng Alt",
     "schema_1023": "Tự động hít vào bốn cạnh vùng làm việc và cạnh các cửa sổ hiển thị lân cận khi giữ Alt để di chuyển hoặc kéo chuột phải đổi kích thước",
     "schema_1024": "Hành vi dán và hiển thị",
+    "schema_1025": "Tự động khôi phục ghim màn hình khi khởi động",
+    "schema_1026": "Tự động lưu cục bộ tất cả ghim trên màn hình (hình ảnh, PNG trong suốt, văn bản, GIF và nhóm) và khôi phục nguyên vị trí khi khởi động lại",
     "search_scope_here": "Tìm trong thư mục này",
     "search_scope_parent": "Tìm trong thư mục chứa tệp",
     "search_scope_pick_tip": "Giới hạn tìm kiếm trong thư mục chỉ định (Ctrl+Shift+F)",
@@ -10090,7 +10092,9 @@
     "ui_scale_toast_fixed": "Tỷ lệ giao diện: {{pct}}%",
     "gen_ui_scale_title": "Tỷ lệ giao diện toàn cục",
     "gen_ui_scale_auto": "Tự động (HiDPI thông minh)",
-    "cap_copy_drop_file_title": "Đồng thời sao chép ảnh chụp dưới dạng tệp ảnh (CF_HDROP)"
+    "cap_copy_drop_file_title": "Đồng thời sao chép ảnh chụp dưới dạng tệp ảnh (CF_HDROP)",
+    "search_empty_index_status": "Chỉ mục trống (0 mục) · Nhấn F5 để xây dựng lại",
+    "system_update_signature_invalid": "Xác minh chữ ký số của trình cài đặt không thành công (thường gặp khi nâng cấp khác chứng chỉ từ phiên bản cũ). Hãy nhấp vào \"Mở trang phát hành\" ở bên phải để tải thủ công và cài đè một lần; toàn bộ cấu hình cá nhân sẽ được giữ nguyên."
   },
   "workflows": {
     "hero_title": "Siêu Bảng điều khiển & Thao tác nhanh",

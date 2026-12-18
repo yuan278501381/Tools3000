@@ -792,8 +792,12 @@ pub fn compute_quicklook_window_size_dip(
                     let scale = (avail_w / content_w as f32)
                         .min(avail_h / content_h as f32)
                         .min(1.0);
-                    let cw = (content_w as f32 * scale + pad).clamp(720.0, max_w);
-                    let ch = (content_h as f32 * scale + chrome_h + pad).clamp(520.0, max_h);
+                    // 纵向长图（如 1208×6252）保底至少 780 DIP 窗宽（超窄屏自动退让至 max_w），
+                    // 兼顾纵向比例与顶栏工具组/文件名舒适展示空间
+                    let min_image_w = 780.0_f32.min(max_w);
+                    let min_image_h = 520.0_f32.min(max_h);
+                    let cw = (content_w as f32 * scale + pad).clamp(min_image_w, max_w);
+                    let ch = (content_h as f32 * scale + chrome_h + pad).clamp(min_image_h, max_h);
                     (cw, ch)
                 } else {
                     (900.0, 640.0)
@@ -811,6 +815,140 @@ pub fn compute_quicklook_window_size_dip(
     w = w.clamp(560.0, max_w);
     h = h.clamp(360.0, max_h);
     (w.round(), h.round())
+}
+
+/// gpui-component `TitleBar` 在 Windows 上的左侧内边距（`TITLE_BAR_LEFT_PADDING = 12px`）
+pub const QUICKLOOK_TITLEBAR_LEFT_PAD_PX: f32 = 12.0;
+/// gpui-component `TitleBar` 右侧原生最小化/最大化/关闭三键总宽（`3 * 34px`）
+pub const QUICKLOOK_TITLEBAR_NATIVE_CONTROLS_W_PX: f32 = 102.0;
+/// 顶栏主容器尾边距与左右两组间距
+pub const QUICKLOOK_TITLEBAR_END_PAD_PX: f32 = 8.0;
+pub const QUICKLOOK_TITLEBAR_OUTER_GAP_PX: f32 = 8.0;
+/// 图片模式下将「棋盘格 / 贴图 / OCR」文字胶囊降级为纯图标按钮的视口宽阈值
+pub const QUICKLOOK_IMAGE_COMPACT_PILLS_THRESHOLD_W: f32 = 860.0;
+/// 通用紧凑栏阈值（折叠「打开」文字与底部次要快捷键）
+pub const QUICKLOOK_COMPACT_BAR_THRESHOLD_W: f32 = 780.0;
+
+/// QuickLook 顶栏自适应预算输入参数
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuickLookTitlebarInput {
+    pub viewport_w: f32,
+    pub is_image: bool,
+    pub has_native_office_toggle: bool,
+    pub has_mode_pill: bool,
+    pub has_code_tools: bool,
+    pub has_search_btn: bool,
+    pub show_back_btn: bool,
+    pub badge_char_len: usize,
+    pub ui_scale: f32,
+}
+
+/// QuickLook 顶栏自适应布局预算输出（单一事实源，防止 Taffy Flexbox 中长文件名把右侧按钮和原生三键挤出窗口）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuickLookTitlebarLayout {
+    /// 传入 `TitleBar::new().child(h_dir())` 的外层硬最大宽（严格 <= `viewport_w - 12 - 102`）
+    pub bar_content_max_w: f32,
+    /// 左侧「返回 + 图标 + 文件名 + 类型胶囊」整组硬最大宽
+    pub left_group_max_w: f32,
+    /// 文件名文本容器自身硬最大宽（保障长无空格文件名稳定省略 `...` 且悬停 Tooltip 显示全名）
+    pub filename_max_w: f32,
+    /// 右侧工具按钮组估算总宽（含 gap 与安全余量）
+    pub right_toolbar_est_w: f32,
+    /// 图片模式下是否将「棋盘格 / 贴图 / OCR」宽文字胶囊降级为纯图标按钮
+    pub compact_image_pills: bool,
+    /// 是否启用紧凑栏（折叠「打开」文字与底部次要快捷键）
+    pub compact_bar: bool,
+}
+
+/// 纯函数：依据当前视口宽度、媒体工具配置与 UI 缩放倍率计算顶栏硬约束预算，
+/// 数学保证 `left_pad + left_group_max_w + outer_gap + right_toolbar_est_w + end_pad + native_controls <= viewport_w`
+pub fn compute_quicklook_titlebar_layout(input: QuickLookTitlebarInput) -> QuickLookTitlebarLayout {
+    let vp_w = input.viewport_w.max(360.0);
+    let ts = input.ui_scale.clamp(0.85, 1.50);
+
+    // 预留 2px 亚像素抗漂移余量，锁死外层 h_dir() 宽度，阻断 TitleBar 内部 flex_shrink_0 的 #bar 挤压原生三键
+    let bar_content_max_w = (vp_w
+        - QUICKLOOK_TITLEBAR_LEFT_PAD_PX
+        - QUICKLOOK_TITLEBAR_NATIVE_CONTROLS_W_PX
+        - 2.0)
+        .max(180.0);
+    let inner_avail_w = (bar_content_max_w
+        - QUICKLOOK_TITLEBAR_END_PAD_PX
+        - QUICKLOOK_TITLEBAR_OUTER_GAP_PX)
+        .max(120.0);
+
+    let estimate_right_w = |compact_img_pills: bool, compact_open_btn: bool| -> f32 {
+        // 固定通用尾部：打开方式(26) + 定位(26) + 复制路径(26) + 分割线(5) + 置顶(26) + 4*gap(4) = 125
+        let mut w = 125.0_f32;
+        // 「打开」主按钮（纯图标约 28px，带多语言文字约 36 + 36*ts）+ gap(4)
+        w += if compact_open_btn {
+            32.0
+        } else {
+            (36.0 + 36.0 * ts).ceil() + 4.0
+        };
+        if input.has_native_office_toggle {
+            w += (94.0 * ts + 22.0).ceil() + 4.0;
+        }
+        if input.has_mode_pill {
+            w += (36.0 + 42.0 * ts).ceil() + 4.0;
+        }
+        if input.has_code_tools {
+            w += 60.0; // 2 * (26 + 4)
+        }
+        if input.has_search_btn {
+            w += 30.0; // 26 + 4
+        }
+        if input.is_image {
+            // 旋转 / 水平翻转 / 复制图片 3 个固定纯图标按钮
+            w += 90.0; // 3 * (26 + 4)
+            // 背景模式(棋盘格) / 贴图 / OCR 3 个可降级胶囊
+            if compact_img_pills {
+                w += 90.0; // 3 * (26 + 4)
+            } else {
+                w += (36.0 + 48.0 * ts).ceil()
+                    + (36.0 + 36.0 * ts).ceil()
+                    + (36.0 + 34.0 * ts).ceil()
+                    + 12.0;
+            }
+        }
+        // 4px 边框与子像素取整保守余量
+        w + 4.0
+    };
+
+    // 左侧固定非文件名占位：文件图标(26) + 2*gap(7) + 类型胶囊 + 可选返回按钮
+    let badge_chars = input.badge_char_len.clamp(2, 8) as f32;
+    let badge_w = 14.0 + (badge_chars * 7.6 * ts).ceil();
+    let back_w = if input.show_back_btn {
+        (36.0 + 30.0 * ts).ceil() + 7.0
+    } else {
+        0.0
+    };
+    let left_fixed_w = 26.0 + 14.0 + badge_w + back_w;
+    let min_left_comfort = left_fixed_w + 150.0;
+
+    let expanded_right_w = estimate_right_w(false, false);
+    let compact_image_pills = input.is_image
+        && (vp_w < QUICKLOOK_IMAGE_COMPACT_PILLS_THRESHOLD_W
+            || expanded_right_w + min_left_comfort > inner_avail_w);
+
+    let right_with_open_text = estimate_right_w(compact_image_pills, false);
+    let compact_bar = vp_w < QUICKLOOK_COMPACT_BAR_THRESHOLD_W
+        || right_with_open_text + min_left_comfort > inner_avail_w;
+
+    let right_toolbar_est_w = estimate_right_w(compact_image_pills, compact_bar);
+    let left_group_max_w = (inner_avail_w - right_toolbar_est_w).max(0.0);
+    let filename_max_w = (left_group_max_w - left_fixed_w)
+        .max(24.0)
+        .min(left_group_max_w);
+
+    QuickLookTitlebarLayout {
+        bar_content_max_w,
+        left_group_max_w,
+        filename_max_w,
+        right_toolbar_est_w,
+        compact_image_pills,
+        compact_bar,
+    }
 }
 
 /// 将 0-based 列号转为 Excel 列字母 (0->A, 25->Z, 26->AA)
@@ -988,5 +1126,63 @@ mod tests {
         assert!(decoded[2].abs() < 1e-5);
         assert_eq!(format_duration_sec(3665.0), "01:01:05");
         assert_eq!(format_duration_sec(125.0), "02:05");
+    }
+
+    #[test]
+    fn portrait_image_long_filename_titlebar_never_overflows_right_buttons_or_window_controls() {
+        // 复现 Issue #315：纵向长图 1208×6252 + 80+ 字符无空格长文件名
+        let (default_w, default_h) =
+            compute_quicklook_window_size_dip("image", 1208, 6252, false, 1680.0, 920.0);
+        assert!(default_w >= 780.0 && default_h >= 520.0);
+
+        // 同时验证 720px 历史窄窗、默认 780px 纵向窗、640px 极限拖窄窗及 1.25x UI 缩放均严格不溢出
+        let long_name = "Tools3000_LongCapture_20261217_161259_278_UltraLongNoSpaceSegmentForRegressionGuard.png";
+        assert!(long_name.len() >= 80);
+
+        for (vp_w, ui_scale, expect_compact_pills) in [
+            (720.0_f32, 1.0_f32, true),
+            (default_w, 1.0_f32, true),
+            (640.0_f32, 1.0_f32, true),
+            (780.0_f32, 1.25_f32, true),
+            (1180.0_f32, 1.0_f32, false),
+        ] {
+            let layout = compute_quicklook_titlebar_layout(QuickLookTitlebarInput {
+                viewport_w: vp_w,
+                is_image: true,
+                has_native_office_toggle: false,
+                has_mode_pill: false,
+                has_code_tools: false,
+                has_search_btn: false,
+                show_back_btn: false,
+                badge_char_len: 3, // "PNG"
+                ui_scale,
+            });
+            assert_eq!(
+                layout.compact_image_pills, expect_compact_pills,
+                "vp_w={vp_w}, ui_scale={ui_scale}"
+            );
+
+            // 顶栏全部元素（左内边距 + 左侧文件名组 + 组间距 + 右侧工具组 + 尾边距 + 原生三键）总宽严禁超窗宽
+            let total_used_w = QUICKLOOK_TITLEBAR_LEFT_PAD_PX
+                + layout.left_group_max_w
+                + QUICKLOOK_TITLEBAR_OUTER_GAP_PX
+                + layout.right_toolbar_est_w
+                + QUICKLOOK_TITLEBAR_END_PAD_PX
+                + QUICKLOOK_TITLEBAR_NATIVE_CONTROLS_W_PX;
+            assert!(
+                total_used_w <= vp_w,
+                "titlebar overflow at vp_w={vp_w}: total_used_w={total_used_w} > vp_w"
+            );
+            assert!(
+                QUICKLOOK_TITLEBAR_LEFT_PAD_PX
+                    + layout.bar_content_max_w
+                    + QUICKLOOK_TITLEBAR_NATIVE_CONTROLS_W_PX
+                    <= vp_w,
+                "bar_content_max_w pushes native controls out at vp_w={vp_w}"
+            );
+            // 文件名盒宽严格受限（远小于 80 字符展开宽 ~640px）且保留正宽度供省略号显示
+            assert!(layout.filename_max_w >= 24.0 && layout.filename_max_w <= layout.left_group_max_w);
+            assert!(layout.filename_max_w < (long_name.len() as f32 * 7.0));
+        }
     }
 }

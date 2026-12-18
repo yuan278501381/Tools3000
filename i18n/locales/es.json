@@ -10064,6 +10064,8 @@
     "schema_1022": "Ajustar a los bordes de la pantalla y ventanas adyacentes",
     "schema_1023": "Ajusta automáticamente a los bordes del área de trabajo del monitor y de otras ventanas visibles al arrastrar o redimensionar con Alt",
     "schema_1024": "Comportamiento de pegado y visualización",
+    "schema_1025": "Restaurar pines del escritorio al iniciar",
+    "schema_1026": "Guarda automáticamente los pines del escritorio (imágenes, PNG transparentes, texto, GIF y grupos) de forma local y los restaura sin interrupciones al reiniciar",
     "search_scope_here": "Buscar dentro de esta carpeta",
     "search_scope_parent": "Buscar en la carpeta contenedora",
     "search_scope_pick_tip": "Limitar la búsqueda a una carpeta específica (Ctrl+Shift+F)",
@@ -10090,7 +10092,9 @@
     "ui_scale_toast_fixed": "Escala de interfaz: {{pct}}%",
     "gen_ui_scale_title": "Escala global de la interfaz",
     "gen_ui_scale_auto": "Automático (HiDPI inteligente)",
-    "cap_copy_drop_file_title": "Copiar captura también como archivo de imagen (CF_HDROP)"
+    "cap_copy_drop_file_title": "Copiar captura también como archivo de imagen (CF_HDROP)",
+    "search_empty_index_status": "Índice vacío (0 elementos) · Pulsa F5 para reconstruir",
+    "system_update_signature_invalid": "La verificación de la firma digital del instalador falló (frecuente al actualizar desde una versión anterior con distinto certificado). Haz clic en «Abrir página de publicación» a la derecha para descargar e instalar encima una vez; toda tu configuración personal se conservará intacta."
   },
   "workflows": {
     "hero_title": "Super Panel y acciones rápidas",
