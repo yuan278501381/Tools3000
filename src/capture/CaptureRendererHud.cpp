@@ -2039,14 +2039,13 @@ void CaptureRenderer::drawCollage(CaptureState& state) {
     if (c.dragging) return;
     const auto anchor = state.primaryToolbarRect;
     const auto vp = resolveCaptureViewportBounds(state, anchor, surface);
-    const float unit = std::min(s, (vp.right - vp.left) / 440.f);
-    const float width = 440*unit, height = 40*unit;
+    const float unit = std::min(s, (vp.right - vp.left) / 440.f), width = 440*unit, height = 40*unit;
     const float x = std::max(vp.left, std::min(anchor.left, vp.right - width)), y = std::max(vp.top, std::min(anchor.top, vp.bottom - height));
-    const auto bar = D2D1::RoundedRect(D2D1::RectF(x, y, x+width, y+height), 10*unit, 10*unit);
-    m_renderTarget->FillRoundedRectangle(bar, m_infoBgBrush.Get());
+    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x+width, y+height), 10*unit, 10*unit), m_infoBgBrush.Get());
     const auto size = c.outputSize(frame, c.horizontal);
-    const auto status = c.regions.size() == 1 ? std::wstring(tools3000::core::trWCstr(L"拖选下一块", L"Drag next area"))
-        : c.rejected ? std::wstring(L"! 24 / 32 MP") : std::to_wstring(size.width) + L" × " + std::to_wstring(size.height);
+    const auto status = c.rejected ? std::wstring(L"! 24 / 32 MP")
+        : c.regions.size() == 1 ? std::wstring(tools3000::core::trWCstr(L"拖选下一块", L"Drag next area"))
+        : std::to_wstring(size.width) + L" × " + std::to_wstring(size.height);
     label(status, D2D1::RectF(x, y, x+122*unit, y+height), m_infoTextBrush.Get());
     const auto palette = FloatingGlassBar::resolveThemePalette();
     ComPtr<ID2D1SolidColorBrush> accent; m_renderTarget->CreateSolidColorBrush(palette.accentText, accent.GetAddressOf());

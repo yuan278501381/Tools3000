@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "Đã loại trừ {{drives}}",
     "search_file_not_found_notice": "Không tìm thấy hoặc tệp đã bị di chuyển: {{name}}",
     "search_reveal_failed_notice": "Không thể định vị tệp: {{name}}",
-    "search_open_failed_notice": "Không thể mở tệp: {{name}}"
+    "search_open_failed_notice": "Không thể mở tệp: {{name}}",
+    "rec_encoder_policy_title": "Chính sách bộ mã hóa video",
+    "rec_encoder_policy_desc": "Tự động ưu tiên tăng tốc phần cứng và nhớ bộ mã hóa bị treo; Chỉ phần mềm khởi động ngay",
+    "rec_encoder_mode_auto": "Tự động (khuyến nghị)",
+    "rec_encoder_mode_hardware": "Chỉ phần cứng",
+    "rec_encoder_mode_software": "Chỉ phần mềm",
+    "rec_encoder_mode_switched": "Đã cập nhật chính sách bộ mã hóa",
+    "rec_encoder_reset_cache_btn": "Dò lại bộ mã hóa phần cứng",
+    "rec_encoder_reset_cache_toast": "Đã xóa bộ nhớ đệm; lần ghi tiếp theo sẽ dò lại",
+    "rec_encoder_h265_note": "Lưu ý: MP4 (H.265) cần mã hóa GPU; bộ mã hóa phần mềm tích hợp là libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Siêu Bảng điều khiển & Thao tác nhanh",

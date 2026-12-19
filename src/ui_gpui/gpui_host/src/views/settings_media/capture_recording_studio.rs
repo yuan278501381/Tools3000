@@ -139,6 +139,11 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .unwrap_or("mp4_h264")
             .to_string();
+        let rec_encoder_mode = rec_dom
+            .and_then(|v| v.get("encoderMode"))
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+            .to_string();
         let is_gif = rec_format.eq_ignore_ascii_case("gif");
         let cap_sys_audio = rec_dom
             .and_then(|v| v.get("captureSystemAudio"))
@@ -807,6 +812,94 @@ impl SettingsAppView {
                                             })),
                                     ),
                             ),
+                    ),
+            )
+            // ── 卡片 4：视频编码器策略与硬件探测缓存 ─────────────────────────
+            .child(
+                elevated_card(pal)
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .gap(px(2.0))
+                                    .child(section_heading(i18n::tr_zh_str("视频编码器策略"), pal))
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .text_color(pal.text_muted)
+                                            .child(i18n::tr_zh_str("自动优先硬件加速并在异常时记忆跳过；仅软件可实现零等待秒开")),
+                                    ),
+                            )
+                            .child(
+                                std_button("rec-reset-enc-cache", i18n::tr_zh_str("重新检测硬件编码器"), BTN_H_COMPACT)
+                                    .outline()
+                                    .icon(t3k_btn_icon("refresh-cw").text_start_dir())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.invoke_host_action_and_refresh(
+                                            "recording.resetEncoderCache",
+                                            json!({}),
+                                            i18n::tr_zh_str("已清除编码器缓存，下次录屏将重新检测"),
+                                            "capture",
+                                            cx,
+                                        );
+                                        this.fetch_rpc_into(
+                                            "_rec_caps",
+                                            "recording.getCapabilities",
+                                            json!({}),
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_dir().w_full().min_w_0().gap(px(6.0)).flex_wrap().children(
+                            [
+                                ("auto", i18n::tr_zh_str("自动（推荐）")),
+                                ("hardware", i18n::tr_zh_str("仅硬件")),
+                                ("software", i18n::tr_zh_str("仅软件")),
+                            ]
+                            .into_iter()
+                            .map(|(mode_id, mode_label)| {
+                                let active = rec_encoder_mode == mode_id;
+                                selectable_chip(
+                                    SharedString::from(format!("rec-enc-mode-{mode_id}")),
+                                    mode_label,
+                                    active,
+                                    pal,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let dom = this
+                                        .domains
+                                        .entry("recording".to_string())
+                                        .or_insert_with(|| json!({}));
+                                    write_dotted_value(dom, "encoderMode", json!(mode_id));
+                                    this.invoke_host_action_and_refresh(
+                                        "recording.updateSettings",
+                                        json!({ "encoderMode": mode_id }),
+                                        i18n::tr_zh_str("已切换编码器策略"),
+                                        "capture",
+                                        cx,
+                                    );
+                                }))
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .text_color(pal.text_muted)
+                            .child(i18n::tr_zh_str("提示：MP4 (H.265) 需显卡硬件编码支持；当前内置软编为 libx264 (H.264)")),
                     ),
             )
     }

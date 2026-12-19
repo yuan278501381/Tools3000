@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "除外済み {{drives}}",
     "search_file_not_found_notice": "ファイルが見つからないか移動されました: {{name}}",
     "search_reveal_failed_notice": "ファイルの場所を表示できませんでした: {{name}}",
-    "search_open_failed_notice": "ファイルを開けませんでした: {{name}}"
+    "search_open_failed_notice": "ファイルを開けませんでした: {{name}}",
+    "rec_encoder_policy_title": "動画エンコーダ方針",
+    "rec_encoder_policy_desc": "自動でハードウェアを優先し、タイムアウト時は記憶してスキップします。ソフトのみは待機なしで開始できます",
+    "rec_encoder_mode_auto": "自動（推奨）",
+    "rec_encoder_mode_hardware": "ハードウェアのみ",
+    "rec_encoder_mode_software": "ソフトウェアのみ",
+    "rec_encoder_mode_switched": "エンコーダ方針を更新しました",
+    "rec_encoder_reset_cache_btn": "ハードウェアを再検出",
+    "rec_encoder_reset_cache_toast": "キャッシュを削除しました。次回録画時に再検出します",
+    "rec_encoder_h265_note": "注意: MP4 (H.265) には GPU エンコードが必要です。内蔵ソフトは libx264 (H.264) です"
   },
   "workflows": {
     "hero_title": "スーパーパネル＆クイックアクション",

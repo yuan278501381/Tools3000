@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "مستثنى {{drives}}",
     "search_file_not_found_notice": "الملف غير موجود أو تم نقله: {{name}}",
     "search_reveal_failed_notice": "فشل تحديد موقع الملف: {{name}}",
-    "search_open_failed_notice": "فشل فتح الملف: {{name}}"
+    "search_open_failed_notice": "فشل فتح الملف: {{name}}",
+    "rec_encoder_policy_title": "سياسة مرمّز الفيديو",
+    "rec_encoder_policy_desc": "يفضّل تسريع العتاد تلقائيًا ويتذكر المرمّزات المتوقفة؛ وضع البرمجيات فقط يبدأ فورًا",
+    "rec_encoder_mode_auto": "تلقائي (موصى به)",
+    "rec_encoder_mode_hardware": "العتاد فقط",
+    "rec_encoder_mode_software": "البرمجيات فقط",
+    "rec_encoder_mode_switched": "تم تحديث سياسة المرمّز",
+    "rec_encoder_reset_cache_btn": "إعادة فحص مرمّزات العتاد",
+    "rec_encoder_reset_cache_toast": "تم مسح ذاكرة المرمّز؛ سيتم إعادة الفحص عند التسجيل القادم",
+    "rec_encoder_h265_note": "ملاحظة: يتطلب MP4 (H.265) ترميز GPU عتاديًا؛ المرمّز البرمجي المدمج هو libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "اللوحة الفائقة والإجراءات السريعة",

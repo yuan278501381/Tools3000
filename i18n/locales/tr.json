@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "Hariç {{drives}}",
     "search_file_not_found_notice": "Dosya bulunamadı veya taşındı: {{name}}",
     "search_reveal_failed_notice": "Dosya konumu gösterilemedi: {{name}}",
-    "search_open_failed_notice": "Dosya açılamadı: {{name}}"
+    "search_open_failed_notice": "Dosya açılamadı: {{name}}",
+    "rec_encoder_policy_title": "Video Kodlayıcı Politikası",
+    "rec_encoder_policy_desc": "Donanım hızlandırmayı otomatik tercih eder ve takılan kodlayıcıları atlar; Yalnız yazılım anında başlar",
+    "rec_encoder_mode_auto": "Otomatik (önerilen)",
+    "rec_encoder_mode_hardware": "Yalnız donanım",
+    "rec_encoder_mode_software": "Yalnız yazılım",
+    "rec_encoder_mode_switched": "Kodlayıcı politikası güncellendi",
+    "rec_encoder_reset_cache_btn": "Donanım kodlayıcılarını yeniden tara",
+    "rec_encoder_reset_cache_toast": "Önbellek temizlendi; sonraki kayıtta yeniden taranacak",
+    "rec_encoder_h265_note": "Not: MP4 (H.265) GPU donanım kodlaması gerektirir; gömülü yazılım kodlayıcısı libx264 (H.264) biçimindedir"
   },
   "workflows": {
     "hero_title": "Süper Panel ve Hızlı Eylemler",

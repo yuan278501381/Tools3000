@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "제외됨 {{drives}}",
     "search_file_not_found_notice": "파일을 찾을 수 없거나 이동되었습니다: {{name}}",
     "search_reveal_failed_notice": "파일 위치를 표시하지 못했습니다: {{name}}",
-    "search_open_failed_notice": "파일을 열지 못했습니다: {{name}}"
+    "search_open_failed_notice": "파일을 열지 못했습니다: {{name}}",
+    "rec_encoder_policy_title": "비디오 인코더 정책",
+    "rec_encoder_policy_desc": "하드웨어 가속을 자동 우선 적용하고 지연 시 기억하여 건너뜁니다. 소프트웨어 전용은 즉시 시작됩니다",
+    "rec_encoder_mode_auto": "자동(권장)",
+    "rec_encoder_mode_hardware": "하드웨어 전용",
+    "rec_encoder_mode_software": "소프트웨어 전용",
+    "rec_encoder_mode_switched": "인코더 정책이 변경되었습니다",
+    "rec_encoder_reset_cache_btn": "하드웨어 인코더 다시 감지",
+    "rec_encoder_reset_cache_toast": "인코더 캐시를 지웠습니다. 다음 녹화 시 다시 감지합니다",
+    "rec_encoder_h265_note": "안내: MP4 (H.265)는 GPU 하드웨어 인코딩이 필요하며 내장 소프트웨어 인코더는 libx264 (H.264)입니다"
   },
   "workflows": {
     "hero_title": "슈퍼 패널 및 빠른 동작",

@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "Исключены {{drives}}",
     "search_file_not_found_notice": "Файл не найден или перемещён: {{name}}",
     "search_reveal_failed_notice": "Не удалось показать файл: {{name}}",
-    "search_open_failed_notice": "Не удалось открыть файл: {{name}}"
+    "search_open_failed_notice": "Не удалось открыть файл: {{name}}",
+    "rec_encoder_policy_title": "Политика видеокодировщика",
+    "rec_encoder_policy_desc": "Автоматически выбирает аппаратное ускорение и запоминает зависания; только программный запускается мгновенно",
+    "rec_encoder_mode_auto": "Авто (рекомендуется)",
+    "rec_encoder_mode_hardware": "Только аппаратный",
+    "rec_encoder_mode_software": "Только программный",
+    "rec_encoder_mode_switched": "Политика кодировщика обновлена",
+    "rec_encoder_reset_cache_btn": "Перепроверить аппаратные кодировщики",
+    "rec_encoder_reset_cache_toast": "Кэш очищен; при следующей записи выполнится повторная проверка",
+    "rec_encoder_h265_note": "Примечание: MP4 (H.265) требует GPU-кодирования; встроенный программный кодек — libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Суперпанель и быстрые действия",

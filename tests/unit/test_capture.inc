@@ -32,6 +32,7 @@
 #include "capture/PinGifDecoder.h"
 #include "capture/PinOleDragDrop.h"
 #include "capture/PinPasteCoordinator.h"
+#include "capture/RecordEncoderPolicy.h"
 
 TEST(CaptureBackendTest, HdrDesktopRestoresFeishuSdrColorsAt240Nits) {
     // Reproduce Feishu's SDR palette on an HDR desktop without a live display.
@@ -962,9 +963,10 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F desktop150 = D2D1::SizeF(2304.0f, 1440.0f);
     rebuildCaptureToolbar(screenshot, D2D1::RectF(180.0f, 120.0f, 1600.0f, 980.0f),
                           desktop150);
-    EXPECT_EQ(screenshot.toolbarButtons.size(), 18u);
+    EXPECT_EQ(screenshot.toolbarButtons.size(), 20u);
     EXPECT_EQ(screenshot.secondaryToolbarButtons.size(), 4u); // 方案二：边框/填充独立属性色卡芯片 + 粗细 + 圆角
     EXPECT_EQ(screenshot.selectionSideButtons.size(), 4u);
+    bool hasScrollBtn = false;
     bool hasRecordBtn = false;
     bool hasCopyBtn = false;
     bool hasQuickSaveBtn = false;
@@ -972,6 +974,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     bool hasTranslateBtn = false;
     bool hasScanQrBtn = false;
     for (const auto& btn : screenshot.toolbarButtons) {
+        if (btn.command == ToolbarCommand::ScrollCapture) hasScrollBtn = true;
         if (btn.command == ToolbarCommand::StartRecord) hasRecordBtn = true;
         if (btn.command == ToolbarCommand::Copy) hasCopyBtn = true;
         if (btn.command == ToolbarCommand::QuickSave) hasQuickSaveBtn = true;
@@ -979,7 +982,8 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
         if (btn.command == ToolbarCommand::ScanQrCode) hasScanQrBtn = true;
         if (btn.command == ToolbarCommand::SelectTool && btn.tool == MarkupTool::Magnifier) hasMagnifierBtn = true;
     }
-    EXPECT_FALSE(hasRecordBtn);
+    EXPECT_TRUE(hasScrollBtn);
+    EXPECT_TRUE(hasRecordBtn);
     EXPECT_TRUE(hasCopyBtn);
     EXPECT_TRUE(hasQuickSaveBtn);
     EXPECT_FALSE(hasMagnifierBtn);
@@ -1000,13 +1004,20 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F compact = D2D1::SizeF(1000.0f, 700.0f);
     rebuildCaptureToolbar(wrapped, D2D1::RectF(80.0f, 100.0f, 850.0f, 480.0f), compact);
     EXPECT_GT(wrapped.toolbarOverflowCount, 0u);
-    EXPECT_EQ(wrapped.toolbarButtons.size() + wrapped.toolbarOverflowCount, 18u);
+    EXPECT_EQ(wrapped.toolbarButtons.size() + wrapped.toolbarOverflowCount, 20u);
     ASSERT_GE(wrapped.toolbarButtons.size(), 3u);
     const auto& menu = wrapped.toolbarButtons[wrapped.toolbarButtons.size() - 3];
     EXPECT_EQ(menu.command, ToolbarCommand::ToggleToolbarCustomizer);
     openToolbarCustomizerPopover(wrapped, menu.rect, compact, &wrapped.toolbarLayoutViewport, true);
     EXPECT_TRUE(wrapped.toolbarCustomizer.more);
-    EXPECT_EQ(wrapped.toolbarCustomizer.rows.size(), wrapped.toolbarOverflowCount + 8u);
+    EXPECT_EQ(wrapped.toolbarCustomizer.rows.size(), wrapped.toolbarOverflowCount + 6u);
+    for (const auto id : {"scroll", "record"}) {
+        const auto onBar = std::count_if(wrapped.toolbarButtons.begin(), wrapped.toolbarButtons.end(),
+            [&](const auto& btn) { return resolveCaptureToolbarCustomId(btn) == id; });
+        const auto inMenu = std::count_if(wrapped.toolbarCustomizer.rows.begin(), wrapped.toolbarCustomizer.rows.end(),
+            [&](const auto& row) { return row.id == id; });
+        EXPECT_EQ(onBar + inMenu, 1) << id;
+    }
     EXPECT_LE(wrapped.toolbarCustomizer.panelRect.right, compact.width);
     EXPECT_LE(wrapped.toolbarCustomizer.panelRect.bottom, compact.height);
     for (const auto& row : wrapped.toolbarCustomizer.rows) {
@@ -1059,7 +1070,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F desktop500 = D2D1::SizeF(7680.0f, 4320.0f);
     rebuildCaptureToolbar(extreme, D2D1::RectF(500.0f, 400.0f, 7000.0f, 3600.0f),
                           desktop500);
-    EXPECT_EQ(extreme.toolbarButtons.size(), 18u);
+    EXPECT_EQ(extreme.toolbarButtons.size(), 20u);
     check_toolbar_inside_surface(extreme, desktop500);
 }
 
@@ -8938,7 +8949,7 @@ TEST(CaptureMagnifierTest, FirstClassToolbarAndOffsetCalloutLoupe) {
     const D2D1_RECT_F sel = D2D1::RectF(160.0f, 120.0f, 1280.0f, 820.0f);
     rebuildCaptureToolbar(state, sel, surface);
 
-    ASSERT_EQ(state.toolbarButtons.size(), 18u);
+    ASSERT_EQ(state.toolbarButtons.size(), 20u);
     ASSERT_FALSE(state.secondaryToolbarButtons.empty());
 
     bool hasShapeToggle = false;
@@ -17553,7 +17564,7 @@ TEST(CaptureQuickSaveRegressionTest, ToolbarLayoutDpi100And150ContainsZeroOverla
         const D2D1_RECT_F narrowSel = D2D1::RectF(120.0f, 120.0f, 220.0f, 220.0f);
         rebuildCaptureToolbar(state, narrowSel, surface);
 
-        ASSERT_EQ(state.toolbarButtons.size() + state.toolbarOverflowCount, 18u);
+        ASSERT_EQ(state.toolbarButtons.size() + state.toolbarOverflowCount, 20u);
         check_toolbar_inside_surface(state, surface);
 
         int copyIdx = -1;
@@ -26078,6 +26089,15 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     using namespace tools3000::capture;
 
     auto& cfg = tools3000::core::ConfigManager::instance();
+    // A filtered test run may not have initialized ConfigManager yet.
+    std::filesystem::path tempDir;
+    if (cfg.configFilePath().empty()) {
+        tempDir = std::filesystem::temp_directory_path() /
+            ("Tools3000_ToolbarPreset_" + std::to_string(GetCurrentProcessId()) +
+             "_" + std::to_string(GetTickCount64()));
+        ASSERT_TRUE(std::filesystem::create_directory(tempDir));
+        ASSERT_TRUE(cfg.initialize(tempDir));
+    }
     const bool hadOrder = cfg.has(kCaptureToolbarOrderConfigKey);
     const bool hadHidden = cfg.has(kCaptureToolbarHiddenConfigKey);
     const auto savedOrder = cfg.get<nlohmann::json>(kCaptureToolbarOrderConfigKey, nlohmann::json::array());
@@ -26087,14 +26107,20 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
         bool hadHidden;
         nlohmann::json savedOrder;
         nlohmann::json savedHidden;
+        std::filesystem::path tempDir;
         ~ConfigRestoreGuard() {
             auto& c = tools3000::core::ConfigManager::instance();
             if (hadOrder) c.set(kCaptureToolbarOrderConfigKey, savedOrder);
             else c.remove(kCaptureToolbarOrderConfigKey);
             if (hadHidden) c.set(kCaptureToolbarHiddenConfigKey, savedHidden);
             else c.remove(kCaptureToolbarHiddenConfigKey);
+            if (!tempDir.empty()) {
+                c.shutdown();
+                std::error_code ec;
+                std::filesystem::remove_all(tempDir, ec);
+            }
         }
-    } guard{hadOrder, hadHidden, savedOrder, savedHidden};
+    } guard{hadOrder, hadHidden, savedOrder, savedHidden, tempDir};
 
     // 1. 权威 23 项默认顺序与归一化纯函数不变量（矩形/椭圆/直线/聚光灯全提一级 + 历史 "shape" 无损展开）
     const auto& defOrder = defaultCaptureToolbarOrder();
@@ -26139,7 +26165,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
 
     // 2. 显式全显示布局必须 100% 匹配 23 项 + 3 锁定尾钮 (Customize/Cancel/Confirm) = 26 项与 3 条分组分隔线
     cfg.remove(kCaptureToolbarOrderConfigKey);
-    cfg.set(kCaptureToolbarHiddenConfigKey, nlohmann::json::array());
+    ASSERT_TRUE(cfg.set(kCaptureToolbarHiddenConfigKey, nlohmann::json::array()));
 
     CaptureState state;
     state.dpiScale = 1.0f;
@@ -26279,6 +26305,16 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, presetPt, cfgChanged, needsRedraw));
     EXPECT_EQ(loadCaptureToolbarOrderFromConfig(), reordered);
     EXPECT_EQ(loadCaptureToolbarHiddenFromConfig(), captureToolbarHiddenForPreset(CaptureToolbarPreset::Minimal));
+    const auto compactHidden = loadCaptureToolbarHiddenFromConfig();
+    const auto& standard = state.toolbarCustomizer.presetRects[1];
+    POINT standardPt{static_cast<LONG>(standard.left + 3), static_cast<LONG>(standard.top + 3)};
+    ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, standardPt, cfgChanged, needsRedraw));
+    EXPECT_EQ(loadCaptureToolbarOrderFromConfig(), reordered);
+    const auto standardHidden = loadCaptureToolbarHiddenFromConfig();
+    for (const auto id : {"scroll", "record"}) {
+        EXPECT_EQ(std::count(compactHidden.begin(), compactHidden.end(), id), 1);
+        EXPECT_EQ(std::count(standardHidden.begin(), standardHidden.end(), id), 0);
+    }
     const auto& resetRc = state.toolbarCustomizer.resetBtnRect;
     POINT resetPt{static_cast<LONG>((resetRc.left + resetRc.right) * 0.5f),
                   static_cast<LONG>((resetRc.top + resetRc.bottom) * 0.5f)};
@@ -28056,4 +28092,104 @@ TEST(PinSessionStoreTest, MultiMonitorClampPullsDisconnectedDisplayBackIntoVisib
     EXPECT_EQ(r5.top, 0);
     EXPECT_EQ(r5.right - r5.left, 2400);
     EXPECT_EQ(r5.bottom - r5.top, 1400);
+}
+
+TEST(RecordEncoderPolicyTest, VendorPruningCircuitBreakerDowngradeAndDeadline) {
+    using namespace tools3000::capture;
+
+    // 1. 显卡厂商剪枝（AMD 跳过 nvenc/qsv，NVIDIA 跳过 qsv/amf，Intel 跳过 nvenc/amf）
+    const auto amdH265 = buildOrderedEncoderCandidateNames(
+        RecordFormat::MP4_H265, 2560, 1440, RecordEncoderMode::Auto, GpuVendor::Amd, {});
+    EXPECT_EQ(std::find(amdH265.begin(), amdH265.end(), "hevc_nvenc"), amdH265.end());
+    EXPECT_EQ(std::find(amdH265.begin(), amdH265.end(), "hevc_qsv"), amdH265.end());
+    EXPECT_NE(std::find(amdH265.begin(), amdH265.end(), "hevc_amf"), amdH265.end());
+    EXPECT_NE(std::find(amdH265.begin(), amdH265.end(), "hevc_mf"), amdH265.end());
+    EXPECT_NE(std::find(amdH265.begin(), amdH265.end(), "libx264"), amdH265.end());
+
+    const auto nvH264 = buildOrderedEncoderCandidateNames(
+        RecordFormat::MP4_H264, 1920, 1080, RecordEncoderMode::Auto, GpuVendor::Nvidia, {});
+    EXPECT_NE(std::find(nvH264.begin(), nvH264.end(), "h264_nvenc"), nvH264.end());
+    EXPECT_EQ(std::find(nvH264.begin(), nvH264.end(), "h264_qsv"), nvH264.end());
+    EXPECT_EQ(std::find(nvH264.begin(), nvH264.end(), "h264_amf"), nvH264.end());
+
+    const auto intelH264 = buildOrderedEncoderCandidateNames(
+        RecordFormat::MP4_H264, 1920, 1080, RecordEncoderMode::Auto, GpuVendor::Intel, {});
+    EXPECT_EQ(std::find(intelH264.begin(), intelH264.end(), "h264_nvenc"), intelH264.end());
+    EXPECT_NE(std::find(intelH264.begin(), intelH264.end(), "h264_qsv"), intelH264.end());
+    EXPECT_EQ(std::find(intelH264.begin(), intelH264.end(), "h264_amf"), intelH264.end());
+
+    // 2. 2K/4K H.264 含 hevc_mf 提质；SoftwareOnly 零硬编；HardwareOnly 零软编
+    const auto uhdH264 = buildOrderedEncoderCandidateNames(
+        RecordFormat::MP4_H264, 3840, 2160, RecordEncoderMode::Auto, GpuVendor::Amd, {});
+    EXPECT_NE(std::find(uhdH264.begin(), uhdH264.end(), "hevc_mf"), uhdH264.end());
+
+    const auto swOnly = buildOrderedEncoderCandidateNames(
+        RecordFormat::MP4_H264, 3840, 2160, RecordEncoderMode::SoftwareOnly, GpuVendor::Amd, {});
+    for (const auto& c : swOnly) {
+        EXPECT_FALSE(isHardwareEncoderCodecName(c)) << c;
+    }
+    EXPECT_NE(std::find(swOnly.begin(), swOnly.end(), "libx264"), swOnly.end());
+
+    const auto hwOnly = buildOrderedEncoderCandidateNames(
+        RecordFormat::MP4_H265, 1920, 1080, RecordEncoderMode::HardwareOnly, GpuVendor::Amd, {});
+    EXPECT_FALSE(hwOnly.empty());
+    for (const auto& c : hwOnly) {
+        EXPECT_TRUE(isHardwareEncoderCodecName(c)) << c;
+    }
+
+    // 3. 降级判定与模式解析
+    EXPECT_TRUE(isCodecFormatDowngraded(RecordFormat::MP4_H265, "libx264"));
+    EXPECT_TRUE(isCodecFormatDowngraded(RecordFormat::MP4_H265, "mpeg4"));
+    EXPECT_FALSE(isCodecFormatDowngraded(RecordFormat::MP4_H265, "hevc_mf"));
+    EXPECT_FALSE(isCodecFormatDowngraded(RecordFormat::MP4_H265, "hevc_amf"));
+    EXPECT_FALSE(isCodecFormatDowngraded(RecordFormat::MP4_H264, "hevc_mf"));
+    EXPECT_TRUE(isCodecFormatDowngraded(RecordFormat::MP4_H264, "mpeg4"));
+    EXPECT_EQ(parseRecordEncoderMode("hardware"), RecordEncoderMode::HardwareOnly);
+    EXPECT_EQ(parseRecordEncoderMode("software"), RecordEncoderMode::SoftwareOnly);
+    EXPECT_EQ(parseRecordEncoderMode("auto"), RecordEncoderMode::Auto);
+
+    // 4. 共享单调截止时间
+    const auto expired = std::chrono::steady_clock::now() - std::chrono::milliseconds(100);
+    EXPECT_EQ(remainingDeadlineMs(expired), 1u);
+    const auto future = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    const DWORD rem = remainingDeadlineMs(future);
+    EXPECT_GT(rem, 0u);
+    EXPECT_LE(rem, 550u);
+
+    // 5. 熔断缓存：单候选隔离 + 驱动键变更隔离 + 过期失效 + clearAll()
+    const auto tmpDir = std::filesystem::temp_directory_path() /
+        (L"t3k_enc_cache_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    const auto cachePath = tmpDir / L"record_encoder_cache.json";
+    auto& cache = RecordEncoderProbeCache::instance();
+    cache.setPathForTest(cachePath);
+    cache.clearAll();
+
+    const int64_t t0 = 1'700'000'000LL;
+    cache.recordCodecTimeoutOrHang("v1002_d744c_drv1_os26200", "hevc_amf", "init_timeout", t0);
+    const auto blockedA = cache.getBlockedCodecs("v1002_d744c_drv1_os26200", t0 + 60);
+    ASSERT_EQ(blockedA.size(), 1u);
+    EXPECT_EQ(blockedA[0], "hevc_amf");
+
+    // 传入 blocked 后仅跳过 hevc_amf，仍保留 hevc_mf
+    const auto pruned = buildOrderedEncoderCandidateNames(
+        RecordFormat::MP4_H265, 2560, 1440, RecordEncoderMode::Auto, GpuVendor::Amd, blockedA);
+    EXPECT_EQ(std::find(pruned.begin(), pruned.end(), "hevc_amf"), pruned.end());
+    EXPECT_NE(std::find(pruned.begin(), pruned.end(), "hevc_mf"), pruned.end());
+
+    // 驱动升级换键立即失效
+    EXPECT_TRUE(cache.getBlockedCodecs("v1002_d744c_drv2_os26200", t0 + 60).empty());
+    // 超过 7 天自动过期重探
+    EXPECT_TRUE(cache.getBlockedCodecs("v1002_d744c_drv1_os26200", t0 + RecordEncoderProbeCache::kBlockTtlSeconds + 1).empty());
+
+    // 重新从磁盘读取仍能保留熔断记录（原子持久化）
+    cache.setPathForTest(cachePath);
+    EXPECT_EQ(cache.getBlockedCodecs("v1002_d744c_drv1_os26200", t0 + 60).size(), 1u);
+
+    // clearAll() 清除全部缓存
+    cache.clearAll();
+    EXPECT_TRUE(cache.getBlockedCodecs("v1002_d744c_drv1_os26200", t0 + 60).empty());
+    cache.setPathForTest({});
+    std::filesystem::remove_all(tmpDir, ec);
 }

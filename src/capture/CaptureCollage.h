@@ -15,6 +15,7 @@ struct CaptureCollage {
     static constexpr int64_t MaxPixels = 32LL * 1024 * 1024;
     std::vector<cv::Rect> regions;
     bool enabled = false;
+    bool ctrlHeld = false;
     bool horizontal = false;
     bool dragging = false;
     bool rejected = false;
@@ -28,6 +29,8 @@ struct CaptureCollage {
     cv::Rect draft() const { return cv::Rect(start, end); }
 
     int hit(cv::Point point) const {
+        // The collage toolbar is hidden while drawing a region.
+        if (dragging) return -1;
         for (size_t i = 0; i < buttons.size(); ++i)
             if (buttons[i].contains(point)) return static_cast<int>(i);
         return -1;
@@ -54,7 +57,8 @@ struct CaptureCollage {
             rejected = outputSize(frame, horizontal).empty();
             if (rejected) regions.pop_back();
         }
-        if (regions.size() < 2) regions.clear();
+        // A Ctrl+click or tiny first drag arms the next selection. Do not
+        // silently discard the first region or leave the user in normal mode.
     }
 
     void undo() {
@@ -62,6 +66,20 @@ struct CaptureCollage {
         else if (active()) regions.pop_back();
         rejected = false;
         if (regions.size() < 2) regions.clear();
+    }
+
+    static bool shouldCancelOnCaptureChanged(uintptr_t newCaptureHwnd, uintptr_t selfHwnd) noexcept {
+        return newCaptureHwnd != selfHwnd;
+    }
+
+    static cv::Rect clipFirstRegion(cv::Point a, cv::Point b, cv::Size frame) {
+        cv::Rect first(a, b);
+        if (frame.empty()) return {};
+        return first & cv::Rect(cv::Point{}, frame);
+    }
+
+    bool isCtrlPressed(bool ctrlMsg, bool ctrlThread, bool ctrlAsync) const noexcept {
+        return ctrlHeld || ctrlMsg || ctrlThread || ctrlAsync;
     }
 
     cv::Mat compose(const cv::Mat& frame) const {

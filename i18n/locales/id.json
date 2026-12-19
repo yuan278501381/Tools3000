@@ -10306,7 +10306,16 @@
     "search_excluded_drives_chip": "Dikecualikan {{drives}}",
     "search_file_not_found_notice": "File tidak ditemukan atau dipindahkan: {{name}}",
     "search_reveal_failed_notice": "Gagal menampilkan lokasi file: {{name}}",
-    "search_open_failed_notice": "Gagal membuka file: {{name}}"
+    "search_open_failed_notice": "Gagal membuka file: {{name}}",
+    "rec_encoder_policy_title": "Kebijakan Encoder Video",
+    "rec_encoder_policy_desc": "Prioritaskan akselerasi perangkat keras dan ingat codec yang lambat; Hanya perangkat lunak mulai instan",
+    "rec_encoder_mode_auto": "Otomatis (disarankan)",
+    "rec_encoder_mode_hardware": "Hanya perangkat keras",
+    "rec_encoder_mode_software": "Hanya perangkat lunak",
+    "rec_encoder_mode_switched": "Kebijakan encoder diperbarui",
+    "rec_encoder_reset_cache_btn": "Deteksi ulang encoder perangkat keras",
+    "rec_encoder_reset_cache_toast": "Cache encoder dihapus; perekaman berikutnya akan mendeteksi ulang",
+    "rec_encoder_h265_note": "Catatan: MP4 (H.265) memerlukan encoding GPU; encoder perangkat lunak bawaan adalah libx264 (H.264)"
   },
   "workflows": {
     "hero_title": "Super Panel & Aksi Cepat",
