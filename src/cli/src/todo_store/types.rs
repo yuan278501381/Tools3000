@@ -236,11 +236,77 @@ impl TodoSortBy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KanbanStatusKind {
+    #[default]
+    Todo,
+    Doing,
+    Done,
+}
+
+impl KanbanStatusKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Doing => "doing",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "doing" | "in_progress" | "progress" => Self::Doing,
+            "done" | "completed" | "complete" => Self::Done,
+            _ => Self::Todo,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KanbanStatus {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub kind: KanbanStatusKind,
+    pub collapsed: bool,
+    pub created_at: i64,
+}
+
+pub fn default_kanban_statuses() -> Vec<KanbanStatus> {
+    vec![
+        KanbanStatus {
+            id: "todo".to_string(),
+            name: "待处理".to_string(),
+            color: "slate".to_string(),
+            kind: KanbanStatusKind::Todo,
+            collapsed: false,
+            created_at: 0,
+        },
+        KanbanStatus {
+            id: "doing".to_string(),
+            name: "进行中".to_string(),
+            color: "blue".to_string(),
+            kind: KanbanStatusKind::Doing,
+            collapsed: false,
+            created_at: 0,
+        },
+        KanbanStatus {
+            id: "done".to_string(),
+            name: "已完成".to_string(),
+            color: "green".to_string(),
+            kind: KanbanStatusKind::Done,
+            collapsed: false,
+            created_at: 0,
+        },
+    ]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListViewPref {
     pub theme_id: String,
     pub sort_by: TodoSortBy,
     pub sort_asc: bool,
+    pub view_mode: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -348,6 +414,7 @@ pub struct TodoList {
     pub sort_by: TodoSortBy,
     pub sort_asc: bool,
     pub group_id: String,
+    pub kanban_statuses: Vec<KanbanStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -375,6 +442,8 @@ pub struct TodoTask {
     pub updated_at: i64,
     pub completed_at: Option<i64>,
     pub position: String,
+    pub project_status_id: String,
+    pub global_status_id: String,
     pub attachments: Vec<TodoAttachment>,
 }
 
@@ -385,6 +454,7 @@ pub struct TodoDatabase {
     pub lists: Vec<TodoList>,
     pub tasks: Vec<TodoTask>,
     pub view_prefs: BTreeMap<String, ListViewPref>,
+    pub global_kanban_statuses: Vec<KanbanStatus>,
 }
 
 impl Default for TodoDatabase {
@@ -395,6 +465,7 @@ impl Default for TodoDatabase {
             lists: Vec::new(),
             tasks: Vec::new(),
             view_prefs: BTreeMap::new(),
+            global_kanban_statuses: Vec::new(),
         }
     }
 }
@@ -426,6 +497,10 @@ pub enum WalRecord {
     UpsertViewPref {
         view_id: String,
         pref: ListViewPref,
+    },
+    UpsertBoardStatuses {
+        board_id: String,
+        statuses: Vec<KanbanStatus>,
     },
     ReplaceAll {
         db: TodoDatabase,

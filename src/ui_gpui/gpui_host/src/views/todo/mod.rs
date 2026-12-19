@@ -12,6 +12,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub mod detail_pane;
+pub mod kanban;
 pub mod popovers;
 pub mod quick_add;
 pub mod reminder_popup;
@@ -44,8 +45,9 @@ use tools3000_todo_engine::import_export::{
 use tools3000_todo_engine::{
     export_list_to_plain_text, export_list_to_printable_html, export_to_markdown,
     normalize_line_breaks, now_unix_ms, today_iso_date, DueUrgency, QuickAddParams,
-    RecurrenceRule, TodoList, TodoSortBy, TodoStore, TodoTask, LIST_ALL, LIST_ASSIGNED,
-    LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    RecurrenceRule, TodoList, TodoSortBy, TodoStore, TodoTask, KANBAN_VIEW_MODE_KANBAN, LIST_ALL,
+    LIST_ASSIGNED, LIST_COMPLETED, LIST_GLOBAL_BOARD, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED,
+    LIST_TASKS,
 };
 
 use self::detail_pane::{
@@ -211,6 +213,12 @@ pub(super) enum ActivePopover {
     Assignee,
     MoveToList,
     ListMoreMenu,
+    KanbanColumnMenu {
+        board_id: String,
+        status_id: String,
+        anchor: (f32, f32),
+        confirm_delete: bool,
+    },
     SidebarListMenu {
         list_id: String,
         list_name: String,
@@ -306,6 +314,10 @@ pub struct TodoAppView {
     pub(super) ctx_menu_group_expanded: bool,
     pub(super) renaming_list_id: Option<String>,
     pub(super) renaming_group_id: Option<String>,
+    /// 看板状态列原地重命名草稿：(board_id, status_id)
+    pub(super) renaming_kanban_status: Option<(String, String)>,
+    /// 看板列头「+」指定的新任务落位列 ID（底部添加任务后自动落入该列）
+    pub(super) kanban_add_target: Option<String>,
     pub(super) completed_visible_limit: usize,
     pub(super) move_list_filter: String,
     /// 仅供命令行预览截屏的临时主题覆盖（绝不写回用户真实数据库）
@@ -346,6 +358,7 @@ pub struct TodoAppView {
     pub(super) assignee_input: Entity<InputState>,
     pub(super) rename_list_input: Entity<InputState>,
     pub(super) rename_group_input: Entity<InputState>,
+    pub(super) rename_status_input: Entity<InputState>,
     pub(super) move_list_search_input: Entity<InputState>,
     pub(super) rem_date_input: Entity<InputState>,
     pub(super) rem_time_input: Entity<InputState>,
@@ -412,6 +425,9 @@ impl TodoAppView {
         });
         let rename_group_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr_zh("输入分组名称，回车保存..."))
+        });
+        let rename_status_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr_zh("输入状态列名称，回车保存..."))
         });
         let now = Local::now();
         let (init_rem_date, init_rem_hour, init_rem_minute) = default_next_reminder_dt(now);
@@ -607,6 +623,19 @@ impl TodoAppView {
             },
         ));
         subs.push(cx.subscribe_in(
+            &rename_status_input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let name = state.read(cx).value().trim().to_string();
+                    this.commit_rename_kanban_status(&name, cx);
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        this.release_input_focus(window, cx);
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
             &rem_date_input,
             window,
             |this, state, ev: &InputEvent, window, cx| match ev {
@@ -681,6 +710,11 @@ impl TodoAppView {
                     view.toggle_compact_topmost(cx);
                     handled = true;
                 } else if key == "escape" && !mods.control && !mods.alt {
+                    if view.renaming_kanban_status.is_some() {
+                        view.renaming_kanban_status = None;
+                        view.release_input_focus(window, cx);
+                        handled = true;
+                    } else {
                     match resolve_todo_escape_action(
                         !matches!(view.active_popover, ActivePopover::None),
                         view.renaming_list_id.is_some(),
@@ -728,6 +762,7 @@ impl TodoAppView {
                             handled = true;
                         }
                         TodoEscapeAction::None => {}
+                    }
                     }
                 } else if !view.is_any_text_input_focused(window, cx) {
                     if mods.control && !mods.alt && !mods.shift && key.eq_ignore_ascii_case("v") {
@@ -884,6 +919,8 @@ impl TodoAppView {
             ctx_menu_group_expanded: false,
             renaming_list_id: None,
             renaming_group_id: None,
+            renaming_kanban_status: None,
+            kanban_add_target: None,
             completed_visible_limit: COMPLETED_PAGE_STEP,
             move_list_filter: String::new(),
             preview_theme_override: None,
@@ -911,6 +948,7 @@ impl TodoAppView {
             assignee_input,
             rename_list_input,
             rename_group_input,
+            rename_status_input,
             move_list_search_input,
             rem_date_input,
             rem_time_input,
@@ -966,6 +1004,9 @@ impl TodoAppView {
         self.rename_group_input.update(cx, |s, cx| {
             s.set_placeholder(i18n::tr_zh("输入分组名称，回车保存..."), window, cx);
         });
+        self.rename_status_input.update(cx, |s, cx| {
+            s.set_placeholder(i18n::tr_zh("输入状态列名称，回车保存..."), window, cx);
+        });
         self.move_list_search_input.update(cx, |s, cx| {
             s.set_placeholder(i18n::tr_zh("搜索目标清单..."), window, cx);
         });
@@ -983,6 +1024,9 @@ impl TodoAppView {
             "all" => LIST_ALL.to_string(),
             "tasks" | "inbox" => LIST_TASKS.to_string(),
             "completed" => LIST_COMPLETED.to_string(),
+            "global_board" | "global_kanban" | "kanban_global" | "kanban" => {
+                LIST_GLOBAL_BOARD.to_string()
+            }
             _ => r.to_string(),
         }
     }
@@ -1013,6 +1057,7 @@ impl TodoAppView {
             || self.assignee_input.focus_handle(cx).is_focused(window)
             || self.rename_list_input.focus_handle(cx).is_focused(window)
             || self.rename_group_input.focus_handle(cx).is_focused(window)
+            || self.rename_status_input.focus_handle(cx).is_focused(window)
             || self.move_list_search_input.focus_handle(cx).is_focused(window)
             || self.rem_date_input.focus_handle(cx).is_focused(window)
             || self.rem_time_input.focus_handle(cx).is_focused(window)
@@ -1082,7 +1127,7 @@ impl TodoAppView {
         let is_builtin = matches!(
             self.active_view.as_str(),
             LIST_MY_DAY | LIST_IMPORTANT | LIST_PLANNED | LIST_ASSIGNED | LIST_ALL | LIST_TASKS
-                | LIST_COMPLETED
+                | LIST_COMPLETED | LIST_GLOBAL_BOARD
         );
         if !is_builtin
             && !self
@@ -1093,6 +1138,13 @@ impl TodoAppView {
                 .any(|l| l.id == self.active_view)
         {
             self.active_view = LIST_MY_DAY.to_string();
+        }
+        if let Some((board_id, _)) = self.renaming_kanban_status.clone() {
+            if board_id != LIST_GLOBAL_BOARD
+                && !self.store.database().lists.iter().any(|l| l.id == board_id)
+            {
+                self.renaming_kanban_status = None;
+            }
         }
         cx.notify();
     }
@@ -1116,7 +1168,12 @@ impl TodoAppView {
         if let Some(raw) = view_name {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
-                self.active_view = Self::normalize_view_id(Some(trimmed));
+                let next_view = Self::normalize_view_id(Some(trimmed));
+                if next_view != self.active_view {
+                    self.kanban_add_target = None;
+                    self.renaming_kanban_status = None;
+                }
+                self.active_view = next_view;
                 self.completed_visible_limit = COMPLETED_PAGE_STEP;
                 self.status_notice = None;
             }
@@ -1891,7 +1948,7 @@ impl TodoAppView {
         let normalized_title = title.replace("\r\n", "\n").replace('\r', "\n");
         let list_id = match self.active_view.as_str() {
             LIST_MY_DAY | LIST_IMPORTANT | LIST_PLANNED | LIST_ASSIGNED | LIST_ALL
-            | LIST_COMPLETED => LIST_TASKS.to_string(),
+            | LIST_COMPLETED | LIST_GLOBAL_BOARD => LIST_TASKS.to_string(),
             other => other.to_string(),
         };
         let params = QuickAddParams {
@@ -1913,6 +1970,23 @@ impl TodoAppView {
         };
         match self.store.add_task(params) {
             Ok(task) => {
+                // 看板列头「+」指定了目标状态列：新建后立即落入该列并联动完成语义
+                if let Some(target_status) = self.kanban_add_target.take() {
+                    let board_id = if self.active_view == LIST_GLOBAL_BOARD {
+                        LIST_GLOBAL_BOARD.to_string()
+                    } else if self.is_active_view_custom_list() {
+                        self.active_view.clone()
+                    } else {
+                        String::new()
+                    };
+                    if !board_id.is_empty() {
+                        if let Err(e) =
+                            self.store.set_task_board_status(&task.id, &board_id, &target_status)
+                        {
+                            self.report_store_error(&e);
+                        }
+                    }
+                }
                 let summary = task.title.lines().next().unwrap_or(&task.title);
                 self.status_notice = Some(i18n::tr_zh_fmt_str(
                     "已创建任务「{{title}}」",
@@ -1962,6 +2036,7 @@ impl TodoAppView {
             LIST_ALL => (i18n::tr_zh_str("全部任务"), "layout-grid"),
             LIST_TASKS => (i18n::tr_zh_str("收集箱"), "layers"),
             LIST_COMPLETED => (i18n::tr_zh_str("已完成"), "square-check"),
+            LIST_GLOBAL_BOARD => (i18n::tr_zh_str("全局看板"), "columns-3"),
             custom_id => {
                 let name = self
                     .store
@@ -1978,7 +2053,7 @@ impl TodoAppView {
 
     pub(super) fn query_visible_tasks(&self) -> (Vec<TodoTask>, Vec<TodoTask>) {
         let q = self.search_query.trim();
-        let view_id = if !q.is_empty() {
+        let view_id = if !q.is_empty() || self.active_view == LIST_GLOBAL_BOARD {
             LIST_ALL
         } else {
             self.active_view.as_str()
@@ -2509,6 +2584,8 @@ impl TodoAppView {
         let lid_ctx = list.id.clone();
         let lname_ctx = list.name.clone();
         let active_cnt = self.store.active_count_for_list(&list.id);
+        let list_mode_kanban =
+            self.store.get_view_mode(&list.id) == KANBAN_VIEW_MODE_KANBAN;
         let list_theme = ResolvedListTheme::resolve_for_view(&list.id, &list.theme_id, pal);
         let has_custom_theme = !list.theme_id.trim().is_empty() && list.theme_id.trim() != "neutral";
         let icon_color = if has_custom_theme {
@@ -2570,6 +2647,10 @@ impl TodoAppView {
                 }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                if this.active_view != lid_open {
+                    this.kanban_add_target = None;
+                    this.renaming_kanban_status = None;
+                }
                 this.active_view = lid_open.clone();
                 this.completed_visible_limit = COMPLETED_PAGE_STEP;
                 this.active_popover = ActivePopover::None;
@@ -2605,7 +2686,14 @@ impl TodoAppView {
                     .overflow_hidden()
                     .gap(px(8.0))
                     .items_center()
-                    .child(lucide_svg("list", 14.5).flex_shrink_0().text_color(icon_color))
+                    .child(
+                        lucide_svg(
+                            if list_mode_kanban { "columns-3" } else { "list" },
+                            14.5,
+                        )
+                        .flex_shrink_0()
+                        .text_color(icon_color),
+                    )
                     .child(
                         truncated_text_with_tooltip(
                             SharedString::from(format!("clist-lbl-{}", list.id)),
@@ -2639,12 +2727,13 @@ impl TodoAppView {
     ) -> impl IntoElement {
         let rtl = is_rtl();
         let counts = self.store.smart_counts();
-        let smart_items: [(&str, SharedString, &str, usize); 7] = [
+        let smart_items: [(&str, SharedString, &str, usize); 8] = [
             (LIST_MY_DAY, i18n::tr_zh("我的一天"), "sun", counts.my_day),
             (LIST_IMPORTANT, i18n::tr_zh("重要"), "star", counts.important),
             (LIST_PLANNED, i18n::tr_zh("已计划"), "calendar", counts.planned),
             (LIST_ASSIGNED, i18n::tr_zh("委派跟进"), "user-check", counts.assigned),
             (LIST_ALL, i18n::tr_zh("全部任务"), "layout-grid", counts.all_active),
+            (LIST_GLOBAL_BOARD, i18n::tr_zh("全局看板"), "columns-3", counts.all_active),
             (LIST_TASKS, i18n::tr_zh("收集箱"), "layers", counts.tasks_inbox),
             (LIST_COMPLETED, i18n::tr_zh("已完成"), "square-check", counts.completed),
         ];
@@ -2792,6 +2881,10 @@ impl TodoAppView {
                                     .hover(|s| s.bg(pal.wash))
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.active_view != id_str {
+                                    this.kanban_add_target = None;
+                                    this.renaming_kanban_status = None;
+                                }
                                 this.active_view = id_str.clone();
                                 this.completed_visible_limit = COMPLETED_PAGE_STEP;
                                 this.active_popover = ActivePopover::None;
@@ -3797,6 +3890,29 @@ impl Render for TodoAppView {
         let active_view_for_clear_sort = self.active_view.clone();
         let can_rename_header =
             self.is_active_view_custom_list() && self.search_query.trim().is_empty();
+        let is_global_board = self.active_view == LIST_GLOBAL_BOARD;
+        let search_active = !self.search_query.trim().is_empty();
+        let view_mode_is_kanban =
+            self.store.get_view_mode(&self.active_view) == KANBAN_VIEW_MODE_KANBAN;
+        let show_kanban = !search_active
+            && (is_global_board || (self.is_active_view_custom_list() && view_mode_is_kanban));
+        let kanban_board_id = self.active_view.clone();
+        let kanban_target_label: Option<String> = if show_kanban {
+            self.kanban_add_target.as_ref().and_then(|sid| {
+                let board = if is_global_board {
+                    LIST_GLOBAL_BOARD
+                } else {
+                    self.active_view.as_str()
+                };
+                self.store
+                    .board_statuses(board)
+                    .into_iter()
+                    .find(|s| &s.id == sid)
+                    .map(|s| i18n::tr_zh_str(&s.name))
+            })
+        } else {
+            None
+        };
 
         // 主任务纸面容器（Fluent 2 精确 8px 四角对称 GPU 圆角裁切画布，RTL 下左右对称镜像）
         let (canvas_tl_r, canvas_tr_r, canvas_bl_r, canvas_br_r) =
@@ -4014,6 +4130,19 @@ impl Render for TodoAppView {
                                             .gap(px(6.0))
                                             .flex_shrink_0()
                                             .items_center()
+                                            // 0. 项目看板：列表视图 / 看板视图切换胶囊
+                                            .when(
+                                                !is_global_board
+                                                    && !search_active
+                                                    && self.is_active_view_custom_list(),
+                                                |row| {
+                                                    row.child(self.render_kanban_view_toggle(
+                                                        &list_theme,
+                                                        pal,
+                                                        cx,
+                                                    ))
+                                                },
+                                            )
                                             // 1. 保持在顶部 (Alt+向上)
                                             .child(
                                                 h_dir()
@@ -4220,11 +4349,21 @@ impl Render for TodoAppView {
                     .when(self.import_panel_open, |col| {
                         col.child(self.render_import_panel(pal, cx))
                     })
-                    // 任务列表滚动区（点击列表空白区域自动释放输入框焦点回根容器，保障快捷键立即可用）
+                    // 任务列表滚动区 / 看板列视图（点击空白区域自动释放输入框焦点回根容器，保障快捷键立即可用）
                     .child(
+                        if show_kanban {
+                            self.render_kanban_board(
+                                &kanban_board_id,
+                                &list_theme,
+                                use_drawer_nav,
+                                pal,
+                                cx,
+                            )
+                        } else {
                         v_flex()
                             .flex_1()
                             .min_h_0()
+                            .min_w_0()
                             .w_full()
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -4481,7 +4620,9 @@ impl Render for TodoAppView {
                                     })
                                 })
                             })
-                            .overflow_y_scrollbar(),
+                            .overflow_y_scrollbar()
+                            .into_any_element()
+                        }
                     )
                     // 底部固定停靠「+ 添加任务」悬浮微霜卡（长列表随时可达，统一 5px Fluent 2 精工圆角）
                     .when(show_bottom_add_bar, |col| {
@@ -4547,6 +4688,96 @@ impl Render for TodoAppView {
                                                         },
                                                     ),
                                                 ),
+                                        )
+                                        .when_some(
+                                            kanban_target_label.clone(),
+                                            |row, status_label| {
+                                                let st_hex = self
+                                                    .kanban_add_target
+                                                    .as_ref()
+                                                    .and_then(|sid| {
+                                                        let board = if is_global_board {
+                                                            LIST_GLOBAL_BOARD
+                                                        } else {
+                                                            self.active_view.as_str()
+                                                        };
+                                                        self.store
+                                                            .board_statuses(board)
+                                                            .into_iter()
+                                                            .find(|s| &s.id == sid)
+                                                            .map(|s| s.color)
+                                                    })
+                                                    .unwrap_or_default();
+                                                let chip_color = kanban::status_color_hex(&st_hex);
+                                                row.child(
+                                                    h_dir()
+                                                        .id("kanban-add-target-chip")
+                                                        .flex_shrink_0()
+                                                        .mt(px(1.5))
+                                                        .gap(px(4.0))
+                                                        .px(px(7.0))
+                                                        .py(px(2.5))
+                                                        .rounded(px(99.0))
+                                                        .bg(hex_alpha(
+                                                            chip_color,
+                                                            if pal.dark { 0x26 } else { 0x14 },
+                                                        ))
+                                                        .border_1()
+                                                        .border_color(hex_alpha(
+                                                            chip_color,
+                                                            if pal.dark { 0x55 } else { 0x3D },
+                                                        ))
+                                                        .items_center()
+                                                        .child(
+                                                            lucide_svg("columns-3", 10.5)
+                                                                .text_color(hex_alpha(
+                                                                    chip_color,
+                                                                    0xFF,
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::typography::fpx(
+                                                                    crate::typography::TYPE_CAPTION,
+                                                                ))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_primary)
+                                                                .whitespace_nowrap()
+                                                                .child(status_label),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("kanban-add-target-clear")
+                                                                .size(px(14.0))
+                                                                .rounded(px(99.0))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .cursor_pointer()
+                                                                .hover(|s| s.bg(pal.wash_strong))
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    |_, _, cx| {
+                                                                        cx.stop_propagation()
+                                                                    },
+                                                                )
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        cx.stop_propagation();
+                                                                        this.kanban_add_target =
+                                                                            None;
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    lucide_svg("x", 10.0)
+                                                                        .text_color(
+                                                                            pal.text_secondary,
+                                                                        ),
+                                                                ),
+                                                        ),
+                                                )
+                                            },
                                         )
                                         .child(
                                             div().flex_1().min_w_0().child(
@@ -4987,6 +5218,14 @@ mod tests {
         assert_eq!(TodoAppView::normalize_view_id(Some("assigned")), LIST_ASSIGNED);
         assert_eq!(TodoAppView::normalize_view_id(Some("delegated")), LIST_ASSIGNED);
         assert_eq!(TodoAppView::normalize_view_id(Some("list_abc")), "list_abc");
+        assert_eq!(
+            TodoAppView::normalize_view_id(Some("global_board")),
+            LIST_GLOBAL_BOARD
+        );
+        assert_eq!(
+            TodoAppView::normalize_view_id(Some("kanban")),
+            LIST_GLOBAL_BOARD
+        );
     }
 
     #[test]

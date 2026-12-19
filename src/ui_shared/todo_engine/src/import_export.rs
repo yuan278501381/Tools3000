@@ -11,9 +11,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::model::{
-    extract_hashtags, format_recurrence_summary_zh, normalize_line_breaks, now_unix_ms,
-    now_utc_rfc3339, today_iso_date, RecurrenceRule, TodoAttachment, TodoDatabase, TodoList,
-    TodoListGroup, TodoSortBy, TodoStep, TodoTask, LIST_TASKS,
+    default_kanban_statuses, extract_hashtags, format_recurrence_summary_zh, normalize_line_breaks,
+    now_unix_ms, now_utc_rfc3339, today_iso_date, RecurrenceRule, TodoAttachment, TodoDatabase,
+    TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask, LIST_TASKS,
 };
 use crate::store::{next_unique_id, TodoStore};
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
@@ -616,6 +616,7 @@ fn commit_parsed_batch_with_groups(
                 sort_by: TodoSortBy::Default,
                 sort_asc: false,
                 group_id: resolved_group_id,
+                kanban_statuses: default_kanban_statuses(),
             };
             let id = new_list.id.clone();
             let idx = db.lists.len();
@@ -693,6 +694,7 @@ fn commit_parsed_batch_with_groups(
                         sort_by: TodoSortBy::Default,
                         sort_asc: false,
                         group_id: String::new(),
+                        kanban_statuses: default_kanban_statuses(),
                     };
                     let id = new_list.id.clone();
                     let idx = db.lists.len();
@@ -913,6 +915,8 @@ fn commit_parsed_batch_with_groups(
             updated_at,
             completed_at,
             position: parsed.position,
+            project_status_id: String::new(),
+            global_status_id: String::new(),
             attachments,
         };
 
@@ -3295,6 +3299,8 @@ mod tests {
             updated_at: 1000,
             completed_at: None,
             position: String::new(),
+            project_status_id: String::new(),
+            global_status_id: String::new(),
             attachments: Vec::new(),
         });
         legacy_db.tasks.push(TodoTask {
@@ -3321,6 +3327,8 @@ mod tests {
             updated_at: 2000,
             completed_at: None,
             position: String::new(),
+            project_status_id: String::new(),
+            global_status_id: String::new(),
             attachments: Vec::new(),
         });
         store.replace_all_and_compact(legacy_db).unwrap();

@@ -16,6 +16,15 @@ pub const LIST_ASSIGNED: &str = "assigned";
 pub const LIST_ALL: &str = "all";
 pub const LIST_TASKS: &str = "tasks";
 pub const LIST_COMPLETED: &str = "completed";
+/// 全局看板虚拟视图 ID（跨项目聚合全部任务，使用独立的全局状态列）
+pub const LIST_GLOBAL_BOARD: &str = "global_board";
+
+pub const KANBAN_VIEW_MODE_LIST: &str = "list";
+pub const KANBAN_VIEW_MODE_KANBAN: &str = "kanban";
+
+pub const KANBAN_STATUS_TODO_ID: &str = "todo";
+pub const KANBAN_STATUS_DOING_ID: &str = "doing";
+pub const KANBAN_STATUS_DONE_ID: &str = "done";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -168,6 +177,85 @@ impl TodoSortBy {
     }
 }
 
+/// 看板状态列语义类型：用于与现有 completed 完成勾选联动（完成列 ↔ completed = true）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanStatusKind {
+    #[default]
+    Todo,
+    Doing,
+    Done,
+}
+
+impl KanbanStatusKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Doing => "doing",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "doing" | "in_progress" | "progress" => Self::Doing,
+            "done" | "completed" | "complete" => Self::Done,
+            _ => Self::Todo,
+        }
+    }
+}
+
+/// 看板状态列（每个自定义清单项目看板独立一份，全局看板独立一份）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanStatus {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub kind: KanbanStatusKind,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+impl KanbanStatus {
+    pub fn is_done(&self) -> bool {
+        self.kind == KanbanStatusKind::Done
+    }
+}
+
+/// 新建清单/全局看板时的默认三列状态（固定 ID 保证旧数据零迁移即可安全落位）
+pub fn default_kanban_statuses() -> Vec<KanbanStatus> {
+    vec![
+        KanbanStatus {
+            id: KANBAN_STATUS_TODO_ID.to_string(),
+            name: "待处理".to_string(),
+            color: "slate".to_string(),
+            kind: KanbanStatusKind::Todo,
+            collapsed: false,
+            created_at: 0,
+        },
+        KanbanStatus {
+            id: KANBAN_STATUS_DOING_ID.to_string(),
+            name: "进行中".to_string(),
+            color: "blue".to_string(),
+            kind: KanbanStatusKind::Doing,
+            collapsed: false,
+            created_at: 0,
+        },
+        KanbanStatus {
+            id: KANBAN_STATUS_DONE_ID.to_string(),
+            name: "已完成".to_string(),
+            color: "green".to_string(),
+            kind: KanbanStatusKind::Done,
+            collapsed: false,
+            created_at: 0,
+        },
+    ]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ListViewPref {
     #[serde(default)]
@@ -176,6 +264,9 @@ pub struct ListViewPref {
     pub sort_by: TodoSortBy,
     #[serde(default)]
     pub sort_asc: bool,
+    /// "list"（默认）或 "kanban"
+    #[serde(default)]
+    pub view_mode: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,6 +458,9 @@ pub struct TodoList {
     /// 所属清单分组 ID（空字符串表示顶层独立清单）
     #[serde(default)]
     pub group_id: String,
+    /// 此项目看板独立的状态列配置（空数组表示使用默认三列）
+    #[serde(default)]
+    pub kanban_statuses: Vec<KanbanStatus>,
 }
 
 fn default_list_color() -> String {
@@ -427,6 +521,12 @@ pub struct TodoTask {
     pub completed_at: Option<i64>,
     #[serde(default)]
     pub position: String,
+    /// 项目看板（所属自定义清单）中的状态列 ID（空字符串按完成态自动落位）
+    #[serde(default)]
+    pub project_status_id: String,
+    /// 全局看板中的全局状态列 ID（与项目状态相互独立）
+    #[serde(default)]
+    pub global_status_id: String,
     #[serde(default, deserialize_with = "deserialize_attachments")]
     pub attachments: Vec<TodoAttachment>,
 }
@@ -447,22 +547,90 @@ pub struct TodoDatabase {
     pub tasks: Vec<TodoTask>,
     #[serde(default)]
     pub view_prefs: HashMap<String, ListViewPref>,
+    /// 全局看板独立状态列配置（空数组表示使用默认三列）
+    #[serde(default)]
+    pub global_kanban_statuses: Vec<KanbanStatus>,
 }
 
 fn default_schema_version() -> u32 {
-    2
+    3
 }
 
 impl Default for TodoDatabase {
     fn default() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 3,
             groups: Vec::new(),
             lists: Vec::new(),
             tasks: Vec::new(),
             view_prefs: HashMap::new(),
+            global_kanban_statuses: Vec::new(),
         }
     }
+}
+
+/// 解析任务在某块看板上的有效状态列 ID：
+/// - 已存储且存在于当前状态列表 → 直接采用；
+/// - 空值或指向已删除列 → 按完成态回退（完成→首个完成列，未完成→首个待处理列，其次首列）。
+pub fn resolve_effective_status_id(
+    task: &TodoTask,
+    statuses: &[KanbanStatus],
+    global_board: bool,
+) -> String {
+    let stored = if global_board {
+        task.global_status_id.trim()
+    } else {
+        task.project_status_id.trim()
+    };
+    if let Some(found) = statuses.iter().find(|s| s.id == stored) {
+        // 兼容 CLI/外部写入仅改 completed 而未同步状态列的场景：保证完成态与列语义一致
+        if task.completed && !found.is_done() {
+            if let Some(done) = statuses.iter().find(|s| s.kind == KanbanStatusKind::Done) {
+                return done.id.clone();
+            }
+        } else if !task.completed && found.is_done() {
+            if let Some(open) = statuses
+                .iter()
+                .find(|s| s.kind == KanbanStatusKind::Todo)
+                .or_else(|| statuses.iter().find(|s| !s.is_done()))
+            {
+                return open.id.clone();
+            }
+        }
+        return stored.to_string();
+    }
+    if task.completed {
+        if let Some(s) = statuses.iter().find(|s| s.kind == KanbanStatusKind::Done) {
+            return s.id.clone();
+        }
+    } else if let Some(s) = statuses.iter().find(|s| s.kind == KanbanStatusKind::Todo) {
+        return s.id.clone();
+    }
+    statuses
+        .first()
+        .map(|s| s.id.clone())
+        .unwrap_or_default()
+}
+
+/// 取某组状态列中第一个指定语义类型的列 ID（用于完成/取消完成时自动联动）
+pub fn first_kanban_status_id_of_kind(
+    statuses: &[KanbanStatus],
+    kind: KanbanStatusKind,
+) -> Option<String> {
+    statuses
+        .iter()
+        .find(|s| s.kind == kind)
+        .map(|s| s.id.clone())
+}
+
+/// 取某组状态列中第一个非完成列 ID（优先待处理/进行中；取消完成时回退）
+pub fn first_open_kanban_status_id(statuses: &[KanbanStatus]) -> Option<String> {
+    statuses
+        .iter()
+        .find(|s| s.kind == KanbanStatusKind::Todo)
+        .or_else(|| statuses.iter().find(|s| !s.is_done()))
+        .or_else(|| statuses.first())
+        .map(|s| s.id.clone())
 }
 
 #[derive(Debug, Clone, Default)]

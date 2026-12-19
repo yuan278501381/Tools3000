@@ -3,8 +3,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::types::{
-    ListViewPref, RecurrenceRule, TodoAttachment, TodoDatabase, TodoList, TodoListGroup,
-    TodoSortBy, TodoStep, TodoTask, WalRecord, LIST_TASKS,
+    KanbanStatus, KanbanStatusKind, ListViewPref, RecurrenceRule, TodoAttachment, TodoDatabase,
+    TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask, WalRecord, LIST_TASKS,
 };
 use crate::constants::TODO_SCHEMA_VERSION;
 use crate::json::JsonValue;
@@ -41,12 +41,42 @@ fn json_u32(v: &JsonValue, key: &str, default: u32) -> u32 {
         .unwrap_or(default)
 }
 
+impl KanbanStatus {
+    pub fn from_json(v: &JsonValue) -> Option<Self> {
+        let id = v.get("id")?.as_str()?.to_string();
+        let name = v.get("name")?.as_str()?.to_string();
+        Some(Self {
+            id,
+            name,
+            color: json_str(v, "color", ""),
+            kind: KanbanStatusKind::from_str_loose(&json_str(v, "kind", "todo")),
+            collapsed: json_bool(v, "collapsed", false),
+            created_at: json_i64(v, "created_at", 0),
+        })
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        let mut obj = JsonValue::object();
+        obj.insert("id", JsonValue::String(self.id.clone()));
+        obj.insert("name", JsonValue::String(self.name.clone()));
+        obj.insert("color", JsonValue::String(self.color.clone()));
+        obj.insert(
+            "kind",
+            JsonValue::String(self.kind.as_str().to_string()),
+        );
+        obj.insert("collapsed", JsonValue::Bool(self.collapsed));
+        obj.insert("created_at", JsonValue::Int(self.created_at));
+        obj
+    }
+}
+
 impl ListViewPref {
     pub fn from_json(v: &JsonValue) -> Self {
         Self {
             theme_id: json_str(v, "theme_id", ""),
             sort_by: TodoSortBy::from_str_loose(&json_str(v, "sort_by", "default")),
             sort_asc: json_bool(v, "sort_asc", false),
+            view_mode: json_str(v, "view_mode", ""),
         }
     }
 
@@ -58,6 +88,7 @@ impl ListViewPref {
             JsonValue::String(self.sort_by.as_str().to_string()),
         );
         obj.insert("sort_asc", JsonValue::Bool(self.sort_asc));
+        obj.insert("view_mode", JsonValue::String(self.view_mode.clone()));
         obj
     }
 }
@@ -174,6 +205,11 @@ impl TodoList {
             sort_by: TodoSortBy::from_str_loose(&json_str(v, "sort_by", "default")),
             sort_asc: json_bool(v, "sort_asc", false),
             group_id: json_str(v, "group_id", ""),
+            kanban_statuses: v
+                .get("kanban_statuses")
+                .and_then(|x| x.as_array())
+                .map(|arr| arr.iter().filter_map(KanbanStatus::from_json).collect())
+                .unwrap_or_default(),
         })
     }
 
@@ -192,6 +228,15 @@ impl TodoList {
         );
         obj.insert("sort_asc", JsonValue::Bool(self.sort_asc));
         obj.insert("group_id", JsonValue::String(self.group_id.clone()));
+        obj.insert(
+            "kanban_statuses",
+            JsonValue::Array(
+                self.kanban_statuses
+                    .iter()
+                    .map(KanbanStatus::to_json)
+                    .collect(),
+            ),
+        );
         obj
     }
 }
@@ -257,6 +302,8 @@ impl TodoTask {
             updated_at: json_i64(v, "updated_at", 0),
             completed_at,
             position: json_str(v, "position", ""),
+            project_status_id: json_str(v, "project_status_id", ""),
+            global_status_id: json_str(v, "global_status_id", ""),
             attachments,
         })
     }
@@ -324,6 +371,14 @@ impl TodoTask {
         );
         obj.insert("position", JsonValue::String(self.position.clone()));
         obj.insert(
+            "project_status_id",
+            JsonValue::String(self.project_status_id.clone()),
+        );
+        obj.insert(
+            "global_status_id",
+            JsonValue::String(self.global_status_id.clone()),
+        );
+        obj.insert(
             "attachments",
             JsonValue::Array(
                 self.attachments
@@ -360,12 +415,18 @@ impl TodoDatabase {
                 view_prefs.insert(k.clone(), ListViewPref::from_json(val));
             }
         }
+        let global_kanban_statuses = v
+            .get("global_kanban_statuses")
+            .and_then(|x| x.as_array())
+            .map(|arr| arr.iter().filter_map(KanbanStatus::from_json).collect())
+            .unwrap_or_default();
         Self {
             schema_version,
             groups,
             lists,
             tasks,
             view_prefs,
+            global_kanban_statuses,
         }
     }
 
@@ -389,6 +450,15 @@ impl TodoDatabase {
             JsonValue::Array(self.tasks.iter().map(TodoTask::to_json).collect()),
         );
         obj.insert("view_prefs", prefs);
+        obj.insert(
+            "global_kanban_statuses",
+            JsonValue::Array(
+                self.global_kanban_statuses
+                    .iter()
+                    .map(KanbanStatus::to_json)
+                    .collect(),
+            ),
+        );
         obj
     }
 }
@@ -422,6 +492,14 @@ impl WalRecord {
             "upsert_view_pref" => Some(Self::UpsertViewPref {
                 view_id: v.get("view_id")?.as_str()?.to_string(),
                 pref: ListViewPref::from_json(v.get("pref")?),
+            }),
+            "upsert_board_statuses" => Some(Self::UpsertBoardStatuses {
+                board_id: json_str(v, "board_id", ""),
+                statuses: v
+                    .get("statuses")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| arr.iter().filter_map(KanbanStatus::from_json).collect())
+                    .unwrap_or_default(),
             }),
             "replace_all" => Some(Self::ReplaceAll {
                 db: TodoDatabase::from_json(v.get("db")?),
@@ -469,6 +547,14 @@ impl WalRecord {
                 obj.insert("op", JsonValue::String("upsert_view_pref".into()));
                 obj.insert("view_id", JsonValue::String(view_id.clone()));
                 obj.insert("pref", pref.to_json());
+            }
+            Self::UpsertBoardStatuses { board_id, statuses } => {
+                obj.insert("op", JsonValue::String("upsert_board_statuses".into()));
+                obj.insert("board_id", JsonValue::String(board_id.clone()));
+                obj.insert(
+                    "statuses",
+                    JsonValue::Array(statuses.iter().map(KanbanStatus::to_json).collect()),
+                );
             }
             Self::ReplaceAll { db } => {
                 obj.insert("op", JsonValue::String("replace_all".into()));

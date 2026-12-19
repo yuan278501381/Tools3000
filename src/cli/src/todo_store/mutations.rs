@@ -134,6 +134,7 @@ impl CliTodoStore {
                 sort_by: TodoSortBy::Default,
                 sort_asc: false,
                 group_id,
+                kanban_statuses: super::types::default_kanban_statuses(),
             };
             let rec = WalRecord::UpsertList { list: list.clone() };
             Self::apply_record_in_mem(&mut this.db, rec.clone());
@@ -370,6 +371,8 @@ impl CliTodoStore {
                 updated_at: now,
                 completed_at: None,
                 position: now_utc_rfc3339(),
+                project_status_id: String::new(),
+                global_status_id: String::new(),
                 attachments,
             };
             let rec = WalRecord::UpsertTask { task: task.clone() };

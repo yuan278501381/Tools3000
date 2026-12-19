@@ -54,7 +54,7 @@ pub const EXIT_SERVICE_ERROR: i32 = 4;
 pub const EXIT_TODO_ERROR: i32 = 5;
 
 // To Do 本地 WAL 存储与 CLI 展示常量（与 todo_engine 严格 1:1 对齐）
-pub const TODO_SCHEMA_VERSION: u32 = 2;
+pub const TODO_SCHEMA_VERSION: u32 = 3;
 pub const TODO_WAL_COMPACT_THRESHOLD: usize = 32;
 pub const TODO_LOCK_FILE_NAME: &str = "todo.lock";
 pub const TODO_LOCK_RETRY_DEADLINE_MS: u64 = 2_000;

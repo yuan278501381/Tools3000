@@ -13,14 +13,18 @@ pub use import_export::{
     DetectedMicrosoftTodoDb, ImportSummary,
 };
 pub use model::{
-    build_month_calendar, days_in_month, describe_due_date, describe_due_date_for_task,
-    extract_hashtags, format_recurrence_summary_zh, format_reminder_display,
+    build_month_calendar, days_in_month, default_kanban_statuses, describe_due_date,
+    describe_due_date_for_task, extract_hashtags, first_kanban_status_id_of_kind,
+    first_open_kanban_status_id, format_recurrence_summary_zh, format_reminder_display,
     format_reminder_local_input, normalize_line_breaks, now_unix_ms, offset_iso_date,
-    parse_reminder_local_dt, parse_reminder_unix_ms, shift_reminder_for_next_due,
-    snooze_reminder_from, suggested_later_today_reminder, suggested_next_monday_reminder,
-    today_iso_date, CalendarDayCell, DueUrgency, ListViewPref, RecurrenceRule, SmartCounts,
-    TodoAttachment, TodoDatabase, TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask,
-    LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    parse_reminder_local_dt, parse_reminder_unix_ms, resolve_effective_status_id,
+    shift_reminder_for_next_due, snooze_reminder_from, suggested_later_today_reminder,
+    suggested_next_monday_reminder, today_iso_date, CalendarDayCell, DueUrgency, KanbanStatus,
+    KanbanStatusKind, ListViewPref, RecurrenceRule, SmartCounts, TodoAttachment, TodoDatabase,
+    TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask, KANBAN_STATUS_DONE_ID,
+    KANBAN_STATUS_DOING_ID, KANBAN_STATUS_TODO_ID, KANBAN_VIEW_MODE_KANBAN,
+    KANBAN_VIEW_MODE_LIST, LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED, LIST_GLOBAL_BOARD,
+    LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
 };
 pub use store::{QuickAddParams, TodoStore};
 
@@ -609,5 +613,385 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir_src);
         let _ = fs::remove_dir_all(&dir_dst);
+    }
+
+    #[test]
+    fn kanban_view_mode_and_project_global_statuses_persist_independently() {
+        let dir = temp_test_dir("kanban_persist");
+        let (list_id, task_id, custom_status_id, custom_global_id) = {
+            let mut store = TodoStore::open(&dir).expect("open");
+            assert_eq!(store.get_view_mode(LIST_GLOBAL_BOARD), "list");
+            let list = store.create_list("项目 A", "blue", "list").expect("list");
+            assert_eq!(list.kanban_statuses.len(), 3);
+            assert!(list
+                .kanban_statuses
+                .iter()
+                .any(|s| s.id == KANBAN_STATUS_DONE_ID));
+            store.set_view_mode(&list.id, "kanban").expect("set mode");
+            store
+                .set_view_mode(LIST_GLOBAL_BOARD, "kanban")
+                .expect("set global mode");
+            assert_eq!(store.get_view_mode(&list.id), "kanban");
+            assert_eq!(store.get_view_mode(LIST_GLOBAL_BOARD), "kanban");
+            assert_eq!(store.get_view_mode("my_day"), "list");
+
+            let t = store
+                .add_task(QuickAddParams {
+                    title: "任务 A".into(),
+                    list_id: list.id.clone(),
+                    ..Default::default()
+                })
+                .expect("add task");
+            let st = store
+                .add_kanban_status(&list.id, "待评审", Some(KanbanStatusKind::Doing), "amber")
+                .expect("add project status");
+            let gst = store
+                .add_kanban_status(
+                    LIST_GLOBAL_BOARD,
+                    "已验收",
+                    Some(KanbanStatusKind::Doing),
+                    "violet",
+                )
+                .expect("add global status");
+
+            // 项目看板拖拽只修改项目状态，不污染全局状态
+            let moved = store
+                .set_task_board_status(&t.id, &list.id, &st.id)
+                .expect("move project")
+                .unwrap();
+            assert_eq!(moved.project_status_id, st.id);
+            assert_eq!(moved.global_status_id, KANBAN_STATUS_TODO_ID);
+            assert!(!moved.completed);
+
+            // 全局看板拖拽到全局完成列 → 联动 completed 并同步项目完成列
+            let gdone = store
+                .add_kanban_status(
+                    LIST_GLOBAL_BOARD,
+                    "已验收完成",
+                    Some(KanbanStatusKind::Done),
+                    "green",
+                )
+                .expect("add global done");
+            let g_moved = store
+                .set_task_board_status(&t.id, LIST_GLOBAL_BOARD, &gdone.id)
+                .expect("move global done")
+                .unwrap();
+            assert!(g_moved.completed);
+            assert_eq!(g_moved.global_status_id, gdone.id);
+            assert_eq!(g_moved.project_status_id, KANBAN_STATUS_DONE_ID);
+
+            // 改回全局自定义进行中列 → 取消完成并同步项目待处理列
+            let back = store
+                .set_task_board_status(&t.id, LIST_GLOBAL_BOARD, &gst.id)
+                .expect("move global doing")
+                .unwrap();
+            assert!(!back.completed);
+            assert_eq!(back.global_status_id, gst.id);
+            assert_eq!(back.project_status_id, KANBAN_STATUS_TODO_ID);
+
+            (list.id, t.id, st.id, gst.id)
+        };
+
+        {
+            let store = TodoStore::open(&dir).expect("reopen");
+            assert_eq!(store.get_view_mode(&list_id), "kanban");
+            assert_eq!(store.get_view_mode(LIST_GLOBAL_BOARD), "kanban");
+            let p_statuses = store.board_statuses(&list_id);
+            assert!(p_statuses
+                .iter()
+                .any(|s| s.id == custom_status_id && s.name == "待评审"));
+            let g_statuses = store.board_statuses(LIST_GLOBAL_BOARD);
+            assert!(g_statuses
+                .iter()
+                .any(|s| s.id == custom_global_id && s.name == "已验收"));
+            let task = store.get_task(&task_id).expect("task");
+            assert_eq!(task.project_status_id, KANBAN_STATUS_TODO_ID);
+            assert_eq!(task.global_status_id, custom_global_id);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kanban_done_column_links_with_completed_toggle_both_ways() {
+        let dir = temp_test_dir("kanban_done_link");
+        let mut store = TodoStore::open(&dir).expect("open");
+        let list = store.create_list("项目", "blue", "list").expect("list");
+        let t = store
+            .add_task(QuickAddParams {
+                title: "联动任务".into(),
+                list_id: list.id.clone(),
+                ..Default::default()
+            })
+            .expect("add task");
+
+        // 项目看板拖入完成列 → completed=true 且全局同步到完成列
+        let moved = store
+            .set_task_board_status(&t.id, &list.id, KANBAN_STATUS_DONE_ID)
+            .unwrap()
+            .unwrap();
+        assert!(moved.completed);
+        assert!(moved.completed_at.is_some());
+        assert_eq!(moved.project_status_id, KANBAN_STATUS_DONE_ID);
+        assert_eq!(moved.global_status_id, KANBAN_STATUS_DONE_ID);
+
+        // 拖回进行中列 → 取消完成，全局状态从完成列退出到待处理列
+        let moved = store
+            .set_task_board_status(&t.id, &list.id, KANBAN_STATUS_DOING_ID)
+            .unwrap()
+            .unwrap();
+        assert!(!moved.completed);
+        assert_eq!(moved.project_status_id, KANBAN_STATUS_DOING_ID);
+        assert_eq!(moved.global_status_id, KANBAN_STATUS_TODO_ID);
+
+        // 勾选完成 → 项目/全局状态列自动落入完成列
+        let done = store.toggle_completed(&t.id).unwrap().unwrap();
+        assert!(done.completed);
+        assert_eq!(done.project_status_id, KANBAN_STATUS_DONE_ID);
+        assert_eq!(done.global_status_id, KANBAN_STATUS_DONE_ID);
+
+        // 取消勾选完成 → 项目/全局状态列自动退出完成列
+        let reopened = store.toggle_completed(&t.id).unwrap().unwrap();
+        assert!(!reopened.completed);
+        assert_eq!(reopened.project_status_id, KANBAN_STATUS_TODO_ID);
+        assert_eq!(reopened.global_status_id, KANBAN_STATUS_TODO_ID);
+
+        drop(store);
+        let store2 = TodoStore::open(&dir).expect("reopen");
+        let persisted = store2.get_task(&t.id).expect("task");
+        assert!(!persisted.completed);
+        assert_eq!(persisted.project_status_id, KANBAN_STATUS_TODO_ID);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kanban_status_crud_reorders_reassigns_and_guards_last_column() {
+        let dir = temp_test_dir("kanban_crud");
+        let mut store = TodoStore::open(&dir).expect("open");
+        let list = store.create_list("项目", "blue", "list").expect("list");
+        let task = store
+            .add_task(QuickAddParams {
+                title: "被列操作影响的任务".into(),
+                list_id: list.id.clone(),
+                ..Default::default()
+            })
+            .expect("add task");
+
+        let added = store
+            .add_kanban_status(&list.id, "评审", Some(KanbanStatusKind::Doing), "amber")
+            .unwrap();
+        let renamed = store
+            .rename_kanban_status(&list.id, &added.id, "复审")
+            .unwrap()
+            .unwrap();
+        assert_eq!(renamed.name, "复审");
+        store
+            .set_task_board_status(&task.id, &list.id, &added.id)
+            .unwrap();
+
+        // 左移一位：默认 [todo, doing, done] + added 末尾 → 移到索引 2（doing 前）
+        let reordered = store.move_kanban_status(&list.id, &added.id, -1).unwrap();
+        let ids: Vec<&str> = reordered.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                KANBAN_STATUS_TODO_ID,
+                KANBAN_STATUS_DOING_ID,
+                added.id.as_str(),
+                KANBAN_STATUS_DONE_ID
+            ]
+        );
+
+        assert_eq!(
+            store
+                .toggle_kanban_status_collapsed(&list.id, &added.id)
+                .unwrap(),
+            Some(true)
+        );
+
+        // 删除列后任务迁移至剩余同语义类型列（doing）
+        assert!(store.delete_kanban_status(&list.id, &added.id).unwrap());
+        let after_delete = store.get_task(&task.id).unwrap();
+        assert_eq!(after_delete.project_status_id, KANBAN_STATUS_DOING_ID);
+
+        // 列语义类型切换与 completed 双向联动（全局看板）
+        let gcol = store
+            .add_kanban_status(
+                LIST_GLOBAL_BOARD,
+                "验收",
+                Some(KanbanStatusKind::Todo),
+                "violet",
+            )
+            .unwrap();
+        store
+            .set_task_board_status(&task.id, LIST_GLOBAL_BOARD, &gcol.id)
+            .unwrap();
+        let changed = store
+            .set_kanban_status_kind(LIST_GLOBAL_BOARD, &gcol.id, KanbanStatusKind::Done)
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed.kind, KanbanStatusKind::Done);
+        assert!(store.get_task(&task.id).unwrap().completed);
+        store
+            .set_kanban_status_kind(LIST_GLOBAL_BOARD, &gcol.id, KanbanStatusKind::Doing)
+            .unwrap();
+        assert!(!store.get_task(&task.id).unwrap().completed);
+
+        // 至少保留一列
+        loop {
+            let cur = store.board_statuses(&list.id);
+            if cur.len() <= 1 {
+                break;
+            }
+            store.delete_kanban_status(&list.id, &cur[0].id).unwrap();
+        }
+        let last = store.board_statuses(&list.id);
+        assert_eq!(last.len(), 1);
+        assert!(store
+            .delete_kanban_status(&list.id, &last[0].id)
+            .is_err());
+
+        drop(store);
+        let reopened = TodoStore::open(&dir).expect("reopen");
+        assert_eq!(reopened.board_statuses(&list.id).len(), 1);
+        assert!(reopened
+            .board_statuses(LIST_GLOBAL_BOARD)
+            .iter()
+            .any(|s| s.id == gcol.id && s.kind == KanbanStatusKind::Doing));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kanban_move_task_to_list_resets_project_status_and_keeps_global_status() {
+        let dir = temp_test_dir("kanban_move_list");
+        let mut store = TodoStore::open(&dir).expect("open");
+        let a = store.create_list("项目 A", "blue", "list").unwrap();
+        let b = store.create_list("项目 B", "green", "list").unwrap();
+        let st_a = store
+            .add_kanban_status(&a.id, "A 专属", Some(KanbanStatusKind::Doing), "amber")
+            .unwrap();
+        let gst = store
+            .add_kanban_status(
+                LIST_GLOBAL_BOARD,
+                "全局专属",
+                Some(KanbanStatusKind::Doing),
+                "violet",
+            )
+            .unwrap();
+        let t = store
+            .add_task(QuickAddParams {
+                title: "跨项目迁移".into(),
+                list_id: a.id.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .set_task_board_status(&t.id, &a.id, &st_a.id)
+            .unwrap();
+        store
+            .set_task_board_status(&t.id, LIST_GLOBAL_BOARD, &gst.id)
+            .unwrap();
+
+        let moved = store.move_task_to_list(&t.id, &b.id).unwrap().unwrap();
+        assert_eq!(moved.list_id, b.id);
+        assert_eq!(moved.project_status_id, KANBAN_STATUS_TODO_ID);
+        assert_eq!(moved.global_status_id, gst.id);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kanban_recurring_rollover_resets_statuses_to_open_columns() {
+        let dir = temp_test_dir("kanban_recur");
+        let mut store = TodoStore::open(&dir).expect("open");
+        let list = store.create_list("项目", "blue", "list").unwrap();
+        let t = store
+            .add_task(QuickAddParams {
+                title: "每日站会".into(),
+                list_id: list.id.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .update_task_details(&t.id, None, None, None, Some(RecurrenceRule::Daily))
+            .unwrap();
+        store
+            .set_task_board_status(&t.id, &list.id, KANBAN_STATUS_DOING_ID)
+            .unwrap();
+        store
+            .set_task_board_status(&t.id, LIST_GLOBAL_BOARD, KANBAN_STATUS_DOING_ID)
+            .unwrap();
+        let done = store.toggle_completed(&t.id).unwrap().unwrap();
+        assert_eq!(done.project_status_id, KANBAN_STATUS_DONE_ID);
+        let all = store.query_tasks(&list.id, "");
+        let next = all.iter().find(|x| !x.completed).expect("next recurring");
+        assert_eq!(next.project_status_id, KANBAN_STATUS_TODO_ID);
+        assert_eq!(next.global_status_id, KANBAN_STATUS_TODO_ID);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_todo_snapshot_without_kanban_fields_loads_default_columns() {
+        let dir = temp_test_dir("kanban_legacy");
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = serde_json::json!({
+            "schema_version": 2,
+            "groups": [],
+            "lists": [{
+                "id": "list_legacy",
+                "name": "旧清单",
+                "color": "blue",
+                "icon": "list",
+                "created_at": 1,
+                "position": "",
+                "theme_id": "",
+                "sort_by": "default",
+                "sort_asc": false,
+                "group_id": ""
+            }],
+            "tasks": [{
+                "id": "task_legacy",
+                "list_id": "list_legacy",
+                "title": "旧任务",
+                "note": "",
+                "completed": false,
+                "important": false,
+                "in_my_day": false,
+                "my_day_date": "",
+                "due_date": "",
+                "reminder_at": "",
+                "reminder_dismissed_at": "",
+                "recurrence": "none",
+                "recurrence_interval": 1,
+                "recurrence_weekdays": [],
+                "assignee": "",
+                "steps": [],
+                "tags": [],
+                "attached_path": "",
+                "source_app": "",
+                "created_at": 1,
+                "updated_at": 1,
+                "completed_at": null,
+                "position": "",
+                "attachments": []
+            }],
+            "view_prefs": {}
+        });
+        fs::write(
+            dir.join("todo.db.json"),
+            serde_json::to_string_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+        let store = TodoStore::open(&dir).unwrap();
+        let statuses = store.board_statuses("list_legacy");
+        assert_eq!(statuses.len(), 3);
+        assert_eq!(store.global_kanban_statuses().len(), 3);
+        assert_eq!(store.get_view_mode("list_legacy"), "list");
+        let eff = resolve_effective_status_id(
+            store.get_task("task_legacy").unwrap(),
+            &statuses,
+            false,
+        );
+        assert_eq!(eff, KANBAN_STATUS_TODO_ID);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

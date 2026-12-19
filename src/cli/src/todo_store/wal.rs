@@ -570,6 +570,13 @@ impl CliTodoStore {
             WalRecord::UpsertViewPref { view_id, pref } => {
                 db.view_prefs.insert(view_id, pref);
             }
+            WalRecord::UpsertBoardStatuses { board_id, statuses } => {
+                if board_id.trim().is_empty() {
+                    db.global_kanban_statuses = statuses;
+                } else if let Some(list) = db.lists.iter_mut().find(|l| l.id == board_id) {
+                    list.kanban_statuses = statuses;
+                }
+            }
             WalRecord::ReplaceAll { db: new_db } => {
                 *db = new_db;
             }

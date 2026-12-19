@@ -187,11 +187,12 @@ std::string jsonStringField(const nlohmann::json& obj, const char* key) {
 
 nlohmann::json normalizeTodoDatabaseJson(const nlohmann::json& raw) {
     nlohmann::json db = {
-        {"schema_version", 2},
+        {"schema_version", 3},
         {"groups", nlohmann::json::array()},
         {"lists", nlohmann::json::array()},
         {"tasks", nlohmann::json::array()},
         {"view_prefs", nlohmann::json::object()},
+        {"global_kanban_statuses", nlohmann::json::array()},
     };
     if (!raw.is_object()) {
         return db;
@@ -211,6 +212,9 @@ nlohmann::json normalizeTodoDatabaseJson(const nlohmann::json& raw) {
     }
     if (raw.contains("view_prefs") && raw["view_prefs"].is_object()) {
         db["view_prefs"] = raw["view_prefs"];
+    }
+    if (raw.contains("global_kanban_statuses") && raw["global_kanban_statuses"].is_array()) {
+        db["global_kanban_statuses"] = raw["global_kanban_statuses"];
     }
     return db;
 }
@@ -309,6 +313,20 @@ void applyTodoWalRecord(nlohmann::json& db, const nlohmann::json& rec) {
         const std::string viewId = jsonStringField(rec, "view_id");
         if (!viewId.empty() && rec.contains("pref") && rec["pref"].is_object()) {
             db["view_prefs"][viewId] = rec["pref"];
+        }
+    } else if (op == "upsert_board_statuses") {
+        const std::string boardId = jsonStringField(rec, "board_id");
+        if (rec.contains("statuses") && rec["statuses"].is_array()) {
+            if (boardId.empty()) {
+                db["global_kanban_statuses"] = rec["statuses"];
+            } else {
+                for (auto& listObj : db["lists"]) {
+                    if (listObj.is_object() && jsonStringField(listObj, "id") == boardId) {
+                        listObj["kanban_statuses"] = rec["statuses"];
+                        break;
+                    }
+                }
+            }
         }
     } else if (op == "replace_all") {
         if (rec.contains("db") && rec["db"].is_object()) {

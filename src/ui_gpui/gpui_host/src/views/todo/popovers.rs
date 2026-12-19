@@ -226,6 +226,36 @@ impl TodoAppView {
                         .into_any_element(),
                 )
             }
+            ActivePopover::KanbanColumnMenu {
+                board_id,
+                status_id,
+                anchor,
+                confirm_delete,
+            } => {
+                let menu_w = 252.0f32;
+                let menu_h = 360.0f32;
+                let left = anchor.0.clamp(10.0, (vw - menu_w - 10.0).max(10.0));
+                let top = anchor.1.clamp(42.0, (vh - menu_h - 14.0).max(42.0));
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .child(wrap_card!(
+                            "todo-pop-kanban-column",
+                            menu_w,
+                            self.render_kanban_column_menu(
+                                card_shell(),
+                                board_id.clone(),
+                                status_id.clone(),
+                                *confirm_delete,
+                                pal,
+                                cx,
+                            )
+                        ))
+                        .into_any_element(),
+                )
+            }
             _ => None,
         };
 
@@ -236,7 +266,8 @@ impl TodoAppView {
                 ActivePopover::None
                 | ActivePopover::SidebarListMenu { .. }
                 | ActivePopover::SidebarGroupMenu { .. }
-                | ActivePopover::TaskContextMenu { .. } => return None,
+                | ActivePopover::TaskContextMenu { .. }
+                | ActivePopover::KanbanColumnMenu { .. } => return None,
                 ActivePopover::Reminder => (
                     true,
                     84.0,
