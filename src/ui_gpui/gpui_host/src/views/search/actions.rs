@@ -1427,17 +1427,27 @@ impl SearchAppView {
     }
 
     fn recycle_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(hit) = self.selected_idx.and_then(|idx| self.hit_at(idx)) else { return };
-        if self.selection.len() > 1 || self.recycling || hit.result_type != "file" { return; }
-        let path = hit.path.clone();
+        if self.recycling { return; }
+        let paths = if self.selection.len() > 0 {
+            self.selection.verified_paths(self)
+        } else {
+            self.selected_idx.and_then(|idx| self.hit_at(idx))
+                .filter(|hit| hit.result_type == "file")
+                .map(|hit| vec![hit.path.clone()])
+        };
+        let Some(paths) = paths else {
+            self.action_notice = Some(i18n::t_str("search.recycleFailed"));
+            cx.notify();
+            return;
+        };
         let owner = crate::window_shell::find_own_window_hwnd_u64(SEARCH_WINDOW_TITLE);
         let prompt = i18n::t_str("search.confirmRecycle");
         let queue = self.async_queue.clone();
         self.action_notice = None;
         self.recycling = true;
         if std::thread::Builder::new().name("search-recycle".into()).spawn(move || {
-            let result = recycle::confirm_and_recycle(owner, &path, &prompt);
-            Self::push_async(&queue, AsyncUiUpdate::RecycleFinished(result));
+            let result = recycle::confirm_and_recycle(owner, &paths, &prompt);
+            Self::push_async(&queue, AsyncUiUpdate::RecycleFinished(paths.len(), result));
         }).is_err() {
             self.recycling = false;
             self.action_notice = Some(i18n::t_str("search.recycleFailed"));

@@ -2436,6 +2436,7 @@
     "batchInvalid": "Vérifiez les lignes vides, les noms non valides et les doublons.",
     "selectionLimit": "Sélectionnez jusqu’à 512 fichiers chargés.",
     "confirmRecycle": "Déplacer cet élément vers la Corbeille ?",
+    "recycled": "Déplacé dans la Corbeille",
     "recycleFailed": "Déplacement vers la Corbeille impossible. Vérifiez dans l’Explorateur de fichiers.",
     "title": "Recherche rapide de fichiers",
     "placeholder": "Nom de fichier, joker (*.txt), ext:png ou mots-clés... [Utilisez content: pour le plein texte]",

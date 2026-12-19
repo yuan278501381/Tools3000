@@ -111,6 +111,9 @@ const COLUMN_REORDER_DRAG_THRESHOLD_PX: f32 = 5.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct VirtualViewportStore {
+    // Server pages keep their original offsets until the index catches up.
+    recycled_paths: HashMap<String, Instant>,
+    hidden_rows: Vec<usize>,
     pub active: bool,
     pub session_id: u64,
     pub session_mode: String,
@@ -132,7 +135,47 @@ pub enum ViewportPageInsertOutcome {
 }
 
 impl VirtualViewportStore {
+    pub fn hide_recycled(&mut self, paths: &HashSet<String>) {
+        let now = Instant::now();
+        self.recycled_paths.retain(|_, t| t.elapsed() < Duration::from_secs(30));
+        self.recycled_paths.extend(paths.iter().map(|path| (path.clone(), now)));
+        self.pinned_prefix.retain(|hit| !paths.contains(&hit.path));
+        for (&page, hits) in &self.pages {
+            for (offset, hit) in hits.iter().enumerate() {
+                if paths.contains(&hit.path) {
+                    self.hidden_rows.push(page * VIEWPORT_PAGE_SIZE + offset);
+                }
+            }
+        }
+        self.hidden_rows.sort_unstable();
+        self.hidden_rows.dedup();
+    }
+
+    fn filter_stale_page(&mut self, page: usize, hits: &[SearchHit]) {
+        if self.recycled_paths.is_empty() { return; }
+        let start = page * VIEWPORT_PAGE_SIZE;
+        self.hidden_rows.retain(|&n| n < start || n >= start + VIEWPORT_PAGE_SIZE);
+        for (offset, hit) in hits.iter().enumerate() {
+            // Only recheck a recently recycled local path if the index still returns it.
+            if self.recycled_paths.contains_key(&hit.path) &&
+                matches!(std::path::Path::new(&hit.path).try_exists(), Ok(false)) {
+                self.hidden_rows.push(start + offset);
+            }
+        }
+        self.hidden_rows.sort_unstable();
+    }
+
+    fn service_offset(&self, visible: usize) -> usize {
+        let mut physical = visible;
+        for &hidden in &self.hidden_rows {
+            if hidden > physical { break; }
+            physical = physical.saturating_add(1);
+        }
+        physical
+    }
+
     pub fn reset(&mut self) {
+        self.hidden_rows.clear();
         self.active = false;
         self.session_id = 0;
         self.session_mode.clear();
@@ -166,6 +209,10 @@ impl VirtualViewportStore {
             total_matched.max(first_page.len())
         };
         self.pinned_prefix = pinned;
+        self.hidden_rows.clear();
+        self.recycled_paths.retain(|_, t| t.elapsed() < Duration::from_secs(30));
+        self.pinned_prefix.retain(|hit| !self.recycled_paths.contains_key(&hit.path)
+            || !matches!(std::path::Path::new(&hit.path).try_exists(), Ok(false)));
         self.pages.clear();
         self.page_lru.clear();
         self.pages_in_flight.clear();
@@ -181,6 +228,7 @@ impl VirtualViewportStore {
                     if chunk.is_empty() {
                         break;
                     }
+                    self.filter_stale_page(page_idx, &chunk);
                     self.pages.insert(page_idx, chunk);
                     self.page_lru.push_back(page_idx);
                     page_idx += 1;
@@ -191,7 +239,7 @@ impl VirtualViewportStore {
 
     #[inline]
     pub fn total_len(&self) -> usize {
-        self.pinned_prefix.len().saturating_add(self.service_total)
+        self.pinned_prefix.len().saturating_add(self.service_total.saturating_sub(self.hidden_rows.len()))
     }
 
     pub fn get(&self, row_idx: usize) -> Option<&SearchHit> {
@@ -199,7 +247,7 @@ impl VirtualViewportStore {
         if row_idx < p_len {
             return self.pinned_prefix.get(row_idx);
         }
-        let svc_idx = row_idx - p_len;
+        let svc_idx = self.service_offset(row_idx - p_len);
         if svc_idx >= self.service_total {
             return None;
         }
@@ -250,6 +298,7 @@ impl VirtualViewportStore {
             self.tighten_service_total(tightened);
         }
         if page_start < self.service_total && !items.is_empty() {
+            self.filter_stale_page(page_idx, &items);
             self.pages.insert(page_idx, items);
             if let Some(pos) = self.page_lru.iter().position(|&p| p == page_idx) {
                 self.page_lru.remove(pos);
@@ -272,6 +321,7 @@ impl VirtualViewportStore {
     /// 服务端真实 EOF 回缩或末页不足时立即收紧 `service_total` 并剔除越界页，彻底杜绝尾部永久骨架行
     pub fn tighten_service_total(&mut self, next_total: usize) {
         self.service_total = next_total;
+        self.hidden_rows.retain(|&n| n < next_total);
         if next_total == 0 {
             self.pages.clear();
             self.page_lru.clear();
@@ -293,11 +343,8 @@ impl VirtualViewportStore {
         if row_range.end <= p_len {
             return Vec::new();
         }
-        let svc_start = row_range.start.saturating_sub(p_len);
-        let svc_end = row_range
-            .end
-            .saturating_sub(p_len)
-            .min(self.service_total);
+        let svc_start = self.service_offset(row_range.start.saturating_sub(p_len));
+        let svc_end = self.service_offset(row_range.end.saturating_sub(p_len)).min(self.service_total);
         if svc_start >= svc_end {
             return Vec::new();
         }
@@ -352,7 +399,10 @@ impl VirtualViewportStore {
         page_keys.sort_unstable();
         for pk in page_keys {
             if let Some(items) = self.pages.get(&pk) {
-                for h in items {
+                for (offset, h) in items.iter().enumerate() {
+                    if self.hidden_rows.binary_search(&(pk * VIEWPORT_PAGE_SIZE + offset)).is_ok() {
+                        continue;
+                    }
                     if out.len() >= max_items {
                         return out;
                     }
@@ -4924,6 +4974,25 @@ mod tests {
         assert_eq!(hits[1].name, "alpha.rs");
         assert_eq!(hits[2].name, "docs");
         assert_eq!(hits[3].name, "beta.txt");
+    }
+
+    #[test]
+    fn recycle_preserves_physical_page_offsets_and_hides_stale_hits() {
+        let hits: Vec<_> = (0..130).map(|i| mock_hit(&format!("test{i}.txt"), r"C:\t3k-test-unavailable", false, "file", 0,0,0,"TXT",0,false)).collect();
+        let mut vp = VirtualViewportStore::default();
+        vp.install_open(1, "name".into(), 130, vec![], hits[..128].to_vec());
+        vp.hide_recycled(&HashSet::from([hits[0].path.clone(),hits[127].path.clone()]));
+        assert_eq!(vp.total_len(),128);
+        assert_eq!(vp.get(0).unwrap().name, "test1.txt");
+        assert!(vp.missing_pages_for_range(126..128).contains(&1));
+        vp.insert_page(1,hits[128..].to_vec());
+        assert_eq!(vp.get(126).unwrap().name, "test128.txt");
+        assert_eq!(vp.collect_sample_hits(200).len(),128);
+        vp.install_open(2,"name".into(),130,vec![],hits[..128].to_vec());
+        assert_eq!(vp.total_len(),128);
+        let refreshed = hits[1..127].iter().chain(&hits[128..]).cloned().collect();
+        vp.install_open(3,"name".into(),128,vec![],refreshed);
+        assert_eq!(vp.total_len(),128);
     }
 
     #[test]

@@ -227,7 +227,7 @@ enum AsyncUiUpdate {
         total_indexed: u64,
     },
     BatchFinished(batch::Outcome),
-    RecycleFinished(Result<bool, ()>),
+    RecycleFinished(usize, Result<Option<Vec<String>>, ()>),
     RenameFinished {
         old_path: String,
         ok: bool,
@@ -455,7 +455,7 @@ impl SearchAppView {
         });
 
         let batch_input = cx.new(|cx| gpui_kit::component::input::TextareaState::new(window, cx)
-            .soft_wrap(false).auto_grow(5, 11));
+            .soft_wrap(false));
         let rename_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::tr_zh_str("输入新名称…")));
         let prop_search_input = cx.new(|cx| {

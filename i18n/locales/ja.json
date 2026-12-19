@@ -2436,6 +2436,7 @@
     "batchInvalid": "空行、無効な名前、重複を確認してください。",
     "selectionLimit": "読み込み済みのファイルを 512 件まで選択してください。",
     "confirmRecycle": "この項目をごみ箱に移動しますか？",
+    "recycled": "ごみ箱に移動しました",
     "recycleFailed": "ごみ箱に移動できません。エクスプローラーで確認してください。",
     "title": "高速ファイル検索",
     "placeholder": "ファイル名、ワイルドカード (*.txt)、ext:png 等を入力... [本文検索は content:]",

@@ -2436,6 +2436,7 @@
     "batchInvalid": "請檢查空行、無效或重複的名稱。",
     "selectionLimit": "請選取已載入的檔案，每次最多 512 個。",
     "confirmRecycle": "將以下項目移至資源回收筒嗎？",
+    "recycled": "已移至資源回收筒",
     "recycleFailed": "無法移至資源回收筒，請在檔案總管中檢查。",
     "title": "快速檔案搜尋",
     "placeholder": "搜尋檔名、萬用字元 (*.txt)、副檔名 (ext:png) 或拼音... [輸入 content: 搜內容]",

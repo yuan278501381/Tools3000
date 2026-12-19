@@ -2436,6 +2436,7 @@
     "batchInvalid": "Controlla righe vuote, nomi non validi o duplicati.",
     "selectionLimit": "Seleziona fino a 512 file caricati.",
     "confirmRecycle": "Spostare questo elemento nel Cestino?",
+    "recycled": "Spostato nel Cestino",
     "recycleFailed": "Impossibile spostare nel Cestino. Controlla in Esplora file.",
     "title": "Ricerca rapida file",
     "placeholder": "Cerca nome file, jolly (*.txt), ext:png o parole chiave... [Usa content: per testo completo]",
