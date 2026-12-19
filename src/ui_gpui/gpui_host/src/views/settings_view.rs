@@ -238,15 +238,39 @@ pub fn extract_snap_layouts_array(domain_val: &Value) -> Option<&Vec<Value>> {
 pub(super) fn resolve_snap_layout_zones(lay: &Value) -> Vec<SnapZoneRect> {
     if let Some(arr) = lay.get("zones").and_then(Value::as_array) {
         if !arr.is_empty() {
-            return arr
+            // 兼容两套坐标口径：Rust 原始 0..1 归一化坐标与 C++ translateRustLayoutToUi 输出的 0..100 百分比坐标，
+            // 混用会让 Canvas 布局全部分区跑到画布外而呈现空白预览/空白缩略图。
+            let mut raw: Vec<(f32, f32, f32, f32)> = arr
                 .iter()
+                .map(|z| {
+                    let x = z.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let y = z.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let w = z
+                        .get("w")
+                        .or_else(|| z.get("width"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.5) as f32;
+                    let h = z
+                        .get("h")
+                        .or_else(|| z.get("height"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(1.0) as f32;
+                    (x, y, w, h)
+                })
+                .collect();
+            let percent_scale = raw.iter().any(|(x, y, w, h)| *x > 1.0 || *y > 1.0 || *w > 1.0 || *h > 1.0);
+            if percent_scale {
+                for r in &mut raw { r.0 /= 100.0; r.1 /= 100.0; r.2 /= 100.0; r.3 /= 100.0; }
+            }
+            return raw
+                .into_iter()
                 .enumerate()
-                .map(|(i, z)| SnapZoneRect {
+                .map(|(i, (x, y, w, h))| SnapZoneRect {
                     index: i + 1,
-                    x_pct: z.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                    y_pct: z.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                    w_pct: z.get("w").and_then(Value::as_f64).unwrap_or(0.5) as f32,
-                    h_pct: z.get("h").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                    x_pct: x.clamp(0.0, 1.0),
+                    y_pct: y.clamp(0.0, 1.0),
+                    w_pct: w.clamp(0.05, 1.0),
+                    h_pct: h.clamp(0.05, 1.0),
                 })
                 .collect();
         }
@@ -4214,6 +4238,33 @@ impl SettingsAppView {
             .or_insert_with(|| json!({}));
         write_dotted_value(dom, def.field_path, normalized.clone());
 
+        // 全局「相邻分区窗口间距」变更时乐观同步各布局的 gap，
+        // 让同页的显示器实时预览与布局缩略图无需等待后端刷新即可立即呈现新像素间距
+        if def.id == "wm-snap-gap" {
+            if let Some(gap_px) = normalized
+                .as_i64()
+                .or_else(|| normalized.as_f64().map(|v| v.round() as i64))
+            {
+                let gap_px = gap_px.clamp(0, 48);
+                if let Some(layouts) = dom
+                    .pointer_mut("/settings/snapZones/layouts")
+                    .and_then(Value::as_array_mut)
+                {
+                    for layout in layouts {
+                        if let Some(obj) = layout.as_object_mut() {
+                            let show_spacing = obj
+                                .get("showSpacing")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true);
+                            if show_spacing {
+                                obj.insert("gap".into(), json!(gap_px));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 实时同步语言、RTL 方向与字族栈
         if def.id == "gen-language" {
             if let Some(lg) = normalized.as_str() {
@@ -7087,6 +7138,9 @@ impl Render for SettingsAppView {
                         self.render_setting_row(def, pal, i == 0, is_narrow, window, cx)
                             .into_any_element(),
                     );
+                    if let Some(extra) = self.render_wheel_selector_after_setting(def.id, pal, cx) {
+                        rows.push(extra);
+                    }
                 }
                 let sec_title = i18n::t_or_str("", sec_zh, sec_en);
                 rendered_section_cards.push(form_measure(
@@ -7104,8 +7158,14 @@ impl Render for SettingsAppView {
             None
         };
 
-        // 方案 1（左锚点双轨）：外框/页头/二级 Tab 轨全站铺满（切页 0px 跳动）；
-        // 多栏工作台与宽表页铺满吃满大屏，纯表单/开关卡片统一限宽 SETTINGS_FORM_MAX_W 且逻辑左对齐（RTL 自动右对齐）。
+        // SnapZones 排除应用名单已移至页签最末，位于全部自定义设置与通用 Schema 设置卡之后
+        let wm_snap_excluded_tail = if !searching && !self.modified_only {
+            self.render_wm_snap_excluded_tail(pal, window, cx)
+        } else {
+            None
+        };
+
+        // 方案 1（左锚点双轨，将在下一独立提交升级为全站统一 1400px 对称居中容器）
         let wide_workbench = is_wide_workbench_page(&self.active_page);
 
         // 打破「工作台永远压顶」一刀切：核心总开关与行为偏好应首屏直出的页面优先展示 Schema 卡片
@@ -7226,6 +7286,7 @@ impl Render for SettingsAppView {
                 }
             })
             .children(bottom_section_cards)
+            .when_some(wm_snap_excluded_tail, |c, el| c.child(el))
             // 仅看已修改态下本页已全部恢复默认时的友好空态引导（避免留下空白画布）
             .when(
                 !searching

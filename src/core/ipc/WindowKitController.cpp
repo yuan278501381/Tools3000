@@ -477,6 +477,7 @@ nlohmann::json buildBuiltinZoneLayouts() {
             {"name", "No layout"},
             {"type", "none"},
             {"builtin", true},
+            {"wheelSwitchEnabled", true},
             {"templateKind", "none"},
             {"zoneCount", 0},
             {"showSpacing", false},
@@ -490,6 +491,7 @@ nlohmann::json buildBuiltinZoneLayouts() {
             {"name", "Focus"},
             {"type", "focus"},
             {"builtin", true},
+            {"wheelSwitchEnabled", true},
             {"templateKind", "focus"},
             {"zoneCount", 3},
             {"showSpacing", true},
@@ -503,6 +505,7 @@ nlohmann::json buildBuiltinZoneLayouts() {
             {"name", "Columns"},
             {"type", "grid"},
             {"builtin", true},
+            {"wheelSwitchEnabled", true},
             {"templateKind", "columns"},
             {"zoneCount", 3},
             {"showSpacing", true},
@@ -521,6 +524,7 @@ nlohmann::json buildBuiltinZoneLayouts() {
             {"name", "Rows"},
             {"type", "grid"},
             {"builtin", true},
+            {"wheelSwitchEnabled", true},
             {"templateKind", "rows"},
             {"zoneCount", 3},
             {"showSpacing", true},
@@ -539,6 +543,7 @@ nlohmann::json buildBuiltinZoneLayouts() {
             {"name", "Grid"},
             {"type", "grid"},
             {"builtin", true},
+            {"wheelSwitchEnabled", true},
             {"templateKind", "grid"},
             {"zoneCount", 3},
             {"showSpacing", true},
@@ -557,6 +562,7 @@ nlohmann::json buildBuiltinZoneLayouts() {
             {"name", "Priority Grid"},
             {"type", "grid"},
             {"builtin", true},
+            {"wheelSwitchEnabled", true},
             {"templateKind", "priority_grid"},
             {"zoneCount", 3},
             {"showSpacing", true},
@@ -597,6 +603,7 @@ nlohmann::json translateLayoutToRust(const nlohmann::json& uiLayout) {
     const std::string kind = uiLayout.value("type", std::string("grid"));
     out["type"] = kind;
     out["builtIn"] = uiLayout.value("builtin", uiLayout.value("builtIn", false));
+    out["wheelSwitchEnabled"] = uiLayout.value("wheelSwitchEnabled", true);
     if (uiLayout.contains("templateKind") && uiLayout["templateKind"].is_string() &&
         !uiLayout["templateKind"].get<std::string>().empty()) {
         out["templateKind"] = uiLayout["templateKind"];
@@ -678,7 +685,8 @@ nlohmann::json translateRustLayoutToUi(const nlohmann::json& rustLayout) {
         {"id", rustLayout.value("id", std::string("imported"))},
         {"name", rustLayout.value("name", std::string("Imported Layout"))},
         {"type", kind},
-        {"builtin", rustLayout.value("builtIn", rustLayout.value("builtin", false))}
+        {"builtin", rustLayout.value("builtIn", rustLayout.value("builtin", false))},
+        {"wheelSwitchEnabled", rustLayout.value("wheelSwitchEnabled", true)}
     };
     if (rustLayout.contains("templateKind") && rustLayout["templateKind"].is_string()) {
         out["templateKind"] = rustLayout["templateKind"];
@@ -1032,6 +1040,75 @@ bool WindowKitController::isBinaryInstalled() const {
     return sigValid;
 }
 
+void WindowKitController::normalizeLoadedSnapZonesSettings(nlohmann::json& sz) {
+    if (!sz.is_object()) sz = nlohmann::json::object();
+    if (!sz.contains("layouts") || !sz["layouts"].is_array() || sz["layouts"].empty()) {
+        // 系统预制内置模板不可删除：缺失或空列表时恢复默认 6 大参数化模板
+        sz["layouts"] = buildBuiltinZoneLayouts();
+    } else {
+        // 检测到旧版 builtin-/preset- 模板 ID 且尚无 template_ 新模板时执行一次性升级
+        bool hasNewTemplates = false, hasLegacyBuiltins = false;
+        for (const auto& l : sz["layouts"]) {
+            if (!l.is_object()) continue;
+            const auto id = l.value("id", std::string{});
+            if (id.rfind("template_", 0) == 0) hasNewTemplates = true;
+            else if (id.rfind("builtin-", 0) == 0 || id.rfind("preset_", 0) == 0) hasLegacyBuiltins = true;
+        }
+        if (!hasNewTemplates && hasLegacyBuiltins) {
+            nlohmann::json upgraded = buildBuiltinZoneLayouts();
+            for (const auto& l : sz["layouts"]) {
+                if (l.is_object() && !l.value("builtin", l.value("builtIn", false))) upgraded.push_back(l);
+            }
+            sz["layouts"] = std::move(upgraded);
+            if (sz.contains("monitorBindings") && sz["monitorBindings"].is_object()) {
+                for (auto& [_, val] : sz["monitorBindings"].items()) {
+                    if (val.is_string()) val = mapLegacyBuiltinLayoutId(val.get<std::string>());
+                }
+            }
+            if (sz.contains("activeLayoutId") && sz["activeLayoutId"].is_string()) {
+                sz["activeLayoutId"] = mapLegacyBuiltinLayoutId(sz["activeLayoutId"].get<std::string>());
+            }
+        }
+        std::unordered_set<std::string> existingIds;
+        for (const auto& l : sz["layouts"]) {
+            if (!l.is_object()) continue;
+            const auto id = l.value("id", std::string{});
+            if (!id.empty()) existingIds.insert(id);
+        }
+        for (const auto& builtin : buildBuiltinZoneLayouts()) {
+            const auto id = builtin.value("id", std::string{});
+            if (!id.empty() && existingIds.find(id) == existingIds.end()) sz["layouts"].push_back(builtin);
+        }
+    }
+    // 清理指向已删除布局的陈旧显示器/虚拟桌面绑定，并回退失效的 activeLayoutId
+    std::unordered_set<std::string> validLayoutIds;
+    for (const auto& l : sz["layouts"]) {
+        if (!l.is_object()) continue;
+        const auto id = l.value("id", std::string{});
+        if (!id.empty()) validLayoutIds.insert(id);
+    }
+    if (sz.contains("monitorBindings") && sz["monitorBindings"].is_object()) {
+        auto& bindings = sz["monitorBindings"];
+        for (auto it = bindings.begin(); it != bindings.end();) {
+            if (!it.value().is_string() || !validLayoutIds.count(it.value().get<std::string>())) it = bindings.erase(it);
+            else ++it;
+        }
+    }
+    const auto active = sz.value("activeLayoutId", std::string{});
+    if (validLayoutIds.empty()) {
+        sz["activeLayoutId"] = std::string{};
+    } else if (active.empty() || !validLayoutIds.count(active)) {
+        std::string fallback;
+        for (const auto& l : sz["layouts"]) {
+            if (!l.is_object()) continue;
+            const auto id = l.value("id", std::string{});
+            if (id.empty()) continue;
+            if (fallback.empty()) fallback = id;
+            if (l.value("type", std::string{}) != "none") { fallback = id; break; }
+        }
+        sz["activeLayoutId"] = fallback;
+    }
+}
 void WindowKitController::loadFromConfigLocked() {
     m_settings = buildDefaultSettingsJson();
     m_masterEnabled = false;
@@ -1075,49 +1152,19 @@ void WindowKitController::loadFromConfigLocked() {
     if (!m_settings.contains("snapZones") || !m_settings["snapZones"].is_object()) {
         m_settings["snapZones"] = buildDefaultSettingsJson()["snapZones"];
     }
-    auto& sz = m_settings["snapZones"];
-    if (!sz.contains("layouts") || !sz["layouts"].is_array() || sz["layouts"].empty()) {
-        sz["layouts"] = buildBuiltinZoneLayouts();
-    } else {
-        // 无感升级老版本 4 内置布局至 6 大参数化模板，100% 保留用户已有自定义布局与绑定
-        bool hasNewTemplates = false;
-        for (const auto& l : sz["layouts"]) {
-            if (l.is_object() && l.value("id", std::string{}).rfind("template_", 0) == 0) {
-                hasNewTemplates = true;
-                break;
-            }
-        }
-        if (!hasNewTemplates) {
-            nlohmann::json upgraded = buildBuiltinZoneLayouts();
-            for (const auto& l : sz["layouts"]) {
-                if (!l.is_object()) continue;
-                const bool isBuiltin = l.value("builtin", l.value("builtIn", false));
-                if (!isBuiltin) {
-                    upgraded.push_back(l);
-                }
-            }
-            sz["layouts"] = std::move(upgraded);
-            if (sz.contains("monitorBindings") && sz["monitorBindings"].is_object()) {
-                for (auto& [_, val] : sz["monitorBindings"].items()) {
-                    if (val.is_string()) {
-                        val = mapLegacyBuiltinLayoutId(val.get<std::string>());
-                    }
-                }
-            }
-            if (sz.contains("activeLayoutId") && sz["activeLayoutId"].is_string()) {
-                sz["activeLayoutId"] = mapLegacyBuiltinLayoutId(sz["activeLayoutId"].get<std::string>());
-            }
-        }
-    }
+    normalizeLoadedSnapZonesSettings(m_settings["snapZones"]);
 }
 
 void WindowKitController::saveToConfigLocked() const {
     auto& cfg = ConfigManager::instance();
-    nlohmann::json patch = nlohmann::json::object();
-    patch["windowManager"]["enabled"] = m_masterEnabled;
-    patch["windowManager"]["settings"] = m_settings;
-    patch["plugins"]["window_manager"]["enabled"] = m_masterEnabled;
-    cfg.mergePatch(patch, "/windowManager");
+    // /windowManager 下是权威完整快照（含可删除键的 monitorBindings 映射），必须整体替换而非
+    // RFC 7396 mergePatch：mergePatch 只深合并对象，缺失键不会从 config.json 删除，
+    // 会导致「一键清理」后过期绑定残留在磁盘并在下次重启时复活。
+    nlohmann::json wmRoot = nlohmann::json::object();
+    wmRoot["enabled"] = m_masterEnabled;
+    wmRoot["settings"] = m_settings;
+    cfg.set<nlohmann::json>("/windowManager", std::move(wmRoot));
+    cfg.set<nlohmann::json>("/plugins/window_manager", nlohmann::json{{"enabled", m_masterEnabled}});
 }
 
 nlohmann::json WindowKitController::buildRuntimeStatsLocked() const {
@@ -1978,6 +2025,19 @@ nlohmann::json WindowKitController::updateSettings(const nlohmann::json& params)
         if (params.contains("enabled") && params["enabled"].is_boolean()) {
             m_masterEnabled = params["enabled"].get<bool>();
         }
+        // 仅当本次更新显式提交了完整 layouts 数组（删除/编辑布局）时，才按新布局集清理陈旧绑定；
+        // 普通局部更新（如仅改绑定/开关）不得误清引用其他布局的绑定。
+        const nlohmann::json* submittedSnapZones = nullptr;
+        if (params.contains("settings") && params["settings"].is_object() &&
+            params["settings"].contains("snapZones") && params["settings"]["snapZones"].is_object()) {
+            submittedSnapZones = &params["settings"]["snapZones"];
+        } else if (params.contains("snapZones") && params["snapZones"].is_object()) {
+            submittedSnapZones = &params["snapZones"];
+        }
+        const bool snapLayoutsSubmitted =
+            submittedSnapZones != nullptr && submittedSnapZones->contains("layouts") &&
+            (*submittedSnapZones)["layouts"].is_array();
+
         if (params.contains("settings") && params["settings"].is_object()) {
             deepMergeJson(m_settings, params["settings"]);
         } else {
@@ -1986,6 +2046,27 @@ nlohmann::json WindowKitController::updateSettings(const nlohmann::json& params)
                 if (k == "enabled") continue;
                 if (m_settings.contains(k) && m_settings[k].is_object() && v.is_object()) {
                     deepMergeJson(m_settings[k], v);
+                }
+            }
+        }
+        if (snapLayoutsSubmitted && m_settings.contains("snapZones") &&
+            m_settings["snapZones"].is_object()) {
+            normalizeLoadedSnapZonesSettings(m_settings["snapZones"]);
+        }
+        // 全局「相邻分区窗口间距」：仅提交 zoneGap 而未整批提交 layouts 时，
+        // 同步写入全部开启间距布局的 gap，确保真实吸附与各布局预览统一按新像素值生效
+        if (submittedSnapZones != nullptr && !snapLayoutsSubmitted &&
+            submittedSnapZones->contains("zoneGap") &&
+            (*submittedSnapZones)["zoneGap"].is_number_integer() &&
+            m_settings.contains("snapZones") && m_settings["snapZones"].is_object()) {
+            const int g = (*submittedSnapZones)["zoneGap"].get<int>();
+            if (g >= 0 && g <= 64 && m_settings["snapZones"].contains("layouts") &&
+                m_settings["snapZones"]["layouts"].is_array()) {
+                for (auto& l : m_settings["snapZones"]["layouts"]) {
+                    if (!l.is_object()) continue;
+                    if (l.value("showSpacing", true)) {
+                        l["gap"] = g;
+                    }
                 }
             }
         }
@@ -2628,7 +2709,7 @@ bool WindowKitController::handleLayoutEditorResult(bool saved) {
             if (!sz.is_object()) {
                 sz = buildDefaultSettingsJson()["snapZones"];
             }
-            if (payload.contains("layouts") && payload["layouts"].is_array() && !payload["layouts"].empty()) {
+            if (payload.contains("layouts") && payload["layouts"].is_array()) {
                 nlohmann::json uiLayouts = nlohmann::json::array();
                 for (const auto& l : payload["layouts"]) {
                     auto translated = translateRustLayoutToUi(l);
@@ -2636,9 +2717,8 @@ bool WindowKitController::handleLayoutEditorResult(bool saved) {
                         uiLayouts.push_back(std::move(translated));
                     }
                 }
-                if (!uiLayouts.empty()) {
-                    sz["layouts"] = std::move(uiLayouts);
-                }
+                // hubSync 为布局管理器权威快照：空数组同样落盘，允许用户删除全部布局
+                sz["layouts"] = std::move(uiLayouts);
             }
             if (payload.contains("monitorBindings")) {
                 nlohmann::json bindingsMap = nlohmann::json::object();
@@ -2657,8 +2737,7 @@ bool WindowKitController::handleLayoutEditorResult(bool saved) {
                 }
                 sz["monitorBindings"] = std::move(bindingsMap);
             }
-            if (payload.contains("activeLayoutId") && payload["activeLayoutId"].is_string() &&
-                !payload["activeLayoutId"].get<std::string>().empty()) {
+            if (payload.contains("activeLayoutId") && payload["activeLayoutId"].is_string()) {
                 sz["activeLayoutId"] = payload["activeLayoutId"];
             }
             if (payload.contains("zoneGap") && payload["zoneGap"].is_number_integer()) {
@@ -2667,6 +2746,7 @@ bool WindowKitController::handleLayoutEditorResult(bool saved) {
                     sz["zoneGap"] = g;
                 }
             }
+            normalizeLoadedSnapZonesSettings(sz);
 
             saveToConfigLocked();
             syncHotkeysLocked();
@@ -2728,6 +2808,8 @@ bool WindowKitController::handleLayoutEditorResult(bool saved) {
                 (perDesktop && !desktopId.empty()) ? (monitorId + "@" + desktopId) : monitorId;
             sz["monitorBindings"][bindingKey] = layoutId;
         }
+        // 保存布局后激活当前保存的布局，而不是停留在之前激活的布局
+        sz["activeLayoutId"] = layoutId;
 
         saveToConfigLocked();
         reconcileProcessStateLocked(false);
