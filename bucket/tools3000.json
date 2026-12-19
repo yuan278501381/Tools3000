@@ -1,5 +1,5 @@
 {
-  "version": "1.7.8",
+  "version": "1.7.9",
   "description": "Lightweight native C++20/Rust all-in-one Windows productivity suite: instant NTFS file & content search (CLI/MCP), QuickLook, persistent clipboard, SnapZones & Workspaces, Text Expander, file dialog jump, File Locksmith, screenshots with 16-language UI & 50-language offline OCR & translation, auto-zoom screen recorder, mouse gestures, and Rust Picasa photo viewer.",
   "homepage": "https://tools3000.org",
   "license": "GPL-3.0-only",
@@ -9,8 +9,8 @@
   ],
   "architecture": {
     "64bit": {
-      "url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.8/Tools3000-v1.7.8-win-x64-portable.zip",
-      "hash": "22fd907cf59f3edc5ce91f6c9f8212d2c8a91865aefe33625e36ffd762e2545e"
+      "url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.9/Tools3000-v1.7.9-win-x64-portable.zip",
+      "hash": "15580a9680146abc32b845e9532076b6cb8cb87acc1e3fbf6949f97d85ebb3de"
     }
   },
   "bin": [
