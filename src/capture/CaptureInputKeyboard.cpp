@@ -6,6 +6,7 @@
 #include "core/i18n/UiI18n.h"
 #include <windowsx.h>
 #include "capture/CaptureInputInternal.h"
+#include "capture/NumberBadgeMetrics.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureHistory.h"
 #include "capture/CaptureRegionHistory.h"
@@ -905,6 +906,24 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                             (tools3000::core::trWCstrFor(zh, L"涂抹笔刷: ", L"Brush Width: ")) +
                             std::to_wstring(m_state->effectBrushWidth) + L" px");
                     }
+                } else if (effectiveTool == MarkupTool::Number) {
+                    const float curThick = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Number)
+                        ? m_state->activeElement->thickness : static_cast<float>(m_state->currentStrokeWidth);
+                    const float curExplicit = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Number)
+                        ? m_state->activeElement->numberSizeScale : m_state->currentNumberSizeScale;
+                    const float nextScale = stepNumberSizeScale(resolveNumberSizeScale(curThick, curExplicit), delta);
+                    m_state->currentNumberSizeScale = nextScale;
+                    m_state->currentStrokeWidth = std::clamp(static_cast<int>(std::lround((nextScale - 0.76f) / 0.08f)), 1, 28);
+                    m_state->saveCurrentToToolFamily(effectiveTool);
+                    if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Number) {
+                        pushCoalescedElementUndo(*m_state, 450);
+                        m_state->activeElement->numberSizeScale = nextScale;
+                        m_state->activeElement->thickness = static_cast<float>(m_state->currentStrokeWidth);
+                    }
+                    if (showWheelToast) {
+                        showWheelFeedbackToast(
+                            (tools3000::core::trWCstrFor(zh, L"序号大小: ", L"Step Size: ")) + formatNumberSizeLabel(nextScale));
+                    }
                 } else {
                     const int maxW = (m_state->sliderPopup.type == SliderPopupType::MosaicBlockSize ||
                                       effectiveTool == MarkupTool::Mosaic ||
@@ -1523,6 +1542,16 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                             tools3000::core::ConfigManager::instance().set<double>(
                                 "/capture/markup/text/fontSize", static_cast<double>(newLogical));
                         }
+                    } else if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Number) {
+                        const float nextScale = stepNumberSizeScale(
+                            resolveNumberSizeScale(m_state->activeElement->thickness, m_state->activeElement->numberSizeScale),
+                            decision.intDelta);
+                        pushCoalescedElementUndo(*m_state, 450);
+                        m_state->currentNumberSizeScale = nextScale;
+                        m_state->activeElement->numberSizeScale = nextScale;
+                        m_state->currentStrokeWidth = std::clamp(static_cast<int>(std::lround((nextScale - 0.76f) / 0.08f)), 1, 28);
+                        m_state->activeElement->thickness = static_cast<float>(m_state->currentStrokeWidth);
+                        m_renderer->markMarkupDirty();
                     } else {
                         m_state->currentStrokeWidth = std::clamp(m_state->currentStrokeWidth + decision.intDelta, 1, 60);
                         if (m_state->activeElement) {

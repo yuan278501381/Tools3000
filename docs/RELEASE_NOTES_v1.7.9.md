@@ -35,6 +35,13 @@ Welcome to **Tools3000 v1.7.9** (compared against **v1.7.8**). This release intr
 7. **Multi-Region Collage `Ctrl` Hint & Drag Reliability**
    - **Live `Ctrl` Hint, Capture Ordering & Self-Capture Guard**: Added real-time crosshair cursor and overlay cue updates when holding `Ctrl` outside an active selection, ordered `SetCapture` ahead of hint dismissal, switched to triple-signal `Ctrl` detection (`MK_CONTROL` / `GetKeyState` / `GetAsyncKeyState`), ignored self-targeted `WM_CAPTURECHANGED`, and added `[Collage]` diagnostic logging.
 
+8. **Pure-Color Dot Mode & Fine Step Badge Scaling** (`#366`)
+   - **Borderless, Shadow-Free Dots**: When **Hide Number (Dot Only)** is enabled on the Number tool, solid circles and rounded squares now render as pure flat accent color with zero white/dark ring border and zero drop shadow (hollow mode omits the filled background and scales stroke width down to avoid filling in at tiny sizes).
+   - **0.20x–3.00x Fine Presets**: Unified preview, export, drag-scaling handle, hit-testing, and mouse-wheel/hotkey sizing onto `NumberBadgeMetrics.h`, adding fine presets down to `0.20x` (~6px dot) and `0.50x` (~15px) persisted via `/capture/markup/numberSizeScale`.
+
+9. **Monitor-Off (`GUID_CONSOLE_DISPLAY_STATE`) Render Suspension** (`#367`)
+   - **Eliminated Hidden-Window `dwm.exe` Spin on Display Off**: Added a zero-overhead `GUID_CONSOLE_DISPLAY_STATE` power-setting listener in both `Tools3000_GpuiHost` (`power_monitor.rs`) and `Tools3000.exe` (`main.cpp`). On display off, hidden GPUI SwapChains are destroyed immediately, visible windows are suspended without losing state (and restored without stealing focus on wake), frame refreshes are gated while off, and idle managed hosts exit cleanly—preventing `dwm.exe` single-core load even outside the aggressive memory-exit policy.
+
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.9-Setup.exe` / `Tools3000-v1.7.9-win-x64-portable.zip`, or run `scoop update tools3000`.
 
 ---
@@ -69,6 +76,13 @@ Welcome to **Tools3000 v1.7.9** (compared against **v1.7.8**). This release intr
 
 ### 7. 多区截图拼图 `Ctrl` 实时提示与框外拖拽加固
 - **实时光标/状态提示与捕获时序修复**：在选区外按住 `Ctrl` 时实时切换十字光标并显示拼图提示，修复焦点变化或取消时的 `Ctrl` 黏连；同时采用三重 `Ctrl` 检测（`MK_CONTROL` / `GetKeyState` / `GetAsyncKeyState`）、调整 `SetCapture` 与提示浮层隐藏顺序、忽略自身句柄触发的 `WM_CAPTURECHANGED` 并补充 `[Collage]` 结构化日志。
+
+### 8. 序号「隐藏数字」纯色无边圆点与 `0.20x ~ 3.00x` 精细小尺寸（`#366`）
+- **真正纯色无描边无阴影**：开启 **「隐藏序号（仅显示徽章圆点）」** 后，实心圆形与圆角方形默认不再绘制白边/深边与黑色投影，仅保留抗锯齿纯色填充；空心模式不填白底并按比例收细描边，避免小圆点堵死成实心。
+- **精细小档位与统一缩放源**：抽离单一事实源 `NumberBadgeMetrics.h` 统一预览、落盘、拖拽缩放手柄与滚轮/快捷键调节，支持下探至 **`0.20x`（约 `6px` 小点）**、**`0.35x`**、**`0.50x`（约 `15px`）** 等精细档位，并持久化至 `/capture/markup/numberSizeScale`（默认兼容旧版尺寸）。
+
+### 9. 显示器息屏（`GUID_CONSOLE_DISPLAY_STATE`）挂起渲染，根治 `dwm.exe` 单核满载（`#367`）
+- **全内存策略生效的息屏防护**：在 `Tools3000_GpuiHost`（新增 `power_monitor.rs`）与 `Tools3000.exe` 主进程同步订阅系统 `GUID_CONSOLE_DISPLAY_STATE` 息屏广播。进入息屏（`0 = Off`）后：主进程立即收起演示放大/聚光灯/屏幕标注等瞬态浮层；`gpui_host` 立即销毁所有隐藏窗口 D3D11 SwapChain、拦截 `window.refresh()` / `on_next_frame`，对息屏前可见窗口无损隐藏暂停 DWM 合成（亮屏后不抢焦即时恢复），空壳托管进程直接优雅退场——无需手动切换「智能退场清零」即可杜绝息屏 `dwm.exe` 单核满载与风扇全速。
 
 ---
 

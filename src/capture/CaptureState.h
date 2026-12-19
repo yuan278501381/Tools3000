@@ -956,10 +956,11 @@ public:
     RECT savedSelectionBeforeInvert{0, 0, 0, 0};
     bool hasSavedSelectionBeforeInvert = false;
 
-    // 序号标号形状、编号制式与隐藏编号（仅显示徽章圆点）开关
+    // 序号标号形状、编号制式、隐藏编号（仅显示纯色圆点）开关与精细缩放系数
     NumberBadgeShape currentNumberShape = NumberBadgeShape::Circle;
     NumberFormat currentNumberFormat = NumberFormat::Arabic;
     bool currentNumberHideLabel = false;
+    float currentNumberSizeScale = 0.0f;
 
     // 聚光灯 (Spotlight) 多区域联合弱化属性
     bool currentSpotlightEllipse = false;

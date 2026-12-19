@@ -33,6 +33,7 @@
 #include "capture/PinOleDragDrop.h"
 #include "capture/PinPasteCoordinator.h"
 #include "capture/RecordEncoderPolicy.h"
+#include "capture/NumberBadgeMetrics.h"
 
 TEST(CaptureBackendTest, HdrDesktopRestoresFeishuSdrColorsAt240Nits) {
     // Reproduce Feishu's SDR palette on an HDR desktop without a live display.
@@ -28192,4 +28193,31 @@ TEST(RecordEncoderPolicyTest, VendorPruningCircuitBreakerDowngradeAndDeadline) {
     EXPECT_TRUE(cache.getBlockedCodecs("v1002_d744c_drv1_os26200", t0 + 60).empty());
     cache.setPathForTest({});
     std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST(NumberBadgeMetricsTest, PureDotNoChromeAndFineScalePresets) {
+    using namespace tools3000::capture;
+
+    // 1. 隐藏序号时关闭阴影/白边/白底，显示序号时保留原有质感装饰
+    EXPECT_FALSE(shouldDrawNumberBadgeChrome(true));
+    EXPECT_TRUE(shouldDrawNumberBadgeChrome(false));
+
+    // 2. 小尺寸空心环线宽防止堵死成实心
+    EXPECT_FLOAT_EQ(resolveNumberHollowStrokeWidth(0.20f, true), 1.0f);
+    EXPECT_NEAR(resolveNumberHollowStrokeWidth(1.00f, false), 2.2f, 1e-4f);
+
+    // 3. 显式浮点缩放支持 0.20x (~6px) 与 0.50x (~15px)，并向后兼容旧整数 thickness
+    EXPECT_NEAR(resolveNumberSizeScale(1.0f, 0.20f), 0.20f, 1e-4f);
+    EXPECT_NEAR(resolveNumberSizeScale(1.0f, 0.50f), 0.50f, 1e-4f);
+    EXPECT_NEAR(resolveNumberSizeScale(1.0f, 0.0f), 0.84f, 1e-4f);
+    EXPECT_NEAR(resolveNumberSizeScale(10.0f, 0.0f), 1.56f, 1e-4f);
+
+    // 4. 滚轮/快捷键步进可顺滑跨入 0.20x 与 0.50x，不锁死在 1 档 (0.84x)
+    EXPECT_NEAR(stepNumberSizeScale(0.84f, -1), 0.70f, 1e-4f);
+    EXPECT_NEAR(stepNumberSizeScale(0.70f, -1), 0.50f, 1e-4f);
+    EXPECT_NEAR(stepNumberSizeScale(0.50f, -1), 0.35f, 1e-4f);
+    EXPECT_NEAR(stepNumberSizeScale(0.35f, -1), 0.20f, 1e-4f);
+    EXPECT_NEAR(stepNumberSizeScale(0.20f, -1), 0.20f, 1e-4f);
+    EXPECT_EQ(formatNumberSizeLabel(0.20f), L"0.20x (6px)");
+    EXPECT_EQ(formatNumberSizeLabel(0.50f), L"0.50x (15px)");
 }
