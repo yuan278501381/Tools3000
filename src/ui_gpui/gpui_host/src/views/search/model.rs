@@ -571,6 +571,7 @@ pub struct DbStatsInfo {
     pub estimated_records: u64,
     pub progress_percent: f64,
     pub db_size_bytes: u64,
+    pub excluded_drives: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -595,6 +596,7 @@ pub struct SearchUserSettings {
     pub preview_shortcut: String,
     pub live_refresh_enabled: bool,
     pub enabled_drives: Vec<String>,
+    pub index_exclude_drives: Vec<String>,
     pub exclude_hidden: bool,
     pub exclude_system: bool,
     pub exclude_git_and_modules: bool,
@@ -639,6 +641,7 @@ impl Default for SearchUserSettings {
             preview_shortcut: "Alt+P".into(),
             live_refresh_enabled: true,
             enabled_drives: Vec::new(),
+            index_exclude_drives: Vec::new(),
             exclude_hidden: false,
             exclude_system: false,
             exclude_git_and_modules: true,
@@ -670,6 +673,7 @@ pub(super) struct RemoteSearchSyncSnapshot {
     result_type_order: Vec<String>,
     disabled_result_types: Vec<String>,
     enabled_drives: Vec<String>,
+    index_exclude_drives: Vec<String>,
     exclude_hidden: bool,
     exclude_system: bool,
     exclude_git_and_modules: bool,
@@ -699,6 +703,7 @@ impl RemoteSearchSyncSnapshot {
             result_type_order: s.result_type_order.clone(),
             disabled_result_types: s.disabled_result_types.clone(),
             enabled_drives: s.enabled_drives.clone(),
+            index_exclude_drives: s.index_exclude_drives.clone(),
             exclude_hidden: s.exclude_hidden,
             exclude_system: s.exclude_system,
             exclude_git_and_modules: s.exclude_git_and_modules,
@@ -723,6 +728,7 @@ impl RemoteSearchSyncSnapshot {
             || self.result_type_order != next.result_type_order
             || self.disabled_result_types != next.disabled_result_types
             || self.enabled_drives != next.enabled_drives
+            || self.index_exclude_drives != next.index_exclude_drives
             || self.exclude_hidden != next.exclude_hidden
             || self.exclude_system != next.exclude_system
             || self.exclude_git_and_modules != next.exclude_git_and_modules
@@ -849,6 +855,14 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
             .iter()
             .filter_map(Value::as_str)
             .map(|x| x.trim().to_ascii_uppercase())
+            .filter(|x| !x.is_empty())
+            .collect();
+    }
+    if let Some(ex_arr) = val.get("indexExcludeDrives").and_then(Value::as_array) {
+        s.index_exclude_drives = ex_arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|x| x.trim().trim_end_matches(':').to_ascii_uppercase())
             .filter(|x| !x.is_empty())
             .collect();
     }
@@ -1336,6 +1350,23 @@ pub(super) fn format_size(bytes: u64, is_dir: bool, result_type: &str) -> String
     } else {
         format!("{bytes} B")
     }
+}
+
+/// InputState selections use UTF-8 byte offsets.
+pub(super) fn rename_stem_end(name: &str, is_dir: bool) -> usize {
+    if is_dir { return name.len(); }
+    name.rfind('.').filter(|&pos| pos != 0).unwrap_or(name.len())
+}
+
+#[cfg(windows)]
+pub(super) fn rename_without_overwrite(source: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{core::PCWSTR, Win32::Storage::FileSystem::MoveFileW};
+    let wide = |p: &std::path::Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (from, to) = (wide(source), wide(target));
+    // Both buffers are NUL terminated and live for the duration of MoveFileW.
+    unsafe { MoveFileW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr())) }
+        .map_err(std::io::Error::from)
 }
 
 /// 仅用于视觉图标与类型徽章映射 —— 绝不用于对后端返回的搜索结果做二次过滤！

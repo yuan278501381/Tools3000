@@ -123,4 +123,7 @@ static void check_toolbar_inside_surface(const tools3000::capture::CaptureState&
 }
 
 #include "capture/CaptureDisplayPalette.h"
+#include "test_capture_bindings.inc"
+#include "test_capture_collage.inc"
+#include "test_scroll_pan.inc"
 #include "test_capture.inc"

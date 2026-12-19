@@ -28,7 +28,7 @@ public:
 
     void openDropdownMenu(DropdownType type, const D2D1_RECT_F& anchorRect);
     void commitDropdownSelection(DropdownType type, int id);
-    void executeToolbarCommand(const ToolbarButton& button);
+    void executeToolbarCommand(const ToolbarButton& button, bool pointerClick = false);
     void updateHoverCursor(POINT point);
     bool applyHistoryRegionSelection(HWND hwnd, bool stepNewer);
     bool applyExplicitRegionSelection(HWND hwnd, const RECT& rawScreenRect, const std::string& labelUtf8 = {});
@@ -114,6 +114,12 @@ private:
     D2D1_RECT_F currentSelectionRect() const;
 
     LRESULT handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    bool handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM pos);
+    bool updateCollageHoverCursor(POINT point);
+    void handleCollageKeyTransition(UINT msg, WPARAM wParam);
+    bool collageCtrlPressed(WPARAM flags) const;
+    bool tryStartCollageFromPointer(POINT point, WPARAM wParam);
+    void startCollage(const POINT* dragOrigin);
     LRESULT handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     HWND m_hwnd = nullptr;
@@ -124,6 +130,8 @@ private:
     WindowElementDetector m_elementDetector;
     HWND m_lastDetectedTopHwnd = nullptr;
     HMONITOR m_lastDpiMonitor = nullptr;
+    HMONITOR m_collageCursorMonitor = nullptr;
+    HCURSOR m_collageCrosshair = nullptr; // borrowed from the F1 cursor cache
     POINT m_lastDetectScreenPt{INT_MIN, INT_MIN};
     bool m_hasAsyncRefinedActive = false;
     bool m_awaitingCrossWindowFirstAsync = false;

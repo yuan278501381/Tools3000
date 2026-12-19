@@ -140,6 +140,12 @@
     "aiResponseExample": "ライフサイクル終端（コールドパス）で統一的に WinUtils::trimWorkingSet() を呼び出し、重量級リソースは遅延初期化にすることを推奨します。"
   },
   "general": {
+    "regionPreference": "地域の設定",
+    "regionDescription": "翻訳サービスのおすすめ順と検索例を変更します。設定済みのサービスは維持されます。",
+    "regionAuto": "システムの地域",
+    "regionGlobal": "グローバル",
+    "regionChina": "中国本土",
+    "regionJapan": "日本",
     "title": "一般設定",
     "behavior": "システム動作",
     "autoStart": "Windows 起動時に自動起動",
@@ -2425,6 +2431,13 @@
     "exclusionConfiguredTip": "{{count}} 件のアプリを除外中：{{apps}}（クリックして編集）"
   },
   "search": {
+    "batchTitle": "一括名前変更",
+    "batchHint": "1 行に 1 件ずつ入力するか Excel から貼り付けます。元の拡張子は維持されます。",
+    "batchInvalid": "空行、無効な名前、重複を確認してください。",
+    "selectionLimit": "読み込み済みのファイルを 512 件まで選択してください。",
+    "confirmRecycle": "この項目をごみ箱に移動しますか？",
+    "recycled": "ごみ箱に移動しました",
+    "recycleFailed": "ごみ箱に移動できません。エクスプローラーで確認してください。",
     "title": "高速ファイル検索",
     "placeholder": "ファイル名、ワイルドカード (*.txt)、ext:png 等を入力... [本文検索は content:]",
     "serviceUnavailable": "ファイルインデックスサービスを利用できません。高速検索を復旧するには Tools3000 を修復または再インストールしてください。",
@@ -10289,7 +10302,20 @@
     "gen_ui_scale_auto": "自動（高解像度最適化）",
     "cap_copy_drop_file_title": "スクリーンショットコピー時に画像ファイル形式 (CF_HDROP) も含める",
     "search_empty_index_status": "インデックスが空です (0 件) · F5 で再構築",
-    "system_update_signature_invalid": "インストーラーのデジタル署名検証に失敗しました（旧バージョンからの証明書変更を伴う更新で発生することがあります）。右側の「リリースページを開く」から手動でダウンロードして上書きインストールしてください。個人設定はすべて保持されます。"
+    "system_update_signature_invalid": "インストーラーのデジタル署名検証に失敗しました（旧バージョンからの証明書変更を伴う更新で発生することがあります）。右側の「リリースページを開く」から手動でダウンロードして上書きインストールしてください。個人設定はすべて保持されます。",
+    "search_excluded_drives_chip": "除外済み {{drives}}",
+    "search_file_not_found_notice": "ファイルが見つからないか移動されました: {{name}}",
+    "search_reveal_failed_notice": "ファイルの場所を表示できませんでした: {{name}}",
+    "search_open_failed_notice": "ファイルを開けませんでした: {{name}}",
+    "rec_encoder_policy_title": "動画エンコーダ方針",
+    "rec_encoder_policy_desc": "自動でハードウェアを優先し、タイムアウト時は記憶してスキップします。ソフトのみは待機なしで開始できます",
+    "rec_encoder_mode_auto": "自動（推奨）",
+    "rec_encoder_mode_hardware": "ハードウェアのみ",
+    "rec_encoder_mode_software": "ソフトウェアのみ",
+    "rec_encoder_mode_switched": "エンコーダ方針を更新しました",
+    "rec_encoder_reset_cache_btn": "ハードウェアを再検出",
+    "rec_encoder_reset_cache_toast": "キャッシュを削除しました。次回録画時に再検出します",
+    "rec_encoder_h265_note": "注意: MP4 (H.265) には GPU エンコードが必要です。内蔵ソフトは libx264 (H.264) です"
   },
   "workflows": {
     "hero_title": "スーパーパネル＆クイックアクション",

@@ -25,6 +25,14 @@
 
 namespace tools3000::gesture {
 
+// 轨迹位图独立回收。空闲设备可复用 3/5/9 分钟，避免每隔几十秒重新加载驱动。
+// 无法监听内存压力时退回通用浮层预算，收到低内存信号时在空闲点立即释放。
+inline constexpr uint32_t gestureDeviceIdleBudgetMs(
+    uint32_t overlayBudgetMs, bool monitoring, bool lowMemory) noexcept {
+    if (lowMemory) return 0;
+    return monitoring ? 12u * overlayBudgetMs : overlayBudgetMs;
+}
+
 /// 左键手势触发合法性校验：仅当对应边缘确实开启了滑动/左键手势或全局显式开启左键时才允许拦截
 inline bool isLeftButtonGestureAllowed(ScreenEdgeZone activeEdge, uint8_t modifiers, uint32_t triggerMask) noexcept {
     (void)modifiers;

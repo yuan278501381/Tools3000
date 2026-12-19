@@ -48,6 +48,7 @@ public:
               const std::vector<RECT>& avoidRects = {});
     void updateAvoidance(const std::vector<RECT>& avoidRects);
     void setExpanded(bool expanded);
+    void refreshBindings();
     void toggleExpanded();
     bool isExpanded() const noexcept { return m_expanded.load(std::memory_order_acquire); }
     void hide();

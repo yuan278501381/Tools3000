@@ -20,6 +20,7 @@ mod host_router;
 mod i18n;
 mod ipc_errors;
 mod memory_governor;
+mod power_monitor;
 mod theme_bridge;
 mod typography;
 mod ui_primitives;
@@ -538,6 +539,17 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConf
     let _ = trim_own_working_set(true, cfg.is_hdd);
 }
 
+/// 息屏期间允许无损暂停 DWM 合成、亮屏后自动恢复的自有可见窗口标题集合
+pub(crate) fn managed_suspendable_titles() -> &'static [&'static str] {
+    &[
+        TITLE_SETTINGS,
+        TITLE_SEARCH,
+        TODO_WINDOW_TITLE,
+        QUICKLOOK_WINDOW_TITLE,
+        TRANSLATOR_WINDOW_TITLE,
+    ]
+}
+
 /// 后台 5 秒周期巡检：执行 L1 隐藏浮窗 SwapChain 精准销毁 + L2 全窗归零自动退场 / 空壳热待命修剪
 fn run_memory_governance_tick(
     wins: &Rc<RefCell<OpenWindows>>,
@@ -546,10 +558,13 @@ fn run_memory_governance_tick(
     cx: &mut App,
 ) -> bool {
     let now = Instant::now();
-    let popup_delay = cfg.popup_idle_destroy_delay();
-    let quicklook_delay = cfg.quicklook_idle_destroy_delay();
-    let search_delay = cfg.search_idle_destroy_delay();
-    let reminder_delay = Duration::from_secs(REMINDER_IDLE_DESTROY_SECS);
+    let display_off = power_monitor::is_display_power_off();
+    let _ = power_monitor::take_display_power_transition();
+    // 息屏期间不等 45s/120s，立即销毁所有隐藏浮窗/次级窗口的 D3D11 SwapChain，杜绝无 vblank 下的 DWM 单核满载 (#367)
+    let popup_delay = if display_off { Duration::ZERO } else { cfg.popup_idle_destroy_delay() };
+    let quicklook_delay = if display_off { Duration::ZERO } else { cfg.quicklook_idle_destroy_delay() };
+    let search_delay = if display_off { Some(Duration::ZERO) } else { cfg.search_idle_destroy_delay() };
+    let reminder_delay = if display_off { Duration::ZERO } else { Duration::from_secs(REMINDER_IDLE_DESTROY_SECS) };
 
     // 探测设置窗是否持有外部交互租约（屏幕准星抓窗 / 全屏画手势 / 快捷键录制 / 二级模态窗 / 反馈提交中），
     // 有活跃租约时绝不意外触发退场或抢断工作集。
@@ -684,17 +699,21 @@ fn run_memory_governance_tick(
         // 6. L2 全窗归零治理（仅托管 IPC 模式且无外部交互租约时生效，绝不影响独立预览调试窗或抓窗/录手势任务）
         if ipc_managed && !settings_has_lease && !g.has_any_window_or_opening() && handles_to_destroy.is_empty() {
             let gone_since = *g.all_windows_gone_since.get_or_insert(now);
-            match cfg.zero_window_exit_delay() {
-                Some(exit_delay) => {
-                    if now.duration_since(gone_since) >= exit_delay {
-                        should_graceful_exit = true;
+            if display_off && !power_monitor::has_suspended_visible_windows() {
+                should_graceful_exit = true;
+            } else {
+                match cfg.zero_window_exit_delay() {
+                    Some(exit_delay) => {
+                        if now.duration_since(gone_since) >= exit_delay {
+                            should_graceful_exit = true;
+                        }
                     }
-                }
-                None => {
-                    // WarmStandby 极速热待命：空壳达 5 秒后执行一次工作集软修剪，压至 ~12-18 MB
-                    if !g.standby_trimmed_once && now.duration_since(gone_since) >= Duration::from_secs(5) {
-                        g.standby_trimmed_once = true;
-                        should_soft_trim = true;
+                    None => {
+                        // WarmStandby 极速热待命：空壳达 5 秒后执行一次工作集软修剪，压至 ~12-18 MB
+                        if !g.standby_trimmed_once && now.duration_since(gone_since) >= Duration::from_secs(5) {
+                            g.standby_trimmed_once = true;
+                            should_soft_trim = true;
+                        }
                     }
                 }
             }
@@ -818,6 +837,9 @@ fn open_or_focus_settings(
             let reveal_on_frame_once = revealed_once.clone();
             let _ = cx.update(|cx| {
                 let _ = handle.update(cx, |_, window, _cx| {
+                    if power_monitor::is_display_power_off() {
+                        return;
+                    }
                     window.refresh();
                     window.on_next_frame(move |_window, cx| {
                         if reveal_on_frame_once.swap(true, Ordering::AcqRel) {
@@ -1054,6 +1076,9 @@ fn open_or_focus_search(
             let view_frame = view.clone();
             let _ = cx.update(|cx| {
                 let _ = handle.update(cx, |_, window, _cx| {
+                    if power_monitor::is_display_power_off() {
+                        return;
+                    }
                     window.refresh();
                     window.on_next_frame(move |_window, cx| {
                         if reveal_on_frame_once.swap(true, Ordering::AcqRel) {
@@ -2160,6 +2185,9 @@ fn main() {
             let mut cur_dark = initial_dark;
             let mut cur_accent = initial_accent.clone();
             let mem_cfg = Rc::new(RefCell::new(GpuiMemoryConfig::default()));
+
+            // 启动后台零开销显示器息屏监听线程 (#367)
+            power_monitor::start_display_power_monitor();
 
             // 后台 5 秒周期四级内存治理巡检协程（极零 CPU 开销）
             {

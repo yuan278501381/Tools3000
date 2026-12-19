@@ -241,6 +241,7 @@ bool CaptureOverlay::createOverlayWindow(HINSTANCE hInstance, const RECT* custom
 }
 
 void CaptureOverlay::resetTransientOverlayState() {
+    m_state.collage = {};
     m_state.dragging = false;
     m_state.dragSpacePanActive = false;
     m_state.aspectRatio = AspectRatioPreset::Free;
@@ -524,6 +525,7 @@ void CaptureOverlay::startSelection(
     m_editPinnedCallback = nullptr;
     m_editLongImageCallback = nullptr;
     resetTransientOverlayState();
+    m_state.collage.enabled = mode == OverlayMode::Screenshot;
     m_state.sourceApp = capturedSourceMeta.appName;
     m_state.sourceWindowTitle = capturedSourceMeta.windowTitle;
     CaptureRegionHistory::instance().resetCursor();
@@ -1889,7 +1891,22 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
     cv::Mat cropped;
     cv::Mat cleanBaseDelivered;
     std::vector<MarkupElement> updatedElements;
-    if (m_state.mode != OverlayMode::RecordRegion) {
+    const bool collage = m_state.collage.active();
+    if (collage) {
+        if (m_state.collage.dragging) return;
+        try {
+            cropped = m_state.collage.compose(m_state.frozenScreen);
+        } catch (const std::exception& ex) {
+            LOG_WARN("Capture collage failed: {}", ex.what());
+        }
+        if (cropped.empty()) {
+            m_state.collage.rejected = true;
+            m_renderer.invalidate();
+            return;
+        }
+        w = cropped.cols;
+        h = cropped.rows;
+    } else if (m_state.mode != OverlayMode::RecordRegion) {
         cv::Rect targetRect(x1, y1, w, h);
         syncMarkupBase(m_state.frozenScreen, targetRect, m_state.markupBaseReady, m_state.markupBaseRect, m_state.markup);
         if (m_state.markup.elementCount() > 0) {
@@ -1931,7 +1948,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         offsetX = winRc.left;
         offsetY = winRc.top;
     }
-    CaptureRegion region{x1 + offsetX, y1 + offsetY, w, h, m_state.cornerRadius};
+    CaptureRegion region{x1 + offsetX, y1 + offsetY, w, h, collage ? 0.0f : m_state.cornerRadius};
     if (completion.sourceApp.empty()) {
         completion.sourceApp = m_state.sourceApp;
     }
@@ -1952,7 +1969,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
     auto rcb = m_state.recordCallback;
     auto mode = m_state.mode;
 
-    if (!editPinnedCb && !editPinnedMarkupCb && !editLongCb) {
+    if (!collage && !editPinnedCb && !editPinnedMarkupCb && !editLongCb) {
         auto& regionHistory = CaptureRegionHistory::instance();
         if (regionHistory.record(RECT{
                 region.x,

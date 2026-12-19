@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tools3000 · 长截图测试</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7f9;color:#162637;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1140px;width:90vw;margin:4vh auto}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:24px;margin:4px 0 14px}p{margin:4px 0}
+b{color:#086858}
+button{border:1px solid #c4d3db;border-radius:8px;background:white;color:inherit;padding:8px 14px;font:inherit;cursor:pointer}
+button:hover{background:#e3f3ee}
+#window{overflow:hidden;height:52vh;position:relative;touch-action:none;cursor:grab;outline:2px solid #1e8f79;outline-offset:4px;margin:24px 0}
+#window:active{cursor:grabbing}
+canvas{display:block}
+footer{font-size:14px;color:#456075}
+output{font-family:Consolas,monospace}
+</style>
+<main>
+<header><h1>Tools3000　长截图测试</h1><button id="reset">回到左上角</button></header>
+<p>按 F1，框选绿色边框内的图表。按住下方对应的键点击「长截图」，然后松开按键。</p>
+<p><b>Ctrl 横向</b>　滚动鼠标滚轮左右移动。　<b>Shift 全向</b>　按住鼠标左键拖动画布，逐行扫过所有图表。</p>
+<div id="window"><canvas id="chart" width="2880" height="1800"></canvas></div>
+<footer><span>每次移动少于半屏，等缩略图更新后按 Enter。检查编号是否连续，回滚后有无重复。</span><output id="position"></output></footer>
+</main>
+<script>
+const box=document.getElementById('window'), chart=document.getElementById('chart');
+const ctx=chart.getContext('2d'), statusLine=document.getElementById('position');
+const colors=['#007d73','#3965c4','#9855a8','#b64f2f','#3c7354'];
+let seed=356;
+function random(){seed=(seed*16807)%2147483647;return seed/2147483647}
+ctx.fillStyle='#dce5ed';
+ctx.fillRect(0,0,chart.width,chart.height);
+for(let row=0;row<10;row++)for(let col=0;col<12;col++){
+  ctx.save();
+  ctx.translate(col*240,row*180);
+  const color=colors[(row*2+col)%colors.length];
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,239,179);
+  ctx.fillStyle=color;ctx.font='bold 17px Segoe UI';
+  ctx.fillText(String.fromCharCode(65+row)+String(col+1).padStart(2,'0'),18,31);
+  ctx.font='13px Consolas';ctx.fillStyle='#647589';
+  ctx.fillText('SERIES '+String(row*12+col+1).padStart(3,'0'),142,30);
+  ctx.fillStyle='#192e46';ctx.font='bold 24px Segoe UI';
+  ctx.fillText((100*random()).toFixed(2)+'%',18,67);
+  ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.beginPath();
+  for(let i=0;i<=20;i++){
+    const y=85+random()*63;
+    ctx.lineTo(18+10*i,y);
+    ctx.fillStyle=color+'18';ctx.fillRect(15+10*i,y,6,158-y);
+  }
+  ctx.stroke();ctx.restore();
+}
+function move(x,y){
+  box.scrollTo(Math.round(x),Math.round(y));
+  statusLine.value='X '+box.scrollLeft+'   Y '+box.scrollTop;
+}
+let drag;
+box.onpointerdown=e=>{
+  if(e.button!==0)return;
+  box.setPointerCapture(e.pointerId);
+  drag=[e.clientX+box.scrollLeft,e.clientY+box.scrollTop];
+};
+box.onpointermove=e=>{if(drag)move(drag[0]-e.clientX,drag[1]-e.clientY)};
+box.onlostpointercapture=()=>{drag=null};
+box.addEventListener('wheel',e=>{
+  if(e.ctrlKey)return;
+  e.preventDefault();
+  const amount=(e.deltaX||e.deltaY)*(e.deltaMode?32:1);
+  move(box.scrollLeft+Math.max(-160,Math.min(160,amount)),box.scrollTop);
+},{passive:false});
+document.getElementById('reset').onclick=()=>move(0,0);
+move(0,0);
+</script>
+</html>

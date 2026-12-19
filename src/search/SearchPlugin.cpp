@@ -3,6 +3,7 @@
 #include "core/logger/Logger.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/i18n/UiI18n.h"
+#include "core/i18n/RegionPreferences.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/hotkey/ContextualShortcutPolicy.h"
@@ -2834,7 +2835,11 @@ public:
             uiPreferences["customContentFormats"] = customFormats;
             uiPreferences["disabledContentFormats"] = disabledFormats;
 
+            const auto region = tools3000::core::regions::snapshot(
+                cfg.get<std::string>("/general/regionPreference", "auto"),
+                tools3000::core::UiI18n::getEffectiveLanguageTag());
             return {
+                {"resolvedRegion", region.resolved()},
                 // 保留字段以兼容旧 UI/API，服务生命周期仍严格遵循 DEMAND_START。
                 {"residentInBackground", memPolicy.memoryMode != "idle_stop"},
                 {"keepServiceRunning", memPolicy.memoryMode != "idle_stop"},

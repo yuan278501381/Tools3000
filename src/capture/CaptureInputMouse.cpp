@@ -726,6 +726,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     return 0;
                 }
 
+                // Outside the first region Ctrl takes priority over resize hit
+                // slop, QR actions and an armed (but unused) annotation tool.
+                if (tryStartCollageFromPointer(point, wParam)) return 0;
+
                 // 2.3. 长图精修工作台专属导航舱（顶部首尾速跳/重置/缩放胶囊 + 右侧全景 Minimap + Space 临时抓手）
                 if (m_state->isLongImageMode()) {
                     const float curScale = std::clamp(m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f, 1.0f, 5.0f);
@@ -1243,6 +1247,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             if (hit.element->tool == MarkupTool::Number) {
                                 m_state->currentNumberFormat = hit.element->numberFormat;
                                 m_state->currentNumberHideLabel = hit.element->hideNumberLabel;
+                                m_state->currentNumberSizeScale = hit.element->numberSizeScale;
                             }
                         }
                         if (hit.element->tool == MarkupTool::Blur) {
@@ -2752,6 +2757,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                          (int)m_state->state.load() == (int)OverlayState::Marking)) {
                 m_renderer->markMarkupDirty();
                 POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                // A second press near the end of the first selection can be
+                // delivered as WM_LBUTTONDBLCLK instead of WM_LBUTTONDOWN.
+                if (m_state->canStartCollage() && !isPointInSelection(pt) && collageCtrlPressed(wParam)) {
+                    return handleMessage(hwnd, WM_LBUTTONDOWN, wParam, lParam);
+                }
                 if (m_state->isLongImageMode()) {
                     const auto inPanel = [&](const D2D1_RECT_F& rc) {
                         return rc.right > rc.left && pt.x >= rc.left && pt.x <= rc.right &&
@@ -3036,6 +3046,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 if (hit.element->tool == MarkupTool::Number) {
                                     m_state->currentNumberFormat = hit.element->numberFormat;
                                     m_state->currentNumberHideLabel = hit.element->hideNumberLabel;
+                                    m_state->currentNumberSizeScale = hit.element->numberSizeScale;
                                 }
                             }
                             if (hit.element->tool == MarkupTool::Blur) {
@@ -3244,7 +3255,7 @@ void CaptureInput::handleToolbarRightClick(HWND hwnd, POINT rpt) {
     for (const auto& btn : m_state->toolbarButtons) {
         if (!isPointInsideRectF(rpt, btn.rect)) continue;
         const auto rightAction = resolveToolbarCompletionAction(btn.command, /*isRightClick=*/true);
-        if (rightAction && *rightAction == CaptureCompletionAction::SaveAs) { triggerSaveSelectionAs(hwnd); return; }
+        if (rightAction == CaptureCompletionAction::QuickSave) { triggerQuickSave(); return; }
         anchorRc = btn.rect; break;
     }
     if (m_state->mode != OverlayMode::Screenshot) return;

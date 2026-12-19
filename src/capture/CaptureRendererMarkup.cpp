@@ -3,6 +3,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureRendererInternal.h"
+#include "capture/NumberBadgeMetrics.h"
+#include "core/i18n/UiI18n.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/MarkupCurveGeometry.h"
 #include "capture/MarkupCurvedText.h"
@@ -934,19 +936,19 @@ void CaptureRenderer::drawGlassPanel(const D2D1_RECT_F& rect, float radius, bool
 }
 
 void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
-    if (!m_renderTarget || state.loupeToastUntil == 0 || state.loupeToastMessage.empty()) {
-        return;
-    }
     const DWORD now = GetTickCount();
-    if (now >= state.loupeToastUntil) {
-        return;
-    }
+    const bool adding = state.collage.ctrlHeld && state.canStartCollage() &&
+        !state.toolbarCustomizer.visible && !state.isAdjustingSelection && !state.isDraggingToolbar;
+    if (!m_renderTarget || (!adding && (state.loupeToastMessage.empty() ||
+        state.loupeToastUntil == 0 || now >= state.loupeToastUntil))) return;
 
     const float scale = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;
     const bool isDark = FloatingGlassBar::isEffectiveDarkMode();
     IDWriteTextFormat* toastFmt = m_hudPrimaryFormat ? m_hudPrimaryFormat.Get() : m_infoTextFormat.Get();
-    const std::wstring cleanMsg = std::wstring(
-        tools3000::ui::ToastStyle::stripMachineStatusPrefix(state.loupeToastMessage));
+    const std::wstring cleanMsg = adding
+        ? std::wstring(tools3000::core::trWCstr(L"多区拼图", L"Collage")) + L"  ·  " +
+              tools3000::core::trWCstr(L"在选区外拖动", L"Drag outside the selection")
+        : std::wstring(tools3000::ui::ToastStyle::stripMachineStatusPrefix(state.loupeToastMessage));
     if (cleanMsg.empty()) {
         return;
     }
@@ -1037,7 +1039,7 @@ void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
     // 3. 淡出透明度计算 (最后 300ms 线性淡出)
     const DWORD remaining = state.loupeToastUntil - now;
     float alpha = 1.0f;
-    if (remaining < 300) {
+    if (!adding && remaining < 300) {
         alpha = static_cast<float>(remaining) / 300.0f;
     }
 
@@ -1093,7 +1095,7 @@ void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
         m_renderTarget->PopLayer();
     }
 
-    if (m_hwnd && now < state.loupeToastUntil) {
+    if (!adding && m_hwnd && now < state.loupeToastUntil) {
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 }
@@ -2412,9 +2414,9 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
 
         case MarkupTool::Number: {
             const float baseDpi = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;
-            const float sizeFactor = std::clamp(0.76f + static_cast<float>(state.currentStrokeWidth) * 0.08f, 0.80f, 3.00f);
+            const float sizeFactor = resolveNumberSizeScale(static_cast<float>(state.currentStrokeWidth), state.currentNumberSizeScale);
             float scale = baseDpi * sizeFactor;
-            float radius = 15.0f * scale;
+            float radius = kNumberBadgeBaseRadiusPx * scale;
             float dist = std::hypot(x2 - x1, y2 - y1);
 
             const float luminance = (0.299f * state.currentColor.r +
@@ -2497,34 +2499,38 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
             }
 
             if (accentBrush) {
+                const bool drawChrome = shouldDrawNumberBadgeChrome(hideLabel);
+                const float hollowStrokeW = resolveNumberHollowStrokeWidth(scale, hideLabel);
                 if (state.currentNumberShape == NumberBadgeShape::RoundedSquare) {
                     const float boxRad = std::max(5.5f * scale, radius * 0.42f);
                     auto sqBox = D2D1::RectF(x1 - halfW, y1 - radius, x1 + halfW, y1 + radius);
                     if (fillBadge) {
                         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(sqBox, boxRad, boxRad), accentBrush.Get());
-                        if (ringBrush) {
+                        if (drawChrome && ringBrush) {
                             m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(sqBox, boxRad, boxRad), ringBrush.Get(), 1.2f * scale);
                         }
                     } else {
-                        if (bgBrush) {
+                        if (drawChrome && bgBrush) {
                             m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(sqBox, boxRad, boxRad), bgBrush.Get());
                         }
-                        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(sqBox, boxRad, boxRad), accentBrush.Get(), 2.2f * scale);
+                        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(sqBox, boxRad, boxRad), accentBrush.Get(), hollowStrokeW);
                     }
                 } else {
                     auto circle = D2D1::Ellipse(D2D1::Point2F(x1, y1), radius, radius);
                     if (fillBadge) {
                         m_renderTarget->FillEllipse(circle, accentBrush.Get());
-                        if (ringBrush) {
+                        if (drawChrome && ringBrush) {
                             auto innerCircle = D2D1::Ellipse(D2D1::Point2F(x1, y1), radius - 1.0f * scale, radius - 1.0f * scale);
                             m_renderTarget->DrawEllipse(innerCircle, ringBrush.Get(), 1.5f * scale);
                         }
                     } else {
-                        if (bgBrush) {
+                        if (drawChrome && bgBrush) {
                             m_renderTarget->FillEllipse(circle, bgBrush.Get());
                         }
-                        auto ringCircle = D2D1::Ellipse(D2D1::Point2F(x1, y1), radius - 1.0f * scale, radius - 1.0f * scale);
-                        m_renderTarget->DrawEllipse(ringCircle, accentBrush.Get(), 2.2f * scale);
+                        const float inset = drawChrome ? 1.0f * scale : hollowStrokeW * 0.5f;
+                        const float drawR = (std::max)(0.5f, radius - inset);
+                        auto ringCircle = D2D1::Ellipse(D2D1::Point2F(x1, y1), drawR, drawR);
+                        m_renderTarget->DrawEllipse(ringCircle, accentBrush.Get(), hollowStrokeW);
                     }
                 }
             }

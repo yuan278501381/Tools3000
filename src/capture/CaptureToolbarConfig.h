@@ -141,7 +141,7 @@ inline std::vector<std::string> captureToolbarHiddenForPreset(CaptureToolbarPres
     switch (preset) {
         case CaptureToolbarPreset::Standard:
             return normalizeCaptureToolbarHidden({
-                "spotlight", "magnifier", "inpaint", "eraser", "qrcode", "scroll", "record", "beauty"
+                "spotlight", "magnifier", "inpaint", "eraser", "qrcode", "beauty"
             });
         case CaptureToolbarPreset::Minimal:
             return normalizeCaptureToolbarHidden({

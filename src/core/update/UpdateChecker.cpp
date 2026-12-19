@@ -1,4 +1,5 @@
 #include "core/update/UpdateChecker.h"
+#include "core/update/DownloadPolicy.h"
 
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
@@ -41,7 +42,7 @@ constexpr wchar_t GatewayHost[] = L"api.tools3000.org";
 constexpr const char* GatewayOrigin = "https://api.tools3000.org";
 constexpr const char* MirrorPublicOrigin = "https://dl.tools3000.org";
 constexpr const char* MirrorReleasesPrefix = "https://dl.tools3000.org/releases/";
-constexpr int MirrorHeadProbeTimeoutMs = 2500;
+constexpr int DownloadProbeTimeoutMs = 2500;
 constexpr uint64_t MinPlausibleReleaseProbeBytes = 1024ULL;
 constexpr wchar_t GatewayRequestHeaders[] = L"Accept: application/json\r\n";
 constexpr wchar_t GatewayInsightsUserAgent[] = L"Tools3000-Insights/1";
@@ -994,7 +995,7 @@ bool isSafeMirrorPathSegment(std::string_view seg) noexcept {
     return true;
 }
 
-DownloadSourceProbe probeDownloadUrlHead(
+DownloadSourceProbe probeDownloadUrl(
     const std::string& url,
     bool isMirror,
     int timeoutMs,
@@ -1025,7 +1026,7 @@ DownloadSourceProbe probeDownloadUrlHead(
     HINTERNET request = nullptr;
     if (connection && !stopToken.stop_requested()) {
         request = WinHttpOpenRequest(
-            connection, L"HEAD", parsed.path.c_str(), nullptr, WINHTTP_NO_REFERER,
+            connection, L"GET", parsed.path.c_str(), nullptr, WINHTTP_NO_REFERER,
             WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
     }
 
@@ -1040,8 +1041,10 @@ DownloadSourceProbe probeDownloadUrlHead(
             }
         });
 
+        constexpr DWORD sampleSize = 128 * 1024;
+        const auto range = L"Range: bytes=0-" + std::to_wstring(sampleSize - 1) + L"\r\n";
         if (!stopToken.stop_requested() &&
-            WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpSendRequest(request, range.c_str(), static_cast<DWORD>(range.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
             WinHttpReceiveResponse(request, nullptr)) {
             DWORD statusCode = 0;
             DWORD statusSize = sizeof(statusCode);
@@ -1049,7 +1052,16 @@ DownloadSourceProbe probeDownloadUrlHead(
                     request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                     WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
                 probe.statusCode = statusCode;
-                if (statusCode == 200) {
+                if (statusCode == 206) {
+                    wchar_t header[128]{};
+                    DWORD size = sizeof(header);
+                    uint64_t start = 0, end = 0;
+                    probe.ok = WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_RANGE,
+                        WINHTTP_HEADER_NAME_BY_INDEX, header, &size, WINHTTP_NO_HEADER_INDEX) &&
+                        UpdateChecker::parseContentRangeHeader(WinUtils::wstringToUtf8(header),
+                            start, end, probe.contentLength) && start == 0 && end < sampleSize &&
+                        probe.contentLength >= MinPlausibleReleaseProbeBytes && probe.contentLength <= MaxInstallerBytes;
+                } else if (statusCode == 200) {
                     wchar_t clBuf[64] = {};
                     DWORD clSize = sizeof(clBuf);
                     if (WinHttpQueryHeaders(
@@ -1064,6 +1076,24 @@ DownloadSourceProbe probeDownloadUrlHead(
                     probe.ok = (probe.contentLength == 0 ||
                                 (probe.contentLength >= MinPlausibleReleaseProbeBytes &&
                                  probe.contentLength <= MaxInstallerBytes));
+                }
+                if (probe.ok) {
+                    // Proxy negotiation and redirects can exceed a single WinHTTP
+                    // timeout. Give the body its own sample window after headers.
+                    const auto bodyStart = std::chrono::steady_clock::now();
+                    std::array<char, 16384> buffer{};
+                    DWORD received = 0;
+                    while (received < sampleSize && !stopToken.stop_requested() &&
+                           std::chrono::steady_clock::now() - bodyStart < std::chrono::milliseconds(timeoutMs)) {
+                        DWORD got = 0;
+                        if (!WinHttpReadData(request, buffer.data(),
+                                (std::min)(sampleSize - received, static_cast<DWORD>(buffer.size())), &got) || !got) break;
+                        received += got;
+                    }
+                    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - bodyStart).count();
+                    probe.ok = received > 0;
+                    probe.bytesPerSecond = received * 1000000ULL / (std::max)(us, int64_t{1000});
                 }
             }
         }
@@ -2011,7 +2041,7 @@ std::vector<DownloadCandidate> UpdateChecker::rankDownloadCandidates(
     }
 
     auto isUsableProbe = [](const DownloadSourceProbe* p) -> bool {
-        if (!p || !p->ok || p->statusCode != 200) return false;
+        if (!p || !p->ok || (p->statusCode != 200 && p->statusCode != 206)) return false;
         if (p->contentLength > MaxInstallerBytes) return false;
         if (p->contentLength > 0 && p->contentLength < MinPlausibleReleaseProbeBytes) return false;
         return true;
@@ -2022,7 +2052,9 @@ std::vector<DownloadCandidate> UpdateChecker::rankDownloadCandidates(
 
     bool preferMirrorFirst = true;
     if (mirrorOk && officialOk) {
-        preferMirrorFirst = (mirrorProbe->latencyMs <= officialProbe->latencyMs);
+        preferMirrorFirst = mirrorProbe->bytesPerSecond != officialProbe->bytesPerSecond
+            ? mirrorProbe->bytesPerSecond > officialProbe->bytesPerSecond
+            : mirrorProbe->latencyMs <= officialProbe->latencyMs;
     } else if (officialOk && !mirrorOk) {
         preferMirrorFirst = false;
     } else if (!mirrorOk && mirrorProbe != nullptr) {
@@ -3793,29 +3825,6 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
         mirrorDownloadUrl = buildCandidateMirrorDownloadUrl(targetVersion, assetName);
     }
 
-    const bool mirrorEnabled = ConfigManager::instance().get<bool>(UpdateMirrorEnabledConfigKey, true);
-    std::vector<DownloadSourceProbe> probes;
-    if (mirrorEnabled &&
-        isTrustedMirrorDownloadUrl(mirrorDownloadUrl) &&
-        isOfficialGitHubDownloadUrl(officialDownloadUrl) &&
-        !stopToken.stop_requested()) {
-        DownloadSourceProbe mirrorProbe{};
-        std::thread mirrorProbeThread([&]() {
-            mirrorProbe = probeDownloadUrlHead(
-                mirrorDownloadUrl, /*isMirror=*/true, MirrorHeadProbeTimeoutMs, stopToken);
-        });
-        const DownloadSourceProbe officialProbe = probeDownloadUrlHead(
-            officialDownloadUrl, /*isMirror=*/false, MirrorHeadProbeTimeoutMs, stopToken);
-        if (mirrorProbeThread.joinable()) {
-            mirrorProbeThread.join();
-        }
-        probes.push_back(std::move(mirrorProbe));
-        probes.push_back(officialProbe);
-    }
-
-    const auto candidates = rankDownloadCandidates(
-        officialDownloadUrl, mirrorDownloadUrl, mirrorEnabled, probes);
-
     // 权威哈希始终锚定官方 GitHub SHA256SUMS.txt，绝不以非官方镜像作为唯一信任锚点
     std::string authoritativeExpectedSha256;
     auto ensureAuthoritativeChecksum = [&]() {
@@ -3829,7 +3838,39 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
             }
         }
     };
-    ensureAuthoritativeChecksum();
+
+    const bool mirrorEnabled = ConfigManager::instance().get<bool>(UpdateMirrorEnabledConfigKey, true);
+    std::vector<DownloadSourceProbe> probes;
+    if (mirrorEnabled &&
+        isTrustedMirrorDownloadUrl(mirrorDownloadUrl) &&
+        isOfficialGitHubDownloadUrl(officialDownloadUrl) &&
+        !stopToken.stop_requested()) {
+        DownloadSourceProbe mirrorProbe{}, officialProbe{};
+        std::jthread mirrorProbeThread([&]() {
+            mirrorProbe = probeDownloadUrl(
+                mirrorDownloadUrl, /*isMirror=*/true, DownloadProbeTimeoutMs, stopToken);
+        });
+        std::jthread officialProbeThread([&]() {
+            officialProbe = probeDownloadUrl(
+                officialDownloadUrl, /*isMirror=*/false, DownloadProbeTimeoutMs, stopToken);
+        });
+        // Fetch the official checksum while both independent samples are in flight.
+        ensureAuthoritativeChecksum();
+        mirrorProbeThread.join();
+        officialProbeThread.join();
+        probes.push_back(std::move(mirrorProbe));
+        probes.push_back(std::move(officialProbe));
+    } else {
+        ensureAuthoritativeChecksum();
+    }
+
+    for (auto& probe : probes) {
+        if (expectedSize && probe.contentLength && probe.contentLength != expectedSize) probe.ok = false;
+        LOG_INFO("UpdateChecker: probe source={} http={} elapsedMs={} bytesPerSecond={} usable={}",
+                 probe.isMirror ? "mirror" : "github", probe.statusCode, probe.latencyMs, probe.bytesPerSecond, probe.ok);
+    }
+    auto candidates = rankDownloadCandidates(
+        officialDownloadUrl, mirrorDownloadUrl, mirrorEnabled, probes);
 
     const std::filesystem::path updatesDir = getUpdatesDirectory();
     const std::wstring wAssetName = WinUtils::utf8ToWstring(assetName);
@@ -3842,17 +3883,34 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
     std::string verifiedSourceLabel = "github";
 
     for (size_t candIdx = 0; candIdx < candidates.size() && !ok && !stopToken.stop_requested(); ++candIdx) {
-        const auto& candidate = candidates[candIdx];
+        const auto candidate = candidates[candIdx];
         const char* sourceTag = candidate.isMirror ? "r2_mirror" : "github_official";
         const ParsedUrl parsed = crackHttpsUrl(candidate.url);
         if (!parsed.valid || !isTrustedReleaseDownloadUrl(candidate.url)) {
             continue;
         }
 
-        // 切换下载源（例如镜像失败/校验失败后回退至官方 GitHub）前，强制清空旧脏 .part 文件
-        if (candIdx > 0) {
+        const auto probeFor = [&](size_t index) -> const DownloadSourceProbe* {
+            if (index < candidates.size()) {
+                for (const auto& probe : probes) {
+                    if (probe.ok && probe.url == candidates[index].url) return &probe;
+                }
+            }
+            return nullptr;
+        };
+        const auto* current = probeFor(candIdx);
+        // The fallback queued after a slow transfer is for hard failures only.
+        const auto* alternate = candIdx == 0 ? probeFor(1) : nullptr;
+        const bool reusePartial = candIdx > 0 && download::canReusePartial(
+            preservePartForResume, !authoritativeExpectedSha256.empty(), expectedSize,
+            current ? current->contentLength : 0);
+        if (candIdx > 0 && !reusePartial) {
             std::error_code rmEc;
             std::filesystem::remove(partPath, rmEc);
+            if (rmEc) {
+                errCode = "diskWriteFailed";
+                break;
+            }
             if (!shadowSupersede) {
                 std::lock_guard stLock(m_stateMutex);
                 m_state.downloadedBytes = 0;
@@ -3864,6 +3922,8 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
         const int maxInlineAttempts = candidate.isMirror ? 2 : 3;
         constexpr std::array<int, 2> kInlineBackoffMs = {2000, 5000};
         bool streamOk = false;
+        bool switchedForSpeed = false;
+        bool mixedSources = false;
         uint64_t candidateExpectedSize = expectedSize;
         preservePartForResume = true;
         errCode = "downloadFailed";
@@ -3903,7 +3963,7 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
 
             if (session) {
                 WinHttpSetTimeouts(session, DownloadConnectTimeoutMs, DownloadConnectTimeoutMs,
-                                   DownloadConnectTimeoutMs, DownloadReceiveTimeoutMs);
+                                   DownloadConnectTimeoutMs, alternate ? 10000 : DownloadReceiveTimeoutMs);
                 DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
                 WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
                 failPhase = "connect";
@@ -3959,7 +4019,8 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                                 uint64_t crStart = 0, crEnd = 0, crTotal = 0;
                                 const std::string crUtf8 = WinUtils::wstringToUtf8(std::wstring(crBuf));
                                 if (parseContentRangeHeader(crUtf8, crStart, crEnd, crTotal) &&
-                                    crStart == resumeOffset && crTotal <= MaxInstallerBytes) {
+                                    crTotal <= MaxInstallerBytes && download::matchesResumeRange(
+                                        resumeOffset, candidateExpectedSize, crStart, crEnd, crTotal)) {
                                     candidateExpectedSize = crTotal;
                                     appendMode = true;
                                     statusAcceptable = true;
@@ -3973,18 +4034,25 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                         } else if (statusCode == 200) {
                             wchar_t clBuf[64] = {};
                             DWORD clSize = sizeof(clBuf);
+                            bool lengthMatches = true;
                             if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX,
                                                     clBuf, &clSize, WINHTTP_NO_HEADER_INDEX)) {
                                 try {
                                     const uint64_t headerLen = std::stoull(std::wstring(clBuf));
-                                    if (headerLen > 0) candidateExpectedSize = headerLen;
+                                    lengthMatches = headerLen > 0 && (!candidateExpectedSize || candidateExpectedSize == headerLen);
+                                    if (lengthMatches) candidateExpectedSize = headerLen;
                                 } catch (...) {
+                                    lengthMatches = false;
                                 }
                             }
-                            resumeOffset = 0;
-                            written = 0;
-                            appendMode = false;
-                            statusAcceptable = (candidateExpectedSize == 0 || candidateExpectedSize <= MaxInstallerBytes);
+                            // A server may ignore Range. Validate before truncating the existing prefix.
+                            if (lengthMatches) {
+                                resumeOffset = 0;
+                                written = 0;
+                                statusAcceptable = candidateExpectedSize <= MaxInstallerBytes;
+                            } else {
+                                failPhase = "contentLengthMismatch";
+                            }
                         } else if (statusCode == 416) {
                             std::error_code rmEc;
                             std::filesystem::remove(partPath, rmEc);
@@ -3997,8 +4065,11 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                                 (appendMode ? (std::ios::out | std::ios::app) : (std::ios::out | std::ios::trunc));
                             std::ofstream outFile(partPath, mode);
                             if (outFile) {
+                                mixedSources = reusePartial && appendMode;
                                 std::array<char, 65536> buf{};
                                 auto lastEmit = std::chrono::steady_clock::now();
+                                const auto started = lastEmit;
+                                download::SpeedMonitor speed;
                                 bool writeOk = true;
                                 failPhase = "read";
 
@@ -4018,7 +4089,8 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                                         break;
                                     }
                                     if (got == 0) break;
-                                    if (written + got > MaxInstallerBytes) {
+                                    if (written + got > MaxInstallerBytes ||
+                                        (candidateExpectedSize && written + got > candidateExpectedSize)) {
                                         writeOk = false;
                                         preservePartForResume = false;
                                         errCode = "fileTooLarge";
@@ -4032,6 +4104,14 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                                     }
                                     written += got;
                                     const auto nowTick = std::chrono::steady_clock::now();
+                                    if (alternate && candidateExpectedSize && speed.shouldSwitch(
+                                            std::chrono::duration_cast<std::chrono::milliseconds>(nowTick - started).count(),
+                                            written - resumeOffset, candidateExpectedSize - written, alternate->bytesPerSecond)) {
+                                        switchedForSpeed = true;
+                                        failPhase = "slowTransfer";
+                                        writeOk = false;
+                                        break;
+                                    }
                                     if (!shadowSupersede &&
                                         std::chrono::duration_cast<std::chrono::milliseconds>(nowTick - lastEmit).count() >= 250) {
                                         lastEmit = nowTick;
@@ -4047,6 +4127,11 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                                 }
                                 outFile.flush();
                                 outFile.close();
+                                if (!outFile) {
+                                    writeOk = false;
+                                    errCode = "diskWriteFailed";
+                                    preservePartForResume = false;
+                                }
 
                                 if (writeOk && !stopToken.stop_requested() && written > 0 &&
                                     (candidateExpectedSize == 0 || written == candidateExpectedSize)) {
@@ -4081,6 +4166,10 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
                     "UpdateChecker: download attempt {}/{} failed (source={}, asset={}, phase={}, http={}, winErr={}, written={}/{})",
                     attempt, maxInlineAttempts, sourceTag, assetName, failPhase, statusCode, lastWinErr, written, candidateExpectedSize);
                 if (errCode == "fileTooLarge" || errCode == "diskWriteFailed") {
+                    break;
+                }
+                if (alternate && (switchedForSpeed || lastWinErr == ERROR_WINHTTP_TIMEOUT)) {
+                    switchedForSpeed = true;
                     break;
                 }
                 if (candidate.isMirror && (statusCode == 404 || statusCode == 403)) {
@@ -4125,12 +4214,16 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTri
             std::filesystem::remove(partPath, rmEc);
             preservePartForResume = false;
             errCode = verifyFailReason.empty() ? "checksumMismatch" : verifyFailReason;
-        } else if (candidate.isMirror && candIdx + 1 < candidates.size() && !stopToken.stop_requested()) {
-            LOG_WARN("UpdateChecker: mirror download failed for {}, cleaning partial file and falling back to official GitHub",
-                     assetName);
-            std::error_code rmEc;
-            std::filesystem::remove(partPath, rmEc);
-            preservePartForResume = false;
+            // A bad prefix from the first source must not disqualify the second.
+            if (mixedSources && candIdx == 1) {
+                candidates.resize(candIdx + 1);
+                candidates.push_back(candidate);
+            }
+        } else if (errCode == "diskWriteFailed") {
+            break;
+        } else if (switchedForSpeed && candIdx == 0) {
+            // One last fallback if the initially faster alternative stops working.
+            candidates.push_back(candidate);
         }
     }
 

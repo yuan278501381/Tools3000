@@ -69,6 +69,7 @@ struct DownloadSourceProbe {
     uint32_t statusCode = 0;
     uint64_t contentLength = 0;
     int64_t latencyMs = 0;
+    uint64_t bytesPerSecond = 0;
 };
 
 /// 有序更新包下载候选条目

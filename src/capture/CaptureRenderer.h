@@ -53,6 +53,7 @@ private:
     bool createRenderResources(CaptureState& state);
     bool createTextFormatsForScale(float scale);
 
+    void drawCollage(CaptureState& state);
     void drawDimOverlay(const D2D1_RECT_F& selectionRect, CaptureState& state);
     void drawSelection(const D2D1_RECT_F& rect, CaptureState& state);
     void drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state);

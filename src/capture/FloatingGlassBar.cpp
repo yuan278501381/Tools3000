@@ -295,8 +295,18 @@ void FloatingGlassBar::drawButtonPill(
             fill.b *= 0.94f;
         }
         ComPtr<ID2D1SolidColorBrush> brush;
-        if (SUCCEEDED(rt->CreateSolidColorBrush(fill, brush.GetAddressOf())))
-            rt->FillRoundedRectangle(rr, brush.Get());
+        if (SUCCEEDED(rt->CreateSolidColorBrush(fill, brush.GetAddressOf()))) {
+            const float unit = (rr.rect.bottom-rr.rect.top)/32.f;
+            auto shade = rr;
+            shade.rect.top += 1.5f*unit;
+            shade.rect.bottom += 1.5f*unit;
+            brush->SetColor(D2D1::ColorF(0.f,0.f,0.f,alpha*(isDark ? .23f : .13f)));
+            rt->FillRoundedRectangle(shade,brush.Get());
+            brush->SetColor(fill);
+            rt->FillRoundedRectangle(rr,brush.Get());
+            brush->SetColor(D2D1::ColorF(fill.r*.72f,fill.g*.72f,fill.b*.82f,.68f*alpha));
+            rt->DrawRoundedRectangle(rr,brush.Get(),.8f*unit);
+        }
         return;
     }
 

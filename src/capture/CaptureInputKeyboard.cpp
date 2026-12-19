@@ -2,10 +2,12 @@
 // CaptureInputKeyboard.cpp — 截图键盘快捷键、IME 输入法、滚轮与渲染定时器消息子模块
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "capture/CaptureBindings.h"
 #include <algorithm>
 #include "core/i18n/UiI18n.h"
 #include <windowsx.h>
 #include "capture/CaptureInputInternal.h"
+#include "capture/NumberBadgeMetrics.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureHistory.h"
 #include "capture/CaptureRegionHistory.h"
@@ -905,6 +907,24 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                             (tools3000::core::trWCstrFor(zh, L"涂抹笔刷: ", L"Brush Width: ")) +
                             std::to_wstring(m_state->effectBrushWidth) + L" px");
                     }
+                } else if (effectiveTool == MarkupTool::Number) {
+                    const float curThick = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Number)
+                        ? m_state->activeElement->thickness : static_cast<float>(m_state->currentStrokeWidth);
+                    const float curExplicit = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Number)
+                        ? m_state->activeElement->numberSizeScale : m_state->currentNumberSizeScale;
+                    const float nextScale = stepNumberSizeScale(resolveNumberSizeScale(curThick, curExplicit), delta);
+                    m_state->currentNumberSizeScale = nextScale;
+                    m_state->currentStrokeWidth = std::clamp(static_cast<int>(std::lround((nextScale - 0.76f) / 0.08f)), 1, 28);
+                    m_state->saveCurrentToToolFamily(effectiveTool);
+                    if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Number) {
+                        pushCoalescedElementUndo(*m_state, 450);
+                        m_state->activeElement->numberSizeScale = nextScale;
+                        m_state->activeElement->thickness = static_cast<float>(m_state->currentStrokeWidth);
+                    }
+                    if (showWheelToast) {
+                        showWheelFeedbackToast(
+                            (tools3000::core::trWCstrFor(zh, L"序号大小: ", L"Step Size: ")) + formatNumberSizeLabel(nextScale));
+                    }
                 } else {
                     const int maxW = (m_state->sliderPopup.type == SliderPopupType::MosaicBlockSize ||
                                       effectiveTool == MarkupTool::Mosaic ||
@@ -1174,10 +1194,15 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                 return 0;
             }
             const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
+            const bool bindable = hasSelection && keyCtx.mode==OverlayMode::Screenshot &&
+                !keyCtx.editingText && !keyCtx.historyMode && !m_state->isMarking &&
+                !m_state->isManipulating && !m_state->isDrawingMultiPointLine &&
+                m_state->dropdownMenu.type==DropdownType::None;
+            const auto* bound = bindable ? bindings::match(bindings::Scope::Shot,wParam,ctrl,shift,alt,win) : nullptr;
             const bool matchesSelectedCoreAction =
                 hasSelection && (keyCtx.mode == OverlayMode::Screenshot) &&
                 !keyCtx.editingText && !m_state->historyMode &&
-                (actionShortcuts.pin.matches(wParam, ctrl, shift, alt, win) ||
+                (bound || actionShortcuts.pin.matches(wParam, ctrl, shift, alt, win) ||
                  actionShortcuts.ocr.matches(wParam, ctrl, shift, alt, win) ||
                  actionShortcuts.translate.matches(wParam, ctrl, shift, alt, win) ||
                  (!m_state->isLongImageMode() && actionShortcuts.scrollCapture.matches(wParam, ctrl, shift, alt, win)));
@@ -1211,8 +1236,31 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     return 0;
                 }
             }
-            const auto decision = CaptureShortcutPolicy::resolveKeyDown(
+            auto decision = CaptureShortcutPolicy::resolveKeyDown(
                 keyCtx, wParam, ctrl, shift, alt, actionShortcuts, win);
+            if (bound) {
+                const auto id = bound->id;
+                // Legacy configurable actions already use the context-aware policy.
+                if (id=="record" || id=="collage") {
+                    ToolbarButton button{};
+                    if (!isAutoRepeat && !m_state->isLongImageMode() && captureToolForId(*m_state,id,button)
+                        && isToolbarButtonEnabled(button,*m_state)) executeToolbarCommand(button);
+                    return 0;
+                }
+                if (id=="eraser") {
+                    if (!isAutoRepeat) toggleOrSetTool(MarkupTool::Eraser);
+                    return 0;
+                }
+                if (id!="pin" && id!="ocr" && id!="qrcode" && id!="translate" && id!="scroll" &&
+                    bindings::get(id).canonical!=bound->initial) {
+                    // Resolve the command through the original guards without synthesizing keyboard events.
+                    const auto builtin = parseCaptureActionShortcut(bound->initial);
+                    decision = CaptureShortcutPolicy::resolveKeyDown(keyCtx,builtin.vk,builtin.ctrl,
+                        builtin.shift,builtin.alt,CaptureActionShortcuts{},builtin.win);
+                }
+            } else if (bindable && bindings::replacesDefault(wParam,ctrl,shift,alt,win)) {
+                return 0;
+            }
 
             switch (decision.action) {
                 case CaptureShortcutAction::None:
@@ -1523,6 +1571,16 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                             tools3000::core::ConfigManager::instance().set<double>(
                                 "/capture/markup/text/fontSize", static_cast<double>(newLogical));
                         }
+                    } else if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Number) {
+                        const float nextScale = stepNumberSizeScale(
+                            resolveNumberSizeScale(m_state->activeElement->thickness, m_state->activeElement->numberSizeScale),
+                            decision.intDelta);
+                        pushCoalescedElementUndo(*m_state, 450);
+                        m_state->currentNumberSizeScale = nextScale;
+                        m_state->activeElement->numberSizeScale = nextScale;
+                        m_state->currentStrokeWidth = std::clamp(static_cast<int>(std::lround((nextScale - 0.76f) / 0.08f)), 1, 28);
+                        m_state->activeElement->thickness = static_cast<float>(m_state->currentStrokeWidth);
+                        m_renderer->markMarkupDirty();
                     } else {
                         m_state->currentStrokeWidth = std::clamp(m_state->currentStrokeWidth + decision.intDelta, 1, 60);
                         if (m_state->activeElement) {
