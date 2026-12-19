@@ -1359,6 +1359,39 @@ impl TodoStore {
         })
     }
 
+    /// 修改看板状态列的语义标识色（如 blue / violet / amber / teal / rose / green / slate）
+    pub fn set_kanban_status_color(
+        &mut self,
+        board_id: &str,
+        status_id: &str,
+        new_color: &str,
+    ) -> Result<Option<KanbanStatus>, String> {
+        let clean = new_color.trim();
+        if clean.is_empty() {
+            return Err("kanban_status_color_empty".to_string());
+        }
+        let record_board = Self::normalize_board_record_id(board_id);
+        let sid = status_id.to_string();
+        let clean_owned = clean.to_string();
+        self.with_write_tx(|db| {
+            let mut statuses = Self::board_statuses_in_db(db, &record_board);
+            let Some(status) = statuses.iter_mut().find(|s| s.id == sid) else {
+                return Ok((None, Vec::new()));
+            };
+            if status.color == clean_owned {
+                return Ok((Some(status.clone()), Vec::new()));
+            }
+            status.color = clean_owned.clone();
+            let updated = status.clone();
+            let rec = WalRecord::UpsertBoardStatuses {
+                board_id: record_board.clone(),
+                statuses,
+            };
+            Self::apply_record_in_mem(db, rec.clone());
+            Ok((Some(updated), vec![rec]))
+        })
+    }
+
     pub fn set_kanban_status_kind(
         &mut self,
         board_id: &str,
@@ -1492,11 +1525,41 @@ impl TodoStore {
                     affected.push(idx);
                 }
             }
+            let global_statuses = Self::global_statuses_in_db(db);
             for idx in affected {
+                let task_list_id = db.tasks[idx].list_id.clone();
                 if board_is_global {
                     db.tasks[idx].global_status_id = fallback.id.clone();
                 } else {
                     db.tasks[idx].project_status_id = fallback.id.clone();
+                }
+                // 若删除列与目标回退列的完成语义不同，同步完成勾选与另一块看板状态避免状态撕裂
+                if fallback.is_done() && !db.tasks[idx].completed {
+                    db.tasks[idx].completed = true;
+                    db.tasks[idx].completed_at = Some(now);
+                    if board_is_global {
+                        let list_statuses = Self::list_statuses_in_db(db, &task_list_id);
+                        if let Some(done_id) =
+                            first_kanban_status_id_of_kind(&list_statuses, KanbanStatusKind::Done)
+                        {
+                            db.tasks[idx].project_status_id = done_id;
+                        }
+                    } else if let Some(done_id) =
+                        first_kanban_status_id_of_kind(&global_statuses, KanbanStatusKind::Done)
+                    {
+                        db.tasks[idx].global_status_id = done_id;
+                    }
+                } else if !fallback.is_done() && deleted.is_done() && db.tasks[idx].completed {
+                    db.tasks[idx].completed = false;
+                    db.tasks[idx].completed_at = None;
+                    if board_is_global {
+                        let list_statuses = Self::list_statuses_in_db(db, &task_list_id);
+                        if let Some(open_id) = first_open_kanban_status_id(&list_statuses) {
+                            db.tasks[idx].project_status_id = open_id;
+                        }
+                    } else if let Some(open_id) = first_open_kanban_status_id(&global_statuses) {
+                        db.tasks[idx].global_status_id = open_id;
+                    }
                 }
                 db.tasks[idx].updated_at = now;
                 let cloned = db.tasks[idx].clone();

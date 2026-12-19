@@ -3,10 +3,234 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
+use crate::ui_primitives::{hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt};
 
 impl SettingsAppView {
+    fn render_todo_launch_mode_card(
+        &self,
+        card_id: &'static str,
+        icon: &'static str,
+        title: SharedString,
+        desc: SharedString,
+        hotkey_name: &'static str,
+        open_label: SharedString,
+        open_is_kanban: bool,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let raw_shortcut = self
+            .domains
+            .get("hotkeys")
+            .and_then(|v| v.get(hotkey_name))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let is_rec = self.recording_hotkey.as_deref() == Some(hotkey_name);
+        let conflict = self.hotkey_conflicts.get(hotkey_name).cloned();
+        let hk_start = hotkey_name.to_string();
+        let hk_clear = hotkey_name.to_string();
+        let hk_tip = i18n::t_or_str(
+            "",
+            "点击录制新的全局快捷键 (Esc 取消)",
+            "Click to record a new global shortcut (Esc to cancel)",
+        );
+
+        elevated_card(pal)
+            .id(SharedString::from(format!("todo-mode-card-{card_id}")))
+            .flex_1()
+            .p(px(14.0))
+            .gap(px(10.0))
+            .child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        h_dir()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(9.0))
+                            .items_start()
+                            .child(
+                                div()
+                                    .size(px(32.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(R_CONTROL))
+                                    .bg(if open_is_kanban {
+                                        hex_alpha(0x7C3AED, if pal.dark { 0x2A } else { 0x14 })
+                                    } else {
+                                        pal.accent_soft
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(lucide_svg(icon, 16.0).text_color(if open_is_kanban {
+                                        hex_alpha(0x7C3AED, 0xFF)
+                                    } else {
+                                        pal.accent_text
+                                    })),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.5))
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(
+                                                crate::typography::TYPE_SUBHEAD,
+                                            ))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(
+                                                crate::typography::TYPE_CAPTION,
+                                            ))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(desc),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(flat_divider(pal))
+            .child(
+                h_dir()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(
+                        h_dir()
+                            .gap(px(6.0))
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_CAPTION,
+                                    ))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(i18n::tr_zh("呼出快捷键")),
+                            )
+                            .child(
+                                div()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        hotkey_recorder_slot(
+                                            SharedString::from(format!("todo-mode-hk-{card_id}")),
+                                            is_rec,
+                                            conflict.is_some(),
+                                            pal,
+                                        )
+                                        .tooltip(move |w, cx| {
+                                            Tooltip::new(hk_tip.clone()).build(w, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if is_rec {
+                                                this.cancel_hotkey_recording(cx);
+                                            } else {
+                                                this.begin_hotkey_recording(hk_start.clone(), cx);
+                                            }
+                                        }))
+                                        .child(if is_rec {
+                                            hotkey_recording_prompt(
+                                                i18n::t_or(
+                                                    "",
+                                                    "请按下快捷键... (Esc 取消)",
+                                                    "Press shortcut... (Esc to cancel)",
+                                                ),
+                                                pal,
+                                            )
+                                            .into_any_element()
+                                        } else if raw_shortcut.is_empty() {
+                                            hotkey_empty_prompt(
+                                                i18n::t_or(
+                                                    "",
+                                                    "未绑定 · 点击录制",
+                                                    "Unbound · Click to record",
+                                                ),
+                                                pal,
+                                            )
+                                            .into_any_element()
+                                        } else {
+                                            kbd_combo(&raw_shortcut, pal).into_any_element()
+                                        }),
+                                    ),
+                            )
+                            .when(!raw_shortcut.is_empty() && !is_rec, |row| {
+                                row.child(
+                                    icon_button(
+                                        SharedString::from(format!("todo-mode-hk-clr-{card_id}")),
+                                        "x",
+                                        i18n::t_or("", "清空此快捷键绑定", "Clear this shortcut"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.apply_hotkey_binding(&hk_clear, "", cx);
+                                    })),
+                                )
+                            }),
+                    )
+                    .child(
+                        std_button(
+                            SharedString::from(format!("todo-mode-open-{card_id}")),
+                            open_label,
+                            BTN_H_COMPACT,
+                        )
+                        .outline()
+                        .flex_shrink_0()
+                        .icon(t3k_btn_icon("external-link"))
+                        .on_click(move |_, _, _| {
+                            if open_is_kanban {
+                                push_host_command(HostUiCommand::ShowKanban {
+                                    board_id: None,
+                                    task_id: None,
+                                });
+                            } else {
+                                push_host_command(HostUiCommand::ShowTodo {
+                                    view: None,
+                                    task_id: None,
+                                });
+                            }
+                        }),
+                    ),
+            )
+            .when_some(conflict, |col, msg| {
+                let conflict_text = fmt_bilingual(
+                    "冲突：{{msg}}",
+                    "Conflict: {{msg}}",
+                    &[("msg", msg.as_str())],
+                );
+                col.child(
+                    h_dir()
+                        .gap(px(4.0))
+                        .items_center()
+                        .child(lucide_svg("circle-alert", 12.5).text_color(pal.danger))
+                        .child(
+                            div()
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.danger)
+                                .child(conflict_text),
+                        ),
+                )
+            })
+    }
+
     // ═══════════════════════════════════════════════════════════════════════════
-    // 1. 待办清单工作台 (todo) — 本地独立数据库 + 快速录入 + Microsoft To Do 双通道导入
+    // 1. 待办清单与看板双工作台 (todo) — 双独立 UI 呼出方式 + 本地数据库 + 快速录入 + 导入
     // ═══════════════════════════════════════════════════════════════════════════
     pub(in crate::views::settings_view) fn render_todo_page(
         &mut self,
@@ -37,19 +261,20 @@ impl SettingsAppView {
                                     div()
                                         .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child(i18n::tr_zh_str("Tools3000 原生待办清单 (To Do)")),
+                                        .child(i18n::tr_zh_str("Tools3000 原生待办清单与看板")),
                                 )
                                 .child(
                                     div()
                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
-                                        .child(i18n::tr_zh_str("本地独立数据库、秒启零丢数据，支持固定到 Windows 任务栏与多清单高效管理")),
+                                        .child(i18n::tr_zh_str("待办清单与看板拆分为两套独立原生 UI，共用同一份本地数据库实时同步，支持分别绑定呼出快捷键")),
                                 ),
                         )
                         .child(
                             h_dir()
                                 .flex_shrink_0()
+                                .flex_wrap()
                                 .gap(px(6.0))
                                 .child(
                                     std_button("todo-refresh-local", i18n::tr_zh_str("刷新统计"), BTN_H_STANDARD)
@@ -60,6 +285,22 @@ impl SettingsAppView {
                                             this.refresh_todo_local_state();
                                             cx.notify();
                                         })),
+                                )
+                                .child(
+                                    std_button(
+                                        "todo-open-kanban-standalone",
+                                        i18n::tr_zh_str("打开看板窗口"),
+                                        BTN_H_STANDARD,
+                                    )
+                                    .outline()
+                                    .flex_shrink_0()
+                                    .icon(t3k_btn_icon("columns-3"))
+                                    .on_click(|_, _, _| {
+                                        push_host_command(HostUiCommand::ShowKanban {
+                                            board_id: None,
+                                            task_id: None,
+                                        });
+                                    }),
                                 )
                                 .child(
                                     std_button(
@@ -79,6 +320,36 @@ impl SettingsAppView {
                                 ),
                         ),
                 ),
+            )
+            // 双独立 UI 呼出方式配置区（待办清单 vs 看板工作台）
+            .child(
+                div()
+                    .flex()
+                    .when(is_narrow, |d| d.flex_col())
+                    .when(!is_narrow, |d| d.flex_row_dir())
+                    .gap(px(10.0))
+                    .child(self.render_todo_launch_mode_card(
+                        "todo-list",
+                        "square-check",
+                        i18n::tr_zh("待办清单 UI"),
+                        i18n::tr_zh("专注个人日常执行流：我的一天、重要、已计划、日程提醒、清单分组与置顶微窗"),
+                        "Open To Do",
+                        i18n::tr_zh("打开待办"),
+                        false,
+                        pal,
+                        cx,
+                    ))
+                    .child(self.render_todo_launch_mode_card(
+                        "kanban-board",
+                        "columns-3",
+                        i18n::tr_zh("看板工作台 UI"),
+                        i18n::tr_zh("专注宽屏多列状态流转：全局看板、独立项目看板、跨列拖拽、列管理与按项目筛选"),
+                        "Open Kanban",
+                        i18n::tr_zh("打开看板"),
+                        true,
+                        pal,
+                        cx,
+                    )),
             )
             .child(
                 div()

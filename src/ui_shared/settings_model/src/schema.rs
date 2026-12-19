@@ -1603,10 +1603,11 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("rem-ime", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Standard, "remote", "imeSanitizerEnabled", "remote.updateSettings", "true", "远控切回自动净化本地输入法状态", "IME State Sanitizer", "防止从远端切回本机时中文输入法错乱失灵", "Sanitize local IME state when leaving remote window", "imeSanitizerEnabled"),
 
     // ═══════════════════════════════════════════════════════════════════════════
-    // 17. 待办清单 (todo) — 真实全局快捷键 SSOT
+    // 17. 待办清单与看板 (todo) — 双独立 UI 呼出快捷键 SSOT
     // ═══════════════════════════════════════════════════════════════════════════
-    def_hotkey!("todo-hk-open", "todo", "", "待办快捷键", "To Do Shortcuts", SettingLevel::Essential, "Open To Do", "呼出待办清单主窗口快捷键", "Open To Do Shortcut", "随时一键唤醒独立待办任务清单并记录灵感（默认 Alt+Shift+D）", "Open standalone To Do window anywhere (default Alt+Shift+D)", "todo shortcut daiban alt+shift+d"),
-    def_hotkey!("todo-hk-quick", "todo", "", "待办快捷键", "To Do Shortcuts", SettingLevel::Standard, "Quick Add Todo", "极速添加一条待办快捷键", "Quick Add To Do Shortcut", "不打断当前工作流，弹出轻量快速录入框记下待办", "Quickly capture a new task without switching context", "todo quick add shortcut daiban"),
+    def_hotkey!("todo-hk-open", "todo", "", "双窗口呼出快捷键", "Window Launch Shortcuts", SettingLevel::Essential, "Open To Do", "呼出待办清单窗口快捷键", "Open To Do Window Shortcut", "一键呼出纯待办清单独立窗口，专注我的一天、日程与个人列表（默认 Alt+Shift+D）", "Open standalone To Do list window for daily tasks (default Alt+Shift+D)", "todo shortcut daiban alt+shift+d"),
+    def_hotkey!("todo-hk-kanban", "todo", "", "双窗口呼出快捷键", "Window Launch Shortcuts", SettingLevel::Essential, "Open Kanban", "呼出看板工作台窗口快捷键", "Open Kanban Board Shortcut", "一键呼出独立宽屏看板窗口，专注全局看板与各项目多列状态流转（与待办共用本地数据库实时同步）", "Open standalone widescreen Kanban window for project and global boards (synced live with To Do)", "kanban board shortcut daiban"),
+    def_hotkey!("todo-hk-quick", "todo", "", "双窗口呼出快捷键", "Window Launch Shortcuts", SettingLevel::Standard, "Quick Add Todo", "极速添加一条待办快捷键", "Quick Add To Do Shortcut", "不打断当前工作流，弹出轻量快速录入框记下待办", "Quickly capture a new task without switching context", "todo quick add shortcut daiban"),
 ];
 
 pub fn find_page_by_id(id: &str) -> Option<&'static PageDef> {

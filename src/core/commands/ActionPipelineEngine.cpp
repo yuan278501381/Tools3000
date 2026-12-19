@@ -861,6 +861,7 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
             add("builtin.toggle_search", "全局极速秒搜", "Instant Global Search", "全盘文件、应用与快捷计算", "Files, apps, calculator & folders", "search", "tools", 96);
             add("builtin.clipboard_history", "历史剪贴板", "Clipboard History", "极速检索最近 5000 条记录", "Search recent 5000 clips", "clipboard-list", "tools", 92);
             add("builtin.open_todo", "待办清单 To Do", "Open To Do", "纯 Rust 极速独立任务中心", "Manage My Day & planned tasks", "check-square", "tools", 88);
+            add("builtin.open_kanban", "看板工作台 Kanban", "Open Kanban", "独立宽屏项目看板与全局状态流转", "Project & global kanban boards", "columns-3", "tools", 86);
             add("builtin.window_quick_switch", "窗口极速切换器", "Window Quick Switch", "跨桌面直达任意活跃窗口", "Jump across open windows", "layers", "tools", 84);
             break;
         }
@@ -886,6 +887,7 @@ std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions
         add("builtin.toggle_search", "全局秒搜", "Global Search", "极速搜索文件与应用", "Search files and apps", "search", "tools", 56);
         add("builtin.clipboard_history", "历史剪贴板", "Clipboard History", "打开原生剪贴板面板", "Open clipboard panel", "clipboard-list", "tools", 52);
         add("builtin.open_todo", "待办清单 To Do", "Open To Do", "打开独立任务中心", "Open native To Do app", "check-square", "tools", 50);
+        add("builtin.open_kanban", "看板工作台 Kanban", "Open Kanban", "打开独立看板工作台", "Open standalone Kanban board", "columns-3", "tools", 48);
     }
 
     // 过滤查询与按优先级排序

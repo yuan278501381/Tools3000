@@ -846,6 +846,7 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
             case BuiltinCommand::OpenTodo:
             case BuiltinCommand::ToggleScreenAnnotator:
             case BuiltinCommand::ConvertChineseScript:
+            case BuiltinCommand::OpenKanban:
                 dispatchRegisteredHandler(cmd, ctx);
                 break;
         }

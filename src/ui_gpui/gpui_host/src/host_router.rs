@@ -42,6 +42,10 @@ pub enum HostUiCommand {
         view: Option<String>,
         task_id: Option<String>,
     },
+    ShowKanban {
+        board_id: Option<String>,
+        task_id: Option<String>,
+    },
     ShowTodoQuickAdd {
         view: Option<String>,
     },
@@ -211,6 +215,25 @@ fn handle_envelope(env: HostEnvelope) {
             } else {
                 push_host_command(HostUiCommand::ShowTodo { view, task_id });
             }
+        }
+        ("kanban", "show") | ("kanban", "open") => {
+            let board_id = env
+                .payload
+                .get("boardId")
+                .or_else(|| env.payload.get("board"))
+                .or_else(|| env.payload.get("view"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            let task_id = env
+                .payload
+                .get("taskId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            push_host_command(HostUiCommand::ShowKanban { board_id, task_id });
         }
         ("todo", "reminderDue") => {
             push_host_command(HostUiCommand::ShowTodoReminder {

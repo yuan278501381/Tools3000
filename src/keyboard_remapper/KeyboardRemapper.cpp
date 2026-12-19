@@ -674,6 +674,9 @@ std::optional<tools3000::core::BuiltinCommand> KeyboardRemapper::parseBuiltinCom
     if (lower == "open_todo" || lower == "todo") {
         return tools3000::core::BuiltinCommand::OpenTodo;
     }
+    if (lower == "open_kanban" || lower == "kanban") {
+        return tools3000::core::BuiltinCommand::OpenKanban;
+    }
     if (trimmed.size() > 1 && trimmed.front() == '0') return std::nullopt;
     for (char ch : trimmed) {
         if (ch < '0' || ch > '9') return std::nullopt;

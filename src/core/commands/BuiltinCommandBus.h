@@ -88,13 +88,14 @@ enum class BuiltinCommand {
     OpenTodo = 56,                    // 56: 打开纯 Rust 独立任务栏待办中心
     ToggleScreenAnnotator = 57,       // 57: 开启/切换屏幕实时画图与标注
     ConvertChineseScript = 58,        // 58: 离线简繁互转并静默原位替换选中文本
+    OpenKanban = 59,                  // 59: 打开独立宽屏项目与全局看板工作台
     PrevDesktop = PrevVirtualDesktop,
     NextDesktop = NextVirtualDesktop,
     SwitchDesktopLeft = PrevVirtualDesktop,
     SwitchDesktopRight = NextVirtualDesktop
 };
 
-inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::ConvertChineseScript;
+inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::OpenKanban;
 inline constexpr uint64_t kVolumeFeedbackSoundMinIntervalMs = 150;
 inline constexpr uint32_t kSystemVolumeFeedbackDelayMs = 25;
 

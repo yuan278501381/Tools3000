@@ -605,7 +605,7 @@ void registerConfigHandlers(MessageBridge& bridge) {
             });
         }
         auto hotkeyPriorityRank = [](std::string_view name) noexcept -> int {
-            static constexpr std::array<std::string_view, 29> kPriorityOrder = {
+            static constexpr std::array<std::string_view, 31> kPriorityOrder = {
                 "Screenshot",
                 "Repeat Last Capture",
                 "Quick Fullscreen Capture",
@@ -633,6 +633,8 @@ void registerConfigHandlers(MessageBridge& bridge) {
                 "Toggle Spotlight",
                 "Toggle Screen Annotator",
                 "Toggle Keycast",
+                "Open To Do",
+                "Open Kanban",
                 "Quick Add Todo",
                 "Pause Gestures",
             };

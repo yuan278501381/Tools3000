@@ -211,6 +211,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
 #[derive(Debug, Clone)]
 struct TrayShortcuts {
     todo: String,
+    kanban: String,
     screenshot: String,
     delayed_capture: String,
     recording: String,
@@ -227,6 +228,7 @@ impl Default for TrayShortcuts {
     fn default() -> Self {
         Self {
             todo: String::new(),
+            kanban: String::new(),
             screenshot: String::new(),
             delayed_capture: String::new(),
             recording: String::new(),
@@ -1504,6 +1506,9 @@ impl TrayMenuView {
                     if let Some(s) = map.get("Open To Do") {
                         self.shortcuts.todo = s.clone();
                     }
+                    if let Some(s) = map.get("Open Kanban") {
+                        self.shortcuts.kanban = s.clone();
+                    }
                     if let Some(s) = map.get("Screenshot") {
                         self.shortcuts.screenshot = s.clone();
                     }
@@ -1888,6 +1893,10 @@ impl TrayMenuView {
                     view: None,
                     task_id: None,
                 }),
+                "kanban" => push_host_command(HostUiCommand::ShowKanban {
+                    board_id: None,
+                    task_id: None,
+                }),
                 "search" => push_host_command(HostUiCommand::ShowSearch {
                     initial_query: None,
                     folder_scope: None,
@@ -1904,6 +1913,11 @@ impl TrayMenuView {
                 // 若主进程旧版未显式登记 todo 动作，直接本地拉起原生 GPUI 待办工作台
                 push_host_command(HostUiCommand::ShowTodo {
                     view: None,
+                    task_id: None,
+                });
+            } else if !ok && action == "kanban" {
+                push_host_command(HostUiCommand::ShowKanban {
+                    board_id: None,
                     task_id: None,
                 });
             }
@@ -4053,6 +4067,15 @@ impl Render for TrayMenuView {
                                     &self.shortcuts.todo,
                                     pal,
                                     |this, _, _, cx| this.run_tray_action("todo", cx),
+                                    cx,
+                                ))
+                                .child(self.render_action_row(
+                                    "kanban",
+                                    "columns-3",
+                                    i18n::tr_zh("打开看板工作台"),
+                                    &self.shortcuts.kanban,
+                                    pal,
+                                    |this, _, _, cx| this.run_tray_action("kanban", cx),
                                     cx,
                                 ))
                             })

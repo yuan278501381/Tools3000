@@ -994,4 +994,37 @@ mod tests {
         assert_eq!(eff, KANBAN_STATUS_TODO_ID);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn kanban_status_color_update_and_delete_done_column_syncs_completion() {
+        let dir = temp_test_dir("kanban_color_del_done");
+        let mut store = TodoStore::open(&dir).expect("open");
+        let list = store.create_list("看板色彩测试", "blue", "list").expect("list");
+        let updated = store
+            .set_kanban_status_color(&list.id, KANBAN_STATUS_DOING_ID, "rose")
+            .expect("set color")
+            .expect("exists");
+        assert_eq!(updated.color, "rose");
+
+        let t = store
+            .add_task(QuickAddParams {
+                title: "完成列迁移测试".into(),
+                list_id: list.id.clone(),
+                ..Default::default()
+            })
+            .expect("add");
+        store
+            .set_task_board_status(&t.id, &list.id, KANBAN_STATUS_DONE_ID)
+            .expect("mark done");
+        assert!(store.get_task(&t.id).unwrap().completed);
+
+        // 删除唯一的完成列 -> 迁移到非完成首列并自动取消完成，避免状态撕裂
+        assert!(store
+            .delete_kanban_status(&list.id, KANBAN_STATUS_DONE_ID)
+            .expect("delete done"));
+        let after = store.get_task(&t.id).unwrap();
+        assert!(!after.completed);
+        assert_eq!(after.project_status_id, KANBAN_STATUS_TODO_ID);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

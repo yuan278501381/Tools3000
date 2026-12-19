@@ -701,6 +701,8 @@ void NativeSuperPanelHost::executeActionId(
         bus.execute(BuiltinCommand::WindowKitQuickSwitch);
     } else if (actionId == "builtin.open_todo") {
         bus.execute(BuiltinCommand::OpenTodo);
+    } else if (actionId == "builtin.open_kanban") {
+        bus.execute(BuiltinCommand::OpenKanban);
     } else if (actionId == "builtin.clipboard_history") {
         if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/clipboard/enabled", true)) {
             tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
