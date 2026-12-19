@@ -408,6 +408,14 @@ void KeyboardHook::resetPhysicalModifierStateForTesting() noexcept {
     m_softReleasedModMask.store(0, std::memory_order_release);
     m_softReleasedTickMs.store(0, std::memory_order_release);
     m_lastPhysicalModDownTickMs.store(0, std::memory_order_release);
+    m_syntheticAltGrCtrlDown.store(false, std::memory_order_relaxed);
+    m_realLCtrlDown.store(false, std::memory_order_relaxed);
+    m_realRCtrlDown.store(false, std::memory_order_relaxed);
+    {
+        std::lock_guard lock(m_hookHotkeyMutex);
+        m_pressedHookVks.clear();
+        m_pressedHookVkTickMs.clear();
+    }
     m_lastSeenSidecarAltComboSeq.store(SharedInputCoherence::instance().altComboSeq(), std::memory_order_release);
     m_doubleTapResetPending.store(true, std::memory_order_release);
 }
