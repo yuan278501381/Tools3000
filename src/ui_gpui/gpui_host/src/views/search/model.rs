@@ -1338,6 +1338,23 @@ pub(super) fn format_size(bytes: u64, is_dir: bool, result_type: &str) -> String
     }
 }
 
+/// InputState selections use UTF-8 byte offsets.
+pub(super) fn rename_stem_end(name: &str, is_dir: bool) -> usize {
+    if is_dir { return name.len(); }
+    name.rfind('.').filter(|&pos| pos != 0).unwrap_or(name.len())
+}
+
+#[cfg(windows)]
+pub(super) fn rename_without_overwrite(source: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{core::PCWSTR, Win32::Storage::FileSystem::MoveFileW};
+    let wide = |p: &std::path::Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (from, to) = (wide(source), wide(target));
+    // Both buffers are NUL terminated and live for the duration of MoveFileW.
+    unsafe { MoveFileW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr())) }
+        .map_err(std::io::Error::from)
+}
+
 /// 仅用于视觉图标与类型徽章映射 —— 绝不用于对后端返回的搜索结果做二次过滤！
 pub(super) fn visual_category_for_ext(name: &str, is_dir: bool) -> &'static str {
     if is_dir {

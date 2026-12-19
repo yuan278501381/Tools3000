@@ -2425,6 +2425,12 @@
     "exclusionConfiguredTip": "已避让 {{count}} 个应用：{{apps}}（点击编辑）"
   },
   "search": {
+    "batchTitle": "批量重命名",
+    "batchHint": "每行一个名称，可从 Excel 粘贴。自动保留原扩展名。",
+    "batchInvalid": "请检查空行、无效名称或重复名称。",
+    "selectionLimit": "请选择已加载的文件，每次最多 512 个。",
+    "confirmRecycle": "将以下项目移入回收站吗？",
+    "recycleFailed": "无法移入回收站，请在资源管理器中检查。",
     "title": "快速文件搜索",
     "placeholder": "搜索文件名、通配符 (*.txt)、扩展名 (ext:png) 或拼音... [输入 content: 搜内容]",
     "serviceUnavailable": "文件索引服务暂不可用，请修复或重新安装 Tools3000 以恢复极速搜索。",
