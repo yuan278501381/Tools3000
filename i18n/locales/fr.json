@@ -2431,6 +2431,12 @@
     "exclusionConfiguredTip": "Exclu dans {{count}} application(s) : {{apps}} (cliquer pour modifier)"
   },
   "search": {
+    "batchTitle": "Renommage par lot",
+    "batchHint": "Un nom par ligne, y compris depuis Excel. Les extensions sont conservées.",
+    "batchInvalid": "Vérifiez les lignes vides, les noms non valides et les doublons.",
+    "selectionLimit": "Sélectionnez jusqu’à 512 fichiers chargés.",
+    "confirmRecycle": "Déplacer cet élément vers la Corbeille ?",
+    "recycleFailed": "Déplacement vers la Corbeille impossible. Vérifiez dans l’Explorateur de fichiers.",
     "title": "Recherche rapide de fichiers",
     "placeholder": "Nom de fichier, joker (*.txt), ext:png ou mots-clés... [Utilisez content: pour le plein texte]",
     "serviceUnavailable": "Le service d'indexation est indisponible. Réparez ou réinstallez Tools3000 pour rétablir la recherche instantanée.",

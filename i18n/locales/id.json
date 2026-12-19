@@ -2431,6 +2431,12 @@
     "exclusionConfiguredTip": "Dikecualikan di {{count}} aplikasi: {{apps}} (klik untuk mengedit)"
   },
   "search": {
+    "batchTitle": "Ganti nama massal",
+    "batchHint": "Satu nama per baris. Bisa ditempel dari Excel. Ekstensi tetap sama.",
+    "batchInvalid": "Periksa baris kosong, nama tidak valid, atau nama ganda.",
+    "selectionLimit": "Pilih hingga 512 file yang sudah dimuat.",
+    "confirmRecycle": "Pindahkan item ini ke Keranjang Sampah?",
+    "recycleFailed": "Tidak dapat memindahkan ke Keranjang Sampah. Periksa di File Explorer.",
     "title": "Pencarian berkas cepat",
     "placeholder": "Cari nama berkas, wildcard (*.txt), ext:png, atau kata kunci... [Gunakan content: untuk teks penuh]",
     "serviceUnavailable": "Layanan indeks berkas tidak tersedia. Perbaiki atau instal ulang Tools3000 untuk memulihkan pencarian instan.",

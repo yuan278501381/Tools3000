@@ -2431,6 +2431,12 @@
     "exclusionConfiguredTip": "Excluído em {{count}} app(s): {{apps}} (clique para editar)"
   },
   "search": {
+    "batchTitle": "Renomear em lote",
+    "batchHint": "Um nome por linha. Cole do Excel. As extensões são mantidas.",
+    "batchInvalid": "Verifique linhas em branco e nomes inválidos ou duplicados.",
+    "selectionLimit": "Selecione até 512 arquivos carregados.",
+    "confirmRecycle": "Mover este item para a Lixeira?",
+    "recycleFailed": "Não foi possível mover para a Lixeira. Verifique no Explorador de Arquivos.",
     "title": "Pesquisa rápida de arquivos",
     "placeholder": "Pesquisar nome, curinga (*.txt), ext:png ou palavras-chave... [Use content: para texto completo]",
     "serviceUnavailable": "O serviço de índice de arquivos está indisponível. Repare ou reinstale o Tools3000 para restaurar a pesquisa instantânea.",

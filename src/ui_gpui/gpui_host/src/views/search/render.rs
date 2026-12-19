@@ -21,6 +21,15 @@ impl Render for SearchAppView {
             self.schedule_auto_record_history(cx);
         }
         let _ = self.drain_async_updates(cx);
+        if self.inline_rename.as_ref().is_some_and(|edit| {
+            self.hit_at(edit.row).is_none_or(|hit| hit.path != edit.hit.path || hit.result_type != "file")
+        }) {
+            self.inline_rename = None;
+            self.restore_query_focus = true;
+        }
+        if std::mem::take(&mut self.restore_query_focus) && self.inline_rename.is_none() {
+            self.query_input.update(cx, |st, cx| st.focus(window, cx));
+        }
 
         // 消费 `search.browseFolder` 异步选中的目录路径并精准回填至固定搜索弹窗输入框
         if let Some(picked) = self
@@ -190,6 +199,8 @@ impl Render for SearchAppView {
             && self.scan_progress.is_none();
         let status_summary_text = if let Some(ref note) = self.action_notice {
             note.clone()
+        } else if self.selection.len() > 1 {
+            format!("{}   ·   F2  {}", self.selection.len(), i18n::t_str("search.batchTitle"))
         } else if self.service_initializing {
             i18n::tr_zh_str("索引服务唤醒中 · 就绪后自动呈现全盘文件")
         } else if let Some((scanned, total)) = self.scan_progress {
@@ -281,6 +292,7 @@ impl Render for SearchAppView {
 
         v_flex()
             .id("search-root")
+            .track_focus(&self.results_focus)
             .relative()
             .size_full()
             .bg(pal.window_bg)
@@ -1592,9 +1604,6 @@ impl Render for SearchAppView {
             .when_some(self.property_picker_modal.clone(), |root, modal| {
                 root.child(self.render_property_picker_modal(&modal, pal, cx))
             })
-            .when_some(self.rename_modal.clone(), |root, modal| {
-                root.child(self.render_rename_modal_overlay(&modal, pal, cx))
-            })
             .when(self.column_resize_drag.is_some(), |root| {
                 root.child(self.render_column_resize_scrim(cx))
             })
@@ -1613,6 +1622,9 @@ impl Render for SearchAppView {
             })
             .when(self.hscroll_drag.is_some(), |root| {
                 root.child(self.render_hscroll_drag_scrim(cx))
+            })
+            .when_some(self.batch.as_ref(), |root, batch| {
+                root.child(self.render_batch(batch, pal, cx))
             })
     }
 }

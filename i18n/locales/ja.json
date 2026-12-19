@@ -2431,6 +2431,12 @@
     "exclusionConfiguredTip": "{{count}} 件のアプリを除外中：{{apps}}（クリックして編集）"
   },
   "search": {
+    "batchTitle": "一括名前変更",
+    "batchHint": "1 行に 1 件ずつ入力するか Excel から貼り付けます。元の拡張子は維持されます。",
+    "batchInvalid": "空行、無効な名前、重複を確認してください。",
+    "selectionLimit": "読み込み済みのファイルを 512 件まで選択してください。",
+    "confirmRecycle": "この項目をごみ箱に移動しますか？",
+    "recycleFailed": "ごみ箱に移動できません。エクスプローラーで確認してください。",
     "title": "高速ファイル検索",
     "placeholder": "ファイル名、ワイルドカード (*.txt)、ext:png 等を入力... [本文検索は content:]",
     "serviceUnavailable": "ファイルインデックスサービスを利用できません。高速検索を復旧するには Tools3000 を修復または再インストールしてください。",

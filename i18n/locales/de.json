@@ -2431,6 +2431,12 @@
     "exclusionConfiguredTip": "In {{count}} App(s) ausgenommen: {{apps}} (zum Bearbeiten klicken)"
   },
   "search": {
+    "batchTitle": "Mehrere Dateien umbenennen",
+    "batchHint": "Ein Name pro Zeile. Einfügen aus Excel möglich. Dateiendungen bleiben erhalten.",
+    "batchInvalid": "Auf Leerzeilen, ungültige oder doppelte Namen prüfen.",
+    "selectionLimit": "Bis zu 512 geladene Dateien auswählen.",
+    "confirmRecycle": "Dieses Element in den Papierkorb verschieben?",
+    "recycleFailed": "Verschieben in den Papierkorb fehlgeschlagen. Bitte im Explorer prüfen.",
     "title": "Dateischnellsuche",
     "placeholder": "Dateiname, Platzhalter (*.txt), ext:png oder Begriffe suchen... [content: für Volltext]",
     "serviceUnavailable": "Der Dateiindexdienst ist nicht verfügbar. Reparieren Sie Tools3000 oder installieren Sie es neu, um die Sofortsuche wiederherzustellen.",
