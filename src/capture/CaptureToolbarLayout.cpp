@@ -1844,7 +1844,7 @@ std::wstring tooltipForButton(
         if (id=="save") return bindings::saveDescription(chinese);
         if (id=="eraser") title = chinese ? L"标注橡皮擦 · 滚轮调大小" : L"Annotation Eraser · Wheel for size";
         if (button.command==ToolbarCommand::SelectTool && button.tool==MarkupTool::Blur)
-            title = chinese ? L"高斯模糊" : L"Gaussian blur";
+            title = chinese ? L"高斯模糊" : L"Gaussian Blur";
         return withKey(title);
     }
     if (button.command == ToolbarCommand::SelectTool) {
