@@ -55,6 +55,8 @@ impl SettingsAppView {
             .cloned()
             .unwrap_or_else(|| "all".to_string());
 
+        let fullscreen_mode = self.current_fullscreen_mode();
+
         // 结构化热键列表（离线时降级读取 domains["hotkeys"]）
         #[derive(Clone)]
         struct HotkeyRowData {
@@ -65,6 +67,7 @@ impl SettingsAppView {
             conflict_internal: bool,
             conflict_with: String,
             session_only: bool,
+            user_fullscreen_exempt: bool,
         }
 
         let raw_items: Vec<Value> = if !self.hotkeys_list.is_empty() {
@@ -119,6 +122,7 @@ impl SettingsAppView {
                     &resolve_hotkey_display_name(&raw_name, true),
                     &resolve_hotkey_display_name(&raw_name, false),
                 );
+                let user_fullscreen_exempt = self.is_hotkey_user_fullscreen_exempt(&raw_name);
                 Some(HotkeyRowData {
                     raw_name,
                     display_name,
@@ -127,6 +131,7 @@ impl SettingsAppView {
                     conflict_internal,
                     conflict_with,
                     session_only,
+                    user_fullscreen_exempt,
                 })
             })
             .collect();
@@ -332,7 +337,18 @@ impl SettingsAppView {
                                 let rec_name = raw_name.clone();
                                 let clr_name = raw_name.clone();
                                 let excl_name = raw_name.clone();
+                                let side_name = raw_name.clone();
                                 let is_recording = self.recording_hotkey.as_deref() == Some(raw_name.as_str());
+                                let show_bare_single_hint = !row.shortcut.is_empty()
+                                    && !is_recording
+                                    && !row.user_fullscreen_exempt
+                                    && super::super::is_bare_single_key_hotkey(&row.shortcut)
+                                    && !fullscreen_mode.eq_ignore_ascii_case("off");
+                                let sided_suggestion = if !row.shortcut.is_empty() && !is_recording {
+                                    super::super::sided_space_hotkey_suggestion(&row.shortcut)
+                                } else {
+                                    None
+                                };
                                 let excl_apps: Vec<String> = self
                                     .per_hotkey_exclusions
                                     .get(&raw_name)
@@ -372,6 +388,13 @@ impl SettingsAppView {
                                                         FontWeight::MEDIUM,
                                                         pal.text_primary,
                                                     ))
+                                                    .when(row.user_fullscreen_exempt, |r| {
+                                                        r.child(status_pill(
+                                                            pal.success,
+                                                            i18n::t_or("", "全屏强制生效", "Active in Fullscreen"),
+                                                            pal,
+                                                        ))
+                                                    })
                                                     .when(row.session_only, |r| {
                                                         r.child(status_pill(pal.warning, i18n::tr_zh_str("仅会话生效"), pal))
                                                     })
@@ -387,6 +410,62 @@ impl SettingsAppView {
                                                         ))
                                                     }),
                                             )
+                                            .when(show_bare_single_hint, |c| {
+                                                c.child(
+                                                    h_dir()
+                                                        .gap(px(4.5))
+                                                        .items_center()
+                                                        .child(
+                                                            lucide_svg("info", 12.0)
+                                                                .flex_shrink_0()
+                                                                .text_color(pal.warning),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .whitespace_normal()
+                                                                .text_start_dir()
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_muted)
+                                                                .child(i18n::t_or(
+                                                                    "",
+                                                                    "裸单键在全屏游戏中默认避让；如需游戏内生效可点右侧避让按钮勾选豁免或改用组合键",
+                                                                    "Bare single keys yield in fullscreen games by default; open the exclusion button to exempt it or use a combo key",
+                                                                )),
+                                                        ),
+                                                )
+                                            })
+                                            .when_some(sided_suggestion, |c, (target_combo, lbl_zh, lbl_en)| {
+                                                c.child(
+                                                    h_dir()
+                                                        .gap(px(6.0))
+                                                        .items_center()
+                                                        .flex_wrap()
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_muted)
+                                                                .child(i18n::t_or(
+                                                                    "",
+                                                                    "未限定左右侧别，可切换为：",
+                                                                    "Unsided modifier; switch to:",
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            selectable_chip(
+                                                                SharedString::from(format!("hk-sys-side-{raw_name}")),
+                                                                i18n::t_or_str("", lbl_zh, lbl_en),
+                                                                false,
+                                                                pal,
+                                                            )
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.apply_hotkey_binding(&side_name, target_combo, cx);
+                                                            })),
+                                                        ),
+                                                )
+                                            })
                                             .when(row.conflict && !row.conflict_with.is_empty(), |c| {
                                                 c.child(
                                                     truncated_text_with_tooltip(

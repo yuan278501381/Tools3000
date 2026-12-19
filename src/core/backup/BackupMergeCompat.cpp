@@ -168,6 +168,59 @@ void deepMergeConfigObject(
             }
         }
 
+        // 保护本机已配置的多服务翻译槽位凭据：合并 profiles 数组时按同 id+kind 保留本机 apiKeyEnc/appIdEnc，
+        // 绝不用空串或不可解密的源机 DPAPI 密文覆写，也不放行跨机坏密文
+        if (depth == 1 && sec == "translate" && key == "profiles" && val.is_array()) {
+            const nlohmann::json prevProfiles =
+                (target.contains(key) && target[key].is_array()) ? target[key] : nlohmann::json::array();
+            nlohmann::json mergedProfiles = nlohmann::json::array();
+            for (const auto& item : val) {
+                if (!item.is_object()) continue;
+                nlohmann::json nextItem = item;
+                const std::string itemId = nextItem.value("id", std::string{});
+                const std::string itemKind = nextItem.value("kind", std::string{});
+                const nlohmann::json* prevMatch = nullptr;
+                for (const auto& prev : prevProfiles) {
+                    if (prev.is_object() &&
+                        prev.value("id", std::string{}) == itemId &&
+                        prev.value("kind", std::string{}) == itemKind) {
+                        prevMatch = &prev;
+                        break;
+                    }
+                }
+                for (const auto& [encKey, plainKey] : std::array<std::pair<const char*, const char*>, 2>{{
+                         {"apiKeyEnc", "apiKey"}, {"appIdEnc", "appId"}}}) {
+                    std::string importedPlain;
+                    if (nextItem.contains(plainKey) && nextItem[plainKey].is_string()) {
+                        const std::string cand = nextItem[plainKey].get<std::string>();
+                        if (!cand.empty() && !isLikelyDpapiToken(cand)) {
+                            importedPlain = cand;
+                        }
+                    }
+                    nextItem.erase(plainKey);
+                    if (nextItem.contains(encKey) && nextItem[encKey].is_string()) {
+                        const std::string encCand = nextItem[encKey].get<std::string>();
+                        if (!encCand.empty() && !isLikelyDpapiToken(encCand) && importedPlain.empty()) {
+                            importedPlain = encCand;
+                        }
+                    }
+                    nextItem.erase(encKey);
+                    if (prevMatch && prevMatch->contains(encKey) && (*prevMatch)[encKey].is_string() &&
+                        !(*prevMatch)[encKey].get<std::string>().empty()) {
+                        nextItem[encKey] = (*prevMatch)[encKey];
+                    } else if (!importedPlain.empty()) {
+                        std::string enc;
+                        if (BackupMergeCompat::protectAppSecretDpapi(importedPlain, enc)) {
+                            nextItem[encKey] = std::move(enc);
+                        }
+                    }
+                }
+                mergedProfiles.push_back(std::move(nextItem));
+            }
+            target[key] = std::move(mergedProfiles);
+            continue;
+        }
+
         if (val.is_object() && target.contains(key) && target[key].is_object()) {
             deepMergeConfigObject(target[key], val, sec, depth + 1, preserveLocalPaths, outPreservedPaths);
         } else {
@@ -386,6 +439,36 @@ int BackupMergeCompat::sanitizeAndExtractApiSecrets(
         }
     }
 
+    // 剥离并可选提取 /translate/profiles[*] 中的多槽位密钥（防止跨机坏 DPAPI 密文污染与指纹漂移）
+    if (inOutConfig.contains("translate") && inOutConfig["translate"].is_object()) {
+        auto& trObj = inOutConfig["translate"];
+        if (trObj.contains("profiles") && trObj["profiles"].is_array()) {
+            for (auto& prof : trObj["profiles"]) {
+                if (!prof.is_object()) continue;
+                const std::string profId = prof.value("id", std::string{});
+                for (const auto& [fieldKey, suffix] : std::array<std::pair<const char*, const char*>, 4>{{
+                         {"apiKeyEnc", ".apiKey"},
+                         {"apiKey", ".apiKey"},
+                         {"appIdEnc", ".appId"},
+                         {"appId", ".appId"}}}) {
+                    if (!prof.contains(fieldKey) || !prof[fieldKey].is_string()) continue;
+                    const std::string rawVal = prof[fieldKey].get<std::string>();
+                    prof.erase(fieldKey);
+                    if (allowExtractPlainSecrets && !profId.empty() && !rawVal.empty()) {
+                        const std::string portableId = "translate.profile." + profId + suffix;
+                        if (!outPortableSecrets.contains(portableId)) {
+                            std::string plain;
+                            if (unprotectAppSecretDpapi(rawVal, plain) && !plain.empty()) {
+                                outPortableSecrets[portableId] = std::move(plain);
+                                ++extractedCount;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     return extractedCount;
 }
 
@@ -458,6 +541,30 @@ ConfigMergeResult BackupMergeCompat::mergeRestoredConfigJson(
                 }
                 base[spec.section][spec.key] = std::move(reencrypted);
                 ++result.restoredApiSecrets;
+            }
+        }
+        // 恢复多服务翻译槽位的可移植密钥（translate.profile.<id>.apiKey / .appId）
+        if (base.contains("translate") && base["translate"].is_object() &&
+            base["translate"].contains("profiles") && base["translate"]["profiles"].is_array()) {
+            static constexpr std::string_view kProfPrefix = "translate.profile.";
+            for (auto& prof : base["translate"]["profiles"]) {
+                if (!prof.is_object()) continue;
+                const std::string profId = prof.value("id", std::string{});
+                if (profId.empty()) continue;
+                for (const auto& [suffix, encKey] : std::array<std::pair<const char*, const char*>, 2>{{
+                         {".apiKey", "apiKeyEnc"}, {".appId", "appIdEnc"}}}) {
+                    const std::string portableId = std::string(kProfPrefix) + profId + suffix;
+                    if (!portableSecrets.contains(portableId) || !portableSecrets[portableId].is_string()) {
+                        continue;
+                    }
+                    const std::string plain = trimAscii(portableSecrets[portableId].get<std::string>());
+                    if (plain.empty()) continue;
+                    std::string reencrypted;
+                    if (protectAppSecretDpapi(plain, reencrypted) && !reencrypted.empty()) {
+                        prof[encKey] = std::move(reencrypted);
+                        ++result.restoredApiSecrets;
+                    }
+                }
             }
         }
     }

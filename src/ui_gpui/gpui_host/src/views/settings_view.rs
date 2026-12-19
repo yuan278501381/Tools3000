@@ -65,7 +65,7 @@ use crate::ui_primitives::{
     hotkey_empty_prompt, hotkey_exclusion_trigger, hotkey_recorder_slot, hotkey_recording_prompt,
     kbd_combo,
     kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading, segmented_item,
-    segmented_track, t3k_btn_icon, t3k_button, truncated_text_with_tooltip, T3kButton,
+    segmented_track, status_pill, t3k_btn_icon, t3k_button, truncated_text_with_tooltip, T3kButton,
     TypographyExt as _, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, TAB_H_STANDARD,
     TITLEBAR_H,
 };
@@ -3342,6 +3342,10 @@ impl SettingsAppView {
                             }
                         }
                     }
+                    if let Some(fs_arr) = v.get("fullscreenExempt").and_then(Value::as_array) {
+                        self.ui_values
+                            .insert("_hk_fullscreen_exempt".into(), Value::Array(fs_arr.clone()));
+                    }
                 }
                 "_changelog_state" => {
                     self.changelog_state = v.clone();
@@ -4929,6 +4933,39 @@ impl SettingsAppView {
         cx.notify();
     }
 
+    /// 读取指定热键是否由用户显式开启「全屏游戏内强制生效」
+    pub(super) fn is_hotkey_user_fullscreen_exempt(&self, hotkey_name: &str) -> bool {
+        if let Some(flag) = self
+            .hotkeys_list
+            .iter()
+            .find(|it| it.get("name").and_then(Value::as_str) == Some(hotkey_name))
+            .and_then(|it| it.get("userFullscreenExempt"))
+            .and_then(Value::as_bool)
+        {
+            return flag;
+        }
+        self.ui_values
+            .get("_hk_fullscreen_exempt")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .any(|n| n.eq_ignore_ascii_case(hotkey_name))
+            })
+            .unwrap_or(false)
+    }
+
+    /// 读取当前全局全屏游戏自动避让策略（默认 "smart"）
+    pub(super) fn current_fullscreen_mode(&self) -> String {
+        self.domains
+            .get("general")
+            .and_then(|g| g.get("fullscreenMode"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("smart")
+            .to_string()
+    }
+
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         // 1. 快捷键录制态优先级最高（同时支持全局热键与内联录键、Backspace 清空与 Double+Ctrl/Alt/Shift）
@@ -5001,6 +5038,18 @@ impl SettingsAppView {
         // 1.5 顶栏弹出浮卡打开时按 Esc 优先优雅关闭
         if self.active_topbar_popover.is_some() && key == "escape" {
             self.active_topbar_popover = None;
+            cx.notify();
+            return;
+        }
+        // 1.52 翻译页内「添加翻译服务」分组面板打开时按 Esc 关闭
+        if key == "escape"
+            && self
+                .ui_flags
+                .get("tr_add_picker_open")
+                .copied()
+                .unwrap_or(false)
+        {
+            self.ui_flags.insert("tr_add_picker_open".into(), false);
             cx.notify();
             return;
         }
@@ -5744,7 +5793,7 @@ impl SettingsAppView {
                 if def.choices.len() <= 4 {
                     segmented_track(pal)
                         .flex_wrap()
-                        .when(!choice_use_inline_segmented, |el| el.max_w_full())
+                        .when(!choice_use_inline_segmented || is_narrow, |el| el.max_w_full())
                         .children(def.choices.iter().enumerate().map(|(idx, opt)| {
                             let active = cur_s.eq_ignore_ascii_case(opt.value)
                                 || (cur_s.parse::<f64>().ok().zip(opt.value.parse::<f64>().ok()))
@@ -6148,10 +6197,23 @@ impl SettingsAppView {
                     .get(hk_name)
                     .cloned()
                     .unwrap_or_default();
+                let user_fs_exempt = self.is_hotkey_user_fullscreen_exempt(hk_name);
+                let fullscreen_mode = self.current_fullscreen_mode();
+                let show_bare_single_hint = !raw.is_empty()
+                    && !is_rec
+                    && !user_fs_exempt
+                    && is_bare_single_key_hotkey(raw)
+                    && !fullscreen_mode.eq_ignore_ascii_case("off");
+                let sided_suggestion = if !raw.is_empty() && !is_rec {
+                    sided_space_hotkey_suggestion(raw)
+                } else {
+                    None
+                };
                 let setting_row_group = SharedString::from(format!("setting-row-{}", def.id));
                 let hk_start = hk_name.to_string();
                 let hk_clear = hk_name.to_string();
                 let hk_excl_name = hk_name.to_string();
+                let hk_side_name = hk_name.to_string();
                 let hk_slot_tip = i18n::t_or_str(
                     "",
                     "点击录制新的全局快捷键 (Esc 取消)",
@@ -6167,6 +6229,13 @@ impl SettingsAppView {
                             .gap(px(6.0))
                             .items_center()
                             .flex_wrap()
+                            .when(user_fs_exempt, |row| {
+                                row.child(status_pill(
+                                    pal.success,
+                                    i18n::t_or("", "全屏强制生效", "Active in Fullscreen"),
+                                    pal,
+                                ))
+                            })
                             .when(supports_excl, |row| {
                                 row.child(
                                     hotkey_exclusion_trigger(
@@ -6239,6 +6308,66 @@ impl SettingsAppView {
                                 )
                             }),
                     )
+                    .when(show_bare_single_hint, |col| {
+                        col.child(
+                            h_dir()
+                                .max_w(px(360.0))
+                                .gap(px(4.5))
+                                .items_center()
+                                .child(
+                                    lucide_svg("info", 12.0)
+                                        .flex_shrink_0()
+                                        .text_color(pal.warning),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_end_dir()
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(i18n::t_or(
+                                            "",
+                                            "裸单键在全屏游戏中默认避让；如需游戏内生效可点右侧避让按钮勾选豁免或改用组合键",
+                                            "Bare single keys yield in fullscreen games by default; open the exclusion button to exempt it or use a combo key",
+                                        )),
+                                ),
+                        )
+                    })
+                    .when_some(sided_suggestion, |col, (target_combo, lbl_zh, lbl_en)| {
+                        let hk_target = hk_side_name.clone();
+                        col.child(
+                            h_dir()
+                                .max_w(px(380.0))
+                                .gap(px(6.0))
+                                .items_center()
+                                .flex_wrap()
+                                .justify_end()
+                                .child(
+                                    div()
+                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(i18n::t_or(
+                                            "",
+                                            "未限定左右侧别，可切换为：",
+                                            "Unsided modifier; switch to:",
+                                        )),
+                                )
+                                .child(
+                                    selectable_chip(
+                                        SharedString::from(format!("hk-side-{}", def.id)),
+                                        i18n::t_or_str("", lbl_zh, lbl_en),
+                                        false,
+                                        pal,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.apply_hotkey_binding(&hk_target, target_combo, cx);
+                                    })),
+                                ),
+                        )
+                    })
                     .when_some(conflict, |col, msg| {
                         let conflict_text = fmt_bilingual(
                             "冲突：{{msg}}",
@@ -6424,16 +6553,22 @@ impl SettingsAppView {
                         .whitespace_normal()
                         .text_start_dir()
                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                        .line_height(crate::typography::spx(18.0))
                         .text_color(pal.text_muted)
                         .child(row_desc),
                 )
             });
 
+        // 2~4 项分段选择器在堆叠布局下必须贴合内容宽，严禁被 v_flex 默认 stretch 拉成右侧空心死灰槽
+        let is_compact_segmented_choice =
+            def.kind == ControlKind::Choice && def.choices.len() <= 4;
+
         // 当企业策略锁定或前置父开关关闭时，包裹交互屏蔽盾并柔和降透明，杜绝误点绕过
         let wrapped_control = if is_row_disabled {
-            div()
+            let inner = div()
                 .relative()
-                .when(stacked_control, |d| d.w_full())
+                .when(stacked_control && !is_compact_segmented_choice, |d| d.w_full())
+                .when(stacked_control && is_compact_segmented_choice, |d| d.max_w_full().min_w_0())
                 .when(!stacked_control, |d| d.flex_shrink_0())
                 .opacity(0.42)
                 .child(control_el)
@@ -6447,8 +6582,14 @@ impl SettingsAppView {
                             window.prevent_default();
                             cx.stop_propagation();
                         }),
-                )
-                .into_any_element()
+                );
+            if stacked_control && is_compact_segmented_choice {
+                h_dir().w_full().min_w_0().items_center().child(inner).into_any_element()
+            } else {
+                inner.into_any_element()
+            }
+        } else if stacked_control && is_compact_segmented_choice {
+            h_dir().w_full().min_w_0().items_center().child(control_el).into_any_element()
         } else if stacked_control {
             div().w_full().min_w_0().child(control_el).into_any_element()
         } else {
@@ -6471,7 +6612,7 @@ impl SettingsAppView {
                 .when(!is_first, |row| row.border_t_1().border_color(pal.divider))
                 .when(is_row_disabled, |row| row.bg(pal.wash))
                 .when(hover_highlight, |row| row.hover(move |s| s.bg(pal.wash)))
-                .gap(px(9.0))
+                .gap(px(11.0))
                 .when(is_child_row, |row| {
                     row.child(
                         div()
@@ -8170,5 +8311,66 @@ mod tests {
             .to_string(),
         );
         assert_eq!(count_feedback_screenshots_from_strings(&map), 2);
+    }
+
+    #[test]
+    fn bare_single_key_and_sided_space_helpers_match_expected_rules() {
+        assert!(is_bare_single_key_hotkey("F1"));
+        assert!(is_bare_single_key_hotkey("f12"));
+        assert!(is_bare_single_key_hotkey("Pause"));
+        assert!(is_bare_single_key_hotkey("Insert"));
+        assert!(is_bare_single_key_hotkey("A"));
+        assert!(!is_bare_single_key_hotkey(""));
+        assert!(!is_bare_single_key_hotkey("Double+Ctrl"));
+        assert!(!is_bare_single_key_hotkey("Ctrl+F1"));
+        assert!(!is_bare_single_key_hotkey("Alt+Space"));
+        assert!(!is_bare_single_key_hotkey("LAlt+Space"));
+        assert!(!is_bare_single_key_hotkey("Shift"));
+
+        assert_eq!(
+            sided_space_hotkey_suggestion("Alt+Space").map(|x| x.0),
+            Some("LAlt+Space")
+        );
+        assert_eq!(
+            sided_space_hotkey_suggestion("ctrl+space").map(|x| x.0),
+            Some("LCtrl+Space")
+        );
+        assert_eq!(sided_space_hotkey_suggestion("LAlt+Space"), None);
+        assert_eq!(sided_space_hotkey_suggestion("RCtrl+Space"), None);
+        assert_eq!(sided_space_hotkey_suggestion("Ctrl+Shift+Space"), None);
+    }
+}
+
+/// 判定热键绑定字符串是否为「裸单键」（无修饰键且非 `Double+` 双击修饰键）
+pub(super) fn is_bare_single_key_hotkey(combo: &str) -> bool {
+    let trimmed = combo.trim();
+    if trimmed.is_empty() || trimmed.contains('+') {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    !matches!(
+        low.as_str(),
+        "ctrl" | "control" | "lctrl" | "rctrl" | "alt" | "lalt" | "ralt"
+            | "shift" | "lshift" | "rshift" | "win" | "lwin" | "rwin"
+            | "meta" | "super" | "double"
+    )
+}
+
+/// 若热键为未限定左右侧别的 `Alt+Space` / `Ctrl+Space`，返回一键切换至左侧修饰键的建议三元组
+pub(super) fn sided_space_hotkey_suggestion(
+    combo: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match combo.trim().to_ascii_lowercase().as_str() {
+        "alt+space" => Some((
+            "LAlt+Space",
+            "仅限左 Alt (LAlt+Space)",
+            "Left Alt only (LAlt+Space)",
+        )),
+        "ctrl+space" => Some((
+            "LCtrl+Space",
+            "仅限左 Ctrl (LCtrl+Space)",
+            "Left Ctrl only (LCtrl+Space)",
+        )),
+        _ => None,
     }
 }

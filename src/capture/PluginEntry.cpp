@@ -117,6 +117,7 @@ void syncCaptureFullscreenHotkeysExempt() {
 
 bool isModifierChordFullscreenAllowedForHotkey(const char* hotkeyName) {
     if (!hotkeyName || !*hotkeyName) return false;
+    if (tools3000::core::HotkeyManager::instance().isHotkeyFullscreenExempt(hotkeyName)) return true;
     if (tools3000::core::WinUtils::getFullscreenPolicyMode() != tools3000::core::FullscreenPolicyMode::Smart) return false;
     const auto def = tools3000::core::HotkeyManager::instance().getHotkeyDef(hotkeyName);
     if (!def || def->isEmpty() || def->isDoubleTap() || def->modifiers == tools3000::core::ModKey::None) return false;
@@ -146,7 +147,11 @@ CaptureOptions configuredCaptureOptions() {
 
 CaptureOptions configuredCaptureOptionsForHotkey(const char* hotkeyName) {
     auto opts = configuredCaptureOptions();
-    if (opts.autoBypassFullscreen && isModifierChordFullscreenAllowedForHotkey(hotkeyName)) opts.autoBypassFullscreen = false;
+    if (opts.autoBypassFullscreen && hotkeyName && *hotkeyName &&
+        (tools3000::core::HotkeyManager::instance().isHotkeyFullscreenExempt(hotkeyName) ||
+         isModifierChordFullscreenAllowedForHotkey(hotkeyName))) {
+        opts.autoBypassFullscreen = false;
+    }
     return opts;
 }
 
@@ -2748,6 +2753,14 @@ public:
             if (p == TranslationConstants::kProviderOpenAiCompatible) return "openai";
             if (p == TranslationConstants::kProviderDeepL) return "deepl";
             if (p == TranslationConstants::kProviderClaude) return "claude";
+            if (p == TranslationConstants::kProviderIndexTranslate) return "index_translate";
+            if (p == TranslationConstants::kProviderEdgeFree) return "edge_free";
+            if (p == TranslationConstants::kProviderGoogleFree) return "google_free";
+            if (p == TranslationConstants::kProviderNiuTrans) return "niutrans";
+            if (p == TranslationConstants::kProviderBaidu) return "baidu";
+            if (p == TranslationConstants::kProviderTencentTmt) return "tencent_tmt";
+            if (p == TranslationConstants::kProviderVolcTranslate) return "volc_translate";
+            if (p == TranslationConstants::kProviderAzureTranslator) return "azure_translator";
             return "free_auto";
         };
         auto langToUi = [](const std::string& rawLang, const std::string& fallbackUiLang) -> std::string {
@@ -2800,7 +2813,9 @@ public:
                 {"capturePresentation", translateCapturePresentationToString(
                     loadTranslateCapturePresentation(tools3000::core::ConfigManager::instance()))},
                 {"zhConvertProfile", tools3000::core::ConfigManager::instance().get<std::string>(
-                    "/translate/zhConvertProfile", "standard")}
+                    "/translate/zhConvertProfile", "standard")},
+                {"activeProfileId", s.activeProfileId},
+                {"profiles", nlohmann::json::parse(TranslationService::serializeProfilesForUiJson(s.profiles))}
             };
         };
 
@@ -2812,21 +2827,35 @@ public:
                 outError = "invalid translate settings payload";
                 return false;
             }
+            if (params.contains("profiles")) {
+                const auto& value = params["profiles"];
+                if (!value.is_array()) { outError = "profiles must be an array"; return false; }
+                std::vector<TranslationProfile> merged;
+                if (!TranslationService::mergeProfilesFromUiJson(value.dump(), dst.profiles, merged, outError)) {
+                    return false;
+                }
+                dst.profiles = std::move(merged);
+            }
             for (const auto& [key, value] : params.items()) {
-                if (key == "provider") {
+                if (key == "profiles") {
+                    continue;
+                } else if (key == "activeProfileId") {
+                    if (!value.is_string()) { outError = "invalid activeProfileId"; return false; }
+                    dst.activeProfileId = value.get<std::string>();
+                } else if (key == "provider") {
                     if (!value.is_string()) { outError = "invalid provider"; return false; }
                     const std::string v = value.get<std::string>();
                     if (v == "free_auto" || v == TranslationConstants::kProviderAutoFree) {
                         dst.provider = TranslationConstants::kProviderAutoFree;
                     } else if (v == "openai" || v == TranslationConstants::kProviderOpenAiCompatible) {
                         dst.provider = TranslationConstants::kProviderOpenAiCompatible;
-                    } else if (v == "deepl") {
-                        dst.provider = TranslationConstants::kProviderDeepL;
-                    } else if (v == TranslationConstants::kProviderClaude) {
-                        dst.provider = TranslationConstants::kProviderClaude;
                     } else {
-                        outError = "unsupported translation provider: " + v;
-                        return false;
+                        const std::string norm = TranslationService::normalizeProfileKind(v);
+                        if (!TranslationService::isSupportedProviderId(norm)) {
+                            outError = "unsupported translation provider: " + v;
+                            return false;
+                        }
+                        dst.provider = norm;
                     }
                 } else if (key == "targetLang") {
                     if (!value.is_string() || value.get<std::string>().empty()) {
@@ -2911,8 +2940,8 @@ public:
                     for (const auto& item : value) {
                         if (!item.is_string()) continue;
                         const std::string eid = item.get<std::string>();
-                        if (eid == "index_translate" || eid == "edge_free" || eid == "google_free" ||
-                            eid == "deepl" || eid == "openai_compatible" || eid == "claude") {
+                        if (TranslationService::findProfileById(dst, eid) != nullptr ||
+                            TranslationService::isSupportedProfileKind(eid)) {
                             if (std::find(nextEngines.begin(), nextEngines.end(), eid) == nextEngines.end() &&
                                 nextEngines.size() < TranslationConstants::kMaxCompareEngines) {
                                 nextEngines.push_back(eid);
@@ -3256,9 +3285,60 @@ public:
             using namespace tools3000::core::translate;
             auto candidate = TranslationService::instance().loadSettings();
             if (params.is_object() && !params.empty()) {
-                std::string err;
-                if (!applyTranslateParams(candidate, params, err)) {
-                    return {{"success", false}, {"errorCode", "invalid_params"}, {"errorMessage", err}};
+                nlohmann::json basePatch = params;
+                std::string targetProfileId;
+                nlohmann::json draftProfile;
+                if (basePatch.contains("profileId")) {
+                    if (!basePatch["profileId"].is_string()) {
+                        return {{"success", false}, {"errorCode", "invalid_params"}, {"errorMessage", "invalid profileId"}};
+                    }
+                    targetProfileId = basePatch["profileId"].get<std::string>();
+                    basePatch.erase("profileId");
+                }
+                if (basePatch.contains("profile")) {
+                    if (!basePatch["profile"].is_object()) {
+                        return {{"success", false}, {"errorCode", "invalid_params"}, {"errorMessage", "invalid profile"}};
+                    }
+                    draftProfile = basePatch["profile"];
+                    basePatch.erase("profile");
+                }
+                if (!basePatch.empty()) {
+                    std::string err;
+                    if (!applyTranslateParams(candidate, basePatch, err)) {
+                        return {{"success", false}, {"errorCode", "invalid_params"}, {"errorMessage", err}};
+                    }
+                }
+                if (draftProfile.is_object()) {
+                    nlohmann::json mergeList = nlohmann::json::array();
+                    for (const auto& p : candidate.profiles) {
+                        mergeList.push_back({
+                            {"id", p.id}, {"kind", p.kind}, {"displayName", p.displayName},
+                            {"baseUrl", p.baseUrl}, {"model", p.model}, {"region", p.region},
+                            {"enabled", p.enabled}, {"priority", p.priority}
+                        });
+                    }
+                    const std::string draftId = draftProfile.value("id", std::string{});
+                    if (!draftId.empty()) {
+                        bool replaced = false;
+                        for (auto& existing : mergeList) {
+                            if (existing.value("id", std::string{}) == draftId) {
+                                existing = draftProfile;
+                                replaced = true;
+                                break;
+                            }
+                        }
+                        if (!replaced) mergeList.push_back(draftProfile);
+                        targetProfileId = draftId;
+                    }
+                    std::vector<TranslationProfile> merged;
+                    std::string mergeErr;
+                    if (!TranslationService::mergeProfilesFromUiJson(mergeList.dump(), candidate.profiles, merged, mergeErr)) {
+                        return {{"success", false}, {"errorCode", "invalid_params"}, {"errorMessage", mergeErr}};
+                    }
+                    candidate.profiles = std::move(merged);
+                }
+                if (!targetProfileId.empty()) {
+                    candidate.activeProfileId = targetProfileId;
                 }
             }
             TranslationBatchRequest req;
