@@ -1103,7 +1103,10 @@ impl SearchAppView {
                                 keep_running = true;
                             }
                         }
-                        if view.searching
+                        if view.batch.as_ref().is_some_and(|b| b.busy)
+                            || view.recycling
+                            || view.inline_rename.as_ref().is_some_and(|edit| edit.saving)
+                            || view.searching
                             || view.service_initializing
                             || view.progressive_scan.is_some()
                             || view.folder_picker_open
@@ -1617,6 +1620,19 @@ impl SearchAppView {
                         }
                     }
                 }
+                AsyncUiUpdate::BatchFinished(result) => self.finish_batch(result, cx),
+                AsyncUiUpdate::RecycleFinished(result) => {
+                    self.recycling = false;
+                    match result {
+                        Ok(true) => {
+                            self.selected_idx = None;
+                            self.restore_query_focus = true;
+                            self.trigger_search(cx);
+                        }
+                        Ok(false) => {}
+                        Err(()) => self.action_notice = Some(i18n::t_str("search.recycleFailed")),
+                    }
+                }
                 AsyncUiUpdate::RenameFinished {
                     old_path,
                     ok,
@@ -1624,6 +1640,16 @@ impl SearchAppView {
                     new_name,
                     error,
                 } => {
+                    if let Some(edit) = &mut self.inline_rename {
+                        if edit.saving && edit.hit.path == old_path {
+                            if ok {
+                                self.inline_rename = None;
+                                self.restore_query_focus = true;
+                            } else {
+                                edit.saving = false;
+                            }
+                        }
+                    }
                     if ok {
                         if let Some(np) = new_path {
                             let apply_rename = |hit: &mut SearchHit| {
@@ -2016,7 +2042,7 @@ impl SearchAppView {
                             && !view.searching
                             && !view.service_initializing
                             && view.context_menu.is_none()
-                            && view.rename_modal.is_none()
+                            && view.inline_rename.is_none()
                             && !is_effective_content_search(
                                 &view.query,
                                 view.category,
@@ -2433,6 +2459,7 @@ impl SearchAppView {
         silent: bool,
         cx: &mut Context<Self>,
     ) {
+        self.selection = batch::Selection::default();
         self.debounce_seq = self.debounce_seq.wrapping_add(1);
         // 处于显式网页搜索引擎胶囊态时跳过本地文件服务查询，零磁盘/管道开销
         if self.active_web_engine_id.is_some() {

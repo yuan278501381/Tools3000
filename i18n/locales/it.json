@@ -2425,6 +2425,12 @@
     "exclusionConfiguredTip": "Esclusa in {{count}} app: {{apps}} (clicca per modificare)"
   },
   "search": {
+    "batchTitle": "Rinomina in blocco",
+    "batchHint": "Un nome per riga, anche da Excel. Le estensioni vengono mantenute.",
+    "batchInvalid": "Controlla righe vuote, nomi non validi o duplicati.",
+    "selectionLimit": "Seleziona fino a 512 file caricati.",
+    "confirmRecycle": "Spostare questo elemento nel Cestino?",
+    "recycleFailed": "Impossibile spostare nel Cestino. Controlla in Esplora file.",
     "title": "Ricerca rapida file",
     "placeholder": "Cerca nome file, jolly (*.txt), ext:png o parole chiave... [Usa content: per testo completo]",
     "serviceUnavailable": "Il servizio di indicizzazione file non è disponibile. Ripara o reinstalla Tools3000 per ripristinare la ricerca istantanea.",
