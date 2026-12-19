@@ -441,6 +441,22 @@ impl SettingsAppView {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let is_builtin = next_lays
+            .iter()
+            .find(|l| l.get("id").and_then(Value::as_str) == Some(layout_id))
+            .map(|l| {
+                l.get("builtin")
+                    .or_else(|| l.get("builtIn"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| layout_id.starts_with("template_"))
+            })
+            .unwrap_or_else(|| layout_id.starts_with("template_"));
+        if is_builtin {
+            self.ui_flags.insert("wm_rename_lay_open".into(), false);
+            self.ui_strings.remove("wm_rename_lay_target");
+            cx.notify();
+            return;
+        }
         if let Some(obj) = next_lays
             .iter_mut()
             .find(|l| l.get("id").and_then(Value::as_str) == Some(layout_id))
