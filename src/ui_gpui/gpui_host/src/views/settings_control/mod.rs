@@ -88,6 +88,7 @@ mod search;
 mod spotlight;
 mod trigger_corners;
 mod window_manager;
+mod wm_layout_preview;
 
 pub(super) use window_manager::friendly_snap_layout_name;
 

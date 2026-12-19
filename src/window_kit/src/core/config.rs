@@ -19,6 +19,7 @@ use crate::core::ui_scale::{
 use crate::core::win_utils::MonitorInfo;
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// 8 大核心特性独立开关（全部默认 false，严格遵守零占用默认关闭契约）
 #[derive(Debug, Clone, Default)]
@@ -219,6 +220,8 @@ pub struct ZoneLayout {
     pub default_horizontal: bool,
     /// 设为垂直监视器方向的默认布局
     pub default_vertical: bool,
+    /// 是否参与拖拽吸附时的滚轮循环切换（默认 true，可在布局管理中逐项勾选）
+    pub wheel_switch_enabled: bool,
     // Grid 参数
     pub rows: usize,
     pub columns: usize,
@@ -261,6 +264,7 @@ impl ZoneLayout {
             hotkey_digit: None,
             default_horizontal: false,
             default_vertical: false,
+            wheel_switch_enabled: true,
             rows: rows.max(1),
             columns: columns.max(1),
             row_weights,
@@ -292,6 +296,7 @@ impl ZoneLayout {
             hotkey_digit: None,
             default_horizontal: false,
             default_vertical: false,
+            wheel_switch_enabled: true,
             rows: 0,
             columns: 0,
             row_weights: Vec::new(),
@@ -333,6 +338,7 @@ impl ZoneLayout {
             hotkey_digit: None,
             default_horizontal: kind == TemplateKind::PriorityGrid,
             default_vertical: kind == TemplateKind::Rows,
+            wheel_switch_enabled: true,
             rows: 1,
             columns: 1,
             row_weights: vec![100.0],
@@ -515,6 +521,10 @@ impl ZoneLayout {
         }
         obj.insert("defaultHorizontal", JsonValue::Bool(self.default_horizontal));
         obj.insert("defaultVertical", JsonValue::Bool(self.default_vertical));
+        obj.insert(
+            "wheelSwitchEnabled",
+            JsonValue::Bool(self.wheel_switch_enabled),
+        );
         match self.layout_type {
             ZoneLayoutType::None | ZoneLayoutType::Focus => {}
             ZoneLayoutType::Grid => {
@@ -590,6 +600,7 @@ impl ZoneLayout {
             .and_then(|d| if (0..=9).contains(&d) { Some(d as u8) } else { None });
         let default_horizontal = v.get_bool("defaultHorizontal", false);
         let default_vertical = v.get_bool("defaultVertical", false);
+        let wheel_switch_enabled = v.get_bool("wheelSwitchEnabled", true);
 
         if kind_raw.eq_ignore_ascii_case("none") {
             return Some(Self {
@@ -605,6 +616,7 @@ impl ZoneLayout {
                 hotkey_digit,
                 default_horizontal,
                 default_vertical,
+                wheel_switch_enabled,
                 rows: 0,
                 columns: 0,
                 row_weights: Vec::new(),
@@ -629,6 +641,7 @@ impl ZoneLayout {
                 hotkey_digit,
                 default_horizontal,
                 default_vertical,
+                wheel_switch_enabled,
                 rows: 0,
                 columns: 0,
                 row_weights: Vec::new(),
@@ -688,6 +701,7 @@ impl ZoneLayout {
                     hotkey_digit,
                     default_horizontal,
                     default_vertical,
+                    wheel_switch_enabled,
                     rows: 0,
                     columns: 0,
                     row_weights: Vec::new(),
@@ -742,6 +756,7 @@ impl ZoneLayout {
             hotkey_digit,
             default_horizontal,
             default_vertical,
+            wheel_switch_enabled,
             rows,
             columns,
             row_weights,
@@ -928,6 +943,8 @@ impl SnapZonesConfig {
                 layout_id: layout_id.to_string(),
             });
         }
+        // 绑定/保存布局时同步激活当前布局，保证全局 activeLayoutId 与刚保存的布局一致
+        self.active_layout_id = layout_id.to_string();
     }
 
     /// 判断当前配置是否存在至少 2 个非空（非 `ZoneLayoutType::None`）的可循环布局
@@ -955,7 +972,7 @@ pub fn cycle_non_empty_layout<'a>(
     }
     let cyclable: Vec<&ZoneLayout> = layouts
         .iter()
-        .filter(|l| l.layout_type != ZoneLayoutType::None)
+        .filter(|l| l.layout_type != ZoneLayoutType::None && l.wheel_switch_enabled)
         .collect();
     let total = cyclable.len();
     if total < 2 {
@@ -1310,15 +1327,23 @@ impl WindowKitConfig {
                 return layout;
             }
         }
-        // 4. 回退全局 active_layout_id -> 首个非 None 模板 -> 首个元素
-        self.find_layout(&self.snap_zones.active_layout_id)
-            .or_else(|| {
-                self.snap_zones
-                    .layouts
-                    .iter()
-                    .find(|l| l.layout_type != ZoneLayoutType::None)
-            })
-            .unwrap_or(&self.snap_zones.layouts[0])
+        // 4. 回退全局 active_layout_id -> 首个非 None 模板 -> 首个元素；
+        // 全部布局均被用户删除时回退到静态「无布局」占位，保证绝不越界 panic。
+        if let Some(layout) = self.find_layout(&self.snap_zones.active_layout_id) {
+            return layout;
+        }
+        if let Some(layout) = self
+            .snap_zones
+            .layouts
+            .iter()
+            .find(|l| l.layout_type != ZoneLayoutType::None)
+        {
+            return layout;
+        }
+        if let Some(layout) = self.snap_zones.layouts.first() {
+            return layout;
+        }
+        empty_fallback_layout()
     }
 
     pub fn find_layout(&self, id: &str) -> Option<&ZoneLayout> {
@@ -1528,6 +1553,9 @@ impl WindowKitConfig {
             }
 
             if let Some(custom_layouts) = sz.get("layouts").and_then(|v| v.as_array()) {
+                // 持久化的 layouts 数组为权威快照：已删除的内置布局不得被默认模板重新补回；
+                // 仅当配置完全缺失 layouts 字段时才保留默认 6 套模板（兼容旧配置）。
+                cfg.snap_zones.layouts.clear();
                 for item in custom_layouts {
                     if let Some(parsed) = ZoneLayout::from_json(item) {
                         if let Some(existing) =
@@ -1725,6 +1753,12 @@ impl WindowKitConfig {
 
         Ok(cfg)
     }
+}
+
+/// 当用户删除全部布局后用于解析兜底的静态「无布局」占位（零吸附、零越界）
+fn empty_fallback_layout() -> &'static ZoneLayout {
+    static EMPTY: OnceLock<ZoneLayout> = OnceLock::new();
+    EMPTY.get_or_init(|| ZoneLayout::from_template(TemplateKind::None, 0, false, 0))
 }
 
 /// 6 大内置参数化模板（100% 对应 FancyZones 模板矩阵：无布局 / 焦点 / 列 / 行 / 网格 / “优先级”网格）
@@ -2323,6 +2357,57 @@ mod tests {
         )
         .expect("parse disabled");
         assert!(!disabled.snap_zones.scroll_wheel_switch_layout);
+    }
+
+    #[test]
+    fn persisted_layouts_array_is_authoritative_and_empty_layouts_resolve_safely() {
+        // 持久化 layouts 数组具权威性，不再与默认 6 模板叠加
+        let raw = r#"{
+            "enabled": true,
+            "features": { "snapZones": true },
+            "snapZones": {
+                "activeLayoutId": "custom_only",
+                "layouts": [
+                    {
+                        "id": "custom_only", "name": "Only Custom", "type": "grid", "builtIn": false,
+                        "rows": 1, "columns": 2,
+                        "rowWeights": [100.0], "colWeights": [50.0, 50.0], "cellChildMap": [[0, 1]]
+                    }
+                ]
+            }
+        }"#;
+        let cfg = WindowKitConfig::from_json_str(raw).expect("parse custom-only");
+        assert_eq!(cfg.snap_zones.layouts.len(), 1);
+        assert_eq!(cfg.snap_zones.layouts[0].id, "custom_only");
+
+        // 全部布局删除（空数组）后不回填默认模板，解析安全回退无布局占位
+        let empty_raw = r#"{
+            "enabled": true,
+            "features": { "snapZones": true },
+            "snapZones": { "activeLayoutId": "", "layouts": [] }
+        }"#;
+        let empty_cfg = WindowKitConfig::from_json_str(empty_raw).expect("parse empty layouts");
+        assert!(empty_cfg.snap_zones.layouts.is_empty());
+        let fallback = empty_cfg.layout_for_monitor("MON-X", None);
+        assert_eq!(fallback.layout_type, ZoneLayoutType::None);
+        assert!(fallback.resolve(RectI::new(0, 0, 1920, 1080), 16).is_empty());
+    }
+
+    #[test]
+    fn wheel_switch_cycle_respects_per_layout_checkbox() {
+        let mut cfg = WindowKitConfig::default();
+        // 取消勾选 columns/grid：滚轮循环只遍历剩余 3 个非 none 已勾选布局
+        for l in cfg.snap_zones.layouts.iter_mut() {
+            if l.id == "template_columns" || l.id == "template_grid" {
+                l.wheel_switch_enabled = false;
+            }
+        }
+        let (_, total, next) = cycle_non_empty_layout(&cfg.snap_zones.layouts, "template_focus", 1).unwrap();
+        assert_eq!((total, next.id.as_str()), (3, "template_rows"));
+        // 复选框字段 JSON 往返保持
+        let disabled = cfg.snap_zones.layouts.iter().find(|l| l.id == "template_grid").unwrap();
+        assert!(!ZoneLayout::from_json(&disabled.to_json()).unwrap().wheel_switch_enabled);
+        assert!(ZoneLayout::from_json(&next.to_json()).unwrap().wheel_switch_enabled);
     }
 
     #[test]

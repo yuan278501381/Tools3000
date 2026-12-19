@@ -9161,6 +9161,293 @@ TEST(WindowKitControllerTest, SchemaV3TemplatesHubSyncBoundsAndActionCodes) {
     }
 }
 
+TEST(WindowKitControllerTest, NormalizeLoadedSnapZonesRestoresBuiltinsAndCleansStaleRefs) {
+    // 1. 空数组：恢复 6 大系统内置模板，清理指向不存在布局的陈旧绑定
+    nlohmann::json emptySz = nlohmann::json::object();
+    emptySz["layouts"] = nlohmann::json::array();
+    emptySz["activeLayoutId"] = "template_columns";
+    emptySz["monitorBindings"] = nlohmann::json::object();
+    emptySz["monitorBindings"]["MON-1"] = "template_columns";
+    emptySz["monitorBindings"]["MON-2"] = "ghost_layout";
+    WindowKitController::normalizeLoadedSnapZonesSettings(emptySz);
+    ASSERT_TRUE(emptySz["layouts"].is_array());
+    EXPECT_EQ(emptySz["layouts"].size(), 6u);
+    EXPECT_EQ(emptySz["layouts"][0].value("id", ""), "template_none");
+    EXPECT_EQ(emptySz["layouts"][5].value("id", ""), "template_priority_grid");
+    EXPECT_EQ(emptySz.value("activeLayoutId", ""), "template_columns");
+    EXPECT_TRUE(emptySz["monitorBindings"].contains("MON-1"));
+    EXPECT_FALSE(emptySz["monitorBindings"].contains("MON-2"));
+
+    // 2. 仅自定义布局：补齐缺失的内置模板，同时保留自定义布局及其滚轮切换勾选状态
+    nlohmann::json customOnly = nlohmann::json::object();
+    customOnly["activeLayoutId"] = "custom_only";
+    customOnly["monitorBindings"] = nlohmann::json::object();
+    customOnly["monitorBindings"]["MON-1"] = "custom_only";
+    customOnly["monitorBindings"]["MON-2"] = "ghost_layout";
+    customOnly["layouts"] = nlohmann::json::array({
+        {
+            {"id", "custom_only"},
+            {"name", "Custom"},
+            {"type", "grid"},
+            {"builtin", false},
+            {"wheelSwitchEnabled", false},
+            {"rows", 1},
+            {"columns", 2}
+        }
+    });
+    WindowKitController::normalizeLoadedSnapZonesSettings(customOnly);
+    ASSERT_EQ(customOnly["layouts"].size(), 7u);
+    EXPECT_EQ(customOnly["layouts"][0].value("id", ""), "custom_only");
+    EXPECT_FALSE(customOnly["layouts"][0].value("wheelSwitchEnabled", true));
+    bool sawColumnsBuiltin = false;
+    for (const auto& l : customOnly["layouts"]) {
+        if (l.value("id", "") == "template_columns") {
+            sawColumnsBuiltin = true;
+            EXPECT_TRUE(l.value("wheelSwitchEnabled", false));
+        }
+    }
+    EXPECT_TRUE(sawColumnsBuiltin);
+    EXPECT_EQ(customOnly["activeLayoutId"].get<std::string>(), "custom_only");
+    EXPECT_TRUE(customOnly["monitorBindings"].contains("MON-1"));
+    EXPECT_FALSE(customOnly["monitorBindings"].contains("MON-2"));
+
+    // 3. 缺失 layouts 字段 → 恢复默认 6 大模板
+    nlohmann::json missing = nlohmann::json::object();
+    WindowKitController::normalizeLoadedSnapZonesSettings(missing);
+    ASSERT_TRUE(missing["layouts"].is_array());
+    EXPECT_EQ(missing["layouts"].size(), 6u);
+
+    // 4. 旧版 builtin-* 布局一次性升级为 6 大模板，并保留用户自定义布局与绑定映射
+    nlohmann::json legacy = nlohmann::json::object();
+    legacy["activeLayoutId"] = "builtin-priority-3";
+    legacy["layouts"] = nlohmann::json::array({
+        {{"id", "builtin-priority-3"}, {"name", "Priority"}, {"type", "grid"}, {"builtin", true}},
+        {{"id", "custom_keep"}, {"name", "Keep"}, {"type", "grid"}, {"builtin", false}, {"rows", 1}, {"columns", 2}}
+    });
+    WindowKitController::normalizeLoadedSnapZonesSettings(legacy);
+    EXPECT_EQ(legacy["layouts"].size(), 7u);
+    EXPECT_EQ(legacy["layouts"][0].value("id", ""), "template_none");
+    EXPECT_EQ(legacy["activeLayoutId"].get<std::string>(), "template_priority_grid");
+    EXPECT_NE(legacy["layouts"].dump().find("custom_keep"), std::string::npos);
+}
+
+TEST(WindowKitControllerTest, UpdateSettingsZoneGapPropagatesToSpacedLayouts) {
+    auto& cfg = ConfigManager::instance();
+    auto& ctrl = WindowKitController::instance();
+    const bool hadWm = cfg.has("/windowManager");
+    const nlohmann::json prevWm = cfg.get<nlohmann::json>("/windowManager", nlohmann::json::object());
+    const nlohmann::json prevCtrlSettings = ctrl.getSettingsJson();
+
+    // 1. 仅提交 zoneGap 时下推到全部 showSpacing=true 的布局，无间距布局保持 0
+    const auto res = ctrl.updateSettings({{"settings", {{"snapZones", {{"zoneGap", 24}}}}}});
+    EXPECT_TRUE(res.value("success", false));
+    const auto after = ctrl.getSettingsJson();
+    const auto& sz = after["settings"]["snapZones"];
+    EXPECT_EQ(sz.value("zoneGap", -1), 24);
+    bool sawSpaced = false;
+    bool sawFlush = false;
+    for (const auto& l : sz["layouts"]) {
+        if (!l.is_object()) continue;
+        if (l.value("showSpacing", true)) {
+            EXPECT_EQ(l.value("gap", -1), 24);
+            sawSpaced = true;
+        } else {
+            sawFlush = true;
+            EXPECT_EQ(l.value("gap", -1), 0);
+        }
+    }
+    EXPECT_TRUE(sawSpaced);
+    EXPECT_TRUE(sawFlush);
+
+    // 2. 整批提交 layouts 时保留各布局专属间距，不被全局 zoneGap 覆盖
+    const nlohmann::json hubPayload = {
+        {"action", "hubSync"},
+        {"saved", true},
+        {"activeLayoutId", "custom_keep_gap"},
+        {"zoneGap", 20},
+        {"layouts", {
+            {
+                {"id", "custom_keep_gap"},
+                {"name", "Keep Gap"},
+                {"type", "grid"},
+                {"builtIn", false},
+                {"showSpacing", true},
+                {"gap", 8},
+                {"rows", 1},
+                {"columns", 2},
+                {"rowWeights", {100.0}},
+                {"colWeights", {50.0, 50.0}},
+                {"cellChildMap", {{0, 1}}}
+            }
+        }}
+    };
+    const auto resultPath = WinUtils::getConfigDirectory() / L"window_kit_layout_editor_result.json";
+    ASSERT_TRUE(WinUtils::atomicWriteFileWithFlush(resultPath.wstring(), hubPayload.dump(2)));
+    EXPECT_TRUE(ctrl.handleLayoutEditorResult(true));
+    const auto afterHub = ctrl.getSettingsJson();
+    bool foundKeptGap = false;
+    for (const auto& l : afterHub["settings"]["snapZones"]["layouts"]) {
+        if (l.value("id", "") == "custom_keep_gap") {
+            foundKeptGap = true;
+            EXPECT_EQ(l.value("gap", -1), 8);
+        }
+    }
+    EXPECT_TRUE(foundKeptGap);
+
+    // 还原测试前设置与配置
+    if (prevCtrlSettings.contains("settings") && prevCtrlSettings["settings"].is_object()) {
+        ctrl.updateSettings({{"settings", prevCtrlSettings["settings"]}});
+    }
+    if (hadWm) {
+        cfg.set<nlohmann::json>("/windowManager", prevWm);
+    }
+    std::error_code ec;
+    std::filesystem::remove(resultPath, ec);
+}
+
+TEST(WindowKitControllerTest, CleanStaleBindingsPersistsDeletionToConfigManager) {
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000Tests_WmStale_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+         std::to_wstring(GetTickCount64()));
+    struct ScopedCfgCleanup {
+        std::filesystem::path dir;
+        ~ScopedCfgCleanup() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } tempCfgGuard{tempCfgDir};
+
+    auto& cfg = ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    auto& ctrl = WindowKitController::instance();
+    const nlohmann::json prevCtrlSettings = ctrl.getSettingsJson();
+
+    std::string liveMonId;
+    const auto mons = ctrl.getMonitorsJson();
+    if (mons.value("success", false) && mons.contains("monitors") &&
+        mons["monitors"].is_array() && !mons["monitors"].empty()) {
+        liveMonId = mons["monitors"][0].value("id", std::string{});
+    }
+
+    nlohmann::json bindings = nlohmann::json::object();
+    if (!liveMonId.empty()) {
+        bindings[liveMonId] = "template_columns";
+    }
+    bindings["OFFLINE-LEGACY-MON-1"] = "template_columns";
+    bindings["OFFLINE-LEGACY-MON-2"] = "template_rows";
+    const auto upd = ctrl.updateSettings({{"settings", {{"snapZones", {{"monitorBindings", bindings}}}}}});
+    EXPECT_TRUE(upd.value("success", false));
+
+    const auto seeded = cfg.get<nlohmann::json>(
+        "/windowManager/settings/snapZones/monitorBindings", nlohmann::json::object());
+    ASSERT_TRUE(seeded.contains("OFFLINE-LEGACY-MON-1"));
+    ASSERT_TRUE(seeded.contains("OFFLINE-LEGACY-MON-2"));
+
+    const auto before = ctrl.auditBindingsJson();
+    EXPECT_GE(before.value("offlineMonitorCount", 0u), 2u);
+
+    const auto cleaned = ctrl.cleanStaleBindingsJson(true, true);
+    EXPECT_TRUE(cleaned.value("success", false));
+    EXPECT_GE(cleaned.value("removedCount", 0u), 2u);
+
+    // 关键回归：ConfigManager 持久化层中的过期键必须真正删除，不能因 mergePatch 残留在
+    // config.json 中导致下次重启后再次复活。
+    const auto persistedBindings = cfg.get<nlohmann::json>(
+        "/windowManager/settings/snapZones/monitorBindings", nlohmann::json::object());
+    EXPECT_FALSE(persistedBindings.contains("OFFLINE-LEGACY-MON-1"));
+    EXPECT_FALSE(persistedBindings.contains("OFFLINE-LEGACY-MON-2"));
+    if (!liveMonId.empty()) {
+        EXPECT_TRUE(persistedBindings.contains(liveMonId));
+    }
+
+    // 校验真正落盘的 config.json 中同样不含过期绑定
+    ASSERT_TRUE(cfg.flush());
+    {
+        std::ifstream file(tempCfgDir / "config.json");
+        ASSERT_TRUE(file.good());
+        const auto onDisk = nlohmann::json::parse(file);
+        const auto& diskBindings = onDisk["windowManager"]["settings"]["snapZones"]["monitorBindings"];
+        EXPECT_FALSE(diskBindings.contains("OFFLINE-LEGACY-MON-1"));
+        EXPECT_FALSE(diskBindings.contains("OFFLINE-LEGACY-MON-2"));
+        if (!liveMonId.empty()) {
+            EXPECT_TRUE(diskBindings.contains(liveMonId));
+        }
+    }
+
+    const auto after = ctrl.auditBindingsJson();
+    EXPECT_EQ(after.value("offlineMonitorCount", 999u), 0u);
+
+    // 还原控制器内存设置
+    if (prevCtrlSettings.contains("settings") && prevCtrlSettings["settings"].is_object()) {
+        ctrl.updateSettings({{"settings", prevCtrlSettings["settings"]}});
+    }
+}
+
+TEST(WindowKitControllerTest, HubSyncPersistsWheelSwitchFlagAndRestoresBuiltins) {
+    auto& cfg = ConfigManager::instance();
+    auto& ctrl = WindowKitController::instance();
+    const bool hadWm = cfg.has("/windowManager");
+    const nlohmann::json prevWm = cfg.get<nlohmann::json>("/windowManager", nlohmann::json::object());
+    const nlohmann::json prevCtrlSettings = ctrl.getSettingsJson();
+
+    const auto resultPath = WinUtils::getConfigDirectory() / L"window_kit_layout_editor_result.json";
+    nlohmann::json payload = nlohmann::json::object();
+    payload["action"] = "hubSync";
+    payload["saved"] = true;
+    payload["activeLayoutId"] = "custom_hub";
+    payload["layouts"] = nlohmann::json::array({
+        {
+            {"id", "custom_hub"},
+            {"name", "Hub Layout"},
+            {"type", "grid"},
+            {"builtIn", false},
+            {"wheelSwitchEnabled", false},
+            {"rows", 1},
+            {"columns", 2},
+            {"rowWeights", {100.0}},
+            {"colWeights", {50.0, 50.0}},
+            {"cellChildMap", {{0, 1}}}
+        }
+    });
+    payload["monitorBindings"] = nlohmann::json::array({
+        {{"monitorId", "MON-1"}, {"desktopId", ""}, {"layoutId", "custom_hub"}}
+    });
+    ASSERT_TRUE(WinUtils::atomicWriteFileWithFlush(resultPath.wstring(), payload.dump(2)));
+    EXPECT_TRUE(ctrl.handleLayoutEditorResult(true));
+
+    const auto after = ctrl.getSettingsJson();
+    const auto& sz = after["settings"]["snapZones"];
+    ASSERT_TRUE(sz.contains("layouts") && sz["layouts"].is_array());
+    EXPECT_EQ(sz["layouts"].size(), 7u);
+    bool foundCustom = false;
+    int builtinCount = 0;
+    for (const auto& l : sz["layouts"]) {
+        const std::string id = l.value("id", "");
+        if (id == "custom_hub") {
+            foundCustom = true;
+            EXPECT_FALSE(l.value("wheelSwitchEnabled", true));
+            EXPECT_FALSE(l.value("builtin", true));
+        } else if (id.rfind("template_", 0) == 0) {
+            ++builtinCount;
+            EXPECT_TRUE(l.value("wheelSwitchEnabled", false));
+        }
+    }
+    EXPECT_TRUE(foundCustom);
+    EXPECT_EQ(builtinCount, 6);
+    EXPECT_EQ(sz.value("activeLayoutId", ""), "custom_hub");
+    EXPECT_EQ(sz["monitorBindings"].value("MON-1", ""), "custom_hub");
+
+    if (prevCtrlSettings.contains("settings") && prevCtrlSettings["settings"].is_object()) {
+        ctrl.updateSettings({{"settings", prevCtrlSettings["settings"]}});
+    }
+    if (hadWm) {
+        cfg.set<nlohmann::json>("/windowManager", prevWm);
+    }
+    std::error_code ec;
+    std::filesystem::remove(resultPath, ec);
+}
+
 TEST(WindowKitControllerTest, ConcurrentMonitorAuditMatchesLiveHardwareIdWithoutFalseStale) {
     auto& cfg = ConfigManager::instance();
     auto& ctrl = WindowKitController::instance();

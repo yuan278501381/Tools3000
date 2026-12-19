@@ -802,14 +802,14 @@ export component LayoutHubWindow inherits Window {
                             overflow: elide;
                         }
 
-                        if root.modal-mode == 1 || root.modal-mode == 2 : Rectangle {
+                        if root.modal-mode == 2 : Rectangle {
                             width: 30px; height: 30px; border-radius: 6px;
                             background: dup-ta.has-hover ? ThemeTokens.btn-ghost-hover : transparent;
                             VectorIcon { x: 7px; y: 7px; icon-size: 16px; path-data: LucidePaths.copy; icon-color: ThemeTokens.text-secondary; }
                             dup-ta := TouchArea { mouse-cursor: pointer; clicked => { root.modal-duplicate(); } }
                         }
 
-                        if root.modal-mode == 2 : Rectangle {
+                        if root.modal-mode == 1 || root.modal-mode == 2 : Rectangle {
                             width: 30px; height: 30px; border-radius: 6px;
                             background: del-ta.has-hover ? ThemeTokens.danger-hover-bg : transparent;
                             VectorIcon { x: 7px; y: 7px; icon-size: 16px; path-data: LucidePaths.trash; icon-color: ThemeTokens.danger; }
