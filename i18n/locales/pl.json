@@ -10302,7 +10302,11 @@
     "gen_ui_scale_auto": "Automatyczna (inteligentne HiDPI)",
     "cap_copy_drop_file_title": "Kopiuj zrzut także jako plik obrazu (CF_HDROP)",
     "search_empty_index_status": "Indeks jest pusty (0 elementów) · Naciśnij F5, aby odbudować",
-    "system_update_signature_invalid": "Weryfikacja podpisu cyfrowego instalatora nie powiodła się (częste przy aktualizacji ze starszej wersji z innym certyfikatem). Kliknij „Otwórz stronę publikacji” po prawej, aby raz ręcznie pobrać i zainstalować na obecną wersję; wszystkie ustawienia osobiste zostaną w pełni zachowane."
+    "system_update_signature_invalid": "Weryfikacja podpisu cyfrowego instalatora nie powiodła się (częste przy aktualizacji ze starszej wersji z innym certyfikatem). Kliknij „Otwórz stronę publikacji” po prawej, aby raz ręcznie pobrać i zainstalować na obecną wersję; wszystkie ustawienia osobiste zostaną w pełni zachowane.",
+    "search_excluded_drives_chip": "Wykluczone {{drives}}",
+    "search_file_not_found_notice": "Nie znaleziono lub przeniesiono plik: {{name}}",
+    "search_reveal_failed_notice": "Nie udało się wskazać pliku: {{name}}",
+    "search_open_failed_notice": "Nie udało się otworzyć pliku: {{name}}"
   },
   "workflows": {
     "hero_title": "Super Panel i szybkie akcje",

@@ -10302,7 +10302,11 @@
     "gen_ui_scale_auto": "Automático (HiDPI inteligente)",
     "cap_copy_drop_file_title": "Copiar captura también como archivo de imagen (CF_HDROP)",
     "search_empty_index_status": "Índice vacío (0 elementos) · Pulsa F5 para reconstruir",
-    "system_update_signature_invalid": "La verificación de la firma digital del instalador falló (frecuente al actualizar desde una versión anterior con distinto certificado). Haz clic en «Abrir página de publicación» a la derecha para descargar e instalar encima una vez; toda tu configuración personal se conservará intacta."
+    "system_update_signature_invalid": "La verificación de la firma digital del instalador falló (frecuente al actualizar desde una versión anterior con distinto certificado). Haz clic en «Abrir página de publicación» a la derecha para descargar e instalar encima una vez; toda tu configuración personal se conservará intacta.",
+    "search_excluded_drives_chip": "Excluidas {{drives}}",
+    "search_file_not_found_notice": "Archivo no encontrado o movido: {{name}}",
+    "search_reveal_failed_notice": "No se pudo ubicar el archivo: {{name}}",
+    "search_open_failed_notice": "No se pudo abrir el archivo: {{name}}"
   },
   "workflows": {
     "hero_title": "Super Panel y acciones rápidas",

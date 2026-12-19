@@ -10302,7 +10302,11 @@
     "gen_ui_scale_auto": "Tự động (HiDPI thông minh)",
     "cap_copy_drop_file_title": "Đồng thời sao chép ảnh chụp dưới dạng tệp ảnh (CF_HDROP)",
     "search_empty_index_status": "Chỉ mục trống (0 mục) · Nhấn F5 để xây dựng lại",
-    "system_update_signature_invalid": "Xác minh chữ ký số của trình cài đặt không thành công (thường gặp khi nâng cấp khác chứng chỉ từ phiên bản cũ). Hãy nhấp vào \"Mở trang phát hành\" ở bên phải để tải thủ công và cài đè một lần; toàn bộ cấu hình cá nhân sẽ được giữ nguyên."
+    "system_update_signature_invalid": "Xác minh chữ ký số của trình cài đặt không thành công (thường gặp khi nâng cấp khác chứng chỉ từ phiên bản cũ). Hãy nhấp vào \"Mở trang phát hành\" ở bên phải để tải thủ công và cài đè một lần; toàn bộ cấu hình cá nhân sẽ được giữ nguyên.",
+    "search_excluded_drives_chip": "Đã loại trừ {{drives}}",
+    "search_file_not_found_notice": "Không tìm thấy hoặc tệp đã bị di chuyển: {{name}}",
+    "search_reveal_failed_notice": "Không thể định vị tệp: {{name}}",
+    "search_open_failed_notice": "Không thể mở tệp: {{name}}"
   },
   "workflows": {
     "hero_title": "Siêu Bảng điều khiển & Thao tác nhanh",

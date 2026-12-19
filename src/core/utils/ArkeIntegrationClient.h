@@ -51,6 +51,15 @@ public:
     /// 判断窗口是否为 Arke 主窗口（类名严格匹配 "ArkeWindow"，自动排除 "ArkeWindow.Popup"）
     static bool isArkeMainWindow(HWND hwnd) noexcept;
 
+    /// 枚举查找最佳 Arke 主窗口（优先可见且非最小化 -> 可见 -> 任意已存在）
+    static HWND findMainWindow() noexcept;
+
+    /// 纯策略：命中 Arke 且需在父目录高亮定位目标项时，走官方 v1 WM_COPYDATA 选中
+    static bool shouldUseIntegrationSelect(
+        std::string_view resolvedManagerId,
+        bool revealInParent,
+        std::wstring_view fileName) noexcept;
+
     /// 构造 Arke 单实例命名管道完整路径（\\.\pipe\arke.<sessionId>.<username>）
     static std::wstring buildPipePath(DWORD sessionId, std::wstring_view username);
 

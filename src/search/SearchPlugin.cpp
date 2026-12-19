@@ -1061,7 +1061,7 @@ bool pushMemoryPolicyToRunningService(bool force) {
     DWORD err = ERROR_SUCCESS;
     auto resp = querySearchService(req.dump(), err, /*autoStart=*/false, 2000);
     if (!resp || resp->empty()) return false;
-    (void)pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/true);
+    (void)pushIndexExcludeDrivesToRunningService(/*onlyIfConfigured=*/false);
     g_memoryPolicySynced.store(true, std::memory_order_release);
     return true;
 }

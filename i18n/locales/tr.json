@@ -10302,7 +10302,11 @@
     "gen_ui_scale_auto": "Otomatik (Akıllı HiDPI)",
     "cap_copy_drop_file_title": "Ekran görüntüsünü resim dosyası olarak da kopyala (CF_HDROP)",
     "search_empty_index_status": "Dizin boş (0 öğe) · Yeniden oluşturmak için F5'e basın",
-    "system_update_signature_invalid": "Yükleyici dijital imza doğrulaması başarısız oldu (eski sürümden farklı sertifikaya yükseltirken sık görülür). Sağdaki \"Yayınlama sayfasını aç\" düğmesine tıklayıp bir kez manuel olarak indirip üzerine kurun; tüm kişisel ayarlarınız eksiksiz korunur."
+    "system_update_signature_invalid": "Yükleyici dijital imza doğrulaması başarısız oldu (eski sürümden farklı sertifikaya yükseltirken sık görülür). Sağdaki \"Yayınlama sayfasını aç\" düğmesine tıklayıp bir kez manuel olarak indirip üzerine kurun; tüm kişisel ayarlarınız eksiksiz korunur.",
+    "search_excluded_drives_chip": "Hariç {{drives}}",
+    "search_file_not_found_notice": "Dosya bulunamadı veya taşındı: {{name}}",
+    "search_reveal_failed_notice": "Dosya konumu gösterilemedi: {{name}}",
+    "search_open_failed_notice": "Dosya açılamadı: {{name}}"
   },
   "workflows": {
     "hero_title": "Süper Panel ve Hızlı Eylemler",

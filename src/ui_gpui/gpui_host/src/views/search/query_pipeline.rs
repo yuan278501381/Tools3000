@@ -1763,6 +1763,12 @@ impl SearchAppView {
                     self.rebuilding_index = false;
                     self.action_notice = Some(note);
                 }
+                AsyncUiUpdate::OpenHitFinished {
+                    name,
+                    reveal,
+                    ok,
+                    not_found,
+                } => self.finish_open_hit(name, reveal, ok, not_found),
             }
         }
 
@@ -1930,6 +1936,9 @@ impl SearchAppView {
             .max(parse_u64_field(val, "indexSizeBytes"));
         if db_sz > 0 {
             self.db_stats.db_size_bytes = db_sz;
+        }
+        if let Some(arr) = val.get("excludedDrives").and_then(Value::as_array) {
+            self.db_stats.excluded_drives = arr.iter().filter_map(Value::as_str).map(|x| x.trim().trim_end_matches(':').to_ascii_uppercase()).filter(|x| !x.is_empty()).collect();
         }
     }
 

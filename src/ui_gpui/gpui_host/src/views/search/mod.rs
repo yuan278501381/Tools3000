@@ -245,6 +245,12 @@ enum AsyncUiUpdate {
     ScopeBrowseFolderPicked(String),
     ExcludeBrowseFolderPicked(String),
     ActionNotice(String),
+    OpenHitFinished {
+        name: String,
+        reveal: bool,
+        ok: bool,
+        not_found: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -281,6 +287,7 @@ pub struct SearchAppView {
     query: String,
     folder_scope: Option<String>,
     pending_scope_from_picker: Option<String>,
+    pending_hide_after_open: bool,
     folder_picker_open: bool,
     search_mode: &'static str, // "name" | "content" | "both"
     category: &'static str,
@@ -824,6 +831,7 @@ impl SearchAppView {
             query: init_q,
             folder_scope: init_scope,
             pending_scope_from_picker: None,
+            pending_hide_after_open: false,
             folder_picker_open: false,
             search_mode: "name",
             category: "all",
@@ -1198,6 +1206,7 @@ impl SearchAppView {
         self.property_picker_modal = None;
         self.pinned_editor_modal = None;
         self.pending_scope_from_picker = None;
+        self.pending_hide_after_open = false;
         self.folder_picker_open = false;
         self.stop_active_search(cx);
         // 仅关闭服务端分页会话（不 0ms 暴清图标与首屏前 24 条结果，连续高频 Alt+Space 零闪烁；30s 后由温瘦身回收）
