@@ -1551,7 +1551,6 @@ impl WindowKitConfig {
                     }
                 }
             }
-
             if let Some(custom_layouts) = sz.get("layouts").and_then(|v| v.as_array()) {
                 // 内置模板严格只读、不可删除：默认 6 套模板始终保留，持久化数据仅覆盖同 ID 属性并追加自定义布局。
                 for item in custom_layouts {
@@ -1566,8 +1565,13 @@ impl WindowKitConfig {
                     }
                 }
             }
+            // 旧版默认 Grid 模板与 Columns 重复（1×3）：升级为 2×2 四宫格，保留名称/间距/滚轮勾选
+            if let Some(g) = cfg.snap_zones.layouts.iter_mut().find(|l| l.id == "template_grid" && l.zone_count == 3 && ((l.layout_type == ZoneLayoutType::Grid && l.rows == 1 && l.columns == 3) || (l.layout_type == ZoneLayoutType::Canvas && l.zones.len() == 3))) {
+                let (wheel, gap, show, hi) = (g.wheel_switch_enabled, g.gap, g.show_spacing, g.highlight_distance);
+                let mut up = ZoneLayout::from_template(TemplateKind::Grid, 4, show, gap.unwrap_or(16)); up.wheel_switch_enabled = wheel; up.highlight_distance = hi; *g = up;
+            }
+            for l in cfg.snap_zones.layouts.iter_mut().filter(|l| l.built_in && l.template_kind.is_some()) { l.name = ZoneLayout::from_template(l.template_kind.unwrap(), 0, false, 0).name; }
         }
-
         if let Some(aot) = root.get("alwaysOnTop") {
             cfg.always_on_top.show_border = aot.get_bool("showBorder", true);
             cfg.always_on_top.border_color = aot.get_str("borderColor", "#F59E0B").to_string();
@@ -1766,7 +1770,7 @@ pub fn builtin_zone_presets() -> Vec<ZoneLayout> {
         ZoneLayout::from_template(TemplateKind::Focus, 3, true, 16),
         ZoneLayout::from_template(TemplateKind::Columns, 3, true, 16),
         ZoneLayout::from_template(TemplateKind::Rows, 3, true, 16),
-        ZoneLayout::from_template(TemplateKind::Grid, 3, true, 16),
+        ZoneLayout::from_template(TemplateKind::Grid, 4, true, 16),
         ZoneLayout::from_template(TemplateKind::PriorityGrid, 3, true, 16),
     ]
 }
@@ -2016,6 +2020,7 @@ mod tests {
         assert_eq!(cfg.snap_zones.layouts[2].template_kind, Some(TemplateKind::Columns));
         assert_eq!(cfg.snap_zones.layouts[3].template_kind, Some(TemplateKind::Rows));
         assert_eq!(cfg.snap_zones.layouts[4].template_kind, Some(TemplateKind::Grid));
+        assert_eq!((cfg.snap_zones.layouts[4].zone_count, cfg.snap_zones.layouts[4].rows, cfg.snap_zones.layouts[4].columns), (4, 2, 2));
         assert_eq!(cfg.snap_zones.layouts[5].template_kind, Some(TemplateKind::PriorityGrid));
     }
 
