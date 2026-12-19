@@ -8,6 +8,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/OutOfProcessFileDialog.h"
+#include "core/backup/BackupMergeCompat.h"
 #include "core/backup/ConfigBackupService.h"
 #include "core/Tools3000Version.h"
 
@@ -440,79 +441,12 @@ void registerBackupHandlers(MessageBridge& bridge) {
         if (!params.is_object()) {
             return {{"success", false}, {"errorCode", "invalid_params"}};
         }
-        auto current = ConfigBackupService::instance().getSettings();
+        const auto current = ConfigBackupService::instance().getSettings();
+        CloudBackupSettings next{};
         CloudBackupSecretUpdates secrets{};
+        BackupMergeCompat::applySettingsUpdateParams(current, params, next, secrets);
 
-        if (params.contains("enabled") && params["enabled"].is_boolean()) current.enabled = params["enabled"].get<bool>();
-        if (params.contains("provider") && params["provider"].is_string()) {
-            const auto p = ConfigBackupService::providerFromString(params["provider"].get<std::string>());
-            if (p != BackupProviderType::None) current.provider = p;
-        }
-        if (params.contains("autoBackupOnExit") && params["autoBackupOnExit"].is_boolean()) {
-            current.autoBackupOnExit = params["autoBackupOnExit"].get<bool>();
-        }
-        if (params.contains("keepCount") && params["keepCount"].is_number_integer()) {
-            current.keepCount = params["keepCount"].get<int>();
-        }
-        if (params.contains("encryptionEnabled") && params["encryptionEnabled"].is_boolean()) {
-            current.encryptionEnabled = params["encryptionEnabled"].get<bool>();
-        }
-        if (params.contains("scope") && params["scope"].is_object()) {
-            current.scope = ConfigBackupService::scopeFromJson(params["scope"], current.scope);
-        }
-        if (params.contains("folderPath") && params["folderPath"].is_string()) {
-            current.folderPath = params["folderPath"].get<std::string>();
-        }
-        if (params.contains("webdavUrl") && params["webdavUrl"].is_string()) {
-            current.webdavUrl = params["webdavUrl"].get<std::string>();
-        }
-        if (params.contains("webdavUsername") && params["webdavUsername"].is_string()) {
-            current.webdavUsername = params["webdavUsername"].get<std::string>();
-        }
-        if (params.value("clearWebdavPassword", false)) {
-            secrets.updateWebdavPassword = true;
-            secrets.webdavPassword.clear();
-        } else if (params.contains("webdavPassword") && params["webdavPassword"].is_string() &&
-                   !params["webdavPassword"].get<std::string>().empty()) {
-            secrets.updateWebdavPassword = true;
-            secrets.webdavPassword = params["webdavPassword"].get<std::string>();
-        }
-        if (params.contains("s3Endpoint") && params["s3Endpoint"].is_string()) {
-            current.s3Endpoint = params["s3Endpoint"].get<std::string>();
-        }
-        if (params.contains("s3Region") && params["s3Region"].is_string()) {
-            current.s3Region = params["s3Region"].get<std::string>();
-        }
-        if (params.contains("s3Bucket") && params["s3Bucket"].is_string()) {
-            current.s3Bucket = params["s3Bucket"].get<std::string>();
-        }
-        if (params.contains("s3Prefix") && params["s3Prefix"].is_string()) {
-            current.s3Prefix = params["s3Prefix"].get<std::string>();
-        }
-        if (params.contains("s3AccessKeyId") && params["s3AccessKeyId"].is_string()) {
-            current.s3AccessKeyId = params["s3AccessKeyId"].get<std::string>();
-        }
-        if (params.contains("s3ForcePathStyle") && params["s3ForcePathStyle"].is_boolean()) {
-            current.s3ForcePathStyle = params["s3ForcePathStyle"].get<bool>();
-        }
-        if (params.value("clearS3SecretKey", false)) {
-            secrets.updateS3SecretKey = true;
-            secrets.s3SecretKey.clear();
-        } else if (params.contains("s3SecretKey") && params["s3SecretKey"].is_string() &&
-                   !params["s3SecretKey"].get<std::string>().empty()) {
-            secrets.updateS3SecretKey = true;
-            secrets.s3SecretKey = params["s3SecretKey"].get<std::string>();
-        }
-        if (params.value("clearEncryptionPassphrase", false)) {
-            secrets.updateEncryptionPassphrase = true;
-            secrets.encryptionPassphrase.clear();
-        } else if (params.contains("encryptionPassphrase") && params["encryptionPassphrase"].is_string() &&
-                   !params["encryptionPassphrase"].get<std::string>().empty()) {
-            secrets.updateEncryptionPassphrase = true;
-            secrets.encryptionPassphrase = params["encryptionPassphrase"].get<std::string>();
-        }
-
-        const bool ok = ConfigBackupService::instance().saveSettings(current, secrets);
+        const bool ok = ConfigBackupService::instance().saveSettings(next, secrets);
         const auto updated = ConfigBackupService::instance().getSettings();
         return {
             {"success", ok},

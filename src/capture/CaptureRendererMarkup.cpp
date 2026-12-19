@@ -87,6 +87,9 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
         case ToolbarCommand::Cancel:
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionCancel, rect, brush, scale);
             return;
+        case ToolbarCommand::ToggleToolbarCustomizer:
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionCustomizeToolbar, rect, brush, scale);
+            return;
         case ToolbarCommand::Undo:
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionUndo, rect, brush, scale);
             return;
@@ -940,7 +943,7 @@ void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
     }
 
     const float scale = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;
-    const bool isDark = true;
+    const bool isDark = FloatingGlassBar::isEffectiveDarkMode();
     IDWriteTextFormat* toastFmt = m_hudPrimaryFormat ? m_hudPrimaryFormat.Get() : m_infoTextFormat.Get();
     const std::wstring cleanMsg = std::wstring(
         tools3000::ui::ToastStyle::stripMachineStatusPrefix(state.loupeToastMessage));

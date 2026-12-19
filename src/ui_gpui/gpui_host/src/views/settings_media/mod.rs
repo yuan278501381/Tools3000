@@ -4,7 +4,7 @@
 // 职责切分：
 //   - todo_settings.rs           : 待办清单本地数据库工作台
 //   - capture.rs                 : 截图快捷栏、文件名模板、贴图 32 组与固定选区
-//   - capture_toolbar.rs         : 截图工具栏拖拽排序与显隐定制器
+//   - capture_toolbar.rs         : 截图快捷键录制与校验
 //   - capture_recording_studio.rs: 3 模式录屏与演播室运镜水印工作台
 //   - capture_history.rs         : 截图历史缩略图网格与多维筛选
 //   - ocr_recognize.rs           : OCR 文字识别健康态与自定义视觉大模型
@@ -26,12 +26,12 @@ pub(in self) use gpui_kit::component::button::ButtonVariants;
 pub(in self) use gpui_kit::component::input::{Input, InputState, Textarea};
 pub(in self) use gpui_kit::component::switch::Switch;
 pub(in self) use gpui_kit::component::tooltip::Tooltip;
-pub(in self) use gpui_kit::component::{h_flex, v_flex, Disableable};
+pub(in self) use gpui_kit::component::{v_flex, Disableable};
 pub(in self) use gpui_kit::prelude::FluentBuilder;
 pub(in self) use gpui_kit::{
-    div, hsla, img, px, relative, rgb, AnyElement, AppContext, ClipboardItem, Context, Div,
+    div, img, px, relative, rgb, AppContext, ClipboardItem, Context, Div,
     ElementId, FontWeight, Hsla, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, SharedString, Stateful,
+    ObjectFit, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledImage, Window,
 };
 pub(in self) use serde_json::{json, Value};
@@ -59,7 +59,7 @@ pub(in self) use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiP
 pub(in self) use crate::typography::TypographyExt;
 pub(in self) use crate::ui_primitives::{
     app_icon_badge, elevated_card, entity_chip_remove_btn, find_offline_pack_spec, flat_divider,
-    floating_shadows, get_cached_process_icon, gradient_hero_card, kbd_cap, kbd_combo,
+    get_cached_process_icon, gradient_hero_card, kbd_cap, kbd_combo,
     kbd_combo_compact, micro_tag, notice_banner, offline_model_manifest_panel, pill_shadows,
     pulsing_status_pill, removable_entity_chip_custom_icon, removable_entity_chip_with_icon,
     section_heading, segmented_item, segmented_track, status_pill, t3k_btn_icon,
@@ -80,7 +80,6 @@ mod text_expander;
 mod todo_settings;
 
 pub(super) use capture_history::clear_history_thumbnail_cache;
-pub(super) use capture_toolbar::CaptureToolbarDrag;
 
 pub(in self) use capture_recording_studio::format_monitor_device_label;
 pub(in self) use capture_toolbar::DEFAULT_CAPTURE_ACTION_SHORTCUTS;
@@ -89,13 +88,6 @@ pub(in self) use ocr_translate::is_bilibili_index_url;
 use capture::{append_capture_filename_token, preview_capture_filename_template};
 #[cfg(test)]
 use capture_history::{collect_history_source_apps, filter_history_indices};
-#[cfg(test)]
-use capture_toolbar::{
-    active_capture_toolbar_preset, default_capture_toolbar_order,
-    normalize_capture_toolbar_hidden, normalize_capture_toolbar_order,
-    reorder_capture_toolbar_slice, CAPTURE_TOOLBAR_ITEMS, CAPTURE_TOOLBAR_PRESETS,
-    CAPTURE_TOOLBAR_ROW_H,
-};
 #[cfg(test)]
 use clipboard::{clipboard_exe_same, parse_clipboard_excluded_apps};
 #[cfg(test)]
@@ -631,98 +623,5 @@ mod tests {
         assert_eq!(test_own["apiKey"], json!("sk-or-abc"));
         assert_eq!(test_own["model"], json!("google/gemini-2.5-flash"));
         assert_eq!(test_own["timeoutMs"], json!(45_000));
-    }
-
-    #[test]
-    fn capture_toolbar_customizer_registry_normalization_presets_and_drag_reorder_work() {
-        use crate::assets_icons::{t3k_icon_path, Tools3000Assets};
-        use gpui_kit::AssetSource as _;
-
-        // 1. 权威 20 项 ID 完整唯一且全部图标真实内嵌于 assets_icons.rs
-        assert_eq!(CAPTURE_TOOLBAR_ITEMS.len(), 20);
-        let mut seen = HashSet::new();
-        for item in CAPTURE_TOOLBAR_ITEMS {
-            assert!(seen.insert(item.id), "duplicate toolbar item id: {}", item.id);
-            let path = t3k_icon_path(item.icon);
-            let loaded = Tools3000Assets.load(path.as_ref()).expect("load ok");
-            assert!(
-                loaded.is_some(),
-                "missing embedded svg for toolbar item {} -> {}",
-                item.id,
-                path
-            );
-        }
-
-        // 2. 顺序归一化：去重、忽略未知项、自动补全遗漏项，长度恒为 20
-        let raw_order = vec![
-            "save".to_string(),
-            "copy".to_string(),
-            "unknown_ghost".to_string(),
-            "save".to_string(),
-            "ocr".to_string(),
-        ];
-        let norm_order = normalize_capture_toolbar_order(&raw_order);
-        assert_eq!(norm_order.len(), 20);
-        assert_eq!(&norm_order[..3], &["save", "copy", "ocr"]);
-        assert_eq!(norm_order[3], "shape");
-
-        // 3. 隐藏项归一化：去重与过滤未知项
-        let norm_hidden = normalize_capture_toolbar_hidden(&[
-            "beauty".into(),
-            "nope".into(),
-            "beauty".into(),
-            "scroll".into(),
-        ]);
-        assert_eq!(norm_hidden, vec!["beauty".to_string(), "scroll".to_string()]);
-
-        // 4. 3 套场景预设精确匹配
-        let def_order = default_capture_toolbar_order();
-        assert_eq!(active_capture_toolbar_preset(&def_order, &[]), Some("full"));
-        let lite_hidden: Vec<String> = CAPTURE_TOOLBAR_PRESETS[1]
-            .hidden
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
-        assert_eq!(
-            active_capture_toolbar_preset(&def_order, &lite_hidden),
-            Some("annotate_lite")
-        );
-        let min_hidden: Vec<String> = CAPTURE_TOOLBAR_PRESETS[2]
-            .hidden
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
-        assert_eq!(
-            active_capture_toolbar_preset(&def_order, &min_hidden),
-            Some("minimal")
-        );
-        // 极简快截恰好保留 10 项核心工具
-        assert_eq!(CAPTURE_TOOLBAR_ITEMS.len() - min_hidden.len(), 10);
-        // 一旦打乱顺序，不再命中任何固定顺序预设
-        assert_eq!(active_capture_toolbar_preset(&norm_order, &[]), None);
-
-        // 5. 原生指针拖拽状态机：4px 死区、槽位计算与重排结果
-        let mut drag = CaptureToolbarDrag::start("shape".into(), 0, 100.0, 200.0);
-        assert!(!drag.active);
-        // 2px 微抖不触发激活
-        drag.update_pointer(101.0, 202.0, def_order.len());
-        assert!(!drag.active);
-        assert!(drag.clone().finish(&def_order).is_none());
-
-        // 向下拖动 3 行高度 -> 激活并重排至索引 3
-        let changed = drag.update_pointer(101.0, 200.0 + CAPTURE_TOOLBAR_ROW_H * 3.0, def_order.len());
-        assert!(changed);
-        assert!(drag.active);
-        let reordered = drag.finish(&def_order).expect("must reorder after crossing deadzone");
-        assert_eq!(reordered.len(), 20);
-        assert_eq!(reordered[0], "pen");
-        assert!(reordered.iter().position(|x| x == "shape").unwrap() >= 2);
-
-        // 移动到自身或紧邻槽位返回 None（零无意义重排与 RPC）
-        assert!(reorder_capture_toolbar_slice(&def_order, 2, 2).is_none());
-        assert!(reorder_capture_toolbar_slice(&def_order, 2, 3).is_none());
-        let moved_top = reorder_capture_toolbar_slice(&def_order, 19, 0).expect("move last to first");
-        assert_eq!(moved_top[0], "save");
-        assert_eq!(moved_top[1], "shape");
     }
 }

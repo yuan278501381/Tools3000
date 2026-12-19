@@ -5,6 +5,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ocr/DeepOcrEngineInternal.h"
+#include "ocr/DeepOcrTileDetector.h"
 #include "ocr/OcrWorkerClient.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
@@ -1862,207 +1863,229 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
         }
 
         notifyHeartbeat("det_start");
-        // 1. DBNet 文本区域检测（3 档静态画布桶零重编译 + 多核并行张量填充 + 零拷贝直通）
+        // 1. DBNet 文本区域检测（常规尺寸 0 额外开销直通；超长截图自动纵向滑窗切片保清 + 跨片去重）
         const int origW = bgr.cols;
         const int origH = bgr.rows;
-        const int maxSide = (std::max)(origW, origH);
-        float desiredRatio = 1.0f;
-        if (maxSide > DeepOcrConstants::kDetMaxSideLen) {
-            desiredRatio = static_cast<float>(DeepOcrConstants::kDetMaxSideLen) / static_cast<float>(maxSide);
-        } else if (maxSide < 240) {
-            desiredRatio = 2.0f;
-        } else if (maxSide < 1180) {
-            desiredRatio = (std::min)(1.55f, static_cast<float>(DeepOcrConstants::kDetMaxSideLen) / static_cast<float>((std::max)(1, maxSide)));
-        }
 
-        cv::Mat probOut;
-        float ratioW = 1.0f;
-        float ratioH = 1.0f;
+        auto runSingleDbDetection = [&](const cv::Mat& detInputBgr) -> std::vector<DbDetectedQuad> {
+            const int inW = detInputBgr.cols;
+            const int inH = detInputBgr.rows;
+            const int maxSide = (std::max)(inW, inH);
+            float desiredRatio = 1.0f;
+            if (maxSide > DeepOcrConstants::kDetMaxSideLen) {
+                desiredRatio = static_cast<float>(DeepOcrConstants::kDetMaxSideLen) / static_cast<float>(maxSide);
+            } else if (maxSide < 240) {
+                desiredRatio = 2.0f;
+            } else if (maxSide < 1180) {
+                desiredRatio = (std::min)(1.55f, static_cast<float>(DeepOcrConstants::kDetMaxSideLen) / static_cast<float>((std::max)(1, maxSide)));
+            }
 
-        if (m_useWinMl && m_winMl) {
-            if (!m_winMl->usingDirectMLGpu) {
-                // WinML CPU SIMD 动态精确 32 对齐画布（0 固定大桶无效像素浪费，仅需单一 detSession）
-                const int alignW = (std::max)(DeepOcrConstants::kDetStrideAlign,
-                    static_cast<int>(std::round(static_cast<float>(origW) * desiredRatio / 32.0f)) * 32);
-                const int alignH = (std::max)(DeepOcrConstants::kDetStrideAlign,
-                    static_cast<int>(std::round(static_cast<float>(origH) * desiredRatio / 32.0f)) * 32);
-                ratioW = static_cast<float>(alignW) / static_cast<float>(origW);
-                ratioH = static_cast<float>(alignH) / static_cast<float>(origH);
+            cv::Mat probOut;
+            float ratioW = 1.0f;
+            float ratioH = 1.0f;
 
-                cv::Mat detResized;
-                cv::resize(detSourceBgr, detResized, cv::Size(alignW, alignH), 0.0, 0.0,
-                           desiredRatio < 1.0f ? cv::INTER_AREA : cv::INTER_LINEAR);
+            if (m_useWinMl && m_winMl) {
+                if (!m_winMl->usingDirectMLGpu) {
+                    // WinML CPU SIMD 动态精确 32 对齐画布（0 固定大桶无效像素浪费，仅需单一 detSession）
+                    const int alignW = (std::max)(DeepOcrConstants::kDetStrideAlign,
+                        static_cast<int>(std::round(static_cast<float>(inW) * desiredRatio / 32.0f)) * 32);
+                    const int alignH = (std::max)(DeepOcrConstants::kDetStrideAlign,
+                        static_cast<int>(std::round(static_cast<float>(inH) * desiredRatio / 32.0f)) * 32);
+                    ratioW = static_cast<float>(alignW) / static_cast<float>(inW);
+                    ratioH = static_cast<float>(alignH) / static_cast<float>(inH);
 
-                if (waml::LearningModelSession* detSess = m_winMl->ensureDetSession(0)) {
-                    m_activeSessionCountAtomic.store(m_winMl->countActiveSessions(), std::memory_order_release);
-                    auto detTensor = waml::TensorFloat::Create(
-                        winrt::single_threaded_vector<int64_t>({1, 3, alignH, alignW}));
-                    {
-                        WinMlTensorBufferLock inLock(detTensor);
-                        const size_t plane = static_cast<size_t>(alignH) * static_cast<size_t>(alignW);
-                        if (inLock.data && inLock.floatCount >= plane * 3) {
-                            float* c0 = inLock.data;
-                            float* c1 = inLock.data + plane;
-                            float* c2 = inLock.data + plane * 2;
-                            cv::parallel_for_(cv::Range(0, alignH), [&](const cv::Range& range) {
-                                constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
-                                constexpr float kInvStd[3] = {1.0f / 0.229f, 1.0f / 0.224f, 1.0f / 0.225f};
-                                constexpr float kInv255 = 1.0f / 255.0f;
-                                for (int y = range.start; y < range.end; ++y) {
-                                    const auto* row = detResized.ptr<cv::Vec3b>(y);
-                                    const size_t base = static_cast<size_t>(y) * static_cast<size_t>(alignW);
-                                    for (int x = 0; x < alignW; ++x) {
-                                        c0[base + x] = (static_cast<float>(row[x][0]) * kInv255 - kMean[0]) * kInvStd[0];
-                                        c1[base + x] = (static_cast<float>(row[x][1]) * kInv255 - kMean[1]) * kInvStd[1];
-                                        c2[base + x] = (static_cast<float>(row[x][2]) * kInv255 - kMean[2]) * kInvStd[2];
+                    cv::Mat detResized;
+                    cv::resize(detInputBgr, detResized, cv::Size(alignW, alignH), 0.0, 0.0,
+                               desiredRatio < 1.0f ? cv::INTER_AREA : cv::INTER_LINEAR);
+
+                    if (waml::LearningModelSession* detSess = m_winMl->ensureDetSession(0)) {
+                        m_activeSessionCountAtomic.store(m_winMl->countActiveSessions(), std::memory_order_release);
+                        auto detTensor = waml::TensorFloat::Create(
+                            winrt::single_threaded_vector<int64_t>({1, 3, alignH, alignW}));
+                        {
+                            WinMlTensorBufferLock inLock(detTensor);
+                            const size_t plane = static_cast<size_t>(alignH) * static_cast<size_t>(alignW);
+                            if (inLock.data && inLock.floatCount >= plane * 3) {
+                                float* c0 = inLock.data;
+                                float* c1 = inLock.data + plane;
+                                float* c2 = inLock.data + plane * 2;
+                                cv::parallel_for_(cv::Range(0, alignH), [&](const cv::Range& range) {
+                                    constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
+                                    constexpr float kInvStd[3] = {1.0f / 0.229f, 1.0f / 0.224f, 1.0f / 0.225f};
+                                    constexpr float kInv255 = 1.0f / 255.0f;
+                                    for (int y = range.start; y < range.end; ++y) {
+                                        const auto* row = detResized.ptr<cv::Vec3b>(y);
+                                        const size_t base = static_cast<size_t>(y) * static_cast<size_t>(alignW);
+                                        for (int x = 0; x < alignW; ++x) {
+                                            c0[base + x] = (static_cast<float>(row[x][0]) * kInv255 - kMean[0]) * kInvStd[0];
+                                            c1[base + x] = (static_cast<float>(row[x][1]) * kInv255 - kMean[1]) * kInvStd[1];
+                                            c2[base + x] = (static_cast<float>(row[x][2]) * kInv255 - kMean[2]) * kInvStd[2];
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        waml::LearningModelBinding binding(*detSess);
+                        binding.Bind(m_winMl->detInName, detTensor);
+                        auto evalRes = detSess->Evaluate(binding, L"");
+                        auto outTensor = evalRes.Outputs().Lookup(m_winMl->detOutName).as<waml::TensorFloat>();
+                        const auto outShape = outTensor.Shape();
+                        if (outShape.Size() >= 4) {
+                            const int outH = static_cast<int>(outShape.GetAt(2));
+                            const int outW = static_cast<int>(outShape.GetAt(3));
+                            const size_t needFloats = static_cast<size_t>(outH) * static_cast<size_t>(outW);
+                            if (outH > 0 && outW > 0) {
+                                probOut.create(outH, outW, CV_32FC1);
+                                WinMlTensorBufferLock outLock(outTensor);
+                                if (outLock.data && outLock.floatCount >= needFloats) {
+                                    std::memcpy(probOut.ptr<float>(), outLock.data, needFloats * sizeof(float));
+                                } else {
+                                    outLock.release();
+                                    auto vecView = outTensor.GetAsVectorView();
+                                    vecView.GetMany(0, winrt::array_view<float>(probOut.ptr<float>(), probOut.ptr<float>() + needFloats));
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    const int tentativeW = static_cast<int>(std::round(static_cast<float>(inW) * desiredRatio));
+                    const int tentativeH = static_cast<int>(std::round(static_cast<float>(inH) * desiredRatio));
+                    size_t detBucketIdx = 1;
+                    if (tentativeW <= 960 && tentativeH <= 640) {
+                        detBucketIdx = 0;
+                    } else if (inH > inW) {
+                        detBucketIdx = 2;
+                    } else {
+                        detBucketIdx = 1;
+                    }
+
+                    const auto& bucketSpec = WinMlContext::kDetSpecs[detBucketIdx];
+                    const int canvasW = bucketSpec.w;
+                    const int canvasH = bucketSpec.h;
+                    const float fitScale = (std::min)(
+                        desiredRatio,
+                        (std::min)(static_cast<float>(canvasW) / static_cast<float>(inW),
+                                   static_cast<float>(canvasH) / static_cast<float>(inH)));
+                    const int validW = std::clamp(static_cast<int>(std::round(static_cast<float>(inW) * fitScale)), 16, canvasW);
+                    const int validH = std::clamp(static_cast<int>(std::round(static_cast<float>(inH) * fitScale)), 16, canvasH);
+                    ratioW = static_cast<float>(validW) / static_cast<float>(inW);
+                    ratioH = static_cast<float>(validH) / static_cast<float>(inH);
+
+                    cv::Mat detValid;
+                    cv::resize(detInputBgr, detValid, cv::Size(validW, validH), 0.0, 0.0,
+                               fitScale < 1.0f ? cv::INTER_AREA : cv::INTER_LINEAR);
+
+                    cv::Mat detCanvas;
+                    if (validW == canvasW && validH == canvasH) {
+                        detCanvas = detValid;
+                    } else {
+                        cv::copyMakeBorder(
+                            detValid, detCanvas,
+                            0, canvasH - validH, 0, canvasW - validW,
+                            cv::BORDER_REPLICATE);
+                    }
+
+                    if (waml::LearningModelSession* detSess = m_winMl->ensureDetSession(detBucketIdx)) {
+                        m_activeSessionCountAtomic.store(m_winMl->countActiveSessions(), std::memory_order_release);
+                        // 注意：严禁跨 Evaluate 复用绑定过 DirectML GPU 的 TensorFloat，否则 WinML GPU 缓存位不感知裸指针写回导致脏帧
+                        auto detTensor = waml::TensorFloat::Create(
+                            winrt::single_threaded_vector<int64_t>({1, 3, canvasH, canvasW}));
+                        {
+                            WinMlTensorBufferLock inLock(detTensor);
+                            const size_t plane = static_cast<size_t>(canvasH) * static_cast<size_t>(canvasW);
+                            if (inLock.data && inLock.floatCount >= plane * 3) {
+                                float* c0 = inLock.data;
+                                float* c1 = inLock.data + plane;
+                                float* c2 = inLock.data + plane * 2;
+                                cv::parallel_for_(cv::Range(0, canvasH), [&](const cv::Range& range) {
+                                    constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
+                                    constexpr float kInvStd[3] = {1.0f / 0.229f, 1.0f / 0.224f, 1.0f / 0.225f};
+                                    constexpr float kInv255 = 1.0f / 255.0f;
+                                    for (int y = range.start; y < range.end; ++y) {
+                                        const auto* row = detCanvas.ptr<cv::Vec3b>(y);
+                                        const size_t base = static_cast<size_t>(y) * static_cast<size_t>(canvasW);
+                                        for (int x = 0; x < canvasW; ++x) {
+                                            c0[base + x] = (static_cast<float>(row[x][0]) * kInv255 - kMean[0]) * kInvStd[0];
+                                            c1[base + x] = (static_cast<float>(row[x][1]) * kInv255 - kMean[1]) * kInvStd[1];
+                                            c2[base + x] = (static_cast<float>(row[x][2]) * kInv255 - kMean[2]) * kInvStd[2];
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        waml::LearningModelBinding binding(*detSess);
+                        binding.Bind(m_winMl->detInName, detTensor);
+                        auto evalRes = detSess->Evaluate(binding, L"");
+                        auto outTensor = evalRes.Outputs().Lookup(m_winMl->detOutName).as<waml::TensorFloat>();
+                        const auto outShape = outTensor.Shape();
+                        if (outShape.Size() >= 4) {
+                            const int outH = static_cast<int>(outShape.GetAt(2));
+                            const int outW = static_cast<int>(outShape.GetAt(3));
+                            const int cropOutW = (std::min)(validW, outW);
+                            const int cropOutH = (std::min)(validH, outH);
+                            const size_t needFloats = static_cast<size_t>(outH) * static_cast<size_t>(outW);
+                            if (cropOutH > 0 && cropOutW > 0) {
+                                probOut.create(cropOutH, cropOutW, CV_32FC1);
+                                WinMlTensorBufferLock outLock(outTensor);
+                                if (outLock.data && outLock.floatCount >= needFloats) {
+                                    for (int y = 0; y < cropOutH; ++y) {
+                                        std::memcpy(
+                                            probOut.ptr<float>(y),
+                                            outLock.data + static_cast<size_t>(y) * static_cast<size_t>(outW),
+                                            static_cast<size_t>(cropOutW) * sizeof(float));
+                                    }
+                                } else {
+                                    outLock.release();
+                                    std::vector<float> tmpOut(needFloats);
+                                    auto vecView = outTensor.GetAsVectorView();
+                                    vecView.GetMany(0, winrt::array_view<float>(tmpOut.data(), tmpOut.data() + needFloats));
+                                    for (int y = 0; y < cropOutH; ++y) {
+                                        std::memcpy(
+                                            probOut.ptr<float>(y),
+                                            tmpOut.data() + static_cast<size_t>(y) * static_cast<size_t>(outW),
+                                            static_cast<size_t>(cropOutW) * sizeof(float));
                                     }
                                 }
-                            });
-                        }
-                    }
-                    waml::LearningModelBinding binding(*detSess);
-                    binding.Bind(m_winMl->detInName, detTensor);
-                    auto evalRes = detSess->Evaluate(binding, L"");
-                    auto outTensor = evalRes.Outputs().Lookup(m_winMl->detOutName).as<waml::TensorFloat>();
-                    const auto outShape = outTensor.Shape();
-                    if (outShape.Size() >= 4) {
-                        const int outH = static_cast<int>(outShape.GetAt(2));
-                        const int outW = static_cast<int>(outShape.GetAt(3));
-                        const size_t needFloats = static_cast<size_t>(outH) * static_cast<size_t>(outW);
-                        if (outH > 0 && outW > 0) {
-                            probOut.create(outH, outW, CV_32FC1);
-                            WinMlTensorBufferLock outLock(outTensor);
-                            if (outLock.data && outLock.floatCount >= needFloats) {
-                                std::memcpy(probOut.ptr<float>(), outLock.data, needFloats * sizeof(float));
-                            } else {
-                                outLock.release();
-                                auto vecView = outTensor.GetAsVectorView();
-                                vecView.GetMany(0, winrt::array_view<float>(probOut.ptr<float>(), probOut.ptr<float>() + needFloats));
                             }
                         }
+                    } else {
+                        throw std::runtime_error("WinML GPU det session unavailable");
                     }
                 }
             } else {
-            const int tentativeW = static_cast<int>(std::round(static_cast<float>(origW) * desiredRatio));
-            const int tentativeH = static_cast<int>(std::round(static_cast<float>(origH) * desiredRatio));
-            size_t detBucketIdx = 1;
-            if (tentativeW <= 960 && tentativeH <= 640) {
-                detBucketIdx = 0;
-            } else if (origH > origW) {
-                detBucketIdx = 2;
-            } else {
-                detBucketIdx = 1;
+                const int alignW = (std::max)(DeepOcrConstants::kDetStrideAlign,
+                    static_cast<int>(std::round(static_cast<float>(inW) * desiredRatio / 32.0f)) * 32);
+                const int alignH = (std::max)(DeepOcrConstants::kDetStrideAlign,
+                    static_cast<int>(std::round(static_cast<float>(inH) * desiredRatio / 32.0f)) * 32);
+                ratioW = static_cast<float>(alignW) / static_cast<float>(inW);
+                ratioH = static_cast<float>(alignH) / static_cast<float>(inH);
+                cv::Mat detResized;
+                cv::resize(detInputBgr, detResized, cv::Size(alignW, alignH), 0.0, 0.0,
+                           desiredRatio < 1.0f ? cv::INTER_AREA : cv::INTER_LINEAR);
+                cv::Mat detBlob = makeDbNetBlob(detResized);
+                m_detNet.setInput(detBlob);
+                probOut = m_detNet.forward();
             }
 
-            const auto& bucketSpec = WinMlContext::kDetSpecs[detBucketIdx];
-            const int canvasW = bucketSpec.w;
-            const int canvasH = bucketSpec.h;
-            const float fitScale = (std::min)(
-                desiredRatio,
-                (std::min)(static_cast<float>(canvasW) / static_cast<float>(origW),
-                           static_cast<float>(canvasH) / static_cast<float>(origH)));
-            const int validW = std::clamp(static_cast<int>(std::round(static_cast<float>(origW) * fitScale)), 16, canvasW);
-            const int validH = std::clamp(static_cast<int>(std::round(static_cast<float>(origH) * fitScale)), 16, canvasH);
-            ratioW = static_cast<float>(validW) / static_cast<float>(origW);
-            ratioH = static_cast<float>(validH) / static_cast<float>(origH);
+            return postprocessDbMap(probOut, inW, inH, ratioW, ratioH);
+        };
 
-            cv::Mat detValid;
-            cv::resize(detSourceBgr, detValid, cv::Size(validW, validH), 0.0, 0.0,
-                       fitScale < 1.0f ? cv::INTER_AREA : cv::INTER_LINEAR);
-
-            cv::Mat detCanvas;
-            if (validW == canvasW && validH == canvasH) {
-                detCanvas = detValid;
-            } else {
-                cv::copyMakeBorder(
-                    detValid, detCanvas,
-                    0, canvasH - validH, 0, canvasW - validW,
-                    cv::BORDER_REPLICATE);
-            }
-
-            if (waml::LearningModelSession* detSess = m_winMl->ensureDetSession(detBucketIdx)) {
-                m_activeSessionCountAtomic.store(m_winMl->countActiveSessions(), std::memory_order_release);
-                // 注意：严禁跨 Evaluate 复用绑定过 DirectML GPU 的 TensorFloat，否则 WinML GPU 缓存位不感知裸指针写回导致脏帧
-                auto detTensor = waml::TensorFloat::Create(
-                    winrt::single_threaded_vector<int64_t>({1, 3, canvasH, canvasW}));
-                {
-                    WinMlTensorBufferLock inLock(detTensor);
-                    const size_t plane = static_cast<size_t>(canvasH) * static_cast<size_t>(canvasW);
-                    if (inLock.data && inLock.floatCount >= plane * 3) {
-                        float* c0 = inLock.data;
-                        float* c1 = inLock.data + plane;
-                        float* c2 = inLock.data + plane * 2;
-                        cv::parallel_for_(cv::Range(0, canvasH), [&](const cv::Range& range) {
-                            constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
-                            constexpr float kInvStd[3] = {1.0f / 0.229f, 1.0f / 0.224f, 1.0f / 0.225f};
-                            constexpr float kInv255 = 1.0f / 255.0f;
-                            for (int y = range.start; y < range.end; ++y) {
-                                const auto* row = detCanvas.ptr<cv::Vec3b>(y);
-                                const size_t base = static_cast<size_t>(y) * static_cast<size_t>(canvasW);
-                                for (int x = 0; x < canvasW; ++x) {
-                                    c0[base + x] = (static_cast<float>(row[x][0]) * kInv255 - kMean[0]) * kInvStd[0];
-                                    c1[base + x] = (static_cast<float>(row[x][1]) * kInv255 - kMean[1]) * kInvStd[1];
-                                    c2[base + x] = (static_cast<float>(row[x][2]) * kInv255 - kMean[2]) * kInvStd[2];
-                                }
-                            }
-                        });
-                    }
-                }
-                waml::LearningModelBinding binding(*detSess);
-                binding.Bind(m_winMl->detInName, detTensor);
-                auto evalRes = detSess->Evaluate(binding, L"");
-                auto outTensor = evalRes.Outputs().Lookup(m_winMl->detOutName).as<waml::TensorFloat>();
-                const auto outShape = outTensor.Shape();
-                if (outShape.Size() >= 4) {
-                    const int outH = static_cast<int>(outShape.GetAt(2));
-                    const int outW = static_cast<int>(outShape.GetAt(3));
-                    const int cropOutW = (std::min)(validW, outW);
-                    const int cropOutH = (std::min)(validH, outH);
-                    const size_t needFloats = static_cast<size_t>(outH) * static_cast<size_t>(outW);
-                    if (cropOutH > 0 && cropOutW > 0) {
-                        probOut.create(cropOutH, cropOutW, CV_32FC1);
-                        WinMlTensorBufferLock outLock(outTensor);
-                        if (outLock.data && outLock.floatCount >= needFloats) {
-                            for (int y = 0; y < cropOutH; ++y) {
-                                std::memcpy(
-                                    probOut.ptr<float>(y),
-                                    outLock.data + static_cast<size_t>(y) * static_cast<size_t>(outW),
-                                    static_cast<size_t>(cropOutW) * sizeof(float));
-                            }
-                        } else {
-                            outLock.release();
-                            std::vector<float> tmpOut(needFloats);
-                            auto vecView = outTensor.GetAsVectorView();
-                            vecView.GetMany(0, winrt::array_view<float>(tmpOut.data(), tmpOut.data() + needFloats));
-                            for (int y = 0; y < cropOutH; ++y) {
-                                std::memcpy(
-                                    probOut.ptr<float>(y),
-                                    tmpOut.data() + static_cast<size_t>(y) * static_cast<size_t>(outW),
-                                    static_cast<size_t>(cropOutW) * sizeof(float));
-                            }
-                        }
-                    }
-                }
-            } else {
-                throw std::runtime_error("WinML GPU det session unavailable");
-            }
-            }
+        std::vector<DbDetectedQuad> quads;
+        const DeepOcrTilePlan tilePlan = DeepOcrTileDetector::planVerticalTiles(origW, origH);
+        if (!tilePlan.useTiling) {
+            quads = runSingleDbDetection(detSourceBgr);
         } else {
-            const int alignW = (std::max)(DeepOcrConstants::kDetStrideAlign,
-                static_cast<int>(std::round(static_cast<float>(origW) * desiredRatio / 32.0f)) * 32);
-            const int alignH = (std::max)(DeepOcrConstants::kDetStrideAlign,
-                static_cast<int>(std::round(static_cast<float>(origH) * desiredRatio / 32.0f)) * 32);
-            ratioW = static_cast<float>(alignW) / static_cast<float>(origW);
-            ratioH = static_cast<float>(alignH) / static_cast<float>(origH);
-            cv::Mat detResized;
-            cv::resize(detSourceBgr, detResized, cv::Size(alignW, alignH), 0.0, 0.0,
-                       desiredRatio < 1.0f ? cv::INTER_AREA : cv::INTER_LINEAR);
-            cv::Mat detBlob = makeDbNetBlob(detResized);
-            m_detNet.setInput(detBlob);
-            probOut = m_detNet.forward();
+            std::vector<std::vector<DbDetectedQuad>> perTileQuads;
+            perTileQuads.reserve(tilePlan.tiles.size());
+            for (const auto& tile : tilePlan.tiles) {
+                notifyHeartbeat("det_tile");
+                const cv::Rect tileRoi(0, tile.yStart, origW, tile.height());
+                perTileQuads.push_back(runSingleDbDetection(detSourceBgr(tileRoi)));
+            }
+            quads = DeepOcrTileDetector::mergeTiledQuads(perTileQuads, tilePlan, origW, origH);
+            LOG_DEBUG("DeepOcrEngine: tiled vertical detection {}x{} split into {} tiles -> {} merged quads",
+                      origW, origH, tilePlan.tiles.size(), quads.size());
         }
-
-        auto quads = postprocessDbMap(probOut, origW, origH, ratioW, ratioH);
         detMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - tInferStart).count();
         detectedQuadCount = quads.size();

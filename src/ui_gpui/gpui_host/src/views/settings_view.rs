@@ -1161,8 +1161,6 @@ pub struct SettingsAppView {
     pub(super) history_starred_only: bool,
     pub(super) history_app_filter: String,
     pub(super) cap_tmpl_debounce_seq: u64,
-    pub(super) capture_toolbar_customizer_open: bool,
-    capture_toolbar_drag: Option<pages_media::CaptureToolbarDrag>,
     pub(super) ocr_status: Value,
     pub(super) inpaint_status: Value,
     pub(super) clipboard_stats: Value,
@@ -1366,7 +1364,6 @@ impl SettingsAppView {
                 }
             } else {
                 this.cancel_hotkey_recording(cx);
-                this.capture_toolbar_drag = None;
                 crate::window_shell::save_settings_window_placement("Tools3000 设置中心");
             }
         }));
@@ -1594,8 +1591,6 @@ impl SettingsAppView {
             history_starred_only: false,
             history_app_filter: String::new(),
             cap_tmpl_debounce_seq: 0,
-            capture_toolbar_customizer_open: open_toolbar_customizer,
-            capture_toolbar_drag: None,
             ocr_status: json!({}),
             inpaint_status: json!({}),
             clipboard_stats: json!({}),
@@ -1870,14 +1865,7 @@ impl SettingsAppView {
         }
         let (_, masked) = slot.spec();
         let ph = slot.localized_placeholder();
-        let initial_val = slot.backup_field_key().and_then(|key| {
-            let b = self.domains.get("backup")?;
-            let s = b.get("settings").unwrap_or(b);
-            s.get(key)
-                .and_then(Value::as_str)
-                .filter(|v| !v.is_empty())
-                .map(ToString::to_string)
-        });
+        let initial_val = self.backup_cached_field(slot).filter(|v| !v.is_empty());
         let entity = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder(ph);
             if masked {
@@ -1939,13 +1927,8 @@ impl SettingsAppView {
         if let Some(ent) = self.lazy_inputs.get(&slot) {
             return ent.read(cx).value().to_string();
         }
-        if let Some(key) = slot.backup_field_key() {
-            if let Some(b) = self.domains.get("backup") {
-                let s = b.get("settings").unwrap_or(b);
-                if let Some(v) = s.get(key).and_then(Value::as_str) {
-                    return v.to_string();
-                }
-            }
+        if let Some(val) = self.backup_cached_field(slot) {
+            return val;
         }
         String::new()
     }
@@ -2045,12 +2028,16 @@ impl SettingsAppView {
         // 先淘汰不再属于当前页/弹窗的懒输入实体及其事件订阅
         self.lazy_inputs.retain(|slot, _| needed.contains(slot));
         self.lazy_input_subs.retain(|slot, _| needed.contains(slot));
+        let has_backup_inputs = needed.contains(&LazyInputSlot::BackupFolder);
         // 若离开云备份区域，下次重进可重新按最新后端域水合
-        if !needed.contains(&LazyInputSlot::BackupFolder) {
+        if !has_backup_inputs {
             self.backup_hydrated = false;
         }
         for slot in needed {
             let _ = self.ensure_lazy_input(slot, window, cx);
+        }
+        if has_backup_inputs {
+            self.sync_backup_inputs_hydration_state(window, cx);
         }
     }
 
@@ -2099,11 +2086,9 @@ impl SettingsAppView {
         self.active_page = target.to_string();
         if target == "capture" && sub_tab.as_deref() == Some("toolbar_customizer") {
             self.active_sub_tab = "screenshot".to_string();
-            self.capture_toolbar_customizer_open = true;
         } else {
             self.active_sub_tab = sub_tab.unwrap_or_else(|| default_sub_tab(target).to_string());
         }
-        self.capture_toolbar_drag = None;
         self.main_scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.search_query.clear();
         self.modified_only = false;
@@ -2179,18 +2164,7 @@ impl SettingsAppView {
             | "capture:toolbarConfigChanged" => {
                 self.fetch_rpc_into("capture", "capture.getSettings", json!({}), cx);
             }
-            "capture:openToolbarCustomizer" | "capture.openToolbarCustomizer" => {
-                self.navigate("capture", Some("screenshot".to_string()), cx);
-                self.capture_toolbar_customizer_open = true;
-                self.fetch_rpc_into("capture", "capture.getSettings", json!({}), cx);
-                cx.notify();
-            }
             "ui:openSettings" | "settings:open" | "settings:navigate" => {
-                let focus_section = payload
-                    .get("focusSection")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
                 let target_page = payload
                     .get("page")
                     .or_else(|| payload.get("navId"))
@@ -2203,12 +2177,7 @@ impl SettingsAppView {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string);
-                if focus_section == "toolbar_customizer" {
-                    self.navigate("capture", Some("screenshot".to_string()), cx);
-                    self.capture_toolbar_customizer_open = true;
-                    self.fetch_rpc_into("capture", "capture.getSettings", json!({}), cx);
-                    cx.notify();
-                } else if let Some(pg) = target_page {
+                if let Some(pg) = target_page {
                     self.navigate(pg, target_sub_tab, cx);
                 }
             }
@@ -3439,17 +3408,13 @@ impl SettingsAppView {
                     self.file_manager_config = v;
                 }
                 "_backup_settings" => {
-                    if let Some(folders) = v.get("detectedFolders").and_then(Value::as_array) {
-                        self.backup_detected_folders = folders.clone();
-                    }
-                    if let Some(s) = v.get("settings") {
-                        self.hydrate_backup_form(s, window, cx);
-                    }
-                    self.ui_values.insert("backup_meta".into(), v);
+                    self.on_backup_settings_received(v, window, cx);
                 }
                 "_backup_snapshots" => {
-                    if let Some(arr) = v.get("snapshots").and_then(Value::as_array) {
-                        self.backup_snapshots = arr.clone();
+                    if v.get("success").and_then(Value::as_bool).unwrap_or(true) {
+                        if let Some(arr) = v.get("snapshots").and_then(Value::as_array) {
+                            self.backup_snapshots = arr.clone();
+                        }
                     }
                 }
                 sync_tag @ ("__bak_save_then_run"
@@ -4064,7 +4029,7 @@ impl SettingsAppView {
         }
     }
 
-    fn hydrate_backup_form(&mut self, s: &Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn hydrate_backup_form(&mut self, s: &Value, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(en) = s.get("enabled").and_then(Value::as_bool) {
             self.backup_enabled = en;
         }
@@ -4099,29 +4064,10 @@ impl SettingsAppView {
                 ));
             }
         }
-        if !self.backup_hydrated {
-            let mut hydrated_any = false;
-            for slot in [
-                LazyInputSlot::BackupFolder,
-                LazyInputSlot::BackupWebdavUrl,
-                LazyInputSlot::BackupWebdavUser,
-                LazyInputSlot::BackupS3Endpoint,
-                LazyInputSlot::BackupS3Region,
-                LazyInputSlot::BackupS3Bucket,
-                LazyInputSlot::BackupS3Prefix,
-                LazyInputSlot::BackupS3Ak,
-            ] {
-                if let (Some(inp), Some(key)) = (self.try_lazy_input(slot).cloned(), slot.backup_field_key()) {
-                    hydrated_any = true;
-                    if let Some(val) = s.get(key).and_then(Value::as_str) {
-                        let owned = val.to_string();
-                        inp.update(cx, |st, cx| st.set_value(owned, window, cx));
-                    }
-                }
-            }
-            if hydrated_any {
-                self.backup_hydrated = true;
-            }
+        if !self.backup_hydrated
+            && self.hydrate_backup_inputs_from_settings(s, false, window, cx)
+        {
+            self.backup_hydrated = true;
         }
     }
 
@@ -5046,11 +4992,6 @@ impl SettingsAppView {
             if matches!(low.as_str(), "capslock" | "numlock" | "scrolllock") {
                 self.fetch_rpc_into("_stats_locks", "stats.getKeyboardLockStates", json!({}), cx);
             }
-        }
-        // 1.45 截图工具栏拖拽排序态按 Esc 优先取消拖拽
-        if self.capture_toolbar_drag.is_some() && key == "escape" {
-            self.cancel_capture_toolbar_drag(cx);
-            return;
         }
         // 1.5 顶栏弹出浮卡打开时按 Esc 优先优雅关闭
         if self.active_topbar_popover.is_some() && key == "escape" {
@@ -7924,10 +7865,6 @@ impl Render for SettingsAppView {
                             }),
                     ),
             )
-            // 3.5 截图工具栏原生指针拖拽排序全窗透明接管层（4px 死区 + 悬浮跟随预览行，绝不阻断普通交互）
-            .when(self.capture_toolbar_drag.is_some(), |root| {
-                root.child(self.render_capture_toolbar_drag_scrim(window, pal, cx))
-            })
             // 4. 顶栏语言 / 外观与材质实体浮卡层（严防 Mica 透字重影，与模态窗互斥）
             .when_some(
                 if self.active_modal.is_none() && !self.gesture_editor_open {
