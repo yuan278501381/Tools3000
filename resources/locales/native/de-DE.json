@@ -1027,6 +1027,14 @@
   "Queue empty — press Ctrl+C to enqueue": "Warteschlange leer — Ctrl+C zum Einreihen drücken",
   "Queued item": "Element in Warteschlange",
   "Quick Copy Recognized Text": "Erkannten Text schnell kopieren",
+  "Collage": "Collage",
+  "Drag next area": "Bereich ziehen",
+  "Ctrl+click horizontal · Shift+click free pan": "Strg+Klick horizontal · Umschalt+Klick frei",
+  "Limit reached · Enter to finish": "Limit erreicht · Ende mit Enter",
+  "Paused · Click to resume": "Pausiert · Weiter per Klick",
+  "Move back to the last view": "Zur letzten Ansicht zurückkehren",
+  "Scroll sideways · Enter to finish": "Seitlich scrollen · Ende mit Enter",
+  "Pan freely · Enter to finish": "Frei bewegen · Ende mit Enter",
   "Save As": "Speichern unter",
   "Save As (Ctrl+S, Right-click Quick Save)": "Speichern unter (Ctrl+S, Rechtsklick zum Schnellspeichern)",
   "Quick Search & Jump": "Schnellsuche & Sprung",
@@ -1673,5 +1681,7 @@
   "Tencent TMT": "Tencent TMT",
   "Volcengine Translate": "Volcengine Translate",
   "Azure Translator": "Azure Translator",
-  "OpenAI-Compatible": "OpenAI-kompatibel"
+  "OpenAI-Compatible": "OpenAI-kompatibel",
+  "Screen capture failed": "Bildschirmaufnahme fehlgeschlagen",
+  "Image size limit reached": "Maximale Bildgröße erreicht"
 }

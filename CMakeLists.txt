@@ -213,6 +213,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/RecordingIndicator.cpp
     src/capture/RecordingGpuProbe.cpp
     src/capture/ScrollCapture.cpp
+    src/capture/ScrollCapturePan.cpp
     src/capture/ScrollCaptureEditorOverlay.cpp
     src/capture/ScrollCaptureOverlay.cpp
     src/capture/ShortcutHintOverlay.cpp
@@ -490,6 +491,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/CaptureInputCommands.cpp
     src/capture/CaptureInputKeyboard.cpp
     src/capture/CaptureInputMouse.cpp
+    src/capture/CaptureCollageInput.cpp
     src/capture/CaptureDelayLoadHook.cpp
     src/capture/CaptureOverlay.cpp
     src/capture/CaptureWorkerEntry.cpp

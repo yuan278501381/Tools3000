@@ -2041,30 +2041,23 @@ void CaptureRenderer::drawCollage(CaptureState& state) {
     const auto vp = resolveCaptureViewportBounds(state, anchor, surface);
     const float unit = std::min(s, (vp.right - vp.left) / 440.f);
     const float width = 440*unit, height = 40*unit;
-    const float x = std::max(vp.left, std::min(anchor.left, vp.right - width));
-    const float y = std::max(vp.top, std::min(anchor.top, vp.bottom - height));
+    const float x = std::max(vp.left, std::min(anchor.left, vp.right - width)), y = std::max(vp.top, std::min(anchor.top, vp.bottom - height));
     const auto bar = D2D1::RoundedRect(D2D1::RectF(x, y, x+width, y+height), 10*unit, 10*unit);
     m_renderTarget->FillRoundedRectangle(bar, m_infoBgBrush.Get());
     const auto size = c.outputSize(frame, c.horizontal);
-    const auto status = c.rejected ? std::wstring(L"! 24 / 32 MP") :
-        std::to_wstring(size.width) + L" × " + std::to_wstring(size.height);
+    const auto status = c.regions.size() == 1 ? std::wstring(tools3000::core::trWCstr(L"拖选下一块", L"Drag next area"))
+        : c.rejected ? std::wstring(L"! 24 / 32 MP") : std::to_wstring(size.width) + L" × " + std::to_wstring(size.height);
     label(status, D2D1::RectF(x, y, x+122*unit, y+height), m_infoTextBrush.Get());
     const auto palette = FloatingGlassBar::resolveThemePalette();
-    ComPtr<ID2D1SolidColorBrush> accent;
-    m_renderTarget->CreateSolidColorBrush(palette.accentText, accent.GetAddressOf());
-    const wchar_t* labels[] = {c.horizontal ? L"↔ Tab" : L"↕ Tab",
-        L"Ctrl+Z", L"Ctrl+S",
-        L"Esc", L"✓ Enter"};
+    ComPtr<ID2D1SolidColorBrush> accent; m_renderTarget->CreateSolidColorBrush(palette.accentText, accent.GetAddressOf());
+    const wchar_t* labels[] = {c.horizontal ? L"↔ Tab" : L"↕ Tab", L"Ctrl+Z", L"Ctrl+S", L"Esc", L"✓ Enter"};
     constexpr int edges[] = {122, 190, 246, 324, 368, 436};
     for (int i = 0; i < 5; ++i) {
         const auto b = D2D1::RectF(x+edges[i]*unit, y+4*unit, x+edges[i+1]*unit, y+36*unit);
         c.buttons[i] = cv::Rect(cv::Point(int(b.left), int(b.top)), cv::Point(int(b.right), int(b.bottom)));
-        if (c.hover == i || c.pressed == i || i == 4) {
-            if (accent) {
-                accent->SetOpacity(c.pressed == i ? 0.24f : c.hover == i ? 0.17f : 0.10f);
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(b, 7*unit, 7*unit), accent.Get());
-                accent->SetOpacity(1);
-            }
+        if (accent && (c.hover == i || c.pressed == i || i == 4)) {
+            accent->SetOpacity(c.pressed == i ? 0.24f : c.hover == i ? 0.17f : 0.10f);
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(b, 7*unit, 7*unit), accent.Get()); accent->SetOpacity(1);
         }
         label(labels[i], b, i == 4 && accent ? accent.Get() : m_infoTextBrush.Get());
     }

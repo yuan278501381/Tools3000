@@ -12,6 +12,7 @@ namespace tools3000::capture {
 // require UI/window construction in unit tests.
 inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, bool zh) {
     switch (button.command) {
+        case ToolbarCommand::StartCollage: return tools3000::core::trWCstrFor(zh, L"多区拼图", L"Collage");
         case ToolbarCommand::SelectTool:
             switch (button.tool) {
                 case MarkupTool::Rectangle: return tools3000::core::trWCstrFor(zh, L"矩形标注", L"Rectangle Annotation");
@@ -340,6 +341,7 @@ inline bool isToolbarButtonEnabled(const ToolbarButton& button, const CaptureSta
     if (overlayState != OverlayState::Selected && overlayState != OverlayState::Marking) return false;
     switch (button.command) {
         case ToolbarCommand::Undo: return state.markup.canUndo();
+        case ToolbarCommand::StartCollage: return state.canStartCollage();
         case ToolbarCommand::Redo: return state.markup.canRedo();
         case ToolbarCommand::Clear: return state.markup.elementCount() > 0;
         case ToolbarCommand::ExtractText: return static_cast<bool>(state.ocrCallback);

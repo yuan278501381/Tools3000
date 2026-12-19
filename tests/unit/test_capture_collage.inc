@@ -1,7 +1,35 @@
 #include "capture/CaptureCollage.h"
+#include "capture/CaptureToolbarAccessibility.h"
+#include "capture/CaptureToolbarCustomizer.h"
+#include "capture/CaptureToolbarLayout.h"
 #include <gtest/gtest.h>
 
 namespace tools3000::capture {
+
+TEST(CaptureCollageTest, MoreMenuOffersCollageWithUnusedToolAtDoubleScale) {
+    CaptureState state;
+    state.state = OverlayState::Selected;
+    state.dpiScale = 2.0f;
+    state.collage.enabled = true;
+    state.isMarkupToolActive = true;
+    const auto desktop = D2D1::SizeF(3456, 2160);
+    rebuildCaptureToolbar(state, D2D1::RectF(200, 200, 1300, 700), desktop);
+    openToolbarCustomizerPopover(state, state.primaryToolbarRect, desktop, nullptr, true);
+    ASSERT_TRUE(state.toolbarCustomizer.more);
+    ASSERT_FALSE(state.toolbarCustomizer.rows.empty());
+    const auto& first = state.toolbarCustomizer.rows.front();
+    EXPECT_EQ(first.id, "collage");
+    EXPECT_TRUE(first.enabled);
+    ToolbarButton button{};
+    ASSERT_TRUE(captureToolForId(state, first.id, button));
+    EXPECT_EQ(button.command, ToolbarCommand::StartCollage);
+    EXPECT_TRUE(isToolbarButtonEnabled(button, state));
+    state.mode = OverlayMode::RecordRegion;
+    EXPECT_FALSE(isToolbarButtonEnabled(button, state));
+    state.mode = OverlayMode::Screenshot;
+    state.historyMode = true;
+    EXPECT_FALSE(isToolbarButtonEnabled(button, state));
+}
 
 TEST(CaptureCollageTest, CopiesOnlyChosenPixelsInSelectionOrder) {
     cv::Mat frame(8, 10, CV_8UC4, cv::Scalar(0, 0, 255, 255));
