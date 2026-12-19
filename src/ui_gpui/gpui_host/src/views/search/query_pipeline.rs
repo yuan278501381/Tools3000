@@ -1621,15 +1621,23 @@ impl SearchAppView {
                     }
                 }
                 AsyncUiUpdate::BatchFinished(result) => self.finish_batch(result, cx),
-                AsyncUiUpdate::RecycleFinished(result) => {
+                AsyncUiUpdate::RecycleFinished(requested, result) => {
                     self.recycling = false;
                     match result {
-                        Ok(true) => {
+                        Ok(Some(paths)) => {
+                            let removed: HashSet<_> = paths.into_iter().collect();
+                            self.results.retain(|hit| !removed.contains(&hit.path));
+                            self.viewport.hide_recycled(&removed);
+                            self.selection = batch::Selection::default();
                             self.selected_idx = None;
-                            self.restore_query_focus = true;
-                            self.trigger_search(cx);
+                            self.trigger_search_internal(None, true, cx);
+                            self.action_notice = Some(if removed.len() == requested {
+                                format!("✓ {}  ({})", i18n::t_str("search.recycled"), requested)
+                            } else {
+                                format!("{} / {}  ·  {}", removed.len(), requested, i18n::t_str("search.recycleFailed"))
+                            });
                         }
-                        Ok(false) => {}
+                        Ok(None) => {}
                         Err(()) => self.action_notice = Some(i18n::t_str("search.recycleFailed")),
                     }
                 }

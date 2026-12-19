@@ -2436,6 +2436,7 @@
     "batchInvalid": "Auf Leerzeilen, ungültige oder doppelte Namen prüfen.",
     "selectionLimit": "Bis zu 512 geladene Dateien auswählen.",
     "confirmRecycle": "Dieses Element in den Papierkorb verschieben?",
+    "recycled": "In den Papierkorb verschoben",
     "recycleFailed": "Verschieben in den Papierkorb fehlgeschlagen. Bitte im Explorer prüfen.",
     "title": "Dateischnellsuche",
     "placeholder": "Dateiname, Platzhalter (*.txt), ext:png oder Begriffe suchen... [content: für Volltext]",

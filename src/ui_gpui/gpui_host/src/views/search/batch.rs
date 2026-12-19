@@ -35,6 +35,13 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    pub(super) fn verified_paths(&self, view: &SearchAppView) -> Option<Vec<String>> {
+        self.rows.iter().map(|(&row, file)| {
+            let hit = view.hit_at(row)?;
+            (hit.result_type == "file" && !hit.is_dir && file.path == Path::new(&hit.path))
+                .then(|| hit.path.clone())
+        }).collect()
+    }
     pub fn contains(&self, row: usize, hit: &SearchHit) -> bool {
         self.rows
             .get(&row)
@@ -365,11 +372,11 @@ impl SearchAppView {
             );
         }
         v_flex()
-            .absolute()
-            .inset_0()
-            .top(spx(TITLEBAR_H))
-            .bg(pal.window_bg)
-            .occlude()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(pal.paper_bg)
             .child(
                 v_flex()
                     .p(spx(14.0))
@@ -379,20 +386,17 @@ impl SearchAppView {
                     .child(
                         h_dir()
                             .items_center()
+                            .gap(spx(12.0))
+                            .flex_shrink_0()
                             .justify_between()
                             .child(
                                 div()
-                                    .text_color(pal.text_primary)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(i18n::t_str("search.batchTitle")),
+                                    .min_w_0()
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .text_color(pal.text_secondary)
+                                    .child(i18n::t_str("search.batchHint")),
                             )
                             .child(format!("{} / {}", draft.names.len(), batch.sources.len())),
-                    )
-                    .child(
-                        div()
-                            .text_size(fpx(TYPE_CAPTION))
-                            .text_color(pal.text_secondary)
-                            .child(i18n::t_str("search.batchHint")),
                     )
                     .child(
                         h_dir()
@@ -404,13 +408,19 @@ impl SearchAppView {
                                     .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()
-                                    .child(Textarea::new(&self.batch_input)),
+                                    .child(Textarea::new(&self.batch_input)
+                                        .h(gpui_kit::relative(1.0))
+                                        .readonly(batch.busy || batch.completed != 0)),
                             )
                             .child(
                                 div()
                                     .id("batch-preview")
                                     .flex_1()
                                     .min_w_0()
+                                    .min_h_0()
+                                    .bg(pal.surface_bg)
+                                    .rounded(spx(8.0))
+                                    .p(spx(10.0))
                                     .overflow_y_scrollbar()
                                     .child(preview),
                             ),
@@ -425,6 +435,7 @@ impl SearchAppView {
                     .child(
                         h_dir()
                             .gap(spx(8.0))
+                            .flex_shrink_0()
                             .justify_end()
                             .child(
                                 Button::new("batch-close")

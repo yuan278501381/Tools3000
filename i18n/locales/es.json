@@ -2436,6 +2436,7 @@
     "batchInvalid": "Revisa las líneas vacías y los nombres no válidos o duplicados.",
     "selectionLimit": "Selecciona hasta 512 archivos cargados.",
     "confirmRecycle": "¿Mover este elemento a la Papelera de reciclaje?",
+    "recycled": "Movido a la papelera",
     "recycleFailed": "No se pudo mover a la Papelera. Compruébalo en el Explorador de archivos.",
     "title": "Búsqueda rápida de archivos",
     "placeholder": "Busca nombre, comodín (*.txt), ext:png o palabras clave... [Usa content: para texto]",

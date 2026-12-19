@@ -2436,6 +2436,7 @@
     "batchInvalid": "请检查空行、无效名称或重复名称。",
     "selectionLimit": "请选择已加载的文件，每次最多 512 个。",
     "confirmRecycle": "将以下项目移入回收站吗？",
+    "recycled": "已移入回收站",
     "recycleFailed": "无法移入回收站，请在资源管理器中检查。",
     "title": "快速文件搜索",
     "placeholder": "搜索文件名、通配符 (*.txt)、扩展名 (ext:png) 或拼音... [输入 content: 搜内容]",

@@ -21,6 +21,27 @@ impl Render for SearchAppView {
             self.schedule_auto_record_history(cx);
         }
         let _ = self.drain_async_updates(cx);
+        // The window material may be transparent. Mount only the active page
+        // so the search controls cannot paint or receive input below the editor.
+        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
+        if let Some(batch) = self.batch.as_ref() {
+            return v_flex()
+                .id("search-batch-root")
+                .track_focus(&self.results_focus)
+                .size_full()
+                .overflow_hidden()
+                .bg(pal.window_bg)
+                .text_color(pal.text_primary)
+                .on_key_down(cx.listener(Self::handle_key_down))
+                .child(TitleBar::new().h(spx(TITLEBAR_H)).child(
+                    h_dir()
+                        .items_center()
+                        .px(spx(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(i18n::t_str("search.batchTitle")),
+                ))
+                .child(self.render_batch(batch, pal, cx));
+        }
         if self.inline_rename.as_ref().is_some_and(|edit| {
             self.hit_at(edit.row).is_none_or(|hit| hit.path != edit.hit.path || hit.result_type != "file")
         }) {
@@ -62,7 +83,6 @@ impl Render for SearchAppView {
             ));
         }
 
-        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
         // 全局统一响应 5 档表面材质（云母轻透 / 深层云母 / 磨砂亚克力 / 纯净瓷纸 / 护眼暖纸）且零重复叠涂
         let canvas_bg = pal.paper_bg;
         let ipc_online = is_ipc_connected();
@@ -1622,9 +1642,6 @@ impl Render for SearchAppView {
             })
             .when(self.hscroll_drag.is_some(), |root| {
                 root.child(self.render_hscroll_drag_scrim(cx))
-            })
-            .when_some(self.batch.as_ref(), |root, batch| {
-                root.child(self.render_batch(batch, pal, cx))
             })
     }
 }

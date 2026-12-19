@@ -2436,6 +2436,7 @@
     "batchInvalid": "Sprawdź puste wiersze oraz nieprawidłowe lub powtarzające się nazwy.",
     "selectionLimit": "Wybierz do 512 wczytanych plików.",
     "confirmRecycle": "Przenieść ten element do Kosza?",
+    "recycled": "Przeniesiono do Kosza",
     "recycleFailed": "Nie można przenieść do Kosza. Sprawdź w Eksploratorze plików.",
     "title": "Szybkie wyszukiwanie plików",
     "placeholder": "Szukaj nazwy pliku, maski (*.txt), ext:png lub słów kluczowych... [Użyj content: do treści]",
