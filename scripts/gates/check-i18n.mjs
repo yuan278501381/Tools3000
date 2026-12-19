@@ -375,10 +375,186 @@ function checkBackendDataPresetsInternationalization() {
   }
 }
 
-/// 精确 Rust 生产代码字符串字面量词法扫描器（正确处理注释、字符字面量 '"' / b'"'、原始字符串与 #[cfg(test)]）
+/// 精确词法级剥离 Rust 源码中被 `#[cfg(test)]` 修饰的单个 item（函数/模块/常量/导入/结构体等），
+/// 并以等量换行符占位保持生产代码真实行号；严禁按首个 `#[cfg(test)]` 一刀截断文件尾部，
+/// 避免文件前中部出现测试辅助函数时导致后续数千行 UI 生产代码逃逸门禁。
+function stripRustCfgTestItems(src) {
+  const n = src.length;
+  let i = 0;
+  let out = '';
+
+  const skipWsAndComments = (pos) => {
+    let p = pos;
+    while (p < n) {
+      const c = src[p];
+      if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { p++; continue; }
+      if (c === '/' && src[p + 1] === '/') {
+        while (p < n && src[p] !== '\n') p++;
+        continue;
+      }
+      if (c === '/' && src[p + 1] === '*') {
+        let depth = 1; p += 2;
+        while (p < n && depth > 0) {
+          if (src[p] === '/' && src[p + 1] === '*') { depth++; p += 2; continue; }
+          if (src[p] === '*' && src[p + 1] === '/') { depth--; p += 2; continue; }
+          p++;
+        }
+        continue;
+      }
+      break;
+    }
+    return p;
+  };
+
+  const skipStringOrCharOrComment = (pos) => {
+    const c = src[pos];
+    if (c === '/' && src[pos + 1] === '/') {
+      let p = pos + 2;
+      while (p < n && src[p] !== '\n') p++;
+      return p;
+    }
+    if (c === '/' && src[pos + 1] === '*') {
+      let depth = 1; let p = pos + 2;
+      while (p < n && depth > 0) {
+        if (src[p] === '/' && src[p + 1] === '*') { depth++; p += 2; continue; }
+        if (src[p] === '*' && src[p + 1] === '/') { depth--; p += 2; continue; }
+        p++;
+      }
+      return p;
+    }
+    if ((c === 'r' || (c === 'b' && src[pos + 1] === 'r')) &&
+        (pos === 0 || !/[A-Za-z0-9_]/.test(src[pos - 1]))) {
+      let p = c === 'b' ? pos + 2 : pos + 1;
+      let hashes = 0;
+      while (src[p] === '#') { hashes++; p++; }
+      if (src[p] === '"') {
+        p++;
+        while (p < n) {
+          if (src[p] === '"') {
+            let h = 0;
+            while (h < hashes && src[p + 1 + h] === '#') h++;
+            if (h === hashes) return p + 1 + h;
+          }
+          p++;
+        }
+        return n;
+      }
+    }
+    if (c === '"') {
+      let p = pos + 1;
+      while (p < n) {
+        if (src[p] === '\\' && p + 1 < n) { p += 2; continue; }
+        if (src[p] === '"') return p + 1;
+        p++;
+      }
+      return n;
+    }
+    if (c === '\'') {
+      if (src[pos + 1] === '\\') {
+        let p = pos + 2;
+        while (p < n && src[p] !== '\'' && src[p] !== '\n') p++;
+        if (src[p] === '\'') return p + 1;
+      } else if (pos + 2 < n && src[pos + 2] === '\'' && src[pos + 1] !== '\n') {
+        return pos + 3;
+      }
+      return pos + 1;
+    }
+    return pos;
+  };
+
+  const skipBracketGroup = (pos, openCh, closeCh) => {
+    let p = pos + 1;
+    let depth = 1;
+    while (p < n && depth > 0) {
+      const next = skipStringOrCharOrComment(p);
+      if (next !== p) { p = next; continue; }
+      if (src[p] === openCh) depth++;
+      else if (src[p] === closeCh) depth--;
+      p++;
+    }
+    return p;
+  };
+
+  const preserveNewlines = (start, end) => {
+    let nl = '';
+    for (let k = start; k < end; k++) {
+      if (src[k] === '\n') nl += '\n';
+    }
+    return nl;
+  };
+
+  const cfgTestRe = /^#\[\s*cfg\s*\(\s*test\s*\)\s*\]/;
+
+  while (i < n) {
+    const next = skipStringOrCharOrComment(i);
+    if (next !== i) {
+      out += src.slice(i, next);
+      i = next;
+      continue;
+    }
+    if (src[i] === '#' && src[i + 1] === '[') {
+      const m = cfgTestRe.exec(src.slice(i, Math.min(n, i + 40)));
+      if (m) {
+        const attrStart = i;
+        let p = i + m[0].length;
+        // 跳过后续紧邻的其他属性（如 #[allow(...)] / #[derive(...)]）与注释
+        while (p < n) {
+          p = skipWsAndComments(p);
+          if (src[p] === '#' && src[p + 1] === '[') {
+            p = skipBracketGroup(p + 1, '[', ']');
+            continue;
+          }
+          break;
+        }
+        // 识别是否修饰完整 item（fn/mod/impl/struct/enum/trait/use/const/static/type/extern/macro_rules!）
+        const headWordMatch = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(p, Math.min(n, p + 32)));
+        const headWord = headWordMatch ? headWordMatch[0] : '';
+        const isItem = /^(?:pub|async|unsafe|const|fn|mod|impl|struct|enum|trait|type|use|static|extern|macro_rules)$/.test(headWord);
+
+        let parenDepth = 0;
+        let bracketDepth = 0;
+        let endPos = p;
+        let finished = false;
+        while (endPos < n && !finished) {
+          const skip = skipStringOrCharOrComment(endPos);
+          if (skip !== endPos) { endPos = skip; continue; }
+          const ch = src[endPos];
+          if (ch === '(') { parenDepth++; endPos++; continue; }
+          if (ch === ')') { if (parenDepth > 0) parenDepth--; endPos++; continue; }
+          if (ch === '[') { bracketDepth++; endPos++; continue; }
+          if (ch === ']') { if (bracketDepth > 0) bracketDepth--; endPos++; continue; }
+          if (parenDepth === 0 && bracketDepth === 0) {
+            if (ch === '{') {
+              endPos = skipBracketGroup(endPos, '{', '}');
+              finished = true;
+              continue;
+            }
+            if (ch === ';') {
+              endPos++;
+              finished = true;
+              continue;
+            }
+            if (!isItem && ch === ',') {
+              endPos++;
+              finished = true;
+              continue;
+            }
+          }
+          endPos++;
+        }
+        out += preserveNewlines(attrStart, endPos);
+        i = endPos;
+        continue;
+      }
+    }
+    out += src[i++];
+  }
+  return out;
+}
+
+/// 精确 Rust 生产代码字符串字面量词法扫描器（正确处理注释、字符字面量 '"' / b'"'、原始字符串与任意位置 #[cfg(test)]）
 function scanRustProdHanLiterals(src) {
-  const testIdx = src.indexOf('#[cfg(test)]');
-  const body = testIdx >= 0 ? src.slice(0, testIdx) : src;
+  const body = stripRustCfgTestItems(src);
   const out = [];
   let i = 0;
   let line = 1;
@@ -545,7 +721,7 @@ function checkRustKeyReferences() {
   for (const dir of dirs) {
     for (const file of getRustFiles(dir)) {
       const raw = fs.readFileSync(file, 'utf8');
-      const prodOnly = raw.split('#[cfg(test)]')[0];
+      const prodOnly = stripRustCfgTestItems(raw);
       let m;
       while ((m = keyCallRe.exec(prodOnly)) !== null) {
         const key = m[1];
