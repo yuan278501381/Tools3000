@@ -1049,6 +1049,12 @@ float resolveCaptureToolbarUiScale(const CaptureState& state, const D2D1_RECT_F&
 }
 
 bool captureToolForId(const CaptureState& state, std::string_view id, ToolbarButton& button) {
+    if (id == "collage") {
+        button = {};
+        button.command = ToolbarCommand::StartCollage;
+        button.rect = state.primaryToolbarRect;
+        return true;
+    }
     ButtonSpec sp{};
     if (!makePrimaryButtonSpecForId(id, state, false, sp)) return false;
     button = {};
@@ -1814,6 +1820,11 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     state.toolbarLayoutValid = true;
 }
 
+const wchar_t* scrollDirectionHint(bool chinese) {
+    return tools3000::core::trWCstrFor(chinese, L"Ctrl+点击 横向 · Shift+点击 全向",
+                                      L"Ctrl+click horizontal · Shift+click free pan");
+}
+
 std::wstring tooltipForButton(
     const ToolbarButton& button,
     bool chinese,
@@ -1908,12 +1919,9 @@ std::wstring tooltipForButton(
         }
         case ToolbarCommand::ScrollCapture: {
             const auto key = loadCaptureActionShortcutsFromConfig().scrollCapture.toDisplayWString(chinese);
-            if (key.empty()) {
-                return chinese ? L"长截图" : L"Scrolling capture";
-            }
-            return chinese
-                ? (L"长截图 (" + key + L")")
-                : (L"Scrolling capture (" + key + L")");
+            std::wstring tip = chinese ? L"长截图" : L"Scrolling capture";
+            if (!key.empty()) tip += L" (" + key + L")";
+            return tip + L" · " + scrollDirectionHint(chinese);
         }
         case ToolbarCommand::StartRecord: return chinese ? L"区域录屏" : L"Record Video";
         case ToolbarCommand::ToggleBeautyShell: return chinese ? L"美化外壳导出 (B)" : L"Beauty Shell (B)";

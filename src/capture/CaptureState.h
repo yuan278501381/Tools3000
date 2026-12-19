@@ -105,6 +105,7 @@ enum class ToolbarCommand {
     ScanQrCode,              // 主动识别选区内二维码（Ctrl+Q 可自定义，弹出多码微晶结果浮窗）
     ToggleEffectBrushMode,   // 切换马赛克/模糊/智能消除绘制形态（0=矩形框, 1=自由涂抹画笔）
     ToggleToolbarCustomizer, // 打开/关闭截图工具栏现场就地自定义浮卡（永久锁定不可隐藏）
+    StartCollage,
 };
 
 enum class AspectRatioPreset {
@@ -1162,6 +1163,14 @@ public:
     };
 
     LongCanvasViewState longCanvas{};
+
+    bool canStartCollage() const noexcept {
+        const auto current = state.load();
+        return collage.enabled && !collage.active() && mode == OverlayMode::Screenshot &&
+               !historyMode && !isLongImageMode() && !isMarking && !isDrawingMultiPointLine &&
+               (current == OverlayState::Selected || current == OverlayState::Marking) &&
+               markup.elementCount() == 0 && !activeElement;
+    }
 
     bool isLongImageMode() const noexcept {
         return longCanvas.active && longCanvas.docWidth > 0 && longCanvas.docHeight > 0;

@@ -1027,6 +1027,14 @@
   "Queue empty — press Ctrl+C to enqueue": "قائمة الانتظار فارغة — اضغط Ctrl+C للإضافة",
   "Queued item": "عنصر في قائمة الانتظار",
   "Quick Copy Recognized Text": "نسخ سريع للنص المُتعرّف عليه",
+  "Collage": "تجميع الصور",
+  "Drag next area": "حدّد منطقة أخرى",
+  "Ctrl+click horizontal · Shift+click free pan": "Ctrl+نقر أفقي · Shift+نقر حر",
+  "Limit reached · Enter to finish": "تم بلوغ الحد · Enter للإنهاء",
+  "Paused · Click to resume": "متوقف مؤقتًا · انقر للمتابعة",
+  "Move back to the last view": "ارجع إلى العرض السابق",
+  "Scroll sideways · Enter to finish": "مرّر أفقيًا · Enter للإنهاء",
+  "Pan freely · Enter to finish": "حرّك بحرية · Enter للإنهاء",
   "Save As": "حفظ باسم",
   "Save As (Ctrl+S, Right-click Quick Save)": "حفظ باسم (Ctrl+S, النقر بزر الماوس الأيمن للحفظ السريع)",
   "Quick Search & Jump": "بحث وانتقال سريع",
@@ -1673,5 +1681,7 @@
   "Tencent TMT": "Tencent TMT",
   "Volcengine Translate": "Volcengine Translate",
   "Azure Translator": "Azure Translator",
-  "OpenAI-Compatible": "متوافق مع OpenAI"
+  "OpenAI-Compatible": "متوافق مع OpenAI",
+  "Screen capture failed": "فشل التقاط الشاشة",
+  "Image size limit reached": "تم بلوغ الحد الأقصى لحجم الصورة"
 }

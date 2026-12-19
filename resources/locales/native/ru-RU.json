@@ -1027,6 +1027,14 @@
   "Queue empty — press Ctrl+C to enqueue": "Очередь пуста — нажмите Ctrl+C для добавления",
   "Queued item": "Элемент в очереди",
   "Quick Copy Recognized Text": "Быстро скопировать распознанный текст",
+  "Collage": "Коллаж",
+  "Drag next area": "Ещё область",
+  "Ctrl+click horizontal · Shift+click free pan": "Ctrl+щелчок по горизонтали · Shift+щелчок свободно",
+  "Limit reached · Enter to finish": "Достигнут предел · Enter для завершения",
+  "Paused · Click to resume": "Пауза · Нажмите для продолжения",
+  "Move back to the last view": "Вернитесь к предыдущему виду",
+  "Scroll sideways · Enter to finish": "Прокрутка по горизонтали · Enter для завершения",
+  "Pan freely · Enter to finish": "Свободное перемещение · Enter для завершения",
   "Save As": "Сохранить как",
   "Save As (Ctrl+S, Right-click Quick Save)": "Сохранить как (Ctrl+S, ПКМ для быстрого сохранения)",
   "Quick Search & Jump": "Быстрый поиск и переход",
@@ -1673,5 +1681,7 @@
   "Tencent TMT": "Tencent TMT",
   "Volcengine Translate": "Volcengine Translate",
   "Azure Translator": "Azure Translator",
-  "OpenAI-Compatible": "OpenAI-совм."
+  "OpenAI-Compatible": "OpenAI-совм.",
+  "Screen capture failed": "Не удалось сделать снимок экрана",
+  "Image size limit reached": "Достигнут предел размера изображения"
 }

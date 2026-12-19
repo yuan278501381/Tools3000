@@ -471,11 +471,8 @@ const FULLSCREEN_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "gesture_only", label_key: "", fallback_zh: "仅避让手势", fallback_en: "Gestures Only" },
     ChoiceOption { value: "off", label_key: "", fallback_zh: "关闭避让", fallback_en: "Off" },
 ];
-const REGION_CHOICES: &[ChoiceOption] = &[
-    ChoiceOption { value: "auto", label_key: "general.regionAuto", fallback_zh: "跟随系统地区", fallback_en: "System region" },
-    ChoiceOption { value: "global", label_key: "general.regionGlobal", fallback_zh: "全球通用", fallback_en: "Global" },
-    ChoiceOption { value: "CN", label_key: "general.regionChina", fallback_zh: "中国大陆", fallback_en: "Mainland China" },
-    ChoiceOption { value: "JP", label_key: "general.regionJapan", fallback_zh: "日本", fallback_en: "Japan" },
+const REGION_CHOICES: &[ChoiceOption] = &[ ChoiceOption { value: "auto", label_key: "general.regionAuto", fallback_zh: "跟随系统地区", fallback_en: "System region" }, ChoiceOption { value: "global", label_key: "general.regionGlobal", fallback_zh: "全球通用", fallback_en: "Global" },
+    ChoiceOption { value: "CN", label_key: "general.regionChina", fallback_zh: "中国大陆", fallback_en: "Mainland China" }, ChoiceOption { value: "JP", label_key: "general.regionJapan", fallback_zh: "日本", fallback_en: "Japan" },
 ];
 /// 对齐 UiI18n.h 的 auto + 16 官方语种
 const UI_LANGUAGE_CHOICES: &[ChoiceOption] = &[

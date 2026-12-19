@@ -444,8 +444,9 @@ void ScrollCaptureOverlay::syncPauseHotkeyWithRuntimeState() {
     auto& kh = tools3000::core::KeyboardHook::instance();
     const auto state = ScrollCapture::instance().runtimeState();
     const bool wantSpacePause = !ScrollCapture::instance().isRunning() ||
-                                (state == ScrollRuntimeState::AutoScrolling) ||
-                                (state == ScrollRuntimeState::Idle);
+                                state == ScrollRuntimeState::Idle ||
+                                (!ScrollCapture::instance().isPanCapture() &&
+                                 state == ScrollRuntimeState::AutoScrolling);
     if (wantSpacePause && !m_spaceHotkeyRegistered) {
         kh.registerHookHotkey(kHotkeyIdTogglePause, {tools3000::core::ModKey::None, VK_SPACE},
                               "ScrollCapture.TogglePause", []() {
@@ -2442,6 +2443,20 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
     if (m_finishRequested) {
         dotColor = D2D1::ColorF(0.24f, 0.75f, 0.98f, 1.0f);
         statusText = m_isChinese ? L"正在生成长截图..." : L"Finalizing...";
+    } else if (ScrollCapture::instance().isPanCapture()) {
+        dotColor = D2D1::ColorF(0.24f, 0.75f, 0.98f, 1.0f);
+        if (state == ScrollRuntimeState::HoldAtBottom) {
+            statusText = tools3000::core::trWCstrFor(m_isChinese, L"达到上限 · 回车完成", L"Limit reached · Enter to finish");
+        } else if (state == ScrollRuntimeState::PausedManual) {
+            statusText = tools3000::core::trWCstrFor(m_isChinese, L"已暂停 · 点击继续", L"Paused · Click to resume");
+        } else if (isScrollTooFast) {
+            dotColor = D2D1::ColorF(0.96f, 0.62f, 0.04f, 1.0f);
+            statusText = tools3000::core::trWCstrFor(m_isChinese, L"重叠不足 · 请移回上一处", L"Move back to the last view");
+        } else if (ScrollCapture::instance().mode() == ScrollMode::Horizontal) {
+            statusText = tools3000::core::trWCstrFor(m_isChinese, L"手动左右滚动 · 回车完成", L"Scroll sideways · Enter to finish");
+        } else {
+            statusText = tools3000::core::trWCstrFor(m_isChinese, L"手动平移 · 回车完成", L"Pan freely · Enter to finish");
+        }
     } else if (isScrollTooFast) {
         dotColor = D2D1::ColorF(0.96f, 0.62f, 0.04f, 1.0f);
         statusText = tools3000::core::trWCstrFor(

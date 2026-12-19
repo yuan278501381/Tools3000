@@ -1026,7 +1026,7 @@ void CaptureInput::completeToolbarButtonPress(HWND hwnd, POINT releasePt) {
                 m_state->lastTerminalToolbarTriggerTick = GetTickCount();
                 m_state->lastTerminalToolbarCommand = snap.button.command;
             }
-            executeToolbarCommand(snap.button);
+            executeToolbarCommand(snap.button, true);
             if (snap.isSubmenu && m_renderer) m_renderer->invalidate();
         }
     } else if (m_renderer) {

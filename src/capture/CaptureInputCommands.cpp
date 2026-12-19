@@ -78,7 +78,7 @@ bool CaptureInput::handleToolbarPanelClick(POINT point, bool release) {
         closeToolbarCustomizerPopover(*m_state);
         m_renderer->invalidate();
         updateHoverCursor(point);
-        if (invoke && isToolbarButtonEnabled(tool, *m_state)) executeToolbarCommand(tool);
+        if (invoke && isToolbarButtonEnabled(tool, *m_state)) executeToolbarCommand(tool, true);
         return true;
     }
 
@@ -97,13 +97,17 @@ bool CaptureInput::handleToolbarPanelClick(POINT point, bool release) {
     return consumed;
 }
 
-void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
+void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool pointerClick) {
     // CaptureInput only receives window messages on the overlay UI thread. The
     // announcement therefore never calls UIA/Win32 from a hook or worker
     // thread, and remains invisible to sighted users.
     tools3000::core::accessibility::announceOverlay(
         m_hwnd, toolbarButtonAccessibleName(button));
 
+    if (button.command == ToolbarCommand::StartCollage) {
+        if (m_state->canStartCollage()) startCollage(nullptr);
+        return;
+    }
     // Opening the menu must not commit a partially drawn line or deselect the active object.
     if (button.command == ToolbarCommand::ToggleToolbarCustomizer) {
         if (m_state->toolbarCustomizer.visible) closeToolbarCustomizerPopover(*m_state);
@@ -2149,6 +2153,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         }
 
         case ToolbarCommand::ScrollCapture: {
+            const auto mode = pointerClick && (GetKeyState(VK_SHIFT) & 0x8000) ? ScrollMode::FreePan :
+                              pointerClick && (GetKeyState(VK_CONTROL) & 0x8000) ? ScrollMode::Horizontal :
+                              ScrollMode::Auto;
             int x1 = std::min(m_state->dragStart.x, m_state->dragEnd.x);
             int y1 = std::min(m_state->dragStart.y, m_state->dragEnd.y);
             int w = std::abs(m_state->dragEnd.x - m_state->dragStart.x);
@@ -2173,7 +2180,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
 
             ScrollCaptureOptions opts;
             opts.captureRect = capRect;
-            opts.mode = ScrollMode::Auto;
+            opts.mode = mode;
             opts.interactiveHoldAtBottom = true;
             opts.isUiHotZone = [](POINT pt) {
                 return ScrollCaptureOverlay::instance().isPointInControlZone(pt);

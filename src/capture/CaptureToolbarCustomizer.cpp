@@ -53,6 +53,7 @@ CaptureIconId iconIdForToolbarToolId(std::string_view id) noexcept {
     if (id == "qrcode") return CaptureIconId::PropQrCode;
     if (id == "pin") return CaptureIconId::ActionPinWindow;
     if (id == "scroll") return CaptureIconId::ActionScrollCapture;
+    if (id == "collage") return CaptureIconId::ActionCopy;
     if (id == "record") return CaptureIconId::ActionRecordVideo;
     if (id == "beauty") return CaptureIconId::ToolBeautyShell;
     if (id == "copy") return CaptureIconId::ActionCopy;
@@ -81,6 +82,8 @@ void computeCustomizerGridGeometry(
                 std::any_of(state.toolbarButtons.begin(), state.toolbarButtons.end(),
                     [&](const auto& btn) { return resolveCaptureToolbarCustomId(btn) == id; });
         });
+        if (state.collage.enabled && !state.isLongImageMode() && !state.historyMode)
+            extra.insert(extra.begin(), "collage");
         if (extra.empty()) cz.more = false;
         else order = std::move(extra);
     }
@@ -268,6 +271,7 @@ std::wstring captureToolbarToolDisplayName(std::string_view id, bool chinese) {
     if (id == "qrcode") return tools3000::core::trWCstrFor(chinese, L"二维码", L"QR Code");
     if (id == "pin") return tools3000::core::trWCstrFor(chinese, L"贴图置顶", L"Pin");
     if (id == "scroll") return tools3000::core::trWCstrFor(chinese, L"长截图", L"Scroll");
+    if (id == "collage") return tools3000::core::trWCstrFor(chinese, L"多区拼图", L"Collage");
     if (id == "record") return tools3000::core::trWCstrFor(chinese, L"区域录屏", L"Record");
     if (id == "beauty") return tools3000::core::trWCstrFor(chinese, L"美化外壳", L"Beautify");
     if (id == "copy") return tools3000::core::trWCstrFor(chinese, L"复制", L"Copy");
@@ -364,9 +368,12 @@ void renderToolbarCustomizerPopover(
     fill(panel, 12.f, surface.Get());
     const std::wstring customize = core::trWCstrFor(isZh, L"自定义工具栏", L"Customize Toolbar");
     const auto titleRight = cz.more ? cz.closeBtnRect.left : cz.presetRects.front().left - 10.f * scale;
-    label(cz.more ? core::trWCstrFor(isZh, L"更多工具", L"More tools") : customize,
+    const bool scrollHint = cz.more && cz.hoveredRow >= 0 &&
+        static_cast<size_t>(cz.hoveredRow) < cz.rows.size() && cz.rows[cz.hoveredRow].id == "scroll";
+    label(scrollHint ? scrollDirectionHint(isZh) :
+          cz.more ? core::trWCstrFor(isZh, L"更多工具", L"More tools") : customize,
           {header.left + inset, header.top, titleRight, header.bottom},
-          textPrimary.Get(), DWRITE_TEXT_ALIGNMENT_LEADING, titleFormat);
+          textPrimary.Get(), DWRITE_TEXT_ALIGNMENT_LEADING, scrollHint ? textFormat : titleFormat);
     if (cz.hoveredClose) fill(cz.closeBtnRect, 6.f, hover.Get());
     icon(CaptureIconId::ActionCancel, (cz.closeBtnRect.left + cz.closeBtnRect.right) / 2,
          (header.top + header.bottom) / 2, 25.f, secondary.Get());

@@ -1027,6 +1027,14 @@
   "Queue empty — press Ctrl+C to enqueue": "Kuyruk boş — eklemek için Ctrl+C tuşlarına basın",
   "Queued item": "Kuyruktaki öğe",
   "Quick Copy Recognized Text": "Tanınan Metni Hızlı Kopyala",
+  "Collage": "Kolaj",
+  "Drag next area": "Yeni alan seç",
+  "Ctrl+click horizontal · Shift+click free pan": "Ctrl+tık yatay · Shift+tık serbest",
+  "Limit reached · Enter to finish": "Sınıra ulaşıldı · Enter ile bitir",
+  "Paused · Click to resume": "Duraklatıldı · Devam için tıkla",
+  "Move back to the last view": "Önceki görünüme dönün",
+  "Scroll sideways · Enter to finish": "Yana kaydırın · Enter ile bitir",
+  "Pan freely · Enter to finish": "Serbestçe kaydırın · Enter ile bitir",
   "Save As": "Farklı Kaydet",
   "Save As (Ctrl+S, Right-click Quick Save)": "Farklı Kaydet (Ctrl+S, hızlı kaydetmek için sağ tıklayın)",
   "Quick Search & Jump": "Hızlı Ara ve Atla",
@@ -1673,5 +1681,7 @@
   "Tencent TMT": "Tencent TMT",
   "Volcengine Translate": "Volcengine Translate",
   "Azure Translator": "Azure Translator",
-  "OpenAI-Compatible": "OpenAI uyumlu"
+  "OpenAI-Compatible": "OpenAI uyumlu",
+  "Screen capture failed": "Ekran yakalama başarısız oldu",
+  "Image size limit reached": "Görüntü boyutu sınırına ulaşıldı"
 }
