@@ -1553,9 +1553,7 @@ impl WindowKitConfig {
             }
 
             if let Some(custom_layouts) = sz.get("layouts").and_then(|v| v.as_array()) {
-                // 持久化的 layouts 数组为权威快照：已删除的内置布局不得被默认模板重新补回；
-                // 仅当配置完全缺失 layouts 字段时才保留默认 6 套模板（兼容旧配置）。
-                cfg.snap_zones.layouts.clear();
+                // 内置模板严格只读、不可删除：默认 6 套模板始终保留，持久化数据仅覆盖同 ID 属性并追加自定义布局。
                 for item in custom_layouts {
                     if let Some(parsed) = ZoneLayout::from_json(item) {
                         if let Some(existing) =
@@ -2360,8 +2358,8 @@ mod tests {
     }
 
     #[test]
-    fn persisted_layouts_array_is_authoritative_and_empty_layouts_resolve_safely() {
-        // 持久化 layouts 数组具权威性，不再与默认 6 模板叠加
+    fn persisted_custom_layouts_merge_with_restored_builtins_and_empty_layouts_resolve_safely() {
+        // 内置模板不可删除：持久化自定义布局与默认 6 套内置模板合并保留
         let raw = r#"{
             "enabled": true,
             "features": { "snapZones": true },
@@ -2377,20 +2375,21 @@ mod tests {
             }
         }"#;
         let cfg = WindowKitConfig::from_json_str(raw).expect("parse custom-only");
-        assert_eq!(cfg.snap_zones.layouts.len(), 1);
-        assert_eq!(cfg.snap_zones.layouts[0].id, "custom_only");
+        assert_eq!(cfg.snap_zones.layouts.len(), 7);
+        assert!(cfg.snap_zones.layouts.iter().any(|l| l.id == "template_columns"));
+        assert!(cfg.snap_zones.layouts.iter().any(|l| l.id == "custom_only"));
 
-        // 全部布局删除（空数组）后不回填默认模板，解析安全回退无布局占位
+        // 空 layouts 数组同样保留默认内置模板，并安全回退到有效布局
         let empty_raw = r#"{
             "enabled": true,
             "features": { "snapZones": true },
             "snapZones": { "activeLayoutId": "", "layouts": [] }
         }"#;
         let empty_cfg = WindowKitConfig::from_json_str(empty_raw).expect("parse empty layouts");
-        assert!(empty_cfg.snap_zones.layouts.is_empty());
+        assert_eq!(empty_cfg.snap_zones.layouts.len(), 6);
         let fallback = empty_cfg.layout_for_monitor("MON-X", None);
-        assert_eq!(fallback.layout_type, ZoneLayoutType::None);
-        assert!(fallback.resolve(RectI::new(0, 0, 1920, 1080), 16).is_empty());
+        assert!(fallback.layout_type != ZoneLayoutType::None);
+        assert!(!fallback.resolve(RectI::new(0, 0, 1920, 1080), 16).is_empty());
     }
 
     #[test]

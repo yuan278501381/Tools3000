@@ -7148,8 +7148,20 @@ impl Render for SettingsAppView {
             None
         };
 
-        // 全站统一内容区宽度：全部模块铺满主内容区并使用一致左右内边距，
-        // 彻底消除此前 1160px/940px 两档定宽导致不同页面左右留白不一致的问题。
+        let is_workspace_page = matches!(
+            self.active_page.as_str(),
+            "stats"
+                | "performance"
+                | "window_manager"
+                | "gesture"
+                | "keyboard_remapper"
+                | "hotkeys"
+                | "capture"
+                | "ocr"
+                | "history"
+                | "search"
+        );
+        let canvas_max_w = if is_workspace_page { 1160.0 } else { 940.0 };
 
         // 打破「工作台永远压顶」一刀切：核心总开关与行为偏好应首屏直出的页面优先展示 Schema 卡片
         let schema_first = !searching
@@ -7170,6 +7182,8 @@ impl Render for SettingsAppView {
         let inner_canvas = v_flex()
             .w_full()
             .min_w_0()
+            .max_w(px(canvas_max_w))
+            .mx_auto()
             .px(px(if is_narrow { 20.0 } else { 28.0 }))
             .pt(px(14.0))
             .pb(px(48.0))
@@ -7589,8 +7603,8 @@ impl Render for SettingsAppView {
                             .min_w_0()
                             .h_full()
                             .pb(px(4.0))
-                            .when(!rtl, |d| d.pr(px(4.0)).pl(px(4.0)))
-                            .when(rtl, |d| d.pl(px(4.0)).pr(px(4.0)))
+                            .when(!rtl, |d| d.pr(px(4.0)))
+                            .when(rtl, |d| d.pl(px(4.0)))
                             .overflow_hidden()
                             .child(
                                 paper_surface(pal)
@@ -7602,6 +7616,8 @@ impl Render for SettingsAppView {
                                     .child(
                                         h_dir()
                                             .w_full()
+                                            .max_w(px(canvas_max_w))
+                                            .mx_auto()
                                             .px(px(if is_narrow { 20.0 } else { 28.0 }))
                                             .pt(px(20.0))
                                             .pb(px(if !searching && !page_tabs.is_empty() { 12.0 } else { 8.0 }))
@@ -7694,6 +7710,8 @@ impl Render for SettingsAppView {
                                         col.child(
                                             v_flex()
                                                 .w_full()
+                                                .max_w(px(canvas_max_w))
+                                                .mx_auto()
                                                 .px(px(if is_narrow { 20.0 } else { 28.0 }))
                                                 .pb(px(4.0))
                                                 .gap(px(10.0))

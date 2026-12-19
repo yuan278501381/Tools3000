@@ -767,17 +767,26 @@ pub fn delete_custom_layout_in_config(layout_id: &str, cfg: &mut WindowKitConfig
     if !is_custom {
         return false;
     }
+    let deleted_idx = cfg.snap_zones.layouts.iter().position(|l| l.id == layout_id);
+    let prev_id = deleted_idx.and_then(|idx| {
+        cfg.snap_zones.layouts[..idx]
+            .iter()
+            .rev()
+            .find(|l| l.layout_type != ZoneLayoutType::None)
+            .map(|l| l.id.clone())
+    });
+    let next_id = deleted_idx.and_then(|idx| {
+        cfg.snap_zones.layouts[idx + 1..]
+            .iter()
+            .find(|l| l.layout_type != ZoneLayoutType::None)
+            .map(|l| l.id.clone())
+    });
     cfg.snap_zones.layouts.retain(|l| l.id != layout_id);
     cfg.snap_zones
         .monitor_bindings
         .retain(|b| b.layout_id != layout_id);
     if cfg.snap_zones.active_layout_id == layout_id {
-        cfg.snap_zones.active_layout_id = cfg
-            .snap_zones
-            .layouts
-            .first()
-            .map(|l| l.id.clone())
-            .unwrap_or_default();
+        cfg.snap_zones.active_layout_id = prev_id.or(next_id).unwrap_or_default();
     }
     true
 }

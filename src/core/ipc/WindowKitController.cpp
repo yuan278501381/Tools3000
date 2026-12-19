@@ -1047,88 +1047,68 @@ void WindowKitController::normalizeLoadedSnapZonesSettings(nlohmann::json& sz) {
         sz["layouts"] = buildBuiltinZoneLayouts();
     } else {
         // 检测到旧版 builtin-/preset- 模板 ID 且尚无 template_ 新模板时执行一次性升级
-        bool hasNewTemplates = false;
-        bool hasLegacyBuiltins = false;
+        bool hasNewTemplates = false, hasLegacyBuiltins = false;
         for (const auto& l : sz["layouts"]) {
             if (!l.is_object()) continue;
-            const std::string id = l.value("id", std::string{});
-            if (id.rfind("template_", 0) == 0) {
-                hasNewTemplates = true;
-            } else if (id.rfind("builtin-", 0) == 0 || id.rfind("preset_", 0) == 0) {
-                hasLegacyBuiltins = true;
-            }
+            const auto id = l.value("id", std::string{});
+            if (id.rfind("template_", 0) == 0) hasNewTemplates = true;
+            else if (id.rfind("builtin-", 0) == 0 || id.rfind("preset_", 0) == 0) hasLegacyBuiltins = true;
         }
         if (!hasNewTemplates && hasLegacyBuiltins) {
             nlohmann::json upgraded = buildBuiltinZoneLayouts();
             for (const auto& l : sz["layouts"]) {
-                if (!l.is_object()) continue;
-                const bool isBuiltin = l.value("builtin", l.value("builtIn", false));
-                if (!isBuiltin) {
-                    upgraded.push_back(l);
-                }
+                if (l.is_object() && !l.value("builtin", l.value("builtIn", false))) upgraded.push_back(l);
             }
             sz["layouts"] = std::move(upgraded);
             if (sz.contains("monitorBindings") && sz["monitorBindings"].is_object()) {
-                for (auto& [_, val] : sz["monitorBindings"].items())
+                for (auto& [_, val] : sz["monitorBindings"].items()) {
                     if (val.is_string()) val = mapLegacyBuiltinLayoutId(val.get<std::string>());
+                }
             }
-            if (sz.contains("activeLayoutId") && sz["activeLayoutId"].is_string())
+            if (sz.contains("activeLayoutId") && sz["activeLayoutId"].is_string()) {
                 sz["activeLayoutId"] = mapLegacyBuiltinLayoutId(sz["activeLayoutId"].get<std::string>());
+            }
         }
-        // 兜底补齐所有缺失的系统内置模板（防止旧测试版曾删除内置后无法恢复）
         std::unordered_set<std::string> existingIds;
         for (const auto& l : sz["layouts"]) {
             if (!l.is_object()) continue;
-            const std::string id = l.value("id", std::string{});
+            const auto id = l.value("id", std::string{});
             if (!id.empty()) existingIds.insert(id);
         }
         for (const auto& builtin : buildBuiltinZoneLayouts()) {
-            const std::string id = builtin.value("id", std::string{});
-            if (!id.empty() && existingIds.find(id) == existingIds.end()) {
-                sz["layouts"].push_back(builtin);
-            }
+            const auto id = builtin.value("id", std::string{});
+            if (!id.empty() && existingIds.find(id) == existingIds.end()) sz["layouts"].push_back(builtin);
         }
     }
-
     // 清理指向已删除布局的陈旧显示器/虚拟桌面绑定，并回退失效的 activeLayoutId
     std::unordered_set<std::string> validLayoutIds;
     for (const auto& l : sz["layouts"]) {
         if (!l.is_object()) continue;
-        const std::string id = l.value("id", std::string{});
+        const auto id = l.value("id", std::string{});
         if (!id.empty()) validLayoutIds.insert(id);
     }
     if (sz.contains("monitorBindings") && sz["monitorBindings"].is_object()) {
         auto& bindings = sz["monitorBindings"];
         for (auto it = bindings.begin(); it != bindings.end();) {
-            if (!it.value().is_string() ||
-                validLayoutIds.find(it.value().get<std::string>()) == validLayoutIds.end()) {
-                it = bindings.erase(it);
-            } else {
-                ++it;
-            }
+            if (!it.value().is_string() || !validLayoutIds.count(it.value().get<std::string>())) it = bindings.erase(it);
+            else ++it;
         }
     }
+    const auto active = sz.value("activeLayoutId", std::string{});
     if (validLayoutIds.empty()) {
         sz["activeLayoutId"] = std::string{};
-    } else {
-        const std::string active = sz.value("activeLayoutId", std::string{});
-        if (active.empty() || validLayoutIds.find(active) == validLayoutIds.end()) {
-            std::string fallback;
-            for (const auto& l : sz["layouts"]) {
-                if (!l.is_object()) continue;
-                const std::string id = l.value("id", std::string{});
-                if (id.empty()) continue;
-                if (fallback.empty()) fallback = id;
-                if (l.value("type", std::string{}) != "none") {
-                    fallback = id;
-                    break;
-                }
-            }
-            sz["activeLayoutId"] = fallback;
+    } else if (active.empty() || !validLayoutIds.count(active)) {
+        std::string fallback;
+        for (const auto& l : sz["layouts"]) {
+            if (!l.is_object()) continue;
+            const auto id = l.value("id", std::string{});
+            if (id.empty()) continue;
+            if (fallback.empty()) fallback = id;
+            if (l.value("type", std::string{}) != "none") { fallback = id; break; }
         }
+        sz["activeLayoutId"] = fallback;
     }
 }
-
 void WindowKitController::loadFromConfigLocked() {
     m_settings = buildDefaultSettingsJson();
     m_masterEnabled = false;
