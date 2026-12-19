@@ -1,13 +1,137 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 98,
+  "totalKnownReleases": 99,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.9",
+      "tag": "v1.7.9",
+      "kind": "patch",
+      "publishedAt": "2026-12-19T17:21:35+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.9**（以已正式发布的 **v1.7.8** 为对比基线）。本次版本新增多区截图拼图与横向/全向滚动截图，为 `Alt+Space` 全局搜索补齐原生 `F2` 行内重命名、多选 `Del` 回收站确认与独立页批量重命名，将地区偏好与界面语言解耦，全面优化在线更新吞吐与断点续传，并修复 Arke 文件定位选中及排除盘符双端配置撕裂问题：",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 1,
+          "total": 5
+        },
+        "sections": [
+          {
+            "title": "多区截图拼图、横向/全向滚动截图与「另存为」主保存",
+            "category": "improvement",
+            "items": [
+              "**多区截图拼图**：冻结截图态下支持 **`Ctrl` + 选区外拖选** 提前追加多个选区，也可在工具栏 **「更多工具 -> 多区拼图」** 中进入拼图模式，将多个屏幕区域一次性合成为一张图片。",
+              "**横向与全向滚动截图**：突破以往仅支持纵向长截图的限制，支持横向滚动与全向平移拼接宽表格、时间轴与大型画布。",
+              "**主保存按钮改为「另存为」**：截图工具栏主保存动作调整为「另存为」对话框以便明确保存路径，同时保留右键快速保存。"
+            ]
+          },
+          {
+            "title": "`Alt+Space` 全局搜索补齐 Windows 原生文件操作",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 358,
+              "label": "#358"
+            },
+            "items": [
+              "**`F2` 原地行内重命名**：在搜索结果列表内直接按 `F2` 即可原地编辑文件名，完整保护输入法组合态（IME）并在提交或取消后稳妥恢复焦点。",
+              "**多选 `Del` 回收站确认与跨页对齐**：支持多选结果后按 `Del` 移至回收站（显式确认防误删），并在虚拟分页视图中精准对账清理已删除项。",
+              "**独立页多行批量重命名**：将批量重命名界面隔离为独立页面，彻底解决此前浮层与搜索结果重叠的问题。"
+            ]
+          },
+          {
+            "title": "地区偏好与界面语言解耦（独立本地化配置）",
+            "category": "improvement",
+            "items": [
+              "**新增独立 `regionPreference`**：界面语言与地区默认偏好不再强制绑定（例如可同时使用英文界面 + 中国大陆默认推荐），统一驱动翻译服务目录排序、网页搜索引擎预设与示例文本。"
+            ]
+          },
+          {
+            "title": "在线更新吞吐采样、有界容灾与校验断点续传",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 356,
+              "label": "#356"
+            },
+            "items": [
+              "**更稳更快的更新下载**：新增下载吞吐速率动态采样与有界失败切换策略，并在断点续传时严格校验分片完整性，大幅减少弱网或镜像抖动导致的重复从零下载。"
+            ]
+          },
+          {
+            "title": "修复「打开所在文件夹」定位选中与排除盘符双端撕裂",
+            "category": "fix",
+            "items": [
+              "**Arke 官方 v1 协议精准高亮选中**：修复本机将 Arke 设为默认文件管理器时，从搜索点 **「打开所在文件夹（`Ctrl+Enter` / 右键菜单）」** 仅打开父目录而未选中目标文件的问题；现自动通过 Arke 官方 v1 集成协议携带 `select` 列表原地定位并高亮文件（未开窗时先拉起目录再轮询补发选中指令）。同时搜索前端不再盲目提前隐藏窗口或谎报成功，文件不存在或定位失败时保留搜索窗口并给出明确提示。",
+              "**根治 `index_policy.json` 残留误排除系统盘 + 界面可视化提示**：修复用户未显式配置 `/search/indexExcludeDrives` 时启动同步被跳过、导致服务侧 `index_policy.json` 旧残留长期误排除 `C:` 等磁盘的同步漏洞；服务侧策略更新同步变为幂等零冗余写盘，并在搜索结果总数旁对当前已排除的盘符显示轻量琥珀胶囊提示（点击直达索引设置）。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.9** (compared against **v1.7.8**). This release introduces multi-region capture collage and horizontal/omnidirectional scrolling capture, brings native Windows file operations (`F2` inline rename, multi-select Recycle Bin confirmation, and standalone multiline batch rename) to `Alt+Space` Search, separates regional recommendations from the interface language, optimizes in-app update throughput and verified resume, fixes third-party file manager item reveal for Arke, and keeps excluded-drive indexing policies strictly synchronized:",
+        "counts": {
+          "feature": 0,
+          "improvement": 5,
+          "fix": 0,
+          "total": 5
+        },
+        "sections": [
+          {
+            "title": "Multi-Region Capture Collage, Horizontal/Omnidirectional Scroll Capture & Primary Save As",
+            "category": "improvement",
+            "items": [
+              "**Multi-Region Collage**: Drag additional frozen regions outside your active selection with `Ctrl+Drag`, or launch **Multi-Region Collage** directly from **More Tools** in the capture toolbar to compose multiple screen regions into one clean output image.",
+              "**Horizontal & Omnidirectional Scrolling Capture**: Extended scrolling capture beyond vertical strips so wide tables, timelines, and large canvases can be stitched horizontally or omnidirectionally into one image (`ScrollPanCanvas`).",
+              "**Save As Primary Toolbar Action**: Made **Save As** the primary toolbar save button while keeping quick save accessible via right-click, preventing accidental overwrite or unexpected save locations."
+            ]
+          },
+          {
+            "title": "**Native File Operations in `Alt+Space` Search**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 358,
+              "label": "#358"
+            },
+            "items": [
+              "**Inline `F2` Rename**: Press `F2` directly on a search result row to rename it inline (with IME composition safety and instant row focus restoration) instead of opening a separate modal.",
+              "**Explicit Multi-Select Recycle Bin Confirmation & Cross-Page Reconciliation**: Press `Del` to recycle selected files with an explicit confirmation prompt, reconciling deletions cleanly across virtualized result pages.",
+              "**Standalone Multiline Batch Rename Page**: Isolated batch rename into a dedicated page inside the Search window so controls never overlap the result list."
+            ]
+          },
+          {
+            "title": "Separate Regional Preference from Interface Language",
+            "category": "improvement",
+            "items": [
+              "**Decoupled `regionPreference`**: Users can now pick their interface language and regional defaults independently (e.g. English UI with China-mainland defaults, or vice versa), governing recommended translation providers, search engine ordering, and localized placeholder examples without forcing both to match."
+            ]
+          },
+          {
+            "title": "**Faster & More Resilient In-App Updates**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 356,
+              "label": "#356"
+            },
+            "items": [
+              "**Throughput Sampling, Bounded Failover & Verified Resume**: Improved mirror/download throughput sampling, bounded failover across stalled endpoints, and integrity-verified range resume so interrupted updates recover reliably without restarting from zero."
+            ]
+          },
+          {
+            "title": "Reliable \"Open Containing Folder\" Selection & Excluded-Drive Policy Sync",
+            "category": "improvement",
+            "items": [
+              "**Arke Official v1 Reveal-and-Select Integration**: Fixed **Open Containing Folder (`Ctrl+Enter` / context menu)** when Arke is configured or detected as the system default file manager—Tools3000 now sends Arke's official v1 `open` command with `select` to highlight the exact file (with launch-and-retry fallback) instead of opening only the parent directory. Search also waits for the backend result instead of dismissing the window or falsely reporting success when a file is missing or cannot be revealed.",
+              "**Single-Source Excluded-Drive Synchronization & Indicator**: Fixed a drift where an unconfigured `indexExcludeDrives` setting in `config.json` skipped syncing and left stale entries in the service-side `index_policy.json` (which could silently exclude `C:` from automatic indexing). The service policy now stays strictly synchronized with user settings, avoids redundant disk writes when unchanged, and displays a compact amber **Excluded** badge next to the Search result count whenever any drive is excluded."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.8",
       "tag": "v1.7.8",
       "kind": "patch",
-      "publishedAt": "2026-12-19T12:55:31+08:00",
+      "publishedAt": "2026-12-19T13:31:02+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.8**（以已正式发布的 **v1.7.7** 为对比基线）。本次版本全面统一了 24 个设置页与二级弹窗在全尺寸屏幕矩阵下的自适应体验，合入磁吸分屏布局编辑重构与滚轮切换过滤，彻底修复非中文界面漏译，并加固覆盖安装时的安装包自身防护：",
         "counts": {
@@ -5149,112 +5273,6 @@
       },
       "en": {
         "summary": "Welcome to **Tools3000 v1.6.6** (compared against **v1.6.4**; `v1.6.5` was skipped due to an interrupted immutable release asset upload). > **Note on this follow-up release**: This release ships three major improvements and features that were committed and locally verified on **2026-12-01** on separate feature branches, but were inadvertently left unmerged when `v1.6.4` was packaged—together with two targeted fixes for Smart Eraser and HDD exit I/O. All changes are now cleanly merged, regression-tested, and delivered with complete signed release packages in `v1.6.6`.",
-        "counts": {
-          "feature": 0,
-          "improvement": 4,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "Zero-Delay Repeated Image Pasting (WeChat / IM Apps), Instant `F3` Pin History & Live Hotkey Overview Sync",
-            "category": "improvement",
-            "items": [
-              "**No More Second-Paste Lag in WeChat & IM Apps**: Eliminated clipboard lock contention and synchronous background disk flushes when repeatedly copying screenshots or images and pasting them into chat apps, while avoiding forced delayed-rendering bitmap pulls when copying spreadsheet cells from Excel/Office.",
-              "**Instant `F3` Historical Pin Switching**: `F3` pin-history cycling now evaluates lightweight precomputed content fingerprints first and decodes only the single chosen screenshot on demand, eliminating 300-1500 ms pauses when stepping through dozens of high-DPI screenshots.",
-              "**Cleaner Hotkey Overview & Dedicated Paste Queue Group**: Removed the three rarely used foreground app-volume hotkeys (*Mute / Volume + / Volume -*) from the Screen Recording hotkey section (mouse gestures, edge scroll, and hot-corner volume control remain fully intact), and moved the three **Paste Queue** shortcuts into their own dedicated category across all 8 languages.",
-              "**Real-Time Sync Between Module Toggles & Global Hotkeys**: Turning off any core module (Capture, Instant Search, Mouse Gestures, Dialog Enhancer, Spotlight, Clipboard, or Window Manager) immediately releases its OS hotkeys and hides its entries from the Hotkey Overview without losing your custom key bindings; turning the module back on restores your exact bindings right away."
-            ]
-          },
-          {
-            "title": "Zero-Copy Memory-Mapped (`mmap`) Search Index Architecture & Fixed HDD Exit Pagefile Burst",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 29,
-              "label": "#29 · @xwshan"
-            },
-            "items": [
-              "**Eliminated 260 MB+ Resident Private Memory in Search Service**: Upgraded the search index snapshot format to a zero-copy read-only memory-mapped baseline paired with a lightweight copy-on-write delta layer. Read-only mapped index pages no longer inflate private commit memory and can be reclaimed cleanly by Windows without writing to `pagefile.sys`.",
-              "**Millisecond Cold-Start Index Mounting**: Cold-loading a 200k-entry index now takes less than a millisecond instead of multi-second heap reconstruction, with automatic backward compatibility and silent background upgrades for existing index databases.",
-              "**Fixed Disk I/O Spike After Exiting Tools3000 on Mechanical Drives (HDD)**: Fixed an issue where exiting the main app sent a generic memory-trim command that the search service treated as a forced manual trim, bypassing HDD protection and flushing hundreds of megabytes of legacy heap pages to `pagefile.sys`. Exit-time trimming is now explicitly tagged as automatic (`manual=false`) and strictly honors HDD zero-pagefile protection."
-            ]
-          },
-          {
-            "title": "Smart Eraser Scene-Aware Routing & Anti-Hallucination Guard (No More Ghost Text on UI Screenshots)",
-            "category": "improvement",
-            "items": [
-              "**Clean Plane Erasing for Solid/Gradient UI & Text Rows**: Smart Eraser now analyzes the surrounding background topology before choosing an engine. Solid or smooth-gradient UI screenshots (such as erasing words inside a line of text in chats, documents, or IDEs) are erased cleanly in `< 1.5 ms` using an outlier-robust linear background plane that ignores adjacent text strokes—completely preventing the natural-photo AI model (MI-GAN) from overwriting clean results with hallucinated grid/text artifacts or tinted patches.",
-              "**Boundary Protection & AI Quality Gate**: Added four-side boundary consistency checks (protecting two-tone UI panel borders), automatic AI boundary color-shift calibration, and an objective anti-hallucination quality gate that rejects spurious high-frequency AI artifacts on textured photos."
-            ]
-          },
-          {
-            "title": "Verifiable Zero-PII Insights, In-App Plaintext Request Preview & Public Transparency Stats",
-            "category": "improvement",
-            "items": [
-              "**Live In-App Plaintext Preview**: Added an expandable preview panel under `Settings -> General -> Privacy & Data Transparency` that displays the exact 3 physically decoupled GET URLs (no IP storage, no device ID, 100% matching packet capture), the 72-hour steady-state countdown, and immediate mute status whenever the toggle is switched off.",
-              "**Public Open Stats Page**: Added a live public transparency dashboard at `https://tools3000.org/stats.html` showing aggregate environment and feature usage distributions alongside direct links to the open-source gateway code."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.5",
-      "tag": "v1.6.5",
-      "kind": "patch",
-      "publishedAt": "2026-12-02T09:43:25+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.5**（以已正式发布的 **v1.6.4** 为对比基线）。 > **补发说明**：本版本正式补发 **2026-12-01** 已完成开发提交与本地实机测试、但在打包发布 `v1.6.4` 时遗漏合并进主干的 **3 项重要性能优化与新特性**，现已完成全量合并、门禁校验与回归验收并统一交付。",
-        "counts": {
-          "feature": 0,
-          "improvement": 4,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "微信二次贴图零延迟、F3 历史贴图提速、快捷键精简与全模块开关实时联动",
-            "category": "improvement",
-            "items": [
-              "**根治连续复制图片/截图贴入微信时的第二次卡顿**：将剪贴板图像格式构造与解码彻底移出系统剪贴板排他锁，新增进程内旁路零争抢入库，同时跳过 Excel / Office 复制文本时的延迟位图强拉并优化剪贴板日常写盘策略，连续复制粘贴图片到微信等聊天软件全程瞬时响应；",
-              "**F3 历史贴图告别卡顿**：历史截图入库时预计算轻量内容指纹，按 `F3` 回溯历史贴图时先零解码完成去重与槽位决策，仅按需读取最终选中的那 1 张图，彻底消除翻阅历史截图时同步解码数十张高分屏图片造成的 300~1500ms 停顿；",
-              "**精简快捷键一览与独立「粘贴队列」分组**：移除「高清录屏与场控」下不必要暴露的 3 项前景应用音量快捷键（*当前应用静音 / 音量 + / 音量 -*，原有鼠标手势、边缘滚轮与触发角音量调节功能完整保留）；将粘贴队列 3 项快捷键独立归类为「粘贴队列」分组（8 国语言完整覆盖）；",
-              "**主功能开关与全局快捷键一览表实时联动**：关闭任意核心模块（截图、快速搜索、鼠标手势、文件对话框助手、聚光灯、剪贴板、窗口管理）时，立即物理释放对应系统热键并从快捷键一览表实时隐藏，同时完整保留您的自定义键位；重新开启后毫秒级无损恢复，且在关闭搜索时严格不触发后台搜索服务启动。"
-            ]
-          },
-          {
-            "title": "搜索索引服务零拷贝内存映射（mmap）架构升级与机械盘退出写盘修复",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 29,
-              "label": "#29 · @xwshan"
-            },
-            "items": [
-              "**彻底解决搜索服务私有内存常驻 260MB+ 痛点**：将本地文件索引快照升级为「只读零拷贝文件映射基线 + 轻量写时复制增量层」双层架构。只读映射页不再计入进程私有提交内存，系统需要回收内存时可直接释放而不会向 `pagefile.sys` 写入换页，大幅降低机械盘与常规电脑的内存与磁盘压力；",
-              "**冷启动索引挂载提速至毫秒级**：20 万级文件记录冷挂载耗时从数秒压缩至毫秒级，且 100% 向下兼容旧版索引库并在后台静默平滑升级，老用户升级零感知；",
-              "**修复机械硬盘退出主程序后服务突发持续写盘问题**：修复右击退出主程序时触发的退场修剪被搜索服务误判为「用户手动强制清理」、从而绕过机械盘保护把数百 MB 私有内存强刷至 `pagefile.sys` 的缺陷；现已严格区分退场自动修剪与手动清理，在机械盘上坚决守护零换页写盘（说明：搜索服务按需启动后在本次会话独立常驻属既有设计，若希望不用时自动停止，可在 `设置 -> 快速搜索` 切换「闲置自动停止」模式）。"
-            ]
-          },
-          {
-            "title": "智能消除三层场景自适应与防 AI 鬼影补字守卫",
-            "category": "improvement",
-            "items": [
-              "**彻底根治文字行/纯色界面消除后过一秒冒出乱码鬼影字的问题**：智能消除现先对周边背景做毫秒级拓扑分析——遇到纯色或平滑渐变界面（如聊天窗、文档、代码行中框选抹除几个字）时，直接通过离群鲁棒二维渐变平面在 `< 1.5ms` 内一步无痕抹净（自动屏蔽左右紧邻白字干扰），**不再送给基于自然照片训练的 AI 模型胡乱续写假字**，彻底消灭“田田田”鬼影乱码与深灰补丁框；",
-              "**跨色块边界保护 + 照片 AI 色彩对齐与防幻觉质量门禁**：自动识别并保护跨双色 UI 区块的清晰直边；仅在真实复杂纹理照片场景启动后台 AI 精修，并在替换画面前自动做边界色偏对齐与高频鬼影质量验收，不合格输出直接拒收并锁定保留更干净的第 1 层结果。"
-            ]
-          },
-          {
-            "title": "零隐私三槽物理脱钩统计、设置页明文抓包预览与官网公开透明看板",
-            "category": "improvement",
-            "items": [
-              "**设置页所见即所得「明文请求预览」**：在 `设置 -> 常规 -> 隐私与数据透明` 中新增可展开预览卡片，实时展示本机 3 条物理脱钩统计请求（零 IP 存储、零设备 ID）的完整明文 URL、72 小时稳态倒计时与本月上报状态，与实际网络抓包 1 字节不差；关闭统计开关后即刻切换为静默状态；",
-              "**官网上线公开透明统计看板**：同步发布 `https://tools3000.org/stats.html`，面向全体用户公开展示聚合统计分布与开源网关代码入口，接受社区公开审计。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.5** (compared against **v1.6.4**). > **Note on this follow-up release**: This release ships three major improvements and features that were committed and locally verified on **2026-12-01** on separate feature branches, but were inadvertently left unmerged when `v1.6.4` was packaged. All three changes are now cleanly merged, regression-tested, and delivered together in `v1.6.5`.",
         "counts": {
           "feature": 0,
           "improvement": 4,
