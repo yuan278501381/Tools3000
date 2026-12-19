@@ -1202,6 +1202,23 @@ impl SearchAppView {
                             )
                         };
                         let csv_count = format_compact_count_zh(results_len as u64);
+                        let excluded_drives_slice: &[String] =
+                            if !self.db_stats.excluded_drives.is_empty() {
+                                &self.db_stats.excluded_drives
+                            } else {
+                                &self.settings.index_exclude_drives
+                            };
+                        let excluded_drives_label = if excluded_drives_slice.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                excluded_drives_slice
+                                    .iter()
+                                    .map(|d| format!("{d}:"))
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            )
+                        };
                         r.child(
                             h_dir()
                                 .gap(px(5.0))
@@ -1216,6 +1233,38 @@ impl SearchAppView {
                                         .child(summary),
                                 ),
                         )
+                        .when_some(excluded_drives_label, |row, drives_txt| {
+                            row.child(
+                                h_dir()
+                                    .id("cat-bar-excluded-drives")
+                                    .h(px(23.0))
+                                    .px(px(7.0))
+                                    .gap(px(4.0))
+                                    .rounded(px(6.0))
+                                    .bg(hex_alpha(0xD97706, if pal.dark { 0x33 } else { 0x1F }))
+                                    .border_1()
+                                    .border_color(hex_alpha(0xD97706, 0x59))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.prefs_active_tab = "index";
+                                        this.prefs_drawer_open = true;
+                                        cx.notify();
+                                    }))
+                                    .child(lucide_svg("hard-drive", 11.0).text_color(pal.warning))
+                                    .child(
+                                        div()
+                                            .font_family(cached_mono_font_family())
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.warning)
+                                            .child(i18n::tr_zh_fmt(
+                                                "已排除 {{drives}}",
+                                                &[("drives", drives_txt.as_str())],
+                                            )),
+                                    ),
+                            )
+                        })
                         .child(
                             h_dir()
                                 .id("cat-bar-export-csv")

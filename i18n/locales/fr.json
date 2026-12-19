@@ -10302,7 +10302,11 @@
     "gen_ui_scale_auto": "Automatique (HiDPI intelligent)",
     "cap_copy_drop_file_title": "Copier aussi la capture en tant que fichier image (CF_HDROP)",
     "search_empty_index_status": "Index vide (0 élément) · Appuyez sur F5 pour reconstruire",
-    "system_update_signature_invalid": "La vérification de la signature numérique du programme d'installation a échoué (fréquent lors d'une mise à niveau avec changement de certificat depuis une ancienne version). Cliquez sur « Ouvrir la page de publication » à droite pour télécharger et installer manuellement par-dessus une fois ; tous vos paramètres personnels seront conservés."
+    "system_update_signature_invalid": "La vérification de la signature numérique du programme d'installation a échoué (fréquent lors d'une mise à niveau avec changement de certificat depuis une ancienne version). Cliquez sur « Ouvrir la page de publication » à droite pour télécharger et installer manuellement par-dessus une fois ; tous vos paramètres personnels seront conservés.",
+    "search_excluded_drives_chip": "Exclus {{drives}}",
+    "search_file_not_found_notice": "Fichier introuvable ou déplacé : {{name}}",
+    "search_reveal_failed_notice": "Impossible de localiser le fichier : {{name}}",
+    "search_open_failed_notice": "Impossible d'ouvrir le fichier : {{name}}"
   },
   "workflows": {
     "hero_title": "Super Panneau et actions rapides",

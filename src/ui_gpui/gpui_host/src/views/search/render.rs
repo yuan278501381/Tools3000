@@ -21,6 +21,9 @@ impl Render for SearchAppView {
             self.schedule_auto_record_history(cx);
         }
         let _ = self.drain_async_updates(cx);
+        if std::mem::take(&mut self.pending_hide_after_open) {
+            self.maybe_hide_after_open(window, cx);
+        }
         // The window material may be transparent. Mount only the active page
         // so the search controls cannot paint or receive input below the editor.
         let pal = GpuiPalette::from_tokens(self.dark, &self.accent);

@@ -8814,6 +8814,31 @@ TEST(SearchPluginIndexExcludeDrivesTest, PersistsViaSettingsAndSetIndexExcludeDr
     // 离线态 search.getServiceStatus 透传 excludedDrives（严禁拉起服务）
     const auto stRes = callSync("search.getServiceStatus", nlohmann::json::object());
     EXPECT_EQ(stRes["excludedDrives"], nlohmann::json::array({"C", "F"}));
+
+    // 防回退：IndexExcludeStore::update() 在集合未变且文件已存在时不重复落盘
+    const auto tmpDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_PolicyTest_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code policyEc;
+    std::filesystem::remove_all(tmpDir, policyEc);
+    std::filesystem::create_directories(tmpDir, policyEc);
+    const std::wstring fakeDb = (tmpDir / L"Tools3000.db").wstring();
+    tools3000::service::volume_policy::IndexExcludeStore store;
+    ASSERT_TRUE(store.initAndLoad(fakeDb));
+    const auto firstDiff = store.update({'C', 'F'});
+    EXPECT_TRUE(firstDiff.persisted);
+    EXPECT_EQ(firstDiff.added, (std::vector<char>{'C', 'F'}));
+    const auto policyPath = tools3000::service::volume_policy::IndexExcludeStore::resolvePolicyPath(fakeDb);
+    const auto secondDiff = store.update({'C', 'F'});
+    EXPECT_TRUE(secondDiff.persisted);
+    EXPECT_TRUE(secondDiff.added.empty());
+    EXPECT_TRUE(secondDiff.removed.empty());
+    // 模拟 config.json 未配置 indexExcludeDrives（语义 []）覆盖服务侧残留 ["C", "F"]
+    const auto clearDiff = store.update({});
+    EXPECT_TRUE(clearDiff.persisted);
+    EXPECT_TRUE(clearDiff.current.empty());
+    EXPECT_EQ(clearDiff.removed, (std::vector<char>{'C', 'F'}));
+    EXPECT_TRUE(tools3000::service::volume_policy::IndexExcludeStore::loadFromFile(policyPath).empty());
+    std::filesystem::remove_all(tmpDir, policyEc);
 }
 
 TEST(SearchExpressionTest, UnquotedSpacePathPrefixCoalescingDiskAndOfflineFallback) {

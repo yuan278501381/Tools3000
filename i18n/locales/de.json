@@ -10302,7 +10302,11 @@
     "gen_ui_scale_auto": "Automatisch (HiDPI Smart)",
     "cap_copy_drop_file_title": "Screenshot zusätzlich als Bilddatei kopieren (CF_HDROP)",
     "search_empty_index_status": "Index leer (0 Einträge) · F5 zum Neuerstellen drücken",
-    "system_update_signature_invalid": "Die Prüfung der digitalen Signatur des Installationsprogramms ist fehlgeschlagen (häufig bei Zertifikatswechsel von einer älteren Version). Klicken Sie rechts auf „Veröffentlichungsseite öffnen“, um einmalig manuell herunterzuladen und darüber zu installieren; alle persönlichen Einstellungen bleiben vollständig erhalten."
+    "system_update_signature_invalid": "Die Prüfung der digitalen Signatur des Installationsprogramms ist fehlgeschlagen (häufig bei Zertifikatswechsel von einer älteren Version). Klicken Sie rechts auf „Veröffentlichungsseite öffnen“, um einmalig manuell herunterzuladen und darüber zu installieren; alle persönlichen Einstellungen bleiben vollständig erhalten.",
+    "search_excluded_drives_chip": "Ausgeschlossen {{drives}}",
+    "search_file_not_found_notice": "Datei nicht gefunden oder verschoben: {{name}}",
+    "search_reveal_failed_notice": "Datei konnte nicht angezeigt werden: {{name}}",
+    "search_open_failed_notice": "Datei konnte nicht geöffnet werden: {{name}}"
   },
   "workflows": {
     "hero_title": "Super-Panel & Schnellaktionen",

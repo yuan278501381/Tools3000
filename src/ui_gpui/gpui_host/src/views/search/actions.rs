@@ -1023,7 +1023,10 @@ impl SearchAppView {
             } else {
                 "search.openFile"
             };
-            call_rpc_fire_and_forget(
+            let q = self.async_queue.clone();
+            let hit_name = hit.name.clone();
+            self.ensure_async_pump(cx);
+            call_rpc(
                 "search",
                 method,
                 json!({
@@ -1031,13 +1034,27 @@ impl SearchAppView {
                     "filepath": hit.path,
                     "resultType": hit.result_type,
                 }),
+                move |resp| {
+                    let ok = resp
+                        .get("success")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let not_found = resp
+                        .get("errorCode")
+                        .or_else(|| resp.get("error"))
+                        .and_then(Value::as_str)
+                        == Some("FILE_NOT_FOUND");
+                    Self::push_async(
+                        &q,
+                        AsyncUiUpdate::OpenHitFinished {
+                            name: hit_name,
+                            reveal: reveal_in_folder,
+                            ok,
+                            not_found,
+                        },
+                    );
+                },
             );
-            self.action_notice = Some(if reveal_in_folder {
-                i18n::tr_zh_fmt_str("已在资源管理器定位：{{name}}", &[("name", hit.name.as_str())])
-            } else {
-                i18n::tr_zh_fmt_str("已打开：{{name}}", &[("name", hit.name.as_str())])
-            });
-            self.maybe_hide_after_open(window, cx);
             cx.notify();
             return;
         }
@@ -1072,6 +1089,25 @@ impl SearchAppView {
             return;
         };
         self.open_hit(hit, reveal_in_folder, window, cx);
+    }
+
+    pub(super) fn finish_open_hit(&mut self, name: String, reveal: bool, ok: bool, not_found: bool) {
+        if ok {
+            self.action_notice = Some(if reveal {
+                i18n::tr_zh_fmt_str("已在资源管理器定位：{{name}}", &[("name", name.as_str())])
+            } else {
+                i18n::tr_zh_fmt_str("已打开：{{name}}", &[("name", name.as_str())])
+            });
+            self.pending_hide_after_open = true;
+        } else if not_found {
+            self.action_notice = Some(i18n::tr_zh_fmt_str("文件不存在或已被移动：{{name}}", &[("name", name.as_str())]));
+        } else {
+            self.action_notice = Some(if reveal {
+                i18n::tr_zh_fmt_str("定位文件失败：{{name}}", &[("name", name.as_str())])
+            } else {
+                i18n::tr_zh_fmt_str("打开文件失败：{{name}}", &[("name", name.as_str())])
+            });
+        }
     }
 
     pub(super) fn copy_hit_path(&mut self, hit: &SearchHit, cx: &mut Context<Self>) {

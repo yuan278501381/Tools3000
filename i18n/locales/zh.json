@@ -10302,7 +10302,11 @@
     "gen_ui_scale_auto": "智能高分屏自适应",
     "cap_copy_drop_file_title": "复制截图时同时附带图片文件格式 (CF_HDROP)",
     "search_empty_index_status": "索引为空 (0 项) · 按 F5 重建",
-    "system_update_signature_invalid": "安装包数字签名校验未通过（常见于旧版跨证书升级），请点击右侧「打开发布页」手动下载覆盖安装一次，所有个人配置将完整保留。"
+    "system_update_signature_invalid": "安装包数字签名校验未通过（常见于旧版跨证书升级），请点击右侧「打开发布页」手动下载覆盖安装一次，所有个人配置将完整保留。",
+    "search_excluded_drives_chip": "已排除 {{drives}}",
+    "search_file_not_found_notice": "文件不存在或已被移动：{{name}}",
+    "search_reveal_failed_notice": "定位文件失败：{{name}}",
+    "search_open_failed_notice": "打开文件失败：{{name}}"
   },
   "workflows": {
     "hero_title": "超级面板与快捷动作",

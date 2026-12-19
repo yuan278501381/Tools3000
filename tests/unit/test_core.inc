@@ -13001,6 +13001,12 @@ TEST(ArkeIntegrationClientTest, ParsesStateAndExchangesLiveCopyDataLoopback) {
     EXPECT_EQ(mockState.lastOpenPath, "C:\\Windows\\System32");
     EXPECT_EQ(mockState.lastSelectItem, "notepad.exe");
 
+    EXPECT_TRUE(ArkeIntegrationClient::shouldUseIntegrationSelect("arke", true, L"notepad.exe"));
+    EXPECT_FALSE(ArkeIntegrationClient::shouldUseIntegrationSelect("arke", false, L"notepad.exe"));
+    EXPECT_FALSE(ArkeIntegrationClient::shouldUseIntegrationSelect("arke", true, L""));
+    EXPECT_FALSE(ArkeIntegrationClient::shouldUseIntegrationSelect("explorer", true, L"notepad.exe"));
+    EXPECT_FALSE(ArkeIntegrationClient::shouldUseIntegrationSelect("dopus", true, L"notepad.exe"));
+
     DestroyWindow(mockHwnd);
     if (registeredFresh) {
         UnregisterClassW(L"ArkeWindow", mockWc.hInstance);
