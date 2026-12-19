@@ -4209,6 +4209,8 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, DropdownMenuStateMachineAndHoverPr
     openDropdownMenu(state, DropdownType::RecordMoreSettings, anchor);
     ASSERT_FALSE(state.dropdownMenu.items.empty());
     EXPECT_EQ(state.dropdownMenu.items.front().id, 10); // 齿轮菜单首项保持纯粹的「自动运镜」
+    ASSERT_GE(state.dropdownMenu.items.size(), 3u);
+    EXPECT_EQ(state.dropdownMenu.items[state.dropdownMenu.items.size() - 2].id, 9001);
     closeDropdownMenu(state, true);
 
     openDropdownMenu(state, DropdownType::RecordMicSource, anchor);
@@ -10594,19 +10596,22 @@ TEST(CapturePluginIntegrationTest, HistoryCopySaveAsOcrSelectionAndDpiChangedPla
                 {"scale", scale}, {"chinese", isZh}, {"paused", false}
             });
             ASSERT_TRUE(bar.value("success", false));
-            ASSERT_TRUE(bar.contains("buttons") && bar["buttons"].size() == 5u);
+            ASSERT_TRUE(bar.contains("buttons"));
+            const auto& buttons = bar["buttons"];
+            ASSERT_EQ(buttons.size(), 6u);
+            EXPECT_EQ(buttons.back().value("keycap", ""), "");
             EXPECT_EQ(bar["buttons"][1].value("keycap", ""), "Ctrl+T");
             EXPECT_EQ(bar["buttons"][2].value("keycap", ""), "Ctrl+S");
-            for (size_t i = 0; i < 5u; ++i) {
+            for (size_t i = 0; i < buttons.size(); ++i) {
                 const float l = bar["buttons"][i].value("left", 0.0f);
                 const float r = bar["buttons"][i].value("right", 0.0f);
                 EXPECT_LT(l, r);
-                if (i + 1 < 5u) {
+                if (i + 1 < buttons.size()) {
                     const float nextL = bar["buttons"][i + 1].value("left", 0.0f);
                     EXPECT_LE(r, nextL);
                 }
             }
-            EXPECT_LE(bar["buttons"][4].value("right", 0.0f), static_cast<float>(bar.value("barWidth", 0)));
+            EXPECT_LE(buttons.back().value("right", 0.0f), static_cast<float>(bar.value("barWidth", 0)));
         }
     }
 
