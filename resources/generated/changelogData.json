@@ -1,13 +1,199 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 97,
+  "totalKnownReleases": 98,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.8",
+      "tag": "v1.7.8",
+      "kind": "patch",
+      "publishedAt": "2026-12-19T12:55:31+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.8**（以已正式发布的 **v1.7.7** 为对比基线）。本次版本全面统一了 24 个设置页与二级弹窗在全尺寸屏幕矩阵下的自适应体验，合入磁吸分屏布局编辑重构与滚轮切换过滤，彻底修复非中文界面漏译，并加固覆盖安装时的安装包自身防护：",
+        "counts": {
+          "feature": 0,
+          "improvement": 5,
+          "fix": 2,
+          "total": 7
+        },
+        "sections": [
+          {
+            "title": "全站统一 1400px 对称居中容器与二级弹窗自适应展开",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 126,
+              "label": "#126，感谢 @LiangDongXing-cn 提交 #350"
+            },
+            "items": [
+              "**24 页上下严丝合缝、切页零横跳**：补齐主内容区靠侧栏一侧 `4px` 对称留白（RTL 自动镜像），页头、二级 Tab 轨、工作台横条与表单卡片统一收敛至单一 `1400px` 居中容器——在 `1280px` 笔记本 / 竖屏 / `1080p@125%` 下自动 100% 铺满零浪费，在 `2K / 4K / 21:9 / 32:9` 带鱼屏下对称居中、上下齐平，彻底消灭「上宽下窄」与单侧空洞。",
+              "**二级弹窗告别固定小框 + 一键展开全幅 + 手势编辑宽屏双栏**：废除「版本更新日志」「问题反馈」「窗口/应用选择」「快捷键排除名单」「手势规则编辑器」的固定像素封顶，统一升级为按视口比例钳制的弹性尺寸；顶栏新增 **「展开全幅 / 还原大小」** 按钮（`94% × 92%`），且鼠标手势编辑器在宽度 `>= 960px` 时自动切为舒适的左右双栏（左画布与摇杆，右动作与参数），小屏自动回退单栏。"
+            ]
+          },
+          {
+            "title": "优化磁吸分屏布局编辑交互并完善滚轮切换过滤",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 312,
+              "label": "#312，感谢 @LiangDongXing-cn 贡献 #352"
+            },
+            "items": [
+              "**预览区直接编辑与新建所见即所得**：布局缩略图画廊与新建面板上移至预览显示器上方，右侧新增常驻「布局操作」列，支持添加/拆分/删除区块、自由布局拖拽移动与 `1%` 百分比精确微调；内置模板保持只读可重命名与复制副本，删除自定义布局后自动回退激活前一个可用布局。",
+              "**严格过滤滚轮切换与过期绑定防复活**：跨 C++ / Rust / GPUI 显式持久化每套布局的「参与滚轮切换」勾选状态并严格过滤，修复 Canvas 百分比坐标兼容与全局分区间距预览同步，彻底根治过期显示器绑定清理后重启复活的问题。"
+            ]
+          },
+          {
+            "title": "彻底修复窗口管理与搜索列管理菜单漏译",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 349,
+              "label": "#349，感谢 @GKN472"
+            },
+            "items": [
+              "**补全 16 语种共 160 条缺失词条**：一次性补齐英文及其他 14 个非中文界面下 **Window Manager（Workspaces / Quick Switch / Utilities & Keys 三个子页）**、**搜索结果表格列管理菜单与自适应提示**，以及 WebDAV / 对象存储 Endpoint / 历史搜索占位符的全部译文，切换语言后不再回退显示中文。",
+              "**根治多语言门禁截断盲区**：将静态门禁 `check-i18n.mjs` 升级为词法级精准剥离单个 `#[cfg(test)]` 项并保真行号，杜绝测试辅助函数置于文件前中部导致后续生产文案逃逸审查。"
+            ]
+          },
+          {
+            "title": "加固覆盖安装时的安装包自身路径防护",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 351,
+              "label": "#351，感谢 @Yafine"
+            },
+            "items": [
+              "**排除安装程序自身路径 (`{srcexe}`)**：在安装期文件占用检测与 NTFS 原地改名腾位逻辑中显式跳过当前正在运行的安装包自身路径（仅安装态生效，兼容卸载程序），防止将 `Tools3000-Setup.exe` 放在目标安装目录内覆盖运行时误改名自身而触发读取源数据错误。"
+            ]
+          },
+          {
+            "title": "多服务独立翻译槽位与 16 语种国内外翻译 API 全面扩展",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 345,
+              "label": "#345"
+            },
+            "items": [
+              "**独立槽位防串台与云备份安全脱敏**：翻译配置升级为多服务独立槽位（`activeProfileId` + `profiles`），每家服务的地址、模型、区域与 DPAPI 加密密钥彼此隔离，切换或做多引擎并行对照时再也不会互相覆盖或误发密钥；云备份与跨机同步已同步支持多槽位密钥剥离与目标机重封装。",
+              "**25 家服务目录（按语言智能排序）+ 5 大原生机翻适配器**：新增清爽的「已配置服务列表 + 添加服务分组弹窗」，简体中文默认置顶免 Key 与国内高频大模型/机翻，其余 15 个语种默认置顶国际与全球常用服务（全面兼容 RTL 阿拉伯语与母语搜索）；除硅基流动、通义千问 DashScope (`qwen-mt`)、智谱 GLM、火山方舟、腾讯混元、Kimi、MiniMax、OpenRouter、Groq、LM Studio 等一键预设外，基于 Win32 BCrypt 零依赖新增 **小牛翻译、百度翻译、腾讯云 TMT、火山翻译、Microsoft Azure Translator** 5 大适配器并完整映射全部 16 语种代码。"
+            ]
+          },
+          {
+            "title": "全屏游戏策略与单键强制生效开关 + 修饰键左右侧别区分",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 357,
+              "label": "#357、#316"
+            },
+            "items": [
+              "**解决 F1 等单键截图在游戏内无法显式豁免**：在通用设置暴露 **「全屏游戏自动避让策略」**（智能避让 / 严格全避让 / 仅避让手势 / 关闭避让），并在每条快捷键的避让弹窗中新增 **「全屏游戏内仍强制生效」** 独立开关（双层同步至热键与截图引擎，不被默认策略覆盖）；绑定裸单键时显示柔和避让提示。",
+              "**修饰键左右侧别可选区分**：支持 `LCtrl`/`RCtrl`/`LAlt`/`RAlt`/`LShift`/`RShift`/`LWin`/`RWin` 侧别限定（完全兼容旧配置默认任意左右），限定后自动走底层物理键位匹配并隔离欧洲键盘 `AltGr` 假 `LCtrl`；遇到 `Alt+Space` / `Ctrl+Space` 撞输入法时支持一键改绑为 `LAlt+Space` / `LCtrl+Space`。"
+            ]
+          },
+          {
+            "title": "修复超级面板偶发巨窗、弹窗双击放大与分段选择器贴合自适应",
+            "category": "fix",
+            "items": [
+              "**根治 `Alt+Shift+Space` 超级面板冷启巨窗**：修复冷启阶段硬编码 `scale=1.0` 导致高分屏（150%+ DPI）越界回退默认巨窗与异步 `initial_placement` 覆写问题，统一按锚点所在显示器真实 DPI 与工作区落位。",
+              "**双击标题栏放大/还原 & 消除长死灰槽**：全部可展开二级弹窗（更新日志、问题反馈、窗口选择、热键避让、手势编辑器）均支持双击标题栏空白/标题区放大与还原（按钮区已防误触）；修复堆叠态分段选择器被拉满整行留下右半空灰槽的问题，增加描述文字呼吸间距并精简 OCR 分段选项文案。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.8** (compared against **v1.7.7**). This release unifies all 24 Settings pages and secondary modals for every display size from 1280px laptops to 4K/ultrawide monitors, delivers the redesigned SnapZones layout editor and wheel-switch filtering, fixes missing non-Chinese translations across Window Manager and Search column menus, and hardens the installer against self-renaming during in-place upgrades:",
+        "counts": {
+          "feature": 0,
+          "improvement": 7,
+          "fix": 0,
+          "total": 7
+        },
+        "sections": [
+          {
+            "title": "**Unified 1400px Centered Settings Container & Responsive Expandable Modals**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 126,
+              "label": "#126 · thanks to @LiangDongXing-cn for #350"
+            },
+            "items": [
+              "**Zero Header Jump & Consistent Edges Across All 24 Pages**: Added symmetric `4px` inner breathing space next to the sidebar (automatically mirrored in RTL) and aligned every page title, subtitle, secondary tab bar, workbench, and settings card to a single `1400px` centered container—filling 100% of 1280px–1080p@125% displays while staying cleanly balanced and aligned on 2K/4K/ultrawide monitors with zero mismatched half-width cards.",
+              "**Viewport-Adaptive Modals with One-Click Full Expand & Wide Split Gesture Editor**: Replaced hardcoded pixel caps on secondary modals (`What's New`, `Feedback`, `Window Picker`, `Hotkey Exclusions`, `Gesture Editor`) with responsive viewport-clamped sizing tiers, added a **Expand / Restore** header button (`94% × 92%` viewport), and enabled automatic side-by-side dual-column layout in the Gesture Editor when `>= 960px` wide (gracefully stacking on smaller screens)."
+            ]
+          },
+          {
+            "title": "**Redesigned SnapZones Layout Editing & Strict Wheel-Switch Filtering**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 312,
+              "label": "#312 · thanks to @LiangDongXing-cn for #352"
+            },
+            "items": [
+              "**Direct Preview Editing & Live Monitor Gallery**: Moved the layout gallery and creation panel above the live monitor preview, added a persistent right-side **Layout Actions** panel supporting add/split/delete blocks, free-canvas dragging, and `1%` percentage steppers/inputs, and kept built-in templates read-only (rename/duplicate) while deleting custom layouts falls back to the previous available layout.",
+              "**Strict Wheel-Switch Filtering & Binding Persistence**: Persisted per-layout `wheelSwitchEnabled` checkboxes across C++ / Rust / GPUI so excluded layouts are never cycled by mouse wheel, normalized Canvas percentage coordinates, synced global gap previews optimistically, and prevented stale offline monitor bindings from resurfacing after restart."
+            ]
+          },
+          {
+            "title": "**Complete Translations Across Window Manager & Search Column Menus**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 349,
+              "label": "#349 · thanks to @GKN472"
+            },
+            "items": [
+              "**Window Manager & Search Table Localization**: Added **160 missing strings** across all 16 interface languages (`windowManager.gpuiTabs.*` covering **Workspaces**, **Quick Switch**, and **Utilities & Keys**; `search.tableExt.*` covering the Search column management menu and resize/reorder toasts; plus WebDAV, S3 endpoint, and history search placeholders).",
+              "**Eliminated i18n Gate Blind Spot**: Upgraded `check-i18n.mjs` to strip only individual `#[cfg(test)]` items lexically while preserving line numbers instead of truncating files at the first `#[cfg(test)]`."
+            ]
+          },
+          {
+            "title": "**Installer Self-Protection During In-Place Upgrades**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 351,
+              "label": "#351 · thanks to @Yafine"
+            },
+            "items": [
+              "**Excluded Active Installer Path**: Excluded `{srcexe}` during install-time locked-file inspection and NTFS rename-aside evacuation so running `Tools3000-Setup.exe` from inside the target installation folder can never accidentally rename the active installer itself."
+            ]
+          },
+          {
+            "title": "**Multi-Profile Translation Services & Regional Adapters Across All 16 Languages**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 345,
+              "label": "#345"
+            },
+            "items": [
+              "**Isolated Per-Service Profiles**: Upgraded translation settings so every configured service saves its own endpoint, model, region, and DPAPI-encrypted credentials independently (`activeProfileId` + `profiles`), eliminating key overwrite or cross-endpoint leakage when switching providers and supporting cloud-backup secret sanitization/re-encryption.",
+              "**25-Service Locale-Aware Catalog & 5 New Native Adapters**: Added an **Add Service** grouped picker that automatically prioritizes local/domestic options for Simplified Chinese (`zh-CN`) and international options for the other 15 languages (including RTL Arabic), with keyless, global, and China-mainland presets (SiliconFlow, DashScope/Qwen-MT, Zhipu GLM, Volcengine Ark, Tencent Hunyuan, Kimi, MiniMax, OpenRouter, Groq, LM Studio, and more) plus 5 zero-dependency Win32 CNG adapters (**NiuTrans**, **Baidu Translate**, **Tencent Cloud TMT**, **Volcengine Translate**, and **Microsoft Azure Translator**)."
+            ]
+          },
+          {
+            "title": "**Per-Hotkey Fullscreen Force-Enable & Optional Left/Right Modifier Distinction**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 357,
+              "label": "#357 · #316"
+            },
+            "items": [
+              "**Fullscreen Game Policy & Single-Key Overrides**: Exposed the global **Fullscreen Game Bypass Policy** (`Smart` / `Strict` / `Gesture Only` / `Off`) and added a dedicated **Keep Active in Fullscreen Games** toggle inside each hotkey's exclusion modal—so bare keys like `F1` can be explicitly exempted in games such as Lost Ark without disabling protection globally.",
+              "**Left/Right Modifier Constraints**: Added optional side-specific bindings (`LCtrl`/`RCtrl`/`LAlt`/`RAlt`/`LShift`/`RShift`/`LWin`/`RWin`, 100% backward-compatible with existing shortcuts) routed directly through physical key-bit matching to avoid IME collisions such as `Right Alt + Space`, along with one-click suggestions for `Alt+Space` / `Ctrl+Space`."
+            ]
+          },
+          {
+            "title": "Super Panel Sizing Fix, Modal Double-Click Expand & Compact Segmented Tracks",
+            "category": "improvement",
+            "items": [
+              "**Fixed Oversized Cold-Start Super Panel**: Resolved a DPI coordinate mismatch where cold-starting the Super Panel on high-DPI displays (`150%+`) fell back to GPUI's default oversized window rectangle; popups now always bind to the cursor monitor's real DPI and work area.",
+              "**Double-Click Modal Header & Adaptive Track Width**: Enabled double-clicking the header area of expandable modals (`What's New`, `Feedback`, `Window Picker`, `Hotkey Exclusions`, `Gesture Editor`) to expand/restore size, tightened stacked segmented tracks to hug option widths with zero trailing empty gray bar, and shortened verbose OCR option labels."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.7",
       "tag": "v1.7.7",
       "kind": "patch",
-      "publishedAt": "2026-12-19T01:57:39+08:00",
+      "publishedAt": "2026-12-19T02:06:32+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.7**（以已正式发布的 **v1.7.6** 为对比基线）。本次更新重点带来内置 OpenCC 词库的 0ms 离线简繁互转全场景体系、OCR 识别与工作台全链路深度升级、非浏览器多标签软件关闭标签页手势修复，以及云端备份防擦盘与水合加固：",
         "counts": {
@@ -5113,120 +5299,6 @@
             "items": [
               "**Live In-App Plaintext Preview**: Added an expandable preview panel under `Settings -> General -> Privacy & Data Transparency` that displays the exact 3 physically decoupled GET URLs (no IP storage, no device ID, 100% matching packet capture), the 72-hour steady-state countdown, and immediate mute status whenever the toggle is switched off.",
               "**Public Open Stats Page**: Added a live public transparency dashboard at `https://tools3000.org/stats.html` showing aggregate environment and feature usage distributions alongside direct links to the open-source gateway code."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.4",
-      "tag": "v1.6.4",
-      "kind": "patch",
-      "publishedAt": "2026-12-02T01:03:02+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.4**。本版本以已正式发布的 **v1.6.3** 为对比基线，带来 **截图标注 2.0 全面重构、智能消除极速双引擎、F3 剪贴板文本贴图多语种升级、跨硬件自适应内存治理与运行期自动检查更新** 五大重磅进化：",
-        "counts": {
-          "feature": 0,
-          "improvement": 5,
-          "fix": 0,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "截图标注 2.0 全面升级：更顺手、更专业、设置永不丢失",
-            "category": "improvement",
-            "items": [
-              "**全量标注元素任意角度无损旋转**：矩形、椭圆、箭头、直线、文字、荧光笔、马赛克、模糊、水印、聚光灯与智能消除均支持任意角度平滑旋转与精准手柄操控；",
-              "**矩形 / 椭圆平等双通道「边框色 + 填充色」**：废除容易混淆的填充复选框与重复粗细按钮，升级为直观的「边框色 + 填充色」平等双通道与唯一线宽，调色板最左侧新增一键「无色 / 关闭」色块（并自动防止同时关闭导致图形隐形），开启填充绝不再覆盖原有边框色；",
-              "**现代艺术箭头、纯粹直线与自适应虚线 / 波浪线**：新增「渐隐弧箭」与「丝带曲线」两款现代展示级弯曲箭头，同步升级虚线、点线、点划线与波浪线渲染，收尾整齐无粘连；直线工具去除与箭头重复的开关，艺术曲线箭头自动隐藏无关端点控件；箭头投影与外描边默认全关并收进「外观」微面板，画面更干净清爽；",
-              "**文字标注增强与曲线文字**：文字二级栏内置「普通 / 曲线」模式切换，支持四点三次贝塞尔曲线文字、精选置顶 + 所见即所得系统字体菜单、6 套一键风格预设（含红框白底黑字、黄底便签与曲线预设）、描边粗细调节（1~4px），且**在文本框编辑输入期间将鼠标移到工具栏任意按钮或展开菜单上均有清晰提示**；",
-              "**5 大工具族参数独立隔离与跨次持久化**：图形线条、荧光笔、隐私画笔（马赛克/模糊/消除）、文字与放大镜 5 组工具各自记住独立的颜色与粗细，切换工具互不串色、互不串粗细，且所有标注设置（含透明度与圆角）下次截图自动无损恢复；",
-              "**消除隐蔽入口与全新高辨识矢量图标**：聚光灯直接常驻形状二级栏左侧；聚光灯形状、序号外形与放大镜模式/外形全部升级为直观并排分段切换；重绘字色、文字描边、外框、45° 倾倒油漆桶填充、样式滑块与智能消除橡皮擦图标，高分屏与低分屏均一眼可辨。"
-            ]
-          },
-          {
-            "title": "智能消除极速提速（最高提速 250+ 倍）与全硬件安全 AI 精修",
-            "category": "improvement",
-            "items": [
-              "**告别数秒卡顿，即画即消**：重构智能消除计算管线，4K 屏幕下即使框选大面积消除区域也能在 **10~35 毫秒** 内平滑出图，拖动、缩放或旋转消除框时依然保持顺滑跟手，并叠加边缘柔和羽化过渡；",
-              "**已装 AI 模型后台无感精修，全硬件安全适配**：若您已在设置中下载了可选本地 AI 修复模型，智能消除将先以毫秒级速度瞬时消除（零阻塞界面），同时在后台自动完成 AI 纹理级无痕替换；系统会按实际硬件自动选路（独显满血、Win11 现代核显控显存加速、Win10 老核显 / 8GB 内存 / 无显卡虚拟机自动走安全 CPU 路径，遇驱动异常自动降级，绝不黑屏或卡死）。"
-            ]
-          },
-          {
-            "title": "F3 剪贴板文本贴图多语种防混淆与随手即拖重构",
-            "category": "improvement",
-            "items": [
-              "**全球多语种排版与密码斜杠零防混淆**：文本贴图自动适配中文、日文、韩文、泰文（含多层声调安全边距不裁切）、西里尔文与拉丁文排版，并自动对混排中的密码、验证码、编号等片段启用带斜杠零的等宽字体，彻底分清 `0/O` 与 `1/l/I`；",
-              "**去输入框化极简卡片与 Drag-First 交互**：呈现更清爽的纯净白底悬浮卡片与 Windows 11 原生柔和阴影；常态下在卡片任意位置左键按下即可直接拖动，鼠标悬停右侧提供快捷「复制原文」与「选字」按钮，也可按住 `Alt` 随时精准划词复制。"
-            ]
-          },
-          {
-            "title": "跨 Win10/Win11 · SSD/HDD · 8GB/32GB+ 硬件自适应内存治理与 4K 显存回收",
-            "category": "improvement",
-            "items": [
-              "**根治 4K 截图/贴图/录屏后数百 MB 隐性显存提交滞留**：在截图、长截图、贴图、录屏与演播室退场路径全面引入冷路径图形表面与显存池回收，连续多轮 4K 截图后的进程私有提交内存实测下降最高 **80%**，闲置稳态专用工作集保持在 **~2 MB** 级轻量水平；",
-              "**按配置智能分档，兼顾老机与高配工作站**：自动感知本机物理内存（8GB 受限 / 16GB 均衡 / 32GB+ 高配）、Windows 10/11 版本与 SSD / 机械硬盘（HDD）介质，动态调节贴图热缓存预算、历史缓存上限、离线模型闲置卸载时长与闲置整理节奏（在机械盘系统盘上主动延长回收冷却避免页面文件硬缺页卡顿）；当录屏保存路径位于机械硬盘时自动启用大块顺序写盘缓冲，显著减少磁头寻道与掉帧。"
-            ]
-          },
-          {
-            "title": "运行期周期与休眠唤醒自动检查更新",
-            "category": "improvement",
-            "items": [
-              "长期挂机运行 Tools3000 时，后台每 6 小时及系统休眠唤醒后自动静默检查一次新版本（断网时自动 30 分钟后重试），有新版本及时贴心提醒，无需手动点开关于页检查。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.4** (compared against **v1.6.3**). This major feature and performance release delivers **Screenshot Markup Studio 2.0**, an **Ultra-Fast Smart Eraser**, a **Multilingual Anti-Confusion Text Pin Redesign**, **Hardware-Adaptive Memory & GPU Resource Governance**, and **Periodic / Wake-from-Sleep Update Checks**:",
-        "counts": {
-          "feature": 1,
-          "improvement": 4,
-          "fix": 0,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "Screenshot Markup 2.0: Redesigned Toolbar, Pro Drawing Engines & Full Preference Persistence",
-            "category": "improvement",
-            "items": [
-              "**Lossless Free Rotation for Every Markup Element**: Rotate rectangles, ellipses, arrows, lines, text boxes, highlights, mosaics, blurs, watermarks, spotlights, and smart erasers smoothly to any angle with crisp visual handles.",
-              "**Independent Equal Stroke & Fill Channels**: Replaced the old fill checkbox and duplicate stroke-width buttons on rectangles and ellipses with clean side-by-side **Border Color** and **Fill Color** channels, a single unified stroke width, and a one-click **No Color / Turn Off** swatch at the left of the palette (with automatic safeguard so shapes never turn invisible).",
-              "**Modern Curves, Clean Arrows & Crisp Dashes**: Added two modern curved arrow styles (**Sweep-Fade Arc Arrow** with intuitive mid-arc bending and **S-Curve Ribbon Arrow** with dual control handles) alongside phase-locked dashed, dotted, dash-dot, and wavy line styles. Removed redundant arrow toggles from the Line tool, auto-hid inapplicable controls for ribbon arrows, and kept arrow drop shadows and outer outlines **off by default** (tucked cleanly into the new Arrow Appearance panel).",
-              "**Upgraded Text & Curved Text Annotations**: Added **Curved Text** right inside the text toolbar, a live-preview font picker with curated favorites, 6 one-click style presets (including sticky-note and curved presets), four clearly differentiated color channels (Text Color, Outline with 1-4 px width control, Outer Box / Curve Baseline, and Background Fill), and full hover tooltips even while actively typing inside a text box.",
-              "**5 Isolated Tool Families & Persistent Preferences**: Colors, alpha opacity, stroke widths, arrow/text styles, and presets are now saved across sessions and isolated across 5 tool families (Shapes/Lines, Highlighter, Privacy Brushes, Text, and Magnifier), so switching between text presets, mosaic brushes, and rectangles never overwrites each other.",
-              "**Clearer Controls & Refreshed Vector Icons**: Spotlight now sits directly beside Rectangle/Ellipse/Line; Spotlight shape, Number badge shape, and Magnifier mode/shape all use explicit segmented buttons; and key icons (Smart Eraser, Style Sliders, Fill Bucket, Outline, Border) have been redrawn for instant legibility at any DPI."
-            ]
-          },
-          {
-            "title": "Ultra-Fast Smart Eraser (Up to 250x Faster) with Hardware-Safe AI Refinement",
-            "category": "improvement",
-            "items": [
-              "Rebuilt the Smart Eraser pipeline so even large 4K erase regions finish in **~10-35 ms** instead of freezing for several seconds, with smooth feathered blending and 120 FPS responsiveness while dragging or resizing erase boxes.",
-              "When the optional local MI-GAN AI inpaint model is installed, Smart Eraser delivers an instant preview with zero UI freeze and seamlessly refines the area in the background, automatically routing safely across discrete GPUs, Windows 11 integrated GPUs, Windows 10 older iGPUs, 8 GB systems, and GPU-less virtual machines."
-            ]
-          },
-          {
-            "title": "Multilingual Anti-Confusion Text Pins (`F3`) & Effortless Drag-First Interaction",
-            "category": "improvement",
-            "items": [
-              "Clipboard text pins now automatically adapt typography for global scripts (including CJK, Korean, Thai tone-mark padding, and Cyrillic) while rendering code/password/ID tokens in crisp slashed-zero monospace (`0` vs `O`, `1` vs `l` vs `I`) so sensitive strings are unmistakable.",
-              "Refreshed the card look to a clean floating white card with native Windows 11 rounded-corner shadows and Drag-First interaction: drag anywhere immediately to move, or hover for quick **Copy** / **Select Text** actions (or hold `Alt` to select text directly)."
-            ]
-          },
-          {
-            "title": "Cross-Hardware Adaptive Memory Governance & 4K GPU Commit Recovery",
-            "category": "feature",
-            "items": [
-              "Added cold-path Direct2D/DXGI surface trimming and isolated DirectML device cleanup across screenshots, long screenshots, pins, recording, and Studio Preview, cutting steady-state private memory commit after consecutive 4K captures by up to **80%** while keeping cold-start private working set around **~2 MB**.",
-              "Automatically adapts pin image caches, screenshot history buffers, AI/OCR idle unload windows, idle working-set trim cadence (preventing pagefile thrashing on mechanical HDDs), and large sequential recording write buffers (`512 KB - 1 MB` on HDD vs `256 KB` on SSD) across Windows 10/11, SSD/HDD, and 8 GB to 32 GB+ systems."
-            ]
-          },
-          {
-            "title": "Periodic & Wake-from-Sleep Update Checks",
-            "category": "improvement",
-            "items": [
-              "Tools3000 now checks gently in the background every 6 hours and shortly after waking from sleep (with a 30-minute retry backoff when offline), so long-running desktop sessions stay informed of new releases without manual checking."
             ]
           }
         ]

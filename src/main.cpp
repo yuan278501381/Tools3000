@@ -2079,16 +2079,7 @@ void initializeSubsystems(HWND hwnd) {
         auto& hkMgr = tools3000::core::HotkeyManager::instance();
         const bool exclusionInitialized = cfg.get<bool>("/hotkeys/appExclusionInitialized", false);
 
-        std::vector<std::string> globalExcluded;
-        if (const auto rawGlobal = cfg.get<nlohmann::json>("/hotkeys/globalExcludedApps", nlohmann::json::array());
-            rawGlobal.is_array()) {
-            for (const auto& item : rawGlobal) {
-                if (item.is_string()) {
-                    globalExcluded.push_back(item.get<std::string>());
-                }
-            }
-        }
-        hkMgr.setGlobalExcludedApps(globalExcluded);
+        hkMgr.syncGlobalExcludedAppsFromConfig();
 
         auto rawPerHotkey = cfg.get<nlohmann::json>("/hotkeys/perHotkeyExcludedApps", nlohmann::json::object());
         if (!exclusionInitialized) {
@@ -2101,18 +2092,8 @@ void initializeSubsystems(HWND hwnd) {
             cfg.set("/hotkeys/perHotkeyExcludedApps", rawPerHotkey);
             cfg.set("/hotkeys/appExclusionInitialized", true);
         }
-        if (rawPerHotkey.is_object()) {
-            for (auto it = rawPerHotkey.begin(); it != rawPerHotkey.end(); ++it) {
-                if (!it.value().is_array()) continue;
-                std::vector<std::string> apps;
-                for (const auto& item : it.value()) {
-                    if (item.is_string()) {
-                        apps.push_back(item.get<std::string>());
-                    }
-                }
-                hkMgr.setHotkeyExcludedApps(it.key(), apps);
-            }
-        }
+        hkMgr.syncPerHotkeyExcludedAppsFromConfig();
+        hkMgr.syncUserFullscreenExemptFromConfig();
         if (HWND initFg = GetForegroundWindow()) {
             hkMgr.updateForegroundProcess(tools3000::core::WinUtils::getProcessNameFromWindow(initFg));
         }
@@ -2260,28 +2241,24 @@ void initializeSubsystems(HWND hwnd) {
                             {"globalExcludedApps", tools3000::core::HotkeyManager::instance().getGlobalExcludedApps()}
                         });
                     });
-                } else if (e.key == "/general/fullscreenMode" ||
+                } else if (e.key == "/hotkeys/fullscreenExempt" ||
+                           e.key == "/general/fullscreenMode" ||
                            e.key == "/gesture/autoBypassFullscreen" ||
                            e.key == "/capture" ||
                            e.key == "/capture/autoBypassFullscreen") {
-                    tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                    const bool reloadUserExempt = (e.key == "/hotkeys/fullscreenExempt");
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([reloadUserExempt]() {
+                        if (reloadUserExempt) {
+                            tools3000::core::HotkeyManager::instance().syncUserFullscreenExemptFromConfig();
+                        }
                         syncForegroundFullscreenState(true);
                     });
                 } else if (e.key == "*") {
                     tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
-                        auto& cfg = tools3000::core::ConfigManager::instance();
-                        std::vector<std::string> reloaded;
-                        if (const auto rawGlobal = cfg.get<nlohmann::json>("/hotkeys/globalExcludedApps", nlohmann::json::array());
-                            rawGlobal.is_array()) {
-                            for (const auto& item : rawGlobal) {
-                                if (item.is_string()) {
-                                    reloaded.push_back(item.get<std::string>());
-                                }
-                            }
-                        }
                         auto& hkMgr = tools3000::core::HotkeyManager::instance();
                         const auto prevExcluded = hkMgr.getGlobalExcludedApps();
-                        hkMgr.setGlobalExcludedApps(reloaded);
+                        hkMgr.syncGlobalExcludedAppsFromConfig();
+                        hkMgr.syncUserFullscreenExemptFromConfig();
                         const auto nextExcluded = hkMgr.getGlobalExcludedApps();
                         syncForegroundFullscreenState(true);
                         if (nextExcluded != prevExcluded) {

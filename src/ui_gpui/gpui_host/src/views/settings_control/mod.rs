@@ -88,8 +88,10 @@ mod search;
 mod spotlight;
 mod trigger_corners;
 mod window_manager;
+mod wm_layout_preview;
+mod wm_layout_support;
 
-pub(super) use window_manager::friendly_snap_layout_name;
+pub(super) use wm_layout_support::friendly_snap_layout_name;
 
 pub(in self) use builtin_commands::{
     builtin_command_label, resolve_builtin_param_display, MAX_BUILTIN_COMMAND_ID,
@@ -104,7 +106,7 @@ use trigger_corners::{
     format_hotcorner_action_label, parse_hotcorner_action, HotCornerActionKind,
 };
 #[cfg(test)]
-use window_manager::friendly_wm_scope_summary;
+use wm_layout_support::friendly_wm_scope_summary;
 
 /// 支持动态多语言 Tooltip 的扁平删除按钮
 fn ctrl_flat_trash_button(

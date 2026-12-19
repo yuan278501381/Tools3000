@@ -9,10 +9,71 @@
 #ifndef TOOLS3000_CORE_HOTKEY_HOTKEYPOLICY_H
 #define TOOLS3000_CORE_HOTKEY_HOTKEYPOLICY_H
 
+#include <cstdint>
 #include <string_view>
 #include <windows.h>
 
 namespace tools3000::core {
+
+/// 物理修饰键 8 位位图常量单一事实源（HotkeyDef::modSideMask 与 KeyboardHook 共享，杜绝反向依赖）
+inline constexpr uint8_t kModSideBitLCtrl  = 0x01;
+inline constexpr uint8_t kModSideBitRCtrl  = 0x02;
+inline constexpr uint8_t kModSideBitLAlt   = 0x04;
+inline constexpr uint8_t kModSideBitRAlt   = 0x08;
+inline constexpr uint8_t kModSideBitLShift = 0x10;
+inline constexpr uint8_t kModSideBitRShift = 0x20;
+inline constexpr uint8_t kModSideBitLWin   = 0x40;
+inline constexpr uint8_t kModSideBitRWin   = 0x80;
+
+/// 纯函数：归一化修饰键左右侧别掩码。
+/// 对每个修饰组（Ctrl/Alt/Shift/Win）：
+/// - 若该组未在 modifiers 中启用，则清除该组两位；
+/// - 若该组两位都为 0 或都为 1，均归一化为 0（Any 任意侧别，兼容老配置与无歧义比较）；
+/// - 若仅单位置 1，保留该侧别约束位。
+inline constexpr uint8_t normalizeModSideMask(UINT modifiers, uint8_t rawMask) noexcept {
+    if (rawMask == 0) {
+        return 0;
+    }
+    const UINT mods = modifiers & ~(static_cast<UINT>(MOD_NOREPEAT));
+    auto normGroup = [rawMask, mods](UINT modFlag, uint8_t lBit, uint8_t rBit) constexpr noexcept -> uint8_t {
+        if ((mods & modFlag) == 0) {
+            return 0;
+        }
+        const uint8_t pair = static_cast<uint8_t>(lBit | rBit);
+        const uint8_t bits = static_cast<uint8_t>(rawMask & pair);
+        return (bits == pair) ? 0 : bits;
+    };
+    return static_cast<uint8_t>(
+        normGroup(MOD_CONTROL, kModSideBitLCtrl, kModSideBitRCtrl) |
+        normGroup(MOD_ALT,     kModSideBitLAlt,  kModSideBitRAlt) |
+        normGroup(MOD_SHIFT,   kModSideBitLShift, kModSideBitRShift) |
+        normGroup(MOD_WIN,     kModSideBitLWin,  kModSideBitRWin));
+}
+
+/// 纯函数：校验 8 位有效物理修饰键位图是否精确匹配目标修饰组与左右侧别约束。
+inline constexpr bool matchesPhysicalModSideBits(
+    UINT modifiers,
+    uint8_t modSideMask,
+    uint8_t effectivePhysBits) noexcept {
+    const UINT mods = modifiers & ~(static_cast<UINT>(MOD_NOREPEAT));
+    const uint8_t normMask = normalizeModSideMask(mods, modSideMask);
+    auto matchGroup = [&](UINT modFlag, uint8_t lBit, uint8_t rBit) constexpr noexcept -> bool {
+        const uint8_t pair = static_cast<uint8_t>(lBit | rBit);
+        const uint8_t activeBits = static_cast<uint8_t>(effectivePhysBits & pair);
+        if ((mods & modFlag) == 0) {
+            return activeBits == 0;
+        }
+        const uint8_t requiredSide = static_cast<uint8_t>(normMask & pair);
+        if (requiredSide == 0) {
+            return activeBits != 0;
+        }
+        return activeBits == requiredSide;
+    };
+    return matchGroup(MOD_CONTROL, kModSideBitLCtrl,  kModSideBitRCtrl) &&
+           matchGroup(MOD_ALT,     kModSideBitLAlt,   kModSideBitRAlt) &&
+           matchGroup(MOD_SHIFT,   kModSideBitLShift, kModSideBitRShift) &&
+           matchGroup(MOD_WIN,     kModSideBitLWin,   kModSideBitRWin);
+}
 
 enum class HotkeyArmScope : unsigned char {
     Always = 0,

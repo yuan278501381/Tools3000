@@ -408,6 +408,14 @@ void KeyboardHook::resetPhysicalModifierStateForTesting() noexcept {
     m_softReleasedModMask.store(0, std::memory_order_release);
     m_softReleasedTickMs.store(0, std::memory_order_release);
     m_lastPhysicalModDownTickMs.store(0, std::memory_order_release);
+    m_syntheticAltGrCtrlDown.store(false, std::memory_order_relaxed);
+    m_realLCtrlDown.store(false, std::memory_order_relaxed);
+    m_realRCtrlDown.store(false, std::memory_order_relaxed);
+    {
+        std::lock_guard lock(m_hookHotkeyMutex);
+        m_pressedHookVks.clear();
+        m_pressedHookVkTickMs.clear();
+    }
     m_lastSeenSidecarAltComboSeq.store(SharedInputCoherence::instance().altComboSeq(), std::memory_order_release);
     m_doubleTapResetPending.store(true, std::memory_order_release);
 }
@@ -1599,6 +1607,12 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                         continue;
                                     }
                                     if (entry.def.isDoubleTap() && entry.def.modifiers == matchedMod) {
+                                        if (entry.def.hasSideConstraint()) {
+                                            const uint8_t trigBit = physicalBitForVk(data->vkCode);
+                                            if (trigBit == 0 || (entry.def.normalizedModSideMask() & trigBit) != trigBit) {
+                                                continue;
+                                            }
+                                        }
                                         cbToFire = entry.callback;
                                         matchedName = entry.name;
                                         break;
@@ -1729,22 +1743,69 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                 if (hasShift) currentMods = currentMods | ModKey::Shift;
                                 if (hasWin)   currentMods = currentMods | ModKey::Win;
 
+                                // 惰性构筑 8 位有效物理修饰键位图：仅在遇到带左右侧别约束的候选热键时计算，
+                                // 优先保留真实 m_physicalModBits（兼容软释放窗口单侧连射），且隔离 AltGr 合成假 LCtrl。
+                                bool hasComputedEffectivePhysBits = false;
+                                uint8_t effectivePhysBits = 0;
+                                auto getEffectivePhysBits = [&]() -> uint8_t {
+                                    if (hasComputedEffectivePhysBits) {
+                                        return effectivePhysBits;
+                                    }
+                                    hasComputedEffectivePhysBits = true;
+                                    const bool altGrOnlyCtrl =
+                                        self.m_syntheticAltGrCtrlDown.load(std::memory_order_relaxed) &&
+                                        !self.m_realLCtrlDown.load(std::memory_order_relaxed) &&
+                                        !self.m_realRCtrlDown.load(std::memory_order_relaxed);
+                                    auto resolveGroupBits = [&](uint8_t groupMask, uint8_t lBit, uint8_t rBit,
+                                                                int lVk, int rVk, bool blockAsyncFallback) {
+                                        if ((effectiveMask & groupMask) == 0) {
+                                            return;
+                                        }
+                                        const uint8_t physPair = static_cast<uint8_t>(physBits & (lBit | rBit));
+                                        if (physPair != 0) {
+                                            effectivePhysBits = static_cast<uint8_t>(effectivePhysBits | physPair);
+                                            return;
+                                        }
+                                        if (blockAsyncFallback) {
+                                            return;
+                                        }
+                                        if ((GetAsyncKeyState(lVk) & 0x8000) != 0) {
+                                            effectivePhysBits = static_cast<uint8_t>(effectivePhysBits | lBit);
+                                        }
+                                        if ((GetAsyncKeyState(rVk) & 0x8000) != 0) {
+                                            effectivePhysBits = static_cast<uint8_t>(effectivePhysBits | rBit);
+                                        }
+                                    };
+                                    resolveGroupBits(kModMaskCtrl,  kPhysBitLCtrl,  kPhysBitRCtrl,  VK_LCONTROL, VK_RCONTROL, altGrOnlyCtrl);
+                                    resolveGroupBits(kModMaskAlt,   kPhysBitLAlt,   kPhysBitRAlt,   VK_LMENU,    VK_RMENU,    false);
+                                    resolveGroupBits(kModMaskShift, kPhysBitLShift, kPhysBitRShift, VK_LSHIFT,   VK_RSHIFT,   false);
+                                    resolveGroupBits(kModMaskWin,   kPhysBitLWin,   kPhysBitRWin,   VK_LWIN,     VK_RWIN,     false);
+                                    return effectivePhysBits;
+                                };
+
                                 HotkeyCallback cbToFire;
                                 std::string matchedName;
                                 {
                                     std::lock_guard lock(self.m_hookHotkeyMutex);
-                                    // 瞬态高优上下文钩子热键（如长截图运行期热键）严格优先于同键普通全局钩子热键
+                                    // 瞬态高优上下文钩子热键（如长截图运行期热键）严格优先；其次精确侧别约束优先于任意侧别匹配
                                     const HookHotkeyEntry* bestMatch = nullptr;
                                     for (const auto& [id, entry] : self.m_hookHotkeys) {
                                         if (fullscreenSuspended && !entry.allowDuringFullscreen) {
                                             continue;
                                         }
-                                        if (!entry.def.isDoubleTap() && entry.def.virtualKey == vk && entry.def.modifiers == currentMods) {
+                                        if (entry.def.isDoubleTap() || entry.def.virtualKey != vk) {
+                                            continue;
+                                        }
+                                        const bool entryHasSide = entry.def.hasSideConstraint();
+                                        const bool matched = entryHasSide
+                                            ? entry.def.matchesPhysicalModBits(getEffectivePhysBits())
+                                            : (entry.def.modifiers == currentMods);
+                                        if (matched) {
                                             if (entry.highPriority) {
                                                 bestMatch = &entry;
                                                 break;
                                             }
-                                            if (!bestMatch) {
+                                            if (!bestMatch || (!bestMatch->def.hasSideConstraint() && entryHasSide)) {
                                                 bestMatch = &entry;
                                             }
                                         }

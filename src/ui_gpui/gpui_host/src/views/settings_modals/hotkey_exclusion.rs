@@ -36,6 +36,68 @@ impl SettingsAppView {
         cx.notify();
     }
 
+    fn save_single_hotkey_fullscreen_exempt(
+        &mut self,
+        hotkey_name: &str,
+        exempt: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // 乐观更新内存热键列表及兜底豁免集合，保障开关即点即响应
+        for item in &mut self.hotkeys_list {
+            if item.get("name").and_then(Value::as_str) == Some(hotkey_name) {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("userFullscreenExempt".into(), json!(exempt));
+                    if exempt {
+                        obj.insert("fullscreenExempt".into(), json!(true));
+                    }
+                }
+            }
+        }
+        let mut next_list: Vec<String> = self
+            .ui_values
+            .get("_hk_fullscreen_exempt")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if exempt {
+            if !next_list.iter().any(|n| n.eq_ignore_ascii_case(hotkey_name)) {
+                next_list.push(hotkey_name.to_string());
+                next_list.sort();
+            }
+        } else {
+            next_list.retain(|n| !n.eq_ignore_ascii_case(hotkey_name));
+        }
+        self.ui_values
+            .insert("_hk_fullscreen_exempt".into(), json!(next_list));
+        let msg = if exempt {
+            i18n::t_or_str(
+                "",
+                "已开启全屏游戏内强制生效",
+                "Enabled forced activation in fullscreen games",
+            )
+        } else {
+            i18n::t_or_str(
+                "",
+                "已恢复跟随全局全屏避让策略",
+                "Restored default fullscreen game auto-yield policy",
+            )
+        };
+        self.invoke_host_action_and_refresh(
+            "hotkey.setFullscreenExempt",
+            json!({ "name": hotkey_name, "exempt": exempt }),
+            msg,
+            "hotkeys",
+            cx,
+        );
+        self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
+        cx.notify();
+    }
+
     pub(super) fn render_hotkey_exclusion_modal(
         &mut self,
         hotkey_name: String,
@@ -90,8 +152,27 @@ impl SettingsAppView {
         let add_inp_btn = add_inp.clone();
         let hk_for_add = hotkey_name.clone();
         let hk_for_pick = hotkey_name.clone();
+        let hk_for_fs = hotkey_name.clone();
+        let hk_for_side = hotkey_name.clone();
         let apps_for_add = apps.clone();
         let disp_for_pick = disp_name.clone();
+        let user_fs_exempt = self.is_hotkey_user_fullscreen_exempt(&hotkey_name);
+        let cur_shortcut = self
+            .hotkeys_list
+            .iter()
+            .find(|it| it.get("name").and_then(Value::as_str) == Some(hotkey_name.as_str()))
+            .and_then(|it| it.get("shortcut"))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                self.domains
+                    .get("hotkeys")
+                    .and_then(|h| h.get(&hotkey_name))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let sided_suggestion = super::super::sided_space_hotkey_suggestion(&cur_shortcut);
 
         // 精选常用游戏 / IDE / 设计软件一键芯片
         let quick_presets: Vec<_> = COMMON_APP_PRESETS
@@ -102,15 +183,18 @@ impl SettingsAppView {
         v_flex()
             .w_full()
             .h_full()
-            .max_h(px(636.0))
             .p(px(18.0))
             .gap(px(12.0))
-            // 顶部栏
+            // 顶部栏（双击空白/标题区放大或还原）
             .child(
-                h_dir()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
+                attach_modal_header_double_click(
+                    h_dir()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0)),
+                    "modal_expanded",
+                    cx,
+                )
                     .child(
                         v_flex()
                             .flex_1()
@@ -162,11 +246,20 @@ impl SettingsAppView {
                             ),
                     )
                     .child(
-                        icon_button("close-hk-excl", "x", i18n::t_or("", "关闭 (Esc)", "Close (Esc)"), BTN_H_COMPACT)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_modal = None;
-                                cx.notify();
-                            })),
+                        stop_modal_header_double_click(
+                            h_dir()
+                                .flex_shrink_0()
+                                .gap(px(4.0))
+                                .items_center(),
+                        )
+                        .child(self.render_modal_expand_button("hk-excl-expand", "modal_expanded", cx))
+                        .child(
+                            icon_button("close-hk-excl", "x", i18n::t_or("", "关闭 (Esc)", "Close (Esc)"), BTN_H_COMPACT)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.active_modal = None;
+                                    cx.notify();
+                                })),
+                        ),
                     ),
             )
             // 添加输入框 + 从运行中窗口/预设拾取
@@ -244,6 +337,143 @@ impl SettingsAppView {
                             .when(rtl, |col| col.pl(px(6.0)))
                             .when(!rtl, |col| col.pr(px(6.0)))
                             .gap(px(14.0))
+                            // 全屏游戏内强制生效豁免卡片（#357）
+                            .child(
+                                elevated_card(pal)
+                                    .p(px(12.0))
+                                    .child(
+                                        h_dir()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(12.0))
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .items_start_dir()
+                                                    .gap(px(3.5))
+                                                    .child(
+                                                        h_dir()
+                                                            .gap(px(7.0))
+                                                            .items_center()
+                                                            .flex_wrap()
+                                                            .child(
+                                                                lucide_svg("gamepad-2", 14.5)
+                                                                    .flex_shrink_0()
+                                                                    .text_color(if user_fs_exempt {
+                                                                        pal.success
+                                                                    } else {
+                                                                        pal.text_secondary
+                                                                    }),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(pal.text_primary)
+                                                                    .child(i18n::t_or(
+                                                                        "",
+                                                                        "全屏游戏内仍强制生效",
+                                                                        "Force Active in Fullscreen Games",
+                                                                    )),
+                                                            )
+                                                            .when(user_fs_exempt, |r| {
+                                                                r.child(status_pill(
+                                                                    pal.success,
+                                                                    i18n::t_or("", "全屏强制生效", "Active in Fullscreen"),
+                                                                    pal,
+                                                                ))
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .whitespace_normal()
+                                                            .text_start_dir()
+                                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_muted)
+                                                            .child(i18n::t_or(
+                                                                "",
+                                                                "开启后，即使前台为全屏或无边框游戏（含 F1 等裸单键），此快捷键也绝不自动避让；请勿与游戏核心操作键冲突",
+                                                                "When enabled, this shortcut never auto-yields in fullscreen or borderless games (including bare keys like F1); avoid conflicting with core game controls",
+                                                            )),
+                                                    ),
+                                            )
+                                            .child(
+                                                Switch::new("hk-excl-fs-exempt-sw")
+                                                    .checked(user_fs_exempt)
+                                                    .on_change(cx.listener(move |this, next, _, cx| {
+                                                        this.save_single_hotkey_fullscreen_exempt(
+                                                            &hk_for_fs,
+                                                            *next,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            // 未限定左右侧别的 Alt+Space / Ctrl+Space 一键切左侧修饰键提示（#316）
+                            .when_some(sided_suggestion, |col, (target_combo, lbl_zh, lbl_en)| {
+                                col.child(
+                                    elevated_card(pal)
+                                        .p(px(12.0))
+                                        .child(
+                                            h_dir()
+                                                .w_full()
+                                                .items_center()
+                                                .justify_between()
+                                                .flex_wrap()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w(px(180.0))
+                                                        .items_start_dir()
+                                                        .gap(px(2.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(pal.text_primary)
+                                                                .child(i18n::t_or(
+                                                                    "",
+                                                                    "修饰键左右侧别快捷优化",
+                                                                    "Modifier Side Optimization",
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_muted)
+                                                                .child(i18n::t_or(
+                                                                    "",
+                                                                    "当前绑定未区分左右修饰键，容易与输入法或系统窗口菜单撞车，可一键限定仅左侧触发",
+                                                                    "Current binding matches both left and right modifiers; restrict to the left side to reduce IME or menu conflicts",
+                                                                )),
+                                                        ),
+                                                )
+                                                .child(
+                                                    std_button(
+                                                        "hk-excl-sided-btn",
+                                                        i18n::t_or("", lbl_zh, lbl_en),
+                                                        BTN_H_COMPACT,
+                                                    )
+                                                    .outline()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.apply_hotkey_binding(
+                                                            &hk_for_side,
+                                                            target_combo,
+                                                            cx,
+                                                        );
+                                                    })),
+                                                ),
+                                        ),
+                                )
+                            })
                             .child(
                                 elevated_card(pal)
                                     .p(px(12.0))

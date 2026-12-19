@@ -1666,5 +1666,11 @@
   "Smart trim extra spaces": "Xóa thông minh khoảng trắng thừa",
   "Convert Simplified/Traditional Chinese": "Chuyển đổi tiếng Trung Giản thể/Phồn thể",
   "Find & Regex Replace (Ctrl+F)": "Tìm kiếm và thay thế Regex (Ctrl+F)",
-  "查找替换||Replace": "Thay thế"
+  "查找替换||Replace": "Thay thế",
+  "NiuTrans": "NiuTrans",
+  "Baidu Translate": "Baidu Translate",
+  "Tencent TMT": "Tencent TMT",
+  "Volcengine Translate": "Volcengine Translate",
+  "Azure Translator": "Azure Translator",
+  "OpenAI-Compatible": "Tương thích OpenAI"
 }

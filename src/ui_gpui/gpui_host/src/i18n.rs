@@ -487,4 +487,30 @@ mod tests {
         assert_eq!(locale_code(), "zh");
         assert!(!is_rtl());
     }
+
+    #[test]
+    fn wm_tabs_and_search_table_translate_without_han_in_english_and_arabic() {
+        let _guard = TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let has_han = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+        let samples = [
+            "桌面工作区 (Workspaces)",
+            "捕获实时工作区",
+            "Quick Switch 窗口速切中枢",
+            "任意位置拖拽与缩放 (Alt-Drag)",
+            "多屏协同与托盘收纳 (Multi-Monitor & Tray)",
+            "选择与管理列",
+            "自动调整所有列宽（自适应）",
+            "WebDAV 地址（如 https://dav.example.com/Tools3000）",
+            "按文件名、应用、窗口标题或日期筛选...",
+        ];
+        for lang in ["en", "ar-SA"] {
+            set_locale_state(lang, None, None, Some(""), Some(HashMap::new()));
+            for zh in samples {
+                let translated = tr_zh_str(zh);
+                assert_ne!(translated, zh, "locale {lang} fell back to Chinese for '{zh}'");
+                assert!(!has_han(&translated), "locale {lang} leaked Han for '{zh}': '{translated}'");
+            }
+        }
+        set_locale_state("zh-CN", None, None, Some(""), Some(HashMap::new()));
+    }
 }
