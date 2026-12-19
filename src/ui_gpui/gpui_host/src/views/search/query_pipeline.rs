@@ -1779,6 +1779,9 @@ impl SearchAppView {
         if !val.is_object() {
             return;
         }
+        if val.get("resolvedRegion").is_some() {
+            self.region = tools3000_settings_model::region::RegionProfile::from_general(Some(val));
+        }
         let prev_default_mode = self.settings.default_search_mode.clone();
         let prev_default_category = self.settings.default_category.clone();
         apply_remote_settings_to_struct(&mut self.settings, val);

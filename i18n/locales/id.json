@@ -140,6 +140,12 @@
     "aiResponseExample": "Disarankan memanggil WinUtils::trimWorkingSet() secara seragam di titik akhir siklus hidup (jalur dingin) dengan inisialisasi ulang sumber daya secara malas."
   },
   "general": {
+    "regionPreference": "Preferensi wilayah",
+    "regionDescription": "Menyesuaikan urutan rekomendasi layanan terjemahan dan contoh pencarian tanpa mengubah layanan yang telah diatur.",
+    "regionAuto": "Wilayah sistem",
+    "regionGlobal": "Global",
+    "regionChina": "Tiongkok daratan",
+    "regionJapan": "Jepang",
     "title": "Pengaturan Umum",
     "behavior": "Perilaku Sistem",
     "autoStart": "Mulai Otomatis",

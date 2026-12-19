@@ -140,6 +140,12 @@
     "aiResponseExample": "Recommandation : appelez WinUtils::trimWorkingSet() uniformément aux fins de cycle de vie (chemins froids) avec réinitialisation paresseuse des ressources."
   },
   "general": {
+    "regionPreference": "Région préférée",
+    "regionDescription": "Adapte le classement des services de traduction et les exemples de recherche sans modifier les services configurés.",
+    "regionAuto": "Région du système",
+    "regionGlobal": "Monde",
+    "regionChina": "Chine continentale",
+    "regionJapan": "Japon",
     "title": "Paramètres généraux",
     "behavior": "Comportement du système",
     "autoStart": "Démarrage automatique",

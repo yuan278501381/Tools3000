@@ -376,6 +376,7 @@ pub struct SearchAppView {
     // 数据集合
     results: Vec<SearchHit>,
     highlight_keywords: Vec<String>,
+    region: tools3000_settings_model::region::RegionProfile,
     settings: SearchUserSettings,
     settings_fetch_singleflight: SettingsFetchSingleflight,
     db_stats: DbStatsInfo,
@@ -883,6 +884,7 @@ impl SearchAppView {
             calc_copied_label: None,
             results: Vec::new(),
             highlight_keywords: init_highlights,
+            region: tools3000_settings_model::region::RegionProfile::Global,
             settings: SearchUserSettings::default(),
             settings_fetch_singleflight: SettingsFetchSingleflight::default(),
             db_stats: DbStatsInfo::default(),

@@ -140,6 +140,12 @@
     "aiResponseExample": "Khuyến nghị gọi thống nhất WinUtils::trimWorkingSet() tại các điểm kết thúc vòng đời (nhánh lạnh) kèm khởi tạo trễ các tài nguyên nặng."
   },
   "general": {
+    "regionPreference": "Tùy chọn khu vực",
+    "regionDescription": "Điều chỉnh thứ tự đề xuất dịch vụ dịch và ví dụ tìm kiếm, giữ nguyên các dịch vụ đã thiết lập.",
+    "regionAuto": "Khu vực hệ thống",
+    "regionGlobal": "Toàn cầu",
+    "regionChina": "Trung Quốc đại lục",
+    "regionJapan": "Nhật Bản",
     "title": "Cài đặt chung",
     "behavior": "Hành vi hệ thống",
     "autoStart": "Tự động khởi chạy",

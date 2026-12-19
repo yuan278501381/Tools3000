@@ -72,7 +72,7 @@ pub const RESULT_TYPE_SPECS: &[ResultTypeSpec] = &[
         id: "app",
         label: "应用程序",
         icon: "app-window",
-        sample: "微信 / Code",
+        sample: "Discord / VS Code",
     },
     ResultTypeSpec {
         id: "command",
@@ -1717,7 +1717,11 @@ impl SearchAppView {
                         let row_group: SharedString = format!("rord-grp-{tid}").into();
 
                         let spec_label = i18n::tr_zh(spec.label);
-                        let spec_sample = i18n::tr_zh(spec.sample);
+                        let spec_sample = if spec.id == "app" {
+                            SharedString::from(self.region.app_sample(&i18n::locale_code()))
+                        } else {
+                            i18n::tr_zh(spec.sample)
+                        };
 
                         v_flex()
                             .w_full()

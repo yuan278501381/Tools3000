@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod changelog;
 pub mod i18n;
+pub mod region;
 pub mod schema;
 
 pub use catalog::*;

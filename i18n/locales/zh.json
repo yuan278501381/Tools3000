@@ -140,6 +140,12 @@
     "aiResponseExample": "建议在生命周期终点（冷路径）统一触发 WinUtils::trimWorkingSet()，并对重型资源采取惰性加载。"
   },
   "general": {
+    "regionPreference": "地区偏好",
+    "regionDescription": "调整翻译服务推荐顺序和搜索示例，保留已配置的服务",
+    "regionAuto": "跟随系统地区",
+    "regionGlobal": "全球通用",
+    "regionChina": "中国大陆",
+    "regionJapan": "日本",
     "title": "通用设置",
     "behavior": "系统行为",
     "autoStart": "开机自启动",

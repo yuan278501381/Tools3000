@@ -140,6 +140,12 @@
     "aiResponseExample": "Recommend calling WinUtils::trimWorkingSet() uniformly at lifecycle endpoints (cold paths) with lazy resource re-initialization."
   },
   "general": {
+    "regionPreference": "Region preference",
+    "regionDescription": "Adjust translation suggestions and search examples while keeping configured services",
+    "regionAuto": "System region",
+    "regionGlobal": "Global",
+    "regionChina": "Mainland China",
+    "regionJapan": "Japan",
     "title": "General Settings",
     "behavior": "System Behavior",
     "autoStart": "Auto Start",

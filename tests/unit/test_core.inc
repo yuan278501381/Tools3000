@@ -949,6 +949,32 @@ TEST(PerformanceMonitorTest, RejectsUnboundedDiagnosticCardinality) {
 // -----------------------------------------------------------------------------
 // 13. 版本升级比较测试套件
 // -----------------------------------------------------------------------------
+TEST(RegionPreferencesTest, CountryTakesPriorityOverDisplayLanguage) {
+    using namespace tools3000::core::regions;
+    EXPECT_EQ(automatic(L"CN", "en"), "CN");
+    EXPECT_EQ(automatic(L"JP", "zh-CN"), "JP");
+    EXPECT_EQ(automatic(L"SG", "zh-CN"), "global");
+    EXPECT_EQ(automatic(L"TW", "zh-CN"), "global");
+    EXPECT_EQ(automatic(L"", "zh-CN"), "CN");
+    EXPECT_EQ(automatic(L"", "zh-TW"), "global");
+    EXPECT_EQ(automatic(L"XX", "ja"), "JP");
+    EXPECT_EQ(automatic(L"", "en"), "global");
+}
+
+TEST(RegionPreferencesTest, PreferenceValidationAndResolution) {
+    using namespace tools3000::core::regions;
+    EXPECT_TRUE(isPreference("auto"));
+    EXPECT_FALSE(isPreference("zh-CN"));
+    EXPECT_FALSE(isPreference(""));
+    const auto invalid = snapshot("invalid", "en");
+    EXPECT_EQ(invalid.preference, "auto");
+    EXPECT_EQ(invalid.resolved(), invalid.automaticRegion);
+    for (const auto code : {"CN", "JP", "global"}) {
+        const auto region = snapshot(code, "en");
+        EXPECT_EQ(region.resolved(), code);
+    }
+}
+
 TEST(UpdateCheckerTest, SemVerComparison) {
     using tools3000::core::UpdateChecker;
     EXPECT_TRUE(UpdateChecker::isNewerVersion("v1.2.3", "1.2.2"));
