@@ -31,7 +31,7 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
 
     // 黄金光学留白视口：收敛至 0.63 占比，在 32px 按钮中留出约 6~7px 通透负空间呼吸感
     const float s = (std::min)(btnW, btnH) / 24.0f * 0.63f;
-    const float stroke = std::clamp(s * 2.12f, 1.42f * scale, 1.82f * scale);
+    const float stroke = std::clamp(s * 1.85f, 1.20f * scale, 1.62f * scale);
 
     auto p = [&](float x, float y) -> D2D1_POINT_2F {
         return D2D1::Point2F(cx + (x - 12.0f) * s, cy + (y - 12.0f) * s);
@@ -620,6 +620,13 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
         // ── 19. 确认 (饱满果断高辨识度对勾) ────────────────────────────────────────
         case CaptureIconId::ActionConfirm: {
             drawPolyline({ p(4.8f, 12.2f), p(9.6f, 17.0f), p(19.4f, 7.0f) }, false, stroke * 1.28f);
+            break;
+        }
+
+        // ── 19.0b 自定义工具栏 (精密三联横向微调滑块 / Sliders-Horizontal) ────────
+        case CaptureIconId::ActionCustomizeToolbar: {
+            for (float x : {5.0f, 12.0f, 19.0f})
+                rt->FillEllipse(D2D1::Ellipse(p(x, 12.0f), 1.65f * s, 1.65f * s), brush);
             break;
         }
 

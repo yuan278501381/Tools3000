@@ -81,6 +81,11 @@ struct OcrWordToken {
     float y = 0.0f;
     float w = 0.0f;
     float h = 0.0f;
+    /// 来自 WinRT Windows.Media.Ocr OcrLine 的全局唯一行号（-1 表示无原生行信息）
+    int nativeLineId = -1;
+    /// 所属原生 OcrLine 在预处理图像坐标系下的纵向包络 [top, bottom]
+    float nativeLineTop = 0.0f;
+    float nativeLineBottom = 0.0f;
     float cy() const noexcept { return y + h * 0.5f; }
     float right() const noexcept { return x + w; }
     float bottom() const noexcept { return y + h; }
@@ -163,6 +168,9 @@ public:
     static size_t countUtf8Codepoints(std::string_view utf8) noexcept;
     static std::string sliceUtf8Codepoints(std::string_view utf8, size_t startIndex, size_t endExclusive);
     static std::vector<cv::Rect> buildProportionalCharBoxes(std::string_view utf8, const cv::Rect& bounds);
+
+    /// 评估 Windows OCR 原始词块集合质量（对孤立纯标点碎片占比过高施加扣分，防暗底反相噪点反胜清晰原图）
+    static size_t scoreRecognizedTokensQuality(const std::vector<OcrWordToken>& tokens) noexcept;
 
     /// 基于递归 XY-Cut (垂直空白投影分栏 + 水平跨栏切分) 将原始词块聚类为有序行结果，栏内大间距使用 \t 拼接，并同步生成字符级 charBoxes
     static std::vector<OcrResult> assembleLinesWithXYCut(

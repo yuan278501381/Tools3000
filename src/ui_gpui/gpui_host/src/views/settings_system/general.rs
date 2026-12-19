@@ -67,33 +67,6 @@ impl SettingsAppView {
                 }
             }
         }
-        if let Some(meta) = self.domains.remove("__backup_meta") {
-            let s = meta.get("settings").unwrap_or(&meta);
-            self.hydrate_backup_scope(s);
-            self.ui_values.insert("backup_meta".into(), meta);
-        }
-        if let Some(res) = self.domains.remove("__bak_save_then_run") {
-            let ok = res.get("success").and_then(Value::as_bool).unwrap_or(true);
-            if ok {
-                self.invoke_host_action_and_refresh(
-                    "backup.backupNow",
-                    json!({}),
-                    i18n::tr_zh_str("已自动保存配置并完成本次云端快照备份"),
-                    "general",
-                    cx,
-                );
-                let payload = self.build_backup_payload(cx);
-                self.fetch_rpc_into("_backup_snapshots", "backup.listSnapshots", payload, cx);
-                self.fetch_rpc_into("__backup_meta", "backup.getSettings", json!({}), cx);
-            } else {
-                let err = res
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| i18n::tr_zh_str("保存云备份草稿失败，未触发立即备份"));
-                self.toast_text = Some((err, true));
-            }
-        }
         if let Some(res) = self.domains.remove("__i18n_action_res") {
             let ok = res.get("success").and_then(Value::as_bool).unwrap_or(true);
             let canceled = res
@@ -145,10 +118,13 @@ impl SettingsAppView {
             }
         }
 
-        // 首次进入常规页静默拉取云备份密文保存标记（hasWebdavPassword / hasS3SecretKey / hasEncryptionPassphrase）
-        if is_ipc_connected() && !self.ui_flags.get("backup_meta_requested").copied().unwrap_or(false) {
-            self.ui_flags.insert("backup_meta_requested".into(), true);
-            self.fetch_rpc_into("__backup_meta", "backup.getSettings", json!({}), cx);
+        // 首次进入常规页若尚未拿到后端备份设置，经唯一通道 `_backup_settings` 补发一次
+        if is_ipc_connected()
+            && self.backup_settings_cached().is_none()
+            && !self.ui_flags.get("backup_settings_requested").copied().unwrap_or(false)
+        {
+            self.ui_flags.insert("backup_settings_requested".into(), true);
+            self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
         }
 
         let theme_cards = [

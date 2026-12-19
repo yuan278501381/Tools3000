@@ -3,6 +3,7 @@
 #define TOOLS3000_CAPTURE_CAPTURERENDERER_H
 
 #include "capture/CaptureState.h"
+#include "capture/CaptureDisplayPalette.h"
 #include <windows.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -22,6 +23,7 @@ public:
     void releaseWindowResources();
     bool updateDpiScale(float scale);
     void applyThemeColors();
+    void invalidateDisplayPalette() { m_displayPalette.invalidate(); invalidate(); }
     
     void render(CaptureState& state);
     void invalidate() {
@@ -127,6 +129,7 @@ private:
                                       bool isHovered,
                                       ID2D1Brush* hoverBrush = nullptr);
 
+    CaptureDisplayPalette m_displayPalette;
     HWND m_hwnd = nullptr;
     bool m_needsRender = true;
     bool m_markupCacheDirty = true;

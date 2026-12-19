@@ -58,7 +58,7 @@ LRESULT CALLBACK scrollCaptureWheelHookProc(int nCode, WPARAM wParam, LPARAM lPa
 
 float scrollOverlayDpiScale(const RECT& rect) {
     POINT center{(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2};
-    return tools3000::core::dpi::scaleAtPoint(center);
+    return tools3000::core::WinUtils::getUiScaleAtPoint(center);
 }
 
 bool rectsOverlap(const RECT& a, const RECT& b, int pad = 0) {
@@ -1275,7 +1275,7 @@ void ScrollCaptureOverlay::updateControlPlacement(const RECT* thumbScreenRect) {
         : static_cast<int>(std::lround(720.0f * m_dpiScale));
     const int barH = m_desiredBarHeight > 0
         ? m_desiredBarHeight
-        : static_cast<int>(std::lround(54.0f * m_dpiScale));
+        : static_cast<int>(std::lround(46.0f * m_dpiScale));
     const int gap  = static_cast<int>(std::lround(12.0f * m_dpiScale));
     const int edge = static_cast<int>(std::lround(10.0f * m_dpiScale));
     const int tightEdge = static_cast<int>(std::lround(4.0f * m_dpiScale));
@@ -1332,7 +1332,7 @@ void ScrollCaptureOverlay::updateControlPlacement(const RECT* thumbScreenRect) {
                      chosen.left, chosen.top, w, h,
                      SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         tools3000::core::WinUtils::applyUniversalRoundedCorners(
-            m_controlHwnd, w, h, static_cast<int>(std::lround(11.5f * m_dpiScale)));
+            m_controlHwnd, w, h, static_cast<int>(std::lround(14.0f * m_dpiScale)));
         if (m_controlRenderTarget) {
             m_controlRenderTarget->Resize(D2D1::SizeU(
                 static_cast<UINT32>((std::max)(1, w)),
@@ -2535,40 +2535,37 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
 
     const float w = static_cast<float>(width);
     const float h = static_cast<float>(height);
-    const float outerPad = 0.5f * s;
-    const float radius = 11.5f * s;
+    const float radius = 14.0f * s;
+    const auto pal = FloatingGlassBar::resolveThemePalette();
+    const bool isDark = pal.isDark;
 
-    if (m_ctrlDotBrush) {
-        m_ctrlDotBrush->SetColor(dotColor);
-    }
+    // 统一使用 FloatingGlassBar 明暗自适应雪瓷磨砂 / 黑曜石瑞士浮岛底板（与截图/录屏条 100% 统一美学）
+    FloatingGlassBar::drawGlassPanel(
+        m_controlRenderTarget.Get(), D2D1::RectF(0.0f, 0.0f, w, h), radius, isDark, s);
 
-    if (m_ctrlPanelBg) {
-        m_controlRenderTarget->FillRectangle(D2D1::RectF(0.0f, 0.0f, w, h), m_ctrlPanelBg.Get());
-    }
-    const D2D1_ROUNDED_RECT shell = D2D1::RoundedRect(
-        D2D1::RectF(outerPad, outerPad, w - outerPad, h - outerPad), radius, radius);
-    if (m_ctrlPanelInnerHighlight) {
-        const float inset = 1.0f * s;
-        const D2D1_ROUNDED_RECT innerShell = D2D1::RoundedRect(
-            D2D1::RectF(outerPad + inset, outerPad + inset, w - outerPad - inset, h - outerPad - inset),
-            (std::max)(1.0f, radius - inset), (std::max)(1.0f, radius - inset));
-        m_controlRenderTarget->DrawRoundedRectangle(&innerShell, m_ctrlPanelInnerHighlight.Get(), 0.9f * s);
-    }
-    if (m_ctrlPanelBorder) {
-        m_controlRenderTarget->DrawRoundedRectangle(&shell, m_ctrlPanelBorder.Get(), std::max(1.0f, 1.0f * s));
-    }
-
-    // 左侧状态与实时长图尺寸遥测区（上下双行垂直居中对齐）
-    const float topRowTop = 6.0f * s;
+    // 左侧状态与实时长图尺寸遥测区（上下双行清爽排布 + 呼吸光晕）
+    const float topRowTop = 5.0f * s;
     const float topRowBot = h * 0.52f;
-    const float botRowTop = h * 0.50f;
-    const float botRowBot = h - 5.0f * s;
+    const float botRowTop = h * 0.49f;
+    const float botRowBot = h - 4.0f * s;
+    const float dotCy = (topRowTop + topRowBot) * 0.5f;
 
     if (m_ctrlDotBrush) {
+        D2D1_COLOR_F auraCol = dotColor;
+        auraCol.a *= 0.24f;
+        m_ctrlDotBrush->SetColor(auraCol);
         m_controlRenderTarget->FillEllipse(
-            D2D1::Ellipse(D2D1::Point2F(leftX + dotR, (topRowTop + topRowBot) * 0.5f), dotR, dotR),
+            D2D1::Ellipse(D2D1::Point2F(leftX + dotR, dotCy), dotR * 1.95f, dotR * 1.95f),
+            m_ctrlDotBrush.Get());
+        m_ctrlDotBrush->SetColor(dotColor);
+        m_controlRenderTarget->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(leftX + dotR, dotCy), dotR, dotR),
             m_ctrlDotBrush.Get());
     }
+
+    if (m_ctrlTextPrimary) m_ctrlTextPrimary->SetColor(pal.textPrimary);
+    if (m_ctrlTextSecondary) m_ctrlTextSecondary->SetColor(pal.textSecondary);
+    if (m_ctrlDangerIconBrush) m_ctrlDangerIconBrush->SetColor(pal.dangerText);
 
     const D2D1_RECT_F statusRect = D2D1::RectF(
         leftX + dotR * 2.0f + dotGap, topRowTop,
@@ -2589,15 +2586,12 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
             D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 
-    if (m_ctrlDividerBrush) {
-        m_controlRenderTarget->DrawLine(
-            D2D1::Point2F(dividerX, 10.0f * s), D2D1::Point2F(dividerX, h - 10.0f * s),
-            m_ctrlDividerBrush.Get(), (std::max)(1.0f, 1.0f * s));
-    }
+    FloatingGlassBar::drawSeparator(
+        m_controlRenderTarget.Get(), dividerX, 9.0f * s, h - 9.0f * s, 1.0f, isDark);
 
-    // 右侧 5 枚交互式控制按钮：同心圆角 6.0f * s，支持全量与两级紧凑降级零重叠绘制
-    const float btnRadius = 6.0f * s;
-    const float keyPillH = 20.0f * s;
+    // 右侧 5 枚交互式控制按钮：同心圆角 8.5px * s，无多余硬框，与截图/录屏条视觉浑然一体
+    const float btnRadius = 8.5f * s;
+    const float keyPillH = 18.0f * s;
     static constexpr std::array<ControlButtonId, 5> kBtnIds = {
         ControlButtonId::TogglePause,
         ControlButtonId::Pin,
@@ -2618,17 +2612,10 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
 
         const bool hovered = (m_hoveredBtn == btnId);
         const bool pressed = (m_pressedBtn == btnId);
-        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(bRect, btnRadius, btnRadius);
-
-        if (isPrimary) {
-            ID2D1Brush* bg = (hovered || pressed) ? m_ctrlAccentHoverBg.Get() : m_ctrlAccentBg.Get();
-            if (bg) m_controlRenderTarget->FillRoundedRectangle(&rr, bg);
-        } else if (pressed && m_ctrlBtnPressBg) {
-            m_controlRenderTarget->FillRoundedRectangle(&rr, m_ctrlBtnPressBg.Get());
-        } else if (hovered) {
-            ID2D1Brush* bg = isDanger ? m_ctrlDangerHoverBg.Get() : m_ctrlBtnHoverBg.Get();
-            if (bg) m_controlRenderTarget->FillRoundedRectangle(&rr, bg);
-        }
+        FloatingGlassBar::drawButtonPill(
+            m_controlRenderTarget.Get(), bRect, btnRadius,
+            hovered || pressed, pressed && !isPrimary && !isDanger,
+            isDanger, isPrimary, 1.0f, isDark);
 
         const float midY = (bRect.top + bRect.bottom) * 0.5f;
         const bool iconOnly = btnLabel.empty() && btnKeycap.empty();
@@ -2663,7 +2650,12 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
         if (!btnKeycap.empty() && keyPillW > 0.0f) {
             const D2D1_RECT_F keyRect = D2D1::RectF(
                 keyLeft, midY - keyPillH * 0.5f, keyLeft + keyPillW, midY + keyPillH * 0.5f);
-            const D2D1_ROUNDED_RECT keyPill = D2D1::RoundedRect(keyRect, 4.5f * s, 4.5f * s);
+            const D2D1_ROUNDED_RECT keyPill = D2D1::RoundedRect(keyRect, 5.0f * s, 5.0f * s);
+            if (m_ctrlKeycapBg) {
+                m_ctrlKeycapBg->SetColor(
+                    isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, hovered ? 0.12f : 0.075f)
+                           : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, hovered ? 0.085f : 0.055f));
+            }
             ID2D1Brush* pillBg = isPrimary ? m_ctrlKeycapPrimaryBg.Get() : m_ctrlKeycapBg.Get();
             ID2D1Brush* pillFg = isPrimary ? m_ctrlTextOnPrimary.Get() : m_ctrlTextSecondary.Get();
             if (pillBg) m_controlRenderTarget->FillRoundedRectangle(&keyPill, pillBg);

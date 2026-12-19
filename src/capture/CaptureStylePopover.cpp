@@ -174,18 +174,18 @@ D2D1_RECT_F resolvePopoverAnchorRect(const CaptureState& state,
     float py = 0.0f;
     if (barAboveAnchor && !barBelowAnchor) {
         // 二级栏在主栏下方 -> 优先向下弹出，绝不反扑压住主工具栏
-        py = anchor.bottom + gapY;
+        py = combinedBottom + gapY;
         if (py + popupH > vp.bottom - margin) {
             py = combinedTop - popupH - gapY;
         }
     } else if (barBelowAnchor && !barAboveAnchor) {
         // 二级栏在主栏上方 -> 优先向上弹出，绝不压住主工具栏
-        py = anchor.top - popupH - gapY;
+        py = combinedTop - popupH - gapY;
         if (py < minY) {
             py = combinedBottom + gapY;
         }
     } else {
-        py = anchor.bottom + gapY;
+        py = combinedBottom + gapY;
         if (py + popupH > vp.bottom - margin) {
             py = combinedTop - popupH - gapY;
         }
@@ -500,14 +500,14 @@ void layoutStylePopover(CaptureState& state, D2D1_SIZE_F surfaceSize, float scal
 
     const float padX = 12.0f * s;
     const float padY = 10.0f * s;
-    const float popupW = 232.0f * s;
+    const float popupW = 246.0f * s;
     const float innerW = popupW - padX * 2.0f;
 
     const float headerH = 26.0f * s;
     const float swatchRowH = 30.0f * s;
-    const float swatchGapY = 6.0f * s;
+    const float swatchGapY = 4.0f * s;
     const float colorGridH = swatchRowH * 2.0f + swatchGapY;
-    const float divGap = 14.0f * s;
+    const float divGap = 18.0f * s;
     const float secLabelH = 16.0f * s;
     const float pillRowH = 26.0f * s;
     const float secGap = 8.0f * s;

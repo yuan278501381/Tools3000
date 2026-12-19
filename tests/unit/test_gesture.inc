@@ -577,14 +577,20 @@ TEST(GestureInputPolicyTest, Tools3000UiAndOverlayClassNames) {
     EXPECT_FALSE(keyStrokeShouldDismissTools3000Ui(MOD_CONTROL, 'T'));
     EXPECT_TRUE(keyStrokeIsCtrlW(MOD_CONTROL, 'W'));
     EXPECT_FALSE(keyStrokeIsCtrlW(MOD_CONTROL | MOD_SHIFT, 'W'));
-    EXPECT_TRUE(classNameStartsWith(L"Chrome_WidgetWin_1", L"Chrome_WidgetWin"));
-    EXPECT_FALSE(classNameStartsWith(L"OrpheusBrowserHost", L"Chrome_WidgetWin"));
-    EXPECT_TRUE(isTabbedBrowserClassName(L"Chrome_WidgetWin_1"));
-    EXPECT_TRUE(isTabbedBrowserClassName(L"Chrome_WidgetWin_0"));
-    EXPECT_TRUE(isTabbedBrowserClassName(L"MozillaWindowClass"));
-    EXPECT_TRUE(isTabbedBrowserClassName(L"CabinetWClass"));
-    EXPECT_FALSE(isTabbedBrowserClassName(L"OrpheusBrowserHost"));
-    EXPECT_FALSE(isTabbedBrowserClassName(L"Qt51514QWindowIcon"));
+    EXPECT_TRUE(isNonTabbedSingleWindowHostClassName(L"OrpheusBrowserHost"));
+    EXPECT_TRUE(isNonTabbedSingleWindowHostClassName(L"WeChatMainWndForPC"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"Chrome_WidgetWin_1"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"MozillaWindowClass"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"CabinetWClass"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"PX_WINDOW_CLASS"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"SUMATRA_PDF_FRAME"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"AcrobatSDIWindow"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"Notepad++"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"CASCADIA_HOSTING_WINDOW_CLASS"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"SunAwtFrame"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"Qt51514QWindowIcon"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L"ApplicationFrameWindow"));
+    EXPECT_FALSE(isNonTabbedSingleWindowHostClassName(L""));
     EXPECT_TRUE(isProductivityToolkitClassName(L"Chrome_WidgetWin_1"));
     EXPECT_TRUE(isProductivityToolkitClassName(L"OrpheusBrowserHost"));
     EXPECT_TRUE(isProductivityToolkitClassName(L"CefBrowserWindow"));
@@ -652,7 +658,8 @@ TEST(GestureInputPolicyTest, Tools3000UiAndOverlayClassNames) {
     EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_ALT, VK_F4, L"Chrome_WidgetWin_1"));
     EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Chrome_WidgetWin_1"));
     EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"OrpheusBrowserHost"));
-    EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Qt51514QWindowIcon"));
+    EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"WeChatMainWndForPC"));
+    EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Qt51514QWindowIcon"));
     EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Tools3000_StudioPreviewWindow"));
     EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'T', L"OrpheusBrowserHost"));
     EXPECT_EQ(resolveCloseableWindow(nullptr), nullptr);
@@ -663,6 +670,65 @@ TEST(GestureInputPolicyTest, Tools3000UiAndOverlayClassNames) {
     EXPECT_TRUE(closeShouldSendKeyFallback(true, true));
     EXPECT_FALSE(closeShouldSendKeyFallback(false, true));
     EXPECT_GT(kCloseObserveTimeoutMs, 0u);
+}
+
+TEST(GestureInputPolicyTest, CtrlWPassthroughForNonBrowserTabbedAppsIssue341) {
+    // 非浏览器多标签软件、传统浏览器、资源管理器及通用框架宿主：
+    // 画 D-R (Ctrl+W) 必须忠实透传 Ctrl+W 给目标应用关闭当前标签/文档，严禁升格 WM_CLOSE 关掉整个窗口
+    constexpr std::wstring_view kPassthroughClasses[] = {
+        L"PX_WINDOW_CLASS",                 // Sublime Text
+        L"SUMATRA_PDF_FRAME",               // SumatraPDF
+        L"AcrobatSDIWindow",                // Adobe Acrobat
+        L"Notepad++",                       // Notepad++
+        L"CASCADIA_HOSTING_WINDOW_CLASS",   // Windows Terminal
+        L"SunAwtFrame",                     // JetBrains IDE
+        L"OpusApp",                         // Microsoft Word
+        L"XLMAIN",                          // Microsoft Excel
+        L"classFoxitReader",                // Foxit PDF Reader
+        L"Chrome_WidgetWin_1",              // Chrome / Edge / Electron
+        L"Chrome_WidgetWin_0",              // Chromium / Electron
+        L"MozillaWindowClass",              // Firefox
+        L"CabinetWClass",                   // Windows Explorer
+        L"Qt51514QWindowIcon",              // 通用 Qt 框架（避免误伤多标签 Qt 编辑器/阅读器）
+        L"ApplicationFrameWindow",          // UWP 容器（避免误伤 UWP 多标签应用）
+        L"UnknownThirdPartyTabbedEditor",   // 未知第三方窗口默认忠实透传
+        L"",                                // 空类名严禁升格关窗
+    };
+    for (const auto cls : kPassthroughClasses) {
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', cls));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL | MOD_SHIFT, 'W', cls));
+        EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_ALT, VK_F4, cls));
+    }
+
+    // Tools3000 自身无标签原生 UI 窗口与显式单窗黑名单宿主保留 Ctrl+W 升格关窗
+    constexpr std::wstring_view kSingleWindowCloseClasses[] = {
+        L"Tools3000_StudioPreviewWindow",
+        L"Tools3000_ClipboardWindow",
+        L"Tools3000_SearchWindow",
+        L"OrpheusBrowserHost",
+        L"WeChatMainWndForPC",
+    };
+    for (const auto cls : kSingleWindowCloseClasses) {
+        EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', cls));
+        EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_ALT, VK_F4, cls));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL | MOD_SHIFT, 'W', cls));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL | MOD_ALT, 'W', cls));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'T', cls));
+    }
+
+    // 系统桌面、任务栏与系统弹出菜单：无论 Ctrl+W 还是 Alt+F4 始终严格拦截
+    constexpr std::wstring_view kProtectedShellClasses[] = {
+        L"Progman",
+        L"WorkerW",
+        L"Shell_TrayWnd",
+        L"Shell_SecondaryTrayWnd",
+        L"SHELLDLL_DefView",
+        L"#32768",
+    };
+    for (const auto cls : kProtectedShellClasses) {
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', cls));
+        EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_ALT, VK_F4, cls));
+    }
 }
 
 TEST(GestureInputPolicyTest, ResultToastRequiresRecognitionOrExcessive) {
@@ -3240,10 +3306,11 @@ TEST(GestureTrailOverlayTest, ExpandingDirtyRectAndZOrderTopmostRecovery) {
     EXPECT_EQ(winRect.bottom - winRect.top, expectedH);
 
     // 模拟第一轮手势：从小包围盒扩展到大包围盒，验证按需建合成器与 D2D1.1 DeviceContext 局部脏矩形渲染
+    // （7 域测试进程并发执行时冷建 D3D11/DComp 可能超过 600ms，放宽早退轮询上限消除高负载偶发超时）
     overlay.beginTrail();
     overlay.addPoint(120.0f, 120.0f);
     overlay.addPoint(140.0f, 140.0f);
-    for (int i = 0; i < 60 && !overlay.isCompositorReady(); ++i) {
+    for (int i = 0; i < 250 && !overlay.isCompositorReady(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     EXPECT_TRUE(overlay.isCompositorReady());
@@ -3251,7 +3318,9 @@ TEST(GestureTrailOverlayTest, ExpandingDirtyRectAndZOrderTopmostRecovery) {
     overlay.setRecognized(true);
     overlay.setLiveAction("→ [前进]");
     overlay.addPoint(620.0f, 420.0f);
-    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    for (int i = 0; i < 50 && !overlay.isVisible(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     EXPECT_TRUE(overlay.isVisible());
     overlay.endTrail("→ [前进]");
 
@@ -3287,11 +3356,11 @@ TEST(GestureTrailOverlayTest, IdleSurfaceReleaseFreesAndLazilyRecreatesOnNextGes
     // 冷启动后合成器热就绪但尚未预占 4K 全屏显存表面（0MB 空载起点）
     EXPECT_FALSE(overlay.hasAllocatedSurfaces());
 
-    // 1. 首次手势按需懒分配全屏硬件/软件轨迹表面（惰性建 D3D11/DComp 在并发高负载下可能耗时 >40ms，采用条件等待消除竞态）
+    // 1. 首次手势按需懒分配全屏硬件/软件轨迹表面（惰性建 D3D11/DComp 在并发高负载下可能耗时 >600ms，采用条件等待消除竞态）
     overlay.beginTrail();
     overlay.addPoint(160.0f, 160.0f);
     overlay.addPoint(320.0f, 240.0f);
-    for (int i = 0; i < 60 && (!overlay.hasAllocatedSurfaces() || !overlay.isVisible()); ++i) {
+    for (int i = 0; i < 200 && (!overlay.hasAllocatedSurfaces() || !overlay.isVisible()); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     EXPECT_TRUE(overlay.hasAllocatedSurfaces());
@@ -3306,7 +3375,7 @@ TEST(GestureTrailOverlayTest, IdleSurfaceReleaseFreesAndLazilyRecreatesOnNextGes
     overlay.beginTrail();
     overlay.addPoint(200.0f, 200.0f);
     overlay.addPoint(380.0f, 280.0f);
-    for (int i = 0; i < 60 && (!overlay.hasAllocatedSurfaces() || !overlay.isVisible()); ++i) {
+    for (int i = 0; i < 200 && (!overlay.hasAllocatedSurfaces() || !overlay.isVisible()); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     EXPECT_TRUE(overlay.hasAllocatedSurfaces());
@@ -3663,7 +3732,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 57);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 58);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3692,13 +3761,14 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ExecuteWorkflow), 55);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::OpenTodo), 56);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ToggleScreenAnnotator), 57);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ConvertChineseScript), 58);
 
-    for (int idx = 0; idx <= 57; ++idx) {
+    for (int idx = 0; idx <= 58; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(58));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(59));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 
@@ -4097,7 +4167,8 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(55));
     EXPECT_TRUE(isValidBuiltinCommandIndex(56));
     EXPECT_TRUE(isValidBuiltinCommandIndex(57));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(58));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(58));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(59));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);

@@ -190,6 +190,7 @@ D2D1_SIZE_F CaptureRenderer::measureText(const std::wstring& text, IDWriteTextFo
 
 bool CaptureRenderer::initialize(HWND hwnd, CaptureState& state) {
     releaseWindowResources();
+    m_displayPalette.invalidate();
     m_hwnd = hwnd;
     if (createRenderResources(state)) return true;
     releaseWindowResources();
@@ -205,7 +206,7 @@ void CaptureRenderer::shutdown() {
 void CaptureRenderer::applyThemeColors() {
     if (!m_renderTarget) return;
 
-    const auto pal = FloatingGlassBar::resolveHudPalette();
+    const auto pal = FloatingGlassBar::resolveThemePalette();
     if (m_themeColorsInitialized &&
         m_cachedHudDark == pal.isDark &&
         m_infoBgBrush && m_infoTextBrush &&
@@ -503,7 +504,7 @@ bool CaptureRenderer::createTextFormatsForScale(float scale) {
     ComPtr<IDWriteTextFormat> infoFormat;
     HRESULT hr = m_dwriteFactory->CreateTextFormat(
         uiFontFamily, nullptr,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL, 13.0f * scale, localeName,
         infoFormat.GetAddressOf());
     if (FAILED(hr) || !infoFormat) return false;
@@ -512,12 +513,12 @@ bool CaptureRenderer::createTextFormatsForScale(float scale) {
     infoFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     tools3000::core::applyUiReadingDirection(infoFormat.Get());
 
-    // 2. 尺寸仪表主读数字体 (W × H) 与顶部主提示：16.0px 醒目高对比
+    // 2. 尺寸仪表主读数字体 (W × H) 与顶部主提示：14.0px 醒目高对比
     ComPtr<IDWriteTextFormat> hudPrimaryFormat;
     hr = m_dwriteFactory->CreateTextFormat(
         uiFontFamily, nullptr,
-        DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 16.0f * scale, localeName,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, 14.0f * scale, localeName,
         hudPrimaryFormat.GetAddressOf());
     if (FAILED(hr) || !hudPrimaryFormat) return false;
     hudPrimaryFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -525,12 +526,12 @@ bool CaptureRenderer::createTextFormatsForScale(float scale) {
     hudPrimaryFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     tools3000::core::applyUiReadingDirection(hudPrimaryFormat.Get());
 
-    // 3. 尺寸单位后缀 (px / dp)、坐标、微晶徽章与辅助说明字体：12.5px 精致次级层级
+    // 3. 尺寸单位后缀 (px / dp)、坐标、微晶徽章与辅助说明字体：12.0px 精致次级层级
     ComPtr<IDWriteTextFormat> hudBadgeFormat;
     hr = m_dwriteFactory->CreateTextFormat(
         uiFontFamily, nullptr,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 12.5f * scale, localeName,
+        DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, 12.0f * scale, localeName,
         hudBadgeFormat.GetAddressOf());
     if (FAILED(hr) || !hudBadgeFormat) return false;
     hudBadgeFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -1147,7 +1148,7 @@ void CaptureRenderer::drawCornerRadiusHandleVisual(
 }
 
 void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state) {
-    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const float scale = resolveCaptureToolbarUiScale(state, resolveCaptureViewportBounds(state, rect, m_renderTarget->GetSize()));
     const bool zh = isCaptureUiChinese();
     const auto overlayState = state.state.load();
     const bool hasLockedSelection =
@@ -1478,7 +1479,8 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
     auto pillRounded = D2D1::RoundedRect(pillRect, pillRadius, pillRadius);
 
     // 1. 统一复用动态明暗主题微晶浮岛底板（雪瓷白 / 黑曜石微晶玻璃 + 动态强调色）
-    const auto pal = FloatingGlassBar::resolveHudPalette();
+    CapturePaletteScope paletteScope(m_displayPalette.forRect(m_hwnd, pillRect));
+    const auto pal = FloatingGlassBar::resolveThemePalette();
     const bool activeState = isHovered || state.isSizeMenuOpen || isInlineEditing;
     FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), pillRect, pillRadius, pal.isDark);
 
@@ -1683,7 +1685,7 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
 void CaptureRenderer::drawSizeMenu(const D2D1_RECT_F& hudRect, CaptureState& state) {
     if (!state.isSizeMenuOpen || !m_renderTarget) return;
 
-    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const float scale = resolveCaptureToolbarUiScale(state, resolveCaptureViewportBounds(state, hudRect, m_renderTarget->GetSize()));
     const auto sz = m_renderTarget->GetSize();
     const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, hudRect, sz);
     const auto lay = computeSizeMenuLayout(hudRect, sz, scale, &vp);

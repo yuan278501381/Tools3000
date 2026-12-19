@@ -445,7 +445,7 @@ try {
     Write-Host "[OK] 区域标注截图落盘 (${imgW}x${imgH}, $($pngFile.Length) bytes) 与系统剪贴板图像写入全部通过！" -ForegroundColor Green
 
     # -------------------------------------------------------------------------
-    # [2/6] 区域截图一键贴图置顶 (ToolbarCommand::PinWindow, index=11) 与回收校验
+    # [2/6] 区域截图一键贴图置顶 (ToolbarCommand::PinWindow, index=12) 与回收校验
     # -------------------------------------------------------------------------
     Write-Host "`n── [2/6] E2E 区域截图一键桌面贴图与 PinWindow 回收校验 ──" -ForegroundColor Cyan
     Invoke-E2EHotkey -Process $proc -LogPath $HarnessLogFile -HotkeyName "Screenshot"
@@ -456,8 +456,8 @@ try {
     Start-Sleep -Milliseconds 120
 
     [CaptureE2EHarness]::DragClientMouse($overlayHwnd2, 340, 250, 660, 490, 10)
-    # 同步验证 UIA 工具栏动作派发通道：主栏索引 14 为 ToolbarCommand::PinWindow (贴图置顶；索引 8=局部橡皮擦 / 11=识字 / 12=原位翻译 / 13=扫码)
-    [void][CaptureE2EHarness]::SendMessageW($overlayHwnd2, [CaptureE2EHarness]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]14, [IntPtr]::Zero)
+    # 同步验证 UIA 工具栏动作派发通道：标准布局主栏索引 12 为 ToolbarCommand::PinWindow (贴图置顶)
+    [void][CaptureE2EHarness]::SendMessageW($overlayHwnd2, [CaptureE2EHarness]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]12, [IntPtr]::Zero)
 
     $pinHwnd = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_PinWindow" -TimeoutMs 4000
     if ($pinHwnd -eq [IntPtr]::Zero) {

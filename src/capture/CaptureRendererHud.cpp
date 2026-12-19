@@ -1214,7 +1214,7 @@ void CaptureRenderer::drawCrosshair(float x, float y, CaptureState* pState) {
             auto badgeRect = D2D1::RectF(badgeX, badgeY, badgeX + badgeW, badgeY + badgeH);
             auto badgeRound = D2D1::RoundedRect(badgeRect, 6.0f * scale, 6.0f * scale);
 
-            const auto pal = FloatingGlassBar::resolveHudPalette();
+            const auto pal = FloatingGlassBar::resolveThemePalette();
             Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBrush, bgBrush, borderBrush, textBrush, colorChipBrush;
             m_renderTarget->CreateSolidColorBrush(
                 D2D1::ColorF(0.06f, 0.09f, 0.16f, pal.isDark ? 0.24f : 0.09f), shadowBrush.GetAddressOf());
@@ -2356,7 +2356,7 @@ void CaptureRenderer::render(CaptureState& state) {
                         alphaMultiplier = static_cast<float>(remaining) / 300.0f;
                     }
 
-                    const auto pal = FloatingGlassBar::resolveHudPalette();
+                    const auto pal = FloatingGlassBar::resolveThemePalette();
                     const float badgeRadius = 9.5f * scale;
                     ComPtr<ID2D1SolidColorBrush> badgeShadow, badgeBg, badgeBorder, badgeDot;
                     m_renderTarget->CreateSolidColorBrush(

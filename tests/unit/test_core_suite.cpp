@@ -78,6 +78,7 @@
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/QuickLookSelectionProvider.h"
+#include "core/utils/QuickLookCompatPipeServer.h"
 #include "core/utils/WindowContextResolver.h"
 #include "core/utils/ScreenWindowPicker.h"
 #include "core/utils/WinUtils.h"
