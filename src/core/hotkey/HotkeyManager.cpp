@@ -990,6 +990,23 @@ std::unordered_set<std::string> HotkeyManager::getUserFullscreenExemptHotkeys() 
     return m_userFullscreenExemptHotkeys;
 }
 
+void HotkeyManager::syncUserFullscreenExemptFromConfig() {
+    auto& cfg = ConfigManager::instance();
+    std::unordered_set<std::string> exemptHotkeys;
+    if (const auto rawExempt = cfg.get<nlohmann::json>("/hotkeys/fullscreenExempt", nlohmann::json::array());
+        rawExempt.is_array()) {
+        for (const auto& item : rawExempt) {
+            if (item.is_string()) {
+                const std::string val = item.get<std::string>();
+                if (!val.empty()) {
+                    exemptHotkeys.insert(val);
+                }
+            }
+        }
+    }
+    setUserFullscreenExemptHotkeys(std::move(exemptHotkeys));
+}
+
 void HotkeyManager::setRemoteSuspended(bool suspended) {
     const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
     if (isForeignHotkeyThread(ownerThreadId)) {
@@ -1289,6 +1306,38 @@ void HotkeyManager::setGlobalExcludedApps(const std::vector<std::string>& apps) 
 std::vector<std::string> HotkeyManager::getGlobalExcludedApps() const {
     std::lock_guard lock(m_mutex);
     return m_globalExcludedApps;
+}
+
+void HotkeyManager::syncGlobalExcludedAppsFromConfig() {
+    auto& cfg = ConfigManager::instance();
+    std::vector<std::string> apps;
+    if (const auto rawGlobal = cfg.get<nlohmann::json>("/hotkeys/globalExcludedApps", nlohmann::json::array());
+        rawGlobal.is_array()) {
+        for (const auto& item : rawGlobal) {
+            if (item.is_string()) {
+                apps.push_back(item.get<std::string>());
+            }
+        }
+    }
+    setGlobalExcludedApps(apps);
+}
+
+void HotkeyManager::syncPerHotkeyExcludedAppsFromConfig() {
+    auto& cfg = ConfigManager::instance();
+    const auto rawPerHotkey = cfg.get<nlohmann::json>("/hotkeys/perHotkeyExcludedApps", nlohmann::json::object());
+    if (!rawPerHotkey.is_object()) {
+        return;
+    }
+    for (auto it = rawPerHotkey.begin(); it != rawPerHotkey.end(); ++it) {
+        if (!it.value().is_array()) continue;
+        std::vector<std::string> apps;
+        for (const auto& item : it.value()) {
+            if (item.is_string()) {
+                apps.push_back(item.get<std::string>());
+            }
+        }
+        setHotkeyExcludedApps(it.key(), apps);
+    }
 }
 
 void HotkeyManager::setHotkeyExcludedApps(const std::string& name, const std::vector<std::string>& apps) {

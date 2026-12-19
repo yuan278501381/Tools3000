@@ -1666,5 +1666,11 @@
   "Smart trim extra spaces": "智慧去除多餘空格（保留英文單空格與程式碼縮排）",
   "Convert Simplified/Traditional Chinese": "簡體/繁體中文互轉",
   "Find & Regex Replace (Ctrl+F)": "尋找與正規表示式取代 (Ctrl+F / Ctrl+H)",
-  "查找替换||Replace": "尋找取代"
+  "查找替换||Replace": "尋找取代",
+  "NiuTrans": "小牛翻譯",
+  "Baidu Translate": "百度翻譯",
+  "Tencent TMT": "騰訊雲 TMT",
+  "Volcengine Translate": "火山翻譯",
+  "Azure Translator": "Azure 翻譯",
+  "OpenAI-Compatible": "OpenAI 相容"
 }

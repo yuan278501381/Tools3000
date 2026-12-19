@@ -1666,5 +1666,11 @@
   "Smart trim extra spaces": "余分なスペースを自動整理（英単語間とインデントを保持）",
   "Convert Simplified/Traditional Chinese": "簡体字・繁体字の相互変換",
   "Find & Regex Replace (Ctrl+F)": "検索と正規表現置換 (Ctrl+F)",
-  "查找替换||Replace": "検索置換"
+  "查找替换||Replace": "検索置換",
+  "NiuTrans": "NiuTrans",
+  "Baidu Translate": "Baidu 翻訳",
+  "Tencent TMT": "Tencent TMT",
+  "Volcengine Translate": "Volcengine 翻訳",
+  "Azure Translator": "Azure Translator",
+  "OpenAI-Compatible": "OpenAI 互換"
 }

@@ -208,6 +208,8 @@ public:
     void setHotkeyUserFullscreenExempt(const std::string& name, bool exempt);
     bool isHotkeyUserFullscreenExempt(const std::string& name) const;
     std::unordered_set<std::string> getUserFullscreenExemptHotkeys() const;
+    /// 从 ConfigManager 读取并同步 /hotkeys/fullscreenExempt
+    void syncUserFullscreenExemptFromConfig();
 
     /// 截图/录屏/贴图族热键名单单一事实源
     static const std::vector<std::string>& captureFamilyHotkeyNames();
@@ -239,11 +241,15 @@ public:
     /// 全局热键免打扰进程名单（命中时临时卸下所有全局热键并交还前台应用）
     void setGlobalExcludedApps(const std::vector<std::string>& apps);
     std::vector<std::string> getGlobalExcludedApps() const;
+    /// 从 ConfigManager 读取并同步 /hotkeys/globalExcludedApps
+    void syncGlobalExcludedAppsFromConfig();
 
     /// 单条热键专属避让进程名单（如 Translate Selection 避让 ssms.exe / emacs.exe）
     void setHotkeyExcludedApps(const std::string& name, const std::vector<std::string>& apps);
     std::vector<std::string> getHotkeyExcludedApps(const std::string& name) const;
     std::unordered_map<std::string, std::vector<std::string>> getAllPerHotkeyExcludedApps() const;
+    /// 从 ConfigManager 读取并同步 /hotkeys/perHotkeyExcludedApps
+    void syncPerHotkeyExcludedAppsFromConfig();
 
     /// 前台窗口切换通知（事件驱动，精准按单条热键增量卸下/重挂，不干扰无关热键）
     void updateForegroundProcess(const std::string& processName);
