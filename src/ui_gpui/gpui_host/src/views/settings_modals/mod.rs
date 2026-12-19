@@ -111,7 +111,111 @@ fn app_icon_for_process(proc_name: &str) -> &'static str {
     }
 }
 
+/// 二级弹窗尺寸档位语义（单一事实源 SSOT，对标 Figma / Linear / Raycast 全屏幕矩阵规范）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::views::settings_view) enum ModalSizeTier {
+    Compact,
+    Standard,
+    Rich,
+    Onboarding,
+    GestureEditor,
+}
+
+/// 根据视口尺寸与全幅展开态计算弹窗宽高：
+/// 1280px 笔记本自动钳制防溢出；2K / 4K / 带鱼屏默认舒展不再缩成小豆腐块；展开态铺满 94%×92%。
+pub(in crate::views::settings_view) fn resolve_modal_bounds(
+    tier: ModalSizeTier,
+    vp_w: f32,
+    vp_h: f32,
+    expanded: bool,
+) -> (f32, f32) {
+    let safe_w = (vp_w - 32.0).max(360.0);
+    let safe_h = (vp_h - 32.0).max(320.0);
+    if expanded && !matches!(tier, ModalSizeTier::Compact | ModalSizeTier::Onboarding) {
+        return (
+            ((vp_w - 32.0).min(vp_w * 0.94)).clamp(480.0, safe_w),
+            ((vp_h - 32.0).min(vp_h * 0.92)).clamp(360.0, safe_h),
+        );
+    }
+    let (target_w, target_h) = match tier {
+        ModalSizeTier::Compact => ((vp_w * 0.38).clamp(420.0, 520.0), 420.0),
+        ModalSizeTier::Standard => (
+            (vp_w * 0.62).clamp(620.0, 920.0),
+            (vp_h * 0.78).clamp(500.0, 840.0),
+        ),
+        ModalSizeTier::Rich => (
+            (vp_w * 0.78).clamp(760.0, 1180.0),
+            (vp_h * 0.84).clamp(540.0, 900.0),
+        ),
+        ModalSizeTier::Onboarding => (
+            (vp_w * 0.68).clamp(740.0, 960.0),
+            (vp_h * 0.78).clamp(540.0, 720.0),
+        ),
+        ModalSizeTier::GestureEditor => (
+            (vp_w * 0.76).clamp(760.0, 1140.0),
+            (vp_h * 0.86).clamp(560.0, 920.0),
+        ),
+    };
+    (target_w.min(safe_w), target_h.min(safe_h))
+}
+
+/// 为可展开二级弹窗顶栏绑定「双击放大 / 还原」交互（仅响应左键双击，不影响单击或拖拽）
+pub(in crate::views::settings_view) fn attach_modal_header_double_click<E>(
+    el: E,
+    flag_key: &'static str,
+    cx: &mut Context<SettingsAppView>,
+) -> E
+where
+    E: InteractiveElement,
+{
+    el.on_mouse_down(
+        gpui_kit::MouseButton::Left,
+        cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
+            if ev.click_count >= 2 {
+                let cur = *this.ui_flags.get(flag_key).unwrap_or(&false);
+                this.ui_flags.insert(flag_key.into(), !cur);
+                cx.notify();
+            }
+        }),
+    )
+}
+
+/// 拦截顶栏按钮区左键按下冒泡，防止连点展开/关闭/语言切换按钮误触发双击放大或还原
+pub(in crate::views::settings_view) fn stop_modal_header_double_click<E>(el: E) -> E
+where
+    E: InteractiveElement,
+{
+    el.on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+        cx.stop_propagation();
+    })
+}
+
 impl SettingsAppView {
+    pub(in crate::views::settings_view) fn render_modal_expand_button(
+        &self,
+        id: &'static str,
+        flag_key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let expanded = *self.ui_flags.get(flag_key).unwrap_or(&false);
+        let tip = if expanded {
+            i18n::t_or("", "还原大小", "Restore Size")
+        } else {
+            i18n::t_or("", "展开全幅", "Expand View")
+        };
+        icon_button(
+            id,
+            if expanded { "minimize-2" } else { "maximize-2" },
+            tip,
+            BTN_H_COMPACT,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let cur = *this.ui_flags.get(flag_key).unwrap_or(&false);
+            this.ui_flags.insert(flag_key.into(), !cur);
+            cx.notify();
+        }))
+    }
+
     pub(super) fn render_active_modal(
         &mut self,
         pal: GpuiPalette,
@@ -123,6 +227,11 @@ impl SettingsAppView {
         let is_feedback = matches!(modal, ActiveModal::Feedback);
         let is_onboarding = matches!(modal, ActiveModal::Onboarding { .. });
         let is_hk_excl = matches!(modal, ActiveModal::HotkeyExclusion { .. });
+        let is_wp = matches!(modal, ActiveModal::WindowPicker { .. });
+        let modal_expanded = *self.ui_flags.get("modal_expanded").unwrap_or(&false);
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width);
+        let vp_h = f32::from(vp.height);
         let return_hk_excl_on_dismiss: Option<String> = match &modal {
             ActiveModal::WindowPicker { target_tag, .. } => {
                 target_tag.strip_prefix("hotkey_excl:").map(String::from)
@@ -130,22 +239,19 @@ impl SettingsAppView {
             _ => None,
         };
 
-        let (max_w_px, max_h_px, body) = match modal {
+        let (tier, body) = match modal {
             ActiveModal::Onboarding { step } => (
-                860.0_f32,
-                608.0_f32,
+                ModalSizeTier::Onboarding,
                 self.render_onboarding_modal(step, pal, window, cx)
                     .into_any_element(),
             ),
             ActiveModal::Feedback => (
-                680.0_f32,
-                680.0_f32,
+                ModalSizeTier::Rich,
                 self.render_feedback_modal(pal, window, cx)
                     .into_any_element(),
             ),
             ActiveModal::WhatsNew => (
-                860.0_f32,
-                670.0_f32,
+                ModalSizeTier::Rich,
                 self.render_whats_new_modal(pal, window, cx)
                     .into_any_element(),
             ),
@@ -159,8 +265,7 @@ impl SettingsAppView {
                 success_msg,
                 refresh_page,
             } => (
-                460.0_f32,
-                420.0_f32,
+                ModalSizeTier::Compact,
                 v_flex()
                     .p(px(20.0))
                     .gap(px(14.0))
@@ -243,22 +348,19 @@ impl SettingsAppView {
                     .into_any_element(),
             ),
             ActiveModal::WindowPicker { target_tag, title } => (
-                700.0_f32,
-                650.0_f32,
+                ModalSizeTier::Standard,
                 self.render_window_picker_modal(target_tag, title, pal, window, cx)
                     .into_any_element(),
             ),
             ActiveModal::HotkeyExclusion { hotkey_name } => (
-                620.0_f32,
-                640.0_f32,
+                ModalSizeTier::Standard,
                 self.render_hotkey_exclusion_modal(hotkey_name, pal, window, cx)
                     .into_any_element(),
             ),
         };
 
-        let vp_h: f32 = window.viewport_size().height.into();
-        let effective_max_h = max_h_px.min((vp_h - 40.0).max(320.0));
-        let fixed_shell_h = is_whats_new || is_feedback || is_hk_excl;
+        let (max_w_px, effective_max_h) = resolve_modal_bounds(tier, vp_w, vp_h, modal_expanded);
+        let fixed_shell_h = is_whats_new || is_feedback || is_hk_excl || is_wp;
 
         Some(
             div()
@@ -609,5 +711,23 @@ mod tests {
         let derived = resolve_feedback_submission_title("", long_desc).expect("auto derive title");
         assert_eq!(derived.chars().count(), 36);
         assert!(long_desc.starts_with(&derived));
+    }
+
+    #[test]
+    fn modal_bounds_adapt_across_laptop_desktop_hidpi_and_expanded() {
+        // 1280×720 笔记本自动钳制防溢出
+        let (lw, lh) = resolve_modal_bounds(ModalSizeTier::Rich, 1280.0, 720.0, false);
+        assert!(lw <= 1248.0 && lh <= 688.0);
+        // 3456×2160 高分屏不再缩成 740px 小豆腐块
+        let (rw, rh) = resolve_modal_bounds(ModalSizeTier::Rich, 2304.0, 1440.0, false);
+        assert_eq!((rw, rh), (1180.0, 900.0));
+        let (gw, gh) = resolve_modal_bounds(ModalSizeTier::GestureEditor, 2304.0, 1440.0, false);
+        assert!(gw >= 960.0 && gh >= 800.0);
+        // 一键展开全幅铺满 94%×92%（安全留边 32px）
+        let (ew, eh) = resolve_modal_bounds(ModalSizeTier::Rich, 1920.0, 1080.0, true);
+        assert!((ew - 1804.8).abs() < 1.0 && (eh - 993.6).abs() < 1.0);
+        // 紧凑确认框保持克制不随全幅态膨胀
+        let (cw, _) = resolve_modal_bounds(ModalSizeTier::Compact, 2304.0, 1440.0, true);
+        assert_eq!(cw, 520.0);
     }
 }

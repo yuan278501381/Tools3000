@@ -1666,5 +1666,11 @@
   "Smart trim extra spaces": "Inteligentne usuwanie zbędnych spacji",
   "Convert Simplified/Traditional Chinese": "Konwersja chińskiego uproszczonego/tradycyjnego",
   "Find & Regex Replace (Ctrl+F)": "Znajdź i zamień Regex (Ctrl+F)",
-  "查找替换||Replace": "Zamień"
+  "查找替换||Replace": "Zamień",
+  "NiuTrans": "NiuTrans",
+  "Baidu Translate": "Baidu Translate",
+  "Tencent TMT": "Tencent TMT",
+  "Volcengine Translate": "Volcengine Translate",
+  "Azure Translator": "Azure Translator",
+  "OpenAI-Compatible": "Zgodny z OpenAI"
 }

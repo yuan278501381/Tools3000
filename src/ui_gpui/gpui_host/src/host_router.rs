@@ -249,9 +249,14 @@ fn handle_envelope(env: HostEnvelope) {
                 anchor_y: json_i32(&env.payload, "anchorY", 0),
                 work_left: json_i32(&env.payload, "workLeft", 0),
                 work_top: json_i32(&env.payload, "workTop", 0),
-                work_right: json_i32(&env.payload, "workRight", 1920),
-                work_bottom: json_i32(&env.payload, "workBottom", 1040),
-                scale: env.payload.get("scale").and_then(Value::as_f64).unwrap_or(1.0).max(1.0),
+                work_right: json_i32(&env.payload, "workRight", 0),
+                work_bottom: json_i32(&env.payload, "workBottom", 0),
+                scale: env
+                    .payload
+                    .get("scale")
+                    .and_then(Value::as_f64)
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .unwrap_or(0.0),
                 invoker_dock_hwnd: env
                     .payload
                     .get("invokerDockHwnd")

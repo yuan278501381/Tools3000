@@ -1,135 +1,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// settings_media/ocr_translate.rs — 3 场景渐进式翻译通道与 BYOK 预设工作台
+// settings_media/ocr_translate.rs — 3 场景渐进式翻译通道与 Prompt/术语表工作台
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
-
-/// Bilibili Index-Translate 免费 AI 翻译默认地址与 3 档模型
-pub(super) const INDEX_TRANSLATE_BASE_URL: &str = "https://index-translate.bilibili.com/v1";
-
-pub(super) const INDEX_TRANSLATE_MODELS: &[(&str, &str, &str)] = &[
-    ("Index-Translate-2B", "极速 2B", "毫秒低延迟，适合高频划词速查"),
-    ("Index-Translate-9B", "均衡 9B (推荐)", "速度与译文自然度最佳平衡"),
-    ("Index-Translate-35B-A3B", "旗舰 35B-A3B", "长句语境与技术术语更精准"),
-];
-
-/// BYOK 6 大一键预设（含原生 Anthropic Claude）
-#[derive(Clone, Copy)]
-pub(super) struct TranslateByokPreset {
-    id: &'static str,
-    label_zh: &'static str,
-    label_en: &'static str,
-    kind: &'static str, // "openai" | "deepl" | "claude"
-    base_url: &'static str,
-    model: &'static str,
-}
-
-pub(super) const DEFAULT_CLAUDE_BASE_URL: &str = "https://api.anthropic.com/v1";
-pub(super) const DEFAULT_CLAUDE_MODEL: &str = "claude-3-5-haiku-latest";
-
-pub(super) const CLAUDE_MODEL_PRESETS: &[(&str, &str, &str)] = &[
-    ("claude-3-5-haiku-latest", "Claude 3.5 Haiku（极速）", "Claude 3.5 Haiku (Fast)"),
-    ("claude-sonnet-4-20250514", "Claude Sonnet 4（旗舰）", "Claude Sonnet 4 (Flagship)"),
-];
-
-pub(super) const TRANSLATE_PROMPT_PRESETS: &[(&str, &str, &str)] = &[
-    ("accurate", "精准忠实", "Accurate"),
-    ("academic", "学术论文", "Academic"),
-    ("natural", "自然口语", "Natural"),
-    ("code", "代码技术", "Code & Tech"),
-    ("polish", "润色改写", "Polish"),
-    ("custom", "自定义", "Custom"),
-];
-
-pub(super) const TRANSLATE_BYOK_PRESETS: &[TranslateByokPreset] = &[
-    TranslateByokPreset {
-        id: "openai",
-        label_zh: "OpenAI",
-        label_en: "OpenAI",
-        kind: "openai",
-        base_url: "https://api.openai.com/v1",
-        model: "gpt-4o-mini",
-    },
-    TranslateByokPreset {
-        id: "claude",
-        label_zh: "Claude",
-        label_en: "Claude",
-        kind: "claude",
-        base_url: DEFAULT_CLAUDE_BASE_URL,
-        model: DEFAULT_CLAUDE_MODEL,
-    },
-    TranslateByokPreset {
-        id: "deepseek",
-        label_zh: "DeepSeek",
-        label_en: "DeepSeek",
-        kind: "openai",
-        base_url: "https://api.deepseek.com/v1",
-        model: "deepseek-chat",
-    },
-    TranslateByokPreset {
-        id: "gemini",
-        label_zh: "Gemini",
-        label_en: "Gemini",
-        kind: "openai",
-        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
-        model: "gemini-2.5-flash",
-    },
-    TranslateByokPreset {
-        id: "deepl",
-        label_zh: "DeepL",
-        label_en: "DeepL",
-        kind: "deepl",
-        base_url: "",
-        model: "",
-    },
-    TranslateByokPreset {
-        id: "ollama",
-        label_zh: "Ollama 本地",
-        label_en: "Ollama Local",
-        kind: "openai",
-        base_url: "http://127.0.0.1:11434/v1",
-        model: "qwen2.5:7b",
-    },
-];
-
-
-pub(super) fn is_bilibili_index_url(url: &str) -> bool {
-    let u = url.trim().to_ascii_lowercase();
-    u == "https://index-translate.bilibili.com"
-        || u.starts_with("https://index-translate.bilibili.com/")
-}
-
-pub(super) fn is_local_ollama_url(url: &str) -> bool {
-    let u = url.trim().to_ascii_lowercase();
-    u.starts_with("http://127.0.0.1")
-        || u.starts_with("https://127.0.0.1")
-        || u.starts_with("http://localhost")
-        || u.starts_with("https://localhost")
-        || u.starts_with("http://[::1]")
-        || u.starts_with("https://[::1]")
-}
-
-
-/// 将翻译后端返回的英文通道代码转换为清晰自然的中文说明，杜绝裸英文代码泄漏
-pub(super) fn friendly_translate_provider_label(raw: &str) -> String {
-    let norm = raw.trim().to_ascii_lowercase();
-    match norm.as_str() {
-        "" => String::new(),
-        "free_auto" | "free" => i18n::tr_zh_str("当前通道：免费聚合（自动兜底）"),
-        "edge" | "free_edge" | "microsoft_edge" => i18n::tr_zh_str("当前通道：Microsoft Edge 免费源"),
-        "google" | "free_google" => i18n::tr_zh_str("当前通道：Google 免费源"),
-        "openai" | "openai_compatible" => i18n::tr_zh_str("当前通道：OpenAI 兼容接口"),
-        "deepl" => i18n::tr_zh_str("当前通道：DeepL 专业接口"),
-        "claude" | "anthropic" => i18n::t_or_str(
-            "",
-            "当前通道：Anthropic Claude 原生接口",
-            "Channel: Native Anthropic Claude",
-        ),
-        "index_translate" | "bilibili" => i18n::tr_zh_str("当前通道：免费 AI 翻译 (Index-Translate)"),
-        _ => i18n::tr_zh_fmt_str("当前通道：{{v1}}", &[("v1", &format!("{}", raw.trim()))]),
-    }
-}
-
+pub(super) use super::ocr_translate_catalog::*;
 
 impl SettingsAppView {
     /// OCR Tab 2 (`translate`): 3 场景渐进式翻译通道（修复 `"free_auto"` + 免费 AI 3 档 + BYOK 5 预设 + 连通测试回显）
@@ -548,7 +422,9 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 核心 3 场景通道工作台卡
+            // 已配置多翻译服务槽位管理 + 16 语种智能排序分组添加面板 + 多引擎对照勾选（#345）
+            .child(self.render_translate_profiles_card(pal, is_narrow, window, cx))
+            // 核心 3 场景通道工作台卡（保留兼容旧预设与一键快捷切换）
             .child(
                 elevated_card(pal)
                     .p(px(16.0))
@@ -2282,5 +2158,4 @@ impl SettingsAppView {
                     )
             })
     }
-
 }

@@ -84,6 +84,47 @@ public:
     /// 规范化 OpenAI 兼容接口地址（自动补全 /chat/completions，允许本地 localhost HTTP）
     static bool normalizeOpenAiChatUrl(std::string_view baseUrl, std::string& outFullUrl);
 
+    /// 判断提供方类型是否为合法的独立槽位 kind（覆盖 11 种受支持类型）
+    static bool isSupportedProfileKind(std::string_view kind) noexcept;
+
+    /// 判断 providerId 字符串是否为受支持的顶层 provider（含 auto_free 与全部 11 种槽位 kind）
+    static bool isSupportedProviderId(std::string_view provider) noexcept;
+
+    /// 规范化提供方 kind 别名（如 "openai"->"openai_compatible", "free_auto"->"auto_free", "edge"->"edge_free", "google"->"google_free"）
+    static std::string normalizeProfileKind(std::string_view raw);
+
+    /// 获取对应 kind 的默认显示名称
+    static std::string defaultDisplayNameForKind(std::string_view kind, bool isChineseUi);
+
+    /// 在配置槽位中按 ID 精确查找（不存在返回 nullptr）
+    static const TranslationProfile* findProfileById(
+        const TranslationSettings& settings,
+        std::string_view profileId) noexcept;
+
+    /// 解析当前激活的服务槽位（优先 activeProfileId；为空返回 nullptr 以回退旧 provider 字段）
+    static const TranslationProfile* resolveActiveProfile(
+        const TranslationSettings& settings) noexcept;
+
+    /// 从旧顶层配置无损生成独立服务槽位集合（首次迁移专用，绝不将私有 Key 迁入免 Key 槽位）
+    static std::vector<TranslationProfile> migrateLegacyToProfiles(
+        const TranslationSettings& settings);
+
+    /// 构造严格凭据隔离的槽位执行配置副本（清空所有无关厂商凭据，杜绝 Key 串台）
+    static TranslationSettings buildIsolatedSettingsForProfile(
+        const TranslationSettings& baseSettings,
+        const TranslationProfile& profile);
+
+    /// 将槽位列表序列化为脱敏 UI JSON 数组字符串（绝不包含明文 apiKey/appId 或 DPAPI 密文）
+    static std::string serializeProfilesForUiJson(
+        const std::vector<TranslationProfile>& profiles);
+
+    /// 从 UI 提交的 JSON 数组安全合并槽位列表（空 apiKey/appId 且未传 clear* 时保留同 id 旧密钥）
+    static bool mergeProfilesFromUiJson(
+        std::string_view profilesJson,
+        const std::vector<TranslationProfile>& existing,
+        std::vector<TranslationProfile>& outMerged,
+        std::string& outError);
+
     /// 规范化 Anthropic Claude Messages 接口地址（自动补全 /v1/messages 或 /messages）
     static bool normalizeClaudeMessagesUrl(std::string_view baseUrl, std::string& outFullUrl);
 
@@ -124,6 +165,11 @@ public:
     static std::string toGoogleLangCode(std::string_view canonicalLang);
     static std::string toDeepLLangCode(std::string_view canonicalLang);
     static std::string toDeepLSourceLangCode(std::string_view canonicalLang);
+    static std::string toNiuTransLangCode(std::string_view canonicalLang);
+    static std::string toBaiduLangCode(std::string_view canonicalLang);
+    static std::string toTencentTmtLangCode(std::string_view canonicalLang);
+    static std::string toVolcLangCode(std::string_view canonicalLang);
+    static std::string toAzureLangCode(std::string_view canonicalLang);
     static std::string toHumanLanguageName(std::string_view canonicalLang);
 
     /// 基于字符脚本分布的轻量本地源语种推测（当上游如 AI 模型未返回 detectedSourceLang 时作展示补充）

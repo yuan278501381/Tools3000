@@ -3,6 +3,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/translate/TranslationService.h"
+#include "core/translate/TranslationInternal.h"
+#include "core/translate/RegionalTranslateProviders.h"
 
 #include "core/config/ConfigManager.h"
 #include "core/i18n/UiI18n.h"
@@ -11,7 +13,6 @@
 
 #include <windows.h>
 #include <winhttp.h>
-#include <wincrypt.h>
 
 #include <algorithm>
 #include <array>
@@ -36,8 +37,12 @@ namespace tools3000::core::translate {
 namespace {
 
 using json = nlohmann::json;
+using internal::findBestEnabledProfileByKind;
+using internal::normalizePromptPreset;
+using internal::sanitizeCompareEngines;
+using internal::toLowerAscii;
+using internal::trimAscii;
 
-constexpr const char* kDpapiPrefix = "dpapi:";
 constexpr const char* kGoogleBatchSentinel = "\n[[T3K_SEG_91827]]\n";
 constexpr const char* kGoogleBatchSentinelCore = "T3K_SEG_91827";
 constexpr size_t kMaxConcurrentTranslateBatches = 4;
@@ -73,8 +78,6 @@ bool sleepCancelAwareMs(
            !(cancelFlag && cancelFlag->load(std::memory_order_acquire));
 }
 
-std::string trimAscii(std::string_view sv);
-std::string toLowerAscii(std::string_view sv);
 bool startsWithNoCase(std::string_view text, std::string_view prefix) noexcept;
 bool endsWithNoCase(std::string_view text, std::string_view suffix) noexcept;
 
@@ -87,41 +90,43 @@ uint64_t fnv1aHash64(std::string_view sv) noexcept {
     return h;
 }
 
-std::string normalizePromptPreset(std::string_view raw) {
-    const std::string low = toLowerAscii(trimAscii(raw));
-    if (low == TranslationConstants::kPromptPresetAcademic ||
-        low == TranslationConstants::kPromptPresetNatural ||
-        low == TranslationConstants::kPromptPresetCode ||
-        low == TranslationConstants::kPromptPresetPolish ||
-        low == TranslationConstants::kPromptPresetCustom ||
-        low == TranslationConstants::kPromptPresetAccurate) {
-        return low;
-    }
-    return TranslationConstants::kPromptPresetAccurate;
+std::string cacheIdForProviderKind(std::string_view providerId) {
+    if (providerId == TranslationConstants::kProviderOpenAiCompatible) return "openai_cache";
+    if (providerId == TranslationConstants::kProviderDeepL) return "deepl_cache";
+    if (providerId == TranslationConstants::kProviderClaude) return "claude_cache";
+    if (providerId == TranslationConstants::kProviderIndexTranslate) return "index_translate_cache";
+    if (providerId == TranslationConstants::kProviderEdgeFree) return "edge_free_cache";
+    if (providerId == TranslationConstants::kProviderGoogleFree) return "google_free_cache";
+    if (providerId == TranslationConstants::kProviderNiuTrans) return "niutrans_cache";
+    if (providerId == TranslationConstants::kProviderBaidu) return "baidu_cache";
+    if (providerId == TranslationConstants::kProviderTencentTmt) return "tencent_tmt_cache";
+    if (providerId == TranslationConstants::kProviderVolcTranslate) return "volc_translate_cache";
+    if (providerId == TranslationConstants::kProviderAzureTranslator) return "azure_translator_cache";
+    return "session_cache";
 }
 
-std::string normalizeCompareEngineId(std::string_view raw) {
-    const std::string low = toLowerAscii(trimAscii(raw));
-    if (low == "index_translate" || low == "edge_free" || low == "google_free" ||
-        low == "deepl" || low == "openai_compatible" || low == "claude") {
-        return low;
-    }
-    if (low == "edge") return "edge_free";
-    if (low == "google") return "google_free";
-    return {};
+bool isCacheProviderToken(std::string_view pid) noexcept {
+    return pid == "openai_cache" || pid == "deepl_cache" || pid == "claude_cache" ||
+           pid == "session_cache" || pid == "index_translate_cache" ||
+           pid == "edge_free_cache" || pid == "google_free_cache" ||
+           pid == "niutrans_cache" || pid == "baidu_cache" ||
+           pid == "tencent_tmt_cache" || pid == "volc_translate_cache" ||
+           pid == "azure_translator_cache";
 }
 
-std::vector<std::string> sanitizeCompareEngines(const std::vector<std::string>& rawList) {
-    std::vector<std::string> out;
-    out.reserve(TranslationConstants::kMaxCompareEngines);
-    for (const auto& item : rawList) {
-        const std::string id = normalizeCompareEngineId(item);
-        if (id.empty()) continue;
-        if (std::find(out.begin(), out.end(), id) != out.end()) continue;
-        out.push_back(id);
-        if (out.size() >= TranslationConstants::kMaxCompareEngines) break;
-    }
-    return out;
+std::string stripCacheSuffix(std::string_view pid) {
+    if (pid == "openai_cache") return TranslationConstants::kProviderOpenAiCompatible;
+    if (pid == "deepl_cache") return TranslationConstants::kProviderDeepL;
+    if (pid == "claude_cache") return TranslationConstants::kProviderClaude;
+    if (pid == "index_translate_cache") return TranslationConstants::kProviderIndexTranslate;
+    if (pid == "edge_free_cache") return TranslationConstants::kProviderEdgeFree;
+    if (pid == "google_free_cache") return TranslationConstants::kProviderGoogleFree;
+    if (pid == "niutrans_cache") return TranslationConstants::kProviderNiuTrans;
+    if (pid == "baidu_cache") return TranslationConstants::kProviderBaidu;
+    if (pid == "tencent_tmt_cache") return TranslationConstants::kProviderTencentTmt;
+    if (pid == "volc_translate_cache") return TranslationConstants::kProviderVolcTranslate;
+    if (pid == "azure_translator_cache") return TranslationConstants::kProviderAzureTranslator;
+    return std::string(pid);
 }
 
 /// 弹性哨兵拆段：容忍翻译模型在哨兵周围插入空格或将方括号转为全角 【】，大幅降低整批退化为逐条串行的概率
@@ -318,22 +323,6 @@ bool textAlreadyInTargetLanguage(
 int64_t unixNowSeconds() noexcept {
     return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
-}
-
-std::string trimAscii(std::string_view sv) {
-    size_t start = 0;
-    while (start < sv.size() && std::isspace(static_cast<unsigned char>(sv[start]))) ++start;
-    size_t end = sv.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(sv[end - 1]))) --end;
-    return std::string(sv.substr(start, end - start));
-}
-
-std::string toLowerAscii(std::string_view sv) {
-    std::string out(sv);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return out;
 }
 
 bool startsWithNoCase(std::string_view text, std::string_view prefix) noexcept {
@@ -638,48 +627,6 @@ WinHttpResult executeHttpRequest(
     if (connection) WinHttpCloseHandle(connection);
     WinHttpCloseHandle(session);
     return result;
-}
-
-std::string base64Encode(const uint8_t* data, size_t len) {
-    if (!data || len == 0) return {};
-    DWORD outLen = 0;
-    if (!CryptBinaryToStringA(
-            data, static_cast<DWORD>(len),
-            CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF,
-            nullptr, &outLen) || outLen == 0) {
-        return {};
-    }
-    std::string encoded(outLen, '\0');
-    if (!CryptBinaryToStringA(
-            data, static_cast<DWORD>(len),
-            CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF,
-            encoded.data(), &outLen)) {
-        return {};
-    }
-    while (!encoded.empty() && encoded.back() == '\0') encoded.pop_back();
-    return encoded;
-}
-
-bool base64Decode(std::string_view input, std::vector<uint8_t>& outBytes) {
-    outBytes.clear();
-    if (input.empty()) return false;
-    DWORD outLen = 0;
-    if (!CryptStringToBinaryA(
-            input.data(), static_cast<DWORD>(input.size()),
-            CRYPT_STRING_BASE64,
-            nullptr, &outLen, nullptr, nullptr) || outLen == 0) {
-        return false;
-    }
-    outBytes.resize(outLen);
-    if (!CryptStringToBinaryA(
-            input.data(), static_cast<DWORD>(input.size()),
-            CRYPT_STRING_BASE64,
-            outBytes.data(), &outLen, nullptr, nullptr)) {
-        outBytes.clear();
-        return false;
-    }
-    outBytes.resize(outLen);
-    return true;
 }
 
 struct ScriptStats {
@@ -2135,146 +2082,6 @@ TranslationService& TranslationService::instance() {
     return inst;
 }
 
-TranslationSettings TranslationService::loadSettings() const {
-    auto& cfg = ConfigManager::instance();
-    TranslationSettings s{};
-    s.provider = cfg.get<std::string>("/translate/provider", TranslationConstants::kDefaultProvider);
-    if (s.provider != TranslationConstants::kProviderAutoFree &&
-        s.provider != TranslationConstants::kProviderOpenAiCompatible &&
-        s.provider != TranslationConstants::kProviderDeepL &&
-        s.provider != TranslationConstants::kProviderClaude) {
-        s.provider = TranslationConstants::kDefaultProvider;
-    }
-    s.freePrimary = cfg.get<std::string>("/translate/freePrimary", TranslationConstants::kFreePrimaryEdge);
-    if (s.freePrimary != TranslationConstants::kFreePrimaryEdge &&
-        s.freePrimary != TranslationConstants::kFreePrimaryGoogle) {
-        s.freePrimary = TranslationConstants::kFreePrimaryEdge;
-    }
-    s.targetLang = cfg.get<std::string>("/translate/targetLang", TranslationConstants::kTargetLangAuto);
-    if (s.targetLang.empty()) s.targetLang = TranslationConstants::kTargetLangAuto;
-    s.secondaryTargetLang = cfg.get<std::string>(
-        "/translate/secondaryTargetLang", TranslationConstants::kDefaultSecondaryTargetLang);
-    if (s.secondaryTargetLang.empty()) s.secondaryTargetLang = TranslationConstants::kDefaultSecondaryTargetLang;
-
-    s.openaiBaseUrl = cfg.get<std::string>("/translate/openaiBaseUrl", TranslationConstants::kIndexTranslateBaseUrl);
-    if (trimAscii(s.openaiBaseUrl).empty()) s.openaiBaseUrl = TranslationConstants::kIndexTranslateBaseUrl;
-    s.openaiApiKey = unprotectSecretFromStorage(cfg.get<std::string>("/translate/openaiApiKey", ""));
-    const char* fallbackModel = isKeylessPublicOpenAiUrl(s.openaiBaseUrl)
-        ? TranslationConstants::kIndexTranslateDefaultModel
-        : TranslationConstants::kDefaultOpenAiModel;
-    s.openaiModel = cfg.get<std::string>("/translate/openaiModel", fallbackModel);
-    if (trimAscii(s.openaiModel).empty()) s.openaiModel = fallbackModel;
-
-    s.deeplBaseUrl = cfg.get<std::string>("/translate/deeplBaseUrl", "");
-    s.deeplApiKey = unprotectSecretFromStorage(cfg.get<std::string>("/translate/deeplApiKey", ""));
-
-    // BYOK: Anthropic Claude（DPAPI 加密键 /translate/claudeApiKeyEnc，绝不明文落盘）
-    s.claudeBaseUrl = cfg.get<std::string>("/translate/claudeBaseUrl", TranslationConstants::kDefaultClaudeBaseUrl);
-    if (trimAscii(s.claudeBaseUrl).empty()) s.claudeBaseUrl = TranslationConstants::kDefaultClaudeBaseUrl;
-    std::string rawClaudeKey = cfg.get<std::string>("/translate/claudeApiKeyEnc", "");
-    if (rawClaudeKey.empty()) {
-        rawClaudeKey = cfg.get<std::string>("/translate/claudeApiKey", "");
-    }
-    s.claudeApiKey = unprotectSecretFromStorage(rawClaudeKey);
-    s.claudeModel = cfg.get<std::string>("/translate/claudeModel", TranslationConstants::kDefaultClaudeModel);
-    if (trimAscii(s.claudeModel).empty()) s.claudeModel = TranslationConstants::kDefaultClaudeModel;
-
-    // Prompt 预设与专业术语表
-    s.promptPreset = normalizePromptPreset(
-        cfg.get<std::string>("/translate/promptPreset", TranslationConstants::kPromptPresetAccurate));
-    s.customSystemPrompt = cfg.get<std::string>("/translate/customSystemPrompt", "");
-    s.glossaryText = cfg.get<std::string>("/translate/glossaryText", "");
-
-    // 多引擎对照默认引擎集合（上限 4 家）
-    const auto rawCompare = cfg.get<std::vector<std::string>>(
-        "/translate/compareEngines", {"index_translate", "edge_free", "google_free"});
-    s.compareEngines = sanitizeCompareEngines(rawCompare);
-    if (s.compareEngines.empty()) {
-        s.compareEngines = {"index_translate", "edge_free", "google_free"};
-    }
-
-    // 划词浮标、三连空格与多模态 VLM OCR 开关
-    s.selectionIconEnabled = cfg.get<bool>("/translate/selectionIconEnabled", false);
-    s.selectionIconBlacklist = cfg.get<std::string>(
-        "/translate/selectionIconBlacklist", TranslationConstants::kDefaultSelectionIconBlacklist);
-    s.tripleSpaceTranslateEnabled = cfg.get<bool>("/translate/tripleSpaceTranslateEnabled", false);
-    s.vlmOcrEnabled = cfg.get<bool>("/translate/vlmOcrEnabled", false);
-    s.vlmOcrModel = cfg.get<std::string>("/translate/vlmOcrModel", "");
-
-    s.timeoutMs = std::clamp(
-        cfg.get<int>("/translate/timeoutMs", TranslationConstants::kDefaultTimeoutMs),
-        TranslationConstants::kMinTimeoutMs,
-        TranslationConstants::kMaxTimeoutMs);
-    return s;
-}
-
-bool TranslationService::saveSettings(const TranslationSettings& settings) {
-    auto& cfg = ConfigManager::instance();
-    const std::string provider = (settings.provider == TranslationConstants::kProviderOpenAiCompatible ||
-                                  settings.provider == TranslationConstants::kProviderAutoFree ||
-                                  settings.provider == TranslationConstants::kProviderDeepL ||
-                                  settings.provider == TranslationConstants::kProviderClaude)
-        ? settings.provider
-        : std::string(TranslationConstants::kDefaultProvider);
-    const std::string freePrimary = (settings.freePrimary == TranslationConstants::kFreePrimaryGoogle)
-        ? std::string(TranslationConstants::kFreePrimaryGoogle)
-        : std::string(TranslationConstants::kFreePrimaryEdge);
-    const std::string targetLang = settings.targetLang.empty()
-        ? std::string(TranslationConstants::kTargetLangAuto)
-        : canonicalizeLanguageCode(settings.targetLang);
-    const std::string secondaryLang = settings.secondaryTargetLang.empty()
-        ? std::string(TranslationConstants::kDefaultSecondaryTargetLang)
-        : canonicalizeLanguageCode(settings.secondaryTargetLang);
-    const std::string openaiBase = trimAscii(settings.openaiBaseUrl).empty()
-        ? std::string(TranslationConstants::kIndexTranslateBaseUrl)
-        : trimAscii(settings.openaiBaseUrl);
-    const std::string openaiModel = trimAscii(settings.openaiModel).empty()
-        ? std::string(isKeylessPublicOpenAiUrl(openaiBase)
-            ? TranslationConstants::kIndexTranslateDefaultModel
-            : TranslationConstants::kDefaultOpenAiModel)
-        : trimAscii(settings.openaiModel);
-    const std::string claudeBase = trimAscii(settings.claudeBaseUrl).empty()
-        ? std::string(TranslationConstants::kDefaultClaudeBaseUrl)
-        : trimAscii(settings.claudeBaseUrl);
-    const std::string claudeModel = trimAscii(settings.claudeModel).empty()
-        ? std::string(TranslationConstants::kDefaultClaudeModel)
-        : trimAscii(settings.claudeModel);
-    const std::string promptPreset = normalizePromptPreset(settings.promptPreset);
-    std::vector<std::string> compareEngines = sanitizeCompareEngines(settings.compareEngines);
-    if (compareEngines.empty()) {
-        compareEngines = {"index_translate", "edge_free", "google_free"};
-    }
-    const int timeoutMs = std::clamp(
-        settings.timeoutMs, TranslationConstants::kMinTimeoutMs, TranslationConstants::kMaxTimeoutMs);
-
-    return cfg.mergePatch({
-        {"translate", {
-            {"provider", provider},
-            {"freePrimary", freePrimary},
-            {"targetLang", targetLang},
-            {"secondaryTargetLang", secondaryLang},
-            {"openaiBaseUrl", openaiBase},
-            {"openaiApiKey", protectSecretForStorage(trimAscii(settings.openaiApiKey))},
-            {"openaiModel", openaiModel},
-            {"deeplBaseUrl", trimAscii(settings.deeplBaseUrl)},
-            {"deeplApiKey", protectSecretForStorage(trimAscii(settings.deeplApiKey))},
-            {"claudeBaseUrl", claudeBase},
-            {"claudeApiKeyEnc", protectSecretForStorage(trimAscii(settings.claudeApiKey))},
-            {"claudeModel", claudeModel},
-            {"promptPreset", promptPreset},
-            {"customSystemPrompt", settings.customSystemPrompt},
-            {"glossaryText", settings.glossaryText},
-            {"compareEngines", compareEngines},
-            {"selectionIconEnabled", settings.selectionIconEnabled},
-            {"selectionIconBlacklist", settings.selectionIconBlacklist},
-            {"tripleSpaceTranslateEnabled", settings.tripleSpaceTranslateEnabled},
-            {"vlmOcrEnabled", settings.vlmOcrEnabled},
-            {"vlmOcrModel", trimAscii(settings.vlmOcrModel)},
-            {"timeoutMs", timeoutMs}
-        }}
-    }, "/translate");
-}
-
 void TranslationService::clearTokenCache() {
     std::lock_guard<std::mutex> lock(m_edgeTokenMutex);
     m_cachedBingCreds = BingSessionCreds{};
@@ -2440,7 +2247,28 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
         : resolveEffectiveTargetLanguage(
               request.texts, configuredTarget, effectiveSettings.secondaryTargetLang, request.uiLanguageCode);
 
-    const TranslationProviderKind kind = parseProviderKind(effectiveSettings.provider);
+    // 多服务独立槽位解析与物理级凭据隔离：杜绝 A 槽位 Key 发给 B 槽位 BaseUrl
+    bool hasActiveProfile = false;
+    TranslationProfile activeProfileCopy{};
+    if (const TranslationProfile* foundActive = resolveActiveProfile(effectiveSettings)) {
+        hasActiveProfile = true;
+        activeProfileCopy = *foundActive;
+        effectiveSettings = buildIsolatedSettingsForProfile(effectiveSettings, activeProfileCopy);
+    }
+
+    const TranslationProviderKind kind = hasActiveProfile
+        ? parseProviderKind(activeProfileCopy.kind)
+        : parseProviderKind(effectiveSettings.provider);
+
+    // 若未指定 activeProfileId 但旧 provider 直接指向 5 大区域机翻，查找同 kind 最优启用槽位
+    if (!hasActiveProfile && RegionalTranslateProviders::isRegionalProviderKind(effectiveSettings.provider)) {
+        if (const TranslationProfile* byKind = findBestEnabledProfileByKind(
+                effectiveSettings.profiles, effectiveSettings.provider)) {
+            hasActiveProfile = true;
+            activeProfileCopy = *byKind;
+            effectiveSettings = buildIsolatedSettingsForProfile(effectiveSettings, activeProfileCopy);
+        }
+    }
 
     // 透明预处理加速管线：
     // 1. 仅在自动模式（非显式锁定目标且未显式指定源语种且非润色模式）下跳过已属目标语种的混合标签；
@@ -2464,10 +2292,18 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
         (fnv1aHash64(effectiveSettings.customSystemPrompt) * 1315423911ULL) ^
         (fnv1aHash64(effectiveSettings.glossaryText) * 2654435761ULL);
 
-    std::string cacheScope = effectiveSettings.provider + "|" + effectiveSource + "|" + effectiveTarget;
+    std::string cacheScope;
+    if (hasActiveProfile) {
+        cacheScope = "prof:" + activeProfileCopy.id + "|" + activeProfileCopy.kind + "|" +
+                     activeProfileCopy.baseUrl + "|" + activeProfileCopy.model + "|" +
+                     activeProfileCopy.region + "|" + effectiveSource + "|" + effectiveTarget;
+    } else {
+        cacheScope = effectiveSettings.provider + "|" + effectiveSource + "|" + effectiveTarget;
+    }
     if (kind == TranslationProviderKind::AutoFree) {
         cacheScope += "|" + effectiveSettings.freePrimary;
-    } else if (kind == TranslationProviderKind::OpenAiCompatible) {
+    } else if (kind == TranslationProviderKind::OpenAiCompatible ||
+               kind == TranslationProviderKind::IndexTranslate) {
         cacheScope += "|" + effectiveSettings.openaiBaseUrl + "|" + effectiveSettings.openaiModel +
                       "|" + std::to_string(promptSigHash);
     } else if (kind == TranslationProviderKind::DeepL) {
@@ -2485,17 +2321,37 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
     slotToUnique.reserve(request.texts.size());
 
     auto inferConfiguredOrigin = [&]() -> std::pair<std::string, std::string> {
+        if (kind == TranslationProviderKind::IndexTranslate) {
+            return {"index_translate", hasActiveProfile ? activeProfileCopy.displayName : std::string()};
+        }
+        if (kind == TranslationProviderKind::EdgeFree) {
+            return {"edge_free", hasActiveProfile ? activeProfileCopy.displayName : std::string()};
+        }
+        if (kind == TranslationProviderKind::GoogleFree) {
+            return {"google_free", hasActiveProfile ? activeProfileCopy.displayName : std::string()};
+        }
         if (kind == TranslationProviderKind::OpenAiCompatible) {
             if (isKeylessPublicOpenAiUrl(effectiveSettings.openaiBaseUrl)) {
                 return {"index_translate", ""};
             }
-            return {"openai_compatible", trimAscii(effectiveSettings.openaiModel)};
+            const std::string disp = (hasActiveProfile && !activeProfileCopy.displayName.empty())
+                ? activeProfileCopy.displayName
+                : trimAscii(effectiveSettings.openaiModel);
+            return {"openai_compatible", disp};
         }
         if (kind == TranslationProviderKind::DeepL) {
-            return {"deepl", ""};
+            return {"deepl", hasActiveProfile ? activeProfileCopy.displayName : std::string()};
         }
         if (kind == TranslationProviderKind::Claude) {
-            return {"claude", trimAscii(effectiveSettings.claudeModel)};
+            const std::string disp = (hasActiveProfile && !activeProfileCopy.displayName.empty())
+                ? activeProfileCopy.displayName
+                : trimAscii(effectiveSettings.claudeModel);
+            return {"claude", disp};
+        }
+        if (RegionalTranslateProviders::isRegionalProviderKind(
+                hasActiveProfile ? activeProfileCopy.kind : effectiveSettings.provider)) {
+            const std::string pid = hasActiveProfile ? activeProfileCopy.kind : effectiveSettings.provider;
+            return {pid, hasActiveProfile ? activeProfileCopy.displayName : std::string()};
         }
         const bool preferGoogle = (effectiveSettings.freePrimary == TranslationConstants::kFreePrimaryGoogle);
         return {preferGoogle ? "google_free" : "edge_free", ""};
@@ -2571,14 +2427,13 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
     if (uniqueToTranslate.empty()) {
         TranslationBatchResult fastRes{};
         fastRes.success = true;
-        if (kind == TranslationProviderKind::OpenAiCompatible) {
-            fastRes.providerUsed = "openai_cache";
-        } else if (kind == TranslationProviderKind::DeepL) {
-            fastRes.providerUsed = "deepl_cache";
-        } else if (kind == TranslationProviderKind::Claude) {
-            fastRes.providerUsed = "claude_cache";
-        } else {
+        if (kind == TranslationProviderKind::AutoFree) {
             fastRes.providerUsed = "session_cache";
+        } else {
+            const std::string cachePid = hasActiveProfile
+                ? activeProfileCopy.kind
+                : effectiveSettings.provider;
+            fastRes.providerUsed = cacheIdForProviderKind(cachePid);
         }
         sortBreakdownPrimaryFirst(cachedContribs);
         fastRes.providerBreakdown = std::move(cachedContribs);
@@ -2596,7 +2451,11 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
         }
         const std::string livePid = subRes.providerUsed;
         std::string liveDisp;
-        if (livePid == "openai_compatible") {
+        if (hasActiveProfile && !wasFallback && !activeProfileCopy.displayName.empty() &&
+            (livePid == activeProfileCopy.kind ||
+             (activeProfileCopy.kind == TranslationConstants::kProviderIndexTranslate && livePid == "index_translate"))) {
+            liveDisp = activeProfileCopy.displayName;
+        } else if (livePid == "openai_compatible") {
             liveDisp = trimAscii(effectiveSettings.openaiModel);
         } else if (livePid == "claude") {
             liveDisp = trimAscii(effectiveSettings.claudeModel);
@@ -2632,7 +2491,63 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
     };
 
     bool fellBackFromPrimary = false;
-    if (kind == TranslationProviderKind::OpenAiCompatible) {
+    auto makeEdgeProvider = [this]() {
+        return EdgeFreeProvider(
+            [this](int timeoutMs, const std::atomic<bool>* cancel, BingCredsSnapshot& snap,
+                   std::string& errCode, std::string& errDetail) {
+                BingSessionCreds creds{};
+                if (!acquireBingCredentials(timeoutMs, cancel, creds, errCode, errDetail)) {
+                    return false;
+                }
+                snap.host = std::move(creds.host);
+                snap.ig = std::move(creds.ig);
+                snap.iid = std::move(creds.iid);
+                snap.key = std::move(creds.key);
+                snap.token = std::move(creds.token);
+                snap.cookieHeader = std::move(creds.cookieHeader);
+                snap.reqSeq = creds.reqSeq;
+                return true;
+            },
+            [this]() { clearTokenCache(); },
+            [this](const std::string& host, const std::vector<std::wstring>& newCookies) {
+                if (newCookies.empty()) return;
+                std::lock_guard<std::mutex> lock(m_edgeTokenMutex);
+                if (m_cachedBingCreds.host == host) {
+                    m_cachedBingCreds.cookieHeader = mergeCookieHeader(m_cachedBingCreds.cookieHeader, newCookies);
+                }
+            });
+    };
+
+    if (kind == TranslationProviderKind::EdgeFree) {
+        auto edgeOnly = makeEdgeProvider();
+        return finalizeWithMerge(edgeOnly.translate(
+            uniqueToTranslate, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag), false);
+    }
+    if (kind == TranslationProviderKind::GoogleFree) {
+        GoogleFreeProvider googleOnly;
+        return finalizeWithMerge(googleOnly.translate(
+            uniqueToTranslate, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag), false);
+    }
+    if (kind == TranslationProviderKind::NiuTrans ||
+        kind == TranslationProviderKind::Baidu ||
+        kind == TranslationProviderKind::TencentTmt ||
+        kind == TranslationProviderKind::VolcTranslate ||
+        kind == TranslationProviderKind::AzureTranslator) {
+        const std::string regKind = hasActiveProfile ? activeProfileCopy.kind : effectiveSettings.provider;
+        const TranslationProfile regProfile = hasActiveProfile ? activeProfileCopy : TranslationProfile{};
+        return finalizeWithMerge(RegionalTranslateProviders::executeRegionalProvider(
+            regKind, uniqueToTranslate, effectiveSource, effectiveTarget,
+            regProfile, effectiveSettings.timeoutMs, cancelFlag), false);
+    }
+    if (kind == TranslationProviderKind::OpenAiCompatible ||
+        kind == TranslationProviderKind::IndexTranslate) {
+        if (kind == TranslationProviderKind::IndexTranslate) {
+            effectiveSettings.openaiBaseUrl = TranslationConstants::kIndexTranslateBaseUrl;
+            if (trimAscii(effectiveSettings.openaiModel).empty()) {
+                effectiveSettings.openaiModel = TranslationConstants::kIndexTranslateDefaultModel;
+            }
+            effectiveSettings.openaiApiKey.clear();
+        }
         OpenAiCompatibleProvider provider(request.onStage);
         TranslationBatchResult aiRes = provider.translate(
             uniqueToTranslate, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
@@ -2670,30 +2585,7 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
 
     // AutoFree 双源+Index-Translate 三重故障转移：遵循 settings.freePrimary 决定主/备顺序，
     // 当 edge_free (如 403) 与 google_free (如 429) 均不可用时，自动无缝降级免 Key 的 Index-Translate 形成双向容灾闭环。
-    EdgeFreeProvider edgeProvider(
-        [this](int timeoutMs, const std::atomic<bool>* cancel, BingCredsSnapshot& snap,
-               std::string& errCode, std::string& errDetail) {
-            BingSessionCreds creds{};
-            if (!acquireBingCredentials(timeoutMs, cancel, creds, errCode, errDetail)) {
-                return false;
-            }
-            snap.host = std::move(creds.host);
-            snap.ig = std::move(creds.ig);
-            snap.iid = std::move(creds.iid);
-            snap.key = std::move(creds.key);
-            snap.token = std::move(creds.token);
-            snap.cookieHeader = std::move(creds.cookieHeader);
-            snap.reqSeq = creds.reqSeq;
-            return true;
-        },
-        [this]() { clearTokenCache(); },
-        [this](const std::string& host, const std::vector<std::wstring>& newCookies) {
-            if (newCookies.empty()) return;
-            std::lock_guard<std::mutex> lock(m_edgeTokenMutex);
-            if (m_cachedBingCreds.host == host) {
-                m_cachedBingCreds.cookieHeader = mergeCookieHeader(m_cachedBingCreds.cookieHeader, newCookies);
-            }
-        });
+    EdgeFreeProvider edgeProvider = makeEdgeProvider();
     GoogleFreeProvider googleProvider;
 
     const int64_t nowSec = unixNowSeconds();
@@ -2831,9 +2723,9 @@ MultiEngineTranslateResult TranslationService::translateMultiEngineWithSettings(
               {cleaned}, effectiveSettings.targetLang, effectiveSettings.secondaryTargetLang, uiLanguageCode);
     out.effectiveTargetLang = effectiveTarget;
 
-    std::vector<std::string> engines = sanitizeCompareEngines(engineIds);
+    std::vector<std::string> engines = sanitizeCompareEngines(engineIds, effectiveSettings.profiles);
     if (engines.empty()) {
-        engines = sanitizeCompareEngines(effectiveSettings.compareEngines);
+        engines = sanitizeCompareEngines(effectiveSettings.compareEngines, effectiveSettings.profiles);
     }
     if (engines.empty()) {
         engines = {"index_translate", "edge_free", "google_free"};
@@ -2855,21 +2747,8 @@ MultiEngineTranslateResult TranslationService::translateMultiEngineWithSettings(
                 item.providerId = engineId;
                 item.displayName = formatProviderDisplayName(effectiveSettings, engineId, isZhUi);
 
-                TranslationBatchResult res{};
-                if (engineId == "index_translate") {
-                    TranslationSettings idxSettings = effectiveSettings;
-                    idxSettings.provider = TranslationConstants::kProviderOpenAiCompatible;
-                    idxSettings.openaiBaseUrl = TranslationConstants::kIndexTranslateBaseUrl;
-                    idxSettings.openaiModel = (isKeylessPublicOpenAiUrl(effectiveSettings.openaiBaseUrl) &&
-                                               !trimAscii(effectiveSettings.openaiModel).empty())
-                        ? trimAscii(effectiveSettings.openaiModel)
-                        : std::string(TranslationConstants::kIndexTranslateDefaultModel);
-                    idxSettings.openaiApiKey.clear();
-                    item.displayName = "Index-Translate";
-                    OpenAiCompatibleProvider provider;
-                    res = provider.translate(singleInput, effectiveSource, effectiveTarget, idxSettings, cancelFlag);
-                } else if (engineId == "edge_free") {
-                    EdgeFreeProvider edgeProvider(
+                auto makeEdge = [this]() {
+                    return EdgeFreeProvider(
                         [this](int timeoutMs, const std::atomic<bool>* cancel, BingCredsSnapshot& snap,
                                std::string& errCode, std::string& errDetail) {
                             BingSessionCreds creds{};
@@ -2893,22 +2772,92 @@ MultiEngineTranslateResult TranslationService::translateMultiEngineWithSettings(
                                 m_cachedBingCreds.cookieHeader = mergeCookieHeader(m_cachedBingCreds.cookieHeader, newCookies);
                             }
                         });
-                    res = edgeProvider.translate(singleInput, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
-                } else if (engineId == "google_free") {
-                    GoogleFreeProvider googleProvider;
-                    res = googleProvider.translate(singleInput, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
-                } else if (engineId == "deepl") {
-                    DeepLProvider deeplProvider;
-                    res = deeplProvider.translate(singleInput, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
-                } else if (engineId == "openai_compatible") {
-                    OpenAiCompatibleProvider openaiProvider;
-                    res = openaiProvider.translate(singleInput, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
-                } else if (engineId == "claude") {
-                    ClaudeProvider claudeProvider;
-                    res = claudeProvider.translate(singleInput, effectiveSource, effectiveTarget, effectiveSettings, cancelFlag);
+                };
+
+                auto dispatchResolved = [&](const std::string& resolvedKind,
+                                            const TranslationSettings& slotSettings,
+                                            const TranslationProfile* slotProfile) -> TranslationBatchResult {
+                    if (resolvedKind == TranslationConstants::kProviderIndexTranslate) {
+                        TranslationSettings idxSettings = slotSettings;
+                        idxSettings.provider = TranslationConstants::kProviderOpenAiCompatible;
+                        idxSettings.openaiBaseUrl = TranslationConstants::kIndexTranslateBaseUrl;
+                        idxSettings.openaiModel = (isKeylessPublicOpenAiUrl(slotSettings.openaiBaseUrl) &&
+                                                   !trimAscii(slotSettings.openaiModel).empty())
+                            ? trimAscii(slotSettings.openaiModel)
+                            : std::string(TranslationConstants::kIndexTranslateDefaultModel);
+                        idxSettings.openaiApiKey.clear();
+                        OpenAiCompatibleProvider provider;
+                        return provider.translate(singleInput, effectiveSource, effectiveTarget, idxSettings, cancelFlag);
+                    }
+                    if (resolvedKind == TranslationConstants::kProviderEdgeFree) {
+                        auto edgeProvider = makeEdge();
+                        return edgeProvider.translate(singleInput, effectiveSource, effectiveTarget, slotSettings, cancelFlag);
+                    }
+                    if (resolvedKind == TranslationConstants::kProviderGoogleFree) {
+                        GoogleFreeProvider googleProvider;
+                        return googleProvider.translate(singleInput, effectiveSource, effectiveTarget, slotSettings, cancelFlag);
+                    }
+                    if (resolvedKind == TranslationConstants::kProviderDeepL) {
+                        DeepLProvider deeplProvider;
+                        return deeplProvider.translate(singleInput, effectiveSource, effectiveTarget, slotSettings, cancelFlag);
+                    }
+                    if (resolvedKind == TranslationConstants::kProviderOpenAiCompatible) {
+                        OpenAiCompatibleProvider openaiProvider;
+                        return openaiProvider.translate(singleInput, effectiveSource, effectiveTarget, slotSettings, cancelFlag);
+                    }
+                    if (resolvedKind == TranslationConstants::kProviderClaude) {
+                        ClaudeProvider claudeProvider;
+                        return claudeProvider.translate(singleInput, effectiveSource, effectiveTarget, slotSettings, cancelFlag);
+                    }
+                    if (RegionalTranslateProviders::isRegionalProviderKind(resolvedKind)) {
+                        const TranslationProfile regProfile = slotProfile ? *slotProfile : TranslationProfile{};
+                        return RegionalTranslateProviders::executeRegionalProvider(
+                            resolvedKind, singleInput, effectiveSource, effectiveTarget,
+                            regProfile, slotSettings.timeoutMs, cancelFlag);
+                    }
+                    TranslationBatchResult bad{};
+                    bad.errorCode = "invalid_provider";
+                    bad.errorDetail = "Unsupported engine id: " + engineId;
+                    return bad;
+                };
+
+                TranslationBatchResult res{};
+                if (const TranslationProfile* prof = findProfileById(effectiveSettings, engineId)) {
+                    const TranslationSettings isolated = buildIsolatedSettingsForProfile(effectiveSettings, *prof);
+                    if (!prof->displayName.empty()) {
+                        item.displayName = prof->displayName;
+                    }
+                    res = dispatchResolved(prof->kind, isolated, prof);
+                } else if (RegionalTranslateProviders::isRegionalProviderKind(engineId)) {
+                    const TranslationProfile* byKind = findBestEnabledProfileByKind(effectiveSettings.profiles, engineId);
+                    if (byKind) {
+                        const TranslationSettings isolated = buildIsolatedSettingsForProfile(effectiveSettings, *byKind);
+                        if (!byKind->displayName.empty()) {
+                            item.displayName = byKind->displayName;
+                        }
+                        res = dispatchResolved(engineId, isolated, byKind);
+                    } else {
+                        res = dispatchResolved(engineId, effectiveSettings, nullptr);
+                    }
+                } else if (engineId == TranslationConstants::kProviderIndexTranslate) {
+                    item.displayName = "Index-Translate";
+                    res = dispatchResolved(engineId, effectiveSettings, nullptr);
+                } else if (engineId == TranslationConstants::kProviderOpenAiCompatible ||
+                           engineId == TranslationConstants::kProviderDeepL ||
+                           engineId == TranslationConstants::kProviderClaude) {
+                    // 别名查询优先绑定同 kind 中最高优先级的启用槽位，保障多槽位凭据严格隔离
+                    const TranslationProfile* byKind = findBestEnabledProfileByKind(effectiveSettings.profiles, engineId);
+                    if (byKind) {
+                        const TranslationSettings isolated = buildIsolatedSettingsForProfile(effectiveSettings, *byKind);
+                        item.displayName = !byKind->displayName.empty()
+                            ? byKind->displayName
+                            : formatProviderDisplayName(isolated, engineId, isZhUi);
+                        res = dispatchResolved(engineId, isolated, byKind);
+                    } else {
+                        res = dispatchResolved(engineId, effectiveSettings, nullptr);
+                    }
                 } else {
-                    res.errorCode = "invalid_provider";
-                    res.errorDetail = "Unsupported engine id: " + engineId;
+                    res = dispatchResolved(engineId, effectiveSettings, nullptr);
                 }
 
                 item.elapsedMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2951,16 +2900,32 @@ MultiEngineTranslateResult TranslationService::translateMultiEngineWithSettings(
 // ─────────────────────────────────────────────────────────────────────────────
 
 std::string TranslationService::formatProviderShortName(std::string_view providerId, bool isChineseUi) {
-    if (providerId == "index_translate") return "Index-Translate";
-    if (providerId == "edge_free" || providerId == "edge") {
+    const std::string base = stripCacheSuffix(providerId);
+    if (base == "index_translate") return "Index-Translate";
+    if (base == "edge_free" || base == "edge") {
         return tools3000::core::trUtf8CstrFor(isChineseUi, "Edge 翻译", "Edge Translate");
     }
-    if (providerId == "google_free" || providerId == "google") {
+    if (base == "google_free" || base == "google") {
         return tools3000::core::trUtf8CstrFor(isChineseUi, "Google 翻译", "Google Translate");
     }
-    if (providerId == "deepl" || providerId == "deepl_cache") return "DeepL";
-    if (providerId == "claude" || providerId == "claude_cache") return "Claude";
-    if (providerId == "openai_compatible" || providerId == "openai_cache") {
+    if (base == "deepl") return "DeepL";
+    if (base == "claude") return "Claude";
+    if (base == "niutrans") {
+        return tools3000::core::trUtf8CstrFor(isChineseUi, "小牛翻译", "NiuTrans");
+    }
+    if (base == "baidu") {
+        return tools3000::core::trUtf8CstrFor(isChineseUi, "百度翻译", "Baidu Translate");
+    }
+    if (base == "tencent_tmt") {
+        return tools3000::core::trUtf8CstrFor(isChineseUi, "腾讯翻译 TMT", "Tencent TMT");
+    }
+    if (base == "volc_translate") {
+        return tools3000::core::trUtf8CstrFor(isChineseUi, "火山翻译", "Volcengine Translate");
+    }
+    if (base == "azure_translator") {
+        return tools3000::core::trUtf8CstrFor(isChineseUi, "Azure 翻译", "Azure Translator");
+    }
+    if (base == "openai_compatible") {
         return tools3000::core::trUtf8CstrFor(isChineseUi, "AI 翻译模型", "AI Model");
     }
     return tools3000::core::trUtf8CstrFor(isChineseUi, "备用翻译引擎", "Fallback Engine");
@@ -2971,19 +2936,30 @@ std::string TranslationService::formatProviderDisplayName(
     std::string_view providerId,
     bool isChineseUi) {
     if (!providerId.empty()) {
-        if (providerId == "index_translate") return "Index-Translate";
-        if (providerId == "edge_free" || providerId == "edge") {
+        if (const TranslationProfile* prof = findProfileById(settings, providerId)) {
+            if (!trimAscii(prof->displayName).empty()) {
+                return trimAscii(prof->displayName);
+            }
+            return defaultDisplayNameForKind(prof->kind, isChineseUi);
+        }
+        const std::string base = stripCacheSuffix(providerId);
+        if (base == "index_translate") return "Index-Translate";
+        if (base == "edge_free" || base == "edge") {
             return tools3000::core::trUtf8CstrFor(isChineseUi, "Edge 翻译", "Edge Translate");
         }
-        if (providerId == "google_free" || providerId == "google") {
+        if (base == "google_free" || base == "google") {
             return tools3000::core::trUtf8CstrFor(isChineseUi, "Google 翻译", "Google Translate");
         }
-        if (providerId == "deepl" || providerId == "deepl_cache") return "DeepL";
-        if (providerId == "claude" || providerId == "claude_cache") {
+        if (base == "deepl") return "DeepL";
+        if (base == "niutrans" || base == "baidu" || base == "tencent_tmt" ||
+            base == "volc_translate" || base == "azure_translator") {
+            return formatProviderShortName(base, isChineseUi);
+        }
+        if (base == "claude") {
             const std::string model = trimAscii(settings.claudeModel);
             return model.empty() ? std::string("Claude") : model;
         }
-        if (providerId == "openai_compatible" || providerId == "openai_cache") {
+        if (base == "openai_compatible") {
             if (isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
                 return "Index-Translate";
             }
@@ -2997,7 +2973,22 @@ std::string TranslationService::formatProviderDisplayName(
             return tools3000::core::trUtf8CstrFor(isChineseUi, "AI 翻译模型", "AI Model");
         }
     }
+    if (const TranslationProfile* activeProf = resolveActiveProfile(settings)) {
+        if (!trimAscii(activeProf->displayName).empty()) {
+            return trimAscii(activeProf->displayName);
+        }
+        return defaultDisplayNameForKind(activeProf->kind, isChineseUi);
+    }
     const auto kind = parseProviderKind(settings.provider);
+    if (kind == TranslationProviderKind::IndexTranslate) {
+        return "Index-Translate";
+    }
+    if (kind == TranslationProviderKind::EdgeFree) {
+        return tools3000::core::trUtf8CstrFor(isChineseUi, "Edge 翻译", "Edge Translate");
+    }
+    if (kind == TranslationProviderKind::GoogleFree) {
+        return tools3000::core::trUtf8CstrFor(isChineseUi, "Google 翻译", "Google Translate");
+    }
     if (kind == TranslationProviderKind::OpenAiCompatible) {
         if (isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
             return "Index-Translate";
@@ -3014,6 +3005,9 @@ std::string TranslationService::formatProviderDisplayName(
     if (kind == TranslationProviderKind::Claude) {
         const std::string model = trimAscii(settings.claudeModel);
         return model.empty() ? std::string("Claude") : model;
+    }
+    if (RegionalTranslateProviders::isRegionalProviderKind(settings.provider)) {
+        return formatProviderShortName(settings.provider, isChineseUi);
     }
     if (settings.freePrimary == TranslationConstants::kFreePrimaryGoogle) {
         return tools3000::core::trUtf8CstrFor(isChineseUi, "Google 翻译", "Google Translate");
@@ -3041,7 +3035,9 @@ void TranslationService::formatProviderBreakdownSummary(
     items.reserve(breakdown.size());
     for (const auto& c : breakdown) {
         std::string resolvedName;
-        if ((c.providerId == "openai_compatible" || c.providerId == "claude") && !c.displayName.empty()) {
+        if (!c.displayName.empty() &&
+            (c.providerId == "openai_compatible" || c.providerId == "claude" ||
+             RegionalTranslateProviders::isRegionalProviderKind(c.providerId))) {
             resolvedName = c.displayName;
         } else if (!c.providerId.empty()) {
             resolvedName = formatProviderShortName(c.providerId, isChineseUi);
@@ -3140,41 +3136,28 @@ void TranslationService::formatProviderSummary(
 
     TranslationProviderContrib fallbackItem{};
     const std::string_view pid = result.providerUsed;
-    if (pid == "openai_cache" || pid == "deepl_cache" || pid == "claude_cache" || pid == "session_cache") {
+    if (isCacheProviderToken(pid)) {
         fallbackItem.fromCache = true;
     }
-    if (pid == "index_translate" || pid == "edge_free" || pid == "google_free" || pid == "deepl") {
-        fallbackItem.providerId = std::string(pid);
-    } else if (pid == "claude" || pid == "claude_cache") {
+    const std::string basePid = stripCacheSuffix(pid);
+    if (basePid == "index_translate" || basePid == "edge_free" || basePid == "google_free" ||
+        basePid == "deepl" || RegionalTranslateProviders::isRegionalProviderKind(basePid)) {
+        fallbackItem.providerId = basePid;
+    } else if (basePid == "claude") {
         fallbackItem.providerId = "claude";
         fallbackItem.displayName = formatProviderDisplayName(settings, pid, isChineseUi);
-    } else if (pid == "openai_compatible" || pid == "openai_cache") {
+    } else if (basePid == "openai_compatible") {
         if (isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
             fallbackItem.providerId = "index_translate";
         } else {
             fallbackItem.providerId = "openai_compatible";
             fallbackItem.displayName = formatProviderDisplayName(settings, pid, isChineseUi);
         }
-    } else if (pid == "deepl_cache") {
-        fallbackItem.providerId = "deepl";
     } else {
         fallbackItem.displayName = formatProviderDisplayName(settings, pid, isChineseUi);
     }
     fallbackItem.itemCount = static_cast<uint32_t>(result.translations.size());
     formatProviderBreakdownSummary({fallbackItem}, result.elapsedMs, isChineseUi, outShortSummary, outDetailTooltip);
-}
-
-TranslationProviderKind TranslationService::parseProviderKind(std::string_view provider) noexcept {
-    if (provider == TranslationConstants::kProviderOpenAiCompatible) {
-        return TranslationProviderKind::OpenAiCompatible;
-    }
-    if (provider == TranslationConstants::kProviderDeepL) {
-        return TranslationProviderKind::DeepL;
-    }
-    if (provider == TranslationConstants::kProviderClaude) {
-        return TranslationProviderKind::Claude;
-    }
-    return TranslationProviderKind::AutoFree;
 }
 
 std::string TranslationService::canonicalizeLanguageCode(std::string_view raw) {
@@ -3614,6 +3597,26 @@ std::string TranslationService::toDeepLSourceLangCode(std::string_view canonical
     return {};
 }
 
+std::string TranslationService::toNiuTransLangCode(std::string_view canonicalLang) {
+    return RegionalTranslateProviders::toNiuTransLangCode(canonicalLang);
+}
+
+std::string TranslationService::toBaiduLangCode(std::string_view canonicalLang) {
+    return RegionalTranslateProviders::toBaiduLangCode(canonicalLang);
+}
+
+std::string TranslationService::toTencentTmtLangCode(std::string_view canonicalLang) {
+    return RegionalTranslateProviders::toTencentTmtLangCode(canonicalLang);
+}
+
+std::string TranslationService::toVolcLangCode(std::string_view canonicalLang) {
+    return RegionalTranslateProviders::toVolcLangCode(canonicalLang);
+}
+
+std::string TranslationService::toAzureLangCode(std::string_view canonicalLang) {
+    return RegionalTranslateProviders::toAzureLangCode(canonicalLang);
+}
+
 std::string TranslationService::detectDominantSourceLang(const std::vector<std::string>& texts) {
     const ScriptStats stats = analyzeScriptStats(texts);
     if (stats.totalLetters == 0) return {};
@@ -3874,67 +3877,6 @@ bool TranslationService::parseDeepLTranslateResponse(
         outTranslations.clear();
         return false;
     }
-}
-
-std::string TranslationService::protectSecretForStorage(std::string_view plainSecret) {
-    if (plainSecret.empty()) return {};
-    if (plainSecret.rfind(kDpapiPrefix, 0) == 0) {
-        return std::string(plainSecret);
-    }
-
-    DATA_BLOB inBlob{};
-    inBlob.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(plainSecret.data()));
-    inBlob.cbData = static_cast<DWORD>(plainSecret.size());
-    DATA_BLOB outBlob{};
-    if (!CryptProtectData(
-            &inBlob,
-            L"Tools3000.TranslateKey",
-            nullptr,
-            nullptr,
-            nullptr,
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &outBlob)) {
-        return std::string(plainSecret);
-    }
-    std::string encoded = std::string(kDpapiPrefix) + base64Encode(outBlob.pbData, outBlob.cbData);
-    LocalFree(outBlob.pbData);
-    return encoded;
-}
-
-std::string TranslationService::unprotectSecretFromStorage(std::string_view storedSecret) {
-    if (storedSecret.empty()) return {};
-    if (storedSecret.rfind(kDpapiPrefix, 0) != 0) {
-        return std::string(storedSecret);
-    }
-    std::vector<uint8_t> cipherBytes;
-    if (!base64Decode(storedSecret.substr(std::strlen(kDpapiPrefix)), cipherBytes) || cipherBytes.empty()) {
-        return {};
-    }
-    DATA_BLOB inBlob{};
-    inBlob.pbData = cipherBytes.data();
-    inBlob.cbData = static_cast<DWORD>(cipherBytes.size());
-    DATA_BLOB outBlob{};
-    if (!CryptUnprotectData(
-            &inBlob,
-            nullptr,
-            nullptr,
-            nullptr,
-            nullptr,
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &outBlob)) {
-        return {};
-    }
-    std::string plain(reinterpret_cast<const char*>(outBlob.pbData), outBlob.cbData);
-    SecureZeroMemory(outBlob.pbData, outBlob.cbData);
-    LocalFree(outBlob.pbData);
-    return plain;
-}
-
-std::string TranslationService::maskApiKeyForUi(std::string_view plainSecret) {
-    const std::string trimmed = trimAscii(plainSecret);
-    if (trimmed.empty()) return {};
-    if (trimmed.size() <= 8) return "********";
-    return trimmed.substr(0, 4) + "****" + trimmed.substr(trimmed.size() - 4);
 }
 
 } // namespace tools3000::core::translate

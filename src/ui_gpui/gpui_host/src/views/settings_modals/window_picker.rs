@@ -220,16 +220,19 @@ impl SettingsAppView {
         v_flex()
             .w_full()
             .h_full()
-            .max_h(px(646.0))
             .p(px(18.0))
             .gap(px(12.0))
-            // 顶部栏
+            // 顶部栏（双击空白/标题区放大或还原）
             .child(
-                h_dir()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
+                attach_modal_header_double_click(
+                    h_dir()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0)),
+                    "modal_expanded",
+                    cx,
+                )
                     .child(
                         v_flex()
                             .flex_1()
@@ -266,19 +269,28 @@ impl SettingsAppView {
                                     )),
                             ),
                     )
-                    .child({
-                        let return_hk = target_tag.strip_prefix("hotkey_excl:").map(String::from);
-                        icon_button("close-wp", "x", i18n::t_or("", "关闭 (Esc)", "Close (Esc)"), BTN_H_COMPACT)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.cancel_native_screen_window_pick(cx);
-                                if let Some(hk_name) = return_hk.clone() {
-                                    this.active_modal = Some(ActiveModal::HotkeyExclusion { hotkey_name: hk_name });
-                                } else {
-                                    this.active_modal = None;
-                                }
-                                cx.notify();
-                            }))
-                    }),
+                    .child(
+                        stop_modal_header_double_click(
+                            h_dir()
+                                .flex_shrink_0()
+                                .gap(px(4.0))
+                                .items_center(),
+                        )
+                        .child(self.render_modal_expand_button("wp-expand", "modal_expanded", cx))
+                        .child({
+                            let return_hk = target_tag.strip_prefix("hotkey_excl:").map(String::from);
+                            icon_button("close-wp", "x", i18n::t_or("", "关闭 (Esc)", "Close (Esc)"), BTN_H_COMPACT)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.cancel_native_screen_window_pick(cx);
+                                    if let Some(hk_name) = return_hk.clone() {
+                                        this.active_modal = Some(ActiveModal::HotkeyExclusion { hotkey_name: hk_name });
+                                    } else {
+                                        this.active_modal = None;
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
             )
             // 原生屏幕准星吸管抓窗主控条（指哪抓哪，彻底告别 3 秒倒计时）
             .child(
