@@ -2,6 +2,7 @@
 // CaptureCollageInput.cpp — 多区拼图选区采集与交互事件处理子模块
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "capture/CaptureBindings.h"
 #include <windowsx.h>
 #include "capture/CaptureInputInternal.h"
 #include "capture/ShortcutHintOverlay.h"
@@ -134,6 +135,13 @@ bool CaptureInput::handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM 
         case 1: c.undo(); break;
         case 2: triggerSaveSelectionAs(hwnd); return;
         case 3: c.regions.clear(); break;
+        case 5: {
+            auto r = c.buttons[5];
+            RECT anchor{r.x,r.y,r.x+r.width,r.y+r.height};
+            MapWindowPoints(hwnd,nullptr,reinterpret_cast<POINT*>(&anchor),2);
+            bindings::open(hwnd,bindings::Scope::Collage,anchor);
+            break;
+        }
         case 4: if (m_confirmCb) m_confirmCb({CaptureCompletionAction::Copy}); return;
         default: break;
         }
@@ -204,6 +212,7 @@ bool CaptureInput::handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM 
             else perform(1);
         }
         return true;
+    case WM_SYSKEYDOWN:
     case WM_KEYDOWN: {
         if (pos & (1LL << 30)) return true;
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -212,12 +221,14 @@ bool CaptureInput::handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM 
             c.pressed = -1;
             perform(3);
         } else if (!c.dragging && c.pressed < 0) {
-            if (key == VK_TAB) perform(0);
-            else if ((ctrl && key == 'Z') || key == VK_BACK) perform(1);
-            else if (key == VK_RETURN || (ctrl && key == 'C')) perform(4);
-            else if (ctrl && key == 'S' && c.regions.size() >= 2) {
-                if (GetKeyState(VK_SHIFT) & 0x8000) triggerQuickSave();
-                else perform(2);
+            const auto down = [](int vk){ return (GetKeyState(vk)&0x8000)!=0; };
+            if (auto* cmd = bindings::match(bindings::Scope::Collage,key,ctrl,down(VK_SHIFT),
+                    down(VK_MENU),down(VK_LWIN)||down(VK_RWIN))) {
+                if (cmd->id=="join.axis") perform(0);
+                else if (cmd->id=="join.undo") perform(1);
+                else if (cmd->id=="join.done" || cmd->id=="join.copy") perform(4);
+                else if (cmd->id=="join.save") perform(2);
+                else if (cmd->id=="join.quick" && c.regions.size()>=2) triggerQuickSave();
             }
         }
         return true;

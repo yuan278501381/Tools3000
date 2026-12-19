@@ -2,6 +2,7 @@
 // CaptureRendererToolbar.cpp — 截图主/副工具栏、滑块浮窗、套壳预览与下拉菜单渲染子模块
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "capture/CaptureBindings.h"
 #include "capture/CaptureRendererInternal.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/TextAnnotationHelper.h"
@@ -740,7 +741,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
     auto renderTooltipBubble = [&](const D2D1_RECT_F& anchorRect, const std::wstring& tip,
                                    bool isVerticalSideBar,
                                    const D2D1_RECT_F& avoidA,
-                                   const D2D1_RECT_F& avoidB) {
+                                   const D2D1_RECT_F& avoidB, const ToolbarButton* target=nullptr) {
         if (tip.empty()) return;
 
         std::wstring labelPart = tip;
@@ -750,7 +751,11 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
         if (openPos != std::wstring::npos && closePos != std::wstring::npos && closePos > openPos &&
             closePos + 1 == tip.size()) {
             std::wstring cand = tip.substr(openPos + 1, closePos - openPos - 1);
-            if (looksLikeShortcutKeycap(cand)) {
+            const auto id = target ? bindings::buttonId(*target) : std::string_view{};
+            if (id=="save") {
+                kbdPart = bindings::label(id,state.toolbarLayoutChinese);
+                labelPart = state.toolbarLayoutChinese ? L"另存为 · 右键快速保存" : L"Save As · Right-click to quick save";
+            } else if (!id.empty() ? cand == bindings::label(id,state.toolbarLayoutChinese) : looksLikeShortcutKeycap(cand)) {
                 labelPart = tip.substr(0, openPos);
                 while (!labelPart.empty() && labelPart.back() == L' ') labelPart.pop_back();
                 kbdPart = cand;
@@ -827,14 +832,13 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
         ComPtr<ID2D1SolidColorBrush> textBrush, kbdBgBrush, kbdBorderBrush, kbdTextBrush;
         m_renderTarget->CreateSolidColorBrush(tipPal.primaryText, textBrush.GetAddressOf());
         m_renderTarget->CreateSolidColorBrush(
-            tipDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f)
-                    : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.06f),
+            tipDark ? D2D1::ColorF(0x373B46) : D2D1::ColorF(0xFFFFFF),
             kbdBgBrush.GetAddressOf());
         m_renderTarget->CreateSolidColorBrush(
             tipDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f)
                     : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.12f),
             kbdBorderBrush.GetAddressOf());
-        m_renderTarget->CreateSolidColorBrush(tipPal.secondaryText, kbdTextBrush.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(tipPal.primaryText, kbdTextBrush.GetAddressOf());
 
         float curLeft = tipRect.left + padX;
         if (m_infoTextFormat && textBrush) {
@@ -851,12 +855,6 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
             float ky = tipRect.top + (th - kh) * 0.5f;
             auto kbdRect = D2D1::RectF(kx, ky, kx + kbdW, ky + kh);
             auto kbdRound = D2D1::RoundedRect(kbdRect, 4.5f * scale, 4.5f * scale);
-            ComPtr<ID2D1SolidColorBrush> kbdBevel;
-            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f), kbdBevel.GetAddressOf());
-            if (kbdBevel) {
-                auto bevelRc = D2D1::RectF(kbdRect.left, kbdRect.top + 1.0f * scale, kbdRect.right, kbdRect.bottom + 1.2f * scale);
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(bevelRc, 4.5f * scale, 4.5f * scale), kbdBevel.Get());
-            }
             m_renderTarget->FillRoundedRectangle(kbdRound, kbdBgBrush.Get());
             m_renderTarget->DrawRoundedRectangle(kbdRound, kbdBorderBrush.Get(), 0.9f * scale);
             TextFormatScope scopeKbd(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -876,7 +874,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
             std::wstring tip = tooltipForButton(button, state.toolbarLayoutChinese, &state.options);
             if (tip.empty()) continue;
             renderTooltipBubble(button.rect, tip, isVerticalSideBar,
-                                state.secondaryToolbarRect, state.primaryToolbarRect);
+                                state.secondaryToolbarRect, state.primaryToolbarRect, &button);
             return true;
         }
         return false;

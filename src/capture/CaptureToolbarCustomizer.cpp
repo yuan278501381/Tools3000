@@ -107,12 +107,25 @@ void computeCustomizerGridGeometry(
     // third only for a large overflow, so the popup still fits short screens.
     const int itemCount = static_cast<int>(order.size());
     const int columns = cz.more && itemCount <= 12 ? 2 : kGridColumns;
-    const int rowCount = (itemCount + columns - 1) / columns;
+    // Preserve the user's order within each column. The array indices remain
+    // those of toolbarOrder, so drag targets still refer to the real toolbar.
+    auto group = [](std::string_view id) {
+        if (id=="rect" || id=="ellipse" || id=="line" || id=="arrow" ||
+            id=="pen" || id=="text" || id=="number") return 0;
+        if (id=="magnifier" || id=="spotlight" || id=="mosaic" || id=="inpaint" ||
+            id=="eraser" || id=="undo" || id=="redo" || id=="beauty") return 1;
+        return 2;
+    };
+    int counts[3]{};
+    for (const auto& id : order) ++counts[group(id)];
+    const int rowCount = cz.more ? (itemCount+columns-1)/columns :
+        (std::max)({counts[0],counts[1],counts[2]});
+    const float groupHeight = cz.more ? 0.f : 22.f;
     const bool compact = core::isUiLanguageChinese();
     const float cellWidth = cz.more ? (compact ? 122.f : 166.f) : (compact ? 138.f : 175.f);
     const float cellHeight = cz.more ? 34.f : 31.f;
     const float panelWidth = 20.f + columns * cellWidth + (columns - 1) * 6.f;
-    const float panelHeight = 8.f + 30.f + 8.f + rowCount * cellHeight + 8.f + 32.f + 6.f;
+    const float panelHeight = 8.f + 30.f + 8.f + groupHeight + rowCount * cellHeight + 8.f + 32.f + 6.f;
     const float s = cz.scale = (std::max)(0.1f, (std::min)({effectiveCustomizerScale(state),
         width / (panelWidth + 16.f), height / (panelHeight + 16.f)}));
     const float padX = 10.f * s;
@@ -175,6 +188,7 @@ void computeCustomizerGridGeometry(
     if (cz.more) {
         cz.editRect = D2D1::RectF(cz.headerRect.left, footerY, cz.headerRect.right, footerY + 32.f * s);
     } else {
+        cz.editRect = D2D1::RectF(cz.headerRect.left, footerY, cz.headerRect.left + 114.f*s, footerY + 32.f*s);
         cz.resetBtnRect = D2D1::RectF(cz.headerRect.right - (compact ? 54.f : 104.f) * s,
             footerY, cz.headerRect.right, footerY + 32.f * s);
         float x = cz.closeBtnRect.left - 12.f * s;
@@ -184,15 +198,16 @@ void computeCustomizerGridGeometry(
             x -= w;
         }
     }
-    const float gridTop = cz.headerRect.bottom + 8.f * s;
+    const float gridTop = cz.headerRect.bottom + (8.f + groupHeight) * s;
+    int nextRow[3]{};
     const float toggleW = 26.f * s;
     const float toggleH = rowH;
 
     cz.rows.clear();
     cz.rows.reserve(order.size());
     for (int idx = 0; idx < itemCount; ++idx) {
-        const int col = idx % columns;
-        const int row = idx / columns;
+        const int col = cz.more ? idx % columns : group(order[idx]);
+        const int row = cz.more ? idx / columns : nextRow[col]++;
         const float rx = px + padX + static_cast<float>(col) * (colW + colGap);
         const float ry = gridTop + static_cast<float>(row) * rowH;
         ToolbarCustomizerItemRow item{};
@@ -404,8 +419,17 @@ void renderToolbarCustomizerPopover(
         }
         if (cz.hoveredReset) fill(cz.resetBtnRect, 6.f, hover.Get());
         label(core::trWCstrFor(isZh, L"重置", L"Reset"), cz.resetBtnRect, secondary.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
-        label(core::trWCstrFor(isZh, L"点击显隐 · 拖动排序", L"Click to show or hide · Drag to reorder"),
-              {header.left + inset, footerY, cz.resetBtnRect.left - inset, cz.resetBtnRect.bottom}, secondary.Get());
+        if (cz.hoveredEdit) fill(cz.editRect, 6.f, hover.Get());
+        label(core::trWCstrFor(isZh,L"编辑快捷键",L"Edit shortcuts"),cz.editRect,accentBrush.Get(),DWRITE_TEXT_ALIGNMENT_CENTER);
+        label(core::trWCstrFor(isZh,L"点击显隐 · 拖动排序",L"Click to toggle · Drag to reorder"),
+            {cz.editRect.right, footerY, cz.resetBtnRect.left, cz.resetBtnRect.bottom},secondary.Get(),DWRITE_TEXT_ALIGNMENT_CENTER);
+        const wchar_t* titles[] = {isZh?L"绘图标注":L"Annotate", isZh?L"强调与编辑":L"Effects & edits",
+            isZh?L"识别与输出":L"Capture & share"};
+        const float colWidth = (header.right-header.left+6.f*scale)/3;
+        for(int i=0;i<3;++i) {
+            const float left=header.left+i*colWidth+inset;
+            label(titles[i],{left,header.bottom+6.f*scale,left+colWidth-inset,header.bottom+28.f*scale},secondary.Get());
+        }
     }
 
     for (int i = 0; i < static_cast<int>(cz.rows.size()); ++i) {

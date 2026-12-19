@@ -2,6 +2,7 @@
 // CaptureRendererHud.cpp — 放大镜/取色器/智能对齐/二维码胶囊/长图工作台与主渲染管线子模块
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "capture/CaptureBindings.h"
 #include "capture/CaptureRendererInternal.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/TextAnnotationHelper.h"
@@ -2039,7 +2040,17 @@ void CaptureRenderer::drawCollage(CaptureState& state) {
     if (c.dragging) return;
     const auto anchor = state.primaryToolbarRect;
     const auto vp = resolveCaptureViewportBounds(state, anchor, surface);
-    const float unit = std::min(s, (vp.right - vp.left) / 440.f), width = 440*unit, height = 40*unit;
+    auto badge = [&](const char* id, const wchar_t* fallback) {
+        auto key = bindings::label(id,state.toolbarLayoutChinese);
+        return key.empty() ? std::wstring(fallback) : key;
+    };
+    const std::wstring labels[] = {(c.horizontal ? L"↔ " : L"↕ ")+badge("join.axis",L""),
+        badge("join.undo",L"↶"),badge("join.save",core::trWCstr(L"保存",L"Save")),L"Esc",
+        L"✓ "+badge("join.done",L""),L"···"};
+    int edges[7]={122};
+    for (int i=0;i<6;++i) edges[i+1]=edges[i]+(std::max)(i==5?38:60,16+int(labels[i].size())*8);
+    const float total = static_cast<float>(edges[6]+4);
+    const float unit = std::min(s, (vp.right - vp.left) / total), width = total*unit, height = 40*unit;
     const float x = std::max(vp.left, std::min(anchor.left, vp.right - width)), y = std::max(vp.top, std::min(anchor.top, vp.bottom - height));
     m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x+width, y+height), 10*unit, 10*unit), m_infoBgBrush.Get());
     const auto size = c.outputSize(frame, c.horizontal);
@@ -2049,9 +2060,7 @@ void CaptureRenderer::drawCollage(CaptureState& state) {
     label(status, D2D1::RectF(x, y, x+122*unit, y+height), m_infoTextBrush.Get());
     const auto palette = FloatingGlassBar::resolveThemePalette();
     ComPtr<ID2D1SolidColorBrush> accent; m_renderTarget->CreateSolidColorBrush(palette.accentText, accent.GetAddressOf());
-    const wchar_t* labels[] = {c.horizontal ? L"↔ Tab" : L"↕ Tab", L"Ctrl+Z", L"Ctrl+S", L"Esc", L"✓ Enter"};
-    constexpr int edges[] = {122, 190, 246, 324, 368, 436};
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         const auto b = D2D1::RectF(x+edges[i]*unit, y+4*unit, x+edges[i+1]*unit, y+36*unit);
         c.buttons[i] = cv::Rect(cv::Point(int(b.left), int(b.top)), cv::Point(int(b.right), int(b.bottom)));
         if (accent && (c.hover == i || c.pressed == i || i == 4)) {

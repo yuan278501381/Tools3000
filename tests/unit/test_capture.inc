@@ -10423,7 +10423,12 @@ TEST(RecordingIndicatorLayoutTest, DynamicUltraWideResolutionAndBilingualFrameUn
     EXPECT_EQ(compactNoAudio.microphoneBtn.left, 0);
     EXPECT_EQ(compactNoAudio.microphoneBtn.right, 0);
     EXPECT_LE(compactNoAudio.separatorX - compactNoAudio.frameRect.right, 16.0f);
-    EXPECT_LT(compactNoAudio.separatorX, static_cast<float>(compactNoAudio.snapshotBtn.left));
+    EXPECT_LT(compactNoAudio.separatorX, static_cast<float>(compactNoAudio.shortcutsBtn.left));
+    EXPECT_LT(compactNoAudio.shortcutsBtn.right,compactNoAudio.snapshotBtn.left);
+    const auto pausedLayout = indicator.computeRecordingBarLayout(
+        L"PAUSED", L"00:00:14", L"1968\u00D71345",
+        RecordingIndicator::formatFrameCounterText(8, false), false, false, false);
+    EXPECT_EQ(compactNoAudio.pauseBtn.left,pausedLayout.pauseBtn.left);
     EXPECT_LT(compactNoAudio.snapshotBtn.right, compactNoAudio.pauseBtn.left);
     EXPECT_LT(compactNoAudio.pauseBtn.right, compactNoAudio.stopBtn.left);
     EXPECT_LT(compactNoAudio.stopBtn.right, compactNoAudio.totalLogicalWidth);
@@ -17602,7 +17607,9 @@ TEST(CaptureQuickSaveRegressionTest, ToolbarLayoutDpi100And150ContainsZeroOverla
         EXPECT_EQ(tooltipForButton(qsBtn, false), L"Save As (Ctrl+S, Right-click Quick Save)");
         EXPECT_EQ(toolbarButtonAccessibleName(qsBtn, true), L"另存为 (Ctrl+S，右键快速保存)");
         EXPECT_EQ(toolbarButtonAccessibleName(qsBtn, false), L"Save As (Ctrl+S, Right-click Quick Save)");
-        EXPECT_EQ(toolbarButtonKeyboardShortcut(qsBtn), L"Ctrl+Shift+S");
+        // Accessibility reports the left-click action. Quick save remains available separately.
+        EXPECT_EQ(toolbarButtonKeyboardShortcut(qsBtn), L"Ctrl+S");
+        EXPECT_EQ(bindings::label("quick",false), L"Ctrl+Shift+S");
         EXPECT_TRUE(isTerminalToolbarCommand(ToolbarCommand::QuickSave));
         EXPECT_TRUE(isToolbarButtonEnabled(qsBtn, state));
 
