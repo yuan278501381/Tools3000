@@ -3,6 +3,7 @@
 #define TOOLS3000_CAPTURE_CAPTURE_STATE_H
 
 #include "capture/ScreenCapture.h"
+#include "capture/CaptureCollage.h"
 #include "capture/MarkupEngine.h"
 #include "capture/BeautyShell.h"
 #include "capture/CaptureToolbarCustomizer.h"
@@ -38,7 +39,7 @@ enum class ToolbarCommand {
     StartRecord,
     ToggleBeautyShell,       // 一键切换美化外壳导出模式 (CleanShot X / PixPin 风格)
     Copy,                    // 复制到剪贴板 (Ctrl+C)
-    QuickSave,               // 一键快速保存到默认截图目录 (Ctrl+Shift+S，右键另存为)
+    QuickSave,               // 保留原命令 ID，左键另存为，右键快速保存
     Confirm,
     Cancel,
     // 二级属性栏专属命令
@@ -732,6 +733,7 @@ public:
     std::atomic<OverlayState> state{OverlayState::Idle};
     OverlayMode mode = OverlayMode::Screenshot;
     CaptureOptions options;
+    CaptureCollage collage;
 
     POINT dragStart{};
     POINT dragEnd{};

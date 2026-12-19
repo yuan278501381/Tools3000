@@ -114,6 +114,7 @@ private:
     D2D1_RECT_F currentSelectionRect() const;
 
     LRESULT handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    bool handleCollageMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM pos);
     LRESULT handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     HWND m_hwnd = nullptr;

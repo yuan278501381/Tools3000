@@ -2204,7 +2204,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             break;
 
         case ToolbarCommand::QuickSave:
-            triggerQuickSave();
+            if (resolveToolbarCompletionAction(button.command, false) == CaptureCompletionAction::SaveAs)
+                triggerSaveSelectionAs(m_hwnd);
+            else triggerQuickSave();
             break;
 
         case ToolbarCommand::Confirm:

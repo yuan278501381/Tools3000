@@ -249,6 +249,8 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
             std::vector<ShortcutHintItem> items;
             items.reserve(14);
             items.push_back({L"Enter", enterActionLabel});
+            items.push_back(zh ? ShortcutHintItem{L"Ctrl+框外拖动", L"多区拼图"}
+                               : ShortcutHintItem{L"Ctrl+Drag outside", L"Collage"});
             if (const auto kOcr = actionShortcuts.ocr.toDisplayWString(zh); !kOcr.empty()) {
                 items.push_back({kOcr, tools3000::core::trWCstrFor(zh, L"提取文字 (OCR)", L"Extract text (OCR)")});
             }
